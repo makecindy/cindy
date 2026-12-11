@@ -11,7 +11,7 @@ vi.mock('../../scheduler-host/index.desktop.js', () => ({
   getScheduler: () => ({ delete: async (id: string, options: unknown) => { h.remove(id, options); h.schedules.delete(id); } }),
 }));
 
-import { readV1Routines, removeV1Routine, v1RoutinesFile } from '../botV1Routines.js';
+import { readV1NeverDispatchedSessionIds, readV1Routines, removeV1Routine, v1RoutinesFile } from '../botV1Routines.js';
 
 let root = '';
 const routine = (id: string, botId: string) => ({ id, botId, name: id, prompt: 'p', enabled: true, triggers: [], revision: 1, createdAt: 0, updatedAt: 0 });
@@ -23,8 +23,6 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
-// Teammate V2 (2026-11-08): the routine engine is gone; the upgrade reads the engine's own state
-// file (`<account>/routines/routines.json`) and removes each routine with its hidden schedule.
 it('reads one teammate\'s routines and removes one with its runs, timers and backing schedule', async () => {
   expect(await readV1Routines(root, 'bot-a')).toEqual([]);
   const state: RoutineState = {
@@ -36,13 +34,31 @@ it('reads one teammate\'s routines and removes one with its runs, timers and bac
   expect((await readV1Routines(root, 'bot-a')).map(row => row.id)).toEqual(['r1', 'r2']);
   h.schedules.add('routine-r1');
 
-  // Two teammates upgrading at once must not drop each other's rewrite.
   await Promise.all([removeV1Routine(root, 'r1'), removeV1Routine(root, 'r3')]);
   expect(h.remove).toHaveBeenCalledExactlyOnceWith('routine-r1', { internalRoutine: true });
   const saved = JSON.parse(await fs.readFile(v1RoutinesFile(root), 'utf8')) as RoutineState;
   expect(saved).toEqual({ ...state, routines: [state.routines[1]], runs: [state.runs[1]], next: { 'r2:t': 2 } });
   if (process.platform !== 'win32') expect((await fs.stat(v1RoutinesFile(root))).mode & 0o777).toBe(0o600);
-  // A rerun after a partial upgrade finds nothing left to remove.
   await removeV1Routine(root, 'r1');
   expect(await fs.readdir(path.dirname(v1RoutinesFile(root)))).toEqual(['routines.json']);
+});
+
+it('proves a run task undispatched only when every V1 run record pointing at it says skipped', async () => {
+  const record = (sessionId: string | undefined, status: string) =>
+    ({ ...run('r1'), id: `run-${sessionId}-${status}`, status, ...(sessionId ? { sessionId } : {}) });
+  expect(await readV1NeverDispatchedSessionIds(root)).toEqual(new Set());
+  await fs.mkdir(path.dirname(v1RoutinesFile(root)), { recursive: true });
+  await fs.writeFile(v1RoutinesFile(root), JSON.stringify({ version: 1, routines: [], receipts: {}, next: {},
+    runs: [record('before-upgrade', 'skipped'), record('ran-later', 'skipped'), record(undefined, 'skipped')] }));
+  const archive = path.join(root, 'bots', 'bot-a', 'v1-archive');
+  await fs.mkdir(archive, { recursive: true });
+  await fs.writeFile(path.join(archive, 'routine-runs.json'), JSON.stringify({ next: {},
+    runs: [record('after-upgrade', 'skipped'), record('ran-later', 'success'), record('failed', 'failed')] }));
+  await fs.mkdir(path.join(root, 'bots', 'bot-b'), { recursive: true });
+  expect(await readV1NeverDispatchedSessionIds(root)).toEqual(new Set(['before-upgrade', 'after-upgrade']));
+  await fs.writeFile(path.join(archive, 'routine-runs.json'), '{ not json');
+  expect(await readV1NeverDispatchedSessionIds(root)).toBeNull();
+  await fs.writeFile(path.join(archive, 'routine-runs.json'), JSON.stringify({ runs: [] }));
+  await fs.writeFile(path.join(archive, 'routines-unreadable.json'), 'raw');
+  expect(await readV1NeverDispatchedSessionIds(root)).toBeNull();
 });

@@ -17,8 +17,7 @@ import { enqueueDurableWrite } from '../messagePersistBroadcaster.desktop.js';
 import { broadcastTurnCostPayload } from '../turnCostBroadcaster.js';
 import { broadcastSchedulerChanged } from '../maker-ipc/schedule.js';
 import {
-  addRegionalMoney,
-  legacyUsdMoney,
+  sessionSpendAmounts,
   type RegionalMoney,
 } from '../../shared/regionalMoney.js';
 
@@ -28,11 +27,11 @@ export type GatewayMediaBillingRecorder = ((response: Response) => Promise<void>
   finish(): void;
 };
 
-/** Capture the account, database and settlement currency before the paid dispatch. */
 export async function prepareGatewayMediaBilling(input: {
   model: string;
   sessionId?: string;
   db?: DbClient;
+  estimatedBilling?: () => { amount: number; currency: 'USD' | 'CNY' } | null;
 }): Promise<GatewayMediaBillingRecorder> {
   const ownerScope = captureDataOwnerBroadcastScope();
   const dbOwnerId = getCurrentDbClientUserId();
@@ -52,27 +51,30 @@ export async function prepareGatewayMediaBilling(input: {
   const record = async (response: Response): Promise<void> => {
     if (!response.ok) return;
     const value = response.headers.get('X-Nova-AIGateway-Billing');
-    const billing = parseGatewayMediaBillingHeader(value);
+    const estimated = input.estimatedBilling?.();
+    const actual = parseGatewayMediaBillingHeader(value);
+    const billing = actual ?? (estimated ? { cost: estimated.amount } : null);
+    const isEstimate = !actual && estimated !== null && estimated !== undefined;
+    const billingCurrency = actual ? currency : estimated?.currency ?? currency;
     if (!billing) {
       if (value) log.warn('Ignoring invalid Gateway media billing header');
       return;
     }
     if (billing.cost === 0) return;
-    if (!db || !currency) {
+    if (!db || !billingCurrency) {
       log.warn('Media billing unavailable: account database or settlement currency missing');
       return;
     }
     try {
       const now = Date.now();
-      // Called only for the original submit response; body reading may proceed in parallel.
-      // Polling and recovery of persisted results never reapply this delta.
       const { session, turnCost } = await enqueueDurableWrite('media-billing', async () => {
         const session = await db.tx('usage.recordMediaSpend', {
           day: localDayKey(now),
           model: billing.model ?? input.model,
           ...(providerName ? { providerName } : {}),
           amount: billing.cost,
-          currency,
+          currency: billingCurrency,
+          ...(isEstimate ? { approximate: true } : {}),
           sessionId: input.sessionId,
           userClientId: userTurn?.clientId,
           now,
@@ -99,23 +101,10 @@ export async function prepareGatewayMediaBilling(input: {
           approximate: Boolean(session.approximate),
           kind: 'actual-cost',
         };
-        const legacy = legacyUsdMoney(session.legacyUsd);
-        const totalMoney =
-          legacy.amount > 0 && legacy.currency === current.currency
-            ? addRegionalMoney([legacy, current])
-            : current;
-        broadcastSessionSpend(
-          {
-            sessionId: input.sessionId,
-            totalMoney,
-            ...(totalMoney.currency === 'USD' ? { totalCostUsd: totalMoney.amount } : {}),
-          },
-          ownerScope,
-        );
+        broadcastSessionSpend({sessionId: input.sessionId, ...sessionSpendAmounts(session.legacyUsd, current, Boolean(session.usdApproximate))}, ownerScope);
       }
       await rebroadcastTodaySpend(ownerScope);
     } catch (error) {
-      // Never retry a paid request because local accounting failed.
       log.warn(
         'Failed to record Gateway media billing',
         error instanceof Error ? error.message : String(error),

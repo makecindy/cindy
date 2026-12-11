@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
-import { UnifiedModelList } from '../components/settings/UnifiedModelList';
+import { buildUnionRows, UnifiedModelList } from '../components/settings/UnifiedModelList';
 import {
   __resetForTest,
   isModelEnabled,
@@ -11,7 +11,9 @@ import {
 } from '../state/modelVisibilityPrefs';
 
 const writeFailure = vi.hoisted(() => vi.fn());
+const resolveModelPricePresentation = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: writeFailure } }));
+vi.mock('@/lib/modelPricePresentation', () => ({ resolveModelPricePresentation }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { price?: string }) => values?.price ? `${key} ${values.price}` : key, i18n: { resolvedLanguage: 'en' } }) }));
 vi.mock('../components/ui/confirm-dialog-provider', () => ({
@@ -74,6 +76,7 @@ beforeEach(async () => {
           canInitialize: true,
         }),
         syncModelVisibility: vi.fn(async () => undefined),
+        setModelDisable: vi.fn(async () => ({ ok: true })),
       },
     },
   });
@@ -83,6 +86,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   __resetForTest();
+  resolveModelPricePresentation.mockReset();
   vi.restoreAllMocks();
 });
 
@@ -108,7 +112,6 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   });
   render(<UnifiedModelList provider={provider} />);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Gemini 0' } });
-  // Arrangement is a Select field beside the Manage menu.
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.models.manage.arrange' }), { key: 'ArrowDown' });
   fireEvent.click(
@@ -120,7 +123,6 @@ it('search and arrangement never write preferences; bulk selection preserves adv
   expect(enabled('codex')).toBe(true);
   expect(enabled('pi')).toBe(false);
   expect(enabled('pi', 1)).toBe(true);
-  // Clearing acts on all models in this source, even while a search is active.
   await command('hideAll');
   expect(enabled('codex')).toBe(false);
   expect(enabled('pi', 1)).toBe(false);
@@ -142,4 +144,126 @@ it('waits for the shared lock and reports asynchronous write failures', async ()
     await waitFor(() => expect(writeFailure).toHaveBeenCalledWith('settings.providers.models.visibilityWriteFailed'));
     expect(enabled('pi')).toBe(true);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('shows the effective window for the current connection and every chat engine in a merged row', () => {
+  const model = { ...models[0], contextWindow: 272_000 };
+  const view = (id: string, codex?: number, pi?: number): ProviderView => ({
+    ...provider, id, source: 'user', agents: ['codex', 'pi'],
+    models: {
+      codex: [{ ...model, contextWindowOverride: codex }],
+      pi: [{ ...model, piApi: 'openai-responses', contextWindowOverride: pi }],
+    },
+  });
+  const list = render(<UnifiedModelList provider={view('relay')} />);
+  const cell = () => list.container.querySelector('[data-model-fact="context"]')!;
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000, 525_000)} />);
+  expect(cell().textContent).toBe('525,000');
+  list.rerender(<UnifiedModelList provider={view('other')} />);
+  expect(cell().textContent).toBe('272,000');
+  list.rerender(<UnifiedModelList provider={view('relay', 525_000)} />);
+  expect(cell().textContent).toBe('—');
+  expect(cell().getAttribute('title')).toBe('525,000 / 272,000');
+  list.rerender(<UnifiedModelList provider={view('relay')} />);
+  expect(cell().textContent).toBe('272,000');
+});
+
+it('keeps chat pricing marks and hides them for display-priced media rows', () => {
+  const displayPricing = { items: [{ label: 'Output', price: 1, unit: 'token', quantity: 1_000_000 }] };
+  const chatModel = {
+    ...models[0],
+    id: 'deepseek-chat',
+    name: 'DeepSeek Chat',
+    displayPricing,
+    currency: 'USD' as const,
+  };
+  const imageModel = {
+    id: 'deepseek-image',
+    name: 'DeepSeek Image',
+    mode: 'image_generation' as const,
+    displayPricing,
+    currency: 'USD' as const,
+  };
+  const pricedProvider: ProviderView = {
+    ...provider,
+    agents: ['claude-code'],
+    models: { 'claude-code': [chatModel], codex: [], pi: [] },
+    imageModels: [imageModel],
+  };
+  resolveModelPricePresentation.mockImplementation(({ modelId }: { modelId: string }) => {
+    if (modelId !== chatModel.id && modelId !== imageModel.id) return null;
+    return {
+      kind: 'priced',
+      current: { inputPerMtok: 0.5, outputPerMtok: 1, currency: 'USD' },
+      original: { inputPerMtok: 1, outputPerMtok: 2, currency: 'USD' },
+      discount: 0.5,
+    };
+  });
+  window.localStorage.setItem('xdt:modelListCollapsedGroups:v3', JSON.stringify({ image: false }));
+  try {
+    render(<UnifiedModelList provider={pricedProvider} />);
+    const chatRow = screen.getByText(chatModel.name).parentElement!;
+    const imageRow = screen.getByText(imageModel.name).parentElement!;
+    expect(chatRow.querySelector('[data-price-tier]')).toBeTruthy();
+    expect(chatRow.querySelector('[data-discount-badge]')).toBeTruthy();
+    expect(imageRow.querySelector('[data-price-tier]')).toBeNull();
+    expect(imageRow.querySelector('[data-discount-badge]')).toBeNull();
+  } finally {
+    window.localStorage.removeItem('xdt:modelListCollapsedGroups:v3');
+  }
+});
+
+it.each(['evaluation', 'rerank'] as const)('standalone %s models have one enable switch that writes access', async mode => {
+  const entry = { id: `example-${mode}`, name: 'Standalone model', mode,
+    availability: 'available' as const, modalities: { input: [], output: [] } };
+  const view = { ...provider, models: {}, evaluationModels: [entry], availableMediaModelIds: [entry.id] };
+  await setModelVisibility('claude-code', 'xd', entry.id, true);
+  render(<UnifiedModelList provider={view} focusModelId={entry.id} />);
+  const toggle = await screen.findByRole('switch', { name: entry.name });
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect((toggle as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => { fireEvent.click(toggle); });
+  const row = buildUnionRows(view)[0];
+  expect(window.electronAPI.maker.setModelDisable).toHaveBeenLastCalledWith(
+    { kind: 'model', providerId: 'xd', modelIds: [entry.id], disabled: true });
+  expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('false');
+  expect(isModelEnabled('claude-code', 'xd', row.byAgent['claude-code']!)).toBe(true);
+  await act(async () => { fireEvent.click(screen.getByRole('switch', { name: entry.name })); });
+  expect(window.electronAPI.maker.setModelDisable).toHaveBeenLastCalledWith(
+    { kind: 'model', providerId: 'xd', modelIds: [entry.id], disabled: false });
+  expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
+});
+
+it('a function-type model can be switched back on when only its media channel is connected', async () => {
+  const entry = { id: 'gpt-image-2', name: 'Standalone model', mode: 'image_generation' as const,
+    modalities: { input: [], output: ['image'] } };
+  const view = { ...provider, connected: false, models: {}, imageModels: [entry], availableMediaModelIds: [entry.id] };
+  await setModelVisibility('claude-code', 'xd', entry.id, true);
+  render(<UnifiedModelList provider={view as ProviderView} focusModelId={entry.id} />);
+  const toggle = await screen.findByRole('switch', { name: entry.name });
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  await act(async () => { fireEvent.click(toggle); });
+  const off = screen.getByRole('switch', { name: entry.name });
+  expect(off.getAttribute('aria-checked')).toBe('false');
+  expect((off as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => { fireEvent.click(off); });
+  expect(window.electronAPI.maker.setModelDisable).toHaveBeenLastCalledWith(
+    { kind: 'model', providerId: 'xd', modelIds: [entry.id], disabled: false });
+  expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
+});
+
+it('a function-type model turned off by the old visibility record stays off until switched on', async () => {
+  const entry = { id: 'example-legacy', name: 'Standalone model', mode: 'rerank' as const,
+    availability: 'available' as const, modalities: { input: [], output: [] } };
+  const view = { ...provider, models: {}, evaluationModels: [entry], availableMediaModelIds: [entry.id] };
+  await setModelVisibility('claude-code', 'xd', entry.id, false);
+  render(<UnifiedModelList provider={view} focusModelId={entry.id} />);
+  const toggle = await screen.findByRole('switch', { name: entry.name });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  await act(async () => { fireEvent.click(toggle); });
+  const row = buildUnionRows(view)[0];
+  await waitFor(() => expect(isModelEnabled('claude-code', 'xd', row.byAgent['claude-code']!)).toBe(true));
+  expect(window.electronAPI.maker.setModelDisable).not.toHaveBeenCalled();
+  expect(screen.getByRole('switch', { name: entry.name }).getAttribute('aria-checked')).toBe('true');
 });

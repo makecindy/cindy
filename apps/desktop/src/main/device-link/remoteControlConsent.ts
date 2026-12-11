@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isCindyApp } from '@cindy/maker-shared/device-list';
 
 export const REMOTE_CONTROL_CONSENT_CHANNEL = 'device-link:remote-control-consent';
 const TTL = 45_000;
@@ -6,13 +7,13 @@ export type ConsentResult = 'enabled' | 'declined' | 'expired' | 'unavailable' |
 interface Deps {
   scope(): unknown;
   eligible(peer: string): boolean;
+  app?(peer: string): string | undefined;
   enabled(): boolean;
   send(peer: string, frame: unknown): void;
   prompt(peer: string, purpose: string, signal: AbortSignal): Promise<boolean>;
   enable(assertCurrent: () => void): Promise<void>;
 }
 
-/** Remote text is one bounded line; it cannot add apparent dialog sections or bidi controls. */
 export function consentDisplayText(value: string): string {
   const text = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/gu, ' ').trim();
   const characters = Array.from(text);
@@ -23,9 +24,6 @@ export function consentDeviceName(name: string | undefined, deviceId: string): s
   return consentDisplayText(name ?? '') || deviceId.slice(0, 8);
 }
 
-/** A request can only show a local dialog. No remote frame can grant permission.
- * Pending state is scoped to this connection/account and is discarded on teardown.
- */
 export class RemoteControlConsent {
   private outgoing = new Map<string, { peer: string; scope: unknown; finish(result: ConsentResult): void }>();
   private incoming: { peer: string; id: string; abort: AbortController } | null = null;
@@ -34,7 +32,7 @@ export class RemoteControlConsent {
   constructor(private readonly deps: Deps) {}
 
   request(peer: string, purpose: string): Promise<ConsentResult> {
-    if (!this.deps.eligible(peer)) return Promise.resolve('unavailable');
+    if (!isCindyApp(this.deps.app?.(peer)) || !this.deps.eligible(peer)) return Promise.resolve('unavailable');
     if (!purpose.trim() || purpose.length > 500) return Promise.resolve('failed');
     if ([...this.outgoing.values()].some(p => p.peer === peer)) return Promise.resolve('busy');
     const id = randomUUID();
@@ -52,7 +50,7 @@ export class RemoteControlConsent {
   }
 
   async receive(peer: string, raw: unknown): Promise<void> {
-    if (!this.deps.eligible(peer) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    if (!isCindyApp(this.deps.app?.(peer)) || !this.deps.eligible(peer) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return;
     const frame = raw as Record<string, unknown>;
     if (frame.version !== 1 || typeof frame.id !== 'string' || !/^[a-f0-9-]{36}$/.test(frame.id)) return;
     const id = frame.id;
@@ -65,8 +63,6 @@ export class RemoteControlConsent {
     }
     if (frame.kind !== 'request' || typeof frame.purpose !== 'string' || !frame.purpose.trim() || frame.purpose.length > 500 ||
       typeof frame.ttlMs !== 'number' || !Number.isFinite(frame.ttlMs)) return;
-    // A relative lifetime, counted on this computer's own clock: two computers' clocks
-    // may differ by far more than the dialog lifetime.
     const now = Date.now();
     const remaining = Math.min(frame.ttlMs, TTL);
     if (remaining <= 0) return;
@@ -74,12 +70,11 @@ export class RemoteControlConsent {
     const key = `${peer}:${id}`;
     for (const [entry, expiry] of this.seen) if (expiry <= now) this.seen.delete(entry);
     if (this.seen.has(key)) return;
-    // Bounds unsolicited requests and avoids repeatedly presenting a replayed dialog.
     if (this.seen.size >= 64) return;
     this.seen.set(key, now + TTL + 5_000);
     const reply = (result: ConsentResult) => {
       if (this.deps.eligible(peer)) {
-        try { this.deps.send(peer, { version: 1, kind: 'result', id, result }); } catch { /* requester times out */ }
+        try { this.deps.send(peer, { version: 1, kind: 'result', id, result }); } catch { }
       }
     };
     if (this.deps.enabled()) { reply('enabled'); return; }
@@ -96,8 +91,6 @@ export class RemoteControlConsent {
       active.abort.signal.addEventListener('abort', onAbort, { once: true });
     });
     try {
-      // Some native window failures never settle their promise. Expiry must still
-      // return a result and release admission independently of dialog completion.
       const accepted = await Promise.race([
         this.deps.prompt(peer, consentDisplayText(frame.purpose), active.abort.signal), aborted,
       ]);
@@ -118,8 +111,6 @@ export class RemoteControlConsent {
     }
   }
 
-  /** The peer went offline: its dialog and pending request belong to a link that no longer exists,
-   * and a quick reconnect must not revive them. */
   peerGone(peer: string): void {
     if (this.incoming?.peer === peer) this.incoming.abort.abort();
     for (const pending of [...this.outgoing.values()]) if (pending.peer === peer) pending.finish('unavailable');

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { TurnDispatchRejectedError, SUPERSEDE_ASYNC_QUESTIONS } from './agents/base-agent.js';
+import { AUTO_REVIEW_SOURCE_CONTENT, TurnDispatchRejectedError, SUPERSEDE_ASYNC_QUESTIONS } from './agents/base-agent.js';
+import { withAsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 import { Session } from './session.js';
 import type { AgentSessionHandle } from './agents/base-agent.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
-import type { AgentEvent, InteractionDecision, InteractionRequest, AskUserQuestionItem } from './types/events.js';
+import type { AgentEvent, InteractionDecision, InteractionRequest, AskUserQuestionItem, SendOrigin } from './types/events.js';
 import type { Logger } from './interfaces/logger.js';
 
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
@@ -11,8 +12,9 @@ const questions = [{ question: 'Which scope?', options: [{ label: 'Personal' }, 
 const answer: InteractionDecision = { kind: 'ask_user_question', answers: { 'Which scope?': 'Both' } };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function setup(agentKind: 'claude-code' | 'pi' | 'codex') {
+async function setup(agentKind: 'claude-code' | 'pi' | 'codex' | 'acp', origin?: SendOrigin) {
   const queue = createAsyncQueue<AgentEvent>();
+  const source = agentKind === 'acp' ? undefined : agentKind;
   let running = false;
   let nativeId = 0;
   const requests: InteractionRequest[] = [];
@@ -27,14 +29,14 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex') {
     getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
   } as unknown as AgentSessionHandle;
   const session = new Session({ id: 'task', agentKind, workDir: '/repo', handle, logger,
-    capabilities: { sameTurnSteer: { supported: true } } as never, turnStallMs: 0 });
+    capabilities: { sameTurnSteer: { supported: agentKind !== 'acp' } } as never, turnStallMs: 0 });
   session.setInteractionListener((request) => {
     requests.push(request);
     return new Promise((resolve) => { resolvers.push(resolve); });
   });
   const events: AgentEvent[] = [];
   session.onEvent((event) => events.push(event));
-  await session.send('Start independent work');
+  await session.send('Start independent work', { origin });
   return { session, handle, requests, resolvers, events,
     ask(items: AskUserQuestionItem[] = questions) {
       if (agentKind !== 'codex') return session.askUserQuestionAsync(items).request_id;
@@ -45,19 +47,31 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex') {
     askSync() { return resolveNative({ kind: 'ask_user_question', requestId: 'sync', questions }); },
     end(type: 'done' | 'error' = 'done') {
       running = false;
-      queue.push({ type, source: agentKind, data: type === 'error' ? { isTerminal: true, message: 'failed' } : {} });
-      if (type === 'error') queue.push({ type: 'done', source: agentKind, data: {} });
+      queue.push({ type, source, data: type === 'error' ? { isTerminal: true, message: 'failed' } : {} });
+      if (type === 'error') queue.push({ type: 'done', source, data: {} });
     },
-    backgroundDone() { queue.push({ type: 'done', turnScope: 'background', data: {}, source: agentKind }); },
+    backgroundDone() { queue.push({ type: 'done', turnScope: 'background', data: {}, source }); },
   };
 }
 
 const dismissedIds = (s: Awaited<ReturnType<typeof setup>>) => s.events.filter((e) => e.type === 'interaction_dismissed')
   .map((e) => (e.data as { requestId: string }).requestId);
 
+it('steers a late channel answer into a running standalone session', async () => {
+  const s = await setup('codex', { kind: 'user' });
+  const onDispatching = vi.fn();
+  try {
+    s.ask();
+    s.end();
+    await flush();
+    await s.session.send('another turn');
+    s.resolvers[0](withAsyncQuestionChannelReply(answer, { origin: { kind: 'user' }, onDispatching }));
+    await vi.waitFor(() => expect(s.handle.steer).toHaveBeenCalledOnce());
+    expect(onDispatching).not.toHaveBeenCalled();
+  } finally { await s.session.close(); }
+});
+
 describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned async questions', (agentKind) => {
-  // Regression: obsolete cards should be explicitly withdrawn without consuming useful questions
-  // or an answer already admitted. Entry: production Session methods; tier: unit.
   it('lists each question and withdraws only obsolete questions after work ends', async () => {
     const s = await setup(agentKind);
     try {
@@ -79,6 +93,21 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
       expect(s.session.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1);
       s.resolvers[1]({ kind: 'ask_user_question', answers: { 'Still useful?': 'yes' } });
       await vi.waitFor(() => expect(s.handle.send).toHaveBeenCalledTimes(2));
+    } finally { await s.session.close(); }
+  });
+
+  it('delivers a late answer with the originating turn identity', async () => {
+    const origin = { kind: 'user', surface: 'im' } as const;
+    const s = await setup(agentKind, origin);
+    const dispatch = vi.fn(async () => {});
+    s.session.setAsyncQuestionAnswerDispatcher(dispatch);
+    try {
+      const id = s.ask();
+      s.end();
+      await flush();
+      await s.session.send('another turn');
+      await s.session.submitAsyncQuestionAnswer(id, answer);
+      expect(dispatch).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), id, expect.any(String), origin);
     } finally { await s.session.close(); }
   });
 
@@ -192,8 +221,6 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     } finally { await s.session.close(); }
   });
 
-  // Regression: generic Session inputs include automation and worker reports; the user is absent.
-  // Entry: real Session send/steer, minimum one unanswered question; tier: unit.
   it.each(['steer', 'send'] as const)('retains questions across unclassified or automatic %s', async (action) => {
     const s = await setup(agentKind);
     try {
@@ -247,7 +274,6 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
       s.end(); await flush();
       await expect(s.session.submitAsyncQuestionAnswer(id, answer)).resolves.toBe(true);
       expect(dispatch.mock.calls[1][0]).toBe(dispatch.mock.calls[0][0]);
-      // The Host stores this readable copy; the model's copy stays in the first argument.
       expect(dispatch.mock.calls[0][3]).toBe('> Which scope?\n\nBoth');
       s.resolvers[0](answer);
       await flush();
@@ -266,6 +292,36 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
       expect(s.handle.steer).toHaveBeenCalledOnce();
     } finally { await s.session.close(); }
   });
+
+  it('delivers pure-image async answers with image attachments and no path text', async () => {
+    const s = await setup(agentKind);
+    try {
+      const attachment = {
+        id: 'img-1',
+        name: 'shot.png',
+        path: 'clipboard://paste-1',
+        ext: '.png',
+        size: 128,
+        category: 'image' as const,
+        mimeType: 'image/png',
+        pathOrigin: 'desktop-host' as const,
+        url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+        originalName: 'shot.png',
+      };
+      const dispatch = vi.fn().mockResolvedValue(undefined);
+      s.session.setAsyncQuestionAnswerDispatcher(dispatch);
+      const id = s.ask();
+      await expect(s.session.submitAsyncQuestionAnswer(id, {
+        kind: 'ask_user_question',
+        answers: {},
+        attachments: [attachment],
+      })).resolves.toBe(true);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(dispatch.mock.calls[0][0]).toBe('> Which scope?');
+      expect(dispatch.mock.calls[0][3]).toBe('> Which scope?');
+      expect(dispatch.mock.calls[0][5]).toEqual([attachment]);
+    } finally { await s.session.close(); }
+  });
 });
 
 it('keeps Codex on its native question entry', async () => {
@@ -277,8 +333,6 @@ it('keeps Codex on its native question entry', async () => {
   } finally { await s.session.close(); }
 });
 
-// Receipt IDs must be the actual independently withdrawable IDs, including repeated titles.
-// Entry: public Session tool method and manager; tier: unit.
 it.each(['claude-code', 'pi'] as const)('%s returns each request ID and current pending count', async (agentKind) => {
   const s = await setup(agentKind);
   try {
@@ -291,4 +345,84 @@ it.each(['claude-code', 'pi'] as const)('%s returns each request ID and current 
       .toEqual([{ request_id: receipt.questions[0].request_id, status: 'withdrawn' }]);
     expect(s.session.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(2);
   } finally { await s.session.close(); }
+});
+
+it('admits a running ACP answer once to the host queue and discards a withdrawn answer', async () => {
+  const s = await setup('acp');
+  try {
+    expect(() => s.ask()).toThrow('sameTurnSteer');
+    const dispatch = vi.fn(async () => {});
+    s.session.setAsyncQuestionAnswerDispatcher(dispatch);
+    const receipt = s.session.askUserQuestionAsync([...questions, { question: 'Still needed?' }]);
+    const [first, obsolete] = receipt.questions;
+    expect(receipt.pending_count).toBe(2);
+    expect(s.session.manageAsyncUserQuestions({ action: 'list' }).questions?.map(q => q.request_id))
+      .toEqual([first.request_id, obsolete.request_id]);
+    expect(s.requests.map((r) => r.requestId)).toEqual([first.request_id, obsolete.request_id]);
+    expect(s.session.getTurnControlSnapshot().pendingInteractionCount).toBe(0);
+    expect(s.session.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [obsolete.request_id],
+      reason: '已由日志确认' }).results).toEqual([{ request_id: obsolete.request_id, status: 'withdrawn' }]);
+    expect(await s.session.submitAsyncQuestionAnswer(obsolete.request_id, answer)).toBe(false);
+    await expect(Promise.all([
+      s.session.submitAsyncQuestionAnswer(first.request_id, answer),
+      s.session.submitAsyncQuestionAnswer(first.request_id, answer),
+    ])).resolves.toEqual([true, true]);
+    s.resolvers[0](answer);
+    await flush();
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledWith(expect.stringContaining('<cindy_question_context>'), expect.any(AbortSignal),
+      first.request_id, expect.stringContaining('Both'), null);
+    expect(s.handle.steer).not.toHaveBeenCalled();
+    expect(s.handle.send).toHaveBeenCalledOnce();
+  } finally { await s.session.close(); }
+});
+
+it('passes clean display text as AUTO_REVIEW_SOURCE_CONTENT on Session fallback delivery', async () => {
+  const s = await setup('codex');
+  try {
+    const nativeQuestion = { id: '["request_user_input_async","item",0]', question: 'Which table?' };
+    const id = s.ask([nativeQuestion]);
+    s.end();
+    await flush();
+    await s.session.submitAsyncQuestionAnswer(id, {
+      kind: 'ask_user_question',
+      answers: { [nativeQuestion.id]: 'users (read-only)' },
+    });
+    expect(s.handle.send).toHaveBeenCalledTimes(2);
+    const [payload, sendOpts] = vi.mocked(s.handle.send).mock.calls[1]!;
+    const wireText = typeof payload === 'string' ? payload : String(payload.content);
+    expect(wireText).toContain('<send_user_message_question_reply>');
+    expect(wireText).toContain('<cindy_question_context>');
+    expect((sendOpts as Record<symbol, unknown> | undefined)?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe(
+      '> Which table?\n\nusers (read-only)',
+    );
+  } finally { await s.session.close(); }
+});
+
+it.each(['> Read-only access', ''])('uses the authored text for a late image reply on Session fallback: %j', async (answerText) => {
+  const testSession = await setup('claude-code');
+  try {
+    const requestId = testSession.ask();
+    testSession.end();
+    await flush();
+    const imagePath = 'clipboard://paste-1';
+    await expect(testSession.session.submitAsyncQuestionAnswer(requestId, {
+      kind: 'ask_user_question',
+      answers: { 'Which scope?': answerText },
+      attachments: [{
+        id: 'img-1', name: 'shot.png', originalName: 'shot.png', path: imagePath,
+        category: 'image', ext: '.png', size: 128, mimeType: 'image/png',
+      }],
+    })).resolves.toBe(true);
+    expect(testSession.handle.send).toHaveBeenCalledTimes(2);
+    const [payload, sendOpts] = vi.mocked(testSession.handle.send).mock.calls[1]!;
+    expect(payload).toMatchObject({ content: [
+      { type: 'text', text: expect.stringContaining('<cindy_question_context>') },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ] });
+    expect((sendOpts as Record<symbol, unknown> | undefined)?.[AUTO_REVIEW_SOURCE_CONTENT]).toEqual([
+      ...(answerText ? [{ type: 'text', text: '> Which scope?\n\n' + answerText }] : []),
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ]);
+  } finally { await testSession.session.close(); }
 });

@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const generalSettings = defineSettings({
   general: {
     id: 'general',
@@ -16,6 +15,32 @@ export const generalSettings = defineSettings({
     targetId: 'settings-search-target-general-user',
     titleKey: 'settings.sections.user',
     sectionKey: 'settings.sections.user',
+  },
+  contactChange: {
+    id: 'general.contactChange',
+    tab: 'general',
+    targetId: 'settings-search-target-general-contact-change',
+    fallbackTargetId: 'settings-search-target-general-user',
+    titleKey:
+      import.meta.env.VITE_CINDY_AUTH_REGION === 'global'
+        ? 'settings.contactChange.email.rowTitle'
+        : 'settings.contactChange.phone.rowTitle',
+    sectionKey: 'settings.sections.user',
+    descriptionKey:
+      import.meta.env.VITE_CINDY_AUTH_REGION === 'global'
+        ? 'settings.contactChange.email.rowHint'
+        : 'settings.contactChange.phone.rowHint',
+    keywordKeys: ['settings.contactChange.codeLabel'],
+  },
+  myQrCode: {
+    id: 'general.myQrCode',
+    tab: 'general',
+    targetId: 'settings-search-target-general-my-qr-code',
+    fallbackTargetId: 'settings-search-target-general-user',
+    titleKey: 'settings.userProfile.myQrCode',
+    sectionKey: 'settings.sections.user',
+    keywordKeys: ['sidebar.mobileDownload.scanToLogin', 'sidebar.mobileDownload.scanAnotherToLogin'],
+    aliases: ['qr', 'qr code', 'scan to sign in', '二维码', '扫码', '扫码登录'],
   },
   firstRunGuide: {
     id: 'general.firstRunGuide',
@@ -60,6 +85,13 @@ export const generalSettings = defineSettings({
     targetId: 'settings-window-behavior',
     titleKey: 'settings.sections.windowBehavior',
     sectionKey: 'settings.sections.windowBehavior',
+  },
+  awayFromComputer: {
+    id: 'general.awayFromComputer',
+    tab: 'general',
+    targetId: 'settings-away-from-computer',
+    titleKey: 'settings.sections.awayFromComputer',
+    sectionKey: 'settings.sections.awayFromComputer',
   },
   composer: {
     id: 'general.composer',

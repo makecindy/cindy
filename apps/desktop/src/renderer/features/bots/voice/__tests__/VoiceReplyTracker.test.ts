@@ -6,10 +6,6 @@ import { Pcm16Decoder } from '../PcmSpeechPlayer';
 const message = (clientId: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}) =>
   ({ clientId, role, content: 'Hello', ...extra }) as ChatMessage;
 
-// #5718 review: the host projection must distinguish a failed input from idle,
-// queue errors and automatic recovery. Earlier reply tests only inspected
-// messages. Unit: canonical active-turn failure with a different latest bubble.
-// Standalone file validation: 0.26s wall time.
 it('projects only terminal foreground failures with their input owner', () => {
   type State = Parameters<typeof voiceTaskFailure>[0];
   const state: State = {

@@ -1,7 +1,9 @@
-import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
-import type { AgentKind, Effort } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
 import type { Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import { makerToDbAgentKind } from '../../shared/agentKindConversion.js';
+import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
+import { clearAllSessionProviders } from '../maker-host/session-provider-store.js';
+import { clearAllSessionRuntimeAxes } from '../maker-host/session-effort-store.js';
 import {
   connectedProvidersForAgent,
   isModelSelectableForNewRoute,
@@ -12,6 +14,56 @@ import {
 
 export type SessionRuntimeMutationSource = 'agent' | 'fallback';
 
+export type SessionRuntimeRouteChangeActor =
+  | 'user'
+  | 'agent'
+  | 'fallback'
+  | 'model-group'
+  | 'provider-group'
+  | 'config-sync'
+  | 'scheduler'
+  | 'unknown';
+
+export interface SessionRuntimeRouteEndpoint {
+  agentKind: EngineKind;
+  model: string | null;
+  providerId: string | null;
+  agentDeviceId: string | null;
+}
+
+export interface SessionRuntimeRouteChange {
+  at: string;
+  by: SessionRuntimeRouteChangeActor;
+  reason: string | null;
+  from: SessionRuntimeRouteEndpoint;
+  to: SessionRuntimeRouteEndpoint;
+}
+
+export interface SessionRuntimeRouteChangeAttribution {
+  by?: SessionRuntimeRouteChangeActor;
+  reason?: string | null;
+}
+
+const SAFE_ROUTE_CHANGE_REASON = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+export function sanitizeRouteChangeReason(reason: string | null | undefined): string | null {
+  if (typeof reason !== 'string') return null;
+  const trimmed = reason.trim();
+  return SAFE_ROUTE_CHANGE_REASON.test(trimmed) ? trimmed : null;
+}
+
+export function runtimeRouteEndpointsEqual(
+  a: SessionRuntimeRouteEndpoint,
+  b: SessionRuntimeRouteEndpoint,
+): boolean {
+  return (
+    a.agentKind === b.agentKind &&
+    (a.model ?? null) === (b.model ?? null) &&
+    (a.providerId ?? null) === (b.providerId ?? null) &&
+    (a.agentDeviceId ?? null) === (b.agentDeviceId ?? null)
+  );
+}
+
 export interface SessionRuntimeProfile {
   agentDeviceId?: string | null;
   agentKind: AgentKind;
@@ -21,15 +73,17 @@ export interface SessionRuntimeProfile {
   fastMode: boolean | 'ultrafast';
 }
 
+export type FallbackRouteProfile = (SessionRuntimeProfile | (Omit<SessionRuntimeProfile, 'agentKind'> & { agentKind: 'acp' })) & {
+  accountId?: string;
+};
+type FallbackRouteIdentity = Pick<FallbackRouteProfile, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
+
 export interface PendingSessionRuntimeMutation {
   generation: number;
   source: SessionRuntimeMutationSource;
   profile: SessionRuntimeProfile;
-  /**
-   * Pi-only：该选择的思考开关意图（renderer 记忆，缺省开）。settle 重放时随
-   * selection 一并应用；不落 DB（会随 runtimePending 投影带出，renderer 不消费）。
-   */
   thinking?: boolean;
+  routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
 }
 
 export interface SessionRuntimeControlSnapshot {
@@ -38,29 +92,39 @@ export interface SessionRuntimeControlSnapshot {
   pending: PendingSessionRuntimeMutation | null;
   fallbackHop: number;
   visitedRoutes: string[];
+  coolingRoutes: string[];
+  lastRouteChange: SessionRuntimeRouteChange | null;
 }
 
-/** Startup-only projection; persisted preferences and native-history identity stay on the row. */
-export function getSessionRuntimeStartOverride(sessionId: string, agentKind: AgentKind, agentDeviceId?: string | null) {
-  const profile = getSessionRuntimeControlSnapshot(sessionId).effectiveOverride;
-  if (!profile || profile.agentKind !== agentKind
-    || (profile.agentDeviceId ?? null) !== (agentDeviceId ?? null)) return {};
+export const FAILED_ROUTE_COOLDOWN_MS = 10 * 60_000;
+
+function runtimeOverrideForDevice(profile: SessionRuntimeProfile | null, agentDeviceId?: string | null) {
+  return profile && (profile.agentDeviceId ?? null) === (agentDeviceId ?? null) ? profile : null;
+}
+
+function runtimeOverrideForStart(sessionId: string, agentKind: EngineKind, agentDeviceId?: string | null) {
+  const profile = runtimeOverrideForDevice(getSessionRuntimeControlSnapshot(sessionId).effectiveOverride, agentDeviceId);
+  return profile?.agentKind === agentKind ? profile : null;
+}
+
+export function getSessionRuntimeStartOverride(sessionId: string, agentKind: EngineKind, agentDeviceId?: string | null) {
+  const profile = runtimeOverrideForStart(sessionId, agentKind, agentDeviceId);
+  if (!profile) return {};
   return { model: profile.model, providerId: profile.providerId,
     effort: profile.effort ?? undefined, fastMode: profile.fastMode };
 }
 
-/** Shared by full session reads and route-change pushes; all axes come from one profile. */
 export function projectSessionRuntimeControl(
   sessionId: string,
   baseline: SessionRuntimeProfile,
+  agentDeviceId = baseline.agentDeviceId,
 ): Partial<RendererSession> {
   const control = getSessionRuntimeControlSnapshot(sessionId);
-  const effective = control.effectiveOverride ?? baseline;
+  const effective = runtimeOverrideForDevice(control.effectiveOverride, agentDeviceId) ?? baseline;
   return {
     agentKind: makerToDbAgentKind(effective.agentKind),
     model: effective.model,
     providerId: effective.providerId,
-    // The legacy wire axis is string-compatible; the profile preserves null.
     effort: effective.effort ?? '',
     fastMode: effective.fastMode,
     runtimeGeneration: control.generation,
@@ -68,6 +132,7 @@ export function projectSessionRuntimeControl(
     runtimeEffective: effective,
     runtimePending: control.pending,
     runtimeBaselineRecoveryPending: false,
+    ...(control.lastRouteChange ? { runtimeLastRouteChange: control.lastRouteChange } : {}),
   };
 }
 
@@ -100,15 +165,15 @@ interface SessionRuntimeControlState {
   pendingRouteExplicit: boolean;
   fallbackHop: number;
   visitedRoutes: Set<string>;
+  failedRoutes: Map<string, number>;
+  lastRouteChange: SessionRuntimeRouteChange | null;
 }
 
 const states = new Map<string, SessionRuntimeControlState>();
 let ownerEpoch = 0;
 
-function routeKey(
-  profile: Pick<SessionRuntimeProfile, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId'>,
-): string {
-  return `${profile.agentKind}\u0000${profile.providerId ?? ''}\u0000${profile.model}${modelRouteLocationKey(profile.agentDeviceId)}`;
+function routeKey(profile: FallbackRouteIdentity): string {
+  return modelGroupCandidateKey({ ...profile, providerId: profile.providerId ?? '' });
 }
 
 function stateFor(sessionId: string): SessionRuntimeControlState {
@@ -121,23 +186,67 @@ function stateFor(sessionId: string): SessionRuntimeControlState {
       pendingRouteExplicit: true,
       fallbackHop: 0,
       visitedRoutes: new Set(),
+      failedRoutes: new Map(),
+      lastRouteChange: null,
     };
     states.set(sessionId, state);
   }
   return state;
 }
 
+export function recordSessionRuntimeRouteChange(
+  sessionId: string,
+  change: {
+    at?: string;
+    by: SessionRuntimeRouteChangeActor;
+    reason?: string | null;
+    from: SessionRuntimeRouteEndpoint;
+    to: SessionRuntimeRouteEndpoint;
+  },
+  options?: { force?: boolean },
+): SessionRuntimeRouteChange | null {
+  const from: SessionRuntimeRouteEndpoint = {
+    agentKind: change.from.agentKind,
+    model: change.from.model ?? null,
+    providerId: change.from.providerId ?? null,
+    agentDeviceId: change.from.agentDeviceId ?? null,
+  };
+  const to: SessionRuntimeRouteEndpoint = {
+    agentKind: change.to.agentKind,
+    model: change.to.model ?? null,
+    providerId: change.to.providerId ?? null,
+    agentDeviceId: change.to.agentDeviceId ?? null,
+  };
+  if (!options?.force && runtimeRouteEndpointsEqual(from, to)) return null;
+  const recorded: SessionRuntimeRouteChange = {
+    at: change.at ?? new Date().toISOString(),
+    by: change.by,
+    reason: sanitizeRouteChangeReason(change.reason),
+    from,
+    to,
+  };
+  stateFor(sessionId).lastRouteChange = recorded;
+  return recorded;
+}
+
+export function getSessionRuntimeGeneration(sessionId: string): number {
+  return states.get(sessionId)?.generation ?? 0;
+}
+
 export function sessionRuntimeGenerationMatches(
   sessionId: string,
   expectedGeneration: number | undefined,
 ): boolean {
-  return expectedGeneration === undefined || (states.get(sessionId)?.generation ?? 0) === expectedGeneration;
+  return expectedGeneration === undefined || getSessionRuntimeGeneration(sessionId) === expectedGeneration;
 }
 
-export function recordUserSessionRuntimeMutation(sessionId: string): number {
+export function recordUserSessionRuntimeMutation(
+  sessionId: string,
+  options?: { preserveEffective?: boolean },
+): number {
   const state = stateFor(sessionId);
   state.generation += 1;
-  state.effectiveOverride = null;
+  if (!options?.preserveEffective) state.effectiveOverride = null;
   state.pending = null;
   state.pendingRouteExplicit = true;
   state.fallbackHop = 0;
@@ -145,13 +254,17 @@ export function recordUserSessionRuntimeMutation(sessionId: string): number {
   return state.generation;
 }
 
-/** Account handoff changes only the admitted source, preserving temporary model/axis intent. */
 export function remapSessionRuntimeProvider(params: {
   sessionId: string;
   fromProviderId: string;
   toProviderId: string;
   expectedOwnerEpoch: string;
   expectedGeneration: number;
+  recordRouteChange?: {
+    agentKind: EngineKind;
+    model: string | null;
+    agentDeviceId: string | null;
+  };
 }): number | null {
   if (!sessionRuntimeControlOwnerEpochMatches(params.expectedOwnerEpoch)) return null;
   const existing = states.get(params.sessionId);
@@ -159,7 +272,6 @@ export function remapSessionRuntimeProvider(params: {
   if (generation !== params.expectedGeneration) return null;
   const state = existing ?? stateFor(params.sessionId);
   const effective = state.effectiveOverride;
-  // The admitted route changed even without an override; fence every old Agent snapshot.
   state.generation += 1;
   if (effective?.providerId === params.fromProviderId)
     state.effectiveOverride = { ...effective, providerId: params.toProviderId };
@@ -168,14 +280,27 @@ export function remapSessionRuntimeProvider(params: {
       profile: effective?.providerId === params.fromProviderId && routeKey(state.pending.profile) === routeKey(effective)
         ? { ...state.pending.profile, providerId: params.toProviderId } : state.pending.profile };
   }
+  if (params.recordRouteChange && params.fromProviderId !== params.toProviderId) {
+    recordSessionRuntimeRouteChange(params.sessionId, {
+      by: 'provider-group',
+      reason: 'provider-remap',
+      from: {
+        agentKind: params.recordRouteChange.agentKind,
+        model: params.recordRouteChange.model,
+        providerId: params.fromProviderId,
+        agentDeviceId: params.recordRouteChange.agentDeviceId,
+      },
+      to: {
+        agentKind: params.recordRouteChange.agentKind,
+        model: params.recordRouteChange.model,
+        providerId: params.toProviderId,
+        agentDeviceId: params.recordRouteChange.agentDeviceId,
+      },
+    });
+  }
   return state.generation;
 }
 
-/**
- * Persistence failed after the live Session had already switched, and the
- * compensating close could not retire it. Keep that unavoidable live profile
- * explicit so readers and CAS do not continue from the stale DB baseline.
- */
 export function recordRecoveredSessionRuntimeMutation(
   sessionId: string,
   profile: SessionRuntimeProfile,
@@ -190,11 +315,6 @@ export function recordRecoveredSessionRuntimeMutation(
   return state.generation;
 }
 
-/**
- * A user axis RPC reached the live Session but its baseline persistence and
- * compensating close both failed. Keep the observed live profile explicit while
- * preserving any earlier accepted deferred route.
- */
 export function recordRecoveredSessionRuntimeAxisMutation(
   sessionId: string,
   profile: SessionRuntimeProfile,
@@ -231,10 +351,6 @@ export function recordUserSessionRuntimeAxisMutation(
   return state.generation;
 }
 
-/**
- * Agent axis-only patches share the CAS/generation contract with model changes,
- * but must not route, persist a baseline, or cancel an already accepted route.
- */
 export function acceptSessionRuntimeAxisMutation(params: {
   sessionId: string;
   source: SessionRuntimeMutationSource;
@@ -258,17 +374,11 @@ export function acceptSessionRuntimeAxisMutation(params: {
   return state.generation;
 }
 
-/**
- * A busy task must leave its current turn untouched. Queue an Agent axis-only
- * patch at the same boundary as route changes, preserving any route that was
- * already accepted for that boundary and leaving the effective profile intact.
- */
 export function deferSessionRuntimeAxisMutation(params: {
   sessionId: string;
   source: SessionRuntimeMutationSource;
   effectiveProfile: SessionRuntimeProfile;
   pendingPatch: SessionRuntimeAxisPatch;
-  /** Pi-only：延期期间也要记住目标模型的思考开关意图（结算重放时用）。 */
   thinking?: boolean;
 }): number {
   const state = stateFor(params.sessionId);
@@ -319,19 +429,16 @@ export function resolveCompatibleSessionRuntimeAxisPatch(params: {
 
 export function acceptSessionRuntimeMutation(params: {
   sessionId: string;
-  source: SessionRuntimeMutationSource;
-  profile: SessionRuntimeProfile;
-  previousProfile?: SessionRuntimeProfile;
-  deferred: boolean;
+  previousProfile?: FallbackRouteProfile;
   thinking?: boolean;
-}): number {
+  routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
+} & (
+  | { source: SessionRuntimeMutationSource; profile: SessionRuntimeProfile; deferred: boolean }
+  | { source: 'fallback'; profile: FallbackRouteProfile; deferred: false }
+)): number {
   const state = stateFor(params.sessionId);
   const previousPending = state.pending;
   state.generation += 1;
-  // 延期替换时若本次没算出意图（undefined），且仍指向**同一个目标**（model 与
-  // provider 都相同），继承上一份 pending：一次「无法判定」的点击不该把用户刚
-  // 表达过的思考开关悄悄清掉。换到别的模型时不继承——旧模型的开关不适用，
-  // 否则 A 的 off 会串给 B；false / true 是明确意图，永远以本次为准。
   const samePendingTarget =
     previousPending != null &&
     previousPending.profile.model === params.profile.model &&
@@ -339,18 +446,29 @@ export function acceptSessionRuntimeMutation(params: {
   const acceptedThinking =
     params.thinking ??
     (params.deferred && samePendingTarget ? previousPending?.thinking : undefined);
-  const accepted: PendingSessionRuntimeMutation = {
-    generation: state.generation,
-    source: params.source,
-    profile: params.profile,
-    ...(acceptedThinking !== undefined ? { thinking: acceptedThinking } : {}),
-  };
+  let accepted: PendingSessionRuntimeMutation | null = null;
+  const candidate: FallbackRouteProfile = params.profile;
+  if (candidate.agentKind !== 'acp') {
+    const { accountId: _accountId, ...profile } = candidate;
+    accepted = {
+      generation: state.generation,
+      source: params.source,
+      profile,
+      ...(acceptedThinking !== undefined ? { thinking: acceptedThinking } : {}),
+      ...(params.deferred && params.routeChangeAttribution
+        ? { routeChangeAttribution: params.routeChangeAttribution }
+        : {}),
+    };
+  }
   state.pending = params.deferred ? accepted : null;
   state.pendingRouteExplicit = true;
-  if (!params.deferred) state.effectiveOverride = params.profile;
+  if (!params.deferred) state.effectiveOverride = accepted?.profile ?? null;
   if (params.source === 'fallback') {
     state.fallbackHop += 1;
-    if (params.previousProfile) state.visitedRoutes.add(routeKey(params.previousProfile));
+    if (params.previousProfile) {
+      state.visitedRoutes.add(routeKey(params.previousProfile));
+      state.failedRoutes.set(routeKey(params.previousProfile), Date.now());
+    }
     state.visitedRoutes.add(routeKey(params.profile));
   } else {
     state.fallbackHop = 0;
@@ -359,14 +477,19 @@ export function acceptSessionRuntimeMutation(params: {
   return state.generation;
 }
 
+export function startSessionRuntimeFallbackTurn(sessionId: string): void {
+  states.get(sessionId)?.visitedRoutes.clear();
+}
+
 export function recordFailedSessionRuntimeFallbackCandidate(
   sessionId: string,
   expectedGeneration: number,
-  profile: SessionRuntimeProfile,
+  profile: FallbackRouteIdentity,
 ): boolean {
   const state = stateFor(sessionId);
   if (state.generation !== expectedGeneration) return false;
   state.visitedRoutes.add(routeKey(profile));
+  state.failedRoutes.set(routeKey(profile), Date.now());
   return true;
 }
 
@@ -413,6 +536,21 @@ export function getPendingSessionRuntimeMutation(
   return states.get(sessionId)?.pending ?? null;
 }
 
+export function applySessionRuntimeOverrideForStart(
+  o: { id?: string; agentKind: EngineKind; agentDeviceId?: string | null; model?: string; providerId?: string | null; effort?: Effort; fastMode?: boolean | 'ultrafast' },
+  groupDecidesSource: boolean,
+): SessionRuntimeProfile | null {
+  const runtimeOverride =
+    typeof o.id === 'string' ? runtimeOverrideForStart(o.id, o.agentKind, o.agentDeviceId) : null;
+  if (runtimeOverride) {
+    o.model = runtimeOverride.model;
+    if (!groupDecidesSource) o.providerId = runtimeOverride.providerId;
+    o.effort = runtimeOverride.effort ?? undefined;
+    o.fastMode = runtimeOverride.fastMode;
+  }
+  return runtimeOverride;
+}
+
 export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRuntimeControlSnapshot {
   const state = states.get(sessionId);
   if (!state) {
@@ -422,7 +560,13 @@ export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRunt
       pending: null,
       fallbackHop: 0,
       visitedRoutes: [],
+      coolingRoutes: [],
+      lastRouteChange: null,
     };
+  }
+  const now = Date.now();
+  for (const [key, at] of state.failedRoutes) {
+    if (now - at >= FAILED_ROUTE_COOLDOWN_MS) state.failedRoutes.delete(key);
   }
   return {
     generation: state.generation,
@@ -430,6 +574,8 @@ export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRunt
     pending: state.pending,
     fallbackHop: state.fallbackHop,
     visitedRoutes: [...state.visitedRoutes],
+    coolingRoutes: [...state.failedRoutes.keys()],
+    lastRouteChange: state.lastRouteChange,
   };
 }
 
@@ -437,9 +583,20 @@ export function clearSessionRuntimeControlState(sessionId: string): void {
   states.delete(sessionId);
 }
 
+export function clearSessionRuntimeRouteChange(sessionId: string): void {
+  const state = states.get(sessionId);
+  if (state) state.lastRouteChange = null;
+}
+
 export function clearAllSessionRuntimeControlStates(): void {
   ownerEpoch += 1;
   states.clear();
+}
+
+export function clearOwnerScopedSessionRuntimeSelection(): void {
+  clearAllSessionProviders();
+  clearAllSessionRuntimeAxes();
+  clearAllSessionRuntimeControlStates();
 }
 
 export function captureSessionRuntimeControlOwnerEpoch(): string {
@@ -479,7 +636,6 @@ export function resolveCompatibleSessionRuntimeEffort(
   );
 }
 
-/** A cleared fixed-effort axis must not revive the NOT NULL row's historical rank. */
 export function resolveSessionRuntimeRefreshEffort(params: {
   model: CatalogModel | null;
   storedEffort: Effort | null;
@@ -537,11 +693,6 @@ export function pickSessionRuntimeFallback(params: {
   const currentModel = currentProvider?.models[params.current.agentKind]?.find(
     (model) => model.id === params.current.model,
   );
-  // Model names do not establish wire compatibility. In particular, a completed
-  // web_search_call may be serializable by a bridge while the next native search
-  // remains unsupported. Generic fallback has no task/request capability proof,
-  // so keep Codex on its current transport instead of silently introducing a bridge.
-  // Explicit model routes override provider defaults in the actual Codex route.
   const effectiveWireProtocol = (provider: ProviderView, model: CatalogModel): string =>
     model.route?.wireProtocol ??
     resolveCodexCompatibilityWireProtocol(provider, params.current.agentKind, model) ??

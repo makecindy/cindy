@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -7,7 +7,6 @@ import {
 import type { RemoteSession } from "@/session/types";
 import { PluginTaskPickerView } from "./PluginTaskPickerView";
 
-/** Host task chooser. Its list is never exposed to plugin JavaScript or cindy.tasks. */
 export function PluginTaskPicker({
   deviceId,
   visible,
@@ -19,7 +18,7 @@ export function PluginTaskPicker({
   onClose(): void;
   onSelect(sessionId: string): void;
 }) {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<RemoteSession[]>([]);
   const [loading, setLoading] = useState(false),

@@ -6,6 +6,7 @@ import { buildUserProvider, type Provider } from '@cindy/model-providers';
 import { createCustomImageChannel, registerCustomImageChannels } from '../customImageChannel.js';
 import { pruneDynamicImageChannels } from '../byokImageChannel.js';
 import { ImageChannelRegistry } from '../imageChannelRegistry.js';
+import { customMediaAgents, customMediaGuideProtocol, resolveCustomMediaConnection, mediaGuideModel, mediaGuideScope, mediaGuideTarget } from '../customMediaConnection.js';
 
 const MODEL = 'team/gpt-image-2.5-sunburst';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -83,6 +84,125 @@ function harness(initial = provider()) {
 }
 
 describe('standalone custom OpenAI Images', () => {
+  it.each(['openai', 'gemini', 'xai', 'codex-account'])('resolves the native %s Guide target without a chat declaration', (id) => {
+    const native = { id, source: id === 'codex-account' ? 'user' : 'builtin',
+      auth: { method: 'oauth', native: 'codex' }, models: {}, routing: {},
+      imageModels: [{ id: MODEL, name: 'Image' }] } as unknown as Provider;
+    const target = { providerId: id, agent: 'codex' as const, modelId: MODEL };
+    expect(mediaGuideModel(native, target)).toMatchObject({ mode: 'image_generation' });
+    expect(mediaGuideScope(native, target)).toEqual(expect.any(String));
+    expect(mediaGuideTarget(native, target)).toEqual({ ...target, agent: 'pi' });
+    expect(mediaGuideScope({ ...native, id: 'xd' }, { ...target, providerId: 'xd' })).toBeNull();
+    const relay = provider();
+    const custom = { providerId: relay.id, agent: 'pi' as const, modelId: MODEL };
+    expect(mediaGuideTarget(relay, custom)).toBe(custom);
+    expect(mediaGuideScope(relay, custom)).not.toBe(mediaGuideScope(relay, { ...custom, agent: 'codex' }));
+  });
+  it.each(['image_generation', 'video_generation'] as const)('discovers each declared %s protocol with multiple owners', (mode) => {
+    const source = buildUserProvider({
+      id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
+      runtimes: Object.fromEntries(['pi', 'codex'].map(agent => [agent, {
+        baseUrl: `https://${agent}.example.invalid/v1`,
+        ...(mode === 'image_generation' ? { imageApi: 'openai-images' } : { videoApi: 'openai-videos' }),
+        models: [{ id: MODEL, name: 'Media', mode }],
+      }])),
+    });
+    expect((mode === 'image_generation' ? source.imageModels : source.videoModels)?.[0]?.sourceAgent).toBeUndefined();
+    for (const agent of ['pi', 'codex'] as const) {
+      expect(customMediaGuideProtocol(source, MODEL, agent)).toBe(mode === 'image_generation' ? 'openai' : 'openai-videos');
+    }
+  });
+
+  it.each([
+    ['xai-videos', 'pi'], ['xai-videos', 'codex'],
+    ['minimax-videos', 'pi'], ['minimax-videos', 'codex'],
+    ['openai-videos', 'pi'], ['openai-videos', 'codex'],
+  ] as const)('resolves the selected %s video runtime %s with its existing API base', (videoApi, agent) => {
+    const source = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
+      runtimes: Object.fromEntries(['pi', 'codex'].map(runtime => [runtime, {
+        baseUrl: `https://${runtime}.example.invalid`, videoApi,
+        models: [{ id: MODEL, name: 'Video', mode: 'video_generation' }],
+      }])),
+    });
+    expect(source.videoModels?.[0]?.sourceAgent).toBeUndefined();
+    const readApiKey = vi.fn(runtime => `${runtime}-only-key`);
+    const connection = resolveCustomMediaConnection({ getProvider: () => source, readApiKey,
+      isOwnerBoundaryPending: () => false }, MODEL, 'video', { agent });
+    expect(connection).toMatchObject({ agent, videoApi,
+      baseUrl: `https://${agent}.example.invalid${videoApi === 'minimax-videos' ? '' : '/v1'}`,
+      headers: { authorization: `Bearer ${agent}-only-key` },
+    });
+    expect(readApiKey).toHaveBeenCalledExactlyOnceWith(agent);
+  });
+
+  it.each([
+    ['image_generation', 'image.generate', 'image.edit', 'image'],
+    ['video_generation', 'video.generate', 'video.image_to_video', 'video'],
+  ] as const)('filters %s sources before choosing a default for image input', (mode, generate, edit, output) => {
+    const source = buildUserProvider({
+      id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
+      runtimes: {
+        pi: { baseUrl: 'https://pi.example.invalid/v1',
+          ...(mode === 'image_generation' ? { imageApi: 'openai-images' as const } : { videoApi: 'openai-videos' as const }),
+          models: [{ id: MODEL, name: 'Text only', mode, modalities: { input: ['text'], output: [output] } }] },
+        codex: { baseUrl: 'https://codex.example.invalid/v1',
+          models: [{ id: MODEL, name: 'Image input', mode, modalities: { input: ['text', 'image'], output: [output] } }] },
+      },
+    });
+    const model = (mode === 'image_generation' ? source.imageModels : source.videoModels)![0]!;
+    expect(model.sourceAgent).toBe('pi');
+    expect(customMediaAgents(source, model, [generate])).toEqual(expect.arrayContaining(['pi', 'codex']));
+    expect(customMediaAgents(source, model, [edit])).toEqual(['codex']);
+    expect(customMediaAgents(source, model, [generate, edit])).toEqual(['codex']);
+    source.models.codex![0]!.disabled = true;
+    expect(customMediaAgents(source, model, [edit])).toEqual([]);
+  });
+
+  it('resolves the exact declared runtime for a Guide without altering its API base', () => {
+    const source = provider('https://relay.example.invalid/custom/api');
+    delete source.routing.pi!.imageApi;
+    const readApiKey = vi.fn(() => 'test-owned-key');
+    const options = { getProvider: () => source, readApiKey, isOwnerBoundaryPending: () => false };
+    const connection = resolveCustomMediaConnection(options, MODEL, 'image', { guideDriven: true, agent: 'pi' });
+    expect(connection).toMatchObject({ agent: 'pi', baseUrl: 'https://relay.example.invalid/custom/api', headers: { authorization: 'Bearer test-owned-key' } });
+    expect(readApiKey).toHaveBeenCalledExactlyOnceWith('pi');
+    expect(resolveCustomMediaConnection(options, MODEL, 'image', { guideDriven: true, agent: 'codex' })).toBeNull();
+    expect(readApiKey).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['', 'google-generative-ai', 'gemini', { 'x-goog-api-key': 'fake-key' }],
+    ['/openai', 'openai-chat', 'openai', { authorization: 'Bearer fake-key' }],
+  ] as const)('uses the correct Guide and auth for the Google /v1beta%s model route', (suffix, wireProtocol, protocol, auth) => {
+    const root = 'https://generativelanguage.googleapis.com/v1beta';
+    const modelId = 'gemini-3.1-flash-image';
+    const source = provider(`${root}/openai`);
+    Object.assign(source.models.pi![0]!, { id: modelId, route: { baseUrl: `${root}${suffix}`, wireProtocol } });
+    expect(customMediaGuideProtocol(source, modelId, 'pi')).toBe(protocol);
+    const connection = resolveCustomMediaConnection({
+      getProvider: () => source, readApiKey: () => 'fake-key', isOwnerBoundaryPending: () => false,
+    }, modelId, 'image', { guideDriven: true, agent: 'pi' });
+    expect(connection?.baseUrl).toBe(`${root}${suffix}`);
+    expect(connection?.headers).toEqual({ 'x-team': 'drawing', ...auth });
+  });
+
+  it.each([
+    ['runtime', 'google-generative-ai', 'x-goog-api-key'],
+    ['model', 'google-generative-ai', 'x-goog-api-key'],
+    ['model', 'anthropic-messages', 'x-api-key'],
+    ['headers', 'openai-chat', 'x-goog-api-key'],
+  ] as const)('reuses the selected connection authentication from %s (%s)', (level, protocol, header) => {
+    const source = provider('https://relay.example.invalid/custom/api');
+    delete source.routing.pi!.imageApi;
+    if (level === 'runtime') source.routing.pi!.wireProtocol = protocol;
+    if (level === 'model') source.models.pi![0]!.route = { baseUrl: source.routing.pi!.upstream, wireProtocol: protocol };
+    if (level === 'headers') source.routing.pi!.headerOverride = { [header]: 'stale-configured-key' };
+    const readApiKey = vi.fn(() => 'test-selected-key');
+    const connection = resolveCustomMediaConnection({ getProvider: () => source, readApiKey,
+      isOwnerBoundaryPending: () => false }, MODEL, 'image', { guideDriven: true, agent: 'pi' });
+    expect(connection?.headers[header]).toBe('test-selected-key');
+    expect(readApiKey).toHaveBeenCalledExactlyOnceWith('pi');
+  });
   it('keeps URL-capable custom sources in Core but out of the legacy image channel', () => {
     const h = harness();
     const registry = new ImageChannelRegistry();
@@ -105,8 +225,6 @@ describe('standalone custom OpenAI Images', () => {
     const h = harness(source);
     expect(source.imageModels?.[0]?.sourceAgent).toBe('pi');
     expect(h.channel.isModelReady?.(MODEL)).toBe(true);
-    // #8673 / unit: the configured Images connection must also retain native
-    // options; the existing duplicate-model case covers its credential binding.
     await h.channel.generateImage({ model: MODEL, prompt: 'red circle', nativeParameters: { output_compression: 0 } });
     expect(h.fetchImplementation.mock.calls[0]?.[0]).toBe('https://images.example.invalid/v1/images/generations');
     expect(JSON.parse(String(h.fetchImplementation.mock.calls[0]?.[1]?.body)).output_compression).toBe(0);
@@ -124,6 +242,16 @@ describe('standalone custom OpenAI Images', () => {
     const h = harness(source);
     expect(h.channel.isModelReady?.(MODEL)).toBe(false);
     expect(h.readApiKey).not.toHaveBeenCalled();
+  });
+
+  it('anchors the generated image to the endpoint that handled the POST', async () => {
+    const h = harness();
+    h.fetchImplementation.mockImplementationOnce(async () => {
+      h.setProvider(provider('https://changed.example.invalid/v1'));
+      return Response.json({ data: [{ url: '/media/gen/example.png?sig=opaque' }] });
+    });
+    const result = await h.channel.generateImage({ model: MODEL, prompt: 'red circle' });
+    expect(result.data[0]?.url).toBe('https://relay.example.invalid/media/gen/example.png?sig=opaque');
   });
 
   it('bounds custom response bytes before JSON parsing', async () => {
@@ -175,13 +303,15 @@ describe('standalone custom OpenAI Images', () => {
     folders.push(folder);
     const imagePath = path.join(folder, 'reference.png');
     await fs.writeFile(imagePath, PNG);
-    await h.channel.editImage({
+    h.fetchImplementation.mockResolvedValueOnce(Response.json({ data: [{ url: '/media/gen/example.png' }] }));
+    const result = await h.channel.editImage({
       model: MODEL,
       prompt: 'blue circle',
       imagePaths: [imagePath],
       aspectRatio: '3:2',
       quality: 'max',
     });
+    expect(result.data[0]?.url).toBe('https://relay.example.invalid/media/gen/example.png');
     const [url, init] = h.fetchImplementation.mock.calls[0]!;
     expect(url).toBe('https://relay.example.invalid/proxy/v1/images/edits');
     expect(init?.headers).not.toHaveProperty('Content-Type');

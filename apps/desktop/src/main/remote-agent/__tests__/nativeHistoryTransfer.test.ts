@@ -41,6 +41,25 @@ describe('native history transfer', () => {
     expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
   });
 
+  it('allows the original owner to release a cancelled export while guarding every read', async () => {
+    const h = setup();
+    await fs.writeFile(h.sourceFile, h.bytes);
+    let owner = 1;
+    const stop = new AbortController();
+    const assertOwner = () => { if (owner !== 1) throw new Error('owner changed'); };
+    const assertCurrent = () => { assertOwner(); stop.signal.throwIfAborted(); };
+    const { id } = await h.source('scope', { action: 'export', kind: 'codex', nativeId }, root, assertCurrent,
+      undefined, assertOwner) as { id: string };
+    stop.abort(new Error('cancelled'));
+    await expect(h.source('scope', { action: 'read', id, offset: 0 }, root, assertOwner)).rejects.toThrow('cancelled');
+    owner++;
+    await expect(h.source('scope', { action: 'release', id }, root, () => {})).rejects.toThrow('owner changed');
+    owner = 1;
+    await h.source('scope', { action: 'release', id }, root, assertOwner);
+    expect(await fs.readdir(path.join(root, 'source-staging'))).toEqual([]);
+    expect(await fs.readFile(h.sourceFile)).toEqual(h.bytes);
+  });
+
   it('does not publish partial or corrupted history', async () => {
     const h = setup(Buffer.from('original'));
     const { id } = await h.target('scope', { action: 'import', manifest: h.manifest }, root, () => {}) as { id: string };
@@ -49,6 +68,33 @@ describe('native history transfer', () => {
     await h.target('scope', { action: 'write', id, offset: 0, data: Buffer.from('corrupt!').toString('base64') }, root, () => {});
     await expect(h.target('scope', { action: 'restore', id }, root, () => {})).rejects.toThrow('NATIVE_HISTORY_INCOMPLETE');
     expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it('negotiates only the verified tail and refuses a Pi file that started the next turn', async () => {
+    const h = setup();
+    const first = '{"type":"session"}\n';
+    const assistant = JSON.stringify({
+      type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'settled' }] },
+    }) + '\n';
+    const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+    const options = { assistantSha256: sha256('settled'), assertUnchanged: () => {} };
+    const exportCommand = { action: 'export', kind: 'pi', nativeId: '/session.jsonl' };
+    await fs.writeFile(h.sourceFile, first + assistant);
+    const valid = await h.source('scope', exportCommand, root, () => {}, {
+      ...options, prefix: { bytes: first.length, sha256: sha256(first) },
+    }) as { id: string; offset: number };
+    expect(valid.offset).toBe(first.length);
+    expect(await h.source('scope', { action: 'read', id: valid.id, offset: valid.offset }, root, () => {}))
+      .toEqual({ data: Buffer.from(assistant).toString('base64') });
+    await h.source('scope', { action: 'release', id: valid.id }, root, () => {});
+    const changed = await h.source('scope', exportCommand, root, () => {}, {
+      ...options, prefix: { bytes: first.length, sha256: sha256('different prefix') },
+    }) as { id: string; offset: number };
+    expect(changed.offset).toBe(0);
+    await h.source('scope', { action: 'release', id: changed.id }, root, () => {});
+    await fs.appendFile(h.sourceFile, '{"type":"message","message":{"role":"user"}}\n');
+    await expect(h.source('scope', exportCommand, root, () => {}, options))
+      .rejects.toThrow('NATIVE_HISTORY_INCOMPLETE');
   });
 
   it('counts exports still being created and releases capacity after failed creation', async () => {

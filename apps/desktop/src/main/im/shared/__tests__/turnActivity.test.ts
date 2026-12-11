@@ -1,27 +1,31 @@
-/** Live work preview parity and replay-safety tests for remote channels. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { markdownToTelegramHtml } from '@cindy/im';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import {
+  applyPlanTerminalSnapshot,
   applyStatusTokenRate,
+  applyToolResultToActivity,
   buildActivityRecord,
+  buildPlanSnapshot,
   clearRunningIndicators,
   createTurnActivity,
   formatThinkingStep,
   formatToolStep,
   markActivityWriting,
   MAX_RECORD_STEPS,
+  MAX_VISIBLE_PLAN_ITEMS,
   MAX_VISIBLE_STEPS,
   pushThinkingStep,
   pushToolStep,
   renderActivity,
+  seedActivityPlanHistory,
   setActivityNotice,
   setActivityTokenRate,
   setInteractionNotice,
 } from '../turnActivity';
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -132,7 +136,6 @@ describe('rolling window and replay de-duplication', () => {
     expect(setInteractionNotice(activity, '等待授权 · 需要你确认')).toBe(true);
     setActivityNotice(activity, '模型服务繁忙，正在自动重试（1/4）…');
 
-    // 挂起期间 agent 的其它子任务照样吐事件: 瞬态 notice 该被清掉, 等待提示必须留着
     pushThinkingStep(activity, { stage: 'final', blockId: 't1', text: '再查一处引用' });
     pushToolStep(activity, 'Read', { file_path: '/x/bg.ts' }, 'bg-1');
     markActivityWriting(activity);
@@ -140,7 +143,6 @@ describe('rolling window and replay de-duplication', () => {
     expect(activity.interactionNotice).toBe('等待授权 · 需要你确认');
     expect(renderActivity(activity, 3_000)).toContain('> ⏳ 等待授权 · 需要你确认');
 
-    // 只由交互收口显式摘掉; 重复内容不算变化(同 setActivityNotice 的配额语义)
     expect(setInteractionNotice(activity, '等待授权 · 需要你确认')).toBe(false);
     expect(setInteractionNotice(activity, null)).toBe(true);
     expect(renderActivity(activity, 3_000)).not.toContain('等待授权');
@@ -154,6 +156,7 @@ describe('rolling window and replay de-duplication', () => {
     expect(Object.keys(activity).sort()).toEqual([
       'interactionNotice',
       'notice',
+      'plan',
       'recentSteps',
       'startedAt',
       'tokenRate',
@@ -164,10 +167,6 @@ describe('rolling window and replay de-duplication', () => {
   });
 });
 
-// Rule: a finished turn keeps a reviewable record of every step, not just the five
-// rows the running preview shows (the IM final used to drop the process entirely).
-// Production entry: buildActivityRecord, consumed by turnRunner at turn completion.
-// Minimal input: more steps than the preview window, then more than the record cap.
 describe('buildActivityRecord — reviewable record after completion', () => {
   it('lists every step in order, including rows that rolled out of the running preview', () => {
     const activity = createTurnActivity(0);
@@ -224,7 +223,6 @@ describe('renderActivity', () => {
     expect(writingView).toContain('> ✓ 读取 relay.ts');
     expect(writingView).not.toContain('正在书写回复');
 
-    // A later tool becomes current even though earlier progress text exists.
     pushToolStep(activity, 'Bash', { command: 'pnpm test' }, 'test-1');
     expect(renderActivity(activity, 91_000)).toContain('> ▸ 运行测试');
   });
@@ -252,14 +250,17 @@ describe('renderActivity', () => {
     pushToolStep(activity, 'Read', { file_path: '/x/relay.ts' }, 'read-1');
     const speed = { rate: 54.6, average: 50, tokens: 200, elapsedMs: 4_000, streaming: true };
 
+    const measurement = { average: 42, latest: { rate: 42, atMs: 5000, kind: 'request', measuredAt: Date.now() } };
+    applyStatusTokenRate(activity, { tokenSpeed: { ...speed, measurement } });
+    expect(activity.tokenRate).toBe(42);
+    applyStatusTokenRate(activity, { tokenSpeed: { ...speed, measurement: { latest: null, average: null } } });
+    expect(activity.tokenRate).toBeNull();
     expect(applyStatusTokenRate(activity, { tokenSpeed: speed })).toBe(true);
     expect(activity.tokenRate).toBe(55);
-    // 占位帧 / 0 读数 / 非对象: 保留上一个值。
     expect(applyStatusTokenRate(activity, {})).toBe(false);
     expect(applyStatusTokenRate(activity, { tokenSpeed: { ...speed, rate: 0 } })).toBe(false);
     expect(applyStatusTokenRate(activity, null)).toBe(false);
     expect(activity.tokenRate).toBe(55);
-    // 不可靠读数: 隐藏。
     expect(applyStatusTokenRate(activity, { generationReliable: false, tokenSpeed: speed })).toBe(true);
     expect(activity.tokenRate).toBeNull();
 
@@ -280,8 +281,6 @@ describe('renderActivity', () => {
 
 describe('activity notice — 自动重试期间的单行状态', () => {
   it('零工作项时也渲染, 且省掉没有信息量的「0 项」', () => {
-    // 这条是本机制存在的理由: 过载自动重试只发生在零产出的 turn 上, 若此时
-    // renderActivity 仍返回空串, 渠道那条消息在整个退避窗口里一个字都不变。
     const activity = createTurnActivity(0);
     expect(renderActivity(activity, 8_000)).toBe('');
 
@@ -316,9 +315,6 @@ describe('activity notice — 自动重试期间的单行状态', () => {
   });
 
   it('清掉状态行后渲染里不再残留它(终态收口依赖这条)', () => {
-    // handleTurnErrorAsync 在 finalize 前会 setActivityNotice(null)：重试耗尽走到
-    // 终态时，notice 还挂着「正在自动重试」，而 finalize 的正文由 composeStreamingView
-    // 拼出——不清就会在失败说明的正上方永久显示"仍在重试"（review #844 codex P1）。
     const activity = createTurnActivity(0);
     pushToolStep(activity, 'Read', { file_path: '/x/relay.ts' }, 'read-1');
     setActivityNotice(activity, '模型服务繁忙，正在自动重试（4/4）…');
@@ -327,7 +323,6 @@ describe('activity notice — 自动重试期间的单行状态', () => {
     setActivityNotice(activity, null);
     const finalView = renderActivity(activity, 5_000);
     expect(finalView).not.toContain('正在自动重试');
-    // 已完成的工作项照常保留，只有瞬态状态行消失。
     expect(finalView).toContain('读取 relay.ts');
   });
 
@@ -346,7 +341,6 @@ describe('activity notice — 自动重试期间的单行状态', () => {
     setActivityNotice(withText, '模型服务繁忙，正在自动重试（1/4）…');
     markActivityWriting(withText);
     expect(withText.notice).toBeNull();
-    // 正文已在流, 过程区回到"无内容"→ 与旧行为逐字一致(纯文本快答无 chrome)。
     expect(renderActivity(withText, 1_000)).toBe('');
   });
 });
@@ -363,5 +357,192 @@ describe('activity copy follows the UI language', () => {
     pushToolStep(two, 'Read', { file_path: '/repo/b.ts' }, 'b');
     expect(renderActivity(two, 2_000).split('\n')[0]).toMatch(/^⚙️ Working · 2 steps · /);
     expect(buildActivityRecord(two, 2_000)?.title).toMatch(/^Activity log · 2 steps · /);
+  });
+});
+
+describe('task plan progress — distinct styling & full multi-engine lifecycle', () => {
+  it('tracks repeated update_plan snapshots sharing one toolUseId without polluting rolling tool steps', () => {
+    const activity = createTurnActivity(0);
+    expect(
+      pushToolStep(
+        activity,
+        'update_plan',
+        {
+          plan: [
+            { step: '拉取 PerfLab 套件', status: 'completed' },
+            { step: '运行逐户烘焙核对', status: 'in_progress' },
+            { step: '归档快照与真机方案', status: 'pending' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(true);
+    expect(activity.totalSteps).toBe(0);
+    expect(activity.recentSteps).toEqual([]);
+    expect(activity.plan).toEqual([
+      { content: '拉取 PerfLab 套件', status: 'completed' },
+      { content: '运行逐户烘焙核对', status: 'in_progress' },
+      { content: '归档快照与真机方案', status: 'pending' },
+    ]);
+
+    expect(
+      pushToolStep(
+        activity,
+        'update_plan',
+        {
+          plan: [
+            { step: '拉取 PerfLab 套件', status: 'completed' },
+            { step: '运行逐户烘焙核对', status: 'completed' },
+            { step: '归档快照与真机方案', status: 'in_progress' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(true);
+    expect(buildPlanSnapshot(activity)?.title).toBe('2/3 · 归档快照与真机方案');
+  });
+
+  it('renders plan progress distinctly from rolling blockquote activity with a divider, and supports omitting text plan for rich cards', () => {
+    const activity = createTurnActivity(0);
+    pushToolStep(
+      activity,
+      'TodoWrite',
+      {
+        todos: [
+          { content: '拉取 PerfLab 套件', status: 'completed' },
+          { content: '检查 *snapshot* **diff**', status: 'in_progress' },
+          { content: '归档真机方案', status: 'pending' },
+        ],
+      },
+      'todo-1',
+    );
+
+    const planOnly = renderActivity(activity, 5_000);
+    expect(planOnly.split('\n')).toEqual([
+      '**1/3 · 检查 ∗snapshot∗ ∗∗diff∗∗**',
+      '☑ 拉取 PerfLab 套件',
+      '◉ **检查 ∗snapshot∗ ∗∗diff∗∗**',
+      '○ 归档真机方案',
+    ]);
+    expect(planOnly).not.toContain('⚙️ 工作中');
+    expect(renderActivity(activity, 5_000, { includePlan: false })).toBe('');
+
+    pushToolStep(activity, 'Read', { file_path: '/repo/snapshot.json' }, 'read-1');
+    const combined = renderActivity(activity, 12_000);
+    expect(combined.split('\n')).toEqual([
+      '**1/3 · 检查 ∗snapshot∗ ∗∗diff∗∗**',
+      '☑ 拉取 PerfLab 套件',
+      '◉ **检查 ∗snapshot∗ ∗∗diff∗∗**',
+      '○ 归档真机方案',
+      '',
+      '---',
+      '⚙️ 工作中 · 1 项 · 12s',
+      '> ▸ 读取 snapshot.json',
+    ]);
+    expect(renderActivity(activity, 12_000, { includePlan: false }).split('\n')).toEqual([
+      '⚙️ 工作中 · 1 项 · 12s',
+      '> ▸ 读取 snapshot.json',
+    ]);
+  });
+
+  it('keeps Telegram bold rendering intact when plan items include inline code, unpaired backticks, or code fences', () => {
+    const activity = createTurnActivity(0);
+    pushToolStep(
+      activity,
+      'TodoWrite',
+      {
+        todos: [
+          { content: '处理 ```fence``` 与 `unpaired', status: 'completed' },
+          { content: '运行 `pnpm test` 并核对 **diff**', status: 'in_progress' },
+          { content: '清理 `tmp` 缓存', status: 'pending' },
+        ],
+      },
+      'todo-md',
+    );
+    const md = renderActivity(activity, 3_000);
+    expect(md).not.toContain('```');
+    const { html } = markdownToTelegramHtml(md);
+    expect(html).toContain('<b>1/3 · 运行 \'pnpm test\' 并核对 ∗∗diff∗∗</b>');
+    expect(html).toContain('◉ <b>运行 \'pnpm test\' 并核对 ∗∗diff∗∗</b>');
+    expect(html).not.toContain('**');
+  });
+
+  it('windows long plans around the active item with localized omission hints', () => {
+    const activity = createTurnActivity(0);
+    const total = MAX_VISIBLE_PLAN_ITEMS + 4;
+    const plan = Array.from({ length: total }, (_, index) => ({
+      step: `步骤 ${index + 1}`,
+      status: index < 5 ? 'completed' : index === 5 ? 'in_progress' : 'pending',
+    }));
+    pushToolStep(activity, 'update_plan', { plan }, 'plan:long');
+
+    const snapshot = buildPlanSnapshot(activity);
+    expect(snapshot?.title).toBe(`5/${total} · 步骤 6`);
+    expect(snapshot?.items).toHaveLength(MAX_VISIBLE_PLAN_ITEMS);
+    expect(snapshot?.omittedBefore).toBe(3);
+    expect(snapshot?.omittedBeforeLabel).toBe('… 前面还有 3 项');
+    expect(snapshot?.omittedAfter).toBe(1);
+    expect(snapshot?.omittedAfterLabel).toBe('… 后面还有 1 项');
+    expect(snapshot?.items[0]?.content).toBe('步骤 4');
+    expect(snapshot?.items.at(-1)?.content).toBe('步骤 11');
+  });
+
+  it('names the first pending step in the header when no item is in progress', () => {
+    const activity = createTurnActivity(0);
+    pushToolStep(
+      activity,
+      'update_plan',
+      {
+        plan: [
+          { step: '已完成步骤', status: 'completed' },
+          { step: '下一条待执行', status: 'pending' },
+          { step: '更后面的步骤', status: 'pending' },
+        ],
+      },
+      'plan:no-active',
+    );
+
+    const snapshot = buildPlanSnapshot(activity);
+    expect(snapshot?.title).toBe('1/3 · 下一条待执行');
+    expect(snapshot?.items[0]?.content).toBe('已完成步骤');
+  });
+
+  it('attaches the plan to buildActivityRecord both with and without regular tool steps', () => {
+    const planOnly = createTurnActivity(0);
+    pushToolStep(
+      planOnly,
+      'update_plan',
+      { plan: [{ step: '检查环境', status: 'in_progress' }] },
+      'plan:p1',
+    );
+    applyPlanTerminalSnapshot(planOnly, [{ step: '检查环境', status: 'completed' }]);
+    expect(buildActivityRecord(planOnly, 9_000)).toEqual({
+      title: '过程记录 · 1/1 · 9s',
+      lines: [],
+      plan: {
+        title: '1/1 · 检查环境',
+        items: [{ content: '检查环境', status: 'completed' }],
+      },
+    });
+
+    const mixed = createTurnActivity(0);
+    seedActivityPlanHistory(mixed, [
+      { role: 'user', clientId: 'u1', content: 'start' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: '步骤一' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: 步骤一' } },
+      { role: 'tool_use', clientId: 'c2', toolName: 'TaskCreate', toolUseId: 'tc-2', toolInput: { subject: '步骤二' } },
+      { role: 'tool_result', clientId: 'r2', toolUseId: 'tc-2', content: { toolUseId: 'tc-2', result: 'Task #2 created successfully: 步骤二' } },
+    ]);
+    pushToolStep(mixed, 'TaskUpdate', { taskId: '1', status: 'completed' }, 'tu-1');
+    applyToolResultToActivity(mixed, 'tu-1', 'Updated task #1');
+    pushToolStep(mixed, 'Read', { file_path: '/repo/a.ts' }, 'read-1');
+
+    const record = buildActivityRecord(mixed, 15_000);
+    expect(record?.title).toBe('过程记录 · 1/2 · 1 项 · 15s');
+    expect(record?.lines).toEqual(['✓ 读取 a.ts']);
+    expect(record?.plan?.items).toEqual([
+      { content: '步骤一', status: 'completed' },
+      { content: '步骤二', status: 'pending' },
+    ]);
   });
 });

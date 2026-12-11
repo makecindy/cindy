@@ -78,7 +78,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
     try {
       stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv, startupEnv);
       expect(startupEnv).toEqual({ KEEP_UNRELATED: 'kept' });
-      // Use the production context builder after scrubbing, not an injected directory.
       const retained = localSourceContext().env;
       expect(retained.CLAUDE_CONFIG_DIR).toBe(dirname(full));
       expect(retained).not.toHaveProperty('ANTHROPIC_API_KEY');
@@ -93,8 +92,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       stripAnthropicEnvPreservingImportDirectory(stripSensitiveAnthropicEnv, {});
     }
   });
-  // Settings model names are wire IDs; Claude CLI aliases are resolved only
-  // when this same saved file supplies an explicit family mapping.
   it.each([
     [{ model: 'f10-custom-model' }, ['f10-custom-model']],
     [{ model: 'ignored', env: { ANTHROPIC_MODEL: 'env-model' } }, ['env-model']],
@@ -155,6 +152,17 @@ describe('saved API sources (isolated fake credentials only)', () => {
     expect(result.issue).toBeUndefined();
     expect(result.entries[0].endpoints[0].headers).toEqual({ 'x-api-key': 'FAKE-HEADER-KEY' });
   });
+  it('shows header-only Claude authentication for manual URL completion', async () => {
+    await put('.claude/settings.json', {
+      env: { ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer FAKE-HEADER-TOKEN' },
+    });
+    const result = await readLocalProviderSource('claude-code', context);
+    expect(result.issue).toBeUndefined();
+    expect(result.entries[0].endpoints[0]).toMatchObject({
+      baseUrl: '',
+      headers: { Authorization: 'Bearer FAKE-HEADER-TOKEN' },
+    });
+  });
   it('reads Codex providers/profile models and API key only for its selected provider', async () => {
     await put(
       '.codex/config.toml',
@@ -185,10 +193,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
     });
     expect(result.entries[0].endpoints[0].apiKey).toBeUndefined();
   });
-  // Auth sources are independent in Codex. A relay must not adopt an official
-  // key simply because both are saved locally (credentials-and-local-storage).
-  // Existing env_key coverage had no OPENAI_API_KEY, so it missed this leak.
-  // Unit fixtures exercise both adapters without resolving env or executing auth.
   it.each(
     (['codex', 'cc-switch'] as const).flatMap((source) =>
       [
@@ -260,9 +264,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       expect(result.entries.find((e) => e.ref === prefix + 'unused')?.endpoints[0].apiKey).toBeUndefined();
     },
   );
-  // Protocol selection is user-visible in the import editor. An absent Codex
-  // wire uses its default, but an unknown explicit wire must require user input.
-  // Existing cases only exercise an explicit Responses configuration (unit tier).
   it.each([
     [undefined, 'openai-responses'],
     ['chat', 'openai-chat'],
@@ -297,6 +298,16 @@ describe('saved API sources (isolated fake credentials only)', () => {
     const result = await readLocalProviderSource('codex', context);
     expect(result.entries[0].endpoints[0].models).toEqual([
       { id: 'vendor/model', name: 'vendor/model', contextWindow: 12345 },
+    ]);
+  });
+  it('reads the default OpenAI model catalog when Codex omits model_provider', async () => {
+    await put('.codex/config.toml', 'model_catalog_json="models.json"');
+    await put('.codex/auth.json', { OPENAI_API_KEY: 'FAKE-API' });
+    await put('.codex/models.json', { models: [{ slug: 'catalog/model', contextWindow: 12345 }] });
+    const result = await readLocalProviderSource('codex', context);
+    expect(result.entries[0]).toMatchObject({ ref: 'openai' });
+    expect(result.entries[0].endpoints[0].models).toEqual([
+      { id: 'catalog/model', name: 'catalog/model', contextWindow: 12345 },
     ]);
   });
   it('OpenCode only retains API records and resolves custom endpoints from static config', async () => {
@@ -445,10 +456,6 @@ describe('saved API sources (isolated fake credentials only)', () => {
       endpoints: [{ protocol: 'openai-responses' }],
     });
     expect(result.entries[1].endpoints[0].headers).toBeUndefined();
-    // Regression: Electron must use its selected native binding, not silently
-    // fall back to the Node ABI module. Ordinary Node-only fixtures missed this.
-    // A missing explicit binding must fail the source instead of reading via the
-    // default binding (unit tier; real Electron ABI smoke is in acceptance evidence).
     const binding = vi
       .spyOn(sqliteRuntime, 'resolveBetterSqliteNativeBinding')
       .mockReturnValue(join(home, 'missing-native-binding.node'));

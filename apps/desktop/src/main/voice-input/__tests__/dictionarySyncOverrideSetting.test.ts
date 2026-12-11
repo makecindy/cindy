@@ -1,11 +1,3 @@
-/**
- * 词典同步开关的落盘契约:持久化只记录用户 override,不把派生的有效值固化进用户
- * 配置(docs/dev-rules/configuration-and-overrides.md §2)。派生值一旦落盘,「恢复
- * 默认」清除 override 后它仍残留在文件里 —— 将来版本修改默认值时,
- * `legacyDictionarySyncOverride()` 会把这个旧值重新解释成显式 override,已恢复
- * 默认的用户就再也跟不上新默认。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,7 +42,6 @@ function readPersistedSettings(): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(dataFilePath(), 'utf-8')).settings;
 }
 
-/** 两个 store 都按 ownerId 缓存内存状态,每个用例都要从磁盘重新读。 */
 function resetStoreCaches(): void {
   (voiceDictionarySyncStore as unknown as { data: unknown; dataOwnerId: unknown }).data = null;
   (voiceDictionarySyncStore as unknown as { data: unknown; dataOwnerId: unknown }).dataOwnerId = null;
@@ -102,8 +93,6 @@ describe('词典同步开关 —— 落盘只持久化用户 override', () => {
     voiceInputDataStore.updateSettings({ dictionarySyncEnabled: null });
     voiceInputDataStore.updateSettings({ language: 'zh-CN' });
 
-    // 文件里没有这个键,将来改默认值的版本加载同一文件只会看到「无 override」,
-    // legacyDictionarySyncOverride() 没有旧值可误读,必然跟随新默认。
     const persisted = readPersistedSettings();
     expect(persisted.dictionarySyncEnabled).toBeUndefined();
     expect(persisted.dictionarySyncEnabledOverride).toBeUndefined();
@@ -112,7 +101,6 @@ describe('词典同步开关 —— 落盘只持久化用户 override', () => {
   });
 
   it('历史版本落盘的有效值仍按一次性迁移认作显式选择', () => {
-    // 兼容路径不能被本契约改动破坏:老文件没有 override 字段,只有当时的有效值。
     writeSettingsFile({ dictionaryEntries: [], dictionarySyncEnabled: false });
     expect(voiceInputDataStore.getSettings().dictionarySyncEnabled).toBe(false);
     expect(voiceInputDataStore.getSettings().dictionarySyncEnabledOverride).toBe(false);

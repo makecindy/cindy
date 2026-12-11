@@ -14,7 +14,6 @@ export interface PluginSettingsPage {
 }
 export interface PluginSettingsSearchDocument extends SettingsSearchDocument { page: PluginSettingsPage }
 
-/** Derived from the same approved host declaration; there is no settings registry. */
 export function buildPluginSettingsPages(ghosts: readonly InstalledGhost[]): PluginSettingsPage[] {
   return ghosts.flatMap(ghost => {
     const host = getApprovedGhostHostUi(ghost);
@@ -23,7 +22,7 @@ export function buildPluginSettingsPages(ghosts: readonly InstalledGhost[]): Plu
     const root = `plugin-settings-${instanceId}`;
     const pages: PluginSettingsPage[] = host.settings?.length
       ? [{ ghost, instanceId, title: ghost.manifest.name, id: root }] : [];
-    if (ghost.uiCapabilityApproved === true) for (const item of host.contributions ?? []) {
+    for (const item of host.contributions ?? []) {
       if (item.position === 'settings.section' && item.view) pages.push({ ghost, instanceId,
         viewId: item.view, contributionId: item.id, input: item.arguments,
         title: `${ghost.manifest.name} · ${item.title}`, id: `${root}-${item.id}` });

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import { Check, PenLine, Search } from 'lucide-react';
+import { Check, PenLine } from 'lucide-react';
 
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Input, Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
@@ -11,15 +12,16 @@ import { toast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import {
-  BOT_MEMORY_BODY_MAX_BYTES,
   BOT_MEMORY_CHANGED,
   BOT_MEMORY_TITLE_MAX,
   BOT_MEMORY_TYPES,
+  BOT_PROJECT_MEMORY_BODY_MAX_BYTES,
   type BotMemoryDetail,
   type BotMemorySummary,
 } from '../../../shared/botMemory';
 import { useBotTranslation } from './botPronounContext';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
+import { BotProfileSourceField } from './BotProfileSourceField';
 
 const SEARCH_DEBOUNCE_MS = 200;
 const SAVE_DEBOUNCE_MS = 800;
@@ -31,12 +33,10 @@ export interface AboutMeField {
   readOnly?: boolean;
   onChange: (next: string) => void;
   onBlur: () => void;
-  /** IME composition handlers of the settings autosave. */
   composition?: { onCompositionStart: () => void; onCompositionEnd: () => void };
 }
 type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
 
-/** The teammate's computer serves the memory; the pages never assume it is this one. */
 function useMemoryApi() {
   const target = useBotSettingsTarget();
   return useCallback(() => target.memory, [target]);
@@ -46,8 +46,20 @@ const isConflict = (error: unknown) => {
   return ipc?.code === 'PRECONDITION_FAILED' && ipc.message.includes(BOT_MEMORY_CHANGED);
 };
 const normalizeTitle = (title: string) => title.replace(/\s+/g, ' ').trim();
+const normalizeBody = (body: string) => body.trim();
+function reconcileSavedText(
+  current: string,
+  submitted: string,
+  saved: string,
+  normalize: (value: string) => string,
+): string {
+  if (current !== submitted || normalize(current) === normalize(saved)) return current;
+  const leading = current.slice(0, current.length - current.trimStart().length);
+  const trailing = current.slice(current.trimEnd().length);
+  return leading + saved.trim() + trailing;
+}
 const bodyTooLong = (body: string) =>
-  new TextEncoder().encode(body.trim()).length > BOT_MEMORY_BODY_MAX_BYTES;
+  new TextEncoder().encode(body.trim()).length > BOT_PROJECT_MEMORY_BODY_MAX_BYTES;
 
 function useDateLabels() {
   const { t, i18n } = useBotTranslation();
@@ -73,10 +85,6 @@ function useDateLabels() {
   }, [i18n?.language, t]);
 }
 
-/**
- * 伙伴设置里的「记忆」页:列表(分组 / 搜索)→ 详情 → 编辑。
- * 返回与离开由上层设置页的返回键驱动:`backRef` 先在页内回退,`leaveRef` 保证离开前落盘。
- */
 export function BotMemorySettings({
   botId,
   botName,
@@ -90,7 +98,6 @@ export function BotMemorySettings({
   botName: string;
   memoryEnabled: boolean;
   onMemoryEnabledChange: (enabled: boolean) => void;
-  /** What the teammate knows about its owner (`userContextSource`): saved with the rest of the settings. */
   aboutMe: AboutMeField;
   backRef: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -101,7 +108,6 @@ export function BotMemorySettings({
   const editorRef = useRef<{ flush: () => Promise<boolean> } | null>(null);
 
   const openDetail = useCallback((filename: string) => setView({ kind: 'detail', filename }), []);
-  // Stable: the detail view reloads whenever these identities change.
   const showList = useCallback(() => setView({ kind: 'list' }), []);
 
   useEffect(() => {
@@ -236,7 +242,8 @@ function MemoryList({
         <h3 className="px-1 pb-2 text-12 font-medium text-[var(--text-secondary)]">
           {t('bots.memory.aboutMe')}
         </h3>
-        <Textarea
+        <BotProfileSourceField
+          label={t('bots.memory.aboutMe')}
           aria-label={t('bots.memory.aboutMe')}
           readOnly={aboutMe.readOnly}
           value={aboutMe.value}
@@ -244,7 +251,7 @@ function MemoryList({
           onBlur={aboutMe.onBlur}
           {...aboutMe.composition}
           rows={4}
-          className="min-h-24 resize-none p-3 leading-6 [field-sizing:content]"
+          className="min-h-24 max-h-96 resize-none overflow-y-auto p-3 leading-6 [field-sizing:content]"
         />
       </section>
       {failed ? (
@@ -267,21 +274,12 @@ function MemoryList({
         </p>
       ) : (
         <div className={cn('flex flex-col gap-4', !memoryEnabled && 'opacity-60')}>
-          <div className="relative">
-            <Search
-              size={14}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-[var(--text-tertiary)]"
-            />
-            <Input
-              size="md"
-              value={query}
-              onChange={setQuery}
-              ariaLabel={t('bots.memory.search')}
-              placeholder={t('bots.memory.search')}
-              inputClassName="pl-8"
-            />
-          </div>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            ariaLabel={t('bots.memory.search')}
+            placeholder={t('bots.memory.search')}
+          />
           {groups.length ? (
             groups.map((group) => (
               <section key={group.type} aria-label={t(`bots.memory.types.${group.type}`)}>
@@ -376,7 +374,6 @@ function MemoryDetail({
   const remove = async () => {
     if (!detail || busy) return;
     const ok = await confirm({
-      presentation: 'standard',
       title: t('bots.memory.deleteTitle'),
       description: t('bots.memory.deleteDescription', { name: botName, title: detail.title }),
       confirmText: t('bots.memory.delete'),
@@ -485,8 +482,6 @@ function MemoryEditor({
   const [state, setState] = useState<SaveState>('idle');
   const [latest, setLatest] = useState<BotMemoryDetail | null>(null);
   const saved = useRef(initial);
-  // `draft` is what saving may send; `shown` also holds uncommitted IME text,
-  // which joins the draft only once composition ends.
   const draft = useRef({ title: initial.title, body: initial.body });
   const shown = useRef(draft.current);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -498,10 +493,10 @@ function MemoryEditor({
   const titleMissing = !title.trim();
   const bodyMissing = !body.trim();
   const invalid = titleMissing || bodyMissing || bodyTooLong(body);
-  // 与主进程保存时的规范化一致,避免只差空白的标题永远算作未保存。
+  const isCore = initial.filename === 'MEMORY.md';
   const isDirty = () =>
-    normalizeTitle(draft.current.title) !== saved.current.title ||
-    draft.current.body.trim() !== saved.current.body;
+    normalizeTitle(draft.current.title) !== (isCore ? normalizeTitle(saved.current.title) : saved.current.title) ||
+    normalizeBody(draft.current.body) !== (isCore ? normalizeBody(saved.current.body) : saved.current.body);
   const isValid = () =>
     Boolean(draft.current.title.trim() && draft.current.body.trim()) &&
     !bodyTooLong(draft.current.body);
@@ -518,7 +513,6 @@ function MemoryEditor({
     const run = (async () => {
       setState('saving');
       try {
-        // Edits made while a save is in flight must also reach disk before leaving.
         while (isDirty()) {
           if (!isValid()) {
             setState('idle');
@@ -533,6 +527,17 @@ function MemoryEditor({
             expectedUpdatedAt: saved.current.updatedAt,
           });
           saved.current = result;
+          if (isCore) {
+            const reconcile = (value: typeof next) => ({
+              title: reconcileSavedText(value.title, next.title, result.title, normalizeTitle),
+              body: reconcileSavedText(value.body, next.body, result.body, normalizeBody),
+            });
+            draft.current = reconcile(draft.current);
+            const updatedShown = reconcile(shown.current);
+            if (updatedShown.title !== shown.current.title) setTitle(updatedShown.title);
+            if (updatedShown.body !== shown.current.body) setBody(updatedShown.body);
+            shown.current = updatedShown;
+          }
           onSaved(result);
         }
         setState('saved');
@@ -558,13 +563,11 @@ function MemoryEditor({
     } finally {
       inFlight.current = null;
     }
-  }, [botId, onSaved]);
+  }, [botId, onSaved, isCore]);
 
-  // 离开编辑:能保存就保存;保存不了(冲突、超限、写入失败)时由用户决定放弃还是留下。
   const settle = useCallback(async (): Promise<boolean> => {
     if (await save()) return true;
     return confirm({
-      presentation: 'standard',
       title: t('bots.memory.unsavedTitle'),
       description: t('bots.memory.unsavedDescription'),
       confirmText: t('bots.memory.discard'),
@@ -600,7 +603,6 @@ function MemoryEditor({
     },
   };
 
-  // 冲突时最新内容可能没读到;两个选择都先确保拿到它,读不到就留在原处。
   const resolveLatest = async () => {
     const next =
       latest ??
@@ -627,7 +629,6 @@ function MemoryEditor({
     const next = await resolveLatest();
     if (!next) return;
     blocked.current = false;
-    // 用户看过最新内容后仍选择自己的版本:以最新版本为比对基准重新保存。
     saved.current = next;
     setLatest(null);
     await save();

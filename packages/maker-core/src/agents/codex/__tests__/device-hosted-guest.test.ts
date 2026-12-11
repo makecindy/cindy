@@ -1,9 +1,3 @@
-/**
- * 设备托管会话属于另一个账号(供应商分享的受邀者)时，Codex 不带本机用户的插件、技能、MCP、
- * hooks、connectors、记忆、全局说明、插件清单与通讯录说明；经隧道的 MCP 与受邀者带来的技能
- * 保持可用，联网搜索不变；只用分享的供应商(独占的 app-server 带上它，不开 spawn 的模型覆写)。
- * 同账号托管会话不变。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,17 +5,19 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps, DeviceHostedSession, StartSessionOptions } from '../../base-agent.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../../interfaces/auth-adapter.js';
 import type { Logger } from '../../../interfaces/logger.js';
-import { AppServerClient, type RequestProgressDeadline } from '../app-server/client.js';
+import { AppServerClient, AppServerRequestTimeoutError, type RequestProgressDeadline } from '../app-server/client.js';
 import { Method } from '../app-server/protocol.js';
+import { createStdioTransport } from '../app-server/stdioTransport.js';
 import type { CloseHandler, LineHandler, Transport } from '../app-server/transport.js';
 import { withoutCodexSpawnModelOverrides } from '../device-hosted-guest.js';
 import { CodexAgent } from '../index.js';
 
 vi.mock('../app-server/stdioTransport.js', () => ({
-  createStdioTransport: () => {
+  createStdioTransport: vi.fn(() => {
     throw new Error('tests must not spawn a real Codex app-server');
-  },
+  }),
 }));
 
 const GHOST_ROSTER = 'HOST GHOST ROSTER';
@@ -36,14 +32,19 @@ function noopLogger(): Logger {
   return logger;
 }
 
-/** 假传输：让 profile 生命周期请求走真实 AppServerClient 的 pending/超时逻辑。 */
 class FakeAppServerTransport implements Transport {
   readonly lines: string[] = [];
   private readonly lineHandlers = new Set<LineHandler>();
   private readonly closeHandlers = new Set<CloseHandler>();
 
+  constructor(private readonly respond?: (method: string, params: unknown) => Promise<unknown>) {}
+
   async writeLine(line: string): Promise<void> {
     this.lines.push(line);
+    if (this.respond) {
+      const { id, method, params } = JSON.parse(line);
+      if (id !== undefined && method) this.emitLine({ id, result: await this.respond(method, params) });
+    }
   }
 
   onLine(handler: LineHandler): () => void {
@@ -68,12 +69,6 @@ class FakeAppServerTransport implements Transport {
   }
 }
 
-/**
- * 让 profile 替换请求走真实 AppServerClient + 假传输(#5774 review)：请求的
- * timeoutMs/extendWhileProgress 由 AppServerClient 的 pending 超时逻辑真实执行，
- * 才能验证接受期限收口后晚到响应仍被 pending 收下、晚到窗口结束后请求被清除。
- * 受控 Promise 会绕过内层超时，即使两层同上限丢响应也测不出来。
- */
 function installRealAppServerReplacement(fixture: Awaited<ReturnType<typeof startHosted>>) {
   const transport = new FakeAppServerTransport();
   const client = new AppServerClient({ createTransport: () => transport, logger: noopLogger() });
@@ -86,7 +81,6 @@ function installRealAppServerReplacement(fixture: Awaited<ReturnType<typeof star
     params: unknown,
     options?: { timeoutMs?: number; extendWhileProgress?: RequestProgressDeadline },
   ) => {
-    // startSession 的首次 thread/start 已经发完；此后唯一的 ThreadStart 就是 profile 替换。
     if (method === Method.ThreadStart && !replacementGated) {
       replacementGated = true;
       inner = client.request(method, params, options);
@@ -118,26 +112,23 @@ interface Fixture {
   writableDirs?: string[];
   codexHomeInstructions?: string;
   resume?: boolean;
-  /**
-   * 受邀者目录(远程 Agent 运行根下按控制端分开)：Codex 用其中的 codex 子目录作 CODEX_HOME。
-   * 受邀者默认有；显式 false 模拟没有受邀者目录的旧接线。
-   */
   guestHome?: boolean;
-  /** 受邀者启动时用的来源；默认就是分享的供应商(xd)。 */
   providerId?: string;
-  /** app-server 不给功能清单(旧版本或出错)。 */
+  guestProvider?: DeviceHostedSession['guestProvider'];
+  subscriptionAccount?: NativeSubscriptionAccount;
+  createCodexAuthTokenReader?: AgentDeps['createCodexAuthTokenReader'];
+  prepareCodexExtraSpawnConfig?: AgentDeps['prepareCodexExtraSpawnConfig'];
   noFeatureList?: boolean;
-  /** 宿主提供的任务隧道往来记录。 */
+  mcpStatusFailure?: Error;
   linkActivity?: DeviceHostedSession['linkActivity'];
-  /** 任务所在电脑带来的插件花名册快照。 */
   ghostRosterSnapshot?: string;
-  /** 经隧道的 Cindy MCP；默认只有通讯录。 */
   mcpServers?: string[];
-  /** 任务所在电脑带来了自己的托管 Skill。 */
+  recoverPluginGateway?: boolean;
+  mcpProviders?: AgentDeps['mcpProviders'];
+  makerMemoryEnabled?: boolean;
   controllerManagedSkills?: boolean;
 }
 
-/** app-server 的功能清单，分两页返回。 */
 const FEATURE_PAGES: Record<string, { data: Array<{ name: string; stage: string; enabled: boolean }>; nextCursor: string | null }> = {
   first: {
     data: [
@@ -199,7 +190,10 @@ async function startHosted(fixture: Fixture) {
       taskShellEnv: () => ({ CINDY_INPUT_HANDOFF_ROUTE: 'host-route' }),
     },
     binaryPath: process.execPath,
+    prepareCodexExtraSpawnConfig: fixture.prepareCodexExtraSpawnConfig,
+    createCodexAuthTokenReader: fixture.createCodexAuthTokenReader,
     logger: noopLogger(),
+    mcpProviders: fixture.mcpProviders,
     getGhostRosterPrompt,
     getDisabledSkillPaths,
     getManagedSkills: async () => [{
@@ -211,10 +205,6 @@ async function startHosted(fixture: Fixture) {
     recordCodexThreadLocation,
   };
   const agent = new CodexAgent(deps);
-  // 斜杠技能解析走工具宿主的技能清单；测试里直接给出同一份清单。
-  Object.defineProperty(agent, 'listSkillsForCwd', {
-    value: async () => ({ skills: skillList(), errors: [] }),
-  });
   agents.push(agent);
 
   function skillList() {
@@ -225,8 +215,13 @@ async function startHosted(fixture: Fixture) {
       { name: 'guest', description: 'guest', path: guestSkill, scope: 'repo' as const, enabled: true },
     ];
   }
+  let resumeCount = 0;
   const request = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
     switch (method) {
+      case 'initialize':
+        return { userAgent: 'mock-codex/0.159.2', codexHome: reportedHome };
+      case 'account/login/start':
+        return { type: 'chatgptAuthTokens' };
       case Method.SkillsList: {
         const { cwds = [workingDir] } = params as { cwds?: string[] };
         return { data: cwds.map((cwd) => ({ cwd, skills: skillList(), errors: [] })) };
@@ -234,6 +229,7 @@ async function startHosted(fixture: Fixture) {
       case Method.ConfigRead:
         return {
           config: {
+            cli_auth_credentials_store: 'ephemeral',
             mcp_servers: {
               local_docs: { command: '/usr/bin/local-docs', enabled: true },
               cindy_contacts: { url: 'http://127.0.0.1:9/mcp/cindy_contacts', enabled: true },
@@ -246,12 +242,17 @@ async function startHosted(fixture: Fixture) {
           },
         };
       case Method.McpServerStatusList:
+        if (fixture.mcpStatusFailure) throw fixture.mcpStatusFailure;
         return {
           data: [
             { name: 'codex_apps', tools: {} },
             { name: 'local_docs', tools: {} },
             { name: 'cindy_contacts', tools: {} },
             { name: 'configured_server', tools: {} },
+            ...(fixture.recoverPluginGateway && (params as { threadId?: string }).threadId ? [
+              { name: 'cindy_helper', runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } },
+              { name: 'cindy', runtimeStatus: resumeCount > 1 ? 'connected' : 'failed', tools: { ghost_info: {}, ghost_call: {} } },
+            ] : []),
           ],
           nextCursor: null,
         };
@@ -266,7 +267,10 @@ async function startHosted(fixture: Fixture) {
           model: 'gpt-5.5', modelProvider: 'openai', cwd: workingDir,
         };
       case Method.ThreadResume:
+        resumeCount++;
         return { thread: { id: 'resume-thread-id' }, model: 'gpt-5.5', modelProvider: 'openai', cwd: workingDir };
+      case Method.ThreadBackgroundTerminalsList:
+        return fixture.recoverPluginGateway ? { data: [], nextCursor: null } : {};
       case Method.ThreadFork:
         return { thread: { id: 'fork-thread-id' }, model: 'gpt-5.5', modelProvider: 'openai' };
       case Method.TurnStart:
@@ -275,7 +279,6 @@ async function startHosted(fixture: Fixture) {
         return {};
     }
   });
-  // 真实的 app-server 报告的是它实际使用的 CODEX_HOME：受邀者会话是受邀者目录。
   let reportedHome = codexHome;
   const host = {
     activeSubscriptions: 0,
@@ -286,6 +289,7 @@ async function startHosted(fixture: Fixture) {
     request,
     subscribeThread: vi.fn(() => ({ release: vi.fn() })),
     unsubscribeThread: vi.fn(async () => {}),
+    captureThreadResumeOwnership: vi.fn(() => () => true),
     hasThreadSubscription: vi.fn(() => false),
     isCodexProxyActive: vi.fn(() => false),
     isCodexBrowserUseAvailable: vi.fn(() => false),
@@ -311,7 +315,11 @@ async function startHosted(fixture: Fixture) {
     (agent as unknown as { hosts: Map<string, unknown> }).hosts.set(options?.keyOverride ?? 'local', host);
     return host;
   });
-  Object.defineProperty(agent, 'getHost', { value: getHost });
+  if (!fixture.prepareCodexExtraSpawnConfig) Object.defineProperty(agent, 'getHost', { value: getHost });
+  if (fixture.createCodexAuthTokenReader) {
+    reportedHome = path.join(guestHome!, 'codex');
+    vi.mocked(createStdioTransport).mockImplementationOnce(() => new FakeAppServerTransport(request));
+  }
 
   const deviceHosted: DeviceHostedSession = {
     workingDir,
@@ -324,25 +332,27 @@ async function startHosted(fixture: Fixture) {
     tunnelToken: 'tok',
     mcpServers: fixture.mcpServers ?? ['cindy_contacts'],
     mirrorRoot,
-    ...(fixture.guest ? { guest: true, guestProvider: SHARED_PROVIDER } : {}),
+    ...(fixture.guest ? { guest: true, guestProvider: fixture.guestProvider ?? SHARED_PROVIDER } : {}),
     ...(guestHome ? { guestHome } : {}),
     ...(fixture.linkActivity ? { linkActivity: fixture.linkActivity } : {}),
     ...(fixture.controllerManagedSkills ? { controllerManagedSkills: { claudePluginRoots: [] } } : {}),
   };
   const started = agent.startSession({
     sessionId: 'hosted-session',
-    model: 'gpt-5.5',
+    model: fixture.guestProvider?.modelIds[0] ?? 'gpt-5.5',
     ...(fixture.guest ? { providerId: fixture.providerId ?? SHARED_PROVIDER.providerId } : {}),
     workingDir,
     permissionMode: fixture.permissionMode ?? 'acceptEdits',
+    makerMemoryEnabled: fixture.makerMemoryEnabled,
     extraDirs: fixture.extraDirs,
     writableDirs: fixture.writableDirs,
     deviceHosted,
+    ...(fixture.subscriptionAccount ? { [NATIVE_SUBSCRIPTION_ACCOUNT]: fixture.subscriptionAccount } : {}),
     ...(fixture.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: fixture.ghostRosterSnapshot } : {}),
     ...(fixture.resume ? { resumeSessionId: '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000' } : {}),
   });
   return {
-    started, request, getHost, getGhostRosterPrompt, getDisabledSkillPaths,
+    started, request, getHost, host, getGhostRosterPrompt, getDisabledSkillPaths,
     prepareCodexSkills, prepareCodexResumeSession, resolveCodexThreadStorage, recordCodexThreadLocation,
     hostSkill, systemSkill, pluginSkill, guestSkill, hostManagedSkill, guestHome, codexHome, agent, workingDir,
   };
@@ -354,7 +364,6 @@ function threadParams(request: ReturnType<typeof vi.fn>, method: string): Record
   return params;
 }
 
-/** host.request 的第三个参数(超时与顺延设置)。 */
 function requestOptions(request: ReturnType<typeof vi.fn>, method: string): Record<string, unknown> | undefined {
   return request.mock.calls.find(([called]) => called === method)?.[2] as Record<string, unknown> | undefined;
 }
@@ -366,10 +375,61 @@ afterEach(async () => {
 });
 
 describe('Codex device-hosted guest sessions', () => {
-  // 测试价值：startSession / setWritableDirs / send 生成的 exec-server 环境必须带齐模型可见的目录。
-  // 依据：本 PR 修复了 Claude hosted 遗漏附加目录；Codex 原有 runtimeWorkspaceRoots 用例只覆盖本机路径。
-  // 最小失败输入：hosted 初始只读、可写目录各一个，追加可写目录后发送；完全访问也不能省略目录。
-  // tier：unit，复用内存 app-server fake，断言 thread/start 和 turn/start 的真实协议参数。
+  it('keeps the split subscription grant on guest startup and history-only fork', async () => {
+    const account: NativeSubscriptionAccount = {
+      id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+      sharedProviderId: 'openai-sub-test', assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }),
+    };
+    const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => {
+      throw Object.assign(new Error('captured guest proxy configuration'), { codexSpawnConfigFatal: true });
+    });
+    const fixture = await startHosted({
+      guest: true, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: account, prepareCodexExtraSpawnConfig: prepare,
+    });
+    await expect(fixture.started).rejects.toThrow('captured guest proxy configuration');
+    const hostOptions = { deviceHostedGuestProviderId: account.sharedProviderId, credentialMode: 'oauth-bearer' };
+    expect(prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      ...hostOptions, deviceHostedGuestSessionId: 'hosted-session', deviceHostedGuestModelIds: ['gpt-5.5'],
+    }));
+    prepare.mockClear();
+    await expect(fixture.agent.forkSdkSession({
+      sourceSdkSessionId: 'guest-source', upToMessageId: undefined, lastTurnId: 'kept-turn',
+      workingDir: fixture.workingDir, hostedGuestHome: fixture.guestHome, providerId: 'openai',
+      [NATIVE_SUBSCRIPTION_ACCOUNT]: account,
+    })).rejects.toThrow('captured guest proxy configuration');
+    expect(prepare).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      ...hostOptions, nativeStorageOnly: true, deviceHostedGuestSessionId: expect.any(String),
+    }));
+    expect(prepare.mock.calls[0]?.[1]?.deviceHostedGuestSessionId).not.toBe('hosted-session');
+  });
+
+  it.each([false, true])('authenticates a shared Codex task with its leased account (resume: %s)', async (resume) => {
+    const tokens = { accessToken: 'fixture-guest-token', chatgptAccountId: 'fixture-guest-account' };
+    const readCodexTokens = vi.fn(async () => tokens);
+    const defaultReader = vi.fn(() => { throw new Error('unexpected owner account lookup'); });
+    const fixture = await startHosted({
+      guest: true, resume, providerId: 'openai', guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: {
+        id: 'leased-account', configDir: await makeTempDir('maker-core-split-account-'),
+        sharedProviderId: 'openai-sub-test', assertCurrent() {}, readState: async () => ({ authenticated: true }),
+        readCodexTokens,
+      },
+      createCodexAuthTokenReader: defaultReader,
+      prepareCodexExtraSpawnConfig: async () => ({ extraArgs: [], extraEnv: {}, codexProxyActive: true }),
+    });
+    const handle = await fixture.started;
+    try {
+      expect(threadParams(fixture.request, 'account/login/start')).toEqual({ type: 'chatgptAuthTokens', ...tokens });
+      expect(fixture.request.mock.calls.some(([method]) => method === (resume ? Method.ThreadResume : Method.ThreadStart))).toBe(true);
+      expect(readCodexTokens).toHaveBeenCalled();
+      expect(defaultReader).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each(['acceptEdits', 'bypassPermissions'] as const)('routes hosted workspace roots through the execution environment in %s mode', async (permissionMode) => {
     const root = await makeTempDir('maker-core-codex-hosted-roots-');
     const referenceDir = path.join(root, 'reference');
@@ -405,9 +465,6 @@ describe('Codex device-hosted guest sessions', () => {
     }
   });
 
-  // Provider sharing §9.5: even a history-only native fork initializes MCP and
-  // connectors. Existing fork tests covered proxy/history ownership only.
-  // Minimal input: one guest source and a native turn anchor; tier: unit.
   it.each([false, true])('isolates history-only guest forks before allocating a child (feature inspection fails: %s)', async (inspectionFails) => {
     const fixture = await startHosted({ guest: true });
     const handle = await fixture.started;
@@ -448,10 +505,6 @@ describe('Codex device-hosted guest sessions', () => {
     }));
   });
 
-  // Provider sharing §9.5: rewind must retain the consumer's MCP transport and
-  // guest isolation. Startup-only coverage missed that native fork reloads host
-  // defaults. Minimal input: a hosted session rewound at a persisted turn anchor;
-  // tier: unit, through startSession -> commitRewindFiles -> send.
   it.each([false, true])('keeps the task tool route and capability scope after rewind (guest: %s)', async (guest) => {
     const fixture = await startHosted({ guest });
     const handle = await fixture.started;
@@ -507,35 +560,27 @@ describe('Codex device-hosted guest sessions', () => {
       'features.browser_use': false,
       'memories.generate_memories': false,
       'memories.use_memories': false,
-      // 本机的 MCP 与插件(含插件 MCP)停用。
       'mcp_servers.local_docs.enabled': false,
       'plugins."configured@personal".enabled': false,
       'plugins."configured@personal".mcp_servers.configured_server.enabled': false,
       'plugins."secret-plugin@personal".enabled': false,
-      // 经隧道的 MCP 指向受邀者电脑并保持启用。
       'mcp_servers.cindy_contacts.enabled': true,
       'mcp_servers.cindy_contacts.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_contacts',
     });
-    // 联网搜索与同账号托管会话一致，不额外关闭。
     expect(config.web_search).toBeUndefined();
     expect(config['features.multi_agent']).toBeUndefined();
-    // Codex 功能按白名单：名单外的(本机开着的、关着的、Codex 新增的)都写 false；名单内的、已移除的、
-    // 关着的旧开关不动。功能清单逐页取完。
     expect(config).toMatchObject({
       'features.image_generation': false,
       'features.in_app_local_automation': false,
       'features.network_proxy': false,
       'features.future_local_tool': false,
     });
-    // shell 快照由执行环境在受邀者电脑上生成，保持开启。
     for (const key of ['features.shell_tool', 'features.view_image', 'features.shell_snapshot', 'features.item_ids', 'features.web_search_request']) {
       expect(config[key]).toBeUndefined();
     }
     expect(fixture.request.mock.calls.filter(([method]) => method === Method.ExperimentalFeatureList)
       .map(([, params]) => (params as { cursor?: string }).cursor)).toEqual([undefined, 'page-2']);
-    // 项目说明经执行环境从受邀者电脑读取，项目根的判定与同账号一致。
     expect(config.project_root_markers).toBeUndefined();
-    // 本机用户的技能关闭；Codex 自带的与受邀者带来的保留。
     const skills = config['skills.config'] as Array<{ path: string; enabled: boolean }>;
     expect(skills).toEqual(expect.arrayContaining([
       { path: fixture.hostSkill, enabled: false },
@@ -543,14 +588,35 @@ describe('Codex device-hosted guest sessions', () => {
     ]));
     expect(skills.map((entry) => entry.path)).not.toContain(fixture.systemSkill);
     expect(skills.map((entry) => entry.path)).not.toContain(fixture.guestSkill);
-    // 不带本机的插件清单与技能偏好。
     expect(String(params.developerInstructions ?? '')).not.toContain(GHOST_ROSTER);
     expect(fixture.getGhostRosterPrompt).not.toHaveBeenCalled();
     expect(fixture.getDisabledSkillPaths).not.toHaveBeenCalled();
     await handle.close();
   });
 
-  // 插件工具经隧道回到受邀者电脑：花名册用它带来的快照，本机的仍不读。
+  it.each([
+    { resume: false, tunnelMemory: false },
+    { resume: true, tunnelMemory: false },
+    { resume: false, tunnelMemory: true },
+  ])('uses only the guest memory transport (resume: $resume, tunnel: $tunnelMemory)', async ({ resume, tunnelMemory }) => {
+    const fixture = await startHosted({
+      guest: true,
+      resume,
+      mcpProviders: [{ name: 'cindy_memory' }],
+      makerMemoryEnabled: false,
+      mcpServers: tunnelMemory ? ['cindy_memory'] : [],
+    });
+    const handle = await fixture.started;
+    const config = threadParams(fixture.request, resume ? Method.ThreadResume : Method.ThreadStart).config as Record<string, unknown>;
+    const memoryConfig = Object.fromEntries(Object.entries(config)
+      .filter(([key]) => key.startsWith('mcp_servers.cindy_memory.')));
+    expect(memoryConfig).toEqual(tunnelMemory ? {
+      'mcp_servers.cindy_memory.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_memory',
+      'mcp_servers.cindy_memory.enabled': true,
+    } : {});
+    await handle.close();
+  });
+
   it('gives a shared user the roster from its own computer', async () => {
     const ownerRoster = 'TASK COMPUTER GHOST ROSTER';
     const fixture = await startHosted({ guest: true, ghostRosterSnapshot: ownerRoster, mcpServers: ['cindy'] });
@@ -562,7 +628,29 @@ describe('Codex device-hosted guest sessions', () => {
     await handle.close();
   });
 
-  // 任务所在电脑带来的托管 Skill 作为项目 Skill 加载；共用 CODEX_HOME 里本机的那份对这个线程停用，不重复出现。
+  it.each([false, true])('recovers the task-computer plugin gateway with its own tunnel (guest=%s)', async guest => {
+    const fixture = await startHosted({ guest, resume: true, recoverPluginGateway: true,
+      mcpServers: ['cindy_helper', 'cindy'] });
+    const handle = await fixture.started;
+    const originalId = handle.id;
+    expect((await handle.readMcpServerTools?.('cindy'))?.state).toBe('failed');
+    expect((await handle.readMcpServerTools?.('cindy_helper'))?.state).toBe('connected');
+    await handle.send({ type: 'user', content: 'continue with the task computer plugins' }, { throwOnStartFailure: true });
+    const resumes = fixture.request.mock.calls.filter(([method]) => method === Method.ThreadResume);
+    expect(resumes).toHaveLength(2);
+    expect(resumes[1][1]).toMatchObject({ threadId: originalId, config: {
+      'mcp_servers.cindy.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy',
+      'mcp_servers.cindy.enabled': true,
+      'mcp_servers.cindy_helper.url': 'http://127.0.0.1:4000/t/tok/mcp/cindy_helper',
+      'mcp_servers.local_docs.enabled': false,
+    } });
+    expect(fixture.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+    expect((await handle.readMcpServerTools?.('cindy'))?.state).toBe('connected');
+    expect(handle.id).toBe(originalId);
+    expect(fixture.host.retire).not.toHaveBeenCalled();
+    await handle.close();
+  });
+
   it('turns off this computer managed skills when the task computer brings its own', async () => {
     for (const controllerManagedSkills of [true, false]) {
       const fixture = await startHosted({ guest: false, controllerManagedSkills });
@@ -588,7 +676,6 @@ describe('Codex device-hosted guest sessions', () => {
     ]) {
       expect(config[key]).toBeUndefined();
     }
-    // 只有本机用户自己的技能停用偏好，不做逐项隔离。
     const skillPaths = (config['skills.config'] as Array<{ path: string }> | undefined ?? []).map((entry) => entry.path);
     expect(skillPaths).not.toContain(fixture.pluginSkill);
     expect(skillPaths).not.toContain(fixture.systemSkill);
@@ -599,11 +686,9 @@ describe('Codex device-hosted guest sessions', () => {
     });
     expect(String(params.developerInstructions)).toContain(GHOST_ROSTER);
     expect(fixture.getDisabledSkillPaths).toHaveBeenCalled();
-    // 同账号不检查本机 Skill / MCP 清单(Review 与受邀者才逐项关闭)，Codex 功能也不按白名单收窄。
     expect(fixture.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
     expect(fixture.request.mock.calls.some(([method]) => method === Method.ExperimentalFeatureList)).toBe(false);
     expect(config['features.image_generation']).toBeUndefined();
-    // Terminal password prompts would reach this computer's owner, not the account running the task.
     expect(config['shell_environment_policy.set.CINDY_INPUT_HANDOFF_ROUTE']).toBeUndefined();
     await handle.close();
   });
@@ -614,8 +699,26 @@ describe('Codex device-hosted guest sessions', () => {
     expect(fixture.request.mock.calls.some(([method]) => method === Method.ThreadStart)).toBe(false);
   });
 
+  it('keeps MCP status timeouts fail-closed and cleans up before reporting stopped', async () => {
+    const fixture = await startHosted({
+      guest: true,
+      mcpStatusFailure: new AppServerRequestTimeoutError(Method.McpServerStatusList, 60_000),
+    });
+    await expect(fixture.started).rejects.toMatchObject({
+      name: 'AgentStartupStoppedError',
+      cause: expect.objectContaining({ message: expect.stringContaining('mcpServerStatus/list timed out') }),
+    });
+    expect(fixture.request.mock.calls.some(([method]) => method === Method.ThreadStart)).toBe(false);
+    expect(fixture.host.subscribeThread).not.toHaveBeenCalled();
+    expect(fixture.host.retire).toHaveBeenCalled();
+    expect((fixture.agent as unknown as { hosts: Map<string, unknown> }).hosts.size).toBe(0);
+    const retireCalls = fixture.host.retire.mock.calls.length;
+    await fixture.agent.dispose();
+    await fixture.agent.dispose();
+    expect(fixture.host.retire).toHaveBeenCalledTimes(retireCalls);
+  });
+
   it('refuses a shared user without its own Codex home', async () => {
-    // 没有受邀者目录就只能用本机用户任务共用的 app-server(带着本机的登录与子代理调配)：不启动。
     const fixture = await startHosted({ guest: true, guestHome: false });
     await expect(fixture.started).rejects.toThrow(/^\[REMOTE_AGENT_UNSUPPORTED\]/);
     expect(fixture.getHost).not.toHaveBeenCalled();
@@ -630,21 +733,16 @@ describe('Codex device-hosted guest sessions', () => {
   });
 
   it.each([false, true])('runs a shared user in its own CODEX_HOME with login supplied by the token bridge (resume: %s)', async (resume) => {
-    // 本机用户写了全局说明：受邀者有自己的 CODEX_HOME，照常启动，不读到本机的说明。
     const fixture = await startHosted({ guest: true, guestHome: true, resume, codexHomeInstructions: 'PRIVATE HOST RULES' });
     const handle = await fixture.started;
     const guestCodexHome = path.join(fixture.guestHome!, 'codex');
     expect((await fs.stat(guestCodexHome)).isDirectory()).toBe(true);
     const options = fixture.getHost.mock.calls.find(([, , opts]) => opts?.historyHome)?.[2] as Record<string, unknown> | undefined;
-    // historyHome ≠ 本机 CODEX_HOME：AppServerHost 走 ephemeral 凭证存储 + token 桥(createCodexAuthTokenReader)，
-    // 本机的 auth.json 不复制也不在受邀者目录里刷新。
     expect(options).toMatchObject({ historyHome: guestCodexHome, sqliteHome: guestCodexHome });
     expect(String(options?.keyOverride)).toMatch(/^local-guest:hosted-session/);
-    // 独占的 app-server 带上分享的供应商：host 据此只留这个供应商的路由，不开智能子代理调配。
     expect(options?.deviceHostedGuestProviderId).toBe('xd');
     expect(options?.deviceHostedGuestSessionId).toBe('hosted-session');
     expect(options?.deviceHostedGuestModelIds).toEqual(SHARED_PROVIDER.modelIds);
-    // 不按 id 到本机用户的 Codex 历史里查找，不把本机托管技能投影进来，也不登记线程位置。
     expect(fixture.prepareCodexResumeSession).not.toHaveBeenCalled();
     expect(fixture.resolveCodexThreadStorage).not.toHaveBeenCalled();
     expect(fixture.prepareCodexSkills).not.toHaveBeenCalled();
@@ -703,9 +801,6 @@ describe('Codex device-hosted guest sessions', () => {
     const replacementCall = fixture.request.mock.calls
       .filter(([method]) => method === Method.ThreadStart)[1] as unknown as [string, unknown, unknown] | undefined;
     const replacement = replacementCall?.[2] as Record<string, unknown> | undefined;
-    // 内层 host.request = 外层接受期限(60s 基准 / 30s 静默 / 5min 封顶，见
-    // criticalThreadRpcOptions)+ 5min 晚到响应窗口：接受期限收口后内层还要能收到
-    // 晚到响应跑 onLateResolve 清理，不能两层同上限(#5772 review)。
     expect(replacement).toMatchObject({
       timeoutMs: 360_000,
       extendWhileProgress: { idleMs: 330_000, maxMs: 600_000 },
@@ -731,8 +826,6 @@ describe('Codex device-hosted guest sessions', () => {
     const fixture = await startHosted({ guest: true, linkActivity });
     const handle = await fixture.started;
     const host = await fixture.getHost.mock.results[0]!.value;
-    // 受测的替换请求走真实 AppServerClient + 假传输(#5774 review)：pending 的删除由
-    // 真实超时逻辑负责，受控 Promise 会绕过内层超时、测不出两层同上限丢响应。
     const appServer = installRealAppServerReplacement(fixture);
     await handle.setExtraDirs?.(['/shared-profile']);
     activityAt = Date.now() + 45_000;
@@ -752,11 +845,9 @@ describe('Codex device-hosted guest sessions', () => {
         },
       );
       await vi.advanceTimersByTimeAsync(60_000);
-      // 基准 60s 到点时链路仍有往来：接受期限顺延，不收口。
       expect(sendSettled).toBe(false);
       activityAt = Date.now() + 10_000;
       await vi.advanceTimersByTimeAsync(40_000);
-      // 往来停满 30s 才按超时收口(实际等了 100s，超过 60s 基准)。
       await expect(sendPromise).rejects.toThrow(/did not acknowledge within 100000ms/);
       expect(fixture.request.mock.calls.filter(
         ([method]) => method === Method.ThreadStart,
@@ -764,8 +855,6 @@ describe('Codex device-hosted guest sessions', () => {
     } finally {
       vi.useRealTimers();
     }
-    // 接受期限收口后，晚到响应仍被真实 pending 收下并到达 onLateResolve：脱线线程
-    // 被退订，而不是被同上限的内层超时删掉 pending 丢弃。
     appServer.transport.emitLine({
       id: appServer.lastRequestId(),
       result: {
@@ -781,7 +870,6 @@ describe('Codex device-hosted guest sessions', () => {
   });
 
   it('clears an unanswered profile replacement after the late response window', async () => {
-    // 链路没有往来：外层 60s 基准直接收口，内层靠晚到响应窗口继续存活。
     const linkActivity = vi.fn(() => ({
       lastActivityAt: null,
       execRequests: 0,
@@ -800,12 +888,9 @@ describe('Codex device-hosted guest sessions', () => {
         { type: 'user', content: 'use the hosted profile' },
         { throwOnStartFailure: true },
       );
-      // 失败在 fake timers 推进中发生：先挂处理器，避免 unhandled rejection。
       void sendPromise.catch(() => undefined);
       await vi.advanceTimersByTimeAsync(60_000);
       await expect(sendPromise).rejects.toThrow(/did not acknowledge within 60000ms/);
-      // 晚到窗口(5min)到点后 AppServerClient 按超时显式删除 pending：
-      // 请求被清除，而不是无限挂在 pending 里泄漏。
       await vi.advanceTimersByTimeAsync(310_000);
       await expect(appServer.innerSettled()).resolves.toMatchObject({
         ok: false,
@@ -814,7 +899,6 @@ describe('Codex device-hosted guest sessions', () => {
     } finally {
       vi.useRealTimers();
     }
-    // 窗口结束后才到的响应被丢弃，不会再触发 onLateResolve 的退订清理。
     appServer.transport.emitLine({
       id: appServer.lastRequestId(),
       result: { thread: { id: 'too-late-thread-id' } },
@@ -831,7 +915,6 @@ describe('Codex device-hosted guest sessions', () => {
     const options = requestOptions(fixture.request, Method.ThreadStart);
     expect(options).toMatchObject({ timeoutMs: 60_000 });
     expect(options).not.toHaveProperty('extendWhileProgress');
-    // 生命周期请求同样走固定 60s 接受期限(不是本地会话的 10s)，内层再留晚到响应窗口。
     await handle.setExtraDirs?.(['/shared-profile']);
     await handle.send({ type: 'user', content: 'use the hosted profile' });
     const replacementCall = fixture.request.mock.calls
@@ -842,9 +925,6 @@ describe('Codex device-hosted guest sessions', () => {
     await handle.close();
   });
 
-  // 2026-10-22 远程供应商调查：执行环境首次握手超时后，Codex 之后每一轮都跳过它(模型能回答，却没有 Shell 与
-  // 文件工具)，链路恢复也不会自己重连。隧道上已没有执行环境连接时，下一轮开始前按同一个 id 重新登记；
-  // 连接还开着时不发任何查询(正常发送不多一次往返)。
   it.each([
     ['re-registers a disconnected execution environment', 0, 'disconnected', 2],
     ['leaves an execution environment that is still connecting', 0, 'pending', 1],
@@ -870,7 +950,6 @@ describe('Codex device-hosted guest sessions', () => {
     const methods = fixture.request.mock.calls.map(([method]) => method);
     expect(methods.filter((method) => method === Method.EnvironmentAdd)).toHaveLength(registered);
     expect(methods.includes(Method.EnvironmentStatus)).toBe(open === 0);
-    // 重新登记排在这一轮 turn/start 之前，turn/start 选的仍是同一个环境 id。
     expect(methods.lastIndexOf(Method.EnvironmentAdd)).toBeLessThan(methods.indexOf(Method.TurnStart));
     const environmentIds = fixture.request.mock.calls
       .filter(([method]) => method === Method.EnvironmentAdd)
@@ -888,17 +967,25 @@ describe('Codex device-hosted guest sessions', () => {
   });
 
   it.each([
-    ['guest', true, 'private', false],
-    ['guest', true, 'guest', true],
-    ['same-account', false, 'private', true],
-  ] as const)('resolves a leading slash Skill for a %s session only from allowed Skills (/%s)', async (_label, guest, name, resolved) => {
-    const fixture = await startHosted({ guest, guestHome: guest });
+    ['guest', 'private', true, false, undefined],
+    ['guest', 'guest', true, true, undefined],
+    ['custom-provider guest', 'private', true, false, 'xai'],
+    ['custom-provider guest', 'guest', true, true, 'xai'],
+    ['same-account', 'private', false, true, undefined],
+  ] as const)('resolves a leading slash Skill for a %s session only from allowed Skills (/%s)', async (_label, name, guest, resolved, providerId) => {
+    const fixture = await startHosted({
+      guest,
+      ...(providerId ? { providerId, guestProvider: { ...SHARED_PROVIDER, providerId, modelIds: ['xai/grok-4.3'] } } : {}),
+    });
     const handle = await fixture.started;
     await handle.send({ type: 'user', content: `/${name} go` });
     const turn = threadParams(fixture.request, Method.TurnStart);
     const skillInputs = (turn.input as Array<{ type: string; path?: string }>).filter((item) => item.type === 'skill');
     const expectedPath = name === 'guest' ? fixture.guestSkill : fixture.hostSkill;
     expect(skillInputs.map((item) => item.path)).toEqual(resolved ? [expectedPath] : []);
+    if (guest) {
+      expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
+    }
     await handle.close();
   });
 

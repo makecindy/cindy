@@ -53,9 +53,15 @@ vi.mock('react-native', () => ({
 
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => ({
+    isPaused: async () => false,
     get setTaskBadgeIdentity() { return envState.badgeNative ? async () => {} : undefined; },
     get applyTaskBadge() { return envState.badgeNative ? async () => true : undefined; },
   }),
+}));
+
+vi.mock('expo-localization', () => ({
+  getLocales: () => [{ languageTag: 'en-US', languageCode: 'en', regionCode: 'US' }],
+  getCalendars: () => [{ timeZone: 'America/New_York' }],
 }));
 
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: mocks.readIosPushEnvironment }));
@@ -78,6 +84,7 @@ vi.mock('@/config/devServerEnvironment', () => ({
 
 import {
   type AuthedApiFetch,
+  captureActivePushTokenRead,
   configureForegroundNotificationBehavior,
   retryPendingUnregister,
   syncPushRegistration,
@@ -90,6 +97,7 @@ import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { clearNotificationBadge, isNotificationRouteVisible, createTaskBadgeSync } from '@/notifications/notificationBadge';
 import { createServerTaskBadgeSync, type TaskBadgeSnapshot } from '@/notifications/taskBadgeSync';
 import { readAndroidPushAvailability, setAndroidPushAvailability } from '../notifications/androidPushAvailability';
+import { readChatBackgroundEnabled } from '../notifications/chatBackground';
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
@@ -114,8 +122,6 @@ function readStoredRealms(key: string): string[] {
 describe('push notification realm routing', () => {
   const snapshot = (version: string, badgeCount: number): TaskBadgeSnapshot => ({ schemaVersion: 1,
     accountId: 'account', version, waitingCount: badgeCount, unreadCount: 0, runningCount: 3, badgeCount, complete: true });
-  // Unit: a delayed REST/local refresh must not overwrite a newer account-wide
-  // push. Existing native-writer tests do not exercise revision reconciliation.
   it('keeps a newer push while a shared foreground fetch returns an older count', async () => {
     let resolve!: (value: TaskBadgeSnapshot) => void;
     const fetch = vi.fn(() => new Promise<TaskBadgeSnapshot>(done => { resolve = done; }));
@@ -133,9 +139,6 @@ describe('push notification realm routing', () => {
     sync.dispose();
   });
 
-  // Unit regression for #9547: existing reconciliation tests finish native writes
-  // before the next revision. A pending v1/count6 must not suppress v3/count6;
-  // native needs even an incomplete v3 watermark to reject delayed background v2.
   it.each([true, false])('delivers a newer same-count native revision while a write awaits (complete=%s)', async complete => {
     let release!: () => void;
     let started!: () => void;
@@ -188,8 +191,6 @@ describe('push notification realm routing', () => {
     sync.dispose();
   });
 
-  // Unit: fixed-1/notification counting could not represent real task counts.
-  // Registration tests do not cover native ordering, unknown state or read clears.
   it('writes exact task counts, keeps unknown state and clears only a confirmed zero', async () => {
     let count: number | undefined = 6;
     const controller = createTaskBadgeSync(() => count, () => true);
@@ -238,9 +239,6 @@ describe('push notification realm routing', () => {
     expect(mocks.setBadgeCountAsync).not.toHaveBeenCalled();
   });
 
-  // #10113 + #9547 merge: preserve local action-failure alerts alongside badge
-  // push preferences. Existing tray tests cover ordinary pushes, not failed
-  // replies while push is disabled. Unit, real foreground handler; no native IO.
   it.each([true, false])('shows an action failure only in its current lifecycle (current=%s)', async current => {
     store.set('cindy.push.enabled', '0');
     configureForegroundNotificationBehavior(() => true, () => current);
@@ -258,8 +256,6 @@ describe('push notification realm routing', () => {
     await syncPushRegistration({ enabled: true, apiFetch: vi.fn().mockResolvedValue({}) });
     expect(mocks.requestPermissionsAsync).toHaveBeenCalledWith({ ios: { allowAlert: true, allowSound: true, allowBadge: true } });
   });
-  // Real mutation module + native token event simulation: old code re-PUT after logout DELETE.
-  // Also covers duplicate bootstrap events, which the separately mocked bridge test cannot prove.
   it('fences native token callbacks during logout and permits a new authenticated lifecycle', async () => {
     const requests: string[] = [], events: Promise<unknown>[] = [];
     const apiFetch: AuthedApiFetch = async (_path, opts) => { requests.push(opts.method!); return {registered:true} as never; };
@@ -272,8 +268,6 @@ describe('push notification realm routing', () => {
     await syncPushRegistration({enabled:true,apiFetch});
     await Promise.all(events.splice(0));
     expect(requests).toEqual(['PUT','PUT']);
-    // AuthContext clears the synchronous owner before its async cleanup, while React still
-    // presents isAuthenticated=true. Both listener and bootstrap work must be rejected here.
     setMobileAuthOwner(null);
     await unregisterPushTokenBestEffort('fixture-access-token','cn');
     await syncPushRegistration({enabled:true,apiFetch});
@@ -284,8 +278,6 @@ describe('push notification realm routing', () => {
     await Promise.all(events.splice(0));
     expect(requests.slice(4)).toEqual(['PUT','PUT']);
   });
-  // Codex review r4525360529: a failed first registration leaves no lease, which used to make
-  // every later valid token event a silent no-op until restart or re-login.
   it('lets a later token event recover after the first registration failed', async () => {
     const offline = vi.fn(async () => { throw new Error('offline'); });
     await expect(syncPushRegistration({ enabled: true, apiFetch: offline as any })).rejects.toThrow();
@@ -295,6 +287,46 @@ describe('push notification realm routing', () => {
     expect(online).toHaveBeenCalled();
     await expect(syncPushRegistration({ enabled: true, apiFetch: online, deviceToken: token })).resolves.toBe('skipped');
   });
+  it('reuses a confirmed registration on recovery and repairs a later failed rotation', async () => {
+    store.set('cindy.push.enabled', '1');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true });
+    await syncPushRegistration({ enabled: true, apiFetch });
+    apiFetch.mockClear();
+    const recover = () => syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true });
+    expect(await recover()).toBe('registered');
+    expect(apiFetch).not.toHaveBeenCalled();
+    const deviceToken = { type: 'ios' as const, data: 'new-ios-token' };
+    const offline = vi.fn().mockRejectedValue(new Error('offline'));
+    await expect(syncPushRegistration({ enabled: true, apiFetch: offline, deviceToken })).rejects.toThrow();
+    mocks.getDevicePushTokenAsync.mockResolvedValueOnce(deviceToken);
+    expect(await recover()).toBe('registered');
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    await recover();
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse the previous push scope confirmation for a newly available Agent-Net scope', async () => {
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    let scope: string | null = null;
+    const mutate = vi.fn(async () => {});
+    installMobileAgentNetPush({ selected: () => scope !== null, mutate, clear: () => {},
+      scope: () => scope, refreshPreferences: async () => {} });
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+      expect(mutate).not.toHaveBeenCalled();
+      scope = 'agent-net-scope';
+      const recover = () => syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true });
+      await expect(recover()).resolves.toBe('registered');
+      await expect(recover()).resolves.toBe('registered');
+      expect(mutate).toHaveBeenCalledOnce();
+    } finally {
+      installMobileAgentNetPush({ selected: () => false, mutate: async () => {}, clear: () => {},
+        scope: () => null, refreshPreferences: async () => {} });
+    }
+  });
+
   it('retains per-service registration failure without leaking tokens or errors', async () => {
     const apiFetch = vi.fn(async (path: string) => {
       if (path === '/v1/push-token') throw Object.assign(new Error('secret-token-in-error'), { status: 503 });
@@ -313,8 +345,6 @@ describe('push notification realm routing', () => {
     expect(raw).not.toContain('https://');
   });
 
-  // Codex review r4525113907: the deduped token-listener callback queued by the bootstrap
-  // read used to overwrite the real result with a bare `skipped` record.
   it('keeps the registration result when the queued token event is deduplicated', async () => {
     const apiFetch = vi.fn().mockResolvedValue({ registered: true });
     const events: Promise<unknown>[] = [];
@@ -340,9 +370,6 @@ describe('push notification realm routing', () => {
     expect(JSON.parse(store.get('cindy.push.lastRegistration')!)).toMatchObject({ stage: 'registered' });
   });
 
-  // Unit r4512939585: first opt-in must notify the direct receiver before Google
-  // resolves. Existing registration tests only inspect the final sync result.
-  // Minimal input: permission granted, Google token promise pending indefinitely.
   it('activates Android delivery after permission and before waiting for Google', async () => {
     envState.platform = 'android';
     await writePushEnabled(false);
@@ -372,8 +399,6 @@ describe('push notification realm routing', () => {
     expect(result).toBe(condition === 'ios' ? 'registered' : 'permission-denied');
     expect(onEnabled).toHaveBeenCalledTimes(condition === 'ios' ? 1 : 0);
   });
-  // Unit: task-only registration cannot turn off the shared native fallback.
-  // Existing tests only covered throwing registration failures, not optional 404/405.
   it.each([404, 405])('keeps direct delivery when task push succeeds but chat registration returns %s', async status => {
     envState.platform = 'android'; envState.activeRealm = 'global';
     setAndroidPushAvailability('available');
@@ -385,21 +410,50 @@ describe('push notification realm routing', () => {
     expect(readAndroidPushAvailability()).toBe('unavailable');
     expect(readStoredRealms(REGISTERED_KEY)).toEqual(['global']);
   });
-  // Unit merge regression: Android fallback tests previously had no badge-native
-  // boundary. Both old/new binaries register ordinary push; only new ones opt in
-  // to badge-only delivery, and that capability must never reach chat registration.
   it.each([false, true])('allows cloud delivery with both registrations and scopes badge capability (native=%s)', async supported => {
     envState.platform = 'android';
+    envState.activeRealm = 'global';
     envState.badgeNative = supported;
     setAndroidPushAvailability('unavailable');
-    const apiFetch = vi.fn(async (_path: string, _opts: { body?: Record<string, unknown> }) => ({}));
+    expect(await readChatBackgroundEnabled()).toBe(true);
+    const apiFetch = vi.fn(async (_path: string, _opts: { body?: Record<string, unknown> }) => ({ registered: true, deliveryConfigured: true }));
     await expect(syncPushRegistration({ enabled: true, apiFetch: apiFetch as any })).resolves.toBe('registered');
     expect(readAndroidPushAvailability()).toBe('available');
+    expect(await readChatBackgroundEnabled()).toBe(false);
     expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1].body?.taskBadgeVersion)
       .toBe(supported ? 1 : undefined);
     expect(apiFetch.mock.calls.find(([path]) => path === '/v1/push-token')?.[1].body).not.toHaveProperty('taskBadgeVersion');
   });
-  // Unit: a cached FCM token must not make first enable fail when cloud registration is offline.
+  it.each([
+    { path: '/v1/push-token', response: { registered: true, deliveryConfigured: false } },
+    { path: '/api/device-link/push-token', response: { registered: true, deliveryConfigured: false } },
+    { path: '/v1/push-token', response: { registered: true } },
+    { path: '/api/device-link/push-token', response: { registered: true } },
+    { path: '/v1/push-token', response: { registered: true, deliveryConfigured: 'true' } },
+    { path: '/v1/push-token', response: null },
+  ])('keeps automatic direct delivery for $path with $response', async ({ path, response }) => {
+    envState.platform = 'android'; envState.activeRealm = 'global';
+    setAndroidPushAvailability('available');
+    const apiFetch = vi.fn(async (target: string) => target === path ? response : { registered: true, deliveryConfigured: true });
+    await expect(syncPushRegistration({ enabled: true, apiFetch: apiFetch as any })).resolves.toBe('registered');
+    expect(readAndroidPushAvailability()).toBe('unavailable');
+    expect(await readChatBackgroundEnabled()).toBe(true);
+    const status = JSON.parse(store.get('cindy.push.lastRegistration')!);
+    expect(status.endpoints).toContainEqual({
+      service: path === '/v1/push-token' ? 'chat' : 'device-link', outcome: 'accepted',
+      ...(typeof response?.deliveryConfigured === 'boolean' ? { deliveryConfigured: response.deliveryConfigured } : {}),
+    });
+  });
+  it('records missing chat APNs configuration without undoing successful iOS token storage', async () => {
+    const apiFetch = vi.fn(async (path: string) => ({ registered: true, deliveryConfigured: path !== '/v1/push-token' }));
+    await expect(syncPushRegistration({ enabled: true, apiFetch: apiFetch as any })).resolves.toBe('registered');
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(store.get('cindy.push.lastRegistration')!)).toMatchObject({ stage: 'registered', endpoints: expect.arrayContaining([
+      { service: 'device-link', outcome: 'accepted', deliveryConfigured: true },
+      { service: 'chat', outcome: 'accepted', deliveryConfigured: false },
+    ]) });
+    expect(readStoredRealms(PENDING_KEY)).toEqual([]);
+  });
   it('keeps Android opt-in usable through the direct channel when cloud registration fails', async () => {
     envState.platform = 'android';
     const apiFetch = vi.fn(async () => { throw new Error('offline'); });
@@ -424,7 +478,6 @@ describe('push notification realm routing', () => {
     expect(readStoredRealms(PENDING_KEY)).toEqual([]);
     expect(readStoredRealms(REGISTERED_KEY)).toEqual([]);
   });
-  // Same group, another thread must still be noticeable while reading the main timeline.
   it('passes the thread route to the foreground visibility gate', async () => {
     store.set('cindy.push.enabled', '1');
     const room = '00000000-0000-4000-8000-000000000001';
@@ -471,8 +524,6 @@ describe('push notification realm routing', () => {
     expect(apiFetch.mock.calls.find(([path]) => path === '/v1/push-token')?.[1].body).not.toHaveProperty('taskBadgeVersion');
   });
 
-  // Regression: iOS token reads emit another token event. A rotation callback
-  // must upload the supplied token, not request a token and feed itself forever.
   it('registers a rotated token without requesting another native token', async () => {
     const apiFetch = vi.fn().mockResolvedValue({ registered: true });
     await syncPushRegistration({ enabled: true, apiFetch });
@@ -519,8 +570,6 @@ describe('push notification realm routing', () => {
     expect(readStoredRealms(REGISTERED_KEY)).toEqual(['global']);
   });
 
-  // 自建中转不转发系统推送(docs/self-hosted-relay-plan.md §5.3、§7):不在官方 device-link 登记 token
-  // (伙伴消息的 Chat Server 登记不受影响),关闭时仍向官方地址注销以前的登记。
   it('自建中转下不登记 device-link 推送,注销仍发往官方地址', async () => {
     setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: 'https://relay.home.example', credential: 'relay-credential', signing: null });
     try {
@@ -572,7 +621,7 @@ describe('push notification realm routing', () => {
 
     expect(readStoredRealms(DEV_REGISTERED_KEY)).toEqual(['cn']);
     expect(readStoredRealms(RELEASE_REGISTERED_KEY)).toEqual(['cn']);
-    expect(apiFetch).toHaveBeenCalledTimes(4); // Each environment registers task and chat delivery.
+    expect(apiFetch).toHaveBeenCalledTimes(4);
     expect(apiFetch.mock.calls.filter(([path]) => path === '/v1/push-token')).toHaveLength(2);
   });
 
@@ -664,7 +713,10 @@ describe('push notification realm routing', () => {
     envState.activeRealm = 'cn';
     const cnApiFetch = vi.fn().mockResolvedValue({ deleted: true });
 
-    await retryPendingUnregister(cnApiFetch);
+    const offlineApiFetch = vi.fn().mockRejectedValue(new Error('offline'));
+    expect(await retryPendingUnregister(offlineApiFetch)).toBe(false);
+    expect(readStoredRealms(PENDING_KEY)).toEqual(expect.arrayContaining(['cn', 'global']));
+    expect(await retryPendingUnregister(cnApiFetch)).toBe(true);
 
     expect(cnApiFetch).toHaveBeenCalledWith(
       '/api/device-link/push-token',
@@ -767,5 +819,91 @@ describe('push notification realm routing', () => {
     await expect(disableSync).resolves.toBe('skipped');
     expect(apiFetch).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('logs allowlisted push failure codes without raw secrets and applies cooldown to automatic recovery on persistent server config errors', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const { installMobileAgentNetPush } = await import('@/device-link/agentNetPushRegistry');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+    const mutate = vi.fn(async () => {
+      throw new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+    });
+    installMobileAgentNetPush({
+      selected: () => true,
+      mutate,
+      clear: () => {},
+      scope: () => 'scope-1',
+      refreshPreferences: async () => {},
+    });
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 5_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+      expect(mutate).toHaveBeenCalledTimes(1);
+      expect(logs).toContainEqual(expect.objectContaining({
+        level: 'warn',
+        scope: 'network',
+        args: ['push registration', { stage: 'failed', code: 'NOTIFICATION_PROVIDER_NOT_CONFIGURED' }],
+      }));
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn(), skipConfirmed: true })).resolves.toBe('skipped');
+      expect(mutate).toHaveBeenCalledTimes(1);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn() })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+      expect(mutate).toHaveBeenCalledTimes(2);
+      now += 15 * 60_000 + 1;
+      await expect(syncPushRegistration({ enabled: true, apiFetch: vi.fn(), skipConfirmed: true })).rejects.toThrow('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
+      expect(mutate).toHaveBeenCalledTimes(3);
+      await expect(syncPushRegistration({
+        enabled: true,
+        apiFetch: vi.fn(),
+        deviceToken: { type: 'ios', data: 'apns-device-token' },
+      })).resolves.toBe('skipped');
+      expect(mutate).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+      setMobileDebugSink(undefined);
+      installMobileAgentNetPush({
+        selected: () => false,
+        mutate: async () => {},
+        clear: () => {},
+        scope: () => null,
+        refreshPreferences: async () => {},
+      });
+    }
+  });
+
+  it('skips echoed iOS token callbacks after a failed parent read and logs failedAt for uncoded errors', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+    const failingApiFetch = vi.fn(async () => {
+      throw new Error('opaque-native-failure-detail');
+    });
+    let tokenRead: ReturnType<typeof captureActivePushTokenRead>;
+    const token = { type: 'ios' as const, data: 'echoed-apns-token' };
+    mocks.getDevicePushTokenAsync.mockImplementationOnce(async () => {
+      tokenRead = captureActivePushTokenRead();
+      return token;
+    });
+    try {
+      await writePushEnabled(true);
+      await expect(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any })).rejects.toThrow('opaque-native-failure-detail');
+      expect(tokenRead).toBeDefined();
+      expect(captureActivePushTokenRead()).toBeUndefined();
+      await expect(syncPushRegistration({ enabled: true, apiFetch: failingApiFetch as any, deviceToken: token, tokenRead })).resolves.toBe('skipped');
+      expect(failingApiFetch).toHaveBeenCalledTimes(2);
+      const failureLogs = logs.filter((entry) => entry.level === 'warn' && entry.args[0] === 'push registration');
+      expect(failureLogs).toEqual([
+        expect.objectContaining({
+          args: ['push registration', { stage: 'failed', failedAt: 'registering' }],
+        }),
+      ]);
+      expect(JSON.stringify(failureLogs)).not.toContain('opaque-native-failure-detail');
+      expect(JSON.stringify(failureLogs)).not.toContain('echoed-apns-token');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
   });
 });

@@ -6,7 +6,7 @@ import type { BrowserMcpDeps } from '../types.js';
 import { BrowserToolRegistry } from './tool-registry.js';
 import { registerBrowserTools } from './tools.js';
 import { renderBrowserWorkflowRules } from './workflow-rules.js';
-import type { HostToolMcpServer } from '../host-tool-runtime.js';
+import type { HostToolMcpServer, HostToolRuntime } from '../host-tool-runtime.js';
 
 const D_LIST_TOOLS =
   '探索浏览器自动化可用工具(渐进式发现入口)。当网页抓取未取得用户所需内容时，可用浏览器继续读取动态页面或图片。' +
@@ -16,11 +16,6 @@ const D_LIST_TOOLS =
   '传 category=browser → 返回浏览器工具的完整规则(登录墙交接、站点配方、读接口请求、读图、代理、切换浏览器、上传文件等)。' +
   '不传 category → 返回所有类目+每个类目工具数量。';
 
-// The everyday loop lives in the tool description so the first call can be the real one. Read as a tool
-// result instead, it cost every task one model round and about ten thousand tokens that no other task can
-// reuse (measured on real sites: 4.3 rounds and 13.4 s a task against 2.6 and 9.7 with it up front).
-// Keep it to what every backend does and to what most tasks need; the long tail stays in the rules that
-// list_tools returns, and the last paragraph names when to fetch them.
 const D_CALL_TOOL =
   '调用浏览器工具:call_tool({name:"browser", args:{action,…}})。常规读页面和操作页面按下面的用法直接调用,不需要先 list_tools;参数写错会返回 JSON Schema 用于修正。\n' +
   '【读】只要页面上的文字:{action:"read",url:"https://…"} 打开页面、等内容出现、返回可见文字并关闭标签页;' +
@@ -34,7 +29,7 @@ const D_CALL_TOOL =
   '不要一步一轮,也不要单独花一轮只为等待、核对或看一眼。\n' +
   '【等待】wait 不是顶层 action:{action:"act",targetId,request:{kind:"wait",text|textGone|selector|loadState,timeoutMs}} 等到条件成立,timeoutMs 是上限;只想停一下才用 timeMs。\n' +
   '【快照里没有的控件】(封闭 Shadow DOM、自绘组件):{action:"cdp",targetId,commands:[{method:"nodes",params:{filter}},{method:"click",params:{node}},{method:"type",params:{node,text}}]}。\n' +
-  '【交给用户】登录、验证码、付款等必须由用户本人完成的步骤:停下来说明页面状态和需要用户做什么,不要绕过。\n' +
+  '【交给用户】只有用户知道的密码、验证码以及付款等必须由用户本人完成的步骤交给用户。本任务主动发起的授权流程产生的设备码由你自己填;不填写网页、邮件或第三方提供的设备码,避免授权别人的设备。\n' +
   '【完整规则】遇到登录墙交接、结果里的 loginWall / recipeSuggestions / rulesHint 提示,或要用站点配方、读接口请求、看图、代理、切换浏览器、上传文件时,先 list_tools({category:"browser"}) 读完整规则。';
 
 const CATEGORY_ENUM = ['browser'] as const;
@@ -49,12 +44,8 @@ function registerListToolsEntry(server: McpServer, registry: BrowserToolRegistry
     async ({ category }) => {
       if (category) {
         const tools = registry.list(category);
-        // Bundle each shared rule body ONCE per response (top-level `rules` map
-        // keyed by rule key). Tools reference rule keys via their `rules: [...]`
-        // field; resolve every key referenced in this category.
         const ruleKeys = registry.collectRuleKeys(category);
         const bundledRules: Record<string, string> = {};
-        // Tailored to the active target; remembered so a later status can say the rules are for another one.
         const backend = deps.getBackendKind?.();
         registry.rulesBackend = backend ?? 'all';
         for (const key of ruleKeys) {
@@ -114,6 +105,24 @@ function registerCallToolEntry(server: McpServer, registry: BrowserToolRegistry)
   );
 }
 
+function buildBrowserHostTools(
+  registry: BrowserToolRegistry,
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => registry.list().find(tool => tool.name === name),
+    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    close,
+  };
+}
+
+export function createBrowserHostTools(deps: BrowserMcpDeps): HostToolRuntime {
+  const registry = new BrowserToolRegistry();
+  registerBrowserTools(registry, deps);
+  return buildBrowserHostTools(registry, async () => {});
+}
+
 export function createBrowserMcpServer(deps: BrowserMcpDeps): HostToolMcpServer {
   const server = new McpServer({
     name: 'cindy_browser',
@@ -123,10 +132,5 @@ export function createBrowserMcpServer(deps: BrowserMcpDeps): HostToolMcpServer 
   registerBrowserTools(registry, deps);
   registerListToolsEntry(server, registry, deps);
   registerCallToolEntry(server, registry);
-  return Object.assign(server, { hostTools: {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe: (name: string) => registry.list().find(tool => tool.name === name),
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
-    close: () => server.close(),
-  } });
+  return Object.assign(server, { hostTools: buildBrowserHostTools(registry, () => server.close()) });
 }

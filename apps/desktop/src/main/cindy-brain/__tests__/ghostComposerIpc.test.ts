@@ -2,14 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 import type { InstalledGhost } from '../../../shared/ghost';
 import {
+  composerIconRef,
   createGhostComposerListHandler,
   MAX_REMOTE_COMPOSER_CATALOG_BYTES,
+  withGhostComposerHostRead,
 } from '../ghostComposerIpc';
 import { ghostComposerListSchema } from '../../../shared/ghostComposer';
 import { expandGhostCommand } from '../../../renderer/cindy-brain/ghostCommand';
 
 const mocks = vi.hoisted(() => ({ context: vi.fn(), trusted: vi.fn() }));
-vi.mock('../../device-link/invoke-context', () => ({ getDeviceLinkInvokeContext: mocks.context }));
+vi.mock('../../device-link/invoke-context.js', () => ({ getDeviceLinkInvokeContext: mocks.context }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: mocks.trusted,
 }));
@@ -36,6 +38,32 @@ beforeEach(() => {
 });
 
 describe('remote composer catalog boundary', () => {
+  it('switches only trusted local windows to Host without replacing the Device Link handler', async () => {
+    const iconDataUrl = 'data:image/png;base64,AA==';
+    const local = createGhostComposerListHandler({ list: () => [{ ...ghost('local'), iconDataUrl }], disabledIds: () => [] });
+    const readHost = vi.fn(async () => [{ manifest: { id: 'host' } }]);
+    let negotiated = false;
+    const handler = withGhostComposerHostRead(local, () => negotiated ? readHost : undefined);
+    expect(handler(event, '/repo')).toEqual(local(event, '/repo'));
+    expect(readHost).not.toHaveBeenCalled();
+    negotiated = true;
+    await expect(handler(event, '/repo')).resolves.toEqual([{ manifest: { id: 'host' } }]);
+    expect(readHost).toHaveBeenCalledExactlyOnceWith('/repo');
+    mocks.trusted.mockImplementationOnce(() => { throw new Error('untrusted renderer'); });
+    expect(() => handler(event)).toThrow('untrusted renderer');
+
+    const channel = 'ghosts:composer-list';
+    const iconRef = composerIconRef(iconDataUrl);
+    mocks.context.mockReturnValue({ channel });
+    const [entry] = ghostComposerListSchema.parse(handler({ sender: undefined } as never, '/repo', { iconRefs: 1, knownIcons: [iconRef] }));
+    expect(entry.manifest.id).toBe('local');
+    expect(entry.iconRef).toBe(iconRef);
+    expect(entry.iconDataUrl).toBeUndefined();
+    mocks.context.mockReturnValue({ channel, sharedTask: {} });
+    expect(() => handler({ sender: undefined } as never)).toThrow();
+    expect(readHost).toHaveBeenCalledTimes(1);
+  });
+
   it('projects public command data with host-side directory disablement', () => {
     const list = vi.fn(() => [ghost('art'), ghost('cindy-mivo'), ghost('xd-mivo')]);
     const disabledIds = vi.fn(() => ['art']);
@@ -146,6 +174,42 @@ describe('remote composer catalog boundary', () => {
     expect(() => createGhostComposerListHandler({ list: () => [large], disabledIds: () => [] })(event))
       .toThrow('Plugin catalog metadata exceeds the response size limit');
   });
+
+  it('tags icons for controllers that ask and omits the ones they already hold', () => {
+    const held = { ...ghost('held'), iconDataUrl: 'data:image/png;base64,AA==' };
+    const fresh = { ...ghost('fresh'), iconDataUrl: 'data:image/png;base64,BB==' };
+    const handler = createGhostComposerListHandler({ list: () => [held, fresh], disabledIds: () => [] });
+    mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });
+    expect(handler(event, '').map((entry) => [entry.iconDataUrl, entry.iconRef])).toEqual([
+      [held.iconDataUrl, undefined],
+      [fresh.iconDataUrl, undefined],
+    ]);
+    const heldRef = composerIconRef(held.iconDataUrl);
+    const remote = handler(event, '', { iconRefs: 1, knownIcons: [heldRef] });
+    expect(remote.map((entry) => [entry.iconDataUrl, entry.iconRef])).toEqual([
+      [undefined, heldRef],
+      [fresh.iconDataUrl, composerIconRef(fresh.iconDataUrl)],
+    ]);
+    expect(ghostComposerListSchema.safeParse(remote).success).toBe(true);
+
+    const metadataOnly = handler(event, '', { iconRefs: 1, omitIcons: true });
+    expect(metadataOnly.map((entry) => [entry.iconDataUrl, entry.iconRef, entry.manifest.tools?.length])).toEqual([
+      [undefined, heldRef, 1],
+      [undefined, composerIconRef(fresh.iconDataUrl), 1],
+    ]);
+    expect(ghostComposerListSchema.safeParse(metadataOnly).success).toBe(true);
+  });
+
+  it.each([null, 'x', { iconRefs: 2 }, { iconRefs: 1, knownIcons: ['short'] }, { iconRefs: 1, omitIcons: 'yes' }])(
+    'rejects malformed catalog options from a controller',
+    (options) => {
+      mocks.context.mockReturnValue({ channel: 'ghosts:composer-list' });
+      const list = vi.fn(() => []);
+      const handler = createGhostComposerListHandler({ list, disabledIds: () => [] });
+      expect(() => handler(event, '', options)).toThrow();
+      expect(list).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([null, {}, 42, 'bad\0path', 'x'.repeat(32_769)])(
     'rejects invalid directory arguments',

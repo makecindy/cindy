@@ -1,7 +1,3 @@
-/**
- * 远程 Agent 草稿:切到别的模型再切回来时,还原本机为那台电脑记的该模型档位 / Fast,
- * 而不是落回目录默认。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -84,7 +80,6 @@ describe('agentDeviceDraftMemory', () => {
     expect(recalled?.providerModelMemory?.['claude-code:anthropic']?.effortByModel).toEqual({
       'claude-opus-5': 'xhigh',
     });
-    // 别的电脑不带这份记忆。
     m.rememberAgentDeviceSelection('dev-b', 'claude-code', {
       model: 'claude-sonnet-5',
       effort: 'low',
@@ -94,13 +89,31 @@ describe('agentDeviceDraftMemory', () => {
     expect(m.recallAgentDeviceSelection('dev-b', 'claude-code')?.providerModelMemory).toBeUndefined();
   });
 
+  it('区分自动播种与用户当场选择的标记', async () => {
+    const m = await loadModules();
+    m.rememberAgentDeviceSelection('dev-a', 'claude-code', {
+      model: 'claude-sonnet-5',
+      effort: null,
+      fastMode: false,
+      providerId: 'auto-seeded',
+    }, false);
+    expect(m.recallAgentDeviceSelection('dev-a', 'claude-code')?.modelChosenByUser).toBe(false);
+
+    m.rememberAgentDeviceSelection('dev-a', 'claude-code', {
+      model: 'claude-sonnet-5',
+      effort: 'low',
+      fastMode: false,
+      providerId: 'user-picked',
+    });
+    expect(m.recallAgentDeviceSelection('dev-a', 'claude-code')?.modelChosenByUser).toBe(true);
+    expect(m.recallAgentDeviceSelection('dev-a', 'claude-code')?.providerId).toBe('user-picked');
+  });
+
   it('A 设 xhigh+Fast → 切到 B → 切回 A:还原 xhigh 与 Fast,而不是默认 high', async () => {
     const m = await loadModules();
-    // 在 A 上调档(ChatInput 经读写器写进这台电脑的记忆)。
     const memory = m.agentDeviceModelMemoryAccessors('dev-a');
     memory.setChoice?.('claude-code', 'anthropic', 'claude-opus-5', 'xhigh');
     memory.setFast('claude-code', 'anthropic', 'claude-opus-5', true);
-    // 切到 B 后,「上一次选择」只剩 B。
     m.rememberAgentDeviceSelection('dev-a', 'claude-code', {
       model: 'claude-sonnet-5',
       effort: 'low',

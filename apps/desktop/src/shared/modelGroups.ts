@@ -1,90 +1,388 @@
-/**
- * 模型组：把模型供应商里已有的几个来源合成一个可选项（路线），可连同推理强度一起存。
- * 只决定新任务用哪个已连接的模型，不保存凭证，也不改变供应商、供应商组与账号池各自的规则。
- * 产品规则见 docs/product-rules/model-groups.md。
- */
+import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
+import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
 export const MODEL_GROUPS_IPC = {
   GET: 'model-groups:get',
   SET: 'model-groups:set',
   RESOLVE: 'model-groups:resolve',
-  /** 记下这个任务是经哪条路线建的、用着哪个候选(撞配额时据此提议换来源)。 */
+  COMMIT: 'model-groups:commit',
   BIND_SESSION: 'model-groups:bind-session',
-  /** 撞配额时同一条路线里还能接着用的下一个来源；没有为 null。 */
+  UNBIND_SESSION: 'model-groups:unbind-session',
+  GET_SESSION_BINDING: 'model-groups:get-session-binding',
   SWITCH_OFFER: 'model-groups:switch-offer',
+  APPLY_SWITCH_OFFER: 'model-groups:apply-switch-offer',
+  ROUTE_NOTE: 'model-groups:route-note',
 } as const;
 
-export const MODEL_GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest'] as const;
-/**
- * expiring = 快作废的额度先用；order = 按顺序；rotate = 每个新任务换一个；
- * cheapest = 最省钱：还有配额的订阅不另外花钱，其余按该来源的标价从低到高。
- */
-export type ModelGroupStrategy = (typeof MODEL_GROUP_STRATEGIES)[number];
+export const MODEL_GROUPS_REMOTE_CHANNELS = [
+  MODEL_GROUPS_IPC.GET,
+  MODEL_GROUPS_IPC.RESOLVE,
+  MODEL_GROUPS_IPC.COMMIT,
+  MODEL_GROUPS_IPC.BIND_SESSION,
+  MODEL_GROUPS_IPC.UNBIND_SESSION,
+  MODEL_GROUPS_IPC.GET_SESSION_BINDING,
+  MODEL_GROUPS_IPC.SWITCH_OFFER,
+  MODEL_GROUPS_IPC.ROUTE_NOTE,
+] as const;
 
-export type ModelGroupAgentKind = 'cc' | 'codex' | 'pi';
+export type ModelGroupDeferredChoice = {
+  effort?: string;
+  taskEffort?: true;
+  fastMode?: boolean | 'ultrafast';
+  location?: { agentDeviceId: string | null };
+};
 
-/** 一个已连接的模型：与新任务选择器选中一行时得到的组合相同。 */
+export interface ModelGroupBindSessionRequest {
+  sessionId: string;
+  selection: ModelGroupSelection;
+  route?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
+  taskEffort?: boolean;
+  taskEffortLevel?: string;
+  deferSelection?: ModelGroupDeferredChoice;
+}
+
+export type ModelGroupBindSessionResult = { deferred: true } | void;
+
+export interface ModelGroupGetOptions {
+  includeSourceRoutes?: boolean;
+}
+
+export interface ModelGroupSessionBindingView {
+  selection: ModelGroupSelection;
+  routeName: string;
+  parentId?: string;
+  parentName?: string;
+  isSourceRoute?: boolean;
+  autoSwitch: boolean;
+  pendingSwitch?: boolean;
+  currentAccountId?: string;
+  taskEffort?: true;
+  taskEffortLevel?: string;
+  deferredEffort?: string;
+  deferredFastMode?: boolean | 'ultrafast';
+}
+
+export const DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60_000;
+
+export const MODEL_GROUP_REVISIT_IDLE_MS = 24 * 60 * 60_000;
+export const MODEL_GROUP_REVISIT_CONTEXT_SHARE = 0.6;
+
+export function promptCacheTtlMsForProvider(provider?: {
+  type?: string | null;
+  id?: string | null;
+  model?: string | null;
+}): number {
+  const id = (provider?.id ?? '').toLowerCase();
+  const type = (provider?.type ?? '').toLowerCase();
+  const model = (provider?.model ?? '').toLowerCase();
+  if (type === 'anthropic' || id.includes('anthropic') || id.includes('claude') || model.includes('claude')) {
+    return 5 * 60_000;
+  }
+  if (type === 'openai' || id.includes('openai') || id.includes('codex') || model.includes('gpt-')) {
+    return 5 * 60_000;
+  }
+  if (type === 'google' || type === 'gemini' || id.includes('gemini') || model.includes('gemini')) {
+    return 5 * 60_000;
+  }
+  return DEFAULT_PROMPT_CACHE_TTL_MS;
+}
+
+export const MODEL_GROUP_STRATEGIES = ROUTE_STRATEGIES;
+export type ModelGroupStrategy = RouteStrategy;
+
+const LEGACY_STRATEGY: Record<ModelGroupStrategy, 'expiring' | 'order' | 'rotate' | 'cheapest'> = {
+  expiring: 'expiring', order: 'order', rotate: 'rotate', cheapest: 'cheapest',
+  drain: 'order', headroom: 'expiring', weighted: 'rotate',
+};
+
+export interface ModelGroupsRemoteConfig extends ModelGroupsConfig {
+  expandedRoutes?: ModelGroupRoute[];
+}
+
+function legacyStrategyRoute<T extends { strategy: ModelGroupStrategy }>(route: T): T {
+  return LEGACY_STRATEGY[route.strategy] === route.strategy
+    ? route
+    : { ...route, strategy: LEGACY_STRATEGY[route.strategy], pick: route.strategy };
+}
+
+function withoutCreditsSetting<T extends { allowCredits?: true }>(source: T): T {
+  if (source.allowCredits !== true) return source;
+  const { allowCredits: _allowCredits, ...rest } = source;
+  return rest as T;
+}
+
+function legacyRemoteModelRoute(route: ModelGroupRoute): ModelGroupRoute {
+  return legacyStrategyRoute({ ...route, candidates: route.candidates.map(withoutCreditsSetting) });
+}
+
+export function modelGroupsConfigForRemote(
+  config: ModelGroupsConfig,
+  options?: ModelGroupGetOptions,
+): ModelGroupsRemoteConfig {
+  const routes = config.routes
+    .filter((route) => !route.hidden && !route.parent)
+    .map(legacyRemoteModelRoute);
+  if (!options?.includeSourceRoutes) return { routes };
+  const sourceRoutes = (config.sourceRoutes ?? [])
+    .filter((route) => !route.hidden)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
+    .map((route) => legacyStrategyRoute({ ...route, sources: route.sources.map(withoutCreditsSetting) }));
+  const expandedRoutes = config.routes
+    .filter((route) => !route.hidden && !!route.parent)
+    .map(legacyRemoteModelRoute);
+  return {
+    routes,
+    ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
+    ...(expandedRoutes.length > 0 ? { expandedRoutes } : {}),
+  };
+}
+
+export function modelGroupsConfigFromRemote(raw: unknown): ModelGroupsConfig {
+  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const baseRoutes = Array.isArray(value.routes) ? value.routes : [];
+  const expandedRoutes = Array.isArray(value.expandedRoutes) ? value.expandedRoutes : [];
+  if (expandedRoutes.length === 0) return normalizeModelGroupsConfig(raw);
+  return normalizeModelGroupsConfig({
+    ...value,
+    routes: [...baseRoutes, ...expandedRoutes],
+  });
+}
+
+const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
+  drain: 'order',
+  drainNext: 'order',
+  headroom: 'expiring',
+  weighted: 'rotate',
+  usageHabit: 'expiring',
+  autoBalance: 'expiring',
+  lessBusy: 'expiring',
+  paygFallback: 'order',
+  paygReserve: 'standby',
+  secondaryFallback: 'order',
+  secondaryReserve: 'standby',
+  tierFallback: 'order',
+  tierReserve: 'standby',
+  creditsFallback: 'soonest',
+};
+
+type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
+
+function legacyWhy<T extends { why: ModelGroupTraceWhy }>(entry: T): WithPickWhy<T> {
+  const legacy = LEGACY_WHY[entry.why];
+  return legacy ? { ...entry, why: legacy, pickWhy: entry.why } : entry;
+}
+
+function realWhy<T extends { why: ModelGroupTraceWhy }>(entry: WithPickWhy<T>): T {
+  const { pickWhy, ...rest } = entry;
+  const known = typeof pickWhy === 'string' && (Object.keys(LEGACY_WHY) as string[]).includes(pickWhy);
+  return (known ? { ...rest, why: pickWhy } : rest) as unknown as T;
+}
+
+export function modelGroupResolveResultForRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
+  const trace = result.trace.map(legacyWhy);
+  if (result.outcome === 'routed') return { ...legacyWhy(result), trace };
+  const { creditsExcludedSources: _creditsExcludedSources, ...remoteResult } = result;
+  return { ...remoteResult, trace };
+}
+
+export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResult): ModelGroupResolveResult {
+  const trace = (result.trace ?? []).map((entry) => realWhy(entry as WithPickWhy<ModelGroupTraceEntry>));
+  return result.outcome === 'routed'
+    ? { ...realWhy(result as WithPickWhy<typeof result>), trace }
+    : { ...result, trace };
+}
+
+export type ModelGroupAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
+
+export const MODEL_GROUP_TIERS = ['primary', 'secondary', 'fallback'] as const;
+export type ModelGroupTier = (typeof MODEL_GROUP_TIERS)[number];
+export const DEFAULT_MODEL_GROUP_TIER: ModelGroupTier = 'primary';
+
+export function modelGroupTier(value: unknown): ModelGroupTier | undefined {
+  return value === 'primary' || value === 'secondary' || value === 'fallback' ? value : undefined;
+}
+
 export interface ModelGroupCandidate {
   agentKind: ModelGroupAgentKind;
   providerId: string;
   model: string;
-  /**
-   * 运行位置：另一台电脑的设备 id，或分享来的供应商(`share:<id>`)。省略 = 本机。
-   * 选中它的新任务，Agent 在这个位置运行；供应商与模型属于那里的目录。
-   */
   agentDeviceId?: string;
-  /** 用户暂时不让这条路线用它；保留在列表里。 */
+  accountId?: string;
   off?: boolean;
+  weight?: number;
+  tier?: ModelGroupTier;
+  effort?: string;
+  allowCredits?: true;
+  merged?: { id: string; model: string };
+  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier };
 }
 
-/**
- * 例外：在路线的选法之前先看一遍，按列表顺序。
- * image = 第一条消息带图片时只在能看图的来源里选(一个都没有就照常选)；
- * hours = 本机时间落在 [from, to) 内(可跨午夜)时改走另一条路线。
- */
 export type ModelGroupException =
   | { when: { type: 'image' }; use: 'vision' }
-  | { when: { type: 'hours'; from: number; to: number }; use: { type: 'route'; routeId: string } };
+  | { when: { type: 'hours'; from: number; to: number; days?: number[] }; use: { type: 'route'; routeId: string } };
 
 export interface ModelGroupRoute {
   id: string;
   name: string;
+  note?: string;
   strategy: ModelGroupStrategy;
   candidates: ModelGroupCandidate[];
   exceptions?: ModelGroupException[];
-  /** 推理强度；不设或选中的模型不支持这一档时不带，按该模型的默认档运行。 */
   effort?: string;
+  autoSwitch?: false;
+  parent?: {
+    id: string;
+    name: string;
+    model?: string;
+  };
+  hidden?: true;
+  shown?: true;
 }
 
-/** 2026-11-11 起只有路线；旧版存下的 modes 读取时忽略。 */
+export interface ModelGroupSource {
+  providerId: string;
+  agentDeviceId?: string;
+  accountId?: string;
+  off?: boolean;
+  weight?: number;
+  tier?: ModelGroupTier;
+  allowCredits?: true;
+  sameModelsOnly?: true;
+}
+
+export interface ModelGroupAccountSettings {
+  providerId: string;
+  accountId: string;
+  off?: boolean;
+  weight?: number;
+  tier?: ModelGroupTier;
+  allowCredits?: true;
+}
+
+export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'sameModelsOnly'>): boolean {
+  return !source.off && !source.sameModelsOnly;
+}
+
+export interface ModelGroupSourceRoute {
+  id: string;
+  name: string;
+  strategy: ModelGroupStrategy;
+  sources: ModelGroupSource[];
+  accountSettings?: ModelGroupAccountSettings[];
+  sourceOrder?: string[];
+  effort?: string;
+  autoSwitch?: false;
+  exceptions?: ModelGroupException[];
+  modelShown?: Record<string, boolean>;
+  stoppedModels?: { model: string; name: string }[];
+  auto?: true;
+  customName?: true;
+  hidden?: true;
+}
+
+export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: ModelGroupSource[]): ModelGroupSourceRoute {
+  const { accountSettings: _settings, sourceOrder: _order, ...rest } = route;
+  return { ...rest, sources };
+}
+
 export interface ModelGroupsConfig {
   routes: ModelGroupRoute[];
+  sourceRoutes?: ModelGroupSourceRoute[];
+  hiddenAuto?: string[];
+  autoName?: Record<string, string>;
+  autoStrategy?: Record<string, ModelGroupStrategy>;
+  autoSwitchOff?: string[];
+  autoSources?: Record<string, ModelGroupSource[]>;
+  autoExceptions?: Record<string, ModelGroupException[]>;
+  autoModelPriorities?: Record<string, number>;
+  autoModelShown?: Record<string, Record<string, boolean>>;
 }
+
+export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'autoSwitch', 'exceptions', 'modelShown'] as const;
+
+export type ModelGroupSourceRowEdit =
+  | { id: string; change: 'order' }
+  | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' | 'allowCredits' };
+
+export type ModelGroupSourceRouteEdit = ModelGroupSourceRowEdit
+  | { id: string; change: 'metadata' | 'members' | 'remove'; metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[] };
+
+export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
+  sourceRouteEdits?: ModelGroupSourceRouteEdit[];
+}
+
+export function sourceRouteModelShown(route: Pick<ModelGroupSourceRoute, 'modelShown'>, child: Pick<ModelGroupRoute, 'parent'>, membersShow: boolean): boolean {
+  const model = child.parent?.model;
+  return (model ? route.modelShown?.[model] : undefined) ?? membersShow;
+}
+
+export function modelGroupAutoSwitchOn(route: Pick<ModelGroupRoute, 'autoSwitch'>): boolean {
+  return route.autoSwitch !== false;
+}
+
+export function modelGroupAutoSwitchFor(config: ModelGroupsConfig, selection: ModelGroupSelection | null | undefined): boolean {
+  const route = findModelGroupRoute(config, selection);
+  return !!route && modelGroupAutoSwitchOn(route);
+}
+
+export const MODEL_GROUP_AUTO_PREFIX = 'auto:';
+export const MODEL_GROUP_EXPANDED_PREFIX = 'src:';
+export const SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
+export const isAutoModelGroupId = (id: string): boolean => id.startsWith(MODEL_GROUP_AUTO_PREFIX);
+export const isExpandedModelGroupId = (id: string): boolean => id.startsWith(MODEL_GROUP_EXPANDED_PREFIX);
+export const isSourceRouteProviderId = (providerId: string | null | undefined): boolean =>
+  typeof providerId === 'string' && providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX);
 
 export const MODEL_GROUPS_DEFAULTS: ModelGroupsConfig = { routes: [] };
 
-export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, id: 64, field: 256, effort: 32 } as const;
+export const MODEL_GROUP_EXPANDED_LIMIT = 512;
+export const MODEL_GROUP_HIDDEN_AUTO_LIMIT = 128;
+export const MODEL_GROUP_MODEL_SHOWN_LIMIT = 256;
 
-/** 草稿与选择器里选中的那一项。旧版的 type: 'mode' 读取时按没有选处理。 */
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
+export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
+
+export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
+export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+
+export function sanitizeModelGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, MODEL_GROUP_LIMITS.note)
+    .trim();
+  return cleaned || undefined;
+}
+
 export interface ModelGroupSelection {
   type: 'route';
   id: string;
+  deviceId?: string;
+}
+
+export interface ModelGroupRouteNote {
+  pluginName: string;
+  outcome: 'routed' | 'kept';
+  modelName: string;
+  effort?: string;
+  reason?: string;
+  why?: 'unavailable-route';
+  source: 'model-group';
 }
 
 export type ModelGroupTraceState = 'picked' | 'standby' | 'skipped';
-/**
- * picked：expiring / order / rotate / cheapest 对应选法(cheapestFree = 还有订阅配额，不另外花钱)；
- * only = 只有它能用；soonest = 全都用完了，选最早恢复的。
- * standby：这次没轮到。skipped：off = 已停用；unavailable = 没连接或模型已不可选；limited = 额度用完；
- * tight = 5 小时额度快满、离重置还早；noVision = 消息里有图片而它看不了图。
- */
 export type ModelGroupTraceWhy =
   | 'expiring' | 'order' | 'rotate' | 'cheapest' | 'cheapestFree' | 'only' | 'soonest'
-  | 'standby'
+  | 'drain' | 'drainNext' | 'headroom' | 'weighted'
+  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
+  | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
   | 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
 
 export interface ModelGroupTraceQuota {
-  /** 0–100，已用。 */
   usedPercent: number;
   resetAtMs: number | null;
   windowMs: number;
@@ -94,15 +392,13 @@ export interface ModelGroupTraceEntry {
   agentKind: ModelGroupAgentKind;
   providerId: string;
   model: string;
-  /** 运行位置；本机省略。 */
   agentDeviceId?: string;
+  accountId?: string;
   modelName: string;
   sourceName: string;
   state: ModelGroupTraceState;
   why: ModelGroupTraceWhy;
-  /** 排序所依据的额度窗口；读不到额度（API 密钥等）时为 null。 */
   quota: ModelGroupTraceQuota | null;
-  /** 额度用完时的恢复时刻。 */
   limitedUntilMs?: number | null;
 }
 
@@ -110,21 +406,21 @@ export interface ModelGroupResolvedRoute {
   agentKind: ModelGroupAgentKind;
   providerId: string;
   model: string;
-  /** 选中的来源在另一台电脑或是分享来的：新任务的 Agent 在那里运行。本机省略。 */
   agentDeviceId?: string;
+  accountId?: string;
   effort?: string;
+  fastMode?: true | 'ultrafast';
 }
 
-/**
- * 例外决定了这次的结果：image = 只在能看图的来源里选了；imageFallback = 有图片但没有能看图的来源，照常选；
- * hours = 这个时段改走了另一条路线(viaRouteName)。
- */
 export interface ModelGroupAppliedException {
   type: 'image' | 'imageFallback' | 'hours';
   viaRouteName?: string;
 }
 
-export type ModelGroupResolveResult =
+export type ModelGroupResolveResult = {
+  decisionId?: string;
+  supportsDeferredSessionSelection?: true;
+} & (
   | {
       outcome: 'routed';
       groupName: string;
@@ -134,32 +430,59 @@ export type ModelGroupResolveResult =
       why: ModelGroupTraceWhy;
       quota: ModelGroupTraceQuota | null;
       trace: ModelGroupTraceEntry[];
-      /** 起作用的例外，按发生顺序(先改走路线，再按图片筛)；没有就省略。 */
       exceptions?: ModelGroupAppliedException[];
     }
-  /** missing = 这条路线已被删除；unavailable = 里面没有现在能用的模型。两者都沿用用户原来选的模型。 */
-  | { outcome: 'missing' | 'unavailable'; groupName: string; trace: ModelGroupTraceEntry[] };
+  | {
+      outcome: 'missing' | 'unavailable';
+      groupName: string;
+      trace: ModelGroupTraceEntry[];
+      creditsExcludedSources?: { providerId: string; accountId?: string; soleAccount?: true }[];
+    });
 
-/** 撞配额时「换到下一个来源继续」的提议(model-groups.md §6.1)。只提议与任务同一运行位置(本机)的来源。 */
+export function isCreditsExcludedFallback(
+  result: ModelGroupResolveResult | null | undefined,
+  fallback: { providerId: string | null; accountId?: string },
+): boolean {
+  return result?.outcome === 'unavailable' && result.creditsExcludedSources?.some(source =>
+    source.providerId === fallback.providerId && (fallback.accountId !== undefined
+      ? source.accountId === fallback.accountId || (source.accountId === undefined && source.soleAccount === true)
+      : source.soleAccount === true)) === true;
+}
+
 export interface ModelGroupSwitchOffer {
   groupName: string;
-  /** 换过去之后记回去时用：任务仍属于同一个组。 */
   selection: ModelGroupSelection;
   agentKind: ModelGroupAgentKind;
   providerId: string;
   model: string;
+  agentDeviceId?: string;
+  accountId?: string;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
   modelName: string;
   sourceName: string;
-  /** 换到另一个引擎：要走选择器的跨引擎切换(含它的确认)。 */
   crossEngine: boolean;
+  crossLocation?: boolean;
 }
 
+export type ModelGroupApplySwitchOfferResult = 'switched' | 'stale' | 'failed';
+
 export interface ModelGroupResolveRequest {
+  existingSession?: true;
   selection: ModelGroupSelection;
-  /** 只看会选谁：不推进「轮流」的顺序。 */
   dryRun?: boolean;
-  /** 第一条消息的情况；时间由主进程自己取，不信界面传来的。 */
-  context?: { hasImages?: boolean };
+  cachedQuota?: boolean;
+  passiveQuota?: boolean;
+  context?: {
+    scheduled?: boolean;
+    hasImages?: boolean;
+    effort?: string;
+    fastMode?: true | 'ultrafast';
+    taskEffort?: true;
+  };
+  location?: { agentDeviceId: string | null };
+  remoteInvocableOnly?: boolean;
+  sshHostId?: string;
 }
 
 function text(value: unknown, max: number): string {
@@ -167,7 +490,7 @@ function text(value: unknown, max: number): string {
 }
 
 function agentKind(value: unknown): ModelGroupAgentKind | null {
-  return value === 'cc' || value === 'codex' || value === 'pi' ? value : null;
+  return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp' ? value : null;
 }
 
 function candidate(raw: unknown): ModelGroupCandidate | null {
@@ -177,35 +500,192 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
   const providerId = text(value.providerId, MODEL_GROUP_LIMITS.field);
   const model = text(value.model, MODEL_GROUP_LIMITS.field);
   if (!kind || !providerId || !model) return null;
-  // 运行位置截断后会指到别处：格式不对的整条丢弃，不悄悄变成本机。
+  if (kind === 'acp' && !pluginEngineKeyFromProviderId(providerId)) return null;
   let agentDeviceId: string | undefined;
   if (value.agentDeviceId !== undefined && value.agentDeviceId !== null) {
     agentDeviceId = modelGroupAgentDeviceId(value.agentDeviceId) ?? undefined;
     if (!agentDeviceId) return null;
   }
+  let accountId: string | undefined;
+  if (value.accountId !== undefined && value.accountId !== null) {
+    if (agentDeviceId) return null;
+    accountId = modelGroupAccountId(value.accountId) ?? undefined;
+    if (!accountId) return null;
+  }
+  const weight = modelGroupWeight(value.weight);
+  const tier = modelGroupTier(value.tier);
+  const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
+  const mergedRaw = value.merged && typeof value.merged === 'object' ? value.merged as Record<string, unknown> : null;
+  const mergedId = mergedRaw ? text(mergedRaw.id, MODEL_GROUP_LIMITS.id) : '';
+  const mergedModel = mergedRaw ? text(mergedRaw.model, MODEL_GROUP_LIMITS.field) : '';
   return {
     agentKind: kind, providerId, model,
     ...(agentDeviceId ? { agentDeviceId } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(mergedId && mergedModel ? { merged: { id: mergedId, model: mergedModel } } : {}),
     ...(value.off === true ? { off: true } : {}),
+    ...(weight !== 1 ? { weight } : {}),
+    ...(tier ? { tier } : {}),
+    ...(effort ? { effort } : {}),
+    ...(!agentDeviceId && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
   };
 }
 
-/** 运行位置 id：非空、不超过与供应商 id 相同的长度上限；否则为 null。 */
+const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+  ultra: true,
+};
+const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
+const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
+
+export function sanitizeModelGroupRouteEffort(value: string | null | undefined): ModelGroupEffort | null {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) return null;
+  if (CUSTOM_MODEL_GROUP_EFFORTS.has(trimmed)) return trimmed as ModelGroupEffort;
+  if (!KNOWN_CATALOG_EFFORTS.has(trimmed)) return null;
+  const clamped = nearestSupportedEffort(trimmed, MODEL_GROUP_EFFORTS)
+    ?? clampEffortToSupported(trimmed, MODEL_GROUP_EFFORTS);
+  return clamped && CUSTOM_MODEL_GROUP_EFFORTS.has(clamped) ? (clamped as ModelGroupEffort) : null;
+}
+
+export function modelGroupRouteEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
+): string | null {
+  if (route.parent) return route.effort || null;
+  const direct = sanitizeModelGroupRouteEffort(route.effort);
+  if (direct) return direct;
+  const enabledEfforts = route.candidates
+    .filter((item) => !item.off)
+    .map((item) => sanitizeModelGroupRouteEffort(item.effort));
+  if (
+    enabledEfforts.length > 0
+    && enabledEfforts.every((item): item is ModelGroupEffort => item !== null && item === enabledEfforts[0])
+  ) {
+    return enabledEfforts[0];
+  }
+  return DEFAULT_MODEL_GROUP_EFFORT;
+}
+
+export function modelGroupCandidateEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+): string | null {
+  if (route.parent) return candidate.effort || route.effort || null;
+  const direct = sanitizeModelGroupRouteEffort(candidate.effort);
+  if (direct) return direct;
+  return route.candidates
+    ? (modelGroupRouteEffort({ effort: route.effort, parent: route.parent, candidates: route.candidates as ModelGroupCandidate[] })
+        ?? DEFAULT_MODEL_GROUP_EFFORT)
+    : (sanitizeModelGroupRouteEffort(route.effort) ?? DEFAULT_MODEL_GROUP_EFFORT);
+}
+
+export function modelGroupUniformEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
+): string | null {
+  if (route.parent) return route.effort || null;
+  const enabled = route.candidates.filter((item) => !item.off);
+  if (enabled.length === 0) return modelGroupRouteEffort(route);
+  const efforts = enabled.map((item) => modelGroupCandidateEffort(route, item));
+  const first = efforts[0] ?? null;
+  if (!first) return null;
+  return efforts.every((item) => item === first) ? first : null;
+}
+
+export function modelGroupEffortChain(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+  context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
+): string[] {
+  const candidateTarget = !route.parent ? sanitizeModelGroupRouteEffort(candidate.effort) : null;
+  const routeTarget = route.parent
+    ? route.effort
+    : (sanitizeModelGroupRouteEffort(route.effort) ?? DEFAULT_MODEL_GROUP_EFFORT);
+  const chain = [
+    context?.taskEffort ? context.effort : undefined,
+    candidateTarget ?? undefined,
+    routeTarget,
+    route.parent ? context?.effort : undefined,
+  ];
+  return chain.filter((value, index): value is string => !!value && chain.indexOf(value) === index);
+}
+
+function clampEffortForTarget(target: string, supportedEfforts: readonly string[]): string | undefined {
+  if (supportedEfforts.includes(target)) return target;
+  if (!KNOWN_CATALOG_EFFORTS.has(target)) return undefined;
+  return nearestSupportedEffort(target, supportedEfforts)
+    ?? clampEffortToSupported(target, supportedEfforts)
+    ?? undefined;
+}
+
+export function resolveModelGroupCandidateEffort(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+  supportedEfforts: readonly string[],
+  context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
+): string | undefined {
+  if (supportedEfforts.length === 0) return undefined;
+  if (context?.taskEffort && context.effort) {
+    const clamped = clampEffortForTarget(context.effort, supportedEfforts);
+    if (clamped) return clamped;
+  }
+  if (!route.parent) {
+    const target = modelGroupCandidateEffort(route, candidate) ?? DEFAULT_MODEL_GROUP_EFFORT;
+    return clampEffortForTarget(target, supportedEfforts);
+  }
+  return modelGroupEffortChain(route, candidate, context)
+    .find((value) => supportedEfforts.includes(value));
+}
+
+export function modelGroupWeight(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
+  return Math.min(MODEL_GROUP_LIMITS.weight, Math.max(1, Math.round(value)));
+}
+
 export function modelGroupAgentDeviceId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const id = value.trim();
   return id && id.length <= MODEL_GROUP_LIMITS.field ? id : null;
 }
 
-/**
- * 候选的身份：引擎 + 供应商连接 + 模型，在另一台电脑或分享来的再加上运行位置——同一个模型在两台电脑上是两个来源。
- * 本机的键不带位置，与旧版存下的轮流位置和任务记录一致。
- */
+const ACCOUNT_ID_PATTERN = /^[a-zA-Z0-9:._-]{1,128}$/;
+
+export function modelGroupAccountId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  return ACCOUNT_ID_PATTERN.test(id) ? id : null;
+}
+
+const CANDIDATE_ACCOUNT_MARKER = '\u0000\u0000acct:';
+const CANDIDATE_MERGED_MARKER = '\u0000\u0000merged:';
+
 export function modelGroupCandidateKey(
-  value: Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model'> & { agentDeviceId?: string | null },
+  value: Pick<ModelGroupCandidate, 'providerId' | 'model'> & {
+    agentKind: ModelGroupAgentKind | 'claude-code'; agentDeviceId?: string | null; accountId?: string | null; merged?: { id: string; model: string } | null;
+  },
 ): string {
+  if (value.merged) return `${CANDIDATE_MERGED_MARKER}${value.merged.id}\u0000${value.merged.model}`;
   const base = `${value.agentKind}\u0000${value.providerId}\u0000${value.model}`;
-  return value.agentDeviceId ? `${base}\u0000${value.agentDeviceId}` : base;
+  const located = value.agentDeviceId ? `${base}\u0000${value.agentDeviceId}` : base;
+  return value.accountId ? `${located}${CANDIDATE_ACCOUNT_MARKER}${value.accountId}` : located;
+}
+
+export function modelGroupCandidateBaseKey(key: string): string {
+  const marker = key.indexOf(CANDIDATE_ACCOUNT_MARKER);
+  return marker >= 0 ? key.slice(0, marker) : key;
+}
+
+export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate): string {
+  return candidate.via?.key ?? modelGroupCandidateKey(candidate);
+}
+
+export function modelGroupCandidateAccountId(key: string): string | undefined {
+  const marker = key.indexOf(CANDIDATE_ACCOUNT_MARKER);
+  return marker >= 0 ? key.slice(marker + CANDIDATE_ACCOUNT_MARKER.length) || undefined : undefined;
 }
 
 function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
@@ -225,13 +705,150 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
       return true;
     })
     .slice(0, MODEL_GROUP_LIMITS.candidates);
-  const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
+  const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
+    ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
   const exceptions = (Array.isArray(value.exceptions) ? value.exceptions : [])
     .map(exception)
     .filter((item): item is ModelGroupException => !!item)
     .slice(0, MODEL_GROUP_LIMITS.exceptions);
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
-  return { id, name, strategy, candidates, ...(exceptions.length > 0 ? { exceptions } : {}), ...(effort ? { effort } : {}) };
+  const parentRaw = isExpandedModelGroupId(id) && value.parent && typeof value.parent === 'object' ? value.parent as Record<string, unknown> : null;
+  const parentModel = parentRaw ? text(parentRaw.model, MODEL_GROUP_LIMITS.field) : '';
+  const parent = parentRaw
+    ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name), ...(parentModel ? { model: parentModel } : {}) }
+    : null;
+  const isExpanded = !!(parent?.id && parent.name);
+  const sanitizedRouteEffort = !isExpanded ? sanitizeModelGroupRouteEffort(effort) : null;
+  const legacyEnabledEfforts = !isExpanded && !sanitizedRouteEffort
+    ? candidates
+        .filter((item) => !item.off)
+        .map((item) => sanitizeModelGroupRouteEffort(item.effort))
+    : [];
+  const legacyUniformEffort = legacyEnabledEfforts.length > 0
+    && legacyEnabledEfforts.every((item): item is ModelGroupEffort => item !== null && item === legacyEnabledEfforts[0])
+    ? legacyEnabledEfforts[0]
+    : null;
+  const resolvedEffort = isExpanded ? effort : (sanitizedRouteEffort ?? legacyUniformEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
+  const normalizedCandidates = isExpanded
+    ? candidates
+    : candidates.map((item) => {
+        const sanitizedCandidateEffort = sanitizeModelGroupRouteEffort(item.effort);
+        if (sanitizedCandidateEffort) {
+          return sanitizedCandidateEffort === item.effort ? item : { ...item, effort: sanitizedCandidateEffort };
+        }
+        if (item.effort === undefined) return item;
+        const { effort: _invalidEffort, ...rest } = item;
+        void _invalidEffort;
+        return rest;
+      });
+  const note = !isExpanded ? sanitizeModelGroupNote(value.note) : undefined;
+  return {
+    id, name, ...(note ? { note } : {}), strategy, candidates: normalizedCandidates,
+    ...(exceptions.length > 0 ? { exceptions } : {}),
+    ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+    ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
+    ...(isExpanded ? { parent } : {}),
+    ...(parent?.id && value.hidden === true ? { hidden: true as const } : {}),
+    ...(parent?.id && value.shown === true ? { shown: true as const } : {}),
+  };
+}
+
+export function modelGroupSourceKey(source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>): string {
+  const base = `${source.agentDeviceId ?? ''}\u0000${source.providerId}`;
+  return source.accountId ? `${base}\u0000${source.accountId}` : base;
+}
+
+function normalizeSources(raw: unknown): ModelGroupSource[] {
+  const seen = new Set<string>();
+  return (Array.isArray(raw) ? raw : []).flatMap((item): ModelGroupSource[] => {
+    const entry = item && typeof item === 'object' ? item as Record<string, unknown> : null;
+    const providerId = entry ? text(entry.providerId, MODEL_GROUP_LIMITS.field) : '';
+    const location = entry && entry.agentDeviceId !== undefined && entry.agentDeviceId !== null
+      ? modelGroupAgentDeviceId(entry.agentDeviceId) : undefined;
+    const account = entry && entry.accountId !== undefined && entry.accountId !== null
+      ? (location ? null : modelGroupAccountId(entry.accountId))
+      : undefined;
+    if (!entry || !providerId || location === null || account === null) return [];
+    const key = modelGroupSourceKey({ providerId, ...(location ? { agentDeviceId: location } : {}), ...(account ? { accountId: account } : {}) });
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const weight = modelGroupWeight(entry.weight);
+    const tier = modelGroupTier(entry.tier);
+    return [{
+      providerId,
+      ...(location ? { agentDeviceId: location } : {}),
+      ...(account ? { accountId: account } : {}),
+      ...(entry.off === true ? { off: true } : {}),
+      ...(weight !== 1 ? { weight } : {}),
+      ...(tier ? { tier } : {}),
+      ...(!location && entry.allowCredits === true ? { allowCredits: true as const } : {}),
+      ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
+    }];
+  }).slice(0, MODEL_GROUP_LIMITS.candidates);
+}
+
+function normalizeExceptions(raw: unknown): ModelGroupException[] {
+  return (Array.isArray(raw) ? raw : []).map(exception)
+    .filter((item): item is ModelGroupException => !!item)
+    .slice(0, MODEL_GROUP_LIMITS.exceptions);
+}
+
+function normalizeModelShown(raw: unknown): Record<string, boolean> {
+  return Object.fromEntries(Object.entries(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {})
+    .map(([model, shown]) => [text(model, MODEL_GROUP_LIMITS.field), shown] as const)
+    .filter((entry): entry is readonly [string, boolean] => !!entry[0] && typeof entry[1] === 'boolean')
+    .slice(0, MODEL_GROUP_MODEL_SHOWN_LIMIT));
+}
+
+function normalizeAccountSettings(raw: unknown): ModelGroupAccountSettings[] {
+  const settings = new Map<string, ModelGroupAccountSettings>();
+  for (const row of Array.isArray(raw) ? raw : []) {
+    const providerId = text(row?.providerId, MODEL_GROUP_LIMITS.field);
+    const accountId = modelGroupAccountId(row?.accountId);
+    if (!providerId || !accountId) continue;
+    const tier = modelGroupTier(row.tier);
+    const setting = {
+      providerId, accountId,
+      ...(typeof row.off === 'boolean' ? { off: row.off } : {}),
+      ...(typeof row.weight === 'number' ? { weight: modelGroupWeight(row.weight) } : {}),
+      ...(row.allowCredits === true ? { allowCredits: true as const } : {}),
+      ...(tier ? { tier } : {}),
+    };
+    settings.set(modelGroupSourceKey(setting), setting);
+    if (settings.size >= MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) break;
+  }
+  return [...settings.values()];
+}
+
+function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const id = text(value.id, MODEL_GROUP_LIMITS.id);
+  const name = text(value.name, MODEL_GROUP_LIMITS.name);
+  if (!id || !name || isExpandedModelGroupId(id)) return null;
+  const sources = normalizeSources(value.sources);
+  const accountSettings = normalizeAccountSettings(value.accountSettings);
+  const sourceOrder = Array.isArray(value.sourceOrder)
+    ? [...new Set(value.sourceOrder.filter((key): key is string => typeof key === 'string' && key.length <= MODEL_GROUP_LIMITS.field * 3 + 2))].slice(0, MODEL_GROUP_SOURCE_PREFERENCE_LIMIT)
+    : [];
+  const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
+    ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
+  const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
+  const auto = isAutoModelGroupId(id);
+  const exceptions = normalizeExceptions(value.exceptions);
+  const modelShown = normalizeModelShown(value.modelShown);
+  return {
+    id, name, strategy, sources,
+    ...(accountSettings.length ? { accountSettings } : {}),
+    ...(sourceOrder.length ? { sourceOrder } : {}),
+    ...(effort ? { effort } : {}),
+    ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
+    ...(exceptions.length > 0 ? { exceptions } : {}),
+    ...(Object.keys(modelShown).length > 0 ? { modelShown } : {}),
+    ...(auto ? { auto: true as const } : {}),
+    ...(auto && value.customName === true ? { customName: true as const } : {}),
+    ...(auto && value.hidden === true ? { hidden: true as const } : {}),
+  };
 }
 
 function hour(value: unknown): number | null {
@@ -248,26 +865,38 @@ function exception(raw: unknown): ModelGroupException | null {
   const to = hour(when.to);
   const use = value.use && typeof value.use === 'object' ? value.use as Record<string, unknown> : null;
   const routeId = use?.type === 'route' ? text(use.routeId, MODEL_GROUP_LIMITS.id) : '';
-  // from === to 是一段空时间，不保存。
   if (from === null || to === null || from === to || !routeId) return null;
-  return { when: { type: 'hours', from, to }, use: { type: 'route', routeId } };
+  const days = weekdays(when.days);
+  return { when: { type: 'hours', from, to, ...(days ? { days } : {}) }, use: { type: 'route', routeId } };
 }
 
-/** 本机时刻 hour(0–23) 是否落在 [from, to) 内；from > to 时跨午夜。 */
-export function modelGroupHoursMatch(when: { from: number; to: number }, localHour: number): boolean {
-  return when.from < when.to
+function weekdays(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const days = [...new Set(value.filter((day): day is number => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
+  return days.length > 0 && days.length < 7 ? days : undefined;
+}
+
+export function modelGroupHoursMatch(when: { from: number; to: number; days?: readonly number[] }, localHour: number, localDay?: number): boolean {
+  const afterMidnight = when.from > when.to && localHour < when.to;
+  const inHours = when.from < when.to
     ? localHour >= when.from && localHour < when.to
-    : localHour >= when.from || localHour < when.to;
+    : localHour >= when.from || afterMidnight;
+  if (!inHours || !when.days || when.days.length === 0 || localDay === undefined) return inHours;
+  const startDay = afterMidnight ? (localDay + 6) % 7 : localDay;
+  return when.days.includes(startDay);
 }
 
-/** 去掉指向自己或已不存在路线的时段例外，以及重复的图片例外。 */
-function pruneExceptions(route: ModelGroupRoute, routeIds: ReadonlySet<string>): ModelGroupRoute {
-  if (!route.exceptions) return route;
+function pruneExceptionList(list: readonly ModelGroupException[], selfId: string, routeIds: ReadonlySet<string>): ModelGroupException[] {
   let image = false;
-  const exceptions = route.exceptions.filter((item) => {
+  return list.filter((item) => {
     if (item.when.type === 'image') return !image && (image = true);
-    return item.use !== 'vision' && item.use.routeId !== route.id && routeIds.has(item.use.routeId);
+    return item.use !== 'vision' && item.use.routeId !== selfId && routeIds.has(item.use.routeId);
   });
+}
+
+function pruneExceptions<T extends { id: string; exceptions?: ModelGroupException[] }>(route: T, routeIds: ReadonlySet<string>): T {
+  if (!route.exceptions) return route;
+  const exceptions = pruneExceptionList(route.exceptions, route.id, routeIds);
   if (exceptions.length > 0) return { ...route, exceptions };
   const rest = { ...route };
   delete rest.exceptions;
@@ -279,18 +908,56 @@ function uniqueById<T extends { id: string }>(items: readonly T[], max: number):
   return items.filter((item) => !seen.has(item.id) && !!seen.add(item.id)).slice(0, max);
 }
 
-/**
- * 磁盘与 IPC 的同一道归一：坏条目丢弃，不让一条坏数据使整份配置读不出来。
- * 旧版的 modes(2026-11-11 并入路线)不读，下次保存时随之去掉。
- */
 export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
   const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-  const routes = uniqueById(
-    (Array.isArray(value.routes) ? value.routes : []).map(normalizeModelGroupRoute).filter((item): item is ModelGroupRoute => !!item),
-    MODEL_GROUP_LIMITS.routes,
-  );
+  const all = (Array.isArray(value.routes) ? value.routes : []).map(normalizeModelGroupRoute).filter((item): item is ModelGroupRoute => !!item);
+  const routes = [
+    ...uniqueById(all.filter((route) => !route.parent), MODEL_GROUP_LIMITS.routes),
+    ...uniqueById(all.filter((route) => route.parent), MODEL_GROUP_EXPANDED_LIMIT),
+  ];
   const routeIds = new Set(routes.map((route) => route.id));
-  return { routes: routes.map((route) => pruneExceptions(route, routeIds)) };
+  const sourceRoutes = uniqueById(
+    (Array.isArray(value.sourceRoutes) ? value.sourceRoutes : []).map(normalizeSourceRoute).filter((item): item is ModelGroupSourceRoute => !!item),
+    MODEL_GROUP_LIMITS.routes * 2,
+  );
+  const hiddenAuto = [...new Set((Array.isArray(value.hiddenAuto) ? value.hiddenAuto : [])
+    .map((id) => text(id, MODEL_GROUP_LIMITS.id)).filter(isAutoModelGroupId))].slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT);
+  const autoName = Object.fromEntries(Object.entries(value.autoName && typeof value.autoName === 'object' ? value.autoName : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, name]) => [id, text(name, MODEL_GROUP_LIMITS.name)] as const)
+    .filter(([, name]) => name.length > 0)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, string>;
+  const autoStrategy = Object.fromEntries(Object.entries(value.autoStrategy && typeof value.autoStrategy === 'object' ? value.autoStrategy : {})
+    .filter(([id, strategy]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id && MODEL_GROUP_STRATEGIES.includes(strategy as ModelGroupStrategy))
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupStrategy>;
+  const autoSwitchOff = [...new Set((Array.isArray(value.autoSwitchOff) ? value.autoSwitchOff : [])
+    .map((id) => text(id, MODEL_GROUP_LIMITS.id)).filter(isAutoModelGroupId))].slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT);
+  const autoSources = Object.fromEntries(Object.entries(value.autoSources && typeof value.autoSources === 'object' ? value.autoSources : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, sources]) => [id, normalizeSources(sources)] as const)
+    .filter(([, sources]) => sources.length > 0)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupSource[]>;
+  const autoExceptions = Object.fromEntries(Object.entries(value.autoExceptions && typeof value.autoExceptions === 'object' ? value.autoExceptions : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, list]) => [id, pruneExceptionList(normalizeExceptions(list), id, routeIds)] as const)
+    .filter(([, list]) => list.length > 0)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupException[]>;
+  const autoModelShown = Object.fromEntries(Object.entries(value.autoModelShown && typeof value.autoModelShown === 'object' ? value.autoModelShown : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, shown]) => [id, normalizeModelShown(shown)] as const)
+    .filter(([, shown]) => Object.keys(shown).length > 0)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, Record<string, boolean>>;
+  return {
+    routes: routes.map((route) => pruneExceptions(route, routeIds)),
+    ...(sourceRoutes.length > 0 ? { sourceRoutes: sourceRoutes.map((route) => pruneExceptions(route, routeIds)) } : {}),
+    ...(hiddenAuto.length > 0 ? { hiddenAuto } : {}),
+    ...(Object.keys(autoName).length > 0 ? { autoName } : {}),
+    ...(autoSwitchOff.length > 0 ? { autoSwitchOff } : {}),
+    ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
+    ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),
+    ...(Object.keys(autoExceptions).length > 0 ? { autoExceptions } : {}),
+    ...(Object.keys(autoModelShown).length > 0 ? { autoModelShown } : {}),
+  };
 }
 
 export function findModelGroupRoute(
@@ -301,10 +968,107 @@ export function findModelGroupRoute(
   return config.routes.find((item) => item.id === selection.id) ?? null;
 }
 
-/** 草稿、任务记录与 IPC 里的选择；旧版的模式(type: 'mode')按没有选处理。 */
+export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'>): ModelGroupRoute {
+  if (route.parent || !route.candidates.some((candidate) => candidate.merged)) return route;
+  const seen = new Set<string>();
+  const localPools = new Set<string>();
+  const localAccounts = new Set<string>();
+  const out: ModelGroupCandidate[] = [];
+  const push = (candidate: ModelGroupCandidate) => {
+    const key = modelGroupCandidateKey(candidate);
+    if (seen.has(key)) return;
+    if (!candidate.agentDeviceId && !candidate.merged) {
+      const baseKey = modelGroupCandidateBaseKey(key);
+      if (candidate.accountId) {
+        if (localPools.has(baseKey)) return;
+        localAccounts.add(baseKey);
+      } else {
+        if (localAccounts.has(baseKey)) return;
+        localPools.add(baseKey);
+      }
+    }
+    seen.add(key);
+    out.push(candidate);
+  };
+  for (const candidate of route.candidates) {
+    const { merged, ...row } = candidate;
+    if (!merged) {
+      push(candidate);
+      continue;
+    }
+    const owner = (config.sourceRoutes ?? []).find((item) => item.id === merged.id);
+    const child = config.routes.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
+    if (!owner || !child || child.candidates.length === 0) {
+      push({ ...candidate, off: true });
+      continue;
+    }
+    const via = {
+      key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
+      ...(row.weight !== undefined ? { weight: row.weight } : {}),
+      ...(row.tier !== undefined ? { tier: row.tier } : {}),
+    };
+    for (const member of child.candidates) {
+      const { merged: _nested, via: _via, effort: _memberEffort, ...plain } = member;
+      void _nested;
+      void _via;
+      void _memberEffort;
+      push({
+        ...plain,
+        ...(row.effort ? { effort: row.effort } : {}),
+        ...(row.off || member.off ? { off: true } : {}),
+        via,
+      });
+    }
+  }
+  return { ...route, candidates: out };
+}
+
 export function sanitizeModelGroupSelection(raw: unknown): ModelGroupSelection | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
   const id = text(value.id, MODEL_GROUP_LIMITS.id);
-  return id && value.type === 'route' ? { type: 'route', id } : null;
+  if (!id || value.type !== 'route') return null;
+  if (value.deviceId === undefined || value.deviceId === null) return { type: 'route', id };
+  const deviceId = modelGroupAgentDeviceId(value.deviceId);
+  return deviceId ? { type: 'route', id, deviceId } : null;
+}
+
+export function sanitizeLocalCustomModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (
+    !selection ||
+    selection.deviceId ||
+    isExpandedModelGroupId(selection.id) ||
+    isAutoModelGroupId(selection.id)
+  ) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
+}
+
+export function modelGroupSelectionForOwner(selection: ModelGroupSelection): ModelGroupSelection {
+  return { type: 'route', id: selection.id };
+}
+
+const ROUTE_NOTE_LIMITS = { name: MODEL_GROUP_LIMITS.name, text: 512, effort: MODEL_GROUP_LIMITS.effort } as const;
+
+export function sanitizeModelGroupRouteNote(raw: unknown): ModelGroupRouteNote | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const pluginName = text(value.pluginName, ROUTE_NOTE_LIMITS.name);
+  const modelName = text(value.modelName, ROUTE_NOTE_LIMITS.text);
+  if (!pluginName || !modelName || (value.outcome !== 'routed' && value.outcome !== 'kept')) return null;
+  const effort = text(value.effort, ROUTE_NOTE_LIMITS.effort);
+  const reason = text(value.reason, ROUTE_NOTE_LIMITS.text);
+  return {
+    pluginName,
+    outcome: value.outcome,
+    modelName,
+    ...(effort ? { effort } : {}),
+    ...(reason ? { reason } : {}),
+    ...(value.outcome === 'kept' ? { why: 'unavailable-route' as const } : {}),
+    source: 'model-group',
+  };
 }

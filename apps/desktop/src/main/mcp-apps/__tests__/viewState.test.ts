@@ -6,9 +6,6 @@ import type { AppConnection } from '../connection.js';
 import { McpAppsHost, appServerRevision } from '../host.js';
 import { viewStateSnapshot, viewStateError, type ViewStateSnapshot } from '../viewState.js';
 
-// Unit: real Host dispatch/initialize/poll, with a controllable storage port.
-// Existing model-context tests do not cover private persistence or commit acknowledgements.
-// Minimal failures: one remount, a failed read, or A in flight followed by B/C.
 const hosts: McpAppsHost[] = [];
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map(host => host.reset()));
@@ -20,16 +17,17 @@ function deferred() {
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-async function fixture(resourceSessionId?: string | null) {
+async function fixture(resourceSessionId?: string | null, caller = 'device:test') {
   const sessionId = resourceSessionId === undefined ? 'task' : resourceSessionId;
   vi.useFakeTimers();
   vi.spyOn(AppBridge.prototype, 'teardownResource').mockResolvedValue({});
-  const owner = {};
+  let owner = {};
   const config = { id: 'fixture', url: 'https://example.invalid', transport: 'http' as const };
   const tool = { name: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
   const record = { version: 1 as const, serverId: config.id, serverRevision: appServerRevision(config),
     resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } };
   const connection = { getClient: async () => ({ getServerCapabilities: () => ({}) }), tools: async () => [tool],
+    config,
     resource: async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '' }] } }),
     listen: () => () => {}, close: async () => {},
   } as unknown as AppConnection;
@@ -37,38 +35,38 @@ async function fixture(resourceSessionId?: string | null) {
   const read = vi.fn(async () => state);
   const save = vi.fn(async (value: ViewStateSnapshot) => { state = value.json === null ? null : JSON.parse(value.json); });
   const viewState = vi.fn(() => ({ read, save }));
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => record, writeCard: async () => {}, authorizeTool: vi.fn(), sendMessage: vi.fn(),
     viewState,
   });
   hosts.push(host);
   const context = { 'cindy/view-state': { forged: true }, viewState: 'forged' };
   const open = () => resourceSessionId === undefined
-    ? host.open('device:test', 'task', 'card', context)
-    : host.openResource('device:test', sessionId, { id: 'resource', title: 'Resource', serverId: config.id,
+    ? host.open(caller, 'task', 'card', context)
+    : host.openResource(caller, sessionId, { id: 'resource', title: 'Resource', serverId: config.id,
       serverRevision: record.serverRevision, resourceUri: record.resourceUri, assertCurrent() {} }, context);
   const doc = await open();
-  const dispatch = (viewId: string, id: number, method: string, params?: unknown) => host.dispatch('device:test', sessionId, viewId,
+  const dispatch = (viewId: string, id: number, method: string, params?: unknown) => host.dispatch(caller, sessionId, viewId,
     { jsonrpc: '2.0', id, method, params });
   const reply = async (viewId: string, id: number) => {
     await vi.advanceTimersByTimeAsync(0);
-    const events = await host.poll('device:test', sessionId, viewId, 0);
+    const events = await host.poll(caller, sessionId, viewId, 0);
     return events.map(e => e.message).find(m => m && 'id' in m && m.id === id) as
       { result?: Record<string, any>; error?: { code: number; data?: { code: string } } };
   };
   const initialize = async (viewId = doc.viewId, id = 1) => {
     await dispatch(viewId, id, 'ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'fixture', version: '1' }, appCapabilities: {} });
     const result = await reply(viewId, id);
-    await host.dispatch('device:test', sessionId, viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    await host.dispatch(caller, sessionId, viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
     await vi.advanceTimersByTimeAsync(0);
     return result;
   };
   const set = (id: number, value: unknown) => dispatch(doc.viewId, id, 'cindy/view-state/set', { state: value });
-  return { host, doc, open, initialize, dispatch, reply, set, read, save, viewState };
+  return { host, doc, open, initialize, dispatch, reply, set, read, save, viewState, config,
+    changeOwner() { owner = {}; }, connection };
 }
-// Unit regression for the merged resource-view entry: no persisted card means no
-// persistence authority, even with a task ID. Existing card tests never open resources.
-// The minimum input is openResource -> initialize -> set; no DB or real wait needed.
 it.each([null, 'task'])('does not offer card state to an independent resource (session %s)', async sessionId => {
   const f = await fixture(sessionId);
   const init = await f.initialize();
@@ -134,8 +132,6 @@ it('merges B/C only behind A and reports the same failed commit to both callers'
   expect((await f.reply(f.doc.viewId, 3)).error?.code).toBe(-32603);
   expect((await f.reply(f.doc.viewId, 4)).error?.code).toBe(-32603);
 });
-// Unit regression: a failed old write must not short-circuit waiting for a pending
-// successful write or suppress the replacement page's independent storage read.
 it('restores the successful pending batch after the old in-flight batch fails', async () => {
   const f = await fixture(); await f.initialize();
   const a = deferred(), b = deferred();
@@ -220,4 +216,87 @@ it('isolates captured account clients and runs deleted-task cleanup once per cli
   await reconcileDeletedTaskViewState(clients[1] as unknown as DbClient, () => owner === 1);
   await reconcileDeletedTaskViewState(clients[1] as unknown as DbClient, () => owner === 1);
   expect(clients[1].exec).toHaveBeenCalledTimes(1);
+});
+
+it('retained input survives five-second expiry close and reopen via Host state restoration', async () => {
+  const f = await fixture(undefined, 'renderer:1'); await f.initialize();
+  const teardown = vi.mocked(AppBridge.prototype.teardownResource);
+  const order: string[] = [];
+  const persist = f.save.getMockImplementation()!;
+  f.save.mockImplementation(async snapshot => { order.push('save'); await persist(snapshot); });
+  teardown.mockImplementation(async () => { order.push('teardown'); return {}; });
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { version: 1, draft: 'first' });
+  await f.dispatch(f.doc.viewId, 3, 'tools/list', {});
+  await f.set(4, { version: 1, draft: 'latest' });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.save).not.toHaveBeenCalled();
+  const tools = vi.spyOn(f.connection, 'tools');
+  const before = Date.now();
+  await f.host.teardown('renderer:1', 'task', f.doc.viewId);
+  expect(Date.now() - before).toBeLessThanOrEqual(1000);
+  expect(order).toEqual(['save', 'teardown']);
+  expect(f.save).toHaveBeenCalledOnce();
+  expect(tools).not.toHaveBeenCalled();
+  const next = await f.open();
+  expect((await f.initialize(next.viewId, 5)).result?.hostContext['cindy/view-state']).toEqual({ version: 1, draft: 'latest' });
+});
+
+it.each(['failure', 'timeout'])('retained final save %s does not extend the one-second close deadline', async reason => {
+  const f = await fixture(undefined, 'renderer:1'); await f.initialize();
+  const gate = deferred();
+  f.save.mockImplementation(() => reason === 'failure' ? Promise.reject(new Error('write failed')) : gate.promise);
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { draft: 'last' });
+  let closed = false;
+  const closing = f.host.teardown('renderer:1', 'task', f.doc.viewId).then(() => { closed = true; });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.save).toHaveBeenCalledOnce();
+  if (reason === 'timeout') {
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  await closing;
+  expect(closed).toBe(true);
+  await expect(f.host.poll('renderer:1', 'task', f.doc.viewId, 0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+  gate.resolve();
+});
+
+it('disabled plugin drops retained state and tools without saving', async () => {
+  const reason = 'disabled';
+  await retainedInvalidation(reason);
+});
+
+it.each(['account', 'disabled', 'permission', 'revision'])('discards retained snapshots on %s invalidation', async reason => {
+  await retainedInvalidation(reason as 'account' | 'disabled' | 'permission' | 'revision');
+});
+
+async function retainedInvalidation(reason: 'account' | 'disabled' | 'permission' | 'revision') {
+  const f = await fixture(undefined, 'renderer:1'); await f.initialize();
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { draft: 'must not write' });
+  await f.dispatch(f.doc.viewId, 3, 'tools/list', {});
+  const tools = vi.spyOn(f.connection, 'tools');
+  if (reason === 'account') { f.changeOwner(); await f.host.reset(); }
+  else {
+    if (reason === 'revision') f.config.url += '/changed';
+    await f.host.revokePluginServers(new Set([f.config.id]));
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.save).not.toHaveBeenCalled();
+  expect(tools).not.toHaveBeenCalled();
+  await expect(f.host.setSuspended('renderer:1', 'task', f.doc.viewId, false)).rejects.toThrow();
+}
+
+it('retained close writes the last valid state when a later queued state is oversized', async () => {
+  const f = await fixture(undefined, 'renderer:1');
+  await f.initialize();
+  await f.host.setSuspended('renderer:1', 'task', f.doc.viewId, true);
+  await f.set(2, { version: 1, draft: 'valid' });
+  await f.set(3, { version: 1, draft: 'x'.repeat(70_000) });
+  await f.host.teardown('renderer:1', 'task', f.doc.viewId, true);
+  expect(f.save).toHaveBeenCalledOnce();
+  expect(f.save.mock.calls[0][0].json).toBe(JSON.stringify({ version: 1, draft: 'valid' }));
 });

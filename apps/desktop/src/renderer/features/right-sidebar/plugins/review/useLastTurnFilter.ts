@@ -1,10 +1,3 @@
-/**
- * Last-turn filter for git review.
- *
- * Agent messages are no longer the diff source; they only provide a set of
- * repo-relative paths touched after the latest user turn.
- */
-
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 import { makerChatStore } from '@/lib/makerChatStore';

@@ -1,13 +1,17 @@
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import type { ModelAccessStatus } from '../../shared/modelAccess.js';
 
-/**
- * Lightweight Host capability probe for consumers that must not initialize
- * the model-access IPC / gateway runtime merely to assess readiness.
- *
- * The owning subsystem remains authoritative: Cindy account capability and
- * the locally persisted gateway credential must both be present.
- */
+let credentialsTransientlyUnavailable = false;
+
 export function isModelAccessReady(): boolean {
   return getAppCapabilities().canUseCindyGateway && Boolean(getProviderSecretStore().get('xd'));
+}
+
+export function isModelAccessTransientlyUnavailable(): boolean {
+  return credentialsTransientlyUnavailable;
+}
+
+export function noteModelAccessSyncState(state: ModelAccessStatus['state']): void {
+  credentialsTransientlyUnavailable = state === 'syncing' || state === 'failed';
 }

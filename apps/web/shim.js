@@ -1,20 +1,11 @@
-/**
- * Browser shim for the renderer's `window.electronAPI`.
- *
- * The renderer is reused unchanged: this module publishes the same shape and
- * forwards the channels the host implements to the loopback HTTP API, using the
- * HttpOnly cookie obtained through explicit browser pairing. Unknown actions
- * reject with `HOST_CHANNEL_UNSUPPORTED`; optional reads retain fallback shapes
- * for renderer boot. Shared routes are defined by host-channel-contract.
- */
-
 import { createHostChannelHandlers, unsupportedHostChannel } from '@cindy/maker-shared/host-channel-contract';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
+import { TAPDB_EVENT_URL_BY_REGION } from '../desktop/src/shared/endpoints.ts';
+import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
 (function installCindyHostShim() {
-  // Polyfill Web Crypto randomUUID in insecure contexts (e.g. plain HTTP over LAN IP).
-  // Modern browsers (Firefox, Chromium) gate crypto.randomUUID behind [SecureContext],
-  // leaving it undefined when Cindy Host is accessed over LAN http://<ip>:<port>.
   if (typeof window !== 'undefined') {
     if (!window.crypto) {
       window.crypto = {};
@@ -35,7 +26,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     }
   }
 
-  // Polyfill clipboard copy in insecure contexts where navigator.clipboard is unavailable.
   if (typeof navigator !== 'undefined') {
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
@@ -67,7 +57,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
             writable: true,
           });
         } catch {
-          // If defineProperty fails on navigator, attach to fallback object
           navigator.clipboard = fallbackClipboard;
         }
       }
@@ -76,13 +65,12 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 
   const pending = new Map();
 
-  /**
-   * The Desktop's own settings, inlined when the host serves this page. They
-   * come from the same files the Desktop main process reads, so the browser and
-   * the client show one copy instead of two. Writes below go back to those same
-   * files through the host, which is why this is a mirror and not a store.
-   */
   const boot = window.__cindyBoot ?? {};
+  installAnalyticsRegionGuard({
+    target: window,
+    eventUrlByRegion: TAPDB_EVENT_URL_BY_REGION,
+    readRealm: () => window.__cindyBoot?.auth?.realm ?? null,
+  });
   const settingsMirror = {
     appearance: boot.appearance ?? {},
     layout: boot.layout ?? null,
@@ -96,15 +84,28 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     ownerGeneration: 1,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
-  function saveSidebar(next) {
-    settingsMirror.sidebar = { ...settingsMirror.sidebar, ...next };
-    return rpc('/settings/sidebar/set', { value: settingsMirror.sidebar }).then((saved) => {
+  function saveSidebar(change) {
+    return rpc('/settings/sidebar/set', { value: { ...change, dataOwnerId: ownerStamp().dataOwnerId } }).then((saved) => {
       if (saved && typeof saved === 'object') settingsMirror.sidebar = saved;
       return settingsMirror.sidebar;
     });
   }
   function requireOwner() {
     if (!ownerStamp().dataOwnerId) throw new Error('sidebar settings require an active account');
+  }
+
+  function typedHostError(detail) {
+    let body;
+    try { body = JSON.parse(detail); } catch { return null; }
+    if (!body || typeof body !== 'object') return null;
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (body.error === 'owner_runtime_unavailable' && body.reason === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+      return Object.assign(new Error(`[PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP_AT_START: ${message || 'a Cindy desktop app uses this data'}`),
+        { code: 'PRECONDITION_FAILED' });
+    }
+    if (typeof body.error !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(body.error) || !message) return null;
+    const prefix = `[${body.error}]`;
+    return Object.assign(new Error(message.startsWith(prefix) ? message : `${prefix} ${message}`), { code: body.error });
   }
 
   async function requestHost(path, args, method = 'POST', signal) {
@@ -119,6 +120,8 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     if (!response.ok) {
       if (response.status === 401) eventConnection?.authorizationRequired();
       const detail = await response.text().catch(() => '');
+      const typed = typedHostError(detail);
+      if (typed) throw typed;
       throw Object.assign(new Error(detail || `host ${path} failed`), { code: `HTTP_${response.status}` });
     }
     const text = await response.text();
@@ -128,11 +131,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
   const rpc = (path, args) => requestHost(`/api${path}`, args);
   const hostChannels = createHostChannelHandlers(requestHost);
 
-  /**
-   * Frozen singletons for the channels the host answers with a constant.
-   * Several renderer stores compare snapshots by identity; a fresh object per
-   * read makes React re-render forever (#185).
-   */
   const STATIC = Object.freeze({
     remoteDesktopState: Object.freeze({ enabled: false, active: null }),
     ghosts: Object.freeze({ ghosts: [] }),
@@ -211,15 +209,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       taskDaily: Object.freeze([]),
       tasks: Object.freeze([]),
     }),
-    visionBridgeSettings: Object.freeze({
-      enabled: false,
-      targetModels: Object.freeze([]),
-      primary: null,
-      fallback: null,
-      isCustomized: false,
-      customizedKeys: Object.freeze([]),
-      defaults: Object.freeze({ enabled: false, targetModels: Object.freeze([]), primary: null, fallback: null }),
-    }),
     mediaStorageStats: Object.freeze({
       success: true,
       blobs: Object.freeze({ totalCount: 0, totalBytes: 0, cacheCount: 0, cacheBytes: 0 }),
@@ -259,12 +248,12 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     };
   }
 
-  // Channel table: electronAPI paths the host actually implements.
   const routes = {
-    // Browser Files have no privileged host path. Keep the synchronous preload
-    // shape so the composer reports its existing unsupported-upload message,
-    // rather than sending a Promise as a filesystem path.
     'getFilePath': () => '',
+    'workerPrefsOwnerScopeKey': ([ownerId]) => {
+      if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 256) throw new Error('Invalid owner id');
+      return bytesToHex(sha256(ownerId)).slice(0, 20);
+    },
     'maker.openSessionInNewWindow': ([sessionId, deviceId]) => {
       if (typeof sessionId !== 'string' || !sessionId || deviceId) {
         return unsupported('maker.openSessionInNewWindow');
@@ -275,19 +264,13 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     },
     ...hostChannels,
     'hostConnection.retry': () => eventConnection?.reconnect(),
-    // Host-side telemetry sink: the browser already logs to its console.
     'logToMain': (args) => {
       const [, scope, message] = args ?? [];
       window.__cindyErrors?.push(`${scope}: ${String(message).slice(0, 400)}`);
       return undefined;
     },
-    // Startup diagnostics are telemetry: the preload sends them and ignores the
-    // result, so the browser must not answer with a rejected promise.
     'reportStartupGateStall': () => undefined,
-    // Boot-time snapshot; the host has no microphone permission surface.
-    // Voice settings/history come from owners/<key>/voice-input-data.v1.json.
     'voiceInput.getDataSnapshot': () => settingsMirror.voiceInput,
-    // Renderer boot gates: answer with the host defaults instead of stalling.
     'maker.send': async (args) => {
       const [sessionId, message, createOpts] = args ?? [];
       const prompt = typeof message === 'string' ? message : (message?.content ?? '');
@@ -322,14 +305,12 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
             if (!line) continue;
             const payload = line.slice(6);
             if (payload === '{}') continue;
-            try { emit('maker.onEvent', JSON.parse(payload)); } catch { /* ignore partial */ }
+            try { emit('maker.onEvent', JSON.parse(payload)); } catch { }
           }
         }
       })();
       return { accepted: true };
     },
-    // The host has no provider-sharing service: report "not ready" in the real
-    // shapes instead of fabricating shares.
     'providerShare.command': (args) => {
       const action = args?.[0]?.action ?? '';
       switch (action) {
@@ -349,8 +330,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       }
     },
     'maker.getCapabilities': (args) => {
-      // Store consumers compare the descriptor by identity; a fresh object on
-      // every read can keep a subscribing component re-rendering forever.
       const key = String(args?.[0] ?? '');
       capabilitiesCache ??= new Map();
       if (!capabilitiesCache.has(key)) {
@@ -374,28 +353,19 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     },
     'maker.input.updateContent': (args) => rpc('/input/update-content', { sessionId: args?.[0], clientId: args?.[1], item: args?.[2] }),
     'maker.input.updateText': (args) => rpc('/input/update-text', { sessionId: args?.[0], clientId: args?.[1], newText: args?.[2] }),
-    'maker.input.move': (args) => rpc('/input/move', { sessionId: args?.[0], clientId: args?.[1], targetIndex: args?.[2] }),
+    'maker.input.move': (args) => rpc('/input/move', { sessionId: args?.[0], clientId: args?.[1], targetIndex: args?.[2], opts: args?.[3] }),
     'maker.input.setExpanded': (args) => rpc('/input/set-expanded', { sessionId: args?.[0], expanded: args?.[1] }),
     'maker.input.setInteractionLock': (args) => rpc('/input/set-interaction-lock', { sessionId: args?.[0], lockId: args?.[1], locked: args?.[2] }),
     'maker.input.setEditLock': (args) => rpc('/input/set-edit-lock', { sessionId: args?.[0], clientId: args?.[1], locked: args?.[2] }),
     'maker.input.clearSession': (args) => rpc('/input/clear-session', { sessionId: args?.[0] }),
-    'maker.setPermissionMode': (args) => {
-      const sessionId = args?.[0];
-      const mode = args?.[1];
-      if (!sessionId) return Promise.resolve();
-      return rpc('/sessions/update', { sessionId, patch: { permissionMode: mode } });
-    },
+    'maker.setPermissionMode': (args) => rpc('/sessions/set-permission-mode', { sessionId: args?.[0], mode: args?.[1] }),
     'maker.setModel': (args) => {
-      const [sessionId, model, providerId, _rev, selection] = args ?? [];
+      const [sessionId, model, providerId, revision, selection] = args ?? [];
       if (!sessionId) return Promise.resolve({ deferred: false });
-      const patch = { model };
-      if (providerId !== undefined) patch.providerId = providerId;
-      if (selection?.effort) patch.effort = selection.effort;
-      if (selection?.fastMode !== undefined) patch.fastMode = selection.fastMode;
-      return rpc('/sessions/update', { sessionId, patch }).then(() => ({ deferred: false }));
+      return rpc('/sessions/set-model', { sessionId, model, providerId, revision, selection });
     },
     'maker.switchSessionAgent': async (args) => {
-      const [sessionId, targetAgentKind, model, providerId, effort, fastMode] = args ?? [];
+      const [sessionId, targetAgentKind, model, providerId, effort, fastMode, options, thinking] = args ?? [];
       if (!sessionId || !model) {
         return { switched: false, agentKind: targetAgentKind, model, engineReady: true };
       }
@@ -406,27 +376,14 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
         providerId: providerId ?? null,
         effort,
         fastMode,
+        options,
+        thinking,
       });
     },
-    'maker.setEffort': (args) => {
-      const sessionId = args?.[0];
-      const effort = args?.[1];
-      if (!sessionId) return Promise.resolve();
-      return rpc('/sessions/update', { sessionId, patch: { effort } });
-    },
-    'maker.setFastMode': (args) => {
-      const sessionId = args?.[0];
-      const fastMode = args?.[1];
-      if (!sessionId) return Promise.resolve();
-      return rpc('/sessions/update', { sessionId, patch: { fastMode } });
-    },
-    'maker.setPlanMode': (args) => {
-      const sessionId = args?.[0];
-      const planModeEnabled = args?.[1];
-      if (!sessionId) return Promise.resolve();
-      return rpc('/sessions/update', { sessionId, patch: { planModeEnabled } });
-    },
-    'maker.setThinkingEnabled': () => unsupported('maker.setThinkingEnabled'),
+    'maker.setEffort': (args) => rpc('/sessions/set-effort', { sessionId: args?.[0], effort: args?.[1] }),
+    'maker.setFastMode': (args) => rpc('/sessions/set-fast-mode', { sessionId: args?.[0], fastMode: args?.[1] }),
+    'maker.setPlanMode': (args) => rpc('/sessions/set-plan-mode', { sessionId: args?.[0], enabled: args?.[1] }),
+    'maker.setThinkingEnabled': (args) => rpc('/sessions/set-thinking-enabled', { sessionId: args?.[0], enabled: args?.[1] }),
     'maker.listDesktopCommands': () => ({ success: true, commands: STATIC.emptyList }),
     'maker.claimLegacyModelVisibilityOwner': () => ({
       dataOwnerId: window.__cindyBoot?.auth?.ownerId ?? null,
@@ -498,21 +455,16 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     'localDb.sessionImport.relocate': () => null,
     'maker.gitSafetyGet': () => STATIC.gitSafetyOff,
     'maker.gitSafetySet': () => unsupported('maker.gitSafetySet'),
-    // The host already opened and migrated the owner database before serving.
     'localDb.ensureReady': () => ({ ready: true }),
-    // The browser cannot create a local identity. Preserve the Host's actual
-    // verdict, including canEnterApp=false when its account is signed out.
-    'authEnterLocal': () => routes['authInitialize'](),
+    'authEnterLocal': () => unsupported('authEnterLocal'),
     'authExitLocal': () => routes['authInitialize'](),
-    // The host exposes no cloud login surface; the entry step still offers the
-    // local profile, which is what the desktop client shows when signed out.
     'authGetLoginState': () => ({ success: true, state: { step: 'entry' } }),
     'authInitialize': () => hostChannels['auth.getState'](),
     'authRefresh': () => hostChannels['auth.refresh'](),
     'checkEnvironment': () => {
       const harness = window.__cindyBoot?.harness ?? {};
       const entry = (ready) => (ready ? { status: 'passed' } : { status: 'failed', error: 'not installed' });
-      const allPassed = Boolean(harness['claude-code'] && harness.codex);
+      const allPassed = Boolean(harness['claude-code'] || harness.codex || harness.pi);
       return {
         claudeCode: entry(harness['claude-code']),
         codex: entry(harness.codex),
@@ -524,7 +476,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     },
     'localThemes.listSync': () => STATIC.localThemes,
     'authHasPersistedSessionHintSync': () => Boolean(boot.auth?.user),
-    // Appearance comes from <dataDir>/appearance-settings.json, the Desktop's file.
     'appearanceSettings.getSync': () => settingsMirror.appearance,
     'appearanceSettings.get': () => Promise.resolve({ value: settingsMirror.appearance, overrides: {} }),
     'appearanceSettings.setPatch': async (args) => {
@@ -537,7 +488,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       emit('appearanceSettings.onChanged', settingsMirror.appearance);
       return settingsMirror.appearance;
     },
-    // Consent + opt-out live in <dataDir>/analytics-settings.json.
     'getAnalyticsSettings': () => ({
       ...settingsMirror.analytics,
       allowed:
@@ -566,7 +516,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     'gitContext.watch': () => undefined,
     'gitContext.unwatch': () => undefined,
     'gitContext.onChanged': () => () => {},
-    // Layout tree comes from <dataDir>/layout.v1.json.
     'layout.getStateSync': () => ({ layout: settingsMirror.layout }),
     'layout.set': async (args) => {
       const { layout } = await hostChannels['layout.set'](args);
@@ -580,10 +529,8 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       emit('layout.onChanged', { layout });
       return { layout, persisted: true };
     },
-    // Preloaded at boot (sync channel): the desktop answers this from memory too.
     'ghosts.listSync': () => ({ ghosts: ghostsCache ?? [] }),
     'ghosts.recommendationsSync': () => STATIC.ghostRecommendations,
-    // Sidebar identity state comes from owners/<key>/sidebar-settings.json.
     'sidebarSettings.loadSnapshot': () => ({
       ...ownerStamp(),
       pinnedOrderIsAuthoritative: true,
@@ -593,16 +540,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     }),
     'sidebarSettings.mutatePinnedOrder': async (args) => {
       requireOwner();
-      const mutation = args?.[0] ?? {};
-      let next = pinnedOrder();
-      if (mutation.kind === 'reorder' || mutation.kind === 'migrate-legacy') {
-        next = Array.from(mutation.order ?? []).filter((entry) => typeof entry === 'string');
-      } else if (mutation.kind === 'promote' && typeof mutation.entryId === 'string') {
-        next = [mutation.entryId, ...next.filter((entry) => entry !== mutation.entryId)];
-      } else if (mutation.kind === 'remove' && typeof mutation.entryId === 'string') {
-        next = next.filter((entry) => entry !== mutation.entryId);
-      }
-      const saved = await saveSidebar({ pinnedOrder: next });
+      const saved = await saveSidebar({ op: 'pinnedOrder', mutation: args?.[0] ?? {} });
       const order = Array.from(saved.pinnedOrder ?? []);
       emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
       return order;
@@ -612,11 +550,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       const projectKey = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!projectKey) return false;
-      const current = Array.from(settingsMirror.sidebar.hiddenProjectKeys ?? []);
-      const next = hidden
-        ? [...current.filter((key) => key !== projectKey), projectKey]
-        : current.filter((key) => key !== projectKey);
-      const saved = await saveSidebar({ hiddenProjectKeys: next });
+      const saved = await saveSidebar({ op: 'projectHidden', projectKey, hidden });
       emit('sidebarSettings.onHiddenProjectKeysChanged', Array.from(saved.hiddenProjectKeys ?? []), ownerStamp());
       return hidden;
     },
@@ -625,36 +559,24 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       const ghostId = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!ghostId) return Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const current = Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const next = hidden
-        ? [...current.filter((id) => id !== ghostId), ghostId]
-        : current.filter((id) => id !== ghostId);
-      const saved = await saveSidebar({ hiddenMainViewGhostIds: next });
+      const saved = await saveSidebar({ op: 'mainViewHidden', ghostId, hidden });
       const ids = Array.from(saved.hiddenMainViewGhostIds ?? []);
       emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', ids, ownerStamp());
       return ids;
     },
-    // Application shortcut overrides come from <dataDir>/app-shortcuts.v1.json.
     'appShortcuts.getState': () => settingsMirror.appShortcuts,
     'appShortcuts.setOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const combo = args?.[1] ?? null;
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      if (id) overrides[id] = combo;
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'set', id: args?.[0], combo: args?.[1] ?? null });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.clearOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      delete overrides[id];
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'clear', id: args?.[0] });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.resetAll': async () => {
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides: {} });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'reset' });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: {} };
     },
@@ -751,10 +673,10 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     'workLouderCodex.publishTasks': () => undefined,
     'notificationClearSessionAttention': () => undefined,
     'notificationMarkSessionAttention': () => undefined,
-    // Task lifecycle presentation only; there is no native notification surface.
     'notificationShowSessionEvent': () => undefined,
     'maker.autoTitle': (args) => rpc('/sessions/auto-title', args?.[0] ?? {}),
     'notificationSetAppAttentionCount': () => undefined,
+    'menubarSetDeviceIconPrefs': () => undefined,
     'localDb.orcaWorkflows.getCollaborationSettings': () => ({ enabled: false }),
     'maker.agentResourceSettingsGet': () => ({ maxProcesses: 4, memoryLimitMb: 4096 }),
     'remoteSsh.list': () => STATIC.remoteSshHosts,
@@ -902,9 +824,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       updateAvailable: false,
       latestCheckFailed: false,
     }),
-    'maker.visionBridgeSettingsGet': () => STATIC.visionBridgeSettings,
-    'maker.visionBridgeSettingsSet': () => unsupported('maker.visionBridgeSettingsSet'),
-    'maker.visionBridgeSettingsReset': () => unsupported('maker.visionBridgeSettingsReset'),
     'maker.getGoalStatus': () => null,
     'maker.setGoal': () => unsupported('maker.setGoal'),
     'maker.clearGoal': () => unsupported('maker.clearGoal'),
@@ -956,14 +875,10 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     'learn.listRuns': () => [],
   };
 
-  /**
-   * Channels the preload answers synchronously (sendSync or an in-memory read).
-   * Getting this wrong hands the renderer a Promise where it expects a value,
-   * which makes snapshot stores re-render forever.
-   */
   const SYNC_CHANNEL = /(Sync$|getSync$|listSync$|getDataSnapshot$)/;
   const SYNC_CHANNELS = {
     'getFilePath': true,
+    'workerPrefsOwnerScopeKey': true,
     'sidebarSettings.loadSnapshot': true,
     'layout.getStateSync': true,
     'appearanceSettings.getSync': true,
@@ -975,8 +890,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
   function unsupported(path) {
     (window.__cindyRpcFailures ??= []).push({ path, error: 'unsupported' });
     if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
-    // Read-only fallback shapes keep optional desktop panels from breaking boot.
-    // Match the method, not its namespace (settings.set must remain a write).
     const method = path.split('.').at(-1);
     if (/^(list|get|load|read|fetch|find|search|scan|query|check|status|state|preview|connections|hosts|devices|models|items|tabs|providers|records)/i.test(method)) {
       if (/(list|all|items|rows|history|notes|channels|devices|tasks|runs|sessions|plugins|commands|skills|refs|scopes|candidates|prompts|updates|shares|connections|hosts|tabs|records)/i.test(path)) {
@@ -999,11 +912,8 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     locale: window.__cindyBoot?.locale ?? navigator.language,
   };
 
-  /**
-   * One long-lived SSE connection carries every runtime event; `maker.onEvent`
-   * subscribers receive them through the same fan-out the preload provides.
-   */
   let eventConnection = null;
+  const signedInRealm = (state) => (state?.authenticated === true ? state.realm ?? null : null);
   let connectionState = { status: 'connecting', connection: 0, recovery: 0 };
   function ensureEventStream() {
     if (eventConnection) return;
@@ -1013,7 +923,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       beforeEvents: async (signal) => {
         const auth = await requestHost('/api/auth/state', null, 'POST', signal);
         if (signal.aborted) return;
-        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId };
+        (window.__cindyBoot ??= {}).auth = { user: auth.user, ownerId: auth.dataOwnerId, realm: signedInRealm(auth) };
         emit('onAuthStateChange', auth);
       },
       onState: (state) => {
@@ -1023,10 +933,8 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       onEvent: (parsed) => {
         (window.__hostEvents ??= []).push(parsed);
         if (window.__hostEvents.length > 200) window.__hostEvents.shift();
-        // Interaction traffic has its own preload channels; everything
-        // else stays on the shared event stream.
         if (parsed.type === 'auth_changed') {
-          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId };
+          (window.__cindyBoot ??= {}).auth = { user: parsed.user, ownerId: parsed.dataOwnerId, realm: signedInRealm(parsed) };
           emit('onAuthStateChange', parsed);
         } else if (parsed.type === 'interaction_request') {
           emit('maker.onInteractionRequest', { sessionId: parsed.sessionId, request: parsed.request });
@@ -1042,6 +950,9 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
             'ghosts:runtime-changed': 'ghosts.onRuntimeChanged',
             'ghosts:card-updated': 'ghosts.onCardUpdated',
             'ghosts:notify': 'ghosts.onNotify',
+            'ghosts:user-message-blocked': 'ghosts.onUserMessageBlocked',
+            'ghosts:user-message-rewritten': 'ghosts.onUserMessageRewritten',
+            'ghosts:hook-fused': 'ghosts.onHookFused',
             'ghosts:confirm-request': 'ghosts.onConfirmRequest',
             'ghosts:confirm-dismissed': 'ghosts.onConfirmDismissed',
             'ghosts:install-consent:request': 'ghosts.onInstallConsentRequest',
@@ -1050,6 +961,10 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
             'maker:auth:login-progress': 'maker.auth.onLoginProgress',
             'model-access:status-change': 'modelAccess.onStatusChange',
             'maker:codex-runtime-route-changed': 'maker.onCodexRuntimeRouteChanged',
+            'maker:session-credential-switch-applied': 'maker.onSessionCredentialSwitchApplied',
+            'maker:session-credential-switch-failed': 'maker.onSessionCredentialSwitchFailed',
+            'maker:draft-pref:apply': 'onMakerDraftPrefApply',
+            'local-db:recent-workdirs:changed': 'localDb.recentWorkdirs.onChanged',
           }[parsed.channel];
           if (subscriber) emit(subscriber, parsed.payload);
         } else if (parsed.type === 'settings_changed') {
@@ -1098,9 +1013,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
         } else if (parsed.type === 'input_projection') {
           emit('maker.onInputProjection', parsed.projection);
         } else if (parsed.type === 'input_receipt') {
-          // /chat uses this transport receipt to end an interrupted input's
-          // stream. The renderer already receives the queue projection; this
-          // is not a model event and must not flush or alter its text stream.
           return;
         } else if (parsed.type === 'project_aliases_changed') {
           emit('localDb.projectAliases.onChanged');
@@ -1128,10 +1040,8 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     });
   }
 
-  /** Event listeners registered through `onX` members. */
   const listeners = new Map();
   function emit(channel, ...args) {
-    // Both local writes and SSE events invalidate before notifying subscribers.
     const snapshot = channel === 'appearanceSettings.onChanged' ? 'appearanceSettings.getSync'
       : channel === 'layout.onChanged' ? 'layout.getStateSync'
         : channel === 'appShortcuts.onChanged' ? 'appShortcuts.getState'
@@ -1142,13 +1052,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     }
   }
 
-  /**
-   * React's useSyncExternalStore compares snapshots by identity. A shim that
-   * builds a fresh array on every call never settles, so sync reads keep the
-   * first value they produced for the same channel and arguments.
-   */
   const syncSnapshots = new Map();
-  /** Installed plugins, fetched once at boot for the synchronous list channel. */
   let ghostsCache = null;
   void (async () => {
     try {
@@ -1160,7 +1064,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
   })();
   let capabilitiesCache = null;
 
-  /** Non-function members the preload exposes as plain values. */
   const VALUE_CHANNELS = Object.freeze({
     'hostConnection.client': 'browser',
     'osRelease': window.__cindyBoot?.osRelease ?? '',
@@ -1170,12 +1073,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     'preferredSystemLocale': 'zh-CN',
   });
 
-  /**
-   * The preload exposes plain objects with stable identities; renderer code
-   * memoizes on them (`useMemo([api, …])`, store subscriptions). Building a new
-   * Proxy per property read makes every one of those memo keys change on each
-   * render, which re-subscribes external stores forever.
-   */
   const nodeCache = new Map();
 
   function makeNode(path) {
@@ -1186,7 +1083,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
       if (!handler) return unsupported(path);
       const sync = SYNC_CHANNEL.test(path) || SYNC_CHANNELS[path] === true
         || path === 'maker.claimLegacyModelVisibilityOwner';
-      const cacheKey = sync ? `${path}\u0000${JSON.stringify(args)}` : null;
+      const cacheKey = sync && path !== 'workerPrefsOwnerScopeKey' ? `${path}\u0000${JSON.stringify(args)}` : null;
       if (cacheKey !== null && syncSnapshots.has(cacheKey)) return syncSnapshots.get(cacheKey);
       let value;
       try {
@@ -1199,7 +1096,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
         throw error;
       }
       if (cacheKey !== null) syncSnapshots.set(cacheKey, value);
-      // Mirror the preload: sync channels return values, the rest are promises.
       return sync ? value : Promise.resolve(value);
     };
     const proxy = new Proxy(node, {
@@ -1210,12 +1106,9 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
         if (path === '' && full in VALUE_CHANNELS) return VALUE_CHANNELS[full];
         if (prop === 'then') return undefined;
         if (typeof prop === 'symbol') return undefined;
-        // Keep Function.prototype members intact: callers legitimately use
-        // `fn.call(...)` on the preload functions.
         if (prop === 'call' || prop === 'apply' || prop === 'bind' || prop === 'name' || prop === 'length') {
           return Reflect.get(_target, prop, _target);
         }
-        // Event registrations return an unsubscribe function, like the preload.
         if (prop.startsWith('on') && prop.length > 2 && prop[2] === prop[2].toUpperCase()) {
           const channel = path ? `${path}.${String(prop)}` : String(prop);
           return (callback) => {
@@ -1236,12 +1129,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 
   window.electronAPI = makeNode('');
   window.__cindyShim = true;
-  /**
-   * A browser tab has the browser's own window chrome. Renderer code checks this
-   * flag to skip the desktop minimize/maximize/close cluster; the style below is
-   * the same rule for bundles built before that check existed, which the host
-   * serves from the Desktop's last build.
-   */
   window.__CINDY_HOST_WEB__ = true;
   {
     const style = document.createElement('style');
@@ -1260,7 +1147,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
     window.__cindyErrors.push('rejection: ' + String(event.reason));
   });
 
-  // Renderer diagnostics land in the browser console; the host never sees them.
   window.addEventListener('error', (event) => {
     console.error('[cindy-web] renderer error', event.error ?? event.message);
   });
@@ -1276,7 +1162,6 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
   }
   window.addEventListener('pagehide', event => { if (!event.persisted) eventConnection?.stop(); });
   window.addEventListener('pageshow', event => { if (event.persisted) eventConnection?.reconnect(); });
-  // Start event stream immediately on boot
   ensureEventStream();
   void pending;
 })();

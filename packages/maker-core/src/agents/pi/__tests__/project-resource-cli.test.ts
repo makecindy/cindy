@@ -9,6 +9,7 @@ import {
   comparePiResourcePaths,
   estimateSpawnArgvLength,
   filterPiProjectCliSkills,
+  isWithinRoot,
   PI_POSIX_SPAWN_ARGV_BUDGET,
   PI_WINDOWS_SPAWN_ARGV_BUDGET,
   piProjectResourceCliArgs,
@@ -163,6 +164,24 @@ describe('collectPiProjectResourceCliPaths', () => {
 });
 
 describe('pi project resource path order and spawn argv budget', () => {
+  it('treats Windows casing and extended-length paths as the same root', () => {
+    expect(isWithinRoot(
+      'C:\\Users\\Alice\\project',
+      'c:\\users\\alice\\PROJECT\\.agents\\skills\\demo',
+      'win32',
+    )).toBe(true);
+    expect(isWithinRoot(
+      'C:\\Users\\Alice\\project',
+      '\\\\?\\C:\\Users\\Alice\\project\\.agents\\skills\\demo',
+      'win32',
+    )).toBe(true);
+    expect(isWithinRoot(
+      'C:\\Users\\Alice\\project',
+      'D:\\Users\\Alice\\project\\.agents\\skills\\demo',
+      'win32',
+    )).toBe(false);
+  });
+
   it('orders paths by code units so locale cannot change Skill precedence', () => {
     expect(['b', 'A'].sort(comparePiResourcePaths)).toEqual(['A', 'b']);
   });
@@ -210,8 +229,6 @@ describe('pi project resource path order and spawn argv budget', () => {
     );
   });
 
-  // POSIX 侧按 UTF-8 字节：按字符数估会让一段中文提示词「看起来没超」，
-  // 实际字节已超（汉字 3 字节/字），守卫就会漏过。
   it('measures the POSIX command line in UTF-8 bytes', () => {
     const cjk = '技'.repeat(50_000);
     expect(cjk.length).toBeLessThan(PI_POSIX_SPAWN_ARGV_BUDGET);
@@ -221,8 +238,6 @@ describe('pi project resource path order and spawn argv budget', () => {
       .toThrow(/launch command line exceeds/);
   });
 
-  // Windows 侧必须按 UTF-16 字符：CreateProcess 的 32767 上限是字符数，不是字节。
-  // 用字节估会把中文路径放大三倍，把本来能起的会话拒了。
   it('measures the Windows command line in characters, not UTF-8 bytes', () => {
     const cjkPath = `C:\\Users\\用户名\\项目\\.pi\\skills\\${'技'.repeat(200)}`.repeat(100);
     expect(cjkPath.length).toBeLessThan(PI_WINDOWS_SPAWN_ARGV_BUDGET);

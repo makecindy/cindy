@@ -1,5 +1,32 @@
 {
+  "widgetGuideAction": "添小工具",
+  "widgetGuideIntro": "小工具可置於主畫面；無須開啟 Cindy，即可觀訂閱餘量及今日詞元用度。",
+  "widgetGuideExample": "主畫面上，Cindy 小工具與應用圖示並列。",
+  "widgetGuidePicker": "「編輯」→「加入小工具」",
+  "widgetGuideIOS": "長按主畫面空處，點{{picker}}。\n\n尋 Cindy，擇「訂閱餘量」或「每日用量」，點「加入小工具」。",
+  "widgetGuideAndroid": "長按桌面空處，開「小工具」。\n\n尋 Cindy，拖「訂閱餘量」或「每日用量」至桌面。",
+  "widgetGuideHome": "主畫面",
+  "widgetGuideLock": "鎖定畫面",
+  "widgetGuideLockIOS": "鎖定畫面亦可置之：長按鎖定畫面，點「自訂」。",
+  "widgetGuideDismiss": "已悉",
+  "usageOther": "其餘",
+  "usageTitle": "用度總覽",
+  "usageAllComputers": "諸電腦",
+  "usageAllWaitingNotice": "尚未同步：{{names}}",
+  "usageAllOutdatedNotice": "須更新 Cindy：{{names}}",
+  "usageOnlyDevice": "唯 {{name}}",
+  "usagePlans": "諸約餘量",
+  "usageBudget": "本期預算之餘",
+  "usageWaiting": "既連電腦，諸約餘量及今日耗用當見於此",
+  "usageUpdateDesktop": "更新電腦之 Cindy，即可觀耗用",
+  "usageWaitingTitle": "耗用將見於此",
+  "usageWaitingCopy": "手機既連電腦，諸帳之約餘量與每日耗用自當同步，數秒可成。",
+  "usageUpdateDesktopTitle": "更新電腦之 Cindy，即可觀之",
+  "usageUpdateDesktopCopy": "電腦之 Cindy 版本稍舊，耗用未能傳至手機；更新之後，自當顯現。",
   "management": {
+    "addCloud": "增雲機",
+    "preparingCloud": "雲機備置中",
+    "manageCloud": "理雲機",
     "title": "器物總管",
     "openDevice": "察 {{name}} 之詳情",
     "details": "器物詳情",
@@ -8,7 +35,7 @@
     "notFound": "此器已不在君之名籍中。",
     "deleteDevice": "刪此器",
     "deleteTitle": "刪「{{name}}」乎？",
-    "deleteMessage": "將此器自名籍中移除，並斷其遠端連線。器上之差事與卷皆存；重新登門後可再加入。",
+    "deleteMessage": "將此器自名籍中移除，並斷其遠端連線。器上之差事與卷皆存；於彼器點「重新加入」即可復歸。",
     "deleteFailed": "刪器未成。",
     "deleteOnline": "伺服器今尚不能移除在線之器，請待服務升級後再試。",
     "deleteRejectedWhileOffline": "刪器未成：伺服器仍記其在線，與此處所示離線之狀不符",
@@ -29,6 +56,172 @@
       "memory": "記憶體",
       "lastSeen": "近上線",
       "deviceId": "器 ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "雲機",
+      "unknown": "電腦"
+    },
+    "connection": {
+      "direct": "E2EE 直連",
+      "relay": "E2EE 中繼",
+      "deviceLink": "Device Link",
+      "offline": "離線",
+      "pending": "徑未明"
+    },
+    "signal": {
+      "excellent": "甚佳",
+      "good": "良",
+      "fair": "平",
+      "slow": "緩",
+      "unavailable": "時延未測",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "彼端 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
+    "quickActionsSection": "捷徑",
+    "infoSection": "器物詳錄",
+    "manageSection": "治理",
+    "liveStatus": {
+      "sectionTitle": "即時機況",
+      "refreshA11y": "重察即時機況",
+      "loading": "方察機況…",
+      "updateRequired": "須更此機 Cindy，方得觀即時機況。",
+      "unavailable": "暫未能察即時機況。",
+      "cpuLabel": "算核",
+      "memoryLabel": "記憶體",
+      "diskLabel": "倉容",
+      "cpuValue": "{{percent}}% · {{cores}} 核",
+      "cpuCoresOnly": "{{cores}} 核",
+      "memoryValue": "尚餘 {{available}} / {{total}}",
+      "diskValue": "尚餘 {{free}} / {{total}}",
+      "activeNow": "方用",
+      "idleMinutes": "閒 {{count}} 分",
+      "idleHours": "閒 {{count}} 時",
+      "onBattery": "蓄電",
+      "onBatteryShort": "蓄電",
+      "pluggedIn": "通電",
+      "noRunningTasks": "清閒待命",
+      "runningTasksCount": "行務 {{count}} 項",
+      "compactCpu": "算核 {{percent}}%",
+      "compactMemoryFree": "記憶餘 {{size}}",
+      "compactDiskFree": "倉餘 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "尚餘",
+      "totalAndUsed": "凡 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "凡 {{total}}",
+      "coresMeta": "{{cores}} 核",
+      "loadMeta": "負載 {{load}}",
+      "refreshShort": "重察"
+    },
+    "peerUpdate": {
+      "sectionTitle": "版次更新",
+      "checking": "方查新版…",
+      "availableTitle": "得新版 {{version}}",
+      "currentVersion": "現行 {{version}}",
+      "action": "更新",
+      "actionA11y": "更 Cindy 至 {{version}}",
+      "downloading": "方取 {{version}}…",
+      "relaunching": "方重啟以易 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更畢重啟自復連，可先退此頁。",
+      "upToDate": "已是最新",
+      "recheckA11y": "複查 Cindy 新版",
+      "checkFailed": "暫未能查新版。",
+      "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "confirm": {
+        "title": "更「{{name}}」上之 Cindy 乎？",
+        "description": "將自 {{from}} 更至 {{to}}。更畢此機將重啟 Cindy，遠連暫斷。",
+        "busyWarning": "此機尚有行務或暗工。合條件之對話事務將於更新重啟後自續，幕後指令與在途生成則止。",
+        "linuxPermissionHint": "Linux 受管所裝者，或須於彼機鍵入密令。",
+        "windowsPermissionHint": "若裝於護目錄中，或須於彼機准許權柄。",
+        "action": "即刻更新"
+      },
+      "feedback": {
+        "started": "已始更「{{name}}」至 {{version}}",
+        "relaunching": "「{{name}}」方重啟以易 {{version}}",
+        "versionChanged": "「{{name}}」新版已變，請覆核。",
+        "noUpdate": "「{{name}}」現無可易之新版。",
+        "busy": "「{{name}}」方行別次更新，請少候再試。",
+        "failed": "未能更「{{name}}」上之 Cindy。"
+      }
+    },
+    "systemSection": "系統與版次",
+    "wol": {
+      "wakeButton": "遠端喚醒",
+      "wakeA11y": "透過區域網路遠端喚醒 {{name}}",
+      "wakingShort": "喚醒中…",
+      "waitingShort": "候其上線…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "未能喚醒「{{name}}」。"
+      }
+    },
+    "iconEditor": {
+      "title": "修器徽",
+      "edit": "改徽",
+      "sectionLabel": "徽記",
+      "default": "復舊制",
+      "defaultPlatformHint": "舊制（隨本機系統）",
+      "defaultCloudHint": "舊制（官署雲機）",
+      "ownImage": "自備圖樣",
+      "saveError": "器標未能存，請再試。",
+      "imageError": "此圖不辨，請易 PNG、JPG 或 WebP。",
+      "cancel": "罷",
+      "save": "存",
+      "presets": {
+        "cindy": "Cindy 雲機",
+        "laptop": "行囊機",
+        "desktop": "案頭機",
+        "pc-case": "主機",
+        "server": "樞機",
+        "cloud": "雲端",
+        "smartphone": "掌機",
+        "tablet": "手版",
+        "terminal": "端機",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "私宅",
+        "building": "官署",
+        "briefcase": "公幹",
+        "globe": "遠域",
+        "sparkles": "主器",
+        "rocket": "構築頒行",
+        "wrench": "修治調校",
+        "shield": "守禦專用",
+        "bot": "智械主機",
+        "gamepad": "試機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "樹莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "袖珍機",
+        "handheld": "掌中器"
+      },
+      "defaultDetectedHint": "常制 · 辨為 {{label}}"
     }
   },
   "common": {
@@ -245,7 +438,9 @@
     "projectActions": {
       "newTask": "新開差事",
       "allTasks": "諸差事",
-      "search": "尋"
+      "search": "尋",
+      "archiveAll": "悉歸檔諸任務",
+      "unarchiveAll": "悉復歸檔諸任務"
     },
     "taskSuggestions": {
       "connected": "機已連線",
@@ -328,6 +523,7 @@
       "renameDevice": "為 {{label}} 易名",
       "project": "案 {{title}}",
       "dialogue": "言談",
+      "automation": "自運",
       "openAutomationLatest": "啟自運 {{title}} 之最新差事",
       "automationTask": "自運 {{title}}",
       "openConversation": "啟差事 {{title}}",
@@ -341,7 +537,12 @@
       "close": "闔",
       "cancelRename": "罷易名",
       "createdBy": "{{name}} 所立",
-      "ownedBy": "屬 {{name}}"
+      "ownedBy": "屬 {{name}}",
+      "orcaRemoteLead": "自 {{device}} 之協同",
+      "createdByTask": "他差事所立",
+      "createdByTaskNamed": "差事「{{title}}」所立",
+      "unknownDevice": "遠方之機",
+      "im": "即時通訊組"
     },
     "accounts": {
       "title": "易名籍",
@@ -353,7 +554,9 @@
     },
     "menu": {
       "groupDialogue": "言談",
+      "groupAutomation": "自運",
       "dialogueFolder": "言談",
+      "automationFolder": "自運",
       "search": "尋",
       "settings": "規制",
       "remoteSettings": "遠端連線之規制",
@@ -362,10 +565,12 @@
       "sortHeading": "差事次第",
       "projectOrderHeading": "案之次第",
       "projectOrderManualTip": "長按案列拖之以調次第，組內差事仍依上方次第",
+      "pinnedOrderManualTip": "長按居首差事拖之以調次第",
       "statusHeading": "差事之狀",
       "showDeviceTasks": "觀差事",
       "openDevice": "啟",
       "renameDevice": "易名",
+      "groupDevice": "機",
       "groupProject": "案",
       "sortBy": {
         "priority": "緩急",
@@ -394,7 +599,8 @@
         "all": "全",
         "cc": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "filterLastActivityHeading": "近動",
       "filterLastActivity": {
@@ -407,11 +613,19 @@
       "showCollapsedTeammateAvatars": "收時示頭像",
       "displayHeading": "示",
       "view": {
+        "card": "卡",
         "text": "文",
-        "list": "列"
+        "list": "列",
+        "avatars": "頭像"
       },
       "taskInfoHeading": "差事資訊",
       "taskInfo": {
+        "project": "案徽",
+        "projectName": "案名",
+        "harness": "Harness 圖標",
+        "automation": "自運徽",
+        "teammate": "同伴像",
+        "remote": "遠機徽",
         "time": "時",
         "pr": "PR 狀",
         "tokens": "Token",
@@ -421,9 +635,102 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可於顯示規制之「篩」中調之或重設。",
       "filterTeammatesHeading": "同伴",
+      "showTeammateTasks": "示同伴之務",
       "filterAnySource": "全",
+      "filterHideAutomations": "隱自動之務",
       "filterHideAllTeammates": "皆不示",
-      "filterSelectedTeammates": "已擇 {{count}} 位"
+      "filterSelectedTeammates": "已擇 {{count}} 位",
+      "inbox": {
+        "inbox": "待處理",
+        "working": "進行中",
+        "snoozed": "待後處理",
+        "archived": "已處理",
+        "snooze": "留待後辦",
+        "complete": "畢",
+        "wake": "即刻取回",
+        "restore": "恢復任務",
+        "process": "標記已處理（封存）",
+        "empty": "匣中已清",
+        "cleared": {
+          "coffee": {
+            "title": "諸事畢矣",
+            "body": "待理已清，烹茶一盞，少憩可也。"
+          },
+          "sun": {
+            "title": "今日勞矣",
+            "body": "當親為者皆已理畢，出戶行行，沐日之光。"
+          },
+          "moon": {
+            "title": "且享片時清靜",
+            "body": "暫無待君之務，新果既至，復見於此。"
+          },
+          "sprout": {
+            "title": "清朗無事",
+            "body": "深息伸腰，留白於己。"
+          },
+          "armchair": {
+            "title": "匣中空矣",
+            "body": "擇安適之姿，舒懷片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "賞己一曲",
+            "body": "手中之事已告一段，戴耳機而樂之。"
+          }
+        },
+        "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
+        "hours": "{{count}} 小時後",
+        "hours_one": "{{count}} 小時後",
+        "hours_other": "{{count}} 小時後",
+        "thisEvening": "今夕",
+        "tomorrow": "明日",
+        "nextWeek": "下週",
+        "indefinite": "無期",
+        "custom": "自定…",
+        "invalidTime": "請選擇來歲以內之未來日期時辰。",
+        "pendingSync": "待同步",
+        "pendingArchiveSync": "俟電腦上線自歸檔",
+        "offlineCompleteRejectedDirty": "「{{title}}」已返待處：worktree 尚有未呈之改，須覆核方歸檔。",
+        "offlineCompleteRejectedNewActivity": "「{{title}}」已返待處：離線期間此差事有新進。",
+        "offlineCompleteRejectedRunning": "「{{title}}」已返待處：此差事方行。",
+        "offlineCompleteRejectedAttached": "「{{title}}」已返待處：此差事方受接管或共治，未自歸檔。",
+        "offlineCompleteRejectedPreflight": "「{{title}}」已返待處：未克核驗 worktree，須手核方歸檔。"
+      },
+      "taskListMode": {
+        "enterInbox": "轉至收件匣",
+        "leaveInbox": "轉至任務列"
+      },
+      "sortByHeading": "次第",
+      "groupHint": {
+        "device": "最外之層",
+        "dialogue": "無案之差事",
+        "automation": "自運所行之差事",
+        "im": "即時通訊所來之差事"
+      },
+      "sortByHint": {
+        "priority": "待君者先",
+        "recency": "新動者先",
+        "created": "新立者先"
+      },
+      "projectOrderHint": {
+        "custom": "長按拖案列"
+      },
+      "filterSelectedHarnesses": "已擇 {{count}} 項",
+      "filterVendorPluginHeading": "出自法器",
+      "hideHeading": "隱",
+      "hideOptions": {
+        "automations": "自動之務",
+        "taskCreated": "他差事所立之務",
+        "teammates": "同伴之務",
+        "im": "即時通訊之務"
+      },
+      "taskInfoSection": {
+        "identity": "差事之識",
+        "meta": "右側之訊 · 依勾選之序"
+      },
+      "groupIm": "即時通訊",
+      "imFolder": "即時通訊",
+      "manageDevices": "理裝置",
+      "automationGenerated": "自運所立"
     },
     "search": {
       "placeholder": "尋標題或內容…",
@@ -453,7 +760,8 @@
           "all": "全",
           "cc": "Claude Code",
           "codex": "Codex",
-          "pi": "Pi"
+          "pi": "Pi",
+          "acp": "法器引擎"
         },
         "lastActivity": {
           "1d": "1 日",
@@ -462,7 +770,8 @@
           "30d": "30 日",
           "all": "全"
         }
-      }
+      },
+      "partial": "所得或有未盡，請細其詞或限其案。"
     },
     "renameDevice": {
       "title": "為器易名",
@@ -471,6 +780,8 @@
       "saveA11y": "存器名"
     },
     "renameSession": {
+      "aiAction": "使 AI 更名",
+      "aiGenerate": "使 AI 擬題",
       "title": "為差事易名",
       "placeholder": "差事標題",
       "savingA11y": "方存差事標題",
@@ -494,6 +805,32 @@
       "nextRunDays": "{{count}} 日後行",
       "imminent": "將行",
       "stopped": "已止"
+    },
+    "projectArchive": {
+      "manageSection": "專案治事",
+      "projectTitle": "盡封存「{{name}}」諸差事乎？",
+      "archiveTitle": "盡數歸檔？",
+      "unarchiveTitle": "盡解封存",
+      "archiveConfirm": "盡封存",
+      "unarchiveConfirm": "盡解封存",
+      "archiveDescription": "將歸檔「{{name}}」下 {{count}} 項，歸檔後自列表隱去。",
+      "archiveDescriptionWithSkip": "將歸檔「{{name}}」下 {{count}} 項，{{skip}}仍留原處。",
+      "unarchiveDescription": "將復此案下 {{count}} 個已封存之差事。復後將自“已封存”錄除去，歸於“活躍”錄。",
+      "skipRunning": "{{count}} 個方行",
+      "skipPinned": "{{count}} 個已置頂",
+      "skipAttached": "{{count}} 繫於群聊",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "中有 {{count}} 處 worktree 尚有未呈之改，歸檔前將存其快照。",
+      "allPinnedOrRunning": "此案下差事皆已置頂或方行，無可封存者",
+      "allPinned": "此案下差事皆已置頂，不封存",
+      "allRunning": "此案下差事皆方行，請先止之再封存",
+      "archiveEmpty": "此案下無可封存之差事",
+      "unarchiveEmpty": "此案下無可解封存之差事",
+      "archivePartialFailure": "已封存 {{ok}} 個，{{fail}} 個未成，請再試",
+      "unarchivePartialFailure": "已復 {{ok}} 個，{{fail}} 個未成，請再試",
+      "previewFailed": "查專案任務未成，請復試。",
+      "unsupported": "此機 Cindy 未具整專案歸檔之能，請先更新。",
+      "skippedNotice": "已略過{{skip}}之差事"
     }
   },
   "detail": {
@@ -738,6 +1075,8 @@
     "memoryDeleteFailed": "刪之未成",
     "create": "新立同伴",
     "createFailed": "建立之果尚未確認，請再試以核之。",
+    "createHostUnsupported": "此機暫不能新立同伴，請更新電腦端之 Cindy，或於彼機新立同伴。",
+    "createNeedsDetails": "填名並擇像後即可新立同伴。",
     "title": "同伴資料",
     "profile": "資料與性情",
     "memory": "憶",
@@ -754,7 +1093,11 @@
     "offline": "請重連 {{deviceName}} 後續之，未存之修改仍在。",
     "hostUpgrade": "請更新 {{deviceName}} 上之 Cindy 後再試，或於彼機修同伴之設。",
     "readFailed": "暫不能確認最新之狀。請重新整理後再試，所為或已完成。君之修改仍在。",
-    "deleteFailed": "刪之未竟。",
+    "deleteFailed": "未能刪除同伴",
+    "deleteUnconfirmed": "刪除未驗",
+    "deleteSucceeded": "同伴已刪",
+    "deleteReceiptMissing": "未得刪覆，同伴或已除。",
+    "deleteCheckList": "請返同伴之列刷新，察其尚在，而後再試。",
     "artifactsEmpty": "尚無成果。令同伴揮毫一二，自見文章。",
     "openSourceTask": "啟來源差事",
     "modelFollowsDefault": "從今之預設模型鏈",
@@ -767,9 +1110,6 @@
     "connectionsEmpty": "尚未擇技藝或連接",
     "largeProfileRecovery": "此資料過長，手機上不能修。請於 {{deviceName}} 上修其全文。",
     "addModel": "增備用模型",
-    "removeModel": "去模型",
-    "moveModelUp": "模型上移",
-    "backupModels": "候補模型（{{count}}）",
     "settingsTitle": "同伴之規制",
     "name": "名",
     "portraitNumber": "肖像 {{number}}",
@@ -790,12 +1130,14 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "納同伴",
     "entry": "自他 Agent 納之",
-    "description": "擇欲自 Hermes 或 OpenClaw 攜來之物。",
+    "description": "擇自 Hermes、OpenClaw 或 Grok Bot 攜入之物。",
     "empty": "遍尋此機，未見已安裝之 Agent。",
     "personality": "性情與行事之習",
     "memory": "關乎君之記憶",
@@ -850,7 +1192,7 @@
     "automationInvalid": "自運之定義不能轉換，尚未建立。",
     "itemFailed": "此項未竟，可再試並觀所納之詳。",
     "chatPartial": "同伴已立，然部分資料未盡存。下列諸項仍待處置；餘者與言談皆可如常使用。",
-    "imBotOwnerMissing": "尋不得主人之使用者 ID，請至同伴之「訊之平台」頁連上此機器人。",
+    "imBotOwnerMissing": "尋不得已繫使用者之 ID，請至同伴之「訊之平台」頁連上此機器人。",
     "imBotGatewayRunning": "原閘道仍在用此機器人。先止之，再至「訊之平台」頁連線。",
     "imBotInUse": "此機器人已於此機使用：在 設定 → IM 機器人 中，或在另一同伴處。",
     "imBotConnectFailed": "未能連上此機器人，請至同伴之「訊之平台」頁再試。",
@@ -859,7 +1201,12 @@
     "bots": "訊之機器人",
     "botsNote": "納後，{{source}} 中此等機器人將停用，由同伴接掌。",
     "sourceDisabled": "原已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "已繫使用者 ID {{id}}",
+    "grokBotExportInvalid": "未識有效之 Grok Bot 匯出文。請錄全篇 JSON 復語，或擇 .json / .zip 檔。",
+    "grokBotExportSecrets": "匯出文中疑含密鑰令牌，已拒納。請去秘辛而復出之。",
+    "grokBotReviewNote": "未勾之憶與常課暫不徑錄，既立之後，由茲同伴與君核其脈絡而後定。",
+    "grokBotPausedNote": "徑入之常課初皆暫止，請先停 Grok Bot 舊課而後啟。",
+    "loading": "方尋此機已安裝之 Agent…"
   },
   "glance": {
     "open": "{{name}}之近況",
@@ -896,14 +1243,22 @@
     "timeout": "「{{device}}」尚未備妥。請確認彼機上之 Cindy 已啟且已連網，再試一次。",
     "conflict": "{{name}} 已移至「{{device}}」續行矣。",
     "switchFailed": "主力之機暫不能更換，請稍後再試。",
-    "unknownDevice": "另一機",
+    "skillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請另擇一機。",
+    "skillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請另擇一機。",
+    "unknownDevice": "未名之機",
     "runsOn": "行於「{{device}}」",
     "homeTitle": "主力之機",
     "moveTo": "移至「{{device}}」",
     "moveTitle": "令 {{name}} 移至「{{device}}」行事乎？",
     "moveDescription": "自今以後，{{name}} 行於「{{device}}」，言談之錄一併攜往。工作目錄、連線與此機之卷，仍留原機。",
+    "projectMoveRefused": "「{{device}}」暫不能接收「{{name}}」。請另擇一機。",
+    "projectUnavailable": "案之功能有約",
+    "projectUnavailableNote": "言談之錄照常同步。案之規約與自運暫不行於「{{device}}」。",
     "olderTarget": "舊版 Cindy",
-    "olderTargetNote": "「{{device}}」之 Cindy 為舊版，{{name}} 於彼循舊法而行：言談之錄照常同步，然案之規約與自運於彼不行。",
+    "olderTargetNote": "言談之錄照常同步。更新「{{device}}」上之 Cindy 後，案之規約與自運方行。",
+    "targetOutdated": "「{{device}}」暫不能接收「{{name}}」。請先更新彼機之 Cindy，或另擇一機。",
+    "desktopSkillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
+    "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
     "moveAction": "移至「{{device}}」",
     "moving": "方將 {{name}} 移至「{{device}}」…",
     "busyTitle": "{{name}} 尚在作覆",
@@ -930,6 +1285,7 @@
     "emptyDescription": "Cindy 可納下列諸器中之差事。君用過此等器後，歸而再察即可。",
     "noMatch": "無合式之差事",
     "dialogue": "言談",
+    "folderUnconfirmed": "目錄存否未明",
     "folderMissing": "原卷匣已不存",
     "groupTasks_one": "差事 {{count}}",
     "groupTasks_other": "差事 {{count}}",

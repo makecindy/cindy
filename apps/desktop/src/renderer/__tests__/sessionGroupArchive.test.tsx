@@ -13,6 +13,7 @@ import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { emitRefresh } from '@/lib/sessionsBus';
 import { toast } from '@/lib/toast';
+import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import type { AutomationScheduleSessionInfo } from '@/features/cc-agent/lib/automationSidebarGrouping';
 
@@ -37,12 +38,15 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => liveRunning,
   },
 }));
-vi.mock('@/lib/composerDraftStore', () => ({ discardDraft: vi.fn() }));
-vi.mock('@/lib/sessionsBus', () => ({ emitRefresh: vi.fn() }));
+vi.mock('@/lib/sessionsBus', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/sessionsBus')>()),
+  emitRefresh: vi.fn(),
+}));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 
 const worktreeRemovalPreview = vi.fn();
 const resolveSession = vi.fn();
+const cleanupStagedChatAttachments = vi.fn();
 
 function automationScope(members: Session[]) {
   return {
@@ -66,16 +70,6 @@ function automationScope(members: Session[]) {
   };
 }
 
-// Value: invoke the production group lifecycle and inspect persisted writes,
-// confirmation scope and cleanup. The existing candidate-selector unit tests
-// do not exercise this orchestration. Rule: dedicated dialogue menu must not
-// affect project/Bot/Make tasks or a local subset of a remote/mixed group.
-// The old source-count assertion broke when #6575 extracted this hook; exercise
-// real worktree preflight through IPC instead, including warning/cancel timing.
-// Minimal input: one eligible member plus pinned/running/foreign records.
-// Tier: unit; in-memory persistence and immediate confirmations, no real waits.
-// Standalone: pnpm wall 3.64s / Vitest 2.31s (tests 21ms); first cold load 23.06s
-// spent 14.21s initializing jsdom and 8.44s collecting modules (tests 25ms).
 function session(id: string, patch: Partial<Session> = {}): Session {
   return {
     id,
@@ -116,7 +110,12 @@ beforeEach(() => {
   vi.mocked(sessionService.resolveStatusWriteTarget).mockResolvedValue({ kind: 'local' });
   resolveSession.mockReset().mockResolvedValue({ attached: false });
   worktreeRemovalPreview.mockReset().mockResolvedValue({ hasWorktree: true, dirty: false });
-  vi.stubGlobal('electronAPI', { worktreeRemovalPreview, binding: { resolveSession } });
+  cleanupStagedChatAttachments.mockReset().mockResolvedValue(undefined);
+  vi.stubGlobal('electronAPI', {
+    worktreeRemovalPreview,
+    binding: { resolveSession },
+    cleanupStagedChatAttachments,
+  });
 });
 afterEach(() => {
   cleanup();
@@ -124,13 +123,6 @@ afterEach(() => {
 });
 
 describe('session group bulk lifecycle', () => {
-  // Review #7539: candidates captured before confirmation can become pinned,
-  // deleted, archived or leave their automation before the persisted write.
-  // Earlier running/takeover regressions did not change persisted metadata.
-  // Minimal input: two automation members, one changed during confirmation;
-  // invoke the production hook and verify persisted state and cleanup. Tier: unit.
-  // Six regressions fail before the fix. Standalone after fix: Vitest 2.19s
-  // (21 tests, 33ms), pnpm wall 3.87s on Windows (2026-10-27).
   it.each([
     ['pinned', { pinnedAt: '2026-10-27' }],
     ['deleted', { status: 'deleted' }],
@@ -181,7 +173,7 @@ describe('session group bulk lifecycle', () => {
     });
     expect(view.writes.get('eligible')?.status).toBe('active');
     expect(view.writes.get('eligible')?.pinnedAt).toBe('2026-10-27');
-    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first');
+    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
@@ -202,11 +194,6 @@ describe('session group bulk lifecycle', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  // Review P1 regression: the new automation entry bypassed IM takeover checks
-  // and used candidates fixed before confirmation. Earlier tests had neither
-  // attached records nor state changes during awaits. Exercise real hook writes,
-  // query shutdown and result counts. Minimal input: one protected + one idle run.
-  // Tier: unit; deferred promises model confirmation/IPC timing without sleeps.
   it.each([false, true])(
     'excludes attached runs before confirmation (all attached=%s)',
     async (allAttached) => {
@@ -323,16 +310,11 @@ describe('session group bulk lifecycle', () => {
     });
     expect(view.writes.get('first')?.status).toBe('archived');
     expect(view.writes.get('eligible')?.status).toBe('active');
-    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first');
+    expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('first', undefined, { onlyIfIdle: true });
     expect(view.options.navigate).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
 
-  // Feature: archive an automation from its group menu. Existing dialogue/project
-  // tests cannot detect matching by title or limiting writes to visible children.
-  // Minimal input: one displayed run, one hidden run and a same-title foreign run.
-  // Tier: unit, exercising the production hook with in-memory persistence.
-  // Standalone validation: Vitest 2.13s, tests 22ms (2026-10-27).
   it('archives the whole automation by identity, including hidden runs, without restoring archived runs', async () => {
     const runs = ['eligible', 'hidden', 'running', 'pinned', 'archived', 'foreign', 'remote'].map(
       (id) =>
@@ -375,6 +357,29 @@ describe('session group bulk lifecycle', () => {
     );
     expect(sessionService.restoreIfArchived).not.toHaveBeenCalled();
     expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
+  });
+
+  it('keeps an archived member unsent draft and staged attachment for restore', async () => {
+    const stagedPath = 'C:/cache/chat-attachments/notes.bin';
+    saveDraft('eligible', {
+      text: plainTextToTiptapDoc('unsent'),
+      attachments: [{
+        id: 'att-1', name: 'notes.txt', path: stagedPath, ext: 'txt', size: 5,
+        category: 'text', mimeType: 'text/plain',
+      }],
+    });
+    try {
+      const view = mount([session('eligible')]);
+      await act(async () => {
+        await view.result.current({ kind: 'dialogue', sessions: [session('eligible')] });
+      });
+      expect(view.writes.get('eligible')?.status).toBe('archived');
+      expect(getDraft('eligible')?.text).toEqual(plainTextToTiptapDoc('unsent'));
+      expect(getDraft('eligible')?.attachments.map((file) => file.path)).toEqual([stagedPath]);
+      expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+    } finally {
+      discardDraft('eligible');
+    }
   });
 
   it('rejects an automation owned by another computer before confirming or writing', async () => {
@@ -434,7 +439,7 @@ describe('session group bulk lifecycle', () => {
       } else {
         expect(description).not.toContain('dirtyWorktreeWarning');
       }
-      expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('eligible');
+      expect(makerChatStore.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('eligible', undefined, { onlyIfIdle: true });
       expect(makerChatStore.purgeSession).toHaveBeenCalledExactlyOnceWith('eligible');
       expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
     },
@@ -520,25 +525,105 @@ describe('session group bulk lifecycle', () => {
     },
   );
 
+  it.each([false, true])('honours remote project confirmation (%s) on the selected device', async confirmed => {
+    const view = mount([session('same')]);
+    const project = { scope: 'remote', projectKey: 'device:studio:/repo', workingDir: '/repo',
+      displayName: 'Demo', deviceLinkDeviceId: 'studio', deviceLinkDeviceName: 'Studio',
+      remoteMachineIdentity: { kind: 'device-link', label: 'Studio', displayLabel: 'Studio' },
+    } as ProjectNode;
+    const apply = vi.fn();
+    const invoke = vi.fn(async (device, channel, [request]) => {
+      expect(device).toBe('studio');
+      if (channel === 'maker:schedule:list') return [];
+      expect(channel).toBe('local-db:sessions:project-archive');
+      expect(request.directory).toBe('/repo');
+      if (request.operation === 'preview') return [
+        { id: 'same', blocked: null, hasWorktree: false },
+        { id: 'protected', blocked: 'running', hasWorktree: false },
+      ];
+      apply(request.sessionId);
+      return 'updated';
+    });
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    view.options.confirmDialog.mockResolvedValue(confirmed);
+    await act(async () => { await view.result.current({ kind: 'project', project }); });
+    expect(view.options.confirmDialog).toHaveBeenCalledOnce();
+    expect(view.options.confirmDialog.mock.calls[0][0].title).toContain('Demo (Studio)');
+    expect(view.options.confirmDialog.mock.calls[0][0].description).toContain('descriptionWithSkip');
+    expect(apply.mock.calls).toEqual(confirmed ? [['same']] : []);
+    expect(sessionService.setStatus).not.toHaveBeenCalled();
+    expect(view.options.patchLocal).not.toHaveBeenCalled();
+  });
+
+  it.each(['attached', 'unavailable'] as const)('skips a local project member with %s Host binding state', async state => {
+    const projectTask = session('project', { workspaceKind: 'project', workingDir: '/repo' });
+    const project = {
+      scope: 'local', displayName: 'repo', workingDir: '/repo', remoteHostId: null,
+      projectKey: projectIdentityKeyForSession(projectTask), sessions: [projectTask],
+    } as ProjectNode;
+    const view = mount([projectTask]);
+    const projectArchive = vi.fn(async (request: { operation: string }) => request.operation === 'preview' ? [
+      { id: 'attached-before-dialog', hasWorktree: true, blocked: null },
+      { id: 'project', hasWorktree: false, blocked: null },
+    ] : 'updated');
+    Object.assign(window.electronAPI, { hostClientMode: true, localDb: { sessions: { projectArchive } } });
+    resolveSession.mockImplementation(async id => ({ attached: id === 'attached-before-dialog' }));
+    view.options.confirmDialog.mockImplementation(async () => {
+      if (state === 'attached') resolveSession.mockResolvedValue({ attached: true });
+      else resolveSession.mockRejectedValue(new Error('Host disconnected'));
+      return true;
+    });
+    await act(async () => { await view.result.current({ kind: 'project', project }); });
+    expect(view.options.confirmDialog).toHaveBeenCalledOnce();
+    expect(view.options.confirmDialog.mock.calls[0][0].description).toContain('skipAttached');
+    expect(resolveSession.mock.calls).toEqual([['attached-before-dialog'], ['project'], ['project']]);
+    expect(projectArchive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operation: 'preview' }));
+    expect(view.options.patchLocal).not.toHaveBeenCalled();
+  });
+
   it('retains project scope and project wording through the shared lifecycle', async () => {
     const projectTask = session('project', { workspaceKind: 'project', workingDir: '/repo' });
     const view = mount([projectTask, session('dialogue')]);
     const project = {
+      scope: 'local', displayName: 'repo', workingDir: '/repo', remoteHostId: null,
       projectKey: projectIdentityKeyForSession(projectTask),
       sessions: [projectTask],
     } as ProjectNode;
-    worktreeRemovalPreview.mockResolvedValue({ hasWorktree: true, dirty: true });
-    await act(async () => {
-      await view.result.current({ kind: 'project', project });
+    const apply = vi.fn();
+    Object.assign(window.electronAPI, { localDb: { sessions: { projectArchive: async (request: { operation: string; sessionId?: string }) => {
+      if (request.operation === 'preview') return [
+        { id: 'project', hasWorktree: true, blocked: null }, { id: 'beyond-sidebar', hasWorktree: false, blocked: null },
+      ];
+      apply(request.sessionId);
+      return 'updated';
+    } } } });
+    worktreeRemovalPreview.mockImplementation(async (id) => ({ hasWorktree: id === 'project', dirty: id === 'project' }));
+    saveDraft('project', {
+      text: plainTextToTiptapDoc('unsent project notes'),
+      attachments: [{
+        id: 'project-notes', name: 'project.txt', path: 'C:/cache/chat-attachments/project.txt',
+        ext: 'txt', size: 5, category: 'text', mimeType: 'text/plain',
+      }],
     });
-    expect(view.writes.get('project')?.status).toBe('archived');
-    expect(view.writes.get('dialogue')?.status).toBe('active');
-    expect(view.options.confirmDialog.mock.calls[0][0].description).toContain(
-      'ccAgent.sidebar.archiveAll.description',
-    );
-    expect(view.options.confirmDialog.mock.calls[0][0].description).toContain(
-      'ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning:{"count":1}',
-    );
-    expect(worktreeRemovalPreview).toHaveBeenCalledExactlyOnceWith('project');
+    try {
+      await act(async () => {
+        await view.result.current({ kind: 'project', project });
+      });
+      expect(getDraft('project')?.text).toEqual(plainTextToTiptapDoc('unsent project notes'));
+      expect(getDraft('project')?.attachments[0]?.path).toBe('C:/cache/chat-attachments/project.txt');
+      expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+      expect(apply.mock.calls).toEqual([['project'], ['beyond-sidebar']]);
+      expect(view.options.patchLocal).toHaveBeenCalledWith('project', { status: 'archived' });
+      expect(view.writes.get('dialogue')?.status).toBe('active');
+      expect(view.options.confirmDialog.mock.calls[0][0].description).toContain(
+        'ccAgent.sidebar.archiveAll.description',
+      );
+      expect(view.options.confirmDialog.mock.calls[0][0].description).toContain(
+        'ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning:{"count":1}',
+      );
+      expect(worktreeRemovalPreview).toHaveBeenCalledWith('project');
+    } finally {
+      discardDraft('project');
+    }
   });
 });

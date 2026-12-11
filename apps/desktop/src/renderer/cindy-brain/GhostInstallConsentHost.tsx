@@ -1,33 +1,37 @@
-/**
- * 插件安装／更新确认框（docs/dev-rules/plugin-security-and-authoring.md §3.1）。
- *
- * Main 在用户从插件页、拖入或双击 `.cindy` 发起安装后，检查完真实包、在任何安装锁之外
- * 把确认请求投给发起安装的这个窗口；首次安装展示全部权限，更新高亮权限变化，分享覆盖
- * 另需明确确认替换。无论确认、取消还是被 Main 收起（超时、账号切换），答案都会回给 Main。
- * 落位前 Main 还会在锁内用同一份包复核，确认框本身不是授权事实。
- */
-import { useEffect, type ReactNode } from 'react';
+import { pluginSourceWarningKey } from '@cindy/maker-shared/mcp-apps';
+import { ChevronDown } from 'lucide-react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
+import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
-import { permissionItemDetail } from '../../shared/ghostPermissionDetail';
-import { cn } from '@/lib/utils';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary } from '../../shared/ghostPermissionDetail';
 import type { GhostPermissionItem } from '../../shared/ghost';
-import type {
-  GhostInstallConsentFacts,
-  GhostInstallConsentRequest,
+import {
+  ghostInstallConsentOriginSourceText,
+  ghostInstallSourceChangedNoticeKey,
+  ghostInstallSourceNoticeKey,
+  validRunningEngineTurnCount,
+  type GhostInstallConsentFacts,
+  type GhostInstallConsentRequest,
+  type GhostInstallConsentRisk,
+  type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent';
+
+export { validRunningEngineTurnCount } from '../../shared/ghostInstallConsent';
 
 type Translate = ReturnType<typeof useTranslation>['t'];
 
-/** 来源说明与 Main 侧任务确认卡同口径（ghostInstallConsentInteraction.ts）。 */
+export const GHOST_INSTALL_CONSENT_TEXT_CLASS = '[overflow-wrap:anywhere]';
+
 export function ghostInstallConsentSourceLabel(
   t: Translate,
-  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel'>,
+  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel' | 'originSource'>,
 ): string {
-  const origin =
+  const market =
     request.origin === 'market'
       ? t('settings.ghosts.installConsent.originMarket')
       : request.origin === 'custom-market'
@@ -37,129 +41,311 @@ export function ghostInstallConsentSourceLabel(
         : request.origin === 'local-file'
           ? t('settings.ghosts.installConsent.originLocalFile')
           : t('settings.ghosts.installConsent.originForge');
+  const repository = ghostInstallConsentOriginSourceText(request, (key, args) => t(`settings.ghosts.installConsent.${key}`, args));
+  const origin = repository ? `${market} · ${repository}` : market;
   return request.initiator === 'agent'
     ? t('settings.ghosts.installConsent.initiatedByAgent', { origin })
     : origin;
 }
 
-function ConsentPermissionRow({
-  item,
-  change,
-}: {
-  item: GhostPermissionItem;
+const consentPermissionGroups = ['deviceAndFiles', 'accountsAndNetwork', 'tasksAndModels', 'codeAndBackground', 'interfaceAndNotifications'] as const;
+type ConsentPermissionGroup = typeof consentPermissionGroups[number];
+
+const consentPermissionGroupByKind = {
+  cindy: 'tasksAndModels', agent: 'tasksAndModels', subscribe: 'tasksAndModels', skill: 'tasksAndModels',
+  network: 'accountsAndNetwork', preview: 'accountsAndNetwork',
+  fs: 'deviceAndFiles', library: 'deviceAndFiles', deviceSync: 'deviceAndFiles', pick: 'deviceAndFiles',
+  workspace: 'deviceAndFiles', 'session-context': 'deviceAndFiles', 'file-opener': 'deviceAndFiles',
+  'live-screen': 'deviceAndFiles', 'browser-extension': 'deviceAndFiles',
+  code: 'codeAndBackground', node: 'codeAndBackground',
+  tool: 'interfaceAndNotifications', command: 'interfaceAndNotifications', panel: 'interfaceAndNotifications',
+  'main-view': 'interfaceAndNotifications', 'task-view': 'interfaceAndNotifications', card: 'interfaceAndNotifications',
+  notify: 'interfaceAndNotifications', confirm: 'interfaceAndNotifications',
+} satisfies Record<GhostPermissionItem['kind'], ConsentPermissionGroup>;
+
+const riskDisplayPriority: Partial<Record<GhostInstallConsentRisk['consequence'], number>> = {
+  localProgram: 0,
+  unrestrictedTasks: 1,
+  taskControl: 2,
+  safetySettings: 3,
+};
+
+function ConsentSection({ title, items, ui, showCount, change, fullSubjectDetails }: {
+  title: string;
+  items: readonly GhostPermissionItem[];
+  ui?: GhostInstallUiPresentation;
+  showCount?: boolean;
   change?: 'added' | 'removed';
+  fullSubjectDetails?: boolean;
 }) {
   const { t } = useTranslation();
-  const Icon = permissionItemIcon(item);
-  const hostDetail = permissionItemDetail(item, t);
+  const displayFacts = usePluginConsentPermissionFacts(items, ui, fullSubjectDetails ? 'capability' : 'details');
+  const groups = new Map<ConsentPermissionGroup, typeof displayFacts>();
+  const byKey = new Map(items.map(item => [item.key, item.kind]));
+  for (const fact of displayFacts) {
+    const kind = byKey.get(fact.key);
+    const group = kind ? consentPermissionGroupByKind[kind] : 'interfaceAndNotifications';
+    const list = groups.get(group);
+    if (list) list.push(fact);
+    else groups.set(group, [fact]);
+  }
+  const orderedGroups = consentPermissionGroups.filter(group => groups.has(group));
+  orderedGroups.sort((a, b) => Number(groups.get(b)?.some(item => item.highRisk)) - Number(groups.get(a)?.some(item => item.highRisk)));
   return (
-    <li className={cn('flex items-start gap-2.5 py-1.5', change === 'removed' && 'opacity-60')}>
-      <Icon
-        size={16}
-        strokeWidth={1.8}
-        className="mt-0.5 shrink-0 text-[var(--text-secondary)]"
-        aria-hidden="true"
-      />
-      <div className="min-w-0 flex-1">
-        <p
-          className={cn(
-            // labelArgs 含作者可控的无空格长串（域名、工具名），必须可断行。
-            'break-words text-13 leading-5 text-[var(--confirm-title)]',
-            change === 'removed' && 'line-through',
-          )}
-        >
-          {t(`settings.ghosts.perm.${item.labelKey}`, item.labelArgs)}
-        </p>
-        {hostDetail ? (
-          <p className="mt-0.5 whitespace-pre-line break-words text-12 leading-[1.5] text-[var(--text-tertiary)]">
-            {hostDetail}
-          </p>
-        ) : null}
-        {item.detail ? (
-          <p className="mt-0.5 whitespace-pre-line break-words text-12 leading-[1.5] text-[var(--text-tertiary)]">
-            {item.detail}
-          </p>
-        ) : null}
+    <section className="mt-4 first:mt-0">
+      <h3 className="mb-3 flex flex-wrap items-baseline gap-x-2 text-14 font-medium leading-[1.43] text-[var(--confirm-title)]">
+        <span>{title}</span>
+        {showCount ? <span className="text-12 tabular-nums text-[var(--text-secondary)]">{t('settings.ghosts.perm.itemCount', { count: displayFacts.length })}</span> : null}
+      </h3>
+      <div className="space-y-4">
+        {orderedGroups.map(group => (
+          <div key={group}>
+            {orderedGroups.length > 1 ? (
+              <h4 className="mb-2 text-12 font-medium text-[var(--text-secondary)]">{t('settings.ghosts.installConsent.permissionGroups.' + group)}</h4>
+            ) : null}
+            <PluginPermissionList items={groups.get(group)!} change={change} showAll />
+          </div>
+        ))}
       </div>
-      {change === 'added' ? (
-        // 权限新增是一次 diff，沿用 diff 语义色（跨主题 token）。徽章是 chrome，不可选中。
-        <span className="mt-0.5 shrink-0 select-none rounded-full px-1.5 py-px text-11 font-medium bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]">
-          {t('settings.ghosts.installConsent.addedBadge')}
-        </span>
-      ) : null}
-    </li>
-  );
-}
-
-function ConsentSection({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="mt-3 first:mt-0">
-      <h3 className="text-12 font-medium leading-[1.5] text-[var(--text-secondary)]">{title}</h3>
-      <ul className="mt-1">{children}</ul>
     </section>
   );
 }
 
-export function GhostInstallConsentContent({ facts, capabilityOnly = false, replacement = false, sourceChanged = false }: {
-  facts: GhostInstallConsentFacts; capabilityOnly?: boolean; replacement?: boolean; sourceChanged?: boolean;
-}) {
+function ConsentRisks({ risks, updating }: { risks: readonly GhostInstallConsentRisk[]; updating: boolean }) {
   const { t } = useTranslation();
-  if (facts.kind === 'install') {
-    return (
-      <div>
-        <p className="text-13 leading-5 text-[var(--confirm-desc)]">
-          {t('settings.ghosts.installConsent.installDescription')}
-        </p>
-        <div className="mt-3">
-          {facts.permissions.length === 0 ? (
-            <p className="text-13 leading-5 text-[var(--confirm-desc)]">
-              {t('settings.ghosts.installConsent.noPermissions')}
-            </p>
-          ) : (
-            <ConsentSection title={t('settings.ghosts.installConsent.grantsTitle')}>
-              {facts.permissions.map((item) => (
-                <ConsentPermissionRow key={item.key} item={item} />
-              ))}
-            </ConsentSection>
-          )}
-        </div>
-      </div>
-    );
+  const [expanded, setExpanded] = useState(true);
+  const contentId = useId();
+  const byConsequence = new Map<GhostInstallConsentRisk['consequence'], GhostInstallConsentRisk[]>();
+  for (const risk of risks) {
+    const consequence = risk.consequence === 'residentProgram' ? 'localProgram' : risk.consequence;
+    const group = byConsequence.get(consequence);
+    if (group) group.push(risk);
+    else byConsequence.set(consequence, [risk]);
+  }
+  const added: PluginPermissionFact[] = [];
+  const retained: PluginPermissionFact[] = [];
+  const copy = 'settings.ghosts.installConsent.';
+  const titles: Partial<Record<GhostInstallConsentRisk['consequence'], string>> = {
+    localProgram: copy + 'riskOutcomes.localProgram',
+    taskControl: copy + 'riskOutcomes.taskControl',
+    safetySettings: copy + 'riskOutcomes.safetySettings',
+    taskEngine: copy + 'runTaskCommands',
+    remoteCommands: copy + 'runRemoteCommands',
+    browserControl: 'settings.ghosts.perm.hostTools_browser',
+  };
+  const groups = [...byConsequence].sort(([a], [b]) => (riskDisplayPriority[a] ?? 4) - (riskDisplayPriority[b] ?? 4));
+  for (const [consequence, group] of groups) {
+    const permission = group[0]!.permission;
+    const titleKey = titles[consequence];
+    const descriptions = [t(copy + 'riskConsequences.' + consequence)];
+    const onlyRetained = group.every(risk => risk.retained);
+    const mixed = updating && !onlyRetained && group.some(risk => risk.retained);
+    const background = group.find(risk => risk.consequence === 'residentProgram');
+    if (background) {
+      const timing = !mixed ? 'residentProgram' : background.retained ? 'residentProgramRetained' : 'residentProgramAdded';
+      descriptions.push(t(copy + 'riskConsequences.' + timing));
+    } else if (mixed) {
+      descriptions.push(t(copy + 'riskScopeExpanded'));
+    }
+    if (group.some(risk => risk.permission.key.startsWith('browser-native-host:'))) {
+      descriptions.push(t(copy + 'riskConsequences.browserNativeProgram'));
+    }
+    if (group.some(risk => risk.permission.key === 'browser-extension')) {
+      descriptions.push(t(copy + 'riskConsequences.browserExtensionConnection'));
+    }
+    const credentialNames = [...new Set(group.flatMap(risk => risk.credentialNames ?? []))];
+    if (credentialNames.length) {
+      descriptions.push(t(copy + 'riskConsequences.nativeCredentials', {
+        names: credentialNames.join(t(copy + 'valueSeparator')),
+      }));
+    }
+    (onlyRetained ? retained : added).push({
+      key: consequence,
+      title: titleKey ? t(titleKey) : t('settings.ghosts.perm.' + permission.labelKey, permission.labelArgs),
+      icon: permissionItemIcon(permission), descriptions, highRisk: true,
+    });
   }
   return (
-    <div>
-      <p className="text-13 leading-5 text-[var(--confirm-desc)]">
-        {capabilityOnly ? null : t(replacement ? 'sharing.localReplaceNotice' : 'settings.ghosts.installConsent.updateDescription')}
-      </p>
-      {replacement ? <p className="mt-2 text-13 leading-5 text-[var(--confirm-desc)]">
-        {t(sourceChanged ? 'settings.ghosts.installConsent.sourceChanged' : 'sharing.localReplaceRetainsState')}
-      </p> : null}
-      {facts.builtinOauthClientChanged ? (
-        <p className="mt-2 text-13 leading-5 text-[var(--confirm-desc)]">
-          {t('settings.ghosts.installConsent.oauthClientChanged')}
-        </p>
-      ) : null}
-      <div className="mt-3">
-        {facts.added.length > 0 ? (
-          <ConsentSection title={t('settings.ghosts.installConsent.addedTitle')}>
-            {facts.added.map((item) => (
-              <ConsentPermissionRow key={item.key} item={item} change="added" />
-            ))}
-          </ConsentSection>
+    <section className="rounded-xl border border-[var(--border-default)]">
+      <h3 className="text-14 font-semibold text-[var(--warning-fg)]">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          onClick={() => setExpanded(value => !value)}
+          className="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 text-left hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+        >
+          {t('settings.ghosts.installConsent.risksTitle')}
+          <ChevronDown size={16} aria-hidden="true" className={expanded ? 'shrink-0 rotate-180' : 'shrink-0'} />
+        </button>
+      </h3>
+      <div id={contentId} hidden={!expanded} className="border-t border-[var(--border-default)] px-3 pb-3 pt-2.5">
+        {added.length ? (
+          <div>
+            {updating ? <h4 className="mb-2 text-12 font-medium text-[var(--text-secondary)]">{t(copy + 'changedRisks')}</h4> : null}
+            <PluginPermissionList items={added} showAll compact />
+          </div>
         ) : null}
-        {facts.removed.length > 0 ? (
-          <ConsentSection title={t('settings.ghosts.installConsent.removedTitle')}>
-            {facts.removed.map((item) => (
-              <ConsentPermissionRow key={item.key} item={item} change="removed" />
-            ))}
-          </ConsentSection>
-        ) : null}
-        {facts.unchangedCount > 0 ? (
-          <p className="mt-3 text-12 leading-[1.5] text-[var(--text-tertiary)]">
-            {t('settings.ghosts.installConsent.unchangedCount', { count: facts.unchangedCount })}
-          </p>
+        {retained.length ? (
+          <div className={added.length ? 'mt-4' : undefined}>
+            <h4 className="mb-2 text-12 font-medium text-[var(--text-secondary)]">{t('settings.ghosts.installConsent.retainedRisks')}</h4>
+            <PluginPermissionList items={retained} showAll compact />
+          </div>
         ) : null}
       </div>
+    </section>
+  );
+}
+
+function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInstallConsentFacts; hideEmptyUpdate?: boolean }) {
+  const { t, i18n } = useTranslation();
+  const updating = facts.kind === 'update';
+  const authorSummary = facts.summary?.trim();
+  const permissions = updating ? facts.added : authorSummary ? [] : facts.permissions.filter(item =>
+    item.kind !== 'code' && item.kind !== 'node' && item.key !== 'agent:user-action' &&
+    !item.key.startsWith('browser-native-host:'),
+  );
+  const addedKeys = new Set(permissions.map(item => item.key));
+  const removed = updating ? facts.removed.filter(item => !addedKeys.has(item.key)) : [];
+  const additions = usePluginConsentPermissionFacts(permissions, facts.uiPresentation?.next, 'overview');
+  const removals = usePluginConsentPermissionFacts(removed, facts.uiPresentation?.previous, 'overview');
+  const list = new Intl.ListFormat(i18n?.resolvedLanguage ?? i18n?.language);
+  const summarize = (items: readonly PluginPermissionFact[]) => {
+    const titles = [...new Set(items.flatMap(item => item.overview ?? [item.title]))];
+    const limit = 3;
+    const text = list.format(titles.slice(0, limit));
+    return titles.length > limit
+      ? t('settings.ghosts.installConsent.summaryMore', { items: text, remaining: titles.length - limit })
+      : text;
+  };
+  const additionsText = summarize(additions);
+  const removalsText = summarize(removals);
+  const accountChanged = updating && facts.builtinOauthClientChanged;
+  if (updating && hideEmptyUpdate && !authorSummary && !additionsText && !removalsText && !accountChanged) {
+    return null;
+  }
+  const compactSummary = authorSummary?.replace(/\s+/g, ' ');
+  const expandSummary = compactSummary && compactSummary.length > 220;
+  return (
+    <section className="space-y-1.5">
+      <h3 className="text-14 font-semibold text-[var(--confirm-title)]">{t(updating
+        ? 'settings.ghosts.contribution.releaseNotes'
+        : 'settings.ghosts.installConsent.purposeTitle')}</h3>
+      {authorSummary ? (
+        <p className="whitespace-pre-wrap break-words text-13 leading-5 text-[var(--confirm-desc)]">
+          {expandSummary ? compactSummary.slice(0, 220) + '…' : authorSummary}
+        </p>
+      ) : null}
+      {expandSummary ? (
+        <details>
+          <summary className="cursor-pointer text-12 text-[var(--text-secondary)]">{t('settings.ghosts.detail.infoTitle')}</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words text-13 leading-[1.54] text-[var(--confirm-desc)]">{authorSummary}</p>
+        </details>
+      ) : null}
+      {updating ? (
+        <>
+          {additionsText || removalsText ? (
+            <dl className="space-y-1.5 break-words text-13 leading-[1.54] text-[var(--confirm-desc)]">
+              {additionsText ? <div>
+                <dt className="font-medium text-[var(--confirm-title)]">{t('settings.ghosts.installConsent.changedSummary')}</dt>
+                <dd>{additionsText}</dd>
+              </div> : null}
+              {removalsText ? <div>
+                <dt className="font-medium text-[var(--confirm-title)]">{t('settings.ghosts.installConsent.removedSummary')}</dt>
+                <dd>{removalsText}</dd>
+              </div> : null}
+            </dl>
+          ) : null}
+          {accountChanged ? <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{t('settings.ghosts.installConsent.oauthClientChanged')}</p> : null}
+          {!authorSummary && !additionsText && !removalsText && !accountChanged ? (
+            <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{t('settings.ghosts.contribution.noReleaseNotes')}</p>
+          ) : null}
+        </>
+      ) : !authorSummary ? (
+        <p className="break-words text-13 leading-[1.54] text-[var(--confirm-desc)]">
+          {additionsText || t('settings.ghosts.installConsent.noPurpose')}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource, runningEngineTurnCount, allowDeferAfterEngineTurns = false }: {
+  facts: GhostInstallConsentFacts; origin?: GhostInstallConsentRequest['origin'];
+  communityMarket?: GhostInstallConsentRequest['communityMarket'];
+  capabilityOnly?: boolean; replacement?: boolean; sourceChanged?: boolean;
+  originSourceChanged?: boolean;
+  originSource?: GhostInstallConsentRequest['originSource'];
+  runningEngineTurnCount?: number;
+  allowDeferAfterEngineTurns?: boolean;
+}) {
+  const { t } = useTranslation();
+  const activeEngineTurns = validRunningEngineTurnCount(runningEngineTurnCount);
+  const sourceChangedNotice = ghostInstallSourceChangedNoticeKey({
+    origin, originSource, ...(originSourceChanged ? { originSourceChanged: true } : {}),
+  });
+  const [expanded, setExpanded] = useState(capabilityOnly);
+  const updating = facts.kind === 'update';
+  const items = updating ? facts.added : facts.permissions;
+  const sourceNotice = updating ? undefined : ghostInstallSourceNoticeKey(origin, communityMarket);
+  const notices = [
+    sourceNotice,
+    replacement ? 'sharing.localReplaceNotice' : undefined,
+    replacement ? sourceChanged ? 'settings.ghosts.installConsent.sourceChanged' : 'sharing.localReplaceRetainsState' : undefined,
+    capabilityOnly && updating && facts.builtinOauthClientChanged ? 'settings.ghosts.installConsent.oauthClientChanged' : undefined,
+  ].filter((key): key is string => !!key);
+  const unchangedPages = updating ? facts.unchangedPageBrowserFeatures : undefined;
+  const unchangedPageSummary = pageBrowserFeatureSummary(unchangedPages, t);
+  const hasPermissions = items.length > 0 || (updating && facts.removed.length > 0) || Boolean(unchangedPageSummary);
+  return (
+    <div className="space-y-4">
+      {activeEngineTurns > 0 ? (
+        <p className="text-13 font-medium text-[var(--warning-fg)]">
+          {t(
+            allowDeferAfterEngineTurns
+              ? 'settings.ghosts.installConsent.runningEngineTasksWarningDeferrable'
+              : 'settings.ghosts.installConsent.runningEngineTasksWarning',
+            { count: activeEngineTurns },
+          )}
+        </p>
+      ) : null}
+      {sourceChangedNotice ? (
+        <p className="text-13 font-medium text-[var(--warning-fg)]">{t(sourceChangedNotice)}</p>
+      ) : null}
+      {!capabilityOnly ? <ConsentOverview facts={facts} hideEmptyUpdate={activeEngineTurns > 0} /> : null}
+      {!capabilityOnly && facts.risks?.length ? <ConsentRisks risks={facts.risks} updating={updating} /> : null}
+      {notices.length ? (
+        <div className="space-y-2">
+          {notices.map(key => <p key={key} className="text-13 leading-5 text-[var(--confirm-desc)]">{t(key)}</p>)}
+        </div>
+      ) : null}
+      {unchangedPageSummary && <p className="text-13 leading-[1.54] text-[var(--confirm-desc)]">{unchangedPageSummary}</p>}
+      {hasPermissions ? (
+        <details open={expanded}>
+          <summary onClick={event => { event.preventDefault(); setExpanded(value => !value); }} className="cursor-pointer rounded-sm text-13 font-medium leading-5 text-[var(--text-primary)]">
+            {t('settings.ghosts.detail.permissionsTitle')}
+          </summary>
+          {expanded ? <div className="mt-3">
+            {items.length ? <ConsentSection title={t(updating
+              ? 'settings.ghosts.installConsent.addedTitle'
+              : 'settings.ghosts.installConsent.grantsTitle')}
+              items={items} ui={facts.uiPresentation?.next} showCount={!updating} change={updating ? 'added' : undefined}
+              fullSubjectDetails={capabilityOnly} /> : null}
+            {updating && facts.removed.length ? <ConsentSection title={t('settings.ghosts.installConsent.removedTitle')}
+              items={facts.removed} ui={facts.uiPresentation?.previous} change="removed" fullSubjectDetails={capabilityOnly} /> : null}
+            {unchangedPageSummary && <PluginPermissionList compact items={[{
+              key: 'ui:pages', title: t('settings.ghosts.perm.mcpUi'),
+              descriptions: pageBrowserFeatureLines(unchangedPages, t),
+              technicalDetails: [t('settings.ghosts.perm.pageBrowserFeatureDetail')],
+            }]} />}
+            {updating && facts.unchangedCount > 0 ? <p className="mt-3 text-12 leading-5 text-[var(--text-secondary)]">
+              {t('settings.ghosts.installConsent.unchangedCount', { count: facts.unchangedCount })}
+            </p> : null}
+          </div> : null}
+        </details>
+      ) : !updating ? <p className="text-13 leading-5 text-[var(--confirm-desc)]">
+        {t('settings.ghosts.installConsent.noPermissions')}
+      </p> : null}
     </div>
   );
 }
@@ -179,10 +365,14 @@ function isConsentRequest(payload: unknown): payload is GhostInstallConsentReque
   );
 }
 
-/** 挂在每个窗口的 ConfirmDialogProvider 内；Main 只把请求投给发起安装的那个窗口。 */
 export function GhostInstallConsentHost() {
   const { t } = useTranslation();
-  const { confirm } = useConfirmDialog();
+  const { confirm, confirmThree } = useConfirmDialog();
+
+  useEffect(() => window.electronAPI?.pluginMarket?.onInstallProgress?.((progress, ownerStamp) => {
+    if (progress.deferredFailurePluginName === undefined || !isDataOwnerPushStampCurrent(ownerStamp)) return;
+    toast.error(t('settings.ghosts.toast.scheduledUpdateFailed', { name: progress.deferredFailurePluginName }));
+  }), [t]);
 
   useEffect(() => {
     const aborts = new Map<string, AbortController>();
@@ -207,63 +397,95 @@ export function GhostInstallConsentHost() {
         }
         void (async () => {
           let confirmed = false;
+          let deferAfterEngineTurns = false;
           try {
-            // 账号已切换的旧请求不渲染任何插件事实，直接按取消回给 Main。
             if (ownerStamp !== undefined && !isDataOwnerPushStampCurrent(ownerStamp)) return;
             const { facts } = request;
             const capabilityOnly = request.purpose === 'task-capability' || request.purpose === 'ui-capability';
             const replacement = request.purpose === 'share-replace' && facts.kind === 'update';
+            const activeEngineTurns = validRunningEngineTurnCount(request.runningEngineTurnCount);
+            const canDeferAfterTasks = activeEngineTurns > 0 && request.allowDeferAfterEngineTurns === true && !capabilityOnly && !replacement;
             const source = ghostInstallConsentSourceLabel(t, request);
-            confirmed = await confirm(
-              {
-                title:
-                  capabilityOnly ? facts.name : replacement
-                    ? t('sharing.localReplaceTitle', { name: facts.name }) : facts.kind === 'install'
-                    ? t('settings.ghosts.installConsent.installTitle', { name: facts.name })
-                    : t('settings.ghosts.installConsent.updateTitle', { name: facts.name }),
-                description:
-                  capabilityOnly ? t('settings.ghosts.installConsent.addedTitle') : facts.kind === 'install'
-                    ? t('settings.ghosts.installConsent.installMeta', {
-                        version: facts.version,
-                        source,
-                      })
-                    : t('settings.ghosts.installConsent.updateMeta', {
-                        from: facts.previousVersion,
-                        to: facts.version,
-                        source,
-                      }),
-                content: <>
-                  {(!request.trust || request.trust === 'unverified') && (facts.kind === 'install' ? facts.permissions : facts.added).some(item => item.key === 'ui:pages') &&
-                    <p className="mb-3 text-13 font-medium text-[var(--confirm-title)]">{t('mcpApps.pluginTrust.unverified')}</p>}
-                  {request.target && <div className="mb-3 space-y-2 text-13 leading-5 text-[var(--confirm-desc)]">
-                    <p>{t('settings.ghosts.installConsent.targetIdentity', { name: request.target.namespace === 'local' ? t('settings.ghosts.installConsent.localTarget') : request.target.namespace || t('settings.ghosts.installConsent.personalTarget') })}</p>
-                    {request.target.organizationIdentityUnavailable && <p>{t('settings.ghosts.installConsent.localOidcUnavailable')}</p>}
-                    {request.target.sourceChanged && !replacement && <p>{t('settings.ghosts.installConsent.sourceChanged')}</p>}
-                    {request.target.otherCopies > 0 && <p>{t('settings.ghosts.installConsent.otherCopies', { count: request.target.otherCopies })}</p>}
-                  </div>}
-                  <GhostInstallConsentContent facts={facts} capabilityOnly={capabilityOnly}
-                    replacement={replacement} sourceChanged={request.target?.sourceChanged} />
-                </>,
-                maxWidth: 460,
-                contentSelectable: true,
-                describeContent: true,
-                confirmText:
-                  capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : replacement
-                    ? t('sharing.localReplaceButton') : facts.kind === 'install'
-                    ? t('settings.ghosts.installConsent.confirmInstall')
-                    : t('settings.ghosts.installConsent.confirmUpdate'),
-                cancelText: t('settings.ghosts.installConsent.cancel'),
-              },
-              abort.signal,
-            );
-            confirmed = confirmed && !abort.signal.aborted;
+            const dialogOptions = {
+              title:
+                capabilityOnly ? facts.name : replacement
+                  ? t('sharing.localReplaceTitle', { name: facts.name }) : facts.kind === 'install'
+                  ? t('settings.ghosts.installConsent.installTitle', { name: facts.name })
+                  : t('settings.ghosts.installConsent.updateTitle', { name: facts.name }),
+              description:
+                capabilityOnly ? t('settings.ghosts.installConsent.addedTitle') : facts.kind === 'install'
+                  ? t('settings.ghosts.installConsent.installMeta', {
+                      version: facts.version,
+                      source,
+                    })
+                  : t('settings.ghosts.installConsent.updateMeta', {
+                      from: facts.previousVersion,
+                      to: facts.version,
+                      source,
+                    }),
+              content: <>
+                {pluginSourceWarningKey(request.installationSource) && (facts.kind === 'install' ? facts.permissions : facts.added).some(item => item.key === 'ui:pages') &&
+                  <p className="mb-3 text-13 font-medium text-[var(--warning-fg)]">{t(pluginSourceWarningKey(request.installationSource)!)}</p>}
+                {request.target && <div className="mb-3 space-y-2 text-13 leading-5 text-[var(--confirm-desc)]">
+                  <p>{t('settings.ghosts.installConsent.targetIdentity', { name: request.target.namespace === 'local' ? t('settings.ghosts.installConsent.localTarget') : request.target.namespace || t('settings.ghosts.installConsent.personalTarget') })}</p>
+                  {request.target.organizationIdentityUnavailable && <p>{t('settings.ghosts.installConsent.localOidcUnavailable')}</p>}
+                  {request.target.sourceChanged && !replacement && <p>{t('settings.ghosts.installConsent.sourceChanged')}</p>}
+                  {request.target.otherCopies > 0 && <p>{t('settings.ghosts.installConsent.otherCopies', { count: request.target.otherCopies })}</p>}
+                </div>}
+                <GhostInstallConsentContent key={request.requestId} facts={facts} origin={request.origin} communityMarket={request.communityMarket} capabilityOnly={capabilityOnly}
+                  replacement={replacement} sourceChanged={request.target?.sourceChanged}
+                  originSourceChanged={request.originSourceChanged === true} originSource={request.originSource}
+                  runningEngineTurnCount={activeEngineTurns || undefined}
+                  allowDeferAfterEngineTurns={canDeferAfterTasks} />
+              </>,
+              maxWidth: canDeferAfterTasks ? 540 : 440,
+              textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,
+              contentSelectable: true,
+              describeContent: true,
+              cancelText: t('settings.ghosts.installConsent.cancel'),
+            };
+            if (canDeferAfterTasks) {
+              const choice = await confirmThree(
+                {
+                  ...dialogOptions,
+                  confirmText: t('settings.ghosts.installConsent.deferUpdateAfterTasks'),
+                  tertiaryText: t('settings.ghosts.installConsent.confirmUpdateRunningEngine'),
+                },
+                abort.signal,
+              );
+              if (!abort.signal.aborted) {
+                if (choice === 'confirm') {
+                  confirmed = true;
+                  deferAfterEngineTurns = true;
+                } else if (choice === 'tertiary') {
+                  confirmed = true;
+                }
+              }
+            } else {
+              confirmed = await confirm(
+                {
+                  ...dialogOptions,
+                  confirmText:
+                    capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : activeEngineTurns > 0
+                      ? t('settings.ghosts.installConsent.confirmUpdateRunningEngine') : replacement
+                      ? t('sharing.localReplaceButton') : facts.kind === 'install'
+                      ? t('settings.ghosts.installConsent.confirmInstall')
+                      : t('settings.ghosts.installConsent.confirmUpdate'),
+                },
+                abort.signal,
+              );
+              confirmed = confirmed && !abort.signal.aborted;
+            }
           } finally {
             aborts.delete(request.requestId);
             if (!aborts.size) { disconnect?.(); disconnect = undefined; }
             try {
-              await window.electronAPI.ghosts.resolveInstallConsent(request.requestId, confirmed);
+              if (deferAfterEngineTurns) {
+                await window.electronAPI.ghosts.resolveInstallConsent(request.requestId, confirmed, { deferAfterEngineTurns: true });
+              } else {
+                await window.electronAPI.ghosts.resolveInstallConsent(request.requestId, confirmed);
+              }
             } catch {
-              // 窗口销毁或 Main 已按超时结算时，这次回答不再生效。
             }
           }
         })();
@@ -277,7 +499,7 @@ export function GhostInstallConsentHost() {
       for (const abort of aborts.values()) abort.abort();
       aborts.clear();
     };
-  }, [confirm, t]);
+  }, [confirm, confirmThree, t]);
 
   return null;
 }

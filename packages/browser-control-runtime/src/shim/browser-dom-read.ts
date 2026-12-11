@@ -10,9 +10,24 @@ import { withPageScopedCdpClient } from "../_generated/extension/src/browser/pw-
 import { normalizeTimeoutMs } from "../_generated/extension/src/browser/pw-tools-core.shared.js";
 import { buildDomReadSource } from "../dom-read.js";
 
-/** Fixed DOM queries run in an isolated world: page-overridden getters and
- * querySelector cannot turn a read into an interaction. Never accepts JS source
- * or grants cross-origin access. Navigation policy is checked before and after. */
+function raceAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function readBrowserDom(opts: {
   cdpUrl: string;
   targetId: string;
@@ -27,24 +42,32 @@ export async function readBrowserDom(opts: {
 > {
   const source = buildDomReadSource(opts.spec);
   opts.signal?.throwIfAborted();
-  const page = await getPageForTargetId(opts);
-  const dialog = createObservedDialogAbortSignalForPage({
-    page,
-    parentSignal: opts.signal,
-  });
   const deadline = new AbortController();
   const timeoutMs = normalizeTimeoutMs(opts.timeoutMs, 20000);
   const timer = setTimeout(
     () => deadline.abort(new Error("DOM read timed out")),
     timeoutMs,
   );
+  let page: Awaited<ReturnType<typeof getPageForTargetId>>;
+  try {
+    page = await raceAbort(
+      getPageForTargetId(opts),
+      opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
+    );
+  } catch (error) {
+    clearTimeout(timer);
+    throw error;
+  }
+  const dialog = createObservedDialogAbortSignalForPage({
+    page,
+    parentSignal: opts.signal,
+  });
   const signal = AbortSignal.any([dialog.signal, deadline.signal]);
   let onAbort: () => void;
   const aborted = new Promise<never>((_, reject) => {
     onAbort = () => reject(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
   });
-  // Also bound protocol commands that Chrome queues behind a modal or busy page.
   const bounded = <T>(pending: Promise<T>) => Promise.race([pending, aborted]);
   const validatePage = () =>
     assertPageNavigationCompletedSafely({
@@ -58,8 +81,6 @@ export async function readBrowserDom(opts: {
   try {
     signal.throwIfAborted();
     await bounded(validatePage());
-    // A modal can also delay CDP detach. Return its actionable state promptly;
-    // the scoped helper still completes cleanup when Chrome resumes commands.
     const observed = await bounded(
       withPageScopedCdpClient({
         cdpUrl: opts.cdpUrl,

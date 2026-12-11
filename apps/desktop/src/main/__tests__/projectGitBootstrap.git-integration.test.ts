@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Windows 全量并发时，初始化临时 Git 仓库可能超过 Vitest 默认的 5 秒预算。
 vi.setConfig({ testTimeout: 30_000 });
 
 import {
@@ -14,7 +13,6 @@ import {
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
 
-// Full-suite concurrency makes Windows Git process startup substantially slower.
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 30_000 : 5_000 });
 
 const tempDirs: string[] = [];
@@ -27,7 +25,6 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
-/** Replaces host-level Git configuration with empty test-local files. */
 async function stubIsolatedGitConfig(): Promise<void> {
   const configDir = await makeTempDir();
   const globalConfig = path.join(configDir, 'global.gitconfig');
@@ -71,7 +68,6 @@ afterEach(async () => {
 });
 
 describe('projectGitBootstrap', () => {
-  // Windows strips trailing spaces in ordinary directory names; this identity fixture is POSIX-only.
   it.skipIf(process.platform === 'win32')('initializes only the exact whitespace-suffixed project', async () => {
     const parent = await makeTempDir();
     const plain = path.join(parent, 'project');
@@ -241,5 +237,38 @@ describe('projectGitBootstrap', () => {
 
     expect(result.status).toBe('already-git');
     expect(path.resolve(result.repoRoot ?? '')).toBe(path.resolve(dir));
+  });
+
+  it('does not add global Git trust during guarded bootstrap', async () => {
+    const dir = await makeTempDir();
+    const globalConfig = process.env.GIT_CONFIG_GLOBAL!;
+    const configBefore = await fs.readFile(globalConfig, 'utf8');
+    await gitExec(['init'], dir);
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1');
+    const request = { workingDir: dir, autoSnapshotEnabled: true };
+
+    const guarded = await ensureProjectGitInitialized({ ...request, assertCurrent: vi.fn() });
+
+    expect(await fs.readFile(globalConfig, 'utf8')).toBe(configBefore);
+    expect(guarded).toMatchObject({ status: 'skipped', reason: 'non-empty-project' });
+    expect(await ensureProjectGitInitialized(request)).toMatchObject({ status: 'already-git' });
+  });
+
+  it('does not complete an interrupted bootstrap for another session or snapshot new project files', async () => {
+    const dir = await makeTempDir();
+    const request = { workingDir: dir, autoSnapshotEnabled: true, sessionId: 'original' };
+    const assertCurrent = vi.fn<() => void>(() => { throw new Error('write admission changed'); });
+    assertCurrent.mockImplementationOnce(() => {});
+    expect(await ensureProjectGitInitialized({ ...request, assertCurrent })).toMatchObject({ status: 'failed' });
+    expect(await isGitRepo(dir)).toBe(true);
+
+    expect(await ensureProjectGitInitialized({ ...request, sessionId: 'other', assertCurrent: vi.fn() }))
+      .toMatchObject({ status: 'already-git' });
+    const newFile = path.join(dir, 'notes.md');
+    await fs.writeFile(newFile, 'Written while bootstrap was interrupted');
+    expect(await ensureProjectGitInitialized({ ...request, assertCurrent: vi.fn() }))
+      .toMatchObject({ status: 'already-git' });
+    await expect(gitExec(['rev-parse', '--verify', 'HEAD'], dir)).rejects.toMatchObject({ exitCode: 128 });
+    expect(await fs.readFile(newFile, 'utf8')).toBe('Written while bootstrap was interrupted');
   });
 });

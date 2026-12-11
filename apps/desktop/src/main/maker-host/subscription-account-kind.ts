@@ -1,5 +1,6 @@
 import { getActiveCatalog } from './active-catalog.js';
 
+export const CLAUDE_ACCOUNT_RETIRED_REASON = 'claude_account_retired';
 
 export function subscriptionAccountKind(providerId?: string | null): 'claude' | 'xai' | null {
   const native = getActiveCatalog().providers.find((p) => p.id === providerId)?.auth.native;

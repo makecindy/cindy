@@ -1,27 +1,40 @@
-/** Standard tier: owner-only account management, wire validation and path confinement.
- * Native process calls and metadata persistence are replaced; the production parser/path builder run unchanged.
- */
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import type { SubscriptionPoolConfig } from '../../../shared/subscriptionAccounts.js';
 const h = vi.hoisted(() => ({
-  handlers: new Map<string, (event: unknown, arg: unknown, model?: unknown) => Promise<unknown>>(),
+  handlers: new Map<string, (event: unknown, arg: unknown, model?: unknown, scope?: unknown) => Promise<unknown>>(),
   context: null as null | { sharedTask?: object; controllerDeviceId?: string },
   trusted: true,
   execute: vi.fn(),
   availability: vi.fn(),
+  scheduling: vi.fn(),
   sessionRead: vi.fn(),
+  pluginSessionRead: vi.fn(),
+  pluginOfferedRemotely: new Set<string>(),
+  pluginModelTurnedOff: new Set<string>(),
   owner: 'owner-a',
+  order: [] as string[],
   generation: 1,
-  bindings: {} as Record<string, { providerId: 'anthropic' | 'openai'; accountId: string }>,
+  bindings: {} as Record<string, { providerId: 'anthropic' | 'openai'; accountId: string; via?: string }>,
   pools: {} as Partial<Record<'anthropic' | 'openai', SubscriptionPoolConfig>>,
   beforeWrite: undefined as (() => void) | undefined,
   access: { disabledModels: {}, disabledProviders: {} } as { disabledModels: Record<string, true>; disabledProviders: Record<string, true> },
   remoteAllowed: new Set<string>(),
-  ownComputers: false,
   remoteModels: null as string[] | null,
+  placement: {} as Record<string, string>,
+  accountNames: {} as Record<string, string>,
+  created: {} as Record<string, import('../placement.js').CreatedSubscriptionProvider>,
+  placementChecks: vi.fn(),
+  apiMembers: {} as Record<string, { id: string; connectionId: string; providerId: string }>,
+  apiChecks: vi.fn(),
+  placementUnreadable: false,
+  poolUnreadable: false,
+  placementWriteFails: false,
+  repaired: {} as Record<string, 'pending' | 'done'>,
+  warn: vi.fn(),
 }));
 vi.mock('electron', () => ({
   ipcMain: {
@@ -44,17 +57,59 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: () => ({ dataOwnerId: h.owner }),
   ownerScopedUserDataPath: vi.fn(),
 }));
-vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: {} }));
+vi.mock('../../maker-host/logger-adapter.js', () => ({
+  desktopMakerLogger: { child: () => ({ warn: h.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }) },
+}));
+vi.mock('../../ownerContext.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../ownerContext.js')>(),
+  ownerScopedPath: () => h.owner,
+}));
 vi.mock('../../maker-host/override-settings-file.js', () => ({
-  createOverrideSettingsFile: () => ({
-    invalidateIfChanged: () => {},
-    read: () => ({ bindings: h.bindings, pools: h.pools }),
-    updateAtomic: async (edit: (input: { value: { pools: typeof h.pools; bindings: typeof h.bindings } }) => { pools: typeof h.pools }) => {
-      h.beforeWrite?.();
-      const next = edit({ value: { pools: h.pools, bindings: h.bindings } });
-      h.pools = next.pools;
-    },
-  }),
+  portableOverrideSettings: vi.fn(),
+  createOverrideSettingsFile: (options: { label: string }) => options.label === 'provider-order'
+    ? {
+        readStrict: () => ({ providerOrder: h.order }),
+        writePatch: (patch: { providerOrder: string[] }) => { h.order = patch.providerOrder; },
+      }
+    : options.label === 'subscription-api-key-members'
+    ? { invalidateIfChanged: h.apiChecks, read: () => ({ members: h.apiMembers }) }
+    : options.label === 'subscription-upgrade-split-repairs'
+    ? {
+        invalidateIfChanged: () => {},
+        isUnreadable: () => false,
+        read: () => ({ repaired: h.repaired }),
+        updateAtomic: async (edit: (input: { value: { repaired: typeof h.repaired } }) => { repaired?: typeof h.repaired }) => {
+          const next = edit({ value: { repaired: h.repaired } });
+          if (next.repaired) h.repaired = next.repaired;
+        },
+      }
+    : options.label === 'subscription-account-placement'
+    ? {
+        invalidateIfChanged: h.placementChecks,
+        isUnreadable: () => h.placementUnreadable,
+        read: () => ({ accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) }),
+        updateAtomic: async (edit: (input: { value: { accounts: typeof h.placement; providers: typeof h.created; strategies: Record<string, never>; accountNames?: typeof h.accountNames } }) => { accounts?: typeof h.placement; providers?: typeof h.created; accountNames?: typeof h.accountNames }) => {
+          h.beforeWrite?.();
+          const next = edit({ value: { accounts: h.placement, providers: h.created, strategies: {}, ...(Object.keys(h.accountNames).length ? { accountNames: h.accountNames } : {}) } });
+          if (h.placementWriteFails) throw new Error('placement write unavailable');
+          if (next.accounts) h.placement = next.accounts;
+          if (next.providers) h.created = next.providers;
+          if ('accountNames' in next) h.accountNames = next.accountNames ?? {};
+        },
+      }
+    : options.label === 'subscription-api-key-members'
+      ? { invalidateIfChanged: () => {}, read: () => ({ members: {}, order: {} }) }
+      : {
+        invalidateIfChanged: () => {},
+        isUnreadable: () => h.poolUnreadable,
+        read: () => ({ bindings: h.bindings, pools: h.pools }),
+        updateAtomic: async (edit: (input: { value: { pools: typeof h.pools; bindings: typeof h.bindings } }) => { pools?: typeof h.pools; bindings?: typeof h.bindings }) => {
+          h.beforeWrite?.();
+          const next = edit({ value: { pools: h.pools, bindings: h.bindings } });
+          if (next.pools) h.pools = next.pools;
+          if (next.bindings) h.bindings = next.bindings;
+        },
+      },
 }));
 vi.mock('../../userDataPath.js', () => ({
   getUserDataDir: () => path.join(homedir(), 'fake-cindy-data'),
@@ -68,38 +123,80 @@ vi.mock('../../maker-host/model-disable-store.js', () => ({
 }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (id: string) => h.remoteAllowed.has(id),
-  isRemoteProviderOpenToOwnComputers: (id: string) => h.remoteAllowed.has(id) || h.ownComputers,
 }));
 vi.mock('../../device-link/remoteModelAccess.js', () => ({
   remoteModelAccess: { allows: (_id: string, model: string) => !!model && (h.remoteModels === null || h.remoteModels.includes(model)) },
 }));
 vi.mock('../service.js', () => ({ executeSubscriptionAccountCommand: h.execute }));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  onPluginEngineAccountsChanged: vi.fn(),
+  readPluginEngineSessionAccount: h.pluginSessionRead,
+}));
+vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({
+  isPluginEngineOfferedRemotely: (providerId: string) => h.pluginOfferedRemotely.has(providerId),
+  isPluginEngineModelTurnedOff: (providerId: string, model?: string) => h.pluginModelTurnedOff.has(`${providerId}:${model ?? 'default'}`),
+}));
 vi.mock('../runtime.js', () => ({
   onSubscriptionAccountsChanged: vi.fn(),
   readSubscriptionPoolUsage: vi.fn(async () => undefined),
   readSubscriptionPoolModelAvailability: h.availability,
+  readSubscriptionPoolScheduling: h.scheduling,
   readLegacySubscriptionPoolUsage: vi.fn(async () => undefined),
   readSubscriptionSessionUsage: vi.fn(async () => undefined),
   readSubscriptionSessionAccount: h.sessionRead,
+  readSubscriptionUsage: vi.fn(async (providerId?: string) => ({
+    scope: 'local',
+    accounts: [{ providerId: providerId ?? 'anthropic', accountId: 'default', status: 'ready', windows: [] }],
+  })),
 }));
 import { registerSubscriptionAccountsIpc } from '../ipc.js';
-import { onSubscriptionAccountsChanged } from '../runtime.js';
+import { onSubscriptionAccountsChanged, readSubscriptionUsage } from '../runtime.js';
 import { broadcast } from '../../device-link/index.js';
-import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile } from '../store.js';
+import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
+  readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
+import { AccountServiceUnreachableError } from '../accountServiceError.js';
 import { legacyCodexAccountCanRun, openAiRouteAllowsModel, setLegacyCodexAccountPaused } from '../legacyAccountAccess.js';
+import {
+  normalizePlacementFile,
+  accountProviderId,
+  providerAccounts,
+  accountSiblings,
+  createSubscriptionProvider,
+  deleteCreatedSubscriptionProvider,
+  placeSubscriptionAccount,
+  readMergedLegacyCodexAccountId,
+  readOpenAiMergedLegacyAccountsIfReadable,
+  readSubscriptionAccountName,
+  restoreAutoMergedLegacyCodexAccounts,
+  writeSubscriptionAccountName,
+} from '../placement.js';
+import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
 registerSubscriptionAccountsIpc();
 const invoke = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)!({}, command);
 
-// #10286 review: preserve the exact reset target through the real owner push
-// adapter; ordinary pool/load events retain their original payload.
+it.each(['anthropic', 'openai'] as const)('persists CLI-origin %s placement without relocating its home', async kind => {
+  const directory = accountDirectory(kind, 'default');
+  const provider = await createSubscriptionProvider(kind, 'default', 'Account', () => '12345678');
+  expect(accountProviderId(kind, 'default')).toBe(provider);
+  expect(normalizePlacementFile({ accounts: h.placement, providers: h.created }).providers[provider].account).toBe('default');
+  expect(accountDirectory(kind, 'default')).toBe(directory);
+  await placeSubscriptionAccount(kind, 'default', kind);
+  expect(accountProviderId(kind, 'default')).toBe(kind);
+  expect(accountDirectory(kind, 'default')).toBe(directory);
+});
+
 it('forwards scoped reset invalidation without marking ordinary pool changes', () => {
   const listener = vi.mocked(onSubscriptionAccountsChanged).mock.calls[0][0];
   listener('openai', 'second');
   expect(broadcast).toHaveBeenLastCalledWith('subscription-accounts:changed', { providerId: 'openai', resetAccountId: 'second' });
   listener('openai');
   expect(broadcast).toHaveBeenLastCalledWith('subscription-accounts:changed', { providerId: 'openai' });
+  listener('openai', undefined, 'usage');
+  expect(broadcast).toHaveBeenLastCalledWith('subscription-accounts:changed', { providerId: 'openai', change: 'usage' });
+  listener('anthropic', undefined, 'load');
+  expect(broadcast).toHaveBeenLastCalledWith('subscription-accounts:changed', { providerId: 'anthropic', change: 'load' });
 });
 beforeEach(() => {
   h.context = null;
@@ -111,20 +208,70 @@ beforeEach(() => {
   h.beforeWrite = undefined;
   h.access = { disabledModels: {}, disabledProviders: {} };
   h.remoteAllowed.clear();
-  h.ownComputers = false;
   h.remoteModels = null;
+  h.placement = {};
+  h.accountNames = {};
+  h.order = [];
+  h.apiMembers = {};
+  h.created = {};
+  h.placementUnreadable = false;
+  h.poolUnreadable = false;
+  h.placementWriteFails = false;
   h.execute.mockReset().mockResolvedValue({ accounts: [] });
   h.availability.mockReset().mockResolvedValue(true);
   h.sessionRead.mockReset().mockResolvedValue({ providerId: 'anthropic', state: 'legacy' });
+  h.pluginSessionRead.mockReset().mockResolvedValue({ providerId: 'acp-plugin:antigravity:agy', state: 'legacy' });
+  h.pluginOfferedRemotely.clear();
+  h.pluginModelTurnedOff.clear();
+});
+
+it('moves and takes out all homes of an account atomically, including failed writes', async () => {
+  const first = `cindy-${accountOwnerPrefix()}-11111111-1111-4111-8111-111111111111`;
+  const second = `cindy-${accountOwnerPrefix()}-22222222-2222-4222-8222-222222222222`;
+  h.placement = { [`openai:${first}`]: 'openai', [`openai:${second}`]: 'openai' };
+  const before = structuredClone(h.placement);
+  h.placementWriteFails = true;
+  await expect(placeSubscriptionAccount('openai', [first, second], 'openai-target')).rejects.toThrow('placement write unavailable');
+  expect(h.placement).toEqual(before);
+  await expect(createSubscriptionProvider('openai', first, 'Account', () => '12345678', undefined, [second]))
+    .rejects.toThrow('placement write unavailable');
+  expect(h.placement).toEqual(before);
+  expect(h.created).toEqual({});
+  h.placementWriteFails = false;
+  let eligible = true;
+  h.beforeWrite = () => { eligible = false; };
+  await expect(placeSubscriptionAccount('openai', [first, second], 'openai-target', () => {
+    if (!eligible) throw new Error('Account is no longer eligible');
+  })).rejects.toThrow('Account is no longer eligible');
+  expect(h.placement).toEqual(before);
+  let writes = 0;
+  h.beforeWrite = () => { writes++; };
+  await placeSubscriptionAccount('openai', [first, second], 'openai-target');
+  expect(h.placement).toEqual({ [`openai:${first}`]: 'openai-target', [`openai:${second}`]: 'openai-target' });
+  expect(writes).toBe(1);
+  const target = await createSubscriptionProvider('openai', first, 'Account', () => '12345678', undefined, [second]);
+  expect(h.placement).toEqual({ [`openai:${first}`]: target, [`openai:${second}`]: target });
+  expect(h.created[target].account).toBe(first);
+  expect(writes).toBe(2);
+  await expect(placeSubscriptionAccount('openai', [first, '../escape'], 'openai')).rejects.toThrow('Account cannot be moved');
+  expect(writes).toBe(2);
 });
 
 describe('legacy Codex account upgrade', () => {
-  // PR #10271, unit: moving a remote legacy task must not bypass the destination's own grants.
+  it('indexes persisted historical accounts by their actual source and follows binding writes', async () => {
+    expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual([]);
+    await writeAccountBindings(['native:first'], 'openai', 'second', 'openai-sub-12345678');
+    await writeAccountBindings(['native:other'], 'anthropic', 'third', 'anthropic-sub-12345678');
+    expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual(['second']);
+    await writeAccountBindings(['native:first'], 'openai', 'third', 'openai-sub-12345678');
+    expect([...readProviderBoundAccountIds('openai', 'openai-sub-12345678')]).toEqual(['third']);
+    expect([...readProviderBoundAccountIds('anthropic', 'openai-sub-12345678')]).toEqual([]);
+  });
   it('checks the merged route model and remote grants independently of the old connection', () => {
     expect(openAiRouteAllowsModel('gpt-model', { remote: true, ownComputer: true })).toBe(false);
-    h.ownComputers = true;
+    h.remoteAllowed.add('openai');
     expect(openAiRouteAllowsModel('gpt-model', { remote: true, ownComputer: true })).toBe(true);
-    expect(openAiRouteAllowsModel('gpt-model', { remote: true })).toBe(false);
+    expect(openAiRouteAllowsModel('gpt-model', { remote: true })).toBe(true);
     h.remoteModels = ['other-model'];
     expect(openAiRouteAllowsModel('gpt-model', { remote: true, ownComputer: true })).toBe(false);
     h.remoteModels = null;
@@ -143,25 +290,19 @@ describe('legacy Codex account upgrade', () => {
     h.remoteAllowed.add('openai-a');
     expect(legacyCodexAccountCanRun('openai-a', 'other-model', { remote: true, newRoute: true })).toBe(true);
     h.access.disabledProviders['openai-a'] = true;
-    // Pausing allocation must not block a bound task switching to an allowed model.
     expect(legacyCodexAccountCanRun('openai-a', 'other-model', { remote: false, newRoute: false, modelSwitch: true })).toBe(true);
     expect(legacyCodexAccountCanRun('openai-a', undefined, { remote: false, newRoute: true })).toBe(false);
     setLegacyCodexAccountPaused('openai-a', false);
     expect(legacyCodexAccountCanRun('openai-a', undefined, { remote: false, newRoute: true })).toBe(true);
   });
 
-  // PR #10150 review: with 「让我的其他电脑用本机模型」 on, an imported account serves the owner's other
-  // computers, but a provider-share guest still needs the per-provider grant.
-  it('admits imported accounts for own computers through the own-computer switch, never for guests', () => {
-    h.ownComputers = true;
-    expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, ownComputer: true, newRoute: true })).toBe(true);
-    expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, newRoute: true })).toBe(false);
-    h.ownComputers = false;
+  it('admits imported accounts for own computers and guests by the same remote-use switch', () => {
     expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, ownComputer: true, newRoute: true })).toBe(false);
+    h.remoteAllowed.add('openai-a');
+    expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, ownComputer: true, newRoute: true })).toBe(true);
+    expect(legacyCodexAccountCanRun('openai-a', 'gpt-model', { remote: true, newRoute: true })).toBe(true);
   });
 
-  // PR #9900, standard: a provider switch alone must not bypass the imported
-  // connection's per-model remote grant, including revalidation of an existing route.
   it('keeps remote model exclusions when an imported account joins the pool', () => {
     h.remoteAllowed.add('openai-a');
     h.remoteModels = ['model-b'];
@@ -173,7 +314,7 @@ describe('legacy Codex account upgrade', () => {
   });
 
   it('leaves excess and invalid connections unmapped instead of hiding accounts it cannot import', async () => {
-    h.pools.openai = { strategy: 'least', accounts: Array.from({ length: 32 }, (_, i) => ({
+    h.pools.openai = { strategy: 'expiring', accounts: Array.from({ length: 32 }, (_, i) => ({
       id: `fixture-${i}`, paused: false, limit: 4, weight: 1,
     })) };
     await migrateLegacyCodexAccounts([{ providerId: 'openai-excess' }, { providerId: '../escape' }], {
@@ -183,8 +324,6 @@ describe('legacy Codex account upgrade', () => {
     expect(readLegacyCodexAccountId('openai-excess')).toBeUndefined();
     expect(readLegacyCodexAccountId('../escape')).toBeUndefined();
   });
-  // User regression 2026-11-11, standard: the real metadata/path entry must import
-  // two old connections without moving credentials. Existing IPC tests only covered new profiles.
   it('imports old connections once, preserves preferences and resolves their original homes', async () => {
     await migrateLegacyCodexAccounts([{ providerId: 'openai-a' }, { providerId: 'openai-b', paused: true }], {
       preserveDefault: false, legacyDefault: false,
@@ -196,12 +335,12 @@ describe('legacy Codex account upgrade', () => {
     expect(firstId).not.toBe(secondId);
     expect(accountDirectory('openai', firstId)).toBe(path.join(homedir(), 'fake-cindy-data', 'codex-accounts', createHash('sha256').update(h.owner).digest('hex'), 'openai-a'));
     expect(pool.accounts.find(account => account.id === secondId)?.paused).toBe(true);
-    pool.strategy = 'round';
+    pool.strategy = 'rotate';
     pool.accounts = pool.accounts.filter(account => account.id !== firstId);
     await migrateLegacyCodexAccounts([{ providerId: 'openai-a' }, { providerId: 'openai-b' }], {
       preserveDefault: true, legacyDefault: true,
     });
-    expect(h.pools.openai?.strategy).toBe('round');
+    expect(h.pools.openai?.strategy).toBe('rotate');
     expect(h.pools.openai?.accounts.map(account => account.id)).toEqual([secondId]);
     expect(readLegacyCodexAccountId('openai-a')).toBe(firstId);
   });
@@ -214,11 +353,180 @@ describe('legacy Codex account upgrade', () => {
     await expect(migrateLegacyCodexAccounts([{ providerId: 'openai-b' }], { preserveDefault: false, legacyDefault: false })).rejects.toThrow('owner');
     expect(JSON.stringify(h.pools)).toBe(before);
   });
+
+  it('restores upgrade-merged connections to their own accounts and keeps merges the user chose', async () => {
+    await migrateLegacyCodexAccounts(
+      ['openai-a', 'openai-b', 'openai-c', 'openai-d'].map((providerId) => ({ providerId })),
+      { preserveDefault: true, legacyDefault: false },
+    );
+    const ids = Object.fromEntries(['a', 'b', 'c', 'd'].map((key) => [key, readLegacyCodexAccountId(`openai-${key}`)!]));
+    h.pools.openai!.accounts = h.pools.openai!.accounts
+      .filter((account) => account.id !== ids.c)
+      .map((account) => (account.id === ids.b ? { ...account, paused: true } : account));
+    h.placement = { [`openai:${ids.d}`]: 'openai' };
+    const connections = new Set(['openai-a', 'openai-b', 'openai-c', 'openai-d', 'openai-e']);
+    const disable = (providerId: string) => { h.access.disabledProviders[providerId] = true; };
+    const isDisabled = (providerId: string) => h.access.disabledProviders[providerId] === true;
+
+    h.placementUnreadable = true;
+    expect(await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled })).toBe(false);
+    expect(readMergedLegacyCodexAccountId('openai-a')).toBe(ids.a);
+    h.placementUnreadable = false;
+
+    expect(await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled })).toBe(true);
+    expect(h.placement).toEqual({
+      [`openai:${ids.a}`]: 'openai-a', [`openai:${ids.b}`]: 'openai-b', [`openai:${ids.d}`]: 'openai',
+    });
+    expect(readMergedLegacyCodexAccountId('openai-a')).toBeUndefined();
+    expect(readOpenAiMergedLegacyAccountsIfReadable()).toEqual({ 'openai-d': ids.d });
+    expect(h.pools.openai!.accounts.map((account) => [account.id, account.paused])).toEqual([
+      ['default', false], [ids.a, false], [ids.b, false], [ids.d, false],
+    ]);
+    expect(readLegacyCodexAccountId('openai-c')).toBeUndefined();
+    expect(h.access.disabledProviders).toEqual({ 'openai-b': true, 'openai-c': true });
+    expect(accountDirectory('openai', ids.a)).toBe(path.join(homedir(), 'fake-cindy-data', 'codex-accounts', createHash('sha256').update(h.owner).digest('hex'), 'openai-a'));
+    const settled = JSON.stringify([h.pools, h.placement]);
+    expect(await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled })).toBe(false);
+    expect(JSON.stringify([h.pools, h.placement])).toBe(settled);
+    const pause = (accountId: string) => { h.pools.openai!.accounts = h.pools.openai!.accounts
+      .map((account) => (account.id === accountId ? { ...account, paused: true } : account)); };
+    pause(ids.a);
+    expect(await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled })).toBe(false);
+    expect(h.access.disabledProviders['openai-a']).toBeUndefined();
+    pause(ids.b);
+    expect(await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled })).toBe(true);
+    expect(h.pools.openai!.accounts.map((account) => [account.id, account.paused])).toEqual([
+      ['default', false], [ids.a, true], [ids.b, false], [ids.d, false],
+    ]);
+
+    await migrateLegacyCodexAccounts([{ providerId: 'openai-e' }], { preserveDefault: true, legacyDefault: false });
+    expect(readMergedLegacyCodexAccountId('openai-e')).toBeDefined();
+    await restoreAutoMergedLegacyCodexAccounts(connections, { disable, isDisabled });
+    expect(readMergedLegacyCodexAccountId('openai-e')).toBeUndefined();
+    expect(readMergedLegacyCodexAccountId('openai-d')).toBe(ids.d);
+    expect(normalizePlacementFile({ accounts: {
+      'openai:default': 'openai-a', 'openai:../escape': 'openai-a', [`openai:${ids.a}`]: 'Not An Id',
+      [`anthropic:${ids.a}`]: 'claude-work',
+    } })).toEqual({ accounts: { 'openai:default': 'openai-a', [`anthropic:${ids.a}`]: 'claude-work' }, providers: {}, strategies: {} });
+  });
 });
+describe('upgrade split repair', () => {
+  const account = (id: string, paused = false) => ({ id, paused, limit: 4, weight: 1 });
+  const pooledId = () => `cindy-${accountOwnerPrefix()}-12345678-1234-1234-1234-123456789abc`;
+  const splitId = (kind: 'openai' | 'anthropic', id: string) =>
+    `${kind}-sub-${createHash('sha256').update(`${kind}:${id}:0`).digest('hex').slice(0, 8)}`;
+  const deps = (patch: Partial<UpgradeSplitRepairDeps> = {}): UpgradeSplitRepairDeps => ({
+    signInEvidence: () => 'signed-out', remoteInvocationAllowed: () => false, sharedProviderIds: () => new Set(),
+    hasProviderGroup: () => false, renamed: () => false, disabled: () => false, ...patch,
+  });
+  const split = (kind: 'openai' | 'anthropic') => {
+    const id = pooledId();
+    const providerId = splitId(kind, id);
+    h.pools[kind] = { strategy: 'expiring', accounts: [account('default', true), account(id)] };
+    h.placement[`${kind}:${id}`] = providerId;
+    h.created[providerId] = { kind, name: 'Claude · someone', account: id };
+    return { id, providerId };
+  };
+  beforeEach(() => {
+    h.pools = {}; h.placement = {}; h.created = {}; h.repaired = {}; h.placementUnreadable = false; h.poolUnreadable = false;
+  });
+
+  it.each(['anthropic', 'openai'] as const)('puts back an untouched %s split and never undoes a later take-out', async kind => {
+    const owner = `${h.owner}:${h.generation}`;
+    const { id, providerId } = split(kind);
+    expect(findUpgradeSplitRepair(deps())).toEqual({ kind, providerId });
+    h.pools[kind]!.accounts = [account('default'), account(id)];
+    expect(findUpgradeSplitRepair(deps({ signInEvidence: (_k, accountId) => accountId === 'default' ? 'signed-out' : 'signed-in' })))
+      .toEqual({ kind, providerId });
+    await recordUpgradeSplitRepairStarted(providerId, owner);
+    await settleUpgradeSplitRepairs(owner);
+    expect(findUpgradeSplitRepair(deps())).toEqual({ kind, providerId });
+    h.placement[`${kind}:${id}`] = kind;
+    await settleUpgradeSplitRepairs(owner);
+    expect(h.repaired).toEqual({ [providerId]: 'done' });
+    h.placement[`${kind}:${id}`] = providerId;
+    expect(findUpgradeSplitRepair(deps())).toBeNull();
+  });
+
+  it('treats a split the user merged back as done and keeps records per owner', async () => {
+    const owner = `${h.owner}:${h.generation}`;
+    const { id, providerId } = split('anthropic');
+    h.placement[`anthropic:${id}`] = 'anthropic';
+    await settleUpgradeSplitRepairs(owner);
+    h.placement[`anthropic:${id}`] = providerId;
+    expect(findUpgradeSplitRepair(deps())).toBeNull();
+    h.repaired = {};
+    await expect(recordUpgradeSplitRepairStarted(providerId, 'previous-owner:1')).rejects.toThrow('owner changed');
+    expect(h.repaired).toEqual({});
+  });
+
+  it.each([
+    ['the built-in default account is signed in', () => deps({ signInEvidence: (_k, accountId) => accountId === 'default' ? 'signed-in' : 'signed-out' }), 'unpause'],
+    ['the built-in default account was not read yet', () => deps({ signInEvidence: () => 'unknown' }), 'unpause'],
+    ['the built-in provider is disconnected', () => deps(), 'disconnect'],
+    ['the built-in provider is switched off', () => deps({ disabled: providerId => providerId === 'anthropic' })],
+    ['the provider was renamed', (id: string) => deps({ renamed: providerId => providerId === id })],
+    ['the provider is switched off', (id: string) => deps({ disabled: providerId => providerId === id })],
+    ['remote invocation was allowed', (id: string) => deps({ remoteInvocationAllowed: providerId => providerId === id })],
+    ['the provider is shared', (id: string) => deps({ sharedProviderIds: () => new Set([id]) })],
+    ['the share list is not known yet', () => deps({ sharedProviderIds: () => null })],
+    ['a provider group was built on it', (id: string) => deps({ hasProviderGroup: providerId => providerId === id })],
+    ['another account was added to it', () => deps(), 'add'],
+    ['the user made it (random id)', () => deps(), 'rename-id'],
+    ['the placement file is unreadable', () => deps(), 'unreadable'],
+  ] as const)('leaves it when %s', (_name, make, change?: string) => {
+    const kind = 'anthropic';
+    const { id, providerId } = split(kind);
+    if (change === 'unpause') h.pools[kind]!.accounts[0] = account('default');
+    if (change === 'disconnect') h.pools[kind]!.disconnected = true;
+    if (change === 'add') { const other = id.replace('123456789abc', '123456789abd'); h.pools[kind]!.accounts.push(account(other)); h.placement[`${kind}:${other}`] = providerId; }
+    if (change === 'rename-id') { h.created = { 'anthropic-sub-0a1b2c3d': h.created[providerId]! }; h.placement[`${kind}:${id}`] = 'anthropic-sub-0a1b2c3d'; }
+    if (change === 'unreadable') h.placementUnreadable = true;
+    expect(findUpgradeSplitRepair(make(providerId))).toBeNull();
+  });
+});
+
 describe('subscription management boundary', () => {
-  // #9833, unit: new optional model query keeps old caller shape and the
-  // owner-only boundary. An aggregate/guest reply cannot authorize recovery.
-  // PR #9837 review: local grants cannot authorize a remote cooldown recovery.
+  it('forwards valid plugin status retries only for local settings reads', async () => {
+    const read = { action: 'read', providerId: 'acp-plugin:antigravity:agy' };
+    const accountId = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
+    for (const retryStatus of [true, 'default', accountId]) {
+      const retry = { ...read, retryStatus };
+      await invoke(retry);
+      expect(h.execute).toHaveBeenLastCalledWith(retry);
+    }
+    for (const retryStatus of [false, 7, 'invalid-id']) {
+      await invoke({ ...read, retryStatus });
+      expect(h.execute).toHaveBeenLastCalledWith(read);
+    }
+    const taskRead = { ...read, taskId: 'task-1' };
+    await invoke({ ...taskRead, retryStatus: true });
+    expect(h.execute).toHaveBeenLastCalledWith(taskRead);
+    h.context = { controllerDeviceId: 'own-mac' };
+    await invoke({ ...read, retryStatus: true });
+    expect(h.execute).toHaveBeenLastCalledWith(read);
+  });
+
+  it('scopes anonymous scheduling to the owner and never accepts a path as a pool', async () => {
+    const quota = h.handlers.get('maker:subscription-pool:quota')!;
+    const summary = { version: 1, accounts: 2, running: 0, totalRunning: 4, full: false, urgency: null, fiveHourTight: false };
+    h.scheduling.mockResolvedValue(summary);
+    h.context = { controllerDeviceId: 'own-mac' };
+    expect(await quota({}, 'openai-sub-pool', 'gpt-model', { scheduling: 1, ownComputer: false }))
+      .toEqual({ providerId: 'openai-sub-pool', model: 'gpt-model', scheduling: summary });
+    expect(h.scheduling).toHaveBeenLastCalledWith('openai-sub-pool', 'gpt-model', { remote: true, ownComputer: false });
+    await quota({}, 'openai', 'gpt-model', { scheduling: 1, ownComputer: true });
+    expect(h.scheduling).toHaveBeenLastCalledWith('openai', 'gpt-model', { remote: true, ownComputer: true });
+    for (const provider of ['../openai', '/private/home', 'x'.repeat(41)])
+      await expect(quota({}, provider, 'gpt-model', { scheduling: 1, ownComputer: true })).rejects.toThrow('INVALID_PARAMS');
+    for (const model of ['', ' ', {}, 'x'.repeat(513)])
+      await expect(quota({}, 'openai', model, { scheduling: 1, ownComputer: true })).rejects.toThrow('INVALID_PARAMS');
+    h.context = { sharedTask: {} };
+    await expect(quota({}, 'openai', 'gpt-model', { scheduling: 1, ownComputer: true })).rejects.toThrow('PERMISSION_DENIED');
+    h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+    await expect(quota({}, 'openai', 'gpt-model', { scheduling: 1, ownComputer: true })).rejects.toThrow('PERMISSION_DENIED');
+    expect(h.scheduling).toHaveBeenCalledTimes(2);
+  });
   it('supports model availability without changing old quota replies or admitting guests', async () => {
     const quota = h.handlers.get('maker:subscription-pool:quota')!;
     expect(await quota({}, 'anthropic')).toEqual({ providerId: 'anthropic', pooled: false, usage: null });
@@ -237,27 +545,52 @@ describe('subscription management boundary', () => {
     expect(h.availability).toHaveBeenCalledTimes(2);
   });
 
-  // Standard: a wrong browser account must survive IPC as an actionable error,
-  // and its original identity guard must survive metadata normalization/restart.
   it.each([
     ['account_mismatch', 'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH'],
     ['account_identity_unknown', 'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN'],
   ])('preserves Claude identity metadata and the owner-facing %s error', async (reason, code) => {
     const account = { id: 'default', paused: false, limit: 4, weight: 1,
       reloginIdentity: 'original@example.test', lastConfirmedIdentity: 'original@example.test' };
-    const normalized = normalizePoolFile({ pools: { anthropic: { strategy: 'least', accounts: [account] } } });
+    const normalized = normalizePoolFile({ pools: { anthropic: { strategy: 'expiring', accounts: [account] } } });
     expect(normalized.pools.anthropic?.accounts[0]).toEqual(account);
     h.execute.mockRejectedValue(new Error(reason));
     const error = await invoke({ action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'renew' }).catch(error => error);
     expect(mapIpcErrorToI18nKey(error)).toBe(`ipcError.${code}`);
   });
 
-  // #9517, unit: CLI provider-managed auth must survive the real handler and
-  // renderer decoder as actionable copy, not the generic CLI/network failure.
   it('reports provider-managed authentication through the owner IPC error protocol', async () => {
     h.execute.mockRejectedValue(new Error('codex_provider_managed_auth'));
     const error = await invoke({ action: 'connect', target: 'default', providerId: 'openai', loginKey: 'login' }).catch(error => error);
     expect(mapIpcErrorToI18nKey(error)).toBe('ipcError.SUBSCRIPTION_CODEX_PROVIDER_AUTH');
+  });
+
+  it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
+    const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
+    h.execute.mockRejectedValue(new Error('login_invalid_secret'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_invalid_secret' });
+    h.context = {};
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update');
+  });
+
+  it('reports a missing sign-in target separately from CLI or network errors', async () => {
+    h.execute.mockRejectedValue(new Error('Account not found'));
+    await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'stale' }))
+      .rejects.toThrow('[NOT_FOUND]');
+  });
+
+  it('reports an unreachable account service as such and logs only a classified reason', async () => {
+    h.execute.mockRejectedValue(new AccountServiceUnreachableError('Codex account request failed'));
+    const error = await invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'offline' }).catch(error => error);
+    expect(mapIpcErrorToI18nKey(error)).toBe('ipcError.SUBSCRIPTION_ACCOUNT_UNREACHABLE');
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'login', providerId: 'openai', reason: 'account_service_unreachable' });
+    h.execute.mockRejectedValue(new SyntaxError('Unexpected token in {"access_token":"fixture-secret"'));
+    await expect(invoke({ action: 'login', providerId: 'openai', accountId: 'default', loginKey: 'parse' }))
+      .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED]');
+    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
+      { action: 'login', providerId: 'openai', reason: 'SyntaxError' });
   });
   it('admits the trusted owner and paired owner remote context, never an untrusted frame or shared-task guest', async () => {
     const command = { action: 'read', providerId: 'anthropic', taskId: 'task-one' };
@@ -271,9 +604,6 @@ describe('subscription management boundary', () => {
     await expect(invoke(command)).rejects.toThrow('PERMISSION_DENIED');
     expect(h.execute).toHaveBeenCalledTimes(2);
   });
-  // 2026-11-11 (unit, protocol): the read-only task-account query shares the owner channel. It
-  // must keep that gate (identity is owner-only), validate ids, and never reach the management
-  // executor; older hosts reject the unknown action, which callers treat as "keep old readers".
   it('serves the task-account read to the owner only, with validated ids', async () => {
     const query = { action: 'session', providerId: 'openai', sessionId: 'task-1', nativeSessionId: 'sdk-1' };
     await expect(invoke(query)).resolves.toEqual({ providerId: 'anthropic', state: 'legacy' });
@@ -281,7 +611,6 @@ describe('subscription management boundary', () => {
     h.context = { controllerDeviceId: 'own-mac' };
     const remoteQuery = { action: 'session', providerId: 'anthropic', nativeSessionId: 'sdk-1', model: 'claude-sonnet' };
     await invoke(remoteQuery);
-    // PR #10150 review: the account-switch probe for the owner's other computer honours the own-computer switch.
     expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', remoteQuery, { remote: true, ownComputer: true });
     const legacyQuery = { ...query, model: 'gpt-model', legacyProviderId: 'old-codex' };
     await invoke(legacyQuery);
@@ -289,8 +618,12 @@ describe('subscription management boundary', () => {
     const freshLegacyQuery = { action: 'session', providerId: 'openai', legacyProviderId: 'old-codex', model: 'gpt-model' };
     await invoke(freshLegacyQuery);
     expect(h.sessionRead).toHaveBeenLastCalledWith('openai', freshLegacyQuery, { remote: true, ownComputer: true });
+    const routeQuery = { ...remoteQuery, routeProviderId: 'anthropic-sub-12345678' };
+    await invoke(routeQuery);
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', routeQuery, { remote: true, ownComputer: true });
     h.context = { sharedTask: {} };
     await expect(invoke(query)).rejects.toThrow('PERMISSION_DENIED');
+    await expect(invoke(routeQuery)).rejects.toThrow('PERMISSION_DENIED');
     h.context = null;
     for (const bad of [
       { action: 'session', providerId: 'anthropic' },
@@ -300,11 +633,49 @@ describe('subscription management boundary', () => {
       ...['', ' ', 1, {}, 'x'.repeat(513)].map(model => ({ ...query, model })),
       ...['', ' ', 1, {}, 'x'.repeat(257)].map(legacyProviderId => ({ ...query, legacyProviderId })),
       { ...remoteQuery, legacyProviderId: 'old-codex' },
+      { ...legacyQuery, routeProviderId: 'openai-sub-12345678' },
+      ...['', '../outside', {}, 1].map(routeProviderId => ({ ...query, routeProviderId })),
     ])
       await expect(invoke(bad)).rejects.toThrow('INVALID_PARAMS');
     h.sessionRead.mockRejectedValue(new Error('fixture-private-path'));
     await expect(invoke(query)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED]');
-    expect(h.sessionRead).toHaveBeenCalledTimes(5);
+    expect(h.sessionRead).toHaveBeenCalledTimes(6);
+    expect(h.execute).not.toHaveBeenCalled();
+
+    const pluginProvider = 'acp-plugin:antigravity:agy';
+    const pluginQuery = { action: 'session', providerId: pluginProvider, nativeSessionId: 'acp-sess-1', model: 'gemini-4-neon' };
+    h.context = { controllerDeviceId: 'own-mac' };
+    h.pluginOfferedRemotely.add(pluginProvider);
+    await expect(invoke(pluginQuery)).resolves.toEqual({ providerId: pluginProvider, state: 'legacy' });
+    const [calledProvider, calledQuery, calledOptions] = h.pluginSessionRead.mock.calls[0] as [
+      string,
+      unknown,
+      { remote: boolean; ownComputer: boolean; isRemoteOffered(pid: string, model?: string): boolean },
+    ];
+    expect(calledProvider).toBe(pluginProvider);
+    expect(calledQuery).toEqual(pluginQuery);
+    expect(calledOptions.remote).toBe(true);
+    expect(calledOptions.ownComputer).toBe(true);
+    expect(calledOptions.isRemoteOffered(pluginProvider, 'gemini-4-neon')).toBe(true);
+    h.pluginModelTurnedOff.add(`${pluginProvider}:gemini-4-neon`);
+    expect(calledOptions.isRemoteOffered(pluginProvider, 'gemini-4-neon')).toBe(false);
+    h.pluginModelTurnedOff.clear();
+    h.remoteModels = ['other-model'];
+    expect(calledOptions.isRemoteOffered(pluginProvider, 'gemini-4-neon')).toBe(false);
+    h.remoteModels = null;
+
+    h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+    await expect(invoke(pluginQuery)).rejects.toThrow('PERMISSION_DENIED');
+    h.context = { sharedTask: {} };
+    await expect(invoke(pluginQuery)).rejects.toThrow('PERMISSION_DENIED');
+    h.context = null;
+    for (const badPlugin of [
+      { action: 'session', providerId: pluginProvider },
+      { ...pluginQuery, legacyProviderId: 'old-codex' },
+      { ...pluginQuery, routeProviderId: 'openai-sub-12345678' },
+    ])
+      await expect(invoke(badPlugin)).rejects.toThrow('INVALID_PARAMS');
+    expect(h.pluginSessionRead).toHaveBeenCalledTimes(1);
     expect(h.execute).not.toHaveBeenCalled();
   });
   it('rejects invalid account paths, settings and login keys before any native operation', async () => {
@@ -327,7 +698,6 @@ describe('subscription management boundary', () => {
       );
     expect(h.execute).not.toHaveBeenCalled();
   });
-  // Unit, 2026-11-11: "No limit" clears the account setting; null must survive the owner parser.
   it('passes a cleared concurrency limit and a chosen limit through to the account service', async () => {
     for (const limit of [null, 16]) {
       const command = { action: 'configure', providerId: 'anthropic', accountId: 'default', limit };
@@ -335,8 +705,6 @@ describe('subscription management boundary', () => {
       expect(h.execute).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'configure', accountId: 'default', limit }));
     }
   });
-  // The new intent must survive the real owner IPC parser. An old "add" fallback
-  // could silently attach the detected default instead of opening another login.
   it.each(['anthropic', 'openai'])(
     'preserves explicit %s preview/default/new intent across owner IPC',
     async (providerId) => {
@@ -350,6 +718,24 @@ describe('subscription management boundary', () => {
       }
     },
   );
+  it('keeps linked native history in its chosen directory and hides discovery from guests', async () => {
+    const id = `cindy-${accountOwnerPrefix()}-12345678-1234-4123-8123-123456789abc`;
+    const directory = path.join(homedir(), '.claude-person');
+    h.pools = normalizePoolFile({ pools: { anthropic: { accounts: [
+      { id, linkedLogin: { directory, identity: 'personal@example.test' } },
+    ] } } }).pools;
+    h.bindings = { 'anthropic:native:linked': { providerId: 'anthropic', accountId: id } };
+    expect(readBoundClaudeConfigDir('linked')).toBe(directory);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: [] }));
+    h.pools = normalizePoolFile({ pools: h.pools }).pools;
+    expect(h.pools.anthropic?.accounts).toEqual([]);
+    expect(accountDirectory('anthropic', id)).not.toBe(directory);
+    expect(readBoundClaudeConfigDir('linked')).toBe(directory);
+    h.owner = 'owner-b';
+    expect(() => readBoundClaudeConfigDir('linked')).toThrow('unavailable');
+    h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+    await expect(invoke({ action: 'discover-logins', providerId: 'anthropic' })).rejects.toThrow('PERMISSION_DENIED');
+  });
   it('derives stable directories from the owner, refusing another owner’s account id', () => {
     const id = `cindy-${accountOwnerPrefix()}-12345678-1234-4123-8123-123456789abc`;
     const directory = accountDirectory('anthropic', id);
@@ -382,4 +768,110 @@ describe('subscription management boundary', () => {
       invoke({ action: 'add', providerId: 'openai', loginKey: 'login' }),
     ).rejects.toThrow('[SUBSCRIPTION_LOGIN_CANCELLED]');
   });
+});
+
+it.each(['provider', 'siblings'] as const)('checks one placement image per %s batch and observes replacement', mode => {
+  const accounts = [{ id: 'default' }, { id: 'other' }];
+  h.placement = { 'openai:default': 'target', 'openai:other': 'openai' };
+  const select = () => mode === 'provider'
+    ? providerAccounts('openai', accounts, 'target') : accountSiblings('openai', accounts, 'default');
+  h.placementChecks.mockClear();
+  expect(select()).toEqual([accounts[0]]);
+  expect(h.placementChecks).toHaveBeenCalledTimes(1);
+  h.placement = { 'openai:default': 'target', 'openai:other': 'target' };
+  h.generation++;
+  expect(select()).toEqual(accounts);
+  expect(h.placementChecks).toHaveBeenCalledTimes(2);
+});
+
+it.each(['provider', 'siblings'] as const)('preserves API-key ownership in one %s batch snapshot', mode => {
+  const accounts = [{ id: 'default' }, { id: 'key-a' }, { id: 'key-b' }];
+  h.placement = { 'openai:default': 'target', 'openai:key-a': 'stale' };
+  h.apiMembers = { a: { id: 'key-a', connectionId: 'a', providerId: 'target' },
+    b: { id: 'key-b', connectionId: 'b', providerId: 'elsewhere' } };
+  h.apiChecks.mockClear(); h.placementChecks.mockClear();
+  const select = () => mode === 'provider' ? providerAccounts('openai', accounts, 'target')
+    : accountSiblings('openai', accounts, 'key-a');
+  expect(select()).toEqual(accounts.slice(0, 2));
+  expect(h.apiChecks).toHaveBeenCalledTimes(1);
+  expect(h.placementChecks).toHaveBeenCalledTimes(1);
+  h.apiMembers.b.providerId = 'target';
+  expect(select()).toEqual(accounts);
+  expect(h.apiChecks).toHaveBeenCalledTimes(2);
+});
+
+it('validates custom subscription account labels over IPC and stores them in placement metadata', async () => {
+  await invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: '  主力号  ' });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'configure',
+    providerId: 'openai',
+    accountId: 'default',
+    label: '主力号',
+  });
+  await invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: null });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'configure',
+    providerId: 'openai',
+    accountId: 'default',
+    label: null,
+  });
+  await expect(invoke({ action: 'configure', providerId: 'openai', label: 'No account' })).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: '   ' })).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'configure', providerId: 'openai', accountId: 'default', label: 'bad\nname' })).rejects.toThrow('[INVALID_PARAMS]');
+
+  const accountId = `cindy-${accountOwnerPrefix()}-11111111-1111-4111-8111-111111111111`;
+  const created = await createSubscriptionProvider('openai', accountId, 'OpenAI · a@example.com', () => 'abcdef12');
+  await writeSubscriptionAccountName('openai', [accountId], '  工作 Pro  ');
+  expect(readSubscriptionAccountName('openai', accountId)).toBe('工作 Pro');
+  expect(normalizePlacementFile({
+    accounts: h.placement,
+    providers: h.created,
+    accountNames: { [`openai:${accountId}`]: '  工作 Pro  ', 'openai:bad/id': 'ignored', 'openai:default': 'bad\u0000' },
+  }).accountNames).toEqual({ [`openai:${accountId}`]: '工作 Pro' });
+  await deleteCreatedSubscriptionProvider(created);
+  expect(readSubscriptionAccountName('openai', accountId)).toBeUndefined();
+});
+
+it('keeps the slot on failed subscription deletion and removes it on retry', async () => {
+  const a = await createSubscriptionProvider('anthropic', 'default', 'A', () => 'aaaaaaaa');
+  const b = await createSubscriptionProvider('openai', 'default', 'B', () => 'bbbbbbbb');
+  h.order = ['xd', b, a, 'hidden'];
+  h.placementWriteFails = true;
+  await expect(deleteCreatedSubscriptionProvider(a)).rejects.toThrow('placement write unavailable');
+  expect(h.order).toEqual(['xd', b, a, 'hidden']);
+  expect(h.created[a]).toBeDefined();
+  h.placementWriteFails = false;
+  await deleteCreatedSubscriptionProvider(a);
+  expect(Object.keys(h.created)).toEqual([b]);
+  expect(h.order).toEqual(['xd', b, 'hidden']);
+});
+
+it('serves desensitized subscription usage only to own computers and rejects guests, share peers, invalid args, and owner switches', async () => {
+  vi.mocked(readSubscriptionUsage).mockClear();
+  h.context = { controllerDeviceId: 'own-macbook' };
+  expect(await invoke({ action: 'usage' })).toEqual({
+    scope: 'local',
+    accounts: [{ providerId: 'anthropic', accountId: 'default', status: 'ready', windows: [] }],
+  });
+  expect(await invoke({ action: 'usage', providerId: 'openai' })).toEqual({
+    scope: 'local',
+    accounts: [{ providerId: 'openai', accountId: 'default', status: 'ready', windows: [] }],
+  });
+  expect(readSubscriptionUsage).toHaveBeenNthCalledWith(1, undefined);
+  expect(readSubscriptionUsage).toHaveBeenNthCalledWith(2, 'openai');
+
+  h.context = { controllerDeviceId: 'guest', sharedTask: { sessionId: 's1' } as never };
+  await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
+  h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+  await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
+
+  h.context = { controllerDeviceId: 'own-macbook' };
+  await expect(invoke({ action: 'usage', extra: true })).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'usage', providerId: 'Invalid/Id' })).rejects.toThrow('[INVALID_PARAMS]');
+
+  vi.mocked(readSubscriptionUsage).mockImplementationOnce(async () => {
+    h.owner = 'owner-b';
+    return { scope: 'local', accounts: [] };
+  });
+  await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
 });

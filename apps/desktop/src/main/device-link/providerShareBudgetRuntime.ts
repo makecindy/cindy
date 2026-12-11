@@ -5,7 +5,6 @@ import { getProviderShareUsageStore, providerUsageLocalDay, providerShareUsageRa
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createMemberBudgetService } from './providerShareBudgetService.js';
 
-/** Any provider with a member ledger, including groups, uses the same ratio. */
 export function supportsMemberBudget(_provider: ProviderView): boolean { return true; }
 
 const service = createMemberBudgetService({

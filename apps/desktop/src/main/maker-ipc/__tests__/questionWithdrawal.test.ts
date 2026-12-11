@@ -2,9 +2,6 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Regression: a model withdrawal needs the same reason in the persisted row and all clients.
-// Execute the production event preparation and default cancellation decision without Electron.
-// Minimal input: one async question dismissal; tier: unit (host event ingress).
 function declaration(file: string, name: string) {
   const text = readFileSync(new URL(file, import.meta.url), 'utf8');
   const ast = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true);
@@ -14,11 +11,15 @@ function declaration(file: string, name: string) {
 }
 const code = ts.transpileModule([
   declaration('../sessionEventPreparation.ts', 'prepareSessionEvent'),
-  declaration('../register.ts', 'defaultDecisionForPending'),
+  declaration('../sessionEventPreparationSteps.ts', 'localizeRuntimeRecoveryEvent'),
+  declaration('../sessionEventPreparationSteps.ts', 'routeStandaloneTextEvent'),
+  declaration('../sessionEventPreparationSteps.ts', 'claudeOpusPlanTerminalErrorData'),
+  declaration('../sessionEventPreparationSteps.ts', 'handleInteractionDismissedEvent'),
+  declaration('../sessionEventPreparationSteps.ts', 'defaultDecisionForPending'),
   'return { prepareSessionEvent, defaultDecisionForPending };',
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const runtime = new Function('readChannelToolScope', 'MAKER_PUSH', code)(() => null,
-  { INTERACTION_DISMISSED: 'maker:interaction-dismissed' });
+const runtime = new Function('readChannelToolScope', 'MAKER_PUSH', 'onStandaloneTextEvent', 't', code)(() => null,
+  { INTERACTION_DISMISSED: 'maker:interaction-dismissed' }, () => undefined, (key: string) => key);
 
 it('persists and broadcasts withdrawal without turning it into a user answer', () => {
   const request = { kind: 'ask_user_question', requestId: 'q1', delivery: 'async', questions: [{ question: 'Logged in?' }] };

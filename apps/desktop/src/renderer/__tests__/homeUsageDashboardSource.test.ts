@@ -4,11 +4,10 @@ import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(resolve(__dirname, '../components/new-chat/HomeUsageDashboard.tsx'), 'utf8');
 
-// Guard the account identity passed to the hook and isolation of cached history.
 describe('HomeUsageDashboard account isolation contract', () => {
   it('shows cached usage immediately while marking background refresh', () => {
     expect(source).toContain(
-      'const { history, refreshing: usageRefreshing } = useUsageHistory({ paused: collapsed, userId: user?.id });',
+      'const { history, refreshing: usageRefreshing } = useUsageHistory({ currency, paused: collapsed, userId: user?.id });',
     );
     expect(source).toContain('const { user } = useAuth();');
     expect(source).toContain('const layoutHistory = history ?? emptyLayoutHistory;');

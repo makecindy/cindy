@@ -1,13 +1,16 @@
+import { isGitlabMrTriggerUrl, normalizePrTrigger, schedulePrTriggers } from '../pr-trigger.js';
 import { EventEmitter } from 'node:events';
 import type {
   Schedule,
   ScheduleRun,
+  ScheduleClosureFailure,
   CreateScheduleInput,
   UpdateScheduleInput,
   ListFilter,
   SchedulerEvent,
   ScheduleFireSource,
   SchedulerInflightRun,
+  SchedulerInflightRunAttribution,
   SchedulerInflightRunPolicy,
   SchedulerRuntimeSnapshot,
   SchedulerWaitingSchedule,
@@ -20,24 +23,78 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
+  WorktreeWorkingDirFence,
 } from '../types.js';
-import { normalizePreRunPlugin, SCRIPT_CAPABILITIES } from '../types.js';
+import {
+  normalizePreRunPlugin,
+  normalizeScheduleGroupDelivery,
+  SCRIPT_CAPABILITIES,
+  WORKTREE_HIBERNATING_DEFER_REASON,
+} from '../types.js';
+import {
+  classifyPersistentPrecheckHookFailure,
+  computePersistentPrecheckBackoffMs,
+  isTransientPrecheckHookFailure,
+  shouldEscalateTransientPrecheckFailure,
+  type PersistentPrecheckFailureCategory,
+} from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import type { ChildRunInput, FireContext, ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
+import type {
+  ChildRunInput,
+  FireContext,
+  PreRunHookCompletionOutcome,
+  ScheduleRunner,
+} from '../interfaces/schedule-runner.js';
 import type { Clock } from '../interfaces/clock.js';
 import type { Logger } from '../interfaces/logger.js';
 import { nextCronOrMonthlyFire } from './monthlyClamp.js';
-import { GITHUB_APP_EVENTS, normalizeScheduleWebhookSource, sameGithubAppScope } from '../webhook-formats.js';
+import { GITHUB_APP_EVENTS, isManagedWebhookSource, normalizeScheduleWebhookSource, sameManagedWebhookScope } from '../webhook-formats.js';
 
-/**
- * Interval-mode 下次触发时间。`baseMs` 是上次完成（或 createdAt）。
- *   - baseMs + intervalMs 在未来 → 用它（尊重原 schedule，重启不重置）
- *   - baseMs + intervalMs 已过去 → 用 now + intervalMs（不补发漏掉的，重新起 N 倒计时）
- */
 function nextIntervalFire(baseMs: number, intervalMs: number, now: number): number {
   const planned = baseMs + intervalMs;
-  return planned > now ? planned : now + intervalMs;
+  if (planned > now) return planned;
+  const skippedCycles = Math.floor((now - planned) / intervalMs) + 1;
+  return planned + skippedCycles * intervalMs;
+}
+
+const OVERDUE_PHASE_PRESERVE_MS = 30_000;
+
+function expireWriteKey(scheduleId: string): string {
+  return `expire-write:${scheduleId}`;
+}
+
+function guardReadKey(scheduleId: string): string {
+  return `guard-read:${scheduleId}`;
+}
+
+function expiryReadKey(scheduleId: string): string {
+  return `expiry-read:${scheduleId}`;
+}
+
+function replanKey(scheduleId: string): string {
+  return `replan:${scheduleId}`;
+}
+
+const SWEEP_REQUEST_KEY = 'sweep';
+
+function sameSingleWatchedPr(schedule: Schedule, trigger?: ScheduleRunTrigger): boolean {
+  if (trigger?.kind !== 'watch' || trigger.source !== 'pr-status' || !trigger.detail) return false;
+  if (schedule.webhookTrigger) return false;
+  const watched = schedulePrTriggers(schedule);
+  return watched.length === 1 && watched[0]!.url.toLowerCase() === trigger.detail.toLowerCase();
+}
+
+function collectExemptRunIds(opts?: { exemptRunId?: string; exemptRunIds?: readonly string[] }): ReadonlySet<string> {
+  const exempt = new Set<string>();
+  if (opts?.exemptRunId) exempt.add(opts.exemptRunId);
+  if (opts?.exemptRunIds) {
+    for (const runId of opts.exemptRunIds) {
+      if (runId) exempt.add(runId);
+    }
+  }
+  return exempt;
 }
 
 function stableJson(value: unknown): string {
@@ -66,17 +123,26 @@ export interface RunNowOptions {
   expectedSchedule?: ScheduleMutationGuard;
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
-  /** Internal durable-queue handoff. Awaited after insertRun, before any runner side effects. */
+  mrObservation?: ScheduleRun['mrObservation'];
   onRunCreated?: () => Promise<void>;
 }
 
-/** Colons allow resource:action names such as Bitbucket's pullrequest:created. */
 const WEBHOOK_EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
 
-/**
- * Callers choose the event filter and the sender; the route is host-generated and survives edits.
- * An omitted source keeps the current one, so clients that predate sources cannot reset it.
- */
+const WEBHOOK_MAX_RUNS_LIMIT = 1_000;
+
+function normalizeWebhookMaxRuns(
+  value: number | null | undefined,
+  existing: number | undefined,
+): number | undefined {
+  if (value === undefined) return existing;
+  if (value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > WEBHOOK_MAX_RUNS_LIMIT) {
+    throw new Error(`invalid webhook maxRuns: must be an integer between 1 and ${WEBHOOK_MAX_RUNS_LIMIT}`);
+  }
+  return value;
+}
+
 function normalizeWebhookTrigger(
   input: ScheduleWebhookTriggerInput | null | undefined,
   existing: ScheduleWebhookTrigger | undefined,
@@ -92,14 +158,15 @@ function normalizeWebhookTrigger(
     !(GITHUB_APP_EVENTS as readonly string[]).includes(name.split('.')[0]!))) {
     throw new Error('unsupported GitHub App event filter');
   }
-  const managedScopeChanged = existing && (source?.preset === 'github-app' || existing.source?.preset === 'github-app')
-    && !sameGithubAppScope({ source, events }, existing);
+  if (source?.preset === 'plugin' && events.length) throw new Error('plugin events choose event types per plugin source');
+  const maxRuns = normalizeWebhookMaxRuns(input.maxRuns, existing?.maxRuns);
+  const managedScopeChanged = existing && (isManagedWebhookSource(source) || isManagedWebhookSource(existing.source))
+    && !sameManagedWebhookScope({ source, events }, existing);
   return {
-    // App routes have no public URL/secret. Rotate their local queue identity when
-    // scope changes so an already prepared run cannot execute under a new scope.
     endpointId: !managedScopeChanged && existing?.endpointId || generateId(),
     ...(events.length ? { events } : {}),
     ...(source ? { source } : {}),
+    ...(maxRuns !== undefined ? { maxRuns } : {}),
   };
 }
 
@@ -122,16 +189,23 @@ function normalizeScriptConfig(
   return { command, capabilities, ...(timeoutMs ? { timeoutMs } : {}) };
 }
 
+const PLUGIN_ENGINE_PROVIDER_PREFIX = 'acp-plugin:';
+
 function validateScheduleExecutionShape(
-  schedule: Pick<Schedule, 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'recurring' | 'manual'>,
+  schedule: Pick<Schedule, 'primaryHostKey' | 'agentKind' | 'executionMode' | 'scriptConfig' | 'workspaceKind' | 'workingDir' | 'useWorktree' | 'targetSessionId' | 'persistentSession' | 'prompt' | 'silentWhenIdle' | 'modelAgentKind' | 'modelAgentDeviceId' | 'agentDeviceId' | 'model' | 'providerId' | 'webhookTrigger' | 'prTrigger' | 'recurring' | 'manual'>,
   opts: { checkAgentPrompt: boolean } = { checkAgentPrompt: true },
 ): void {
-  // 一次事件就会把定时的一次性任务用完。手动任务的 recurring 不参与调度，不受此限。
-  if (schedule.webhookTrigger && !schedule.recurring && !schedule.manual) {
+  const modelDeviceId = schedule.modelAgentDeviceId ?? schedule.agentDeviceId;
+  if (schedule.primaryHostKey && (modelDeviceId || (schedule.targetSessionId && !schedule.persistentSession))) {
+    throw new Error('Choose a model on the tidy-up host and run it in its own task.');
+  }
+  if (schedule.prTrigger && schedule.webhookTrigger) throw new Error('Choose a PR trigger or a Webhook trigger');
+  if (isGitlabMrTriggerUrl(schedule.prTrigger?.url) && (schedule.manual || !schedule.recurring)) {
+    throw new Error('Invalid GitLab MR trigger: use recurring=true and manual=false for timed status checks.');
+  }
+  if ((schedule.webhookTrigger || schedule.prTrigger) && !schedule.recurring && !schedule.manual) {
     throw new Error('webhook trigger requires a recurring schedule');
   }
-  // A bound agent run only overrides its task's location with an explicit model
-  // selection. Reject a local-only patch instead of silently inheriting remote.
   if (schedule.modelAgentDeviceId === '' && (schedule.targetSessionId || schedule.persistentSession) &&
     (schedule.executionMode ?? 'agent') === 'agent' &&
     (!schedule.modelAgentKind || !schedule.model?.trim())) {
@@ -139,17 +213,32 @@ function validateScheduleExecutionShape(
   }
   if (schedule.modelAgentDeviceId !== undefined && (
     typeof schedule.modelAgentDeviceId !== 'string' ||
-    (schedule.modelAgentDeviceId !== '' && (!schedule.modelAgentDeviceId.trim() ||
+    (schedule.modelAgentDeviceId !== '' && (!/^[A-Za-z0-9_.:-]{1,128}$/.test(schedule.modelAgentDeviceId) ||
       !schedule.modelAgentKind || !schedule.model?.trim() || !schedule.providerId?.trim()))
   )) throw new Error('Scheduled remote model selection requires a device, Harness, model and provider');
   if (schedule.modelAgentKind != null) {
-    if (!['claude-code', 'codex', 'pi'].includes(schedule.modelAgentKind) || !schedule.model?.trim()) {
+    if (!['claude-code', 'codex', 'pi', 'acp'].includes(schedule.modelAgentKind) || !schedule.model?.trim()) {
       throw new Error('Explicit scheduled model Harness requires a supported Harness and model');
     }
   }
+  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') {
+    const boundTask = Boolean(schedule.targetSessionId);
+    const boundFollowsOwnTask = boundTask && !schedule.modelAgentKind && !schedule.model?.trim();
+    const boundBuiltinOverride = boundTask && schedule.modelAgentKind != null && schedule.modelAgentKind !== 'acp';
+    if (!boundFollowsOwnTask && !boundBuiltinOverride) {
+      if (schedule.modelAgentKind !== 'acp' || (!boundTask && schedule.agentKind !== 'acp')) {
+        throw new Error('A plugin engine schedule must choose the plugin engine as its model');
+      }
+      if (!schedule.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)
+        || schedule.providerId.length <= PLUGIN_ENGINE_PROVIDER_PREFIX.length) {
+        throw new Error('A plugin engine schedule needs providerId acp-plugin:<plugin>:<harness>');
+      }
+      if ((schedule.executionMode ?? 'agent') !== 'agent') {
+        throw new Error('Script schedules cannot use a plugin engine');
+      }
+    }
+  }
   if (schedule.agentDeviceId !== undefined) {
-    // 运行位置只配显式模型:那台电脑的默认模型无法在本机解析。
-    // 与创建任务时 agentDeviceId 的校验同一口径。
     if (typeof schedule.agentDeviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(schedule.agentDeviceId)) {
       throw new Error('agentDeviceId must be a valid device id');
     }
@@ -161,10 +250,6 @@ function validateScheduleExecutionShape(
     }
   }
   if ((schedule.executionMode ?? 'agent') !== 'script') {
-    // 堵 update 逃逸:script 任务(prompt 合法为空)经 patch 只切 executionMode='agent'
-    // 时,若不校验会落库空提示词的 agent 任务,触发即烧一轮空输入。checkAgentPrompt
-    // 仅在 create 与"patch 显式动了 executionMode/prompt"时为 true——存量任务改
-    // 无关字段(改名/暂停等)不受影响。
     if (opts.checkAgentPrompt && !schedule.prompt?.trim()) {
       throw new Error('invalid schedule: prompt is required for agent execution mode');
     }
@@ -182,8 +267,6 @@ function validateScheduleExecutionShape(
   if (schedule.useWorktree || schedule.persistentSession) {
     throw new Error('script execution does not support worktrees or persistent sessions');
   }
-  // silentWhenIdle 的静默协议依赖 agent 在会话里调 silence 工具,script 任务无
-  // agent、该语义整体不适用;显式传入按不支持字段拒绝(UI 提交层恒为 false)。
   if (schedule.silentWhenIdle) {
     throw new Error('script execution does not support silentWhenIdle');
   }
@@ -192,180 +275,141 @@ function validateScheduleExecutionShape(
 export interface SchedulerOptions {
   storage: ScheduleStorage;
   runner: ScheduleRunner;
-  /** Capture host state before asynchronous fire preparation. */
   captureFireContext?: () => () => void;
+  createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
+  runInBackground?: <T>(work: () => T) => T;
+  canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertMutationAdmitted?: () => void;
+  noteMutationCommitted?: () => void;
+  beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   clock?: Clock;
   logger?: Logger;
   tickIntervalMs?: number;
   generateId?: () => string;
-  /**
-   * 判定一个 workingDir 是否是宿主 app 管理的对话工作区目录(实现细节路径,
-   * 不应被当成用户项目)。由 host 注入 —— 引擎不感知 userData 等平台路径。
-   * 命中时 create/update 会把任务归一成对话任务(清 workingDir + workspaceKind='dialogue')。
-   */
   isManagedWorkspaceDir?: (dir: string) => boolean;
-  /**
-   * 保存插件前置检查时把插件解析为实例 id;插件不可选时抛错。由 host 注入(引擎不认识插件)。
-   * 未注入时拒绝新设插件前置检查,已保存的不受影响。
-   */
   resolvePreRunPlugin?: (pluginId: string) => string;
-  /** Read-only model admission before create/update persistence; never starts a task. */
   validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
-  /**
-   * Host-owned validation for a persisted bound-session target. The scheduler
-   * calls it before CRUD persistence and again immediately before every fire,
-   * so a row restored from an older process cannot bypass a newer host policy.
-   */
   validateTargetSession?: (
     targetSessionId: string,
     operation: 'create' | 'update' | 'fire',
-    selection: Pick<Schedule, 'modelAgentKind' | 'modelAgentDeviceId'>,
+    selection: Pick<Schedule, 'modelAgentKind' | 'modelAgentDeviceId' | 'primaryHostKey' | 'model' | 'providerId' | 'effort' | 'fastMode' | 'source' | 'persistentSession' | 'executionMode' | 'modelGroup'>,
   ) => Promise<void>;
-  /**
-   * 被动模式:本实例不参与自动触发 —— start() 不装 tick 时钟、不做僵尸 run 清理
-   * (那是活跃实例的 in-flight,不能被本实例误标 interrupted)。CRUD / runNow /
-   * 事件广播全部照常。用途:同一台机器 dev / release 双开共用同一 DB 时,给其中
-   * 一个实例(通常是 dev)设被动,把自动触发让给另一个,避免同一任务两边各跑一次。
-   */
   passive?: boolean;
-  /**
-   * 全局并发闸门:同时 in-flight 的 run(自动触发 + 手动 runNow)达到该值时,tick
-   * 不再放行新的自动触发。到点未放行的任务不丢 —— 它们保留在 activeSchedules 里,
-   * nextFireAt 停在过去,后续每个 tick 天然重试,槽位释放后按「等得最久优先」依次
-   * 放行(错过的 cron 点不补发,与 nextIntervalFire 的语义一致)。手动 runNow 是
-   * 用户显式动作,不被闸门拦截,但计入占用、会挤压后续自动触发。
-   * 背景:每个 run 都会在宿主进程里实例化完整会话上下文(agent 子进程 + MCP 注册),
-   * 无上限并发触发在任务堆积时会耗尽宿主内存(2026-07-07 凌晨实际 OOM 崩溃)。
-   */
   maxConcurrentRuns?: number;
-  /**
-   * 卡死判定阈值:一条占槽的 run 连续这么久没有任何进展信号(见
-   * FireContext.onProgress)就被视为卡死并 abort。默认 RUN_STALL_MS。
-   * 判"无反馈"而非"总时长"——真在干活的长任务持续有事件,不会被误砍。
-   */
+  getMaxConcurrentRuns?: () => number;
+  maxConcurrentPrechecks?: number;
   runStallMs?: number;
-  /**
-   * abort 后的宽限:超过这么久 runner 仍不 settle,就强制收回槽位(见
-   * forceReleaseStalledRun)。默认 RUN_STALL_ABORT_GRACE_MS。
-   */
   runStallAbortGraceMs?: number;
-  /**
-   * 心跳间隔缺口超过它 → 判为系统挂起(合盖睡眠),把这段时间从卡死判定里剔除
-   * (见 absorbSuspendGap)。默认 SUSPEND_GAP_MS;传 0 关闭。
-   *
-   * 测试里默认关闭:假时钟"一次跳 60 秒再跑一拍心跳"与真实的"睡了 60 秒"在壁钟上
-   * 完全同形,开着会把用例想制造的静默当成睡眠吞掉。挂起行为本身由专门的用例覆盖。
-   */
   suspendGapMs?: number;
-  /**
-   * **强制释放路径专用**的通知出口。通知投递平时住在 host 的两个 runner 里(它们各自
-   * 持有 Notifier),但 runner 永不返回时那条链路根本不会执行 —— 用户配了 desktop /
-   * feishu 通知也只会看到一个未读红点(review #944 P1)。
-   *
-   * 只在 forceReleaseStalledRun 里调用。守卫 abort 被 runner 老实响应的那条路径**不**
-   * 走这里:那时 runner 已经 settle 并自己投过通知,引擎再投一次就是重复推送
-   * (review #944 第二轮)。
-   *
-   * 由 host 注入,内部自行处理失败;引擎 fire-and-forget 调用,绝不因通知失败影响收口。
-   */
   notifyForcedFailure?: (input: {
     scheduleId: string;
     runId: string;
     errorMsg: string;
   }) => Promise<void> | void;
-  /** 宿主注入的 Scheduler 实例标识，用于区分同机多实例日志。 */
   instanceId?: string;
-  /** 可选宿主进程标识；package 本身不读取 process，保持运行环境解耦。 */
   processId?: number;
+  preGateStorageTimeoutMs?: number;
 }
 
 const DEFAULT_TICK_MS = 1_000;
 
-/**
- * maxConcurrentRuns 缺省值。内部常量,宿主可经 SchedulerOptions 覆盖,不进用户设置。
- *
- * 历史:原为 4,是 2026-07-07 凌晨 OOM 后的应急闸门。那次崩溃的真因是**一夜累积
- * 186 个未关闭会话句柄**(见 desktop runner 的 ephemeral 会话收尾注释),泄漏已由
- * run 终态 closeSession 修掉,上限却一直没随根因修复重新评估。2026-07-29 排队心跳
- * 占满全部 4 个槽导致整体停摆 3.5 小时后一并调整:纯等待不再占槽(见
- * ScheduleRunPhase 的 'queued'),同时把上限提到 8 —— 槽位现在只被真正在执行的
- * run 占用,4 个显著偏紧。
- */
 export const DEFAULT_MAX_CONCURRENT_RUNS = 8;
 
-/** 并发闸门「有任务在排队」日志的节流间隔 —— tick 每秒一次,不节流会刷屏。 */
-const GATE_LOG_THROTTLE_MS = 30_000;
+export const DEFAULT_MAX_CONCURRENT_PRECHECKS = 24;
 
-/** 单条执行超过该时长后输出周期性长跑诊断。 */
+export const MAX_NEXT_CHECK_AHEAD_MS = 24 * 60 * 60_000;
+
+const SKIPPED_RUN_PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
+const SKIPPED_RUN_RETENTION_MS = 8 * 24 * 60 * 60_000;
+const SKIPPED_RUN_KEEP_PER_SCHEDULE = 50;
+
+export const GATE_LOG_THROTTLE_MS = 30_000;
+
+export const GATE_LOG_HEARTBEAT_MS = 5 * 60_000;
+
+const DEFAULT_PRE_GATE_STORAGE_TIMEOUT_MS = 5_000;
+
+const PRE_GATE_TIMEOUT_LOG_THROTTLE_MS = 30_000;
+
+class StorageAwaitTimeoutError extends Error {
+  constructor(readonly phase: string) {
+    super(`storage await timed out in pre-gate phase: ${phase}`);
+    this.name = 'StorageAwaitTimeoutError';
+  }
+}
+
+async function withStorageTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  phase: string,
+): Promise<T> {
+  const ms = Math.min(Math.max(1, Math.floor(timeoutMs)), 2_147_483_647);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const guarded = promise.then(
+      (value) => ({ ok: true as const, value }),
+      (error) => ({ ok: false as const, error }),
+    );
+    const outcome = await Promise.race([
+      guarded,
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), ms);
+      }),
+    ]);
+    if ('timedOut' in outcome) throw new StorageAwaitTimeoutError(phase);
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function preGateRemaining(deadline: number): number {
+  return deadline - Date.now();
+}
+
 const LONG_RUNNING_DIAGNOSTIC_MS = 10 * 60_000;
 
-/**
- * 卡死判定阈值(缺省):占槽的 run 连续这么久收不到任何进展信号即视为卡死。
- *
- * 为什么是 60min —— 分层不抢跑。卡死自愈按内到外分四层,每层阈值都大于内层,
- * 保证内层先有机会自愈:
- *   1. cc 子进程原生 stream watchdog(300s):网络层断流,透明降级恢复。
- *   2. agent 层上游静默 watchdog(30min):球在上游却一个字都不吐 → interrupt turn。
- *   3. Session 层 turn 零事件看门狗(45min):兜工具自己 hang / stdio 通道 wedge。
- *   4. **本层(60min)**:兜上面全部失灵、runner.fire 永不返回的情形,以及压根没进
- *      turn 的阶段(会话创建、凭证锁、workspace 分配)——那些阶段 2/3 层都不在计时。
- * 判据是"无进展"而非"总时长":真在干活的长任务持续有事件,不会被误砍。
- */
 export const RUN_STALL_MS = 60 * 60_000;
 
-/**
- * abort 之后的宽限(缺省)。超过它 runner 仍不 settle,就不再等它 —— 强制把槽位
- * 收回、run 落终态。abort 本身只是"请求停止",runner 不接信号或底层卡死时它不会
- * 生效;既有 abortInflightAndWait 也只等 5s。槽位释放不能依赖对方配合,否则一条
- * 卡死的 run 就能永久吃掉一格调度能力。
- */
 export const RUN_STALL_ABORT_GRACE_MS = 60_000;
 
-/**
- * In-flight run 心跳续期间隔。执行实例每隔这么久把自己 in-flight run 的
- * heartbeatAt 刷到 DB，作为跨实例的"我还活着在跑"租约信号。
- */
 export const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 
-/**
- * 心跳过期阈值（≈4 个心跳周期）。'running' 行的 COALESCE(heartbeatAt, firedAt)
- * 落后当前时间超过它，才被僵尸清理视为无主并改写 interrupted。
- * 必须显著大于 RUN_HEARTBEAT_INTERVAL_MS，容忍偶发的写盘延迟 / 事件循环卡顿。
- */
 export const RUN_HEARTBEAT_STALE_MS = 60_000;
 
-/**
- * tick 间隔缺口超过它视为进程刚从系统挂起（睡眠）恢复。同机双实例一起睡一起醒，
- * 醒来瞬间所有实例的心跳都停留在睡前——必须先给 owner 一个完整过期窗口续心跳，
- * 再恢复僵尸清扫，否则会把对方仍然活着的 run 误判成僵尸。
- */
+export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
+
 const SUSPEND_GAP_MS = 30_000;
 
-/**
- * 老版本(无心跳字段)写入的 'running' 行在运行期清扫里的过期窗口(按 firedAt)。
- * 两难权衡:NULL 心跳行既可能是"跨版本双开时老版本活实例正在跑"(不能动),也
- * 可能是"老版本崩溃残留的僵尸"(必须收,否则 running 行永久卡死,auto-relaunch
- * 的 busy probe 一直看到"忙"、更新自动重启被无限期阻塞)。心跳无法区分两者,
- * 只能按时长赌:绝大多数真实 run 远短于本窗口,超过它仍 'running' 的 NULL 行按
- * 僵尸收掉;极端长跑的老版本活 run 被误标的后果(瞬时假红点,完成时被 owner 覆写)
- * 与老版本自身长期以来的启动清理行为同类,且仅存在于版本过渡期。
- */
 export const RUN_LEGACY_STALE_MS = 2 * 60 * 60 * 1000;
 
-/**
- * activeSchedules 内存副本与 DB 的周期性同步间隔。多实例共库时,另一实例对任务
- * 的增删改与触发认领只落在 DB,本进程收不到任何事件 —— 定期重灌让本实例
- * (a) 看到对方新建/修改的任务 (b) 在对方退出后接管其任务的后续触发。
- * 触发互斥不依赖本同步(靠 claimDueFire 的 CAS),同步只解决"不漏、不永久滞后"。
- */
 const DB_SYNC_INTERVAL_MS = 30_000;
 
-/** 公开快照字段之外，再保留最近一次长跑诊断时间用于日志节流。 */
-/**
- * 排期补偿只需要这四项。单独抽出来是为了让"补排失败后的重试凭据"能纯内存留存:
- * 整个 InflightAttempt 在收口时就被删了,而重试要在之后的 tick 里发生
- * (见 pendingReplans / retryPendingReplans,review #944 第十八轮 P1)。
- */
+const MAX_OUTSTANDING_STORAGE_REQUESTS = 3;
+
+const OUTSTANDING_REQUEST_ORPHAN_MS = 10 * 60_000;
+
+const OUTSTANDING_PROBE_BASE_MS = 5 * 60_000;
+
+const OUTSTANDING_PROBE_MAX_MS = 30 * 60_000;
+
+const MAX_OUTSTANDING_PROBES = 2;
+
+type ScheduleRowStorage = Pick<ScheduleStorage, 'get' | 'update'>;
+
+function replanRowStorage(storage: ScheduleStorage): ScheduleRowStorage {
+  const withLimit = storage.withReplanRequestLimit?.bind(storage);
+  if (!withLimit) return storage;
+  const limit = MAX_OUTSTANDING_STORAGE_REQUESTS + MAX_OUTSTANDING_PROBES;
+  return {
+    get: id => withLimit(id, limit, () => storage.get(id)),
+    update: (...args) => withLimit(args[0], limit, () => storage.update(...args)),
+  };
+}
+
 interface StalledClaimPlan {
   scheduleId: string;
   runId: string;
@@ -373,33 +417,32 @@ interface StalledClaimPlan {
   source: ScheduleFireSource;
 }
 
+interface ReplanAttempt extends StalledClaimPlan {
+  issueSeq: number;
+  generation: number;
+}
+
+interface ReplanWriteReceipt {
+  value: number;
+  issueSeq: number;
+  generation: number;
+  identity: string;
+}
+
 interface InflightAttempt extends SchedulerInflightRun {
+  precheckOnly?: boolean;
+  bypassExecutionSlotGate?: boolean;
+  scheduleAttributed?: boolean;
+  targetSessionId?: string;
+  workingDir?: string;
+  degradedPrUrls?: Set<string> | true;
+  completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
-  /** 卡死判定命中并已发出 abort 的时刻；用于计算强制收回槽位的宽限。 */
   stallAbortedAt?: number;
-  /**
-   * 本轮的 AbortController 是否已注册过（registerInflight 跑过）。
-   *
-   * attempt 在第一次 await 前就登记，而 controller 只在 run 行插入之后注册，两者之间
-   * 有一段前置窗口（claimDueFire / insertRun / runNow 的 storage.get）。缺了这个标记
-   * 就无法区分「controller 从未注册」和「runner 已 settle、finally 已摘掉 controller」
-   * —— 卡死守卫据此做过相反的处置，见 enforceStallGuard（review #944 第五轮 P1）。
-   */
   controllerRegistered?: boolean;
-  /** 存储卡死告警的上次输出时刻；节流用（心跳每 15s 会重入判定）。 */
   storageStallLoggedAt?: number;
-  /**
-   * 进入 'finalizing' 的时刻。终态落库卡死从这里起算，而不是从最后一次进展信号：
-   * 守卫 abort 生效的正常路径下 lastProgressAt 已经旧了整个 runStallMs，用它判定会在
-   * 落库刚开始的那一刻就误报卡死。
-   */
   finalizingSince?: number;
-  /** runner 已经投过一条**失败**通知；守卫收口时据此决定是否补发。见 onRunnerNotified。 */
   runnerNotifiedFailure?: boolean;
-  /**
-   * 强制收口已认领这条 attempt 的清理权。置位期间 finishInflightAttempt 一律让位 ——
-   * 只有 forceReleaseStalledRun 的 finally 能删它（review #944 第十三轮 P1）。
-   */
   forceReleaseOwnsCleanup?: boolean;
 }
 
@@ -407,53 +450,78 @@ interface InflightRunDiagnostic extends SchedulerInflightRun {
   durationMs: number;
 }
 
+export function normalizeScheduleModelGroup(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new Error('modelGroup must be a model group id');
+  const id = value.trim();
+  if (id.length > 64) throw new Error('modelGroup is not a model group id');
+  return id || undefined;
+}
+
+const DEFER_ESCALATION_MAX_RETRY_MS = 15 * 60_000;
+const DEFER_WARN_FIRST_COUNT = 5;
+const DEFER_WARN_EVERY_COUNT = 10;
+
+function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): number {
+  const safeBase = Math.max(1, baseRetryMs);
+  if (consecutiveCount <= 3) return safeBase;
+  const multiplier = consecutiveCount <= 6 ? 2 : consecutiveCount <= 10 ? 4 : 10;
+  return Math.max(safeBase, Math.min(safeBase * multiplier, DEFER_ESCALATION_MAX_RETRY_MS));
+}
+
 export class Scheduler extends EventEmitter {
   private readonly storage: ScheduleStorage;
+  private readonly replanStorage: ScheduleRowStorage;
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
+  private readonly createBackgroundInterval: NonNullable<SchedulerOptions['createBackgroundInterval']>;
+  private readonly runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
+  private readonly canTick?: SchedulerOptions['canTick'];
+  private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly assertMutationAdmitted?: SchedulerOptions['assertMutationAdmitted'];
+  private readonly noteMutationCommitted?: SchedulerOptions['noteMutationCommitted'];
+  private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
+  private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
   private readonly logger?: Logger;
   private readonly tickIntervalMs: number;
   private readonly generateId: () => string;
 
   private readonly activeSchedules = new Map<string, Schedule>();
-  // 同一 schedule 的用户态 CRUD 必须把“持久化写入 + activeSchedules 同步”视作一个
-  // 临界区。否则 update 恢复 expired 的 await 返回后，pause 可能先删缓存，旧 update
-  // 再把 active 快照加回来。不同 schedule 仍可并发，避免全局锁拖慢无关任务。
+  private readonly consecutiveDeferrals = new Map<string, { count: number; firstAt: number; lastReason?: string }>();
+  private readonly persistentPrecheck = new Map<string, {
+    generation: number;
+    state?: {
+      category: PersistentPrecheckFailureCategory;
+      count: number;
+      firstAt: number;
+      backoffUntil?: number;
+    };
+  }>();
+  private readonly pendingExpireWrites = new Map<string, {
+    version: number;
+    update: Promise<Schedule | null>;
+  }>();
+  private readonly outstandingRequests = new Map<string, Set<{ issuedAt: number }>>();
+  private readonly outstandingOrphans = new Map<string, Set<{ issuedAt: number }>>();
+  private readonly outstandingProbes = new Map<string, { nextProbeAt: number; backoffMs: number }>();
+  private lastStorageResponseAt = 0;
+  private lifecycleGeneration = 0;
   private readonly scheduleMutationTails = new Map<string, Promise<void>>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
-  // In-flight run 心跳定时器:inflight registry 非空时运行(fireOne / runNow /
-  // passive 实例的手动触发都靠它续租),清空时停,见 startHeartbeatLoopIfNeeded。
+  private stopRequested = false;
   private heartbeatHandle: ReturnType<typeof setInterval> | null = null;
-  // 僵尸清扫的挂起唤醒防误杀:上次 tick 时刻 + 清扫解禁时刻(见 SUSPEND_GAP_MS)。
   private lastTickAt = 0;
   private sweepBlockedUntil = 0;
-  // 卡死守卫的挂起唤醒防误杀:上次心跳时刻(见 absorbSuspendGap)。
   private lastHeartbeatAt = 0;
 
-  // In-flight run registry — 让 delete / pause 能真正中断已经在跑的 runner.fire()。
-  //   inflightControllers: runId → AbortController (deleteRun 可精准 abort 单条)
-  //   inflightByschedule:  scheduleId → Set<runId>   (delete/pause 一次 abort 全部)
-  // 两个 map 在 fireOne / runNow 的 try 顶部注册,在 finally 中清理,确保不泄漏。
   private readonly inflightControllers = new Map<string, AbortController>();
   private readonly inflightByschedule = new Map<string, Set<string>>();
-  // 被 silenceInflightRuns 标记为"本轮静默"的 runId。仅内存(进程重启丢失 →
-  // 通知照发,fail-safe);fireOne/runNow 终态落库后清理对应条目。
   private readonly silencedRuns = new Set<string>();
-  // sessionId → 当前 in-flight runId 的反向映射。让 MCP 静默工具无需 agent 传 runId,
-  // 直接按"是谁在调我"(调用方 session)定位本轮 run —— 把易漂移的 LLM 传参收回代码。
-  //   sessionIdToRunId: sessionId → runId(正向,resolveInflightRunForSession 读)
-  //   runIdToSessionId: runId → sessionId(反向,仅供 unregister 清理用,免去遍历)
-  // 写入点:buildOnTurnActive 回调(runner 在 turn 被会话**接受后**才调,不在 send 之前)。
-  // 刻意不在 onSessionBound(send 前)写:同一 session 上重叠的两个 run 里,被
-  // SESSION_RUNNING 拒的那个永不写映射,不会覆盖/带走仍在执行的活跃 run 的映射
-  // (codex review P2)。heartbeat 同 sessionId 跨轮复用 → 每轮接受时覆盖为最新活跃
-  // runId,session 内 turn 串行,覆盖语义正确。清理点:unregisterInflight + stop。
+  private readonly quietFailedRuns = new Set<string>();
   private readonly sessionIdToRunId = new Map<string, string>();
   private readonly runIdToSessionId = new Map<string, string>();
-  // onSessionBound 早于 send accept,不能用于 sessionId→runId 解析;但显式
-  // silenceRun(runId) 已经锁定了 run,可用该 sessionId 尽早广播静默抑制信号。
   private readonly runIdToBoundSessionId = new Map<string, string>();
 
   private readonly notifyForcedFailureHook?: SchedulerOptions['notifyForcedFailure'];
@@ -463,48 +531,65 @@ export class Scheduler extends EventEmitter {
   private readonly validateModelSelection?: SchedulerOptions['validateModelSelection'];
   private readonly passive: boolean;
   private lastDbSyncAt = 0;
+  private listActiveGeneration = 0;
+  private listActiveFailed = false;
+  private readonly guardReadIssueTokens = new Map<string, object>();
 
-  // ── 并发闸门状态 ──────────────────────────────────────────────────────────
-  // fireOne / runNow 包装层在第一次 await 前同步写入 attempts，tick 直接读取 Map.size。
-  // 这样既保留原计数的无超发窗口，又让每个占用都能追溯到具体 run/source/phase。
   private readonly maxConcurrentRuns: number;
+  private readonly getMaxConcurrentRuns?: () => number;
+  private readonly maxConcurrentPrechecks: number;
+  private lastSkippedPruneAt = 0;
+  private inFlightSkippedPrune = false;
   private readonly runStallMs: number;
   private readonly runStallAbortGraceMs: number;
   private readonly suspendGapMs: number;
   private readonly schedulerInstanceId: string;
   private readonly processId?: number;
+  private readonly preGateStorageTimeoutMs: number;
+  private lastPreGateTimeoutLogAt = 0;
+  private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
-  // Keep deadline edits visible while an automatic run is preparing/queued,
-  // including edits that remove it from activeSchedules by expiring it.
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
-  private readonly manualContinuations = new Set<string>();
+  private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
-  private lastGateLogAt = 0;
-  /**
-   * 已被卡死守卫强制收口的 runId。这些 run 的槽位已收回、run 行已落终态、schedule
-   * 已重排 —— 若 runner 事后才 settle(可能几小时后),它的终态落库与事件广播必须整体
-   * 跳过,否则会把用户已经看到的 failed 覆写回 success、并二次重排 nextFireAt。
-   * 只存内存:进程重启后这些 run 行已是终态,不需要再记。
-   */
+  private lastGateLogAt: number | null = null;
+  private lastGateLogSignature: string | null = null;
+  private gateLogSuppressedCount = 0;
+  private lastGateLogSuppressedAt: number | null = null;
   private readonly abandonedRuns = new Set<string>();
-  /**
-   * 排期补偿失败待重试的 schedule（key = scheduleId）。存储瞬时错误不能让一条活跃的
-   * recurring 任务停摆到进程重启 —— 周期 DB sync 只重灌行、不会补 nextFireAt，僵尸清扫
-   * 也只看 'running' 的 run 行（第十八轮 P1）。每个 tick 就地重试，成功即摘除。
-   * 只存内存：真到了重启，start() 的归一本来就会补上。
-   */
+  private readonly schedulesWithKnownCleanCheck = new Set<string>();
   private readonly pendingReplans = new Map<string, StalledClaimPlan>();
-  /**
-   * 严格 cron 解析上线前可能落库的畸形 active 任务。清空 nextFireAt 若遇到存储故障，
-   * 周期 DB 同步仍会读回旧的到期时间；在用户修正表达式前必须持续把它们隔离在内存里。
-   */
+  private readonly replanLatestIssue = new Map<string, number>();
+  private readonly replanWriteReceipts = new Map<string, ReplanWriteReceipt[]>();
+  private replanIssueSeq = 0;
+  private readonly pendingExpireReads = new Map<string, { read: Promise<Schedule | null>; generation: number }>();
+  private readonly inFlightReplans = new Map<string, {
+    startedAt: number;
+    attempt: Promise<void>;
+    generation: number;
+  }>();
+  private readonly inFlightGuardReads = new Map<string, { read: Promise<Schedule | null>; generation: number }>();
+  private inFlightSweep: { sweep: Promise<void>; generation: number } | undefined;
   private readonly invalidScheduleIds = new Set<string>();
+  private readonly workingDirFences = new Set<WorktreeWorkingDirFence>();
+  private readonly pendingScheduleWrites = new Set<Promise<unknown>>();
 
   constructor(opts: SchedulerOptions) {
     super();
     this.storage = opts.storage;
+    this.replanStorage = replanRowStorage(opts.storage);
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
+    this.runInBackground = opts.runInBackground ?? ((work) => work());
+    this.createBackgroundInterval = opts.createBackgroundInterval
+      ? (callback, delayMs) => this.runInBackground(() => opts.createBackgroundInterval!(callback, delayMs))
+      : (callback, delayMs) => this.runInBackground(() => setInterval(callback, delayMs));
+    this.canTick = opts.canTick;
+    this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.assertMutationAdmitted = opts.assertMutationAdmitted;
+    this.noteMutationCommitted = opts.noteMutationCommitted;
+    this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
+    this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.logger = opts.logger;
     this.tickIntervalMs = opts.tickIntervalMs ?? DEFAULT_TICK_MS;
@@ -516,7 +601,11 @@ export class Scheduler extends EventEmitter {
     this.notifyForcedFailureHook = opts.notifyForcedFailure;
     this.passive = opts.passive ?? false;
     this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS);
-    // 0 / 负值 = 关闭卡死守卫(逃生阀:守卫误伤时宿主可一键停掉,不必回滚版本)。
+    this.getMaxConcurrentRuns = opts.getMaxConcurrentRuns;
+    this.maxConcurrentPrechecks = Math.max(
+      1,
+      opts.maxConcurrentPrechecks ?? DEFAULT_MAX_CONCURRENT_PRECHECKS,
+    );
     this.runStallMs = opts.runStallMs ?? RUN_STALL_MS;
     this.runStallAbortGraceMs = Math.max(
       0,
@@ -525,15 +614,14 @@ export class Scheduler extends EventEmitter {
     this.suspendGapMs = Math.max(0, opts.suspendGapMs ?? SUSPEND_GAP_MS);
     this.schedulerInstanceId = opts.instanceId ?? `scheduler-${defaultGenerateId()}`;
     this.processId = opts.processId;
+    this.preGateStorageTimeoutMs =
+      typeof opts.preGateStorageTimeoutMs === 'number' &&
+      Number.isFinite(opts.preGateStorageTimeoutMs) &&
+      opts.preGateStorageTimeoutMs > 0
+        ? Math.min(Math.max(1, Math.floor(opts.preGateStorageTimeoutMs)), 2_147_483_647)
+        : DEFAULT_PRE_GATE_STORAGE_TIMEOUT_MS;
   }
 
-  /**
-   * workingDir 指向 app 管理的对话工作区时归一成对话任务。
-   * agent 在对话里建/改任务时常把自己的 cwd(对话的随机管理目录)当 workingDir
-   * 传进来 —— 这个目录是实现细节,按 project 对待会让任务与生成的会话错误地
-   * 归入项目分组。命中时清掉 workingDir(runner 每次 fire 另行分配)并强制
-   * workspaceKind='dialogue'。create 与 update 共用。
-   */
   private normalizeManagedWorkingDir<
     T extends { workingDir?: string; workspaceKind?: Schedule['workspaceKind'] },
   >(input: T): T {
@@ -544,23 +632,13 @@ export class Scheduler extends EventEmitter {
 
   async start(): Promise<void> {
     if (this.started) return;
-    // 隔离名单只描述本次运行周期里看到的存量坏记录。stop() 后再 start()
-    // 必须从持久化事实重新判定，不能把已删除或已修正任务的 id 带进新周期。
+    this.stopRequested = false;
     this.invalidScheduleIds.clear();
-    // 被动模式:不装 tick 时钟、不做僵尸清理(可能误伤另一个活跃实例正在跑的
-    // run)、不预载 activeSchedules(反正不 tick)。CRUD / runNow 照常可用。
     if (this.passive) {
       this.started = true;
       this.logger?.info?.('scheduler: started in passive mode (auto-fire disabled for this instance)');
       return;
     }
-    // 先清理残留的 'running' 僵尸：app 关闭/崩溃时正在跑的 run 没机会走到
-    // fireOne 的 finally 分支，DB 里仍是 status='running'。这里改写为
-    // 'interrupted' 给 UI 区分，并防止未读 badge 永远卡着不消化。
-    // 只清心跳过期的行——共库的另一个活实例正在跑的 run 心跳仍新鲜，绝不能
-    // 误标（曾把对方 in-flight 心跳 run 标成 interrupted，在对方静默完成后
-    // 给本实例 UI 留下一个永远消不掉的假失败红点）。刚崩溃（<过期窗口）的
-    // 自家僵尸此处会被暂时放过，由运行期周期清扫（见 tick）在窗口过后收尾。
     const startNow = this.clock.now();
     try {
       const affected = await this.storage.markRunningAsInterrupted(
@@ -574,32 +652,25 @@ export class Scheduler extends EventEmitter {
     } catch (err) {
       this.logger?.error?.('scheduler: markRunningAsInterrupted failed', err);
     }
-    // 运行期清扫也从"启动 + 完整过期窗口"后才开始:启动时未过期的行要么是活
-    // 实例的(会持续续期),要么是刚死的僵尸(过窗口后自然过期),都不必抢着判。
     this.sweepBlockedUntil = startNow + RUN_HEARTBEAT_STALE_MS;
     const actives = await this.storage.listActive();
     const now = this.clock.now();
     this.lastTickAt = now;
     for (const sch of actives) {
+      if (this.canManageAutomaticSchedule?.(sch) === false) continue;
       if (await this.expireSchedule(sch, this.clock.now())) continue;
-      // 注意：这里**不做** intervalMs 回填。曾有一段"老数据迁移"逻辑会把 interval
-      // 形态 cron（`*/10 * * * *` 等）的任务在启动时打上 intervalMs——但它无法区分
-      // 老数据和新建任务，MCP 创建的纯 cron 任务会被误转成 interval 语义并永久冻结
-      // 节奏（cron 后续怎么改都不生效）。迁移已于 2026-05 上线并跑了一个月，存量
-      // 老任务均已转换完，该逻辑只剩误伤，故移除。
       let current = sch;
       let next: number | undefined;
-      // A claimed Once with unfinished work waits for explicit Continue. Do
-      // not recreate its initial prompt while preserving the active schedule
-      // and original lastFiredAt ownership used by recovery completion.
       const unfinishedOnce = await this.hasUnfinishedOnceClaim(current);
+      if (current.recurring && current.nextFireAt === undefined &&
+        await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
+        this.activeSchedules.set(current.id, current);
+        continue;
+      }
       try {
-        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
+        next = unfinishedOnce ? undefined : computeNextFireAt(current, now, { preserveRecentMisfire: true });
         this.invalidScheduleIds.delete(current.id);
       } catch (err) {
-        // 旧版本曾接受 parseInt 可部分解析的畸形 cron（例如 `5abc * * * *`）。
-        // 升级后严格解析会拒绝它们，但一条存量坏记录不能让整个 scheduler 启动失败。
-        // 清空旧的 nextFireAt，保留记录供用户修正；内存副本同样禁用，避免陈旧时间误触发。
         this.logger?.warn?.('scheduler: skipped invalid active schedule during startup', {
           scheduleId: current.id,
           error: String(err),
@@ -625,9 +696,13 @@ export class Scheduler extends EventEmitter {
       }
       this.activeSchedules.set(current.id, current);
     }
-    // 刚做完全量加载,视作一次已完成的 DB 同步。
+    try {
+      await this.beforeAutomaticTimers?.(this.activeSchedules.values());
+    } catch (error) {
+      this.logger?.warn?.('scheduler: startup notice failed', error);
+    }
     this.lastDbSyncAt = now;
-    const tickHandle = setInterval(() => {
+    const tickHandle = this.createBackgroundInterval(() => {
       if (this.tickHandle !== tickHandle) return;
       this.tick().catch((err) => this.logger?.error?.('scheduler tick error', err));
     }, this.tickIntervalMs);
@@ -641,35 +716,29 @@ export class Scheduler extends EventEmitter {
   }
 
   async stop(options?: { interrupted?: boolean }): Promise<void> {
+    this.stopRequested = true;
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
     }
     this.started = false;
-    // Fence late provider-close events before aborting any runner. A normal app
-    // exit interrupts work; it is neither a user cancellation nor a run failure.
     const interrupted = options?.interrupted
       ? [...this.inflightAttempts.values()].filter((run) =>
           run.phase !== 'finalizing' && this.runIdToSessionId.has(run.runId) &&
           !this.abandonedRuns.has(run.runId))
       : [];
     for (const run of interrupted) this.abandonedRuns.add(run.runId);
-    // 切账号 / 进程退出前主动 abort 所有 in-flight —— 不然 runner 还在跑,事件流
-    // 已断,run 行 stuck 在 'running'(心跳过期后由任一实例的清扫/start() 兜底,
-    // 但当下的 agent 子进程仍在烧 token)。
     for (const controller of this.inflightControllers.values()) {
       try { controller.abort(); } catch (err) {
         this.logger?.warn?.('scheduler.stop: controller.abort threw', err);
       }
     }
     if (options?.interrupted) {
-      // A returned runner no longer owns a live turn, but its original terminal
-      // writes still own the attempt. Keep those writes (and silence) alive.
-      // Release other attempts synchronously so delayed setup cannot dispatch.
       for (const attempt of [...this.inflightAttempts.values()]) {
         if (attempt.phase === 'finalizing') continue;
         this.unregisterInflight(attempt.scheduleId, attempt.runId);
         this.silencedRuns.delete(attempt.runId);
+        this.quietFailedRuns.delete(attempt.runId);
         this.finishInflightAttempt(attempt.runId);
       }
       const remaining = await this.waitForRunSettlement(() => this.inflightAttempts.size);
@@ -689,20 +758,35 @@ export class Scheduler extends EventEmitter {
     }
     this.inflightAttempts.clear();
     this.waitingSchedules.clear();
+    this.resetGateLogState({ resetThrottle: true });
+    this.lastPreGateTimeoutLogAt = 0;
+    this.lastExpireWriteBackoffLogAt = 0;
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
-    // abandonedRuns **刻意不清**:stop 只是发出 abort,被强制收口过的 run 的 runner
-    // 可能仍在跑、几分钟后才 settle。清掉保护会让那次迟到 settle 覆写用户已看到的
-    // failed 并二次重排 schedule(review #944 P1)。集合只存 runId,留到进程退出无成本。
+    this.consecutiveDeferrals.clear();
+    this.persistentPrecheck.clear();
     this.stopHeartbeatLoopIfIdle();
     this.sessionIdToRunId.clear();
     this.runIdToSessionId.clear();
     this.runIdToBoundSessionId.clear();
-    // silencedRuns 与上面同为 runId 键控登记,必须随 stop 一起清:留着会让重启后
-    // 第一次 begin 的不变量断言把它当悬挂登记抛错(codex review P1)。语义上也与
-    // silenceRun 文档一致 —— 标记丢失的安全方向就是照常通知。
     this.silencedRuns.clear();
+    this.quietFailedRuns.clear();
     this.activeSchedules.clear();
+    this.lifecycleGeneration += 1;
+    this.pendingExpireWrites.clear();
+    this.outstandingRequests.clear();
+    this.outstandingOrphans.clear();
+    this.lastStorageResponseAt = 0;
+    this.pendingExpireReads.clear();
+    this.inFlightReplans.clear();
+    this.replanLatestIssue.clear();
+    this.replanWriteReceipts.clear();
+    this.outstandingProbes.clear();
+    this.inFlightSweep = undefined;
+    this.inFlightGuardReads.clear();
+    this.guardReadIssueTokens.clear();
+    this.schedulesWithKnownCleanCheck.clear();
+    this.listActiveFailed = false;
     this.emitRuntimeState();
     await Promise.all(interrupted.map(async (run) => {
       await this.storage.updateRun(run.runId, {
@@ -714,78 +798,132 @@ export class Scheduler extends EventEmitter {
     }));
   }
 
-  // Public for testing — tests construct Scheduler with a long tickIntervalMs to disable
-  // the real interval, then call tick() directly with a fake clock. Production code should
-  // rely on the interval scheduled in start(); use runNow() (not tick) for force-fire.
   async tick(): Promise<void> {
-    // stop clears this existing interval identity; a restart installs another.
-    // A late callback/snapshot must never acquire work for the new lifecycle.
+    if (this.canTick?.() === false) return;
     const tickHandle = this.tickHandle;
     const now = this.clock.now();
-    // 挂起唤醒防误杀:tick 间隔出现大缺口说明进程刚从系统睡眠恢复。同机共库的
-    // 实例一起睡一起醒,此刻所有 in-flight 心跳都停留在睡前——立刻清扫会把对方
-    // 仍活着的 run 误判成僵尸。推迟一个完整过期窗口,给所有 owner 续心跳的机会。
+    const preGateDeadline = Date.now() + this.preGateStorageTimeoutMs;
     if (this.lastTickAt > 0 && now - this.lastTickAt > SUSPEND_GAP_MS) {
       this.sweepBlockedUntil = now + RUN_HEARTBEAT_STALE_MS;
     }
     this.lastTickAt = now;
-    // 周期性从 DB 重灌 activeSchedules。多实例共库时另一实例的增删改/认领只发生
-    // 在 DB,本进程收不到事件;不同步的话,输掉一次认领的任务会以 nextFireAt=空
-    // 永远留在内存里,对方退出后本实例也无法接管。重灌是安全的:触发互斥由
-    // fireOne 的 claimDueFire CAS 保证,即使重灌回一条过期副本,认领时 CAS 对不上
-    // 也只是空转一次。lastDbSyncAt 在 await 前先置位,防重叠 tick 并发同步。
     if (now - this.lastDbSyncAt >= DB_SYNC_INTERVAL_MS) {
       this.lastDbSyncAt = now;
       try {
         const dispatchSnapshots = new Map(this.automaticDispatchSchedules);
-        const actives = await this.storage.listActive();
+        let actives: Schedule[] | undefined;
+        let listActiveTimeout: StorageAwaitTimeoutError | undefined;
+        try {
+          actives = await withStorageTimeout(
+            this.storage.listActive(),
+            Math.max(1, preGateRemaining(preGateDeadline)),
+            'listActive',
+          );
+        } catch (err) {
+          if (!(err instanceof StorageAwaitTimeoutError)) {
+            this.listActiveFailed = true;
+            throw err;
+          }
+          listActiveTimeout = err;
+        }
         if (this.tickHandle !== tickHandle) return;
-        const previousSchedules = new Map(this.activeSchedules);
-        this.activeSchedules.clear();
-        const activeIds = new Set(actives.map((sch) => sch.id));
-        for (const scheduleId of this.invalidScheduleIds) {
-          if (!activeIds.has(scheduleId)) this.invalidScheduleIds.delete(scheduleId);
+        if (actives) {
+          if (this.listActiveFailed) {
+            this.listActiveGeneration += 1;
+            this.listActiveFailed = false;
+          }
+          this.lastStorageResponseAt = now;
+          const previousSchedules = new Map(this.activeSchedules);
+          this.activeSchedules.clear();
+          const activeIds = new Set(actives.map((sch) => sch.id));
+          for (const scheduleId of this.invalidScheduleIds) {
+            if (!activeIds.has(scheduleId)) this.invalidScheduleIds.delete(scheduleId);
+          }
+          let deferralsChanged = false;
+          for (const scheduleId of this.consecutiveDeferrals.keys()) {
+            if (!activeIds.has(scheduleId) && this.consecutiveDeferrals.delete(scheduleId)) {
+              deferralsChanged = true;
+            }
+          }
+          for (const scheduleId of this.persistentPrecheck.keys()) {
+            if (!activeIds.has(scheduleId) && !this.hasInflightAttemptForSchedule(scheduleId)) {
+              this.persistentPrecheck.delete(scheduleId);
+            }
+          }
+          if (deferralsChanged) this.emitRuntimeState();
+          for (const sch of actives) {
+            const pendingWrite = this.pendingExpireWrites.get(sch.id);
+            if (pendingWrite && pendingWrite.version <= sch.updatedAt) {
+              if (this.mayIssueStorageRequest(expireWriteKey(sch.id))) {
+                this.pendingExpireWrites.delete(sch.id);
+              } else {
+                this.logExpireWriteBackoff(sch.id, this.outstandingRequestCount(expireWriteKey(sch.id)));
+              }
+            }
+            const previous = previousSchedules.get(sch.id);
+            const cadenceChanged =
+              !previous ||
+              previous.cronExpr !== sch.cronExpr ||
+              previous.timezone !== sch.timezone ||
+              previous.intervalMs !== sch.intervalMs ||
+              previous.manual !== sch.manual;
+            const current = this.keepInvalidScheduleQuarantined(sch, now, cadenceChanged);
+            this.activeSchedules.set(current.id, current);
+          }
+        } else {
+          this.listActiveFailed = true;
         }
-        for (const sch of actives) {
-          const previous = previousSchedules.get(sch.id);
-          const cadenceChanged =
-            !previous ||
-            previous.cronExpr !== sch.cronExpr ||
-            previous.timezone !== sch.timezone ||
-            previous.intervalMs !== sch.intervalMs ||
-            previous.manual !== sch.manual;
-          const current = this.keepInvalidScheduleQuarantined(sch, now, cadenceChanged);
-          this.activeSchedules.set(current.id, current);
-        }
-        // Other instances can edit the deadline while a claimed run waits in
-        // its runner. Include rows that have just left listActive after expiry.
-        const currentById = new Map(actives.map((sch) => [sch.id, sch]));
+        const currentById = new Map((actives ?? []).map((sch) => [sch.id, sch]));
+        let dispatchReadTimeout: StorageAwaitTimeoutError | undefined;
         for (const [runId, previous] of dispatchSnapshots) {
-          const current = currentById.get(previous.id) ?? await this.storage.get(previous.id);
+          let current: Schedule | null | undefined = currentById.get(previous.id);
+          if (!current) {
+            const readPromise = this.getGuardFallbackRead(previous.id);
+            const remaining = preGateRemaining(preGateDeadline);
+            if (remaining <= 0) {
+              this.armGuardLateApply(runId, previous, readPromise);
+              dispatchReadTimeout ??= new StorageAwaitTimeoutError('dispatchSnapshotGet');
+              continue;
+            }
+            try {
+              current = await withStorageTimeout(
+                readPromise,
+                Math.max(1, remaining),
+                'dispatchSnapshotGet',
+              );
+            } catch (err) {
+              if (err instanceof StorageAwaitTimeoutError) {
+                dispatchReadTimeout = err;
+                this.armGuardLateApply(runId, previous, readPromise);
+                if (this.tickHandle !== tickHandle) return;
+                continue;
+              }
+              throw err;
+            }
+          }
           if (this.tickHandle !== tickHandle) return;
-          // An awaited read must not overwrite a newer local edit or reinsert
-          // a dispatch guard whose attempt has already finished.
           if (current && this.automaticDispatchSchedules.get(runId) === previous) {
+            if (this.isSupersededSnapshot(current)) continue;
             this.automaticDispatchSchedules.set(runId, current);
           }
         }
+        if (listActiveTimeout) throw listActiveTimeout;
+        if (dispatchReadTimeout) throw dispatchReadTimeout;
       } catch (err) {
-        this.logger?.warn?.('scheduler: active-schedule DB sync failed', err);
+        if (err instanceof StorageAwaitTimeoutError) this.logPreGateTimeout(err.phase);
+        else this.logger?.warn?.('scheduler: active-schedule DB sync failed', err);
       }
-      // 顺路做运行期僵尸清扫:另一实例崩溃留下的 'running' 行不再等谁重启才收尾,
-      // 本实例在心跳过期后就地改写 interrupted 并广播 'changed' 刷 UI。
-      // excludeRunIds 兜底排除本进程 in-flight(即使自家心跳续期停摆也绝不自伤)。
       if (this.tickHandle !== tickHandle) return;
-      await this.sweepStaleRunningRuns(now);
+      await this.runPreGatePhase('sweep', preGateDeadline, () => this.runSweepSingleFlight(now));
     }
     if (this.tickHandle !== tickHandle) return;
-    // 补排重试要排在挑选 due 之前:本次刚补上的 nextFireAt 若已到期,同一个 tick 就能
-    // 把它捞进 due,不必再等一整个 tick 间隔。
-    await this.retryPendingReplans(now);
+    await this.runPreGatePhase('retryPendingReplans', preGateDeadline, () => this.retryPendingReplans(now));
     if (this.tickHandle !== tickHandle) return;
+    this.maybePruneOldSkippedRuns(now);
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
-      if (await this.expireSchedule(sch, this.clock.now())) continue;
+      if (this.canManageAutomaticSchedule?.(sch) === false) continue;
+      if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
       if (this.tickHandle !== tickHandle) return;
       if (sch.nextFireAt !== undefined && sch.nextFireAt <= now && !this.inflightByschedule.has(sch.id)) {
         due.push(sch);
@@ -793,67 +931,416 @@ export class Scheduler extends EventEmitter {
     }
     if (due.length === 0) {
       this.syncWaitingSchedules([]);
+      this.resetGateLogState();
       return;
     }
-    // 并发闸门:只放行「上限 - 当前 in-flight」个触发,等得最久的优先。未放行的
-    // **不从 activeSchedules 删除** —— nextFireAt 停在过去,下个 tick 天然重试,
-    // 这就是等待队列本身:无新增状态、无新增持久化,进程重启后由 start() 归一接管。
-    // 排队任务的认领(claimDueFire)只在真正放行时发生,跨实例互斥语义不变。
-    // 闸门只数**真正占槽**的 run:'queued' 的纯等待项(心跳排在忙会话的队列里等派发)
-    // 不消耗 agent 子进程 / MCP 注册 / token,让它们占配额等于让一个卡住的会话拖死
-    // 整个调度器(见 ScheduleRunPhase 注释的 2026-07-29 事故)。
     due.sort((a, b) => (a.nextFireAt ?? 0) - (b.nextFireAt ?? 0));
-    const slots = Math.max(0, this.maxConcurrentRuns - this.countSlotsInUse());
-    const toFire = due.slice(0, slots);
-    const gatedSchedules = due.slice(slots);
+    let remainingExecSlots = Math.max(0, this.effectiveMaxConcurrentRuns() - this.countSlotsInUse());
+    let remainingPrecheckSlots = Math.max(0, this.maxConcurrentPrechecks - this.countPrechecksInUse());
+    const toFire: Schedule[] = [];
+    const gatedSchedules: Schedule[] = [];
+    const pendingScheduleIds = new Set([...this.inflightAttempts.values()].map((attempt) => attempt.scheduleId));
+    for (const sch of due) {
+      if (pendingScheduleIds.has(sch.id)) continue;
+      const precheck = this.usesPrecheckPool(sch);
+      if ((precheck ? remainingPrecheckSlots : remainingExecSlots) <= 0) {
+        gatedSchedules.push(sch);
+        continue;
+      }
+      const plannedFireAt = sch.nextFireAt!;
+      if (this.canTick?.({ scheduleId: sch.id, plannedFireAt, lateMs: Math.max(0, this.clock.now() - plannedFireAt) }) === false) continue;
+      if (precheck) remainingPrecheckSlots -= 1;
+      else remainingExecSlots -= 1;
+      toFire.push(sch);
+    }
     const gated = gatedSchedules.length;
     for (const sch of toFire) {
-      // Synchronous removal prevents another concurrent tick from picking the same one.
       this.activeSchedules.delete(sch.id);
     }
-    // 调用 async fireOne 会在返回 promise 前同步登记 attempt；先构造 promises 再记 gate
-    // 日志，日志里的 inFlightRuns 就同时包含本 tick 刚占槽的 run，不再出现 0/1 却 gated。
     const firePromises = toFire.map((schedule) => this.fireOne(schedule, tickHandle));
     this.syncWaitingSchedules(gatedSchedules);
-    if (gated > 0 && now - this.lastGateLogAt >= GATE_LOG_THROTTLE_MS) {
-      this.lastGateLogAt = now;
-      this.logger?.info?.('scheduler: concurrency gate holding due fires', {
-        schedulerInstanceId: this.schedulerInstanceId,
-        processId: this.processId,
-        inFlight: this.inflightAttempts.size,
-        slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
-        inFlightRuns: this.describeInflightRuns(now),
-        gatedSchedules: gatedSchedules.map((schedule) => ({
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          waitingMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
-        })),
-      });
+    if (gated > 0) {
+      this.logConcurrencyGateHolding(gatedSchedules);
+    } else {
+      this.resetGateLogState();
     }
     if (firePromises.length === 0) return;
     await Promise.all(firePromises);
   }
 
-  /** Deadline expiry never aborts an already running turn. Match the persisted
-   * snapshot so another instance extending the deadline wins over this scan. */
-  private async expireSchedule(schedule: Schedule, now: number): Promise<boolean> {
-    if (!hasExpired(schedule, now)) return false;
+  private resetGateLogState(options?: { resetThrottle?: boolean }): void {
+    this.lastGateLogSignature = null;
+    this.gateLogSuppressedCount = 0;
+    this.lastGateLogSuppressedAt = null;
+    if (options?.resetThrottle) {
+      this.lastGateLogAt = null;
+    }
+  }
+
+  private buildGateLogSignature(gatedSchedules: readonly Schedule[]): string {
+    const inFlight = [...this.inflightAttempts.values()]
+      .map((attempt) => [attempt.runId, attempt.phase] as const)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const gated = gatedSchedules.map((schedule) => schedule.id).sort();
+    return JSON.stringify([inFlight, gated]);
+  }
+
+  private logConcurrencyGateHolding(gatedSchedules: readonly Schedule[]): void {
+    if (!this.logger?.info) return;
+    const now = this.clock.now();
+    const clockSteppedBack = this.lastGateLogAt !== null && now < this.lastGateLogAt;
+    const elapsedMs =
+      this.lastGateLogAt === null || clockSteppedBack
+        ? Number.POSITIVE_INFINITY
+        : now - this.lastGateLogAt;
+    if (elapsedMs < GATE_LOG_THROTTLE_MS) return;
+
+    const signature = this.buildGateLogSignature(gatedSchedules);
+    const unchanged = !clockSteppedBack && this.lastGateLogSignature === signature;
+    if (unchanged && elapsedMs < GATE_LOG_HEARTBEAT_MS) {
+      if (this.lastGateLogSuppressedAt !== null && now < this.lastGateLogSuppressedAt) {
+        this.lastGateLogSuppressedAt = now;
+      } else if (
+        this.lastGateLogSuppressedAt === null ||
+        now - this.lastGateLogSuppressedAt >= GATE_LOG_THROTTLE_MS
+      ) {
+        this.gateLogSuppressedCount += 1;
+        this.lastGateLogSuppressedAt = now;
+      }
+      return;
+    }
+
+    const suppressedCount = this.gateLogSuppressedCount;
+    this.lastGateLogAt = now;
+    this.lastGateLogSignature = signature;
+    this.gateLogSuppressedCount = 0;
+    this.lastGateLogSuppressedAt = now;
+    this.logger.info('scheduler: concurrency gate holding due fires', {
+      schedulerInstanceId: this.schedulerInstanceId,
+      processId: this.processId,
+      inFlight: this.inflightAttempts.size,
+      slotsInUse: this.countSlotsInUse(),
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
+      prechecksInUse: this.countPrechecksInUse(),
+      maxConcurrentPrechecks: this.maxConcurrentPrechecks,
+      inFlightRuns: this.describeInflightRuns(now),
+      gatedSchedules: gatedSchedules.map((schedule) => ({
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        waitingMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
+      })),
+      ...(suppressedCount > 0 ? { suppressedCount } : {}),
+    });
+  }
+
+  private async runPreGatePhase(
+    phase: string,
+    deadline: number,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const remaining = preGateRemaining(deadline);
+    if (remaining <= 0) {
+      this.logPreGateTimeout(phase);
+      return;
+    }
     try {
-      const updated = await this.storage.update(schedule.id, {
+      await withStorageTimeout(work(), remaining, phase);
+    } catch (err) {
+      if (err instanceof StorageAwaitTimeoutError) {
+        this.logPreGateTimeout(phase);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  private logPreGateTimeout(phase: string): void {
+    const now = this.clock.now();
+    if (now - this.lastPreGateTimeoutLogAt < PRE_GATE_TIMEOUT_LOG_THROTTLE_MS) return;
+    this.lastPreGateTimeoutLogAt = now;
+    this.logger?.warn?.(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      {
+        schedulerInstanceId: this.schedulerInstanceId,
+        processId: this.processId,
+        phase,
+        timeoutMs: this.preGateStorageTimeoutMs,
+      },
+    );
+  }
+
+  private logExpireWriteBackoff(scheduleId: string, outstanding: number): void {
+    const now = this.clock.now();
+    if (now - this.lastExpireWriteBackoffLogAt < PRE_GATE_TIMEOUT_LOG_THROTTLE_MS) return;
+    this.lastExpireWriteBackoffLogAt = now;
+    this.logger?.warn?.(
+      'scheduler: expiry write retry capped — the write channel looks wedged',
+      {
+        schedulerInstanceId: this.schedulerInstanceId,
+        processId: this.processId,
+        scheduleId,
+        outstanding,
+        cap: MAX_OUTSTANDING_STORAGE_REQUESTS,
+      },
+    );
+  }
+
+  private async expireSchedule(
+    schedule: Schedule,
+    now: number,
+    preGateDeadline?: number,
+    storage: ScheduleRowStorage = this.storage,
+  ): Promise<boolean> {
+    if (!hasExpired(schedule, now)) return false;
+    const pendingWrite = this.pendingExpireWrites.get(schedule.id);
+    if (pendingWrite && pendingWrite.version >= schedule.updatedAt) return true;
+    if (preGateDeadline !== undefined && preGateRemaining(preGateDeadline) <= 0) {
+      this.logPreGateTimeout('expireSchedule');
+      return true;
+    }
+    const budget = Math.max(1, preGateRemaining(
+      preGateDeadline ?? Date.now() + this.preGateStorageTimeoutMs,
+    ));
+    if (!this.mayIssueStorageRequest(expireWriteKey(schedule.id))) return true;
+    let updatePromise: Promise<Schedule | null> | undefined;
+    let fallbackRead: Promise<Schedule | null> | undefined;
+    const generation = this.lifecycleGeneration;
+    try {
+      updatePromise = storage.update(schedule.id, {
         status: 'expired', nextFireAt: undefined,
       }, schedule);
-      const current = updated ?? await this.storage.get(schedule.id);
-      if (current) this.refreshAutomaticDispatchSchedules(current);
-      if (current?.status === 'active') this.activeSchedules.set(current.id, current);
-      else this.activeSchedules.delete(schedule.id);
-      if (updated) this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.trackPendingExpireWrite(schedule.id, schedule.updatedAt, updatePromise);
+      const updated = await withStorageTimeout(updatePromise, budget, 'expireSchedule');
+      if (generation !== this.lifecycleGeneration) return true;
+      let current: Schedule | null;
+      if (updated) {
+        current = updated;
+      } else {
+        fallbackRead = this.getExpiryFallbackRead(schedule.id, storage);
+        current = await withStorageTimeout(
+          fallbackRead,
+          Math.max(1, preGateRemaining(
+            preGateDeadline ?? Date.now() + this.preGateStorageTimeoutMs,
+          )),
+          'expireSchedule',
+        );
+        if (generation !== this.lifecycleGeneration) return true;
+      }
+      if (current) {
+        if (this.isSupersededSnapshot(current)) return true;
+        this.refreshAutomaticDispatchSchedules(current);
+        if (current.status === 'active') this.activeSchedules.set(current.id, current);
+        else {
+          this.activeSchedules.delete(schedule.id);
+          if (this.consecutiveDeferrals.delete(schedule.id)) this.emitRuntimeState();
+        }
+      } else {
+        this.activeSchedules.delete(schedule.id);
+        if (this.consecutiveDeferrals.delete(schedule.id)) this.emitRuntimeState();
+      }
+      if (updated) this.emitScheduleChanged(schedule.id, updated);
     } catch (err) {
-      // Keep it available for persistence retry, but never dispatch past deadline.
+      if (err instanceof StorageAwaitTimeoutError) {
+        this.logPreGateTimeout(err.phase);
+        if (updatePromise) this.armExpireLateApply(schedule.id, updatePromise, generation, storage, fallbackRead);
+        return true;
+      }
       this.activeSchedules.set(schedule.id, schedule);
       this.logger?.warn?.('scheduler: could not persist deadline expiry', { scheduleId: schedule.id, error: String(err) });
     }
     return true;
+  }
+
+  private armExpireLateApply(
+    scheduleId: string,
+    update: Promise<Schedule | null>,
+    generation: number,
+    storage: ScheduleRowStorage,
+    fallbackRead?: Promise<Schedule | null>,
+  ): void {
+    void update.then(
+      (late) => {
+        if (generation !== this.lifecycleGeneration) return;
+        if (late) {
+          if (this.isStaleExpireResult(late)) return;
+          this.refreshAutomaticDispatchSchedules(late);
+          if (late.status === 'active') this.activeSchedules.set(late.id, late);
+          else {
+            this.activeSchedules.delete(late.id);
+            if (this.consecutiveDeferrals.delete(late.id)) this.emitRuntimeState();
+          }
+          this.emitScheduleChanged(late.id, late);
+          return;
+        }
+        const read = fallbackRead ?? this.getExpiryFallbackRead(scheduleId, storage);
+        void read.then(
+          (current) => {
+            if (generation !== this.lifecycleGeneration) return;
+            if (!current) return;
+            if (this.isSupersededSnapshot(current)) return;
+            this.refreshAutomaticDispatchSchedules(current);
+            if (current.status === 'active') this.activeSchedules.set(current.id, current);
+            else {
+              this.activeSchedules.delete(current.id);
+              if (this.consecutiveDeferrals.delete(current.id)) this.emitRuntimeState();
+            }
+          },
+          () => undefined,
+        );
+      },
+      () => undefined,
+    );
+  }
+
+  private getExpiryFallbackRead(scheduleId: string, storage: ScheduleRowStorage): Promise<Schedule | null> {
+    const existing = this.pendingExpireReads.get(scheduleId);
+    if (existing && existing.generation >= this.listActiveGeneration) return existing.read;
+    if (
+      existing &&
+      !this.mayIssueStorageRequest(expiryReadKey(scheduleId))
+    ) {
+      return existing.read;
+    }
+    const read = storage.get(scheduleId);
+    this.pendingExpireReads.set(scheduleId, { read, generation: this.listActiveGeneration });
+    this.trackOutstandingRequest(expiryReadKey(scheduleId), read);
+    const clear = () => {
+      const current = this.pendingExpireReads.get(scheduleId);
+      if (current?.read === read) this.pendingExpireReads.delete(scheduleId);
+    };
+    void read.then(clear, clear);
+    return read;
+  }
+
+  private getGuardFallbackRead(scheduleId: string): Promise<Schedule | null> {
+    const existing = this.inFlightGuardReads.get(scheduleId);
+    if (existing && existing.generation >= this.listActiveGeneration) return existing.read;
+    if (
+      existing &&
+      !this.mayIssueStorageRequest(guardReadKey(scheduleId))
+    ) {
+      return existing.read;
+    }
+    const read = this.storage.get(scheduleId);
+    this.guardReadIssueTokens.set(scheduleId, {});
+    this.inFlightGuardReads.set(scheduleId, { read, generation: this.listActiveGeneration });
+    this.trackOutstandingRequest(guardReadKey(scheduleId), read);
+    const clear = () => {
+      const current = this.inFlightGuardReads.get(scheduleId);
+      if (current?.read === read) this.inFlightGuardReads.delete(scheduleId);
+    };
+    void read.then(clear, clear);
+    return read;
+  }
+
+  private armGuardLateApply(runId: string, previous: Schedule, read: Promise<Schedule | null>): void {
+    const token = this.guardReadIssueTokens.get(previous.id);
+    void read.then(
+      (value) => {
+        if (!value) return;
+        if (this.guardReadIssueTokens.get(previous.id) !== token) return;
+        if (this.automaticDispatchSchedules.get(runId) !== previous) return;
+        if (this.isSupersededSnapshot(value)) return;
+        this.automaticDispatchSchedules.set(runId, value);
+      },
+      () => undefined,
+    );
+  }
+
+  private isStaleExpireResult(late: Schedule): boolean {
+    const cached = this.currentScheduleSnapshot(late.id);
+    if (!cached) return false;
+    if (cached.updatedAt > late.updatedAt) return true;
+    return cached.expireAt !== late.expireAt;
+  }
+
+  private currentScheduleSnapshot(scheduleId: string): Schedule | undefined {
+    const cached = this.activeSchedules.get(scheduleId);
+    let newest = cached;
+    for (const snapshot of this.automaticDispatchSchedules.values()) {
+      if (snapshot.id !== scheduleId) continue;
+      if (!newest || snapshot.updatedAt > newest.updatedAt) newest = snapshot;
+    }
+    return newest;
+  }
+
+  private isSupersededSnapshot(current: Schedule): boolean {
+    const cached = this.currentScheduleSnapshot(current.id);
+    return Boolean(cached && current.updatedAt < cached.updatedAt);
+  }
+
+  private outstandingRequestCount(key: string): number {
+    return this.outstandingRequests.get(key)?.size ?? 0;
+  }
+
+  private trackOutstandingRequest(key: string, request: Promise<unknown>): boolean {
+    if (this.outstandingRequestCount(key) >= MAX_OUTSTANDING_STORAGE_REQUESTS) return false;
+    const token = { issuedAt: this.clock.now() };
+    const live = this.outstandingRequests.get(key) ?? new Set<{ issuedAt: number }>();
+    live.add(token);
+    this.outstandingRequests.set(key, live);
+    const clear = () => {
+      const current = this.outstandingRequests.get(key);
+      if (current?.has(token)) {
+        current.delete(token);
+        if (current.size === 0) this.outstandingRequests.delete(key);
+      } else {
+        const orphans = this.outstandingOrphans.get(key);
+        if (!orphans?.has(token)) return;
+        orphans.delete(token);
+        if (orphans.size === 0) this.outstandingOrphans.delete(key);
+      }
+      this.lastStorageResponseAt = this.clock.now();
+      this.outstandingProbes.delete(key);
+    };
+    void request.then(clear, clear);
+    return true;
+  }
+
+  private mayIssueStorageRequest(key: string): boolean {
+    const live = this.outstandingRequests.get(key);
+    if ((live?.size ?? 0) < MAX_OUTSTANDING_STORAGE_REQUESTS) return true;
+    const oldest = live?.values().next().value;
+    if (!oldest) return true;
+    const now = this.clock.now();
+    if (now - oldest.issuedAt < OUTSTANDING_REQUEST_ORPHAN_MS) return false;
+    const probe = this.outstandingProbes.get(key);
+    if (probe && now < probe.nextProbeAt) return false;
+    if ((this.outstandingOrphans.get(key)?.size ?? 0) >= MAX_OUTSTANDING_PROBES) return false;
+    if (this.lastStorageResponseAt === 0 || now - this.lastStorageResponseAt > OUTSTANDING_PROBE_MAX_MS) {
+      return false;
+    }
+    const backoffMs = probe?.backoffMs ?? OUTSTANDING_PROBE_BASE_MS;
+    this.outstandingProbes.set(key, {
+      nextProbeAt: now + backoffMs,
+      backoffMs: Math.min(backoffMs * 2, OUTSTANDING_PROBE_MAX_MS),
+    });
+    live.delete(oldest);
+    if (live.size === 0) this.outstandingRequests.delete(key);
+    const orphans = this.outstandingOrphans.get(key) ?? new Set<{ issuedAt: number }>();
+    orphans.add(oldest);
+    this.outstandingOrphans.set(key, orphans);
+    this.logger?.warn?.('scheduler: capped storage path probed for recovery', {
+      key,
+      oldestAgeMs: now - oldest.issuedAt,
+      cap: MAX_OUTSTANDING_STORAGE_REQUESTS,
+      orphans: orphans.size,
+    });
+    return true;
+  }
+
+  private trackPendingExpireWrite(
+    scheduleId: string,
+    version: number,
+    update: Promise<Schedule | null>,
+  ): void {
+    this.pendingExpireWrites.set(scheduleId, { version, update });
+    this.trackOutstandingRequest(expireWriteKey(scheduleId), update);
+    const clear = () => {
+      const tracked = this.pendingExpireWrites.get(scheduleId);
+      if (tracked && tracked.update === update) this.pendingExpireWrites.delete(scheduleId);
+    };
+    void update.then(clear, clear);
   }
 
   private refreshAutomaticDispatchSchedules(schedule: Schedule): void {
@@ -862,7 +1349,6 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /** 并发登记包装:同步注册/释放让 tick 的槽位计算无超发窗口(见字段注释)。 */
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
     if (this.tickHandle !== tickHandle) return;
     const runId = this.generateId();
@@ -875,8 +1361,11 @@ export class Scheduler extends EventEmitter {
       executionMode: schedule.executionMode ?? 'agent',
       slotWaitMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
       phase: 'claiming',
+      scheduleAttributed: true,
+      ...(schedule.targetSessionId ? { targetSessionId: schedule.targetSessionId } : {}),
+      ...(schedule.workingDir ? { workingDir: schedule.workingDir } : {}),
+      ...(this.usesPrecheckPool(schedule) ? { precheckOnly: true } : {}),
     });
-    // Track edits across claim/persistence awaits, before runner.fire exists.
     this.automaticDispatchSchedules.set(runId, schedule);
     try {
       await this.fireOneInner(schedule, runId, this.captureFireContext?.());
@@ -887,21 +1376,14 @@ export class Scheduler extends EventEmitter {
   }
 
   private async fireOneInner(schedule: Schedule, runId: string, assertFireContext?: () => void): Promise<void> {
-    // 跨进程互斥:先在 DB 对这次触发做原子认领(CAS:nextFireAt 必须仍等于本进程
-    // 内存里看到的值)。dev / release 双开共用同一 DB 时两边引擎会同时判定"到点
-    // 了",只有认领成功的一方真正执行;失败方刷新内存副本后放弃,保证同一次到点
-    // 只跑一次。认领把 nextFireAt 置空(运行期间无下次排期),结束时按 recurring
-    // 语义重排;若进程运行中途崩溃,任一实例下次 start() 的归一会重新排期。
-    // ⚠️ 已知窄窗口:空 nextFireAt 同时承担"in-flight 认领"和"崩溃残留"两种语义,
-    // start() 归一无法区分——另一实例在本实例长 run 期间启动,会把认领标记重排回
-    // 可触发时间,该任务可能被并发跑一次。根治需给认领加租约字段(claim owner +
-    // 心跳续期,follow-up);过渡期双开场景建议其中一端开 passive 模式让位。
+    const plannedFireAt = schedule.nextFireAt;
+    const scheduledIntervalMs = schedule.intervalMs;
     if (schedule.nextFireAt !== undefined) {
       let claimed: Schedule | null;
       try {
-        claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt);
+        const expectedUpdatedAt = this.canManageAutomaticSchedule ? schedule.updatedAt : undefined;
+        claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt);
       } catch (err) {
-        // DB 竞争(如另一进程持写锁)拿不到结论 → 原样放回内存,下个 tick 重试。
         this.logger?.warn?.('scheduler: claimDueFire errored, retry next tick', {
           scheduleId: schedule.id,
           error: String(err),
@@ -910,7 +1392,6 @@ export class Scheduler extends EventEmitter {
         return;
       }
       if (!claimed) {
-        // 被另一实例抢先(或任务已被改期/暂停/删除)。刷新内存副本跟上 DB 真值。
         const fresh = await this.storage.get(schedule.id);
         if (fresh && fresh.status === 'active') this.activeSchedules.set(fresh.id, fresh);
         else this.activeSchedules.delete(schedule.id);
@@ -924,11 +1405,6 @@ export class Scheduler extends EventEmitter {
       }
       schedule = claimed;
       if (await this.expireSchedule(schedule, this.clock.now())) return;
-      // The CAS protects the fire time, not the rest of the row. Another
-      // instance can therefore change cron metadata while retaining the same
-      // nextFireAt and still return its new row here. Validate the claimed
-      // source of truth before creating a run so that 30-second cache windows
-      // cannot execute a newly malformed schedule once.
       try {
         computeNextFireAt(schedule, this.clock.now());
         this.invalidScheduleIds.delete(schedule.id);
@@ -941,14 +1417,16 @@ export class Scheduler extends EventEmitter {
         return;
       }
     }
-    this.updateInflightAttempt(runId, 'persisting');
+    this.updateInflightAttempt(runId, 'persisting', schedule);
     const firedAt = this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
       scheduleId: schedule.id,
       firedAt,
+      ...(schedule.prTrigger || schedulePrTriggers(schedule).length > 0
+        ? { triggerSource: 'pr-check' as const }
+        : {}),
       status: 'running',
-      // Script 不产生 agent token，零费用是确定值；agent 费用在 turn done 后异步归因。
       costAttribution: schedule.executionMode === 'script' ? 'zero' : 'unavailable',
       heartbeatAt: firedAt,
     };
@@ -958,10 +1436,6 @@ export class Scheduler extends EventEmitter {
       this.logger?.error?.('insertRun failed', err);
       return;
     }
-    // stop() 竞态守卫(codex review P1):前置 await(claimDueFire/insertRun)期间
-    // stop() 会清掉 attempt,且此时还没有 controller 可 abort 本 continuation。恢复后
-    // attempt 已不在账就不得再登记 controller/索引——悬挂登记会让停机后同实例的每次
-    // begin 都被不变量断言拦下。尚未派发的运行没有可恢复的 user turn，取消即可。
     if (!this.inflightAttempts.has(runId)) {
       if (!this.consumeAbandonedRun(runId)) {
         await this.storage.updateRun(runId, {
@@ -992,27 +1466,82 @@ export class Scheduler extends EventEmitter {
     let sessionId: string | undefined;
     let resultText: string | undefined;
     let runError: string | undefined;
+    let queueInterrupted = false;
     let deferred = false;
     let deferRetryMs: number | undefined;
+    let deferReason: string | undefined;
     let skipped = false;
-    // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
+    let nextCheckAt: number | undefined;
+    let preRunCheckSucceeded = false;
     let knownSessionId: string | undefined;
-    this.updateInflightAttempt(runId, 'running');
+    let persistentBackoffMs: number | undefined;
+    let lastNonHostPersistedHookResult: PreRunHookRunResult | undefined;
+    const expectedScheduleRevision = schedule.scheduleRevision;
+    const expectedUpdatedAt = schedule.updatedAt;
+    const persistentResetGenAtStart = this.currentPersistentPrecheckGeneration(schedule.id);
+    const enterPrecheck = this.usesPrecheckPool(schedule);
+    if (enterPrecheck) {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt && !attempt.precheckOnly) {
+        if (!this.hasFreePrecheckSlot()) {
+          deferred = true;
+          deferRetryMs = 15_000;
+          deferReason = 'concurrency-gate';
+        }
+        attempt.precheckOnly = true;
+      }
+      this.updateInflightAttempt(runId, 'precheck');
+    } else {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt?.precheckOnly) {
+        if (!this.tryPromotePrecheckToRunning(runId)) {
+          deferred = true;
+          deferRetryMs = 15_000;
+          deferReason = 'concurrency-gate';
+        }
+      } else {
+        this.updateInflightAttempt(runId, 'running');
+      }
+    }
     const assertAgentContext = schedule.executionMode === 'script' ? undefined : assertFireContext;
     try {
+      if (!deferred) {
       assertAgentContext?.();
       if (schedule.targetSessionId) {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (this.isRunFenced({ targetSessionId: schedule.targetSessionId, workingDir: schedule.workingDir })) {
+        deferred = true;
+        deferRetryMs = 5_000;
+        deferReason = WORKTREE_HIBERNATING_DEFER_REASON;
+      } else {
       const result = await this.runner.fire(schedule, {
+        timed: true,
         runId,
         firedAt,
         assertFireContext: assertAgentContext,
         signal: controller.signal,
         canDispatch: () => !hasExpired(this.automaticDispatchSchedules.get(runId) ?? schedule, this.clock.now()),
         onSessionBound: this.buildOnSessionBound(schedule.id, runId),
-        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(runId),
+        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(
+          schedule.id,
+          runId,
+          firedAt,
+          'automatic',
+          persistentResetGenAtStart,
+          (hook, meta) => {
+            preRunCheckSucceeded = hook.checkSucceeded === true;
+            if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
+            if (hook.automationHost?.hostOnly !== true) {
+              lastNonHostPersistedHookResult = meta.persistedResult;
+              if (meta.persistentBackoffMs !== undefined) {
+                persistentBackoffMs = meta.persistentBackoffMs;
+              }
+            }
+          },
+        ),
+        acquireExecutionSlot: this.buildAcquireExecutionSlot(runId),
         onTurnActive: this.buildOnTurnActive(runId),
         createChildRun: this.buildCreateChildRun(schedule.id, firedAt),
         onQueueWaitStart: this.buildOnQueueWaitStart(runId),
@@ -1024,9 +1553,15 @@ export class Scheduler extends EventEmitter {
       resultText = result.resultText;
       deferred = result.deferred ?? false;
       deferRetryMs = result.deferRetryMs;
+      deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
+      if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
+      }
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
+      queueInterrupted = err instanceof ScheduleQueueInterruptedError;
       this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, sessionId, schedule.targetSessionId);
@@ -1034,29 +1569,17 @@ export class Scheduler extends EventEmitter {
       this.updateInflightAttempt(runId, 'finalizing');
     }
 
-    // 卡死守卫已经强制收口过这条 run(槽位收回、run 落 failed、schedule 重排)。
-    // 迟到的 settle 不能再写任何东西,否则会把用户已看到的失败覆写回 success
-    // 并二次重排 nextFireAt。
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
+      this.quietFailedRuns.delete(runId);
       return;
     }
 
-    // 如果是被 delete/pause 主动 abort 的,把 run 标 'aborted' 而非 'failed' —— 让 UI
-    // 用 RunHistoryCard 渲染时能区分"用户中断"和"agent 自爆"。判定见 wasRunAborted。
-    const wasAborted = this.wasRunAborted(schedule, controller.signal, runError);
-    // 守卫 abort 与用户 abort 的收口语义相反(见 wasStallAborted):必须在写 run 行与
-    // 决定是否重排之前把两者分开。
+    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
     const stallAborted = this.wasStallAborted(runId);
 
-    // Mark the run row (schedule_runs table). The schedule row update below is a SEPARATE
-    // table — do not collapse the two storage.update calls.
     const finishedAt = this.clock.now();
 
-    // 顺延(目标 session 正忙 / 活跃礼让):本轮没真跑。撤销预插的 running run
-    // (不留可见记录)、不 emit completed/failed(不亮红点不通知)、不写 lastFiredAt
-    // (没真跑)。只把 nextFireAt 前移 deferRetryMs 后重试 —— 必须前移,否则
-    // nextFireAt<=now 会让下个 tick 立刻再触发,变忙循环。被 abort 时让 abort 优先。
     if (deferred && !wasAborted) {
       try {
         await this.storage.deleteRun(runId);
@@ -1064,34 +1587,36 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
       this.silencedRuns.delete(runId);
-      const retryAt = finishedAt + (deferRetryMs ?? 60_000);
+      this.quietFailedRuns.delete(runId);
+      const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
+      const retryAt = finishedAt + deferral.retryMs;
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, retryAt),
+        ...(deferReason !== TASK_MOVING_DEFER_REASON || (plannedFireAt !== undefined &&
+          current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual)
+          ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
       }));
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
       } else this.activeSchedules.delete(schedule.id);
-      // 'deferred' 配对先前的 'fired',让 UI 清掉 ephemeral running 态(不留可见 run);
-      // 'changed' 让列表 revalidate 新的 nextFireAt。
-      this.emitEvent({ type: 'deferred', scheduleId: schedule.id, runId });
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.emitEvent({
+        type: 'deferred',
+        scheduleId: schedule.id,
+        runId,
+        ...(deferReason ? { deferReason } : {}),
+        consecutiveDeferrals: deferral.count,
+      });
+      this.emitScheduleChanged(schedule.id, updated?.status === 'expired' ? updated : undefined);
       return;
     }
+    if (!controller.signal.aborted || stallAborted) {
+      this.consecutiveDeferrals.delete(schedule.id);
+    }
 
-    // 整段"写 run 行 + 广播终态"包在 try 里:任何一次 storage.updateRun 抛存储瞬时错误
-    // 都不能把下面的 schedule 重排一起吞掉 —— claimDueFire 已清空 nextFireAt,异常直接
-    // 冒泡会让这条活跃的 recurring 任务静默停摆到进程重启(review #944 第九轮 P1)。
-    // run 行本身交给心跳过期后的僵尸清扫兜底(与 forceReleaseStalledRun 的落库失败分支
-    // 同款处置),这里只保证排期一定被恢复。
+    let skippedPersisted = false;
     try {
       if (stallAborted) {
-        // 卡死守卫中断:run 记 'failed'(异常必须可见),且下方重排照常执行。
         const errorMsg = this.describeStallAbort(runError);
-        // finally 而不是顺序执行:落库抛存储瞬时错误时,控制流会直接跳到外层 catch,
-        // 补发通知被整段跳过 —— 而"守卫在 setup 阶段就中断、runner 一条通知都没投过"
-        // 恰恰是最需要补发的场景,用户配了桌面/飞书通知却什么都收不到(第十八轮 P1)。
-        // 通知权认领与终态落库是两件独立的事,不能让前者依赖后者成功。
         try {
           await this.storage.updateRun(runId, {
             status: 'failed',
@@ -1101,12 +1626,6 @@ export class Scheduler extends EventEmitter {
           });
           this.emitFailed(schedule.id, runId, errorMsg, knownSessionId);
         } finally {
-          // 补发判据只看 runner 有没有真的投过**失败**通知(onRunnerNotified),不再用
-          // "有没有 runError"推断:守卫的 abort 可能落在前置检查 / 会话创建这类 setup
-          // await 上,runner 会在走到任何 notifier 调用之前抛错 —— 有 runError 却一条
-          // 通知都没发,旧判据会静默吞掉唯一的失败提醒(review #944 第五轮 P1)。
-          // runner 无错返回时它投的是**成功**通知,与本轮记为 failed 矛盾,照样要补
-          // (第三轮已确立)。
           if (this.needsForcedFailureNotification(runId)) {
             void this.notifyForcedFailure(schedule.id, runId, errorMsg);
           }
@@ -1115,25 +1634,24 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(runId, {
           status: 'aborted',
           finishedAt,
-          errorMsg: 'cancelled by user (schedule deleted or paused)',
-          // 系统/用户主动收口,不是要处理的失败;生而已读,侧栏不涂红。
+          errorMsg: queueInterrupted && !controller.signal.aborted
+            ? runError
+            : 'cancelled by user (schedule deleted or paused)',
           readAt: finishedAt,
           ...(knownSessionId ? { sessionId: knownSessionId } : {}),
         });
         this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
       } else if (runError !== undefined) {
+        const quietFailure = this.quietFailedRuns.has(runId);
         await this.storage.updateRun(runId, {
           status: 'failed',
           finishedAt,
           errorMsg: runError,
+          ...(quietFailure ? { readAt: finishedAt } : {}),
           ...(knownSessionId ? { sessionId: knownSessionId } : {}),
         });
-        this.emitFailed(schedule.id, runId, runError, knownSessionId);
+        this.emitFailed(schedule.id, runId, runError, knownSessionId, quietFailure);
       } else if (skipped) {
-        // 前置检查拦截(preRunHook exit 2):run 记录保留为 'skipped'(与 deferred 的
-        // "撤销不留痕"不同——跳过是本轮的最终结果,用户要能在历史里看到"这几轮是
-        // hook 拦的",与"调度器坏了"区分)。生而已读(readAt),不通知不亮红点;
-        // sessionId: 跳过时为空(不再创建留痕会话)。schedule 行照常走下方重排逻辑。
         await this.storage.updateRun(runId, {
           status: 'skipped',
           sessionId: sessionId || undefined,
@@ -1142,15 +1660,9 @@ export class Scheduler extends EventEmitter {
           resultText,
           readAt: finishedAt,
         });
-        this.emitEvent({ type: 'skipped', scheduleId: schedule.id, runId, sessionId: sessionId ?? '' });
+        skippedPersisted = true;
       } else {
-        // No error path: runner resolved. sessionId is whatever runner returned (string per
-        // FireResult contract); empty string is still treated as success — runner is responsible
-        // for throwing if it has no session to report.
         const finalSessionId = sessionId ?? '';
-        // 静默 run(agent 经 silenceInflightRuns 声明"本轮无需关注"):落库时直接
-        // 置 readAt(生而已读)→ 小红点计算(!readAt && 终态)天然排除,运行历史
-        // 仍完整保留。仅 success 生效;failed/aborted 保留未读(异常必须可见)。
         await this.storage.updateRun(runId, {
           status: 'success',
           sessionId: finalSessionId,
@@ -1158,6 +1670,7 @@ export class Scheduler extends EventEmitter {
           resultText,
           ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
         });
+        this.schedulesWithKnownCleanCheck.add(schedule.id);
         this.emitEvent({
           type: 'completed',
           scheduleId: schedule.id,
@@ -1179,23 +1692,74 @@ export class Scheduler extends EventEmitter {
       );
     }
     this.silencedRuns.delete(runId);
+    this.quietFailedRuns.delete(runId);
 
-    // Aborted 路径不更新 schedule 行 —— schedule 大概率已被 delete(行已不存在,update
-    // 是 no-op)或 pause(status='paused',activeSchedules 已被摘出)。重排 nextFireAt
-    // 会引入幽灵下次触发,resume 时 resume() 自己会重算,这里跳过最干净。
-    //
-    // **例外:守卫 abort**。此时 schedule 既没被删也没被停,只是这一轮卡死了;
-    // claimDueFire 已清空 nextFireAt,必须往下走重排,否则任务永久停摆(review P1)。
-    if (wasAborted && !stallAborted) {
-      return;
+    const replanInterruptedQueue = queueInterrupted && !controller.signal.aborted;
+    if (wasAborted && !stallAborted && !replanInterruptedQueue) return;
+
+    const finish = () =>
+      this.finishRunSchedule(
+        schedule,
+        runId,
+        firedAt,
+        finishedAt,
+        'automatic',
+        undefined,
+        plannedFireAt,
+        scheduledIntervalMs,
+        replanInterruptedQueue && !stallAborted,
+        skipped ? nextCheckAt : undefined,
+        {
+          backoffMs: !wasAborted && !stallAborted && runError !== undefined ? persistentBackoffMs : undefined,
+          resetGenAtStart: persistentResetGenAtStart,
+          expectedScheduleRevision,
+          expectedUpdatedAt,
+          persistedHookResult: lastNonHostPersistedHookResult,
+        },
+      );
+    if (skippedPersisted) {
+      await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
+    } else {
+      const updated = await finish();
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
-
-    await this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic');
-    this.emitEvent({ type: 'changed', scheduleId: schedule.id });
   }
 
-  /** A scheduling patch is derived from a row snapshot. Re-read and recompute
-   * after a concurrent claim/edit/completion instead of overwriting it. */
+  private async finishSkippedRun(
+    schedule: Schedule,
+    runId: string,
+    sessionId: string,
+    preRunCheckSucceeded: boolean,
+    finish: () => Promise<Schedule | null>,
+  ): Promise<void> {
+    let updated: Schedule | null = null;
+    try {
+      updated = await finish();
+    } finally {
+      const recoversPotentialFailure =
+        preRunCheckSucceeded && !this.schedulesWithKnownCleanCheck.has(schedule.id);
+      if (preRunCheckSucceeded) this.schedulesWithKnownCleanCheck.add(schedule.id);
+      this.emitEvent({
+        type: 'skipped',
+        scheduleId: schedule.id,
+        runId,
+        sessionId,
+        ...(updated
+          ? {
+              lastFiredAt: updated.lastFiredAt,
+              lastFinishedAt: updated.lastFinishedAt,
+              nextFireAt: updated.nextFireAt,
+            }
+          : {}),
+        ...(preRunCheckSucceeded ? { preRunCheckSucceeded: true } : {}),
+      });
+      const statusChanged = updated?.status !== schedule.status;
+      if (statusChanged || recoversPotentialFailure) {
+        this.emitScheduleChanged(schedule.id, statusChanged ? updated : undefined);
+      }
+    }
+  }
+
   private async updateSchedulingSnapshot(
     id: string,
     buildPatch: (current: Schedule) => Partial<Schedule>,
@@ -1210,87 +1774,282 @@ export class Scheduler extends EventEmitter {
 
   private async finishRunSchedule(
     schedule: Schedule,
+    runId: string,
     firedAt: number,
     finishedAt: number,
-    source: 'automatic' | 'run-now' | 'recovery',
-  ): Promise<void> {
-    // Update the schedule row (schedules table — different from schedule_runs above).
-    // lastFinishedAt 跟随终态写入：success/failed 都算"跑完了一次"，UI 列表
-    // "Last X ago" 用本字段，避免显示出 fired vs finished 间的间隙感。
-    //
-    // 重排前必须重读 DB 行：run 进行中 schedule 可能已被 update()（典型：任务内
-    // agent 调 schedule_update 自适应降档改 cron）。用 fire 时刻的快照重排会把
-    // 刚改好的新节奏覆盖回旧值。快照冲突后重新判定归属及 Once 消费状态。
-    const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
-      // runNow records its fire before dispatch; automatic fire records it on
-      // completion. Recovery must yield ownership to a recorded or newer fire.
+    source: 'automatic' | 'pr-watch' | 'run-now' | 'recovery',
+    watchTrigger?: ScheduleRunTrigger,
+    plannedFireAt?: number,
+    scheduledIntervalMs?: number,
+    interruptedAutomaticRun = false,
+    hintNextCheckAt?: number,
+    persistentBackoff?: {
+      backoffMs?: number;
+      resetGenAtStart: number;
+      expectedScheduleRevision?: number;
+      expectedUpdatedAt?: number;
+      persistedHookResult?: PreRunHookRunResult;
+      rearmIfBackedOff?: boolean;
+      hadInMemoryBackoffAtStart?: number;
+    },
+  ): Promise<Schedule | null> {
+    const validHintNextCheckAt =
+      typeof hintNextCheckAt === 'number' &&
+      Number.isFinite(hintNextCheckAt) &&
+      hintNextCheckAt > finishedAt
+        ? Math.min(Math.ceil(hintNextCheckAt), finishedAt + MAX_NEXT_CHECK_AHEAD_MS)
+        : undefined;
+    const getHint = (current: Schedule) => {
+      const hint = beforeDeadline(current, validHintNextCheckAt);
+      if (hint === undefined) return undefined;
+      const degraded = this.inflightAttempts.get(runId)?.degradedPrUrls;
+      if (degraded && schedulePrTriggers(current).some((trigger) =>
+        degraded === true || degraded.has(trigger.url.toLowerCase()))) {
+        return Math.min(hint, this.normalPrNextCheckAt(current, finishedAt));
+      }
+      return hint;
+    };
+    let rearmBackedOffNextFireAt: number | undefined;
+    if (
+      persistentBackoff?.rearmIfBackedOff &&
+      validHintNextCheckAt === undefined &&
+      this.currentPersistentPrecheckGeneration(schedule.id) === persistentBackoff.resetGenAtStart
+    ) {
+      const latest = await this.storage.get(schedule.id);
+      if (
+        latest &&
+        latest.status === 'active' &&
+        latest.recurring &&
+        !latest.manual &&
+        latest.nextFireAt !== undefined
+      ) {
+        const backedOff =
+          persistentBackoff.hadInMemoryBackoffAtStart === latest.nextFireAt ||
+          await this.ownsPersistedPersistentBackoff(schedule.id, latest.nextFireAt, runId);
+        if (backedOff) {
+          rearmBackedOffNextFireAt = latest.nextFireAt;
+        }
+      }
+    }
+    let appliedStretchedHint = false;
+    let appliedPersistentBackoffAt: number | undefined;
+    let updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+      appliedStretchedHint = false;
+      appliedPersistentBackoffAt = undefined;
+      const nextCheckAt = getHint(current);
+      if (interruptedAutomaticRun && (current.status !== 'active' || !current.recurring || current.manual ||
+          current.nextFireAt !== undefined)) return {};
       const ownsSchedule = source === 'automatic' || (source === 'recovery' &&
         !current.manual && (current.lastFiredAt === undefined || current.lastFiredAt < firedAt));
       const patch: Partial<Schedule> = { lastFinishedAt: finishedAt };
+      const persistentGuardMatches =
+        persistentBackoff !== undefined &&
+        this.currentPersistentPrecheckGeneration(schedule.id) === persistentBackoff.resetGenAtStart &&
+        (persistentBackoff.expectedScheduleRevision === undefined ||
+          current.scheduleRevision === persistentBackoff.expectedScheduleRevision) &&
+        (persistentBackoff.expectedUpdatedAt === undefined ||
+          current.updatedAt === persistentBackoff.expectedUpdatedAt);
       if (ownsSchedule) {
-        patch.lastFiredAt = firedAt;
+        patch.lastFiredAt = interruptedAutomaticRun
+          ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
+          : firedAt;
         if (current.recurring) {
-          patch.nextFireAt = beforeDeadline(current, current.intervalMs !== undefined
-            ? finishedAt + current.intervalMs
-            : nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone));
+          let nextAt: number;
+          if (nextCheckAt !== undefined) {
+            nextAt = nextCheckAt;
+            appliedStretchedHint = nextCheckAt === validHintNextCheckAt;
+          } else if (current.intervalMs !== undefined) {
+            const intervalMs = current.intervalMs;
+            const delayedByBacklog =
+              source === 'automatic' &&
+              plannedFireAt !== undefined &&
+              scheduledIntervalMs === intervalMs &&
+              firedAt - plannedFireAt >= OVERDUE_PHASE_PRESERVE_MS &&
+              finishedAt - firedAt < intervalMs / 2;
+            nextAt = delayedByBacklog
+              ? nextIntervalFire(
+                  current.createdAt <= finishedAt ? current.createdAt : plannedFireAt,
+                  intervalMs,
+                  finishedAt + Math.floor(intervalMs / 2),
+                )
+              : finishedAt + intervalMs;
+          } else {
+            nextAt = nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone);
+          }
+          if (
+            nextCheckAt === undefined &&
+            persistentGuardMatches &&
+            persistentBackoff?.backoffMs !== undefined
+          ) {
+            const backoffAt = Math.min(
+              finishedAt + persistentBackoff.backoffMs,
+              finishedAt + MAX_NEXT_CHECK_AHEAD_MS,
+            );
+            if (backoffAt > nextAt) {
+              nextAt = backoffAt;
+              appliedPersistentBackoffAt = beforeDeadline(current, nextAt);
+            }
+          }
+          patch.nextFireAt = beforeDeadline(current, nextAt);
         } else if (current.status !== 'paused') {
           patch.status = 'expired';
           patch.nextFireAt = undefined;
+        }
+      } else if (
+        source === 'pr-watch' &&
+        current.status === 'active' &&
+        current.recurring &&
+        !current.manual &&
+        current.nextFireAt !== undefined &&
+        sameSingleWatchedPr(current, watchTrigger)
+      ) {
+        if (nextCheckAt !== undefined) {
+          patch.nextFireAt = nextCheckAt;
+          appliedStretchedHint = nextCheckAt === validHintNextCheckAt;
+        } else if (current.intervalMs !== undefined) {
+          patch.nextFireAt = beforeDeadline(current, finishedAt + current.intervalMs);
+        } else if (current.nextFireAt <= finishedAt) {
+          patch.nextFireAt = beforeDeadline(
+            current,
+            nextCronOrMonthlyFire(current.cronExpr, finishedAt, current.timezone),
+          );
+        }
+      }
+      if (
+        !ownsSchedule &&
+        patch.nextFireAt === undefined &&
+        rearmBackedOffNextFireAt !== undefined &&
+        persistentGuardMatches &&
+        current.status === 'active' &&
+        current.recurring &&
+        !current.manual &&
+        current.nextFireAt === rearmBackedOffNextFireAt
+      ) {
+        const normalNextAt = this.normalPrNextCheckAt(current, finishedAt);
+        if (current.nextFireAt > normalNextAt) {
+          patch.nextFireAt = beforeDeadline(current, normalNextAt);
         }
       }
       if (current.status === 'expired' || (current.status === 'active' && hasExpired(current, finishedAt))) {
         patch.status = 'expired';
         patch.nextFireAt = undefined;
+        appliedStretchedHint = false;
+        appliedPersistentBackoffAt = undefined;
       }
       return patch;
     });
-    if (updated?.status === 'active') this.activeSchedules.set(updated.id, updated);
-    else this.activeSchedules.delete(schedule.id);
+    if (
+      appliedPersistentBackoffAt !== undefined &&
+      updated?.status === 'active' &&
+      updated.nextFireAt === appliedPersistentBackoffAt
+    ) {
+      const entry = this.persistentPrecheck.get(schedule.id);
+      if (
+        entry?.state &&
+        persistentBackoff &&
+        entry.generation === persistentBackoff.resetGenAtStart
+      ) {
+        entry.state.backoffUntil = appliedPersistentBackoffAt;
+      }
+      if (persistentBackoff?.persistedHookResult) {
+        await this.storage.updateRun(runId, {
+          preRunHookResult: {
+            ...persistentBackoff.persistedHookResult,
+            persistentBackoffUntil: appliedPersistentBackoffAt,
+          },
+        }).catch((err) => {
+          this.logger?.warn?.('persist persistentBackoffUntil failed', {
+            scheduleId: schedule.id,
+            runId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+    }
+    if (updated?.status === 'active') {
+      this.activeSchedules.set(updated.id, updated);
+      if (
+        appliedStretchedHint &&
+        validHintNextCheckAt !== undefined &&
+        updated.nextFireAt === validHintNextCheckAt &&
+        getHint(updated) !== validHintNextCheckAt
+      ) {
+        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+          if (
+            current.status !== 'active' ||
+            !current.recurring ||
+            current.manual ||
+            current.nextFireAt !== validHintNextCheckAt
+          ) {
+            return {};
+          }
+          const nextCheckAt = getHint(current);
+          return nextCheckAt !== undefined && nextCheckAt < validHintNextCheckAt
+            ? { nextFireAt: nextCheckAt }
+            : {};
+        });
+        if (updated?.status === 'active') this.activeSchedules.set(updated.id, updated);
+        else this.activeSchedules.delete(schedule.id);
+      }
+    } else this.activeSchedules.delete(schedule.id);
+    return updated;
   }
 
-  // Force-fire a schedule now.
-  // - lastFiredAt 也更新 —— "上次触发"语义包含手动 fire，UI 列表的 "Last X ago"
-  //   应该反映最近一次实际执行（cron / manual 均算）。
-  // - nextFireAt 不动 —— 手动触发不应改变下一次按 cron 排定的时间。
-  // - 副作用：recurring=false 的任务被手动 runNow 后 lastFiredAt 落地，
-  //   重启 app 时 computeNextFireAt 会返回 undefined → 不会再被 cron 触发。
-  //   这反而更贴合"Once"语义：用户手动跑过一次就视作用完。
-  // Internal callers with their own durable queue may own the deferred retry.
-  // This option is not exposed through schedule CRUD or public MCP arguments.
   async runNow(id: string, options?: RunNowOptions): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
-    // 手动触发不受并发闸门拦截(用户显式动作要即时响应),但计入 in-flight 占用,
-    // 会挤压后续自动触发的槽位。
     const runId = this.generateId();
-    // Webhook is automatic work, even though it shares the run-now execution path.
-    // Check and reserve synchronously: simultaneous arrivals cannot all pass one slot.
-    if (options?.webhook && (this.inflightByschedule.has(id)
-      || this.countSlotsInUse() >= this.maxConcurrentRuns)) return { runId, deferred: true };
+    const automaticRunNow = Boolean(
+      options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
+    );
+    const manualAdmissionBypass = !automaticRunNow && !options?.deferToCaller;
+    if (this.stopRequested) {
+      if (automaticRunNow) return { runId, deferred: true };
+      throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
+    }
+    const assertFireContext = this.captureFireContext?.();
+    let loaded: Schedule | undefined;
+    let precheckOnly = false;
+    if (automaticRunNow) {
+      const generation = this.lifecycleGeneration;
+      const current = await this.storage.get(id);
+      if (this.stopRequested || this.lifecycleGeneration !== generation || this.hasInflightAttemptForSchedule(id)) {
+        return { runId, deferred: true };
+      }
+      if (!current) throw new Error(`Schedule not found: ${id}`);
+      loaded = current;
+      precheckOnly = this.usesPrecheckPool(current);
+      if (precheckOnly ? !this.hasFreePrecheckSlot() : !this.hasFreeSlot()) return { runId, deferred: true };
+    }
     this.beginInflightAttempt({
       scheduleId: id,
       runId,
       source: 'run-now',
       phase: 'loading',
+      scheduleAttributed: loaded !== undefined,
+      ...(loaded?.targetSessionId ? { targetSessionId: loaded.targetSessionId } : {}),
+      ...(loaded?.workingDir ? { workingDir: loaded.workingDir } : {}),
+      ...(precheckOnly ? { precheckOnly: true } : {}),
+      ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
     });
     try {
-      return await this.runNowInner(id, runId, options);
+      return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded);
     } finally {
       this.finishInflightAttempt(runId);
     }
   }
 
-  /** Only an explicit user continuation can reclaim an interrupted run. */
   async resumeInterruptedRun(
     sessionId: string,
     runner: ScheduleRunner = this.runner,
+    expectedRunId?: string,
   ): Promise<{ completion: Promise<{ runId: string; deferred?: boolean }> } | null> {
     if (!this.storage.claimInterruptedRun || !this.started) return null;
     if (this.manualContinuations.has(sessionId)) {
       throw new Error('Interrupted scheduled run is already continuing');
     }
-    this.manualContinuations.add(sessionId);
+    this.manualContinuations.set(sessionId, null);
     try {
       const assertFireContext = this.captureFireContext?.();
-      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now());
+      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now(), expectedRunId);
       if (!run) {
         this.manualContinuations.delete(sessionId);
         return null;
@@ -1299,9 +2058,15 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
         throw new Error('scheduler stopped while resuming interrupted run');
       }
-      this.beginInflightAttempt({ scheduleId: run.scheduleId, runId: run.id, source: 'run-now', phase: 'loading' });
-      // The claim proved this original turn was already accepted before exit.
-      // Restore its ownership even while the new Continue waits to dispatch.
+      this.manualContinuations.set(sessionId, run.id);
+      this.beginInflightAttempt({
+        scheduleId: run.scheduleId,
+        runId: run.id,
+        source: 'run-now',
+        phase: 'loading',
+        scheduleAttributed: false,
+        targetSessionId: sessionId,
+      });
       this.buildOnTurnActive(run.id)(sessionId);
       const completion = this.runNowInner(run.scheduleId, run.id, undefined, run, runner, assertFireContext)
         .finally(() => {
@@ -1315,21 +2080,23 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.()): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
-    // The original turn's restored mapping is not acceptance of this Continue.
-    // One owner covers both engine setup and host/queue preparation failures.
+  private async runNowInner(id: string, runId: string, options?: RunNowOptions, recovery?: ScheduleRun, runner: ScheduleRunner = this.runner, assertFireContext = this.captureFireContext?.(), loaded?: Schedule | null): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     let continuationAccepted = false;
     try {
-    const schedule = await this.storage.get(id);
+    const schedule = loaded === undefined ? await this.storage.get(id) : loaded;
     if (!schedule || (schedule.source === 'bot' && !options?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(options?.expectedSchedule, schedule);
+    this.assertScheduleAvailable?.(schedule);
     const assertAgentContext = schedule.executionMode === 'script' ? undefined : assertFireContext;
     if (recovery && schedule.status !== 'active') {
       await this.storage.updateRun(runId, { status: 'interrupted', errorMsg: 'app restarted' });
       return { runId, deferred: true };
     }
-    this.updateInflightAttempt(runId, 'persisting', schedule);
+    const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
+    const attempt = this.inflightAttempts.get(runId);
+    if (enterPrecheck && attempt) attempt.precheckOnly = true;
+    this.updateInflightAttempt(runId, 'persisting', schedule, recovery?.sessionId);
     const firedAt = recovery?.firedAt ?? this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
@@ -1338,26 +2105,32 @@ export class Scheduler extends EventEmitter {
       status: 'running',
       costAttribution: schedule.executionMode === 'script' ? 'zero' : 'unavailable',
       heartbeatAt: firedAt,
-      ...(options?.webhook ? { triggerSource: 'webhook' as const } : {}),
+      ...(options?.webhook ? { triggerSource: 'webhook' as const } : options?.trigger?.source === 'pr-status' ? { triggerSource: 'pr-status' as const } : {}),
     };
+    if (initialRun.triggerSource === 'pr-status' && options?.mrObservation) {
+      initialRun.mrObservation = options.mrObservation;
+    }
     if (!recovery) await this.storage.insertRun(initialRun);
     if (!recovery && options?.onRunCreated) {
       try {
         await options.onRunCreated();
       } catch (error) {
-        // Nothing has reached the runner. The durable caller still owns this batch.
         await this.storage.deleteRun(runId).catch(() => undefined);
         throw error;
       }
     }
-    // 立刻把 lastFiredAt 落到 schedule row —— 不等 finished，让 UI 列表立刻反映
-    // "刚跑了一次"。同时若 activeSchedules 里有这条，同步内存副本。
-    if (!recovery) await this.storage.update(schedule.id, { lastFiredAt: firedAt });
+    const firedSnapshot = !recovery
+      ? await this.storage.update(schedule.id, { lastFiredAt: firedAt })
+      : null;
+    const hadInMemoryBackoffAtStart = !recovery
+      ? this.persistentPrecheck.get(schedule.id)?.state?.backoffUntil
+      : undefined;
+    if (!recovery) this.resetPersistentPrecheck(schedule.id);
+    const persistentResetGenAtStart = this.currentPersistentPrecheckGeneration(schedule.id);
+    const expectedScheduleRevision = firedSnapshot?.scheduleRevision ?? schedule.scheduleRevision;
+    const expectedUpdatedAt = firedSnapshot?.updatedAt ?? schedule.updatedAt;
     const cached = this.activeSchedules.get(schedule.id);
     if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
-    // stop() 竞态守卫,与 fireOneInner 同款(codex review P1):storage.get/insertRun/
-    // update 期间 stop() 清掉 attempt 后不得再登记 controller/索引。runNow 契约上
-    // 以抛错收场(调用方显式动作,静默吞掉会让"没跑"看起来像"跑了")。
     if (!this.inflightAttempts.has(runId)) {
       if (!this.consumeAbandonedRun(runId)) {
         await this.storage.updateRun(runId, {
@@ -1387,21 +2160,47 @@ export class Scheduler extends EventEmitter {
 
     let finishedAt = firedAt;
     let runError: string | undefined;
+    let queueInterrupted = false;
     let runSessionId: string | undefined;
     let runResultText: string | undefined;
     let deferred = false;
     let deferRetryMs: number | undefined;
+    let deferReason: string | undefined;
     let skipped = false;
-    // unregisterInflight 会清掉 session 映射,终态 emit 必须用 finally 之前捕获的值。
+    let nextCheckAt: number | undefined;
+    let preRunCheckSucceeded = false;
     let knownSessionId: string | undefined;
-    this.updateInflightAttempt(runId, 'running');
+    if (enterPrecheck) {
+      this.updateInflightAttempt(runId, 'precheck');
+    } else {
+      const attempt = this.inflightAttempts.get(runId);
+      if (attempt?.precheckOnly) {
+        if (!this.tryPromotePrecheckToRunning(runId)) {
+          deferred = true;
+          deferRetryMs = 15_000;
+          deferReason = 'concurrency-gate';
+        }
+      } else {
+        this.updateInflightAttempt(runId, 'running');
+      }
+    }
     try {
+      if (!deferred) {
       assertAgentContext?.();
       const targetSessionId = recovery?.sessionId ?? schedule.targetSessionId;
       if (targetSessionId) {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (this.isRunFenced({
+        targetSessionId,
+        workingDir: schedule.workingDir,
+        expectedPreRunWorkingDir: options?.expectedSchedule?.effectiveWorkingDir,
+      })) {
+        deferred = true;
+        deferRetryMs = 5_000;
+        deferReason = WORKTREE_HIBERNATING_DEFER_REASON;
+      } else {
       const result = await runner.fire(schedule, {
         runId,
         firedAt,
@@ -1415,7 +2214,18 @@ export class Scheduler extends EventEmitter {
           ? { expectedPreRunWorkingDir: options.expectedSchedule.effectiveWorkingDir } : {}),
         signal: controller.signal,
         onSessionBound: this.buildOnSessionBound(schedule.id, runId),
-        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(runId),
+        onPreRunHookCompleted: this.buildOnPreRunHookCompleted(
+          schedule.id,
+          runId,
+          firedAt,
+          'run-now',
+          persistentResetGenAtStart,
+          (hook) => {
+            preRunCheckSucceeded = hook.checkSucceeded === true;
+            if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
+          },
+        ),
+        acquireExecutionSlot: this.buildAcquireExecutionSlot(runId),
         onTurnActive: (sessionId) => {
           continuationAccepted = true;
           this.buildOnTurnActive(runId)(sessionId);
@@ -1430,10 +2240,16 @@ export class Scheduler extends EventEmitter {
       runResultText = result.resultText;
       deferred = result.deferred ?? false;
       deferRetryMs = result.deferRetryMs;
+      deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
+      if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
+      }
     } catch (err) {
       if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
       runError = err instanceof Error ? err.message : String(err);
+      queueInterrupted = err instanceof ScheduleQueueInterruptedError;
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, runSessionId, schedule.targetSessionId);
       this.unregisterInflight(schedule.id, runId);
@@ -1441,25 +2257,23 @@ export class Scheduler extends EventEmitter {
     }
     finishedAt = this.clock.now();
 
-    // 语义同 fireOneInner:被卡死守卫强制收口过的 run,迟到 settle 整体丢弃。
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
+      this.quietFailedRuns.delete(runId);
       return { runId };
     }
 
-    const wasAborted = this.wasRunAborted(schedule, controller.signal, runError);
+    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
     const stallAborted = this.wasStallAborted(runId);
 
-    // 顺延(手动触发撞忙也礼让,与 cron 路径一致):撤销预插的 running run、不通知。
-    // runNow 正常路径不动 nextFireAt;但顺延必须把 nextFireAt 前移到短延后,让 cron
-    // tick 在会话空闲后接力真跑(否则手动触发撞忙就石沉大海)。
-    // deferToCaller 由宿主持久队列接力，保留原 nextFireAt，不建立第二个重试来源。
     if (deferred && !wasAborted) {
       if (recovery) {
+        this.consecutiveDeferrals.delete(schedule.id);
         await this.storage.updateRun(runId, {
           status: 'interrupted', finishedAt, errorMsg: 'app restarted',
         });
         this.silencedRuns.delete(runId);
+        this.quietFailedRuns.delete(runId);
         this.emitEvent({ type: 'changed', scheduleId: schedule.id });
         return { runId, deferred: true };
       }
@@ -1469,32 +2283,36 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
       this.silencedRuns.delete(runId);
-      const retryAt = finishedAt + (deferRetryMs ?? 60_000);
-      // 还原 lastFiredAt:runNow 在 fire 前已乐观写 lastFiredAt=firedAt(让 UI 立刻
-      // 反映"刚跑了一次");但顺延意味着没真跑,必须撤销这次乐观写,恢复到 fire 前的
-      // schedule.lastFiredAt。否则:① 顺延却显示成"已触发",违背"顺延不留可见记录";
-      // ② 对 recurring=false 的 Once 任务,lastFiredAt 一旦落地,重启时
-      // computeNextFireAt 会因 lastFiredAt 已设而返回 undefined → 顺延的重试被吞掉。
+      this.quietFailedRuns.delete(runId);
+      const keepTiming = options?.deferToCaller || deferReason === TASK_MOVING_DEFER_REASON;
+      const deferral = keepTiming
+        ? null
+        : this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
+      const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
       const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-        nextFireAt: beforeDeadline(current, options?.deferToCaller ? current.nextFireAt : retryAt),
+        ...(keepTiming ? {} : { nextFireAt: beforeDeadline(current, retryAt) }),
         ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
         ...(current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
       }));
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(updated.id, updated);
       } else this.activeSchedules.delete(schedule.id);
-      // 'deferred' 配对先前的 'fired'(清 UI running 态、不留可见 run);'changed' revalidate。
-      this.emitEvent({ type: 'deferred', scheduleId: schedule.id, runId });
-      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+      this.emitEvent({
+        type: 'deferred',
+        scheduleId: schedule.id,
+        runId,
+        ...(deferReason ? { deferReason } : {}),
+        ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
+      });
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
       return { runId, deferred: true };
+    }
+    if (!controller.signal.aborted || stallAborted) {
+      this.consecutiveDeferrals.delete(schedule.id);
     }
 
     if (stallAborted) {
-      // 语义同 fireOneInner:守卫中断记 failed(可见)而不是 aborted(伪装成用户操作);
-      // 通知按 runner 有没有真的投过失败通知补发(判据理由见 fireOneInner 同名分支)。
       const errorMsg = this.describeStallAbort(runError);
-      // try/finally 的理由同 fireOneInner:落库失败不能把唯一的失败提醒一起吞掉。
-      // 这里刻意不 catch —— runNow 是用户主动触发,落库失败照旧向调用方冒泡。
       try {
         await this.storage.updateRun(runId, {
           status: 'failed',
@@ -1512,23 +2330,24 @@ export class Scheduler extends EventEmitter {
       await this.storage.updateRun(runId, {
         status: 'aborted',
         finishedAt,
-        errorMsg: 'cancelled by user (schedule deleted or paused)',
+        errorMsg: queueInterrupted && !controller.signal.aborted
+          ? runError
+          : 'cancelled by user (schedule deleted or paused)',
         readAt: finishedAt,
         ...(knownSessionId ? { sessionId: knownSessionId } : {}),
       });
       this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
     } else if (runError !== undefined) {
+      const quietFailure = this.quietFailedRuns.has(runId);
       await this.storage.updateRun(runId, {
         status: 'failed',
         finishedAt,
         errorMsg: runError,
+        ...(quietFailure ? { readAt: finishedAt } : {}),
         ...(knownSessionId ? { sessionId: knownSessionId } : {}),
       });
-      this.emitFailed(schedule.id, runId, runError, knownSessionId);
+      this.emitFailed(schedule.id, runId, runError, knownSessionId, quietFailure);
     } else if (skipped) {
-      // 前置检查拦截:语义同 fireOne 的 skipped 分支(run 保留为 'skipped'、生而
-      // 已读、不通知)。手动触发被 hook 拦下同样留痕,让用户点"立即运行"后能看到
-      // "被前置检查拦了"而不是石沉大海。
       await this.storage.updateRun(runId, {
         status: 'skipped',
         sessionId: runSessionId || undefined,
@@ -1537,14 +2356,7 @@ export class Scheduler extends EventEmitter {
         resultText: runResultText,
         readAt: finishedAt,
       });
-      this.emitEvent({
-        type: 'skipped',
-        scheduleId: schedule.id,
-        runId,
-        sessionId: runSessionId ?? '',
-      });
     } else {
-      // 静默语义与 fireOne 一致:success 落库带 readAt,失败路径不豁免。
       await this.storage.updateRun(runId, {
         status: 'success',
         ...(recovery ? { errorMsg: undefined } : {}),
@@ -1553,6 +2365,7 @@ export class Scheduler extends EventEmitter {
         resultText: runResultText,
         ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
       });
+      this.schedulesWithKnownCleanCheck.add(schedule.id);
       this.emitEvent({
         type: 'completed',
         scheduleId: schedule.id,
@@ -1563,19 +2376,45 @@ export class Scheduler extends EventEmitter {
     }
     const silenced = this.silencedRuns.has(runId);
     this.silencedRuns.delete(runId);
+    this.quietFailedRuns.delete(runId);
 
-    // Aborted 路径同 fireOne:schedule 大概率已被 delete/pause,不要重写 lastFinishedAt
-    // (避免污染已删除/已暂停 schedule 的字段)。守卫 abort 例外:schedule 仍在,
-    // "跑完了一次(以失败收场)"该如实反映到列表。
-    if (!wasAborted || stallAborted) {
-      await this.finishRunSchedule(schedule, firedAt, finishedAt, recovery ? 'recovery' : 'run-now');
+    const finishSource = recovery
+      ? 'recovery'
+      : !options?.webhook && options?.trigger?.source === 'pr-status'
+        ? 'pr-watch'
+        : 'run-now';
+    const finish = () => this.finishRunSchedule(
+      schedule,
+      runId,
+      firedAt,
+      finishedAt,
+      finishSource,
+      options?.trigger,
+      undefined,
+      undefined,
+      false,
+      skipped ? nextCheckAt : undefined,
+      {
+        resetGenAtStart: persistentResetGenAtStart,
+        expectedScheduleRevision,
+        expectedUpdatedAt,
+        rearmIfBackedOff:
+          !recovery &&
+          !wasAborted &&
+          !stallAborted &&
+          runError === undefined &&
+          nextCheckAt === undefined,
+        hadInMemoryBackoffAtStart,
+      },
+    );
+    if (skipped && !wasAborted && !stallAborted && runError === undefined) {
+      await this.finishSkippedRun(schedule, runId, runSessionId ?? '', preRunCheckSucceeded, finish);
+    } else {
+      const updated = !wasAborted || stallAborted ? await finish() : undefined;
+      this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
     }
-    // Revalidate history for either a new run or the recovered original row.
-    this.emitEvent({ type: 'changed', scheduleId: schedule.id });
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
-      // Stop/forced settlement already owns an abandoned or removed attempt.
-      // Accepted turns retain their success/failure even if finalization rejects.
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
         await this.storage.updateRun(runId, {
           status: 'interrupted', finishedAt: this.clock.now(), errorMsg: 'app restarted',
@@ -1585,8 +2424,6 @@ export class Scheduler extends EventEmitter {
       throw error;
     }
   }
-
-  // ---------- CRUD ----------
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     return (await this.storage.list(filter)).filter((schedule) => schedule.source !== 'bot');
@@ -1603,13 +2440,6 @@ export class Scheduler extends EventEmitter {
     return this.storage.listRuns(scheduleId, limit);
   }
 
-  /**
-   * 删除单条历史 run 记录。
-   * - 找不到 → throw 'Schedule run not found'（与其他 NOT_FOUND 路径文案统一）
-   * - running 状态的 run 不该删（fireOne 后续 updateRun 会找不到行）—— 调用前应过滤；
-   *   storage 层已经 delete 之后才发现的话只 warn 兜底。
-   * - 成功 → emit 'changed'，订阅 useRuns 的 UI 自动刷新。
-   */
   async deleteRun(runId: string): Promise<void> {
     const target = await this.storage.deleteRun(runId, { excludeBotSchedules: true });
     if (!target) throw new Error(`Schedule run not found: ${runId}`);
@@ -1620,65 +2450,97 @@ export class Scheduler extends EventEmitter {
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
+    return this.createSchedule(input);
+  }
+
+  async restoreMovedSchedule(
+    input: CreateScheduleInput,
+    move: { id: string; paused: boolean; pendingFireAt?: number },
+  ): Promise<Schedule> {
+    if (!input.targetSessionId) throw new Error('Invalid moved schedule target');
+    return this.serializeScheduleMutation(move.id, async () => {
+      const existing = await this.storage.get(move.id);
+      if (!existing) return this.createSchedule(input, move);
+      if (existing.targetSessionId !== input.targetSessionId || existing.source === 'bot') {
+        throw new Error('Invalid moved schedule identity');
+      }
+      return existing;
+    });
+  }
+
+  private async createSchedule(
+    input: CreateScheduleInput,
+    move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+  ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
+    if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
+        !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
+      throw new Error('Invalid plugin primary host key');
+    }
+    const prompt = input.prompt;
+    if (input.primaryHostKey === undefined && (input.executionMode ?? 'agent') === 'agent' &&
+        prompt?.startsWith('整理我的通讯录（cindy-contacts 插件）。') &&
+        ['maintenance', 'begin', 'run_id'].every(part => prompt.includes(part)) &&
+        !prompt.includes('不要传 namespace')) {
+      const namespace = prompt.match(/namespace 传「([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)」。$/)?.[1];
+      if (namespace || !prompt.includes('namespace 传「')) {
+        const channel = !namespace ? 'public' : namespace === 'local' ? 'local' : 'org.' + namespace;
+        input = { ...input, primaryHostKey: channel + '/cindy-contacts' };
+      }
+    }
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
-    const id = this.generateId();
+    const id = move?.id ?? this.generateId();
     const manual = input.manual ?? false;
-    // intervalMs 只决定下一次何时触发，不会让 cronExpr / timezone 变成可跳过的
-    // 元数据。否则用户能先持久化一个坏表达式，等未来清掉 intervalMs 时才在调度
-    // 路径报错。此处纯校验，不影响 interval 的 now + N 首次触发语义。
     nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
-    // 首次 nextFireAt：
-    //   - manual → undefined（永不自动 fire）
-    //   - intervalMs 设了 → createdAt + intervalMs（让"每 N 分钟"有 N 分钟暖场期）
-    //   - 其它 → 第一个壁钟 cron 槽位
     let firstFireAt: number | undefined;
     if (!manual) {
-      firstFireAt =
+      const pendingFireAt = input.recurring ? undefined : move?.pendingFireAt;
+      firstFireAt = pendingFireAt ?? (
         input.intervalMs !== undefined
           ? now + input.intervalMs
-          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone);
+          : nextCronOrMonthlyFire(input.cronExpr, now, input.timezone));
     }
-    // 未显式传 workspaceKind 时按目标推断:非 heartbeat、不开 worktree、也没给
-    // workingDir → 视为对话任务(runner 分配 app 管理的工作区,会话归入"对话"分组)。
-    // MCP / 对话路径创建的任务通常不带 workspaceKind,此前一律落成 'project'
-    // 却没有目录,UI 归组与 fire 行为都不自洽。
     const inferredWorkspaceKind: Schedule['workspaceKind'] =
       input.workspaceKind ??
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const status = move?.paused ? 'paused' : hasExpired(input, now) ? 'expired' : 'active';
     const schedule: Schedule = {
-      id,
       ...input,
+      id,
+      prompt: prompt ?? '',
+      prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
       webhookTrigger: normalizeWebhookTrigger(input.webhookTrigger, undefined, this.generateId),
       workspaceKind: inferredWorkspaceKind,
-      // null(JSON 边界的"清空"表达)归一成 undefined,Schedule 内存形态只有两态
       preRunHook: input.preRunHook ?? undefined,
       preRunPlugin: this.resolveNewPreRunPlugin(normalizePreRunPlugin(input.preRunPlugin) ?? undefined),
+      groupDelivery: normalizeScheduleGroupDelivery(input.groupDelivery) ?? undefined,
       agentDeviceId: input.agentDeviceId ?? undefined,
+      modelGroup: normalizeScheduleModelGroup(input.modelGroup),
       executionMode: input.executionMode ?? 'agent',
       scriptConfig: normalizeScriptConfig(input.scriptConfig),
       manual,
       persistentSession: input.persistentSession ?? false,
-      // A missing choice may be a reminder, even when a pre-run hook gates delivery.
-      // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
       expireAt: normalizeExpireAt(input.expireAt),
-      status: hasExpired(input, now) ? 'expired' : 'active',
+      status,
       createdAt: now,
       updatedAt: now,
-      nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
+      nextFireAt: status === 'active' ? beforeDeadline(input, firstFireAt) : undefined,
     };
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
+    this.assertScheduleAvailable?.(schedule);
     await this.validateModelSelection?.(schedule);
-    const inserted = await this.storage.insert(schedule);
+    this.assertWorkingDirNotFenced(schedule);
+    const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));
+    this.schedulesWithKnownCleanCheck.add(id);
     if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    this.emitScheduleChanged(id, inserted);
     return inserted;
   }
 
@@ -1686,10 +2548,6 @@ export class Scheduler extends EventEmitter {
     return this.serializeScheduleMutation(id, () => this.updateUnlocked(id, patch, expected));
   }
 
-  /**
-   * 在同一条 per-schedule 串行边界内读取最新任务、异步生成 patch 并更新。
-   * 供 patch 依赖当前持久化值的调用方使用，避免锁外快照覆盖并发写入。
-   */
   async updateFromCurrent(
     id: string,
     buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
@@ -1712,10 +2570,6 @@ export class Scheduler extends EventEmitter {
   private async updateUnlocked(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
-    // patch 显式给了真实 workingDir 而未指明 workspaceKind 时,同步翻成 project
-    // (与 create 的推断对称)—— 否则 dialogue 任务被改了目录后仍是 dialogue,
-    // 下次 fire 会忽略新目录、照走管理工作区分配,显式设置被静默丢弃。
-    // (managed 目录已在上面被归一清掉,走不到这里。)
     if (
       patch.workspaceKind === undefined &&
       typeof patch.workingDir === 'string' &&
@@ -1725,60 +2579,58 @@ export class Scheduler extends EventEmitter {
     }
     const now = this.clock.now();
     const updates = { ...patch, updatedAt: now } as Partial<Schedule>;
+    if (patch.prTrigger) updates.prTrigger = normalizePrTrigger(patch.prTrigger);
     const expiryChanged = Object.prototype.hasOwnProperty.call(patch, 'expireAt');
     if (expiryChanged) updates.expireAt = normalizeExpireAt(patch.expireAt);
     if (Object.prototype.hasOwnProperty.call(patch, 'scriptConfig')) {
       updates.scriptConfig = normalizeScriptConfig(patch.scriptConfig);
     }
-    // preRunHook 显式传 null(JSON 边界的"清空"表达)→ 归一成 undefined,
-    // 但保留 key(storage patch 按 hasOwnProperty 判定,key 在且 undefined = 双列清 NULL)。
     if (Object.prototype.hasOwnProperty.call(patch, 'preRunHook') && patch.preRunHook === null) {
       updates.preRunHook = undefined;
     }
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
+    if (Object.prototype.hasOwnProperty.call(patch, 'primaryHostKey') && patch.primaryHostKey !== existing.primaryHostKey) {
+      throw new Error('The automation binding cannot be changed');
+    }
     if (Object.prototype.hasOwnProperty.call(patch, 'webhookTrigger')) {
       updates.webhookTrigger = normalizeWebhookTrigger(patch.webhookTrigger, existing.webhookTrigger, this.generateId);
     }
     if (Object.prototype.hasOwnProperty.call(patch, 'preRunPlugin')) {
       const next = normalizePreRunPlugin(patch.preRunPlugin) ?? undefined;
-      // 只在换了插件时校验:插件后来被停用,用户仍能改出错处理或别的字段。
       updates.preRunPlugin = next && next.pluginId !== existing.preRunPlugin?.pluginId
         ? this.resolveNewPreRunPlugin(next)
         : next;
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'groupDelivery')) {
+      updates.groupDelivery = normalizeScheduleGroupDelivery(patch.groupDelivery) ?? undefined;
+    }
     assertScheduleMutationGuard(expected, existing);
-    // Old clients can rename an automation without losing its route. A model edit,
-    // however, must carry the location once one has been explicitly selected.
     if (existing.modelAgentDeviceId !== undefined && patch.modelAgentDeviceId === undefined &&
       !Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId') &&
       (['agentKind', 'modelAgentKind', 'model', 'providerId', 'agentDeviceId'] as const).some(
         (key) => Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== existing[key],
       )) throw new Error('Editing this scheduled model route requires a newer client');
-    // Agent-only quiet reporting does not apply when changing to script mode.
-    // Keep explicit invalid combinations subject to the existing validation.
     if (patch.executionMode === 'script' && existing.executionMode !== 'script'
       && patch.silentWhenIdle === undefined) {
       updates.silentWhenIdle = false;
     }
-    // 换引擎(agentKind 变了)时,上一引擎的 model / providerId / effort 是另一套模型
-    // 目录里的路由,对新引擎没有意义,patch 没显式给就丢弃(带 key 的 undefined →
-    // storage 清列 NULL),让任务回到新引擎的默认路由。否则陈旧路由会被原样带过去:
-    // fire 时路由守卫对「没有任何来源提供该模型」的组合放行,runner 再把绑定会话的
-    // 凭证/模型切到这条跑不通的路由上,每轮都以上游拒绝失败,会话 meta 也被写坏
-    // (伙伴接管期用 Codex 模型钉过的任务改回 Claude Code 后即复现)。
-    // 显式给了(含带 key 的 undefined)按调用方意图,不覆盖。fastMode 同属完整运行路由
-    // (harness + provider + model + effort + fastMode),旧引擎的 Fast 开关同样不该
-    // 潜伏到下一次切回 Codex/Pi 时复活(codex review),未显式给则关掉。
     if (patch.agentKind !== undefined && patch.agentKind !== existing.agentKind) {
       for (const key of ['model', 'providerId', 'effort'] as const) {
         if (!Object.prototype.hasOwnProperty.call(patch, key)) updates[key] = undefined;
       }
       if (!Object.prototype.hasOwnProperty.call(patch, 'fastMode')) updates.fastMode = false;
     }
-    // 运行位置与来源/模型成对:来源属于那台电脑的目录。改了路由却没带运行位置的
-    // 调用方(旧版手机端 / 旧版桌面远程编辑不认识这个字段)选的是本机目录,
-    // 沿用旧位置会把本机来源派到另一台电脑上,所以回到本机。路由原样回传不算改。
+    if (Object.prototype.hasOwnProperty.call(patch, 'modelGroup')) {
+      updates.modelGroup = normalizeScheduleModelGroup(patch.modelGroup);
+    } else if (existing.modelGroup && (
+      (['agentKind', 'modelAgentKind', 'model', 'providerId', 'agentDeviceId'] as const).some((key) =>
+        Object.prototype.hasOwnProperty.call(patch, key) &&
+        (patch[key] || undefined) !== (existing[key] || undefined))
+      || (Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId') &&
+        (patch.modelAgentDeviceId ?? undefined) !== (existing.modelAgentDeviceId ?? undefined)))) {
+      updates.modelGroup = undefined;
+    }
     if (
       !Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId') &&
       (['agentKind', 'modelAgentKind', 'model', 'providerId'] as const).some((key) =>
@@ -1788,6 +2640,22 @@ export class Scheduler extends EventEmitter {
       updates.agentDeviceId = undefined;
     } else if ((patch as { agentDeviceId?: string | null }).agentDeviceId === null) {
       updates.agentDeviceId = undefined;
+    }
+    const routeFields = ['modelAgentKind', 'model', 'providerId', 'effort', 'fastMode',
+      'modelAgentDeviceId', 'agentDeviceId', 'modelGroup'] as const;
+    const hasRoutePatch = routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key));
+    if (existing.modelAgentKind === 'acp' && !existing.targetSessionId && !existing.persistentSession
+      && patch.targetSessionId && !patch.persistentSession
+      && !hasRoutePatch
+      && (patch.agentKind === undefined || patch.agentKind === existing.agentKind)) {
+      for (const key of routeFields) updates[key] = undefined;
+      updates.fastMode = false;
+    }
+    if (existing.agentKind === 'acp' && existing.targetSessionId && !existing.persistentSession
+      && Object.prototype.hasOwnProperty.call(patch, 'targetSessionId') && patch.targetSessionId == null
+      && patch.agentKind === undefined && !hasRoutePatch
+      && (existing.modelAgentKind || (!existing.model && !existing.providerId))) {
+      updates.agentKind = existing.modelAgentKind ?? 'claude-code';
     }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(
@@ -1801,18 +2669,14 @@ export class Scheduler extends EventEmitter {
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
     }
+    this.assertScheduleAvailable?.(candidate);
     await this.validateModelSelection?.(candidate, existing);
-    // 到期但尚未执行的 Once 可以通过修改截止时间恢复；已经消费的 Once 保持终态。
-    // 改成循环任务也可恢复。状态恢复集中在引擎层，让各调用方共享相同语义。
     const shouldReactivateExpired =
       existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
       (candidate.recurring || (expiryChanged && existing.expireAt !== undefined && existing.lastFiredAt === undefined));
     if (shouldReactivateExpired) {
       updates.status = 'active';
     }
-    // cronExpr 即使暂时被 intervalMs 覆盖，也会在调用方显式清除 interval 后重新
-    // 成为调度依据。不能让一次 interval 模式更新把畸形 cron 持久化，留到以后才
-    // 在重排或启动时爆炸；timezone 变更同样需要验证现有表达式在新时区可解析。
     const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
     if (
       patch.cronExpr !== undefined ||
@@ -1823,13 +2687,6 @@ export class Scheduler extends EventEmitter {
     ) {
       nextCronOrMonthlyFire(candidate.cronExpr, now, candidate.timezone);
     }
-    // manual / intervalMs / cronExpr / timezone 任一变化，或 expired 恢复 active 时，
-    // 都要重算 nextFireAt：
-    //   - manual:true  → 强制清空 nextFireAt（不再自动 fire）
-    //   - manual:false 且 触发字段变 → 按新表达式重算（intervalMs 优先于 cron）
-    //   - manual:false 且 触发字段没动 → nextFireAt 保留（避免 update 副作用）
-    // intervalMs 按「key 是否在场」判定而不是「值是否 undefined」：显式清空
-    // （key 在、值 undefined）同样是触发字段变化，必须重算回 cron 槽位。
     const needsRecompute =
       (expiryChanged && existing.nextFireAt === undefined && !this.inflightByschedule.has(id)) ||
       patch.cronExpr !== undefined ||
@@ -1839,20 +2696,6 @@ export class Scheduler extends EventEmitter {
       shouldReactivateExpired;
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
-      // intervalMs 遵循真 partial 契约：**patch 没带 key 就不动**。
-      //
-      // 历史上这里曾在「patch 带 cronExpr 但没带 intervalMs」时隐式清空 intervalMs——
-      // 那是 MCP 工具 schema 还不暴露 intervalMs 时代的权宜（不清的话旧 intervalMs
-      // 永远获胜，改 cron 形同虚设）。intervalMs 对所有调用方开放后，这个隐式清空
-      // 反过来成了静默事故源：调用方只更新 prompt + cronExpr（cadence 展示对齐的
-      // 常见形态）就把 interval 任务打回 cron 槽位语义（2026-07-29 #211 心跳实测
-      // 中招），所有调用方被迫记住「改 prompt 必须把 intervalMs 一起带上」。
-      //
-      // 现在清空只有一种表达：**显式带 key 且值为 undefined**（JSON 边界写 null，
-      // 由 MCP 工具层翻译成带 key 的 undefined），与 GUI 表单「恒带 key」的既有
-      // 行为一致。interval 任务只改 cronExpr 时，interval 语义保持权威（cron 仅作
-      // 展示），nextFireAt 按 now + intervalMs 重新起算。仍然刻意**不做**「按形态
-      // 推导 interval」：cron 就是 cron，与 create()（不推导）对称。
       const merged: Schedule = { ...existing, ...updates };
       if (merged.manual) {
         updates.nextFireAt = undefined;
@@ -1863,14 +2706,56 @@ export class Scheduler extends EventEmitter {
         intervalKeyPresent ||
         shouldReactivateExpired || expiryChanged
       ) {
-        // intervalMs 模式：把"修改"视作冷启动，从 now 起新一轮 N 倒计时。
-        // cron 模式：照旧从 now 找下一个壁钟槽位。
         updates.nextFireAt =
           merged.intervalMs !== undefined
             ? now + merged.intervalMs
             : nextCronOrMonthlyFire(merged.cronExpr, now, merged.timezone);
       }
       recomputeFromTo = { from: existing.nextFireAt, to: updates.nextFireAt };
+    } else {
+      const precheckConfigChanged =
+        (Object.prototype.hasOwnProperty.call(patch, 'preRunHook') &&
+          stableJson(updates.preRunHook) !== stableJson(existing.preRunHook)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'preRunPlugin') &&
+          stableJson(updates.preRunPlugin) !== stableJson(existing.preRunPlugin)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'workingDir') &&
+          updates.workingDir !== existing.workingDir) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'targetSessionId') &&
+          updates.targetSessionId !== existing.targetSessionId) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'prTrigger') &&
+          stableJson(updates.prTrigger) !== stableJson(existing.prTrigger)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'webhookTrigger') &&
+          stableJson(updates.webhookTrigger) !== stableJson(existing.webhookTrigger)) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'executionMode') &&
+          updates.executionMode !== existing.executionMode) ||
+        (Object.prototype.hasOwnProperty.call(patch, 'scriptConfig') &&
+          stableJson(updates.scriptConfig) !== stableJson(existing.scriptConfig));
+      const merged: Schedule = { ...existing, ...updates };
+      if (
+        precheckConfigChanged &&
+        merged.status === 'active' &&
+        merged.recurring &&
+        !merged.manual &&
+        existing.nextFireAt !== undefined
+      ) {
+        let normalNextAt: number | undefined;
+        try {
+          normalNextAt = this.normalPrNextCheckAt(merged, now);
+        } catch {
+          normalNextAt = undefined;
+        }
+        if (normalNextAt !== undefined && existing.nextFireAt > normalNextAt) {
+          const backedOffInMemory =
+            this.persistentPrecheck.get(id)?.state?.backoffUntil === existing.nextFireAt;
+          const backedOff =
+            backedOffInMemory ||
+            await this.ownsPersistedPersistentBackoff(id, existing.nextFireAt);
+          if (backedOff) {
+            updates.nextFireAt = beforeDeadline(merged, normalNextAt);
+            recomputeFromTo = { from: existing.nextFireAt, to: updates.nextFireAt };
+          }
+        }
+      }
     }
     const nextSchedule = { ...existing, ...updates };
     if (needsRecompute || expiryChanged) {
@@ -1880,10 +2765,10 @@ export class Scheduler extends EventEmitter {
       updates.nextFireAt = undefined;
       if (nextSchedule.status === 'active') updates.status = 'expired';
     }
-    const updated = await this.storage.update(id, updates, existing);
-    // Do not reuse scheduling or validation decisions after a concurrent write.
-    // A deleted row or stale approval guard is rejected by the fresh read.
+    this.assertWorkingDirNotFenced(nextSchedule);
+    const updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
     if (!updated) return this.updateUnlocked(id, patch, expected);
+    this.resetPersistentPrecheck(id);
     this.refreshAutomaticDispatchSchedules(updated);
     if (updated.status === 'active') {
       this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
@@ -1891,8 +2776,9 @@ export class Scheduler extends EventEmitter {
       this.invalidScheduleIds.delete(id);
       this.activeSchedules.delete(id);
     }
-    // DEBUG: 帮排查"编辑后 pending fire 没刷新"问题；只在触发字段变更时打。
-    // 看 dev 日志能直接确认 nextFireAt 是否被引擎正确重排。
+    if (replanWriteIdentity(updated) !== replanWriteIdentity(existing)) {
+      this.invalidateReplanWriteReceipts(id);
+    }
     if (recomputeFromTo) {
       this.logger?.info?.('scheduler: update recomputed nextFireAt', {
         scheduleId: id,
@@ -1902,32 +2788,64 @@ export class Scheduler extends EventEmitter {
         toIso: recomputeFromTo.to ? new Date(recomputeFromTo.to).toISOString() : null,
       });
     }
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    if (this.consecutiveDeferrals.delete(id)) this.emitRuntimeState();
+    this.emitScheduleChanged(id, existing, updated);
     return updated;
   }
 
-  async pause(id: string, opts?: { exemptRunId?: string; internalRoutine?: true }): Promise<Schedule> {
+  private recordDeferral(
+    scheduleId: string,
+    runId: string,
+    finishedAt: number,
+    baseRetryMs: number,
+    deferReason?: string,
+  ): { retryMs: number; count: number } {
+    const prev = this.consecutiveDeferrals.get(scheduleId);
+    const count = (prev?.count ?? 0) + 1;
+    const firstAt = prev?.firstAt ?? finishedAt;
+    this.consecutiveDeferrals.set(scheduleId, { count, firstAt, lastReason: deferReason });
+    const retryMs = computeDeferredRetryMs(baseRetryMs, count);
+    if (count === DEFER_WARN_FIRST_COUNT || (count > DEFER_WARN_FIRST_COUNT && count % DEFER_WARN_EVERY_COUNT === 0)) {
+      this.logger?.warn?.('schedule repeatedly deferred without running', {
+        scheduleId,
+        runId,
+        consecutiveDeferrals: count,
+        deferredForMs: Math.max(0, finishedAt - firstAt),
+        ...(deferReason ? { deferReason } : {}),
+        nextRetryMs: retryMs,
+      });
+    }
+    return { retryMs, count };
+  }
+
+  async pause(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<Schedule> {
     return this.serializeScheduleMutation(id, () => this.pauseUnlocked(id, opts));
   }
 
   private async pauseUnlocked(
     id: string,
-    opts?: { exemptRunId?: string; internalRoutine?: true },
+    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true },
   ): Promise<Schedule> {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
-    // 先中断这条 schedule 名下所有 in-flight run。pause 语义 = 立刻停 + 不再触发,
-    // in-flight 跑完才算停就跟用户预期不符(且老行为还会更新 lastFinishedAt 把 schedule
-    // 数据弄脏)。abort 触发后 fireOne 的 wasAborted 分支会自己把 run 标 'aborted'。
-    // exemptRunId:调用方自己所在的 run(agent 在任务内 pause 自己的 schedule)不 abort,
-    // 让它自然跑完 —— 语义与豁免理由见 abortInflightAndWait。
-    await this.abortInflightAndWait(id, opts?.exemptRunId);
+    this.assertMutationAdmitted?.();
+    const updated = await this.persistPaused(id);
+    this.noteMutationCommitted?.();
+    await this.abortInflightAndWait(id, collectExemptRunIds(opts));
+    return updated;
+  }
+
+  private async persistPaused(id: string): Promise<Schedule> {
     const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
+    this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
+    this.resetPersistentPrecheck(id);
+    const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.activeSchedules.delete(id);
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    if (deferralCleared) this.emitRuntimeState();
+    this.emitScheduleChanged(id, updated);
     return updated;
   }
 
@@ -1939,14 +2857,9 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
+    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
     const now = this.clock.now();
-    // 与 create/update 对齐：恢复 interval 任务前也验证它保留的 cron 元数据，不能
-    // 重新激活一条未来清 interval 后必坏的记录。
     nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
-    // resume 视作冷启动：interval 模式起新一轮 N 倒计时（从 now 起算，与 update() 一致）；
-    // cron 模式找下一个壁钟槽位。不要复用 nextIntervalFire —— 它按 lastFinishedAt+N 尊重原
-    // 节奏（restart 语义），会让「上次完成不到一个 N 就 resume」比冷启动更早触发。
-    // 手动任务的 cron 只是占位，恢复后不能开始按它自动触发。
     const next = existing.manual
       ? undefined
       : existing.intervalMs !== undefined
@@ -1958,14 +2871,20 @@ export class Scheduler extends EventEmitter {
       nextFireAt: hasExpired(existing, now) ? undefined : beforeDeadline(existing, next),
     });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
+    this.invalidateReplanWriteReceipts(id);
     this.invalidScheduleIds.delete(id);
+    this.resetPersistentPrecheck(id);
+    const deferralCleared = this.consecutiveDeferrals.delete(id);
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    if (deferralCleared) this.emitRuntimeState();
+    this.emitScheduleChanged(id, updated);
     return updated;
   }
 
-  async delete(id: string, opts?: { exemptRunId?: string; internalRoutine?: true }): Promise<void> {
+  async delete(id: string): Promise<void>;
+  async delete(id: string, opts: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true } | undefined): Promise<ScheduleClosureFailure | undefined>;
+  async delete(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<ScheduleClosureFailure | void> {
     return this.serializeScheduleMutation(id, () => this.deleteUnlocked(id, opts));
   }
 
@@ -1992,29 +2911,41 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  private async deleteUnlocked(id: string, opts?: { exemptRunId?: string; internalRoutine?: true }): Promise<void> {
+  private async deleteUnlocked(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<ScheduleClosureFailure | undefined> {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
-    // 先中断 in-flight,等它们 settle,再删 schedule 行。否则被删 schedule 名下的
-    // in-flight run 会继续跑到底(原行为),用户点删除后看到的是"还在跑"。
-    // abort + 等待逻辑见 abortInflightAndWait。
-    //
-    // exemptRunId:调用方自己所在的 run 不 abort。典型场景是心跳任务收口 ——
-    // agent 在任务 run 内调 schedule_delete 删除自己的 schedule,若不豁免,
-    // delete 会 abort 发起删除的这轮 run 自己:turn 被强杀(收尾汇报被掐断、
-    // in-flight 的 delete 工具调用被 SDK 以 rejection 收场,尽管删除已成功)、
-    // run 被记 aborted 而非 success。豁免后该 run 自然跑完;它的 run 行随
-    // schedule 级联删除,结束时 updateRun 落在已删行上是 no-op(storage 容错),
-    // fireOne 尾部对 schedule 行的重排 update 同样 no-op —— 均无副作用。
-    await this.abortInflightAndWait(id, opts?.exemptRunId);
+    this.assertMutationAdmitted?.();
+    await this.persistPaused(id);
+    const exempt = collectExemptRunIds(opts);
+    await this.abortInflightAndWait(id, exempt);
+    const inflight = this.inflightByschedule.get(id);
+    let matchedRunId: string | undefined;
+    if (inflight && exempt.size > 0) {
+      for (const runId of exempt) {
+        if (inflight.has(runId)) {
+          matchedRunId = runId;
+          break;
+        }
+      }
+    }
+    const ownSession = matchedRunId ? this.runIdToSessionId.get(matchedRunId) : undefined;
+    const previousFailure = ownSession
+      ? await this.storage.latestClosureFailure?.(id, ownSession).catch(() => undefined)
+      : undefined;
     await this.storage.delete(id);
     this.invalidScheduleIds.delete(id);
+    this.resetPersistentPrecheck(id, { deleteEntry: true });
+    const deferralCleared = this.consecutiveDeferrals.delete(id);
+    this.pendingReplans.delete(id);
+    this.replanLatestIssue.delete(id);
+    this.replanWriteReceipts.delete(id);
     this.activeSchedules.delete(id);
-    this.emitEvent({ type: 'changed', scheduleId: id });
+    if (deferralCleared) this.emitRuntimeState();
+    this.emitScheduleChanged(id, schedule);
+    return previousFailure;
   }
 
-  /** 按 schedule id 串行执行 CRUD，并在队尾完成后释放对应条目。 */
   private async serializeScheduleMutation<T>(id: string, mutation: () => Promise<T>): Promise<T> {
     const previous = this.scheduleMutationTails.get(id) ?? Promise.resolve();
     let release!: () => void;
@@ -2035,17 +2966,89 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /**
-   * 返回当前实例的瞬时执行/排队快照。用于 renderer 首次加载补快照和运行期诊断，
-   * 不查 DB、不修改调度状态。
-   */
+  getInflightRunAttributions(): readonly SchedulerInflightRunAttribution[] {
+    return [...this.inflightAttempts.values()].map((attempt) => ({
+      runId: attempt.runId,
+      scheduleId: attempt.scheduleId,
+      phase: attempt.phase,
+      scheduleAttributed: attempt.scheduleAttributed === true,
+      ...(attempt.targetSessionId ? { targetSessionId: attempt.targetSessionId } : {}),
+      ...(attempt.workingDir ? { workingDir: attempt.workingDir } : {}),
+    }));
+  }
+
+  hasInflightRunForSession(sessionId: string, excludeRunId?: string): boolean {
+    const continuationRunId = this.manualContinuations.get(sessionId);
+    if (continuationRunId !== undefined && continuationRunId !== excludeRunId) return true;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (excludeRunId && attempt.runId === excludeRunId) continue;
+      if (attempt.phase === 'finalizing') continue;
+      if (
+        attempt.targetSessionId === sessionId ||
+        this.runIdToSessionId.get(attempt.runId) === sessionId ||
+        this.runIdToBoundSessionId.get(attempt.runId) === sessionId
+      ) {
+        return true;
+      }
+      if (!attempt.scheduleAttributed && !attempt.targetSessionId) {
+        const snapshot = this.currentScheduleSnapshot(attempt.scheduleId);
+        if (!snapshot || snapshot.targetSessionId === sessionId) return true;
+      }
+    }
+    return false;
+  }
+
+  async withWorkingDirFence<T>(fence: WorktreeWorkingDirFence, run: () => Promise<T>): Promise<T> {
+    this.workingDirFences.add(fence);
+    try {
+      const pending = [...this.pendingScheduleWrites];
+      if (pending.length > 0) await Promise.allSettled(pending);
+      return await run();
+    } finally {
+      this.workingDirFences.delete(fence);
+    }
+  }
+
+  private assertWorkingDirNotFenced(schedule: Pick<Schedule, 'workingDir'>): void {
+    if (!schedule.workingDir || this.workingDirFences.size === 0) return;
+    for (const fence of this.workingDirFences) {
+      if (fence.matchesWorkingDir(schedule.workingDir)) {
+        throw new Error('Worktree is currently hibernating; retry after hibernation finishes');
+      }
+    }
+  }
+
+  private isRunFenced(target: {
+    targetSessionId?: string;
+    workingDir?: string;
+    expectedPreRunWorkingDir?: string;
+  }): boolean {
+    if (this.workingDirFences.size === 0) return false;
+    for (const fence of this.workingDirFences) {
+      if (target.targetSessionId && fence.targetSessionId === target.targetSessionId) return true;
+      if (target.workingDir && fence.matchesWorkingDir(target.workingDir)) return true;
+      if (target.expectedPreRunWorkingDir && fence.matchesWorkingDir(target.expectedPreRunWorkingDir)) return true;
+    }
+    return false;
+  }
+
+  private trackScheduleWrite<T>(write: () => Promise<T>): Promise<T> {
+    const promise = write();
+    this.pendingScheduleWrites.add(promise);
+    return promise.finally(() => {
+      this.pendingScheduleWrites.delete(promise);
+    });
+  }
+
   getRuntimeSnapshot(): SchedulerRuntimeSnapshot {
     return {
       schedulerInstanceId: this.schedulerInstanceId,
       ...(this.processId !== undefined ? { processId: this.processId } : {}),
       inFlight: this.inflightAttempts.size,
       slotsInUse: this.countSlotsInUse(),
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
+      prechecksInUse: this.countPrechecksInUse(),
+      maxConcurrentPrechecks: this.maxConcurrentPrechecks,
       inFlightRuns: [...this.inflightAttempts.values()].map((attempt) => ({
         scheduleId: attempt.scheduleId,
         scheduleName: attempt.scheduleName,
@@ -2058,47 +3061,107 @@ export class Scheduler extends EventEmitter {
         lastProgressAt: attempt.lastProgressAt,
       })),
       waitingSchedules: [...this.waitingSchedules.values()].map((waiting) => ({ ...waiting })),
+      deferredSchedules: [...this.consecutiveDeferrals.entries()].map(([scheduleId, deferral]) => {
+        const active = this.activeSchedules.get(scheduleId);
+        return {
+          scheduleId,
+          scheduleName: active?.name ?? scheduleId,
+          ...(active?.targetSessionId ? { targetSessionId: active.targetSessionId } : {}),
+          count: deferral.count,
+          firstAt: deferral.firstAt,
+          ...(deferral.lastReason ? { lastReason: deferral.lastReason } : {}),
+        };
+      }),
     };
   }
 
-  /**
-   * 返回该 schedule 当前有多少个 in-flight run(被 runner.fire 正在执行的)。
-   * UI 在 delete/pause 前用它决定是否弹"有 N 次执行正在进行"二次确认。
-   * 无 in-flight → 0(包括 schedule 已 paused / expired / 不存在的情况)。
-   */
-  /** Passive instances leave automatic runs to another instance on the same data (manual run-now still works). */
   isPassive(): boolean {
     return this.passive;
   }
 
-  /** A run started now would get a slot under maxConcurrentRuns (run-now itself never waits for one). */
+  isStopping(): boolean {
+    return this.stopRequested;
+  }
+
   hasFreeSlot(): boolean {
-    return this.countSlotsInUse() < this.maxConcurrentRuns;
+    return this.countSlotsInUse() < this.effectiveMaxConcurrentRuns();
+  }
+
+  hasFreePrecheckSlot(): boolean {
+    return this.countPrechecksInUse() < this.maxConcurrentPrechecks;
+  }
+
+  private normalPrNextCheckAt(schedule: Schedule, now: number): number {
+    return schedule.intervalMs !== undefined
+      ? now + schedule.intervalMs
+      : nextCronOrMonthlyFire(schedule.cronExpr, now, schedule.timezone);
+  }
+
+  async rearmDeferredPrSchedules(urls?: readonly string[]): Promise<number> {
+    return this.runInBackground(() => this.rearmDeferredPrSchedulesDetached(urls));
+  }
+
+  private async rearmDeferredPrSchedulesDetached(urls?: readonly string[]): Promise<number> {
+    if (this.passive || this.stopRequested || !this.started) return 0;
+    const filter = urls && urls.length > 0 ? new Set(urls.map((u) => u.toLowerCase())) : null;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (!filter) attempt.degradedPrUrls = true;
+      else if (attempt.degradedPrUrls !== true) {
+        attempt.degradedPrUrls ??= new Set();
+        for (const url of filter) attempt.degradedPrUrls.add(url);
+      }
+    }
+    const now = this.clock.now();
+    const rearmAt = (schedule: Schedule): number | undefined => {
+      if (schedule.status !== 'active' || !schedule.recurring || schedule.manual || schedule.nextFireAt === undefined) return undefined;
+      const triggers = schedulePrTriggers(schedule);
+      if (triggers.length === 0 || (filter && !triggers.some((trigger) => filter.has(trigger.url.toLowerCase())))) return undefined;
+      const normalNextAt = this.normalPrNextCheckAt(schedule, now);
+      const backlogPhaseAllowanceMs = Math.floor((schedule.intervalMs ?? 0) / 2);
+      if (schedule.nextFireAt <= normalNextAt + Math.max(60_000, backlogPhaseAllowanceMs)) return undefined;
+      return beforeDeadline(schedule, normalNextAt);
+    };
+    let rearmed = 0;
+    for (const schedule of [...this.activeSchedules.values()]) {
+      if (rearmAt(schedule) === undefined) continue;
+      try {
+        let didRearm = false;
+        const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+          const nextFireAt = rearmAt(current);
+          didRearm = nextFireAt !== undefined;
+          return didRearm ? { nextFireAt } : {};
+        });
+        if (updated?.status === 'active') {
+          this.activeSchedules.set(updated.id, updated);
+          if (didRearm) {
+            this.resetPersistentPrecheck(schedule.id);
+            rearmed += 1;
+          }
+        }
+      } catch (err) {
+        this.logger?.warn?.('scheduler: failed to rearm deferred PR schedule on webhook degradation', {
+          scheduleId: schedule.id,
+          error: String(err),
+        });
+      }
+    }
+    if (rearmed > 0) {
+      this.logger?.info?.('scheduler: rearmed deferred PR schedules after webhook degradation', {
+        rearmed,
+        urls: urls?.length ?? 'all',
+      });
+    }
+    return rearmed;
   }
 
   getInflightCount(id: string): number {
     return this.inflightByschedule.get(id)?.size ?? 0;
   }
 
-  /**
-   * 当前所有 in-flight run 的 runId(跨 schedule)。这是「某个 run 还在不在跑」的**权威
-   * 来源** —— 引擎内存态,不依赖 run 行是否还在库里。
-   *
-   * 为什么需要它:自删除场景下 run 行会先消失、run 却仍在跑。agent 在任务 run 内调
-   * `schedule_delete` 删自己的 schedule 时,`deleteUnlocked` 用 `exemptRunId` 豁免 caller
-   * run 不 abort,该 run 的行随 schedule 级联删除后它继续跑到底(见那里的注释与
-   * `delete with exemptRunId leaves caller run running` 用例)。因此「DB 里查不到这条
-   * run」既可能是「已结束并被清理」,也可能是「正在跑的自删除 run」,只有这份 in-flight
-   * 快照能区分。消费方(renderer 的抑制标记对账)据此决定能不能清标记。
-   */
   listInflightRunIds(): string[] {
     return [...this.inflightControllers.keys()];
   }
 
-  /**
-   * 当前 in-flight run 的展示 / 通知策略快照。消费方在 hook 晚挂或事件丢失时用它
-   * 重建 silenced / schedulerOwned 标记;sessionId 尚未绑定时可为空。
-   */
   listInflightRunPolicies(): SchedulerInflightRunPolicy[] {
     return [...this.inflightControllers.keys()].map((runId) => ({
       runId,
@@ -2107,71 +3170,70 @@ export class Scheduler extends EventEmitter {
     }));
   }
 
-  /**
-   * 把**指定的单条 in-flight run** 标记为"静默":任务内 agent 确认本轮无需用户
-   * 关注(如 PR 巡检无新动态)时,经 MCP 工具传自己这一轮的 runId 调用本方法。
-   * 静默的 run 在 success 落库时直接置 readAt(生而已读,小红点天然排除),且
-   * runner 会跳过完成通知。失败/中止路径忽略静默标记(fail-safe:异常必须可见)。
-   *
-   * 只标该 runId 一条 —— 同一 schedule 若有多个 run 并发在跑(如定时 fire 撞上
-   * runNow),静默一个不会误伤另一个。runId 必须当前在 in-flight,否则返回 false
-   * (调用方据此报 NOT_FOUND:静默只能在该 run 执行中调)。标记只存内存:进程重启
-   * 丢失 → 通知照发,安全方向正确。
-   */
   silenceRun(runId: string): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
     if (sessionId) this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
     return true;
   }
 
-  /**
-   * 静默运行中的单条 in-flight run 主动请求提醒用户。成功后该 run 恢复普通
-   * completion 路径:success 不再自动置 readAt,runner 会按通知渠道提醒。
-   */
-  notifyRun(runId: string): boolean {
+  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
-    this.silencedRuns.delete(runId);
-    const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
-    if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    const wasSilenced = this.silencedRuns.delete(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
+    if (wasSilenced) {
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    }
     return true;
   }
 
-  /**
-   * 该 run 是否已被卡死守卫强制收口(runner 在投通知前查询)。
-   *
-   * 命中说明引擎已经把这一轮记成 failed 并按任务配置投过通知了。迟到 settle 的 runner
-   * 若再走自己的 finalizeRun / notifyFailureSilent,用户会为同一轮收到两条通知
-   * (review #944 第十四轮 P1)。常见顺序正是"引擎先投、runner 几分钟后才 settle",
-   * 所以只靠引擎侧的 needsForcedFailureNotification 挡不住,必须 runner 侧也自查。
-   */
   isRunAbandoned(runId: string): boolean {
     return this.abandonedRuns.has(runId);
   }
 
-  /** run 是否被标记静默(runner 在完成通知前查询)。 */
   isRunSilenced(runId: string): boolean {
     return this.silencedRuns.has(runId);
   }
 
-  /**
-   * 运行期僵尸清扫:把心跳过期的 'running' 行改写 interrupted,恢复崩溃认领悬置
-   * 的排期,并按 schedule 广播 'changed'。清扫窗口受 sweepBlockedUntil 节制
-   * (启动暖场 + 挂起唤醒宽限);本进程 in-flight run 无条件排除。
-   * tick 的 DB-sync 块内周期调用。
-   */
+  isRunCompletionNotificationRequested(runId: string): boolean {
+    return this.inflightAttempts.get(runId)?.completionNotificationRequested === true;
+  }
+
+  isRunQuietFailure(runId: string): boolean {
+    return this.quietFailedRuns.has(runId);
+  }
+
+  private runSweepSingleFlight(now: number): Promise<void> {
+    const existing = this.inFlightSweep;
+    if (existing && existing.generation >= this.listActiveGeneration) return Promise.resolve();
+    if (
+      existing &&
+      !this.mayIssueStorageRequest(SWEEP_REQUEST_KEY)
+    ) {
+      return Promise.resolve();
+    }
+    const sweep = this.sweepStaleRunningRuns(now);
+    this.inFlightSweep = { sweep, generation: this.listActiveGeneration };
+    this.trackOutstandingRequest(SWEEP_REQUEST_KEY, sweep);
+    const clear = () => {
+      if (this.inFlightSweep?.sweep === sweep) this.inFlightSweep = undefined;
+    };
+    void sweep.then(clear, clear);
+    return sweep;
+  }
+
   private async sweepStaleRunningRuns(now: number): Promise<void> {
     if (now < this.sweepBlockedUntil) return;
     try {
-      // 带心跳的行按心跳窗口(60s)判僵尸;NULL 心跳行(老版本实例写入,活着也不会
-      // 续心跳)单独用宽得多的 RUN_LEGACY_STALE_MS 按 firedAt 判 —— 既不把跨版本
-      // 双开时对方正在跑的 run 秒杀,也不让老版本崩溃残留永久卡死 busy probe
-      // (codex review P2:一刀切跳过 NULL 行会让启动时未过期的残留永远无人收)。
       const affected = await this.storage.markRunningAsInterrupted(
         now - RUN_HEARTBEAT_STALE_MS,
         [...this.inflightControllers.keys()],
@@ -2182,7 +3244,7 @@ export class Scheduler extends EventEmitter {
         `scheduler: swept ${affected.length} stale running run(s) as interrupted`,
       );
       for (const scheduleId of new Set(affected)) {
-        // 先恢复排期再广播,让 UI 一次刷新就读到最终状态。
+        this.schedulesWithKnownCleanCheck.delete(scheduleId);
         await this.rescheduleAfterSweep(scheduleId, now);
         this.emitEvent({ type: 'changed', scheduleId });
       }
@@ -2191,32 +3253,17 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /**
-   * 清扫善后:被清扫 run 若是另一实例经 claimDueFire 认领后崩溃留下的,该 schedule
-   * 的 nextFireAt 已被认领置空且永远等不到 fireOne 收口时的重排 —— 不补排的话,
-   * 本实例的 DB 同步会一直重灌回这条"active 但无排期"的 schedule,due 循环永远
-   * 跳过它,任务无声停摆直到某个实例重启(start() 归一)。这里按 start() 同款
-   * 语义就地补排(codex review P1)。
-   */
   private async rescheduleAfterSweep(scheduleId: string, now: number): Promise<void> {
     try {
       const schedule = await this.storage.get(scheduleId);
-      if (!schedule || schedule.status !== 'active') return;
+      if (!schedule || schedule.status !== 'active' || this.canManageAutomaticSchedule?.(schedule) === false) return;
       if (await this.expireSchedule(schedule, now)) return;
-      // nextFireAt 仍在 = 悬置的不是认领(如 runNow 僵尸),排期没坏,不动。
       if (schedule.nextFireAt !== undefined) return;
-      // 该 schedule 仍有 running 行(如清的是 runNow 僵尸、cron 认领正被另一活
-      // 实例执行)→ 不抢排,等执行方 fireOne 收口时按 recurring 语义重排。
-      // 必须用无上限的状态查询:listRuns 带展示上限,活跃 claim run 被更新的
-      // runNow/终态行挤出窗口会漏判并误补排(codex review P2)。
       if (await this.storage.hasRunningRuns(scheduleId)) return;
       if (await this.hasUnfinishedOnceClaim(schedule)) return;
-      // manual / 已消耗的一次性任务 computeNextFireAt 返回 undefined → 与 start()
-      // 归一同款:保持无排期,不强行续命。
       const next = computeNextFireAt(schedule, now);
       if (next === undefined) return;
       const updated = await this.storage.update(scheduleId, { nextFireAt: next });
-      // 内存副本同步跟上,不等下一轮 30s DB 同步。
       if (updated && updated.status === 'active') {
         this.activeSchedules.set(scheduleId, updated);
       }
@@ -2225,23 +3272,14 @@ export class Scheduler extends EventEmitter {
         nextFireAt: next,
       });
     } catch (err) {
-      // 补排失败不阻塞其余 schedule 的清扫善后;下一轮清扫/任一实例重启仍会兜底。
       this.logger?.warn?.('scheduler: reschedule after sweep failed', { scheduleId, error: String(err) });
     }
   }
 
-  /**
-   * inflight registry 非空期间维持心跳续期定时器。挂在 register/unregister 上而
-   * 不是 tick:passive 实例不 tick,但 runNow 的手动触发同样需要续租,否则会被
-   * 对面活跃实例的清扫误判成僵尸。
-   */
   private startHeartbeatLoopIfNeeded(): void {
     if (this.heartbeatHandle !== null) return;
-    // 基准必须在这里就播种,不能等第一拍回调:run 起来之后、第一拍心跳(15s)之前机器就
-    // 睡下去的话,醒来那一拍还没有可比的间隔,整段睡眠会被 enforceStallGuard 当成无反馈
-    // 直接砍掉一条健康 run(review #944 第十四轮 P1)。
     this.lastHeartbeatAt = this.clock.now();
-    this.heartbeatHandle = setInterval(() => {
+    this.heartbeatHandle = this.createBackgroundInterval(() => {
       const runIds = [...this.inflightControllers.keys()];
       const now = this.clock.now();
       this.absorbSuspendGap(now);
@@ -2253,16 +3291,9 @@ export class Scheduler extends EventEmitter {
         });
       }
     }, RUN_HEARTBEAT_INTERVAL_MS);
-    // 不让心跳定时器拖住进程退出(Electron main 常驻无感,vitest / CLI 宿主有感)。
     (this.heartbeatHandle as unknown as { unref?: () => void }).unref?.();
   }
 
-  /**
-   * 判据必须是 controller registry 而不是 attempts:'queued' 的纯等待 run 虽然不占
-   * 并发槽,DB 里的 run 行仍是 'running',心跳一停 heartbeatAt 就不再续期,60s 后会被
-   * 僵尸清扫误标 interrupted。两个 registry 的生命周期本来也是 controller 更长
-   * (register 在 insertRun 之后、unregister 在 fire settle 时)。
-   */
   private stopHeartbeatLoopIfIdle(): void {
     if (
       this.inflightAttempts.size === 0 &&
@@ -2274,12 +3305,6 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /**
-   * 阶段转移的唯一写入口(#1016):合法性由 attemptLifecycle 的显式转移表判定,
-   * 非法转移**抛错**——「静默少做一件事」正是 #944 review 里同型出现四次的缺陷形态,
-   * 宁可响亮失败也不静默容忍。幂等重入(from === to)按 no-op 放行并返回 false
-   * (强制收口与迟到 settle 会各自把 attempt 置一次 'finalizing')。
-   */
   private transitionAttempt(
     attempt: InflightAttempt,
     next: ScheduleRunPhase,
@@ -2300,14 +3325,6 @@ export class Scheduler extends EventEmitter {
     return true;
   }
 
-  /**
-   * 单一出口的「出口清单」矫正(#1016):attempt 删除时校验并清掉所有仍指向它的
-   * 登记(controller / per-schedule 索引 / session 双向映射 / 静默标记)。这些登记
-   * 本应由各路径自己收干净(unregisterInflight / 强制收口);此处发现残留说明某条
-   * 出口路径漏了收口动作 —— 矫正之余响亮告警,让这类缺陷在日志/测试里直接可见,
-   * 而不是留成"槽位对不上 / 映射悬挂"的静默账。abandonedRuns 刻意不碰:它就是
-   * 设计为跨 attempt 生命周期存活、由迟到 settle 消费的(见字段注释)。
-   */
   private reapAttemptResiduals(runId: string, scheduleId: string): void {
     const residuals: string[] = [];
     if (this.inflightControllers.delete(runId)) residuals.push('controller');
@@ -2324,6 +3341,7 @@ export class Scheduler extends EventEmitter {
     }
     if (this.runIdToBoundSessionId.delete(runId)) residuals.push('boundSessionMap');
     if (this.silencedRuns.delete(runId)) residuals.push('silencedRuns');
+    if (this.quietFailedRuns.delete(runId)) residuals.push('quietFailedRuns');
     if (residuals.length > 0) {
       this.logger?.warn?.(
         'scheduler: attempt exit found unreaped registrations (cleaned; a lifecycle path skipped its cleanup)',
@@ -2338,12 +3356,6 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /**
-   * 登记一致性不变量(#1016):所有按 runId 键控的登记必须指向仍在账的 attempt。
-   * 违反 = 某条出口漏了收口且 reap 也没兜住(理论不可达;可达即缺陷),抛错让
-   * 单测与运行期都响亮失败。只在 begin(注册面唯一的扩张点)校验,O(登记数),
-   * 上限受并发闸门约束,代价可忽略。
-   */
   private assertAttemptRegistryInvariants(): void {
     for (const runId of this.inflightControllers.keys()) {
       if (!this.inflightAttempts.has(runId)) {
@@ -2376,11 +3388,21 @@ export class Scheduler extends EventEmitter {
         throw new Error(`scheduler invariant violated: silenced mark without attempt (runId=${runId})`);
       }
     }
+    for (const runId of this.quietFailedRuns) {
+      if (!this.inflightAttempts.has(runId)) {
+        throw new Error(`scheduler invariant violated: quiet-failed mark without attempt (runId=${runId})`);
+      }
+    }
   }
 
-  /** 在第一次 await 前同步登记一次槽位占用，并输出可配对的注册日志。 */
   private beginInflightAttempt(
-    input: Omit<SchedulerInflightRun, 'startedAt' | 'lastProgressAt'>,
+    input: Omit<SchedulerInflightRun, 'startedAt' | 'lastProgressAt'> & {
+      precheckOnly?: boolean;
+      bypassExecutionSlotGate?: boolean;
+      scheduleAttributed?: boolean;
+      targetSessionId?: string;
+      workingDir?: string;
+    },
   ): void {
     if (this.inflightAttempts.has(input.runId)) {
       throw new Error(`duplicate scheduler run id: ${input.runId}`);
@@ -2397,16 +3419,16 @@ export class Scheduler extends EventEmitter {
       ...this.describeInflightRun(attempt, attempt.startedAt),
       inFlightBefore: before,
       inFlightAfter: this.inflightAttempts.size,
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
     });
     this.emitRuntimeState();
   }
 
-  /** 推进诊断阶段；runNow 在读到 schedule 后也通过这里补齐名称与 runner 类型。 */
   private updateInflightAttempt(
     runId: string,
     phase: ScheduleRunPhase,
     schedule?: Schedule,
+    overrideTargetSessionId?: string,
   ): void {
     const current = this.inflightAttempts.get(runId);
     if (!current) return;
@@ -2414,17 +3436,16 @@ export class Scheduler extends EventEmitter {
     if (schedule) {
       current.scheduleName = schedule.name;
       current.executionMode = schedule.executionMode ?? 'agent';
+      current.scheduleAttributed = true;
+      current.targetSessionId = overrideTargetSessionId ?? schedule.targetSessionId;
+      current.workingDir = schedule.workingDir;
     }
   }
 
-  /** finally 配对释放；stop() 已统一清空时，迟到的 finally 保持幂等 no-op。 */
   private finishInflightAttempt(runId: string): void {
     const attempt = this.inflightAttempts.get(runId);
     if (!attempt) return;
     if (attempt.forceReleaseOwnsCleanup) {
-      // 强制收口正在进行:它独占这条 attempt 的清理权(见 forceReleaseStalledRun)。
-      // 迟到 settle 的 fire 走到自己的外层 finally 时必须让位,否则未完成的收口会从
-      // 槽位记账和守卫视野里一起消失(review #944 第十三轮 P1)。
       this.logger?.info?.('scheduler: deferring attempt cleanup to the in-progress force release', {
         schedulerInstanceId: this.schedulerInstanceId,
         processId: this.processId,
@@ -2443,13 +3464,12 @@ export class Scheduler extends EventEmitter {
       ...this.describeInflightRun(attempt, now),
       inFlightBefore: before,
       inFlightAfter: this.inflightAttempts.size,
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
     });
     this.stopHeartbeatLoopIfIdle();
     this.emitRuntimeState();
   }
 
-  /** 同步真实被并发闸门扣住的任务集合；无变化时不重复广播。 */
   private syncWaitingSchedules(schedules: Schedule[]): void {
     const next = new Map<string, SchedulerWaitingSchedule>();
     const now = this.clock.now();
@@ -2475,7 +3495,6 @@ export class Scheduler extends EventEmitter {
     this.emitRuntimeState();
   }
 
-  /** 心跳周期内对超长执行输出节流诊断，即使当前没有其它任务排队也能被发现。 */
   private logLongRunningAttempts(now: number): void {
     const due: InflightRunDiagnostic[] = [];
     for (const attempt of this.inflightAttempts.values()) {
@@ -2527,40 +3546,18 @@ export class Scheduler extends EventEmitter {
     this.emitEvent({ type: 'runtime-state', snapshot: this.getRuntimeSnapshot() });
   }
 
-  /**
-   * 本轮的 abort 是否由卡死守卫发起(而非用户 delete/pause)。
-   *
-   * 两者收口语义相反,必须分开:用户中断 → run 记 'aborted' 且**不重排**(schedule
-   * 大概率已被删/停);守卫中断 → run 记 'failed' 且**照常重排** —— claimDueFire 已
-   * 把 nextFireAt 清空,不补排的话 recurring 任务会静默停摆到进程重启。
-   *
-   * 这正是 review #944 抓到的 P1:守卫 abort 生效(runner 在宽限内老实响应)时,
-   * 原实现把它当成用户中断,于是守卫"正常工作"反而让任务永久停摆 —— 比不加守卫更糟。
-   */
   private wasStallAborted(runId: string): boolean {
     return this.inflightAttempts.get(runId)?.stallAbortedAt !== undefined;
   }
 
-  /**
-   * 一次 fire 是否属于"被 delete/pause 主动中断"(fireOne/runNow 共用判定)。
-   * controller.signal.aborted 是 source of truth;runError 文本里的 'abort' 只是
-   * **agent 模式**的兜底(runner 没接 signal 但 Session.abort 已经触发了——agent
-   * 侧错误文本由我们自己产生,可控)。script 模式**绝不做文本匹配**:script
-   * runner 第一方接了 signal(真 abort 时 signal 必已置位),而它的失败消息携带
-   * 脚本自己的 stderr,任意文本(如 "operation aborted by remote server")都可能
-   * 撞上 /abort/i——误判成 aborted 会走"不重排 nextFireAt"的分支,而 claimDueFire
-   * 已把 nextFireAt 清空,recurring 任务就此静默停摆到重启(codex review #966)。
-   */
   private wasRunAborted(schedule: Schedule, signal: AbortSignal, runError: string | undefined): boolean {
     if (signal.aborted) return true;
     if ((schedule.executionMode ?? 'agent') === 'script') return false;
     return runError !== undefined && /abort/i.test(runError);
   }
 
-  /** 注册一次 fire 的 controller(fireOne/runNow 顶部调用)。两个 map 都要写。 */
   private registerInflight(scheduleId: string, runId: string, controller: AbortController): void {
     this.inflightControllers.set(runId, controller);
-    // 打上"注册过"的水印:此后 controller 缺席只可能是 finally 已摘（已 settle）。
     const attempt = this.inflightAttempts.get(runId);
     if (attempt) attempt.controllerRegistered = true;
     let set = this.inflightByschedule.get(scheduleId);
@@ -2572,7 +3569,6 @@ export class Scheduler extends EventEmitter {
     this.startHeartbeatLoopIfNeeded();
   }
 
-  /** 清理一次 fire 的 controller(fireOne/runNow 的 finally 调用,确保不泄漏)。 */
   private unregisterInflight(scheduleId: string, runId: string): void {
     this.inflightControllers.delete(runId);
     const set = this.inflightByschedule.get(scheduleId);
@@ -2580,8 +3576,6 @@ export class Scheduler extends EventEmitter {
       set.delete(runId);
       if (set.size === 0) this.inflightByschedule.delete(scheduleId);
     }
-    // 同步清反向映射:仅当 sessionId 当前仍指向本 runId 才删正向条目
-    // (heartbeat 同 sessionId 已被后一轮覆盖时不能误删新 run 的映射)。
     const sessionId = this.runIdToSessionId.get(runId);
     if (sessionId !== undefined) {
       if (this.sessionIdToRunId.get(sessionId) === runId) {
@@ -2593,44 +3587,24 @@ export class Scheduler extends EventEmitter {
     this.stopHeartbeatLoopIfIdle();
   }
 
-  /**
-   * 按调用方 session 解析其当前 in-flight 的 runId。MCP 静默工具用它把"静默本轮"
-   * 落到具体 run —— agent 无需(也无法)传 runId,从根上消除传参漂移,并天然只能
-   * 命中调用方自己 session 的 run(caller-ownership)。无 in-flight run 时返回 undefined。
-   */
   resolveInflightRunForSession(sessionId: string): string | undefined {
     return this.sessionIdToRunId.get(sessionId);
   }
 
-  /**
-   * 中断该 schedule 名下所有 in-flight run,polling 等它们 settle(map 清空)。
-   * 5s 超时兜底 —— 极端情况下 runner 不响应 abort 也不能让 delete/pause 永远卡死;
-   * 超时后 schedule 该删/该停继续走,fireOne 后续 storage.update 找不到 schedule
-   * 是 no-op(schedule 行已删)或更新到 paused 行(无害,wasAborted 短路了重排)。
-   *
-   * exemptRunId(caller-ownership 豁免):delete/pause 请求来自该 schedule 自己的
-   * 任务 run 内部时(agent 收口场景,经 MCP 层用 resolveInflightRunForSession 解析),
-   * 这条 run 不 abort 也不等待 —— abort 它等于让删除动作自杀:发起方 turn 被强杀,
-   * 等待它则互相死锁(run 等 delete 返回,delete 等 run settle,只能靠 5s 超时脱困)。
-   * 传入的 exemptRunId 若不属于本 schedule 的 in-flight set,filter 不命中,天然无影响。
-   */
-  private async abortInflightAndWait(scheduleId: string, exemptRunId?: string): Promise<void> {
+  private async abortInflightAndWait(scheduleId: string, exempt?: ReadonlySet<string>): Promise<void> {
     const set = this.inflightByschedule.get(scheduleId);
     if (!set || set.size === 0) return;
-    // 复制 runIds 防迭代中 set 被 fireOne finally 改写。
-    const runIds = Array.from(set).filter((runId) => runId !== exemptRunId);
+    const runIds = Array.from(set).filter((runId) => !exempt?.has(runId));
     if (runIds.length === 0) return;
     for (const runId of runIds) {
       this.inflightControllers.get(runId)?.abort();
     }
-    // 等待条件同样排除豁免 run:它要等本次 delete/pause 返回后才会结束,算上它
-    // 必然把 5s 超时耗满。
     const pendingCount = (): number => {
       const current = this.inflightByschedule.get(scheduleId);
       if (!current) return 0;
       let n = 0;
       for (const runId of current) {
-        if (runId !== exemptRunId) n += 1;
+        if (!exempt?.has(runId)) n += 1;
       }
       return n;
     };
@@ -2642,7 +3616,6 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /** Shared pause/delete/quit drain; storage stalls retain the existing budget. */
   private async waitForRunSettlement(pendingCount: () => number): Promise<number> {
     const deadline = this.clock.now() + 5000;
     while (pendingCount() > 0 && this.clock.now() < deadline) {
@@ -2650,8 +3623,6 @@ export class Scheduler extends EventEmitter {
     }
     return pendingCount();
   }
-
-  // ---------- typed event API ----------
 
   on(event: 'fired', listener: (e: Extract<SchedulerEvent, { type: 'fired' }>) => void): this;
   on(event: 'completed', listener: (e: Extract<SchedulerEvent, { type: 'completed' }>) => void): this;
@@ -2661,22 +3632,29 @@ export class Scheduler extends EventEmitter {
   on(event: 'deferred', listener: (e: Extract<SchedulerEvent, { type: 'deferred' }>) => void): this;
   on(event: 'skipped', listener: (e: Extract<SchedulerEvent, { type: 'skipped' }>) => void): this;
   on(event: 'session-bound', listener: (e: Extract<SchedulerEvent, { type: 'session-bound' }>) => void): this;
-  on(event: 'changed', listener: (e: Extract<SchedulerEvent, { type: 'changed' }>) => void): this;
+  on(event: 'changed', listener: (
+    event: Extract<SchedulerEvent, { type: 'changed' }>, projectDirs?: readonly string[],
+  ) => void): this;
   on(event: 'runtime-state', listener: (e: Extract<SchedulerEvent, { type: 'runtime-state' }>) => void): this;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string | symbol, listener: (...args: any[]) => void): this {
     return super.on(event, listener);
   }
 
-  private emitEvent(e: SchedulerEvent): void {
-    this.emit(e.type, e);
+  private emitScheduleChanged(id: string, ...snapshots: (Schedule | null | undefined)[]): void {
+    const event = { type: 'changed' as const, scheduleId: id };
+    const dirs = new Set<string>();
+    for (const row of snapshots) {
+      if (row?.source === 'project' && row.workingDir) dirs.add(row.workingDir);
+    }
+    if (dirs.size) this.runInBackground(() => this.emit(event.type, event, [...dirs]));
+    else this.emitEvent(event);
   }
 
-  /**
-   * 终态归因用的 session。runner 回报优先,其次运行/绑定映射,最后才是 schedule
-   * 上的目标会话 —— 绑定前失败(目标会话校验拒绝等)没有映射,仍要把红点落到
-   * 用户绑定的那条任务上。空字符串视为没有回报,继续往下找。
-   */
+  private emitEvent(e: SchedulerEvent): void {
+    this.runInBackground(() => this.emit(e.type, e));
+  }
+
   private resolveTerminalSessionId(
     runId: string,
     resultSessionId?: string,
@@ -2691,13 +3669,21 @@ export class Scheduler extends EventEmitter {
     );
   }
 
-  private emitFailed(scheduleId: string, runId: string, error: string, sessionId?: string): void {
+  private emitFailed(
+    scheduleId: string,
+    runId: string,
+    error: string,
+    sessionId?: string,
+    silenced?: boolean,
+  ): void {
+    this.schedulesWithKnownCleanCheck.delete(scheduleId);
     this.emitEvent({
       type: 'failed',
       scheduleId,
       runId,
       error,
       ...(sessionId ? { sessionId } : {}),
+      ...(silenced ? { silenced: true } : {}),
     });
   }
 
@@ -2708,17 +3694,6 @@ export class Scheduler extends EventEmitter {
     return undefined;
   }
 
-  /**
-   * 构造一个传给 runner 的 onSessionBound 回调：拿到 sessionId 后立刻 UPDATE
-   * schedule_runs.sessionId + emit 'session-bound' 事件，让 UI 在 run 还在 running
-   * 状态时就能拿到 sessionId（"Open session" 按钮即时可用，不必等 completion）。
-   *
-   * 内部 try/catch 兜底，存储/广播失败只 warn，不向 runner 传染异常。
-   */
-  /**
-   * 构造 createChildRun 回调：多 session runner 为每个子任务
-   * 创建独立 run 记录。每条 child run 拥有独立 sessionId，UI 各自显示 "Open session"。
-   */
   private buildCreateChildRun(scheduleId: string, firedAt: number): (input: ChildRunInput) => Promise<string> {
     return async (input: ChildRunInput) => {
       const childRunId = this.generateId();
@@ -2745,8 +3720,6 @@ export class Scheduler extends EventEmitter {
   private buildOnSessionBound(scheduleId: string, runId: string): (sessionId: string) => Promise<void> {
     return async (sessionId: string) => {
       if (!sessionId) return;
-      // 与 onTurnActive 同款迟到守卫:run 已被强制收口时不再写绑定映射(悬挂
-      // 登记会触发 begin 的不变量断言),也不再往已定案 failed 的 run 行补状态。
       const attempt = this.inflightAttempts.get(runId);
       if (!attempt || attempt.phase === 'finalizing') return;
       try {
@@ -2762,57 +3735,170 @@ export class Scheduler extends EventEmitter {
     };
   }
 
-  /** 前置检查发生在 session 创建之前，结束后立即把完整结果写到当前 run。 */
+  private currentPersistentPrecheckGeneration(scheduleId: string): number {
+    return this.persistentPrecheck.get(scheduleId)?.generation ?? 0;
+  }
+
+  private resetPersistentPrecheck(scheduleId: string, options?: { deleteEntry?: boolean }): boolean {
+    const prev = this.persistentPrecheck.get(scheduleId);
+    const hadBackoff = prev?.state?.backoffUntil !== undefined;
+    if (options?.deleteEntry) {
+      this.persistentPrecheck.delete(scheduleId);
+    } else {
+      this.persistentPrecheck.set(scheduleId, { generation: (prev?.generation ?? 0) + 1 });
+    }
+    return hadBackoff;
+  }
+
+  private async ownsPersistedPersistentBackoff(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean> {
+    try {
+      if (this.storage.ownsPersistedPersistentBackoff) {
+        return await this.storage.ownsPersistedPersistentBackoff(
+          scheduleId,
+          expectedNextFireAt,
+          excludeRunId,
+        );
+      }
+      const runs = await this.storage.listRuns(scheduleId, Number.MAX_SAFE_INTEGER);
+      for (const run of runs) {
+        if (excludeRunId && run.id === excludeRunId) continue;
+        const hook = run.preRunHookResult;
+        if (!hook || hook.automationHost?.hostOnly === true) continue;
+        if (hook.persistentBackoffUntil === expectedNextFireAt) return true;
+        if (hook.decision === 'run' || hook.decision === 'skip') return false;
+        if (hook.persistentBackoffUntil !== undefined) return false;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   private buildOnPreRunHookCompleted(
+    scheduleId: string,
     runId: string,
-  ): (result: PreRunHookRunResult) => Promise<void> {
+    firedAt: number,
+    source: ScheduleFireSource,
+    resetGenAtStart: number,
+    onResult?: (
+      result: PreRunHookRunResult,
+      meta: {
+        persistedResult: PreRunHookRunResult;
+        persistentBackoffMs?: number;
+        persistentFailureCategory?: PersistentPrecheckFailureCategory;
+      },
+    ) => void,
+  ): (result: PreRunHookRunResult) => Promise<PreRunHookCompletionOutcome> {
+    let nonHostOutcomeRecorded = false;
     return async (result: PreRunHookRunResult) => {
+      let quietFailure = false;
+      if (isTransientPrecheckHookFailure(result)) {
+        try {
+          const outage = this.storage.getTransientPrecheckOutageState
+            ? await this.storage.getTransientPrecheckOutageState(scheduleId, runId)
+            : { firstUnrecoveredFiredAt: null, lastEscalatedFiredAt: null };
+          quietFailure = !shouldEscalateTransientPrecheckFailure(outage, firedAt);
+        } catch (err) {
+          this.logger?.warn?.('lookup transient precheck outage state failed', {
+            scheduleId,
+            runId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      if (quietFailure && !this.inflightAttempts.has(runId)) {
+        quietFailure = false;
+      }
+      let persistentBackoffMs: number | undefined;
+      let consecutivePersistentFailures: number | undefined;
+      let persistentFailureCategory: PersistentPrecheckFailureCategory | undefined;
+      if (result.automationHost?.hostOnly !== true && !nonHostOutcomeRecorded) {
+        nonHostOutcomeRecorded = true;
+        if (this.currentPersistentPrecheckGeneration(scheduleId) === resetGenAtStart) {
+          if (result.decision === 'run' || result.decision === 'skip') {
+            this.persistentPrecheck.set(scheduleId, { generation: resetGenAtStart });
+          } else if (result.decision === 'block') {
+            const category = classifyPersistentPrecheckHookFailure(result);
+            if (!category) {
+              if (result.status !== 'aborted' && !result.aborted) {
+                this.persistentPrecheck.set(scheduleId, { generation: resetGenAtStart });
+              }
+            } else if (source === 'automatic') {
+              const prevState = this.persistentPrecheck.get(scheduleId)?.state;
+              const sameCategory = prevState?.category === category;
+              const count = sameCategory ? prevState.count + 1 : 1;
+              const firstAt = sameCategory ? prevState.firstAt : firedAt;
+              const backoffMs = computePersistentPrecheckBackoffMs(count, MAX_NEXT_CHECK_AHEAD_MS);
+              this.persistentPrecheck.set(scheduleId, {
+                generation: resetGenAtStart,
+                state: { category, count, firstAt },
+              });
+              if (backoffMs !== undefined) {
+                persistentBackoffMs = backoffMs;
+                consecutivePersistentFailures = count;
+                persistentFailureCategory = category;
+                this.logger?.warn?.('scheduler: backing off schedule after consecutive persistent pre-run hook failures', {
+                  scheduleId,
+                  runId,
+                  category,
+                  consecutiveFailures: count,
+                  failingForMs: Math.max(0, this.clock.now() - firstAt),
+                  backoffMs,
+                });
+              }
+            }
+          }
+        }
+      }
+      const persistedResult: PreRunHookRunResult = quietFailure
+        ? { ...result, transientQuiet: true }
+        : result;
+      onResult?.(result, {
+        persistedResult,
+        persistentBackoffMs,
+        persistentFailureCategory,
+      });
+      if (quietFailure) {
+        this.quietFailedRuns.add(runId);
+      }
       try {
-        await this.storage.updateRun(runId, { preRunHookResult: result });
+        await this.storage.updateRun(runId, { preRunHookResult: persistedResult });
       } catch (err) {
-        // 诊断结果落库是 best-effort：短暂 BUSY / I/O 错误不能覆盖已经得到的
-        // run / skip / block 业务判定，最终 run 状态仍由 fire 主流程收敛。
         this.logger?.warn?.('persist pre-run hook result failed', {
           runId,
           error: err instanceof Error ? err.message : String(err),
         });
       }
+      return {
+        quietFailure,
+        ...(persistentBackoffMs !== undefined
+          ? {
+              persistentBackoffMs,
+              consecutivePersistentFailures,
+              persistentFailureCategory,
+            }
+          : {}),
+      };
     };
   }
 
-  /**
-   * 构造 onTurnActive 回调:runner 在本轮 turn **被会话接受后**调一次,这才落定
-   * sessionId → 本轮 runId 的反向映射(供 resolveInflightRunForSession 解析)。
-   * 刻意不在 onSessionBound(send 之前)写——见 sessionIdToRunId 声明处注释:
-   * 避免同 session 重叠 run 里被拒的那个覆盖/带走活跃 run 的映射(codex review P2)。
-   */
   private buildOnTurnActive(runId: string): (sessionId: string) => void {
     return (sessionId: string) => {
       if (!sessionId) return;
       const attempt = this.inflightAttempts.get(runId);
-      // 迟到回调竞态同 onQueueWaitStart:强制收口删除 attempt 后 runner 的
-      // continuation 仍可能报 turn active,此时写映射会留下悬挂登记,被下一次
-      // begin 的 assertAttemptRegistryInvariants 当成缺陷抛错(codex review P1)。
       if (!attempt || attempt.phase === 'finalizing') return;
       this.sessionIdToRunId.set(sessionId, runId);
       this.runIdToSessionId.set(runId, sessionId);
     };
   }
 
-  /**
-   * 构造 onQueueWaitStart 回调:把 run 切进「纯等待」并让出执行槽。
-   * 'queued' 期间该 run 不计入并发闸门(见 countSlotsInUse),也不受卡死守卫判定
-   * (等一个忙会话是正常状态,不是卡死;排队本身的上限由 runner 侧负责)。
-   *
-   * 切换时把 lastProgressAt 推到当下:排队那段时间不该算进"多久没反馈"的额度,
-   * 否则一条排了很久才被派发的 run 会在刚开始执行时就被守卫误判。
-   */
   private buildOnQueueWaitStart(runId: string): () => void {
     return () => {
       const attempt = this.inflightAttempts.get(runId);
-      // 迟到回调竞态是**预期**而非状态机缺陷:强制收口把 attempt 置 'finalizing' 后,
-      // runner 的异步 continuation 仍可能调进来 —— 与 endQueueWait 同款按 no-op 处理,
-      // 不让正常竞态伪装成非法转移错误(review 反馈)。
       if (!attempt || attempt.phase === 'finalizing') return;
       if (!this.transitionAttempt(attempt, 'queued', 'onQueueWaitStart')) return;
       attempt.lastProgressAt = this.clock.now();
@@ -2821,48 +3907,31 @@ export class Scheduler extends EventEmitter {
         processId: this.processId,
         ...this.describeInflightRun(attempt, attempt.lastProgressAt),
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
       });
       this.emitRuntimeState();
     };
   }
 
-  /**
-   * 构造 endQueueWait 回调 —— 契约见 FireContext.endQueueWait。
-   *
-   * reclaimSlot=true 时这是一次**原子的占槽尝试**:让出的槽早已被 tick 补上新任务,
-   * 所以必须重新过闸门。拿不到就返回 false,由 runner 在 vendor dispatch 之前中断本轮
-   * (它有现成的路径:与"目标路由已停用"同款的 abort + rollback)。这样瞬时并发严格
-   * 不超过 maxConcurrentRuns —— 上一轮用"让槽配额"把峰值压到 2× 只是缓解,reviewer
-   * 指出 2×(默认 16)仍然暴露 CPU / token / 宿主过载,确实如此(review #944 第三轮)。
-   *
-   * 检查与占位之间没有 await:main 进程单线程,两个同时恢复的排队 run 不会都拿到
-   * 最后一个槽。
-   */
   private buildEndQueueWait(runId: string): (reclaimSlot: boolean) => boolean {
     return (reclaimSlot: boolean) => {
       const attempt = this.inflightAttempts.get(runId);
-      // attempt 已不在(被强制收口 / 已 settle):没有记账要复位,也不必拦调用方。
       if (!attempt) return true;
       if (attempt.phase !== 'queued') return true;
       if (!reclaimSlot) {
-        // 本轮不再执行 → 'cancelling':它已经不是纯等待(卡死守卫照常看得住),但也明确
-        // 不会执行,所以不该占并发槽 —— 复位成 'running' 会让 slotsInUse 临时超过
-        // maxConcurrentRuns、UI 冒出 9/8,也与 endQueueWait 契约里"只复位记账"矛盾
-        // (review #944 第十五轮)。
         this.transitionAttempt(attempt, 'cancelling', 'endQueueWait');
         attempt.lastProgressAt = this.clock.now();
         this.emitRuntimeState();
         return true;
       }
-      if (this.countSlotsInUse() >= this.maxConcurrentRuns) {
+      if (this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()) {
         this.logger?.info?.('scheduler: queued run cannot reclaim a slot, caller must stand down', {
           schedulerInstanceId: this.schedulerInstanceId,
           processId: this.processId,
           runId,
           scheduleId: attempt.scheduleId,
           slotsInUse: this.countSlotsInUse(),
-          maxConcurrentRuns: this.maxConcurrentRuns,
+          maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
         });
         return false;
       }
@@ -2873,29 +3942,105 @@ export class Scheduler extends EventEmitter {
         processId: this.processId,
         ...this.describeInflightRun(attempt, attempt.lastProgressAt),
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
       });
       this.emitRuntimeState();
       return true;
     };
   }
 
-  /**
-   * 构造 onProgress 回调:热路径,只更新时间戳(不落库、不广播 runtime-state ——
-   * 每个会话事件广播一次 IPC 会把 renderer 打爆)。卡死守卫读它做判定。
-   */
+  private hasInflightAttemptForSchedule(id: string): boolean {
+    if (this.inflightByschedule.has(id)) return true;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (attempt.scheduleId === id) return true;
+    }
+    return false;
+  }
+
+  private usesPrecheckPool(schedule: Pick<Schedule, 'preRunHook'>): boolean {
+    return Boolean(schedule.preRunHook?.command?.trim());
+  }
+
+  private effectiveMaxConcurrentRuns(): number {
+    if (this.getMaxConcurrentRuns) {
+      try {
+        const dynamic = this.getMaxConcurrentRuns();
+        if (typeof dynamic === 'number' && Number.isFinite(dynamic) && dynamic >= 1) {
+          return Math.floor(dynamic);
+        }
+      } catch {
+        return this.maxConcurrentRuns;
+      }
+    }
+    return this.maxConcurrentRuns;
+  }
+
+  private tryPromotePrecheckToRunning(runId: string): boolean {
+    const attempt = this.inflightAttempts.get(runId);
+    if (!attempt) return true;
+    if (attempt.phase !== 'precheck' && !attempt.precheckOnly) return true;
+    if (attempt.phase === 'cancelling' || attempt.phase === 'finalizing') return false;
+    if (!attempt.bypassExecutionSlotGate && this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()) {
+      if (attempt.phase === 'precheck') {
+        this.transitionAttempt(attempt, 'cancelling', 'acquireExecutionSlot-full');
+      }
+      attempt.lastProgressAt = this.clock.now();
+      this.logger?.info?.('scheduler: precheck passed but Agent execution slots full; deferring run', {
+        schedulerInstanceId: this.schedulerInstanceId,
+        processId: this.processId,
+        runId,
+        scheduleId: attempt.scheduleId,
+        slotsInUse: this.countSlotsInUse(),
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
+      });
+      this.emitRuntimeState();
+      return false;
+    }
+    attempt.precheckOnly = false;
+    this.transitionAttempt(attempt, 'running', 'acquireExecutionSlot');
+    attempt.lastProgressAt = this.clock.now();
+    this.emitRuntimeState();
+    return true;
+  }
+
+  private buildAcquireExecutionSlot(runId: string): () => boolean {
+    return () => this.tryPromotePrecheckToRunning(runId);
+  }
+
+  private maybePruneOldSkippedRuns(now: number): void {
+    const prune = this.storage.pruneOldSkippedRuns;
+    if (!prune || this.inFlightSkippedPrune) return;
+    if (now - this.lastSkippedPruneAt < SKIPPED_RUN_PRUNE_INTERVAL_MS) return;
+    this.lastSkippedPruneAt = now;
+    this.inFlightSkippedPrune = true;
+    void prune.call(this.storage, now - SKIPPED_RUN_RETENTION_MS, SKIPPED_RUN_KEEP_PER_SCHEDULE)
+      .then((deleted) => {
+        if (deleted > 0) {
+          this.logger?.info?.('scheduler: pruned old skipped runs', {
+            schedulerInstanceId: this.schedulerInstanceId,
+            deleted,
+            retentionMs: SKIPPED_RUN_RETENTION_MS,
+          });
+        }
+      })
+      .catch((err) => {
+        this.logger?.warn?.('scheduler: pruneOldSkippedRuns failed (non-fatal)', {
+          error: String(err),
+        });
+      })
+      .finally(() => {
+        this.inFlightSkippedPrune = false;
+      });
+  }
+
   private buildOnProgress(runId: string): () => void {
     return () => {
       const attempt = this.inflightAttempts.get(runId);
       if (!attempt) return;
       attempt.lastProgressAt = this.clock.now();
-      // 刻意**不**清 stallAbortedAt:abort 已经发出后,判据就从"你还在动吗"变成
-      // "你停下来了吗"。此时继续冒事件不代表健康(abort 收口本身也会产生事件),
-      // 让进展信号重置宽限会让强制释放永远等不到,卡死的槽位又收不回来了。
     };
   }
 
-  /** runner 上报"我投了一条通知"。只记 failure —— 判据理由见 onRunnerNotified。 */
   private buildOnRunnerNotified(runId: string): (kind: 'success' | 'failure') => void {
     return (kind) => {
       if (kind !== 'failure') return;
@@ -2904,32 +4049,15 @@ export class Scheduler extends EventEmitter {
     };
   }
 
-  /**
-   * 守卫收口时是否还需要补一条失败通知。attempt 缺席(理论上不会:本判定跑在
-   * finishInflightAttempt 之前)按"没投过"处理 —— 宁可重复,不可静默。
-   */
   private needsForcedFailureNotification(runId: string): boolean {
     return this.inflightAttempts.get(runId)?.runnerNotifiedFailure !== true;
   }
 
-  /**
-   * 把"系统挂起(合盖睡眠)的那段时间"从卡死判定里剔除。
-   *
-   * 判定用的是壁钟(clock.now):机器睡 8 小时,醒来第一次心跳看到的 noProgressMs 就是
-   * 8 小时,于是把一条完全健康的 run —— 甚至是睡前正在跑长工具的 run —— 直接 abort
-   * (review #944 第十二轮 P1)。心跳每 15s 一次,间隔突然出现远大于它的缺口,只可能是
-   * 进程被冻结过,不是"对方没动静"。
-   *
-   * 处置是把所有 in-flight 的时间戳整体前移这段缺口 —— 等价于"睡着的时间不算数",
-   * 醒来后各 run 的剩余额度与睡前一致。与 tick 里僵尸清扫的挂起处理同源(SUSPEND_GAP_MS),
-   * 只是那边推迟清扫窗口、这边平移判定基准。
-   */
   private absorbSuspendGap(now: number): void {
     const last = this.lastHeartbeatAt;
     this.lastHeartbeatAt = now;
-    // 基准由 startHeartbeatLoopIfNeeded 播种,正常不会是 0;留作防御(stop 后的迟到回调)。
     if (last === 0) return;
-    if (this.suspendGapMs <= 0) return; // 显式关闭(测试默认)
+    if (this.suspendGapMs <= 0) return;
     const gap = now - last - RUN_HEARTBEAT_INTERVAL_MS;
     if (gap <= this.suspendGapMs) return;
     let shifted = 0;
@@ -2950,53 +4078,41 @@ export class Scheduler extends EventEmitter {
     });
   }
 
-  /** 真正占用并发槽的 run 数：'queued'（纯等待）与 'cancelling'（已放弃执行）都不计入。 */
   private countSlotsInUse(): number {
     let n = 0;
     for (const attempt of this.inflightAttempts.values()) {
-      // 'queued' = 纯等待;'cancelling' = 已决定本轮不执行、正在收口。两者都不占槽。
-      if (attempt.phase !== 'queued' && attempt.phase !== 'cancelling') n += 1;
+      if (
+        attempt.phase !== 'queued' &&
+        attempt.phase !== 'cancelling' &&
+        attempt.phase !== 'precheck' &&
+        !(attempt.phase === 'loading' && attempt.bypassExecutionSlotGate) &&
+        !attempt.precheckOnly
+      ) {
+        n += 1;
+      }
     }
     return n;
   }
 
-  /**
-   * 卡死守卫。挂在已有的 15s 心跳 loop 上(不新增定时器),两段式:
-   *   1. 无进展超过 runStallMs → abort,给 runner 一个体面收口的机会(它若响应
-   *      signal,会走正常的 aborted 终态路径,与用户 pause/delete 同款)。
-   *   2. abort 后再过 runStallAbortGraceMs 仍不 settle → 强制收回槽位(见
-   *      forceReleaseStalledRun)。槽位释放不能依赖对方配合。
-   * 'queued' 的纯等待项不参与判定:等忙会话是正常状态,且它本来就不占槽。
-   */
+  private countPrechecksInUse(): number {
+    let n = 0;
+    for (const attempt of this.inflightAttempts.values()) {
+      if (
+        attempt.phase === 'precheck' ||
+        (attempt.precheckOnly && attempt.phase !== 'cancelling' && attempt.phase !== 'finalizing')
+      ) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
   private enforceStallGuard(now: number): void {
     if (this.runStallMs <= 0) return;
     for (const attempt of [...this.inflightAttempts.values()]) {
       if (attempt.phase === 'queued') continue;
-      // script 模式不参与本守卫(review #944 P1)。本守卫的判据是"事件静默",而 script
-      // run 的正常形态就是长时间不出声——静默跑两小时的 build / 同步脚本很常见,按"无
-      // 反馈"判它卡死是错的语义。script 的超时治理归它自己的 scriptConfig.timeoutMs
-      // (用户显式配置,ScriptScheduleRunner 第一方执行)。
-      // 残留缺口:没配 timeoutMs 又真卡死的 script 仍会长期占槽,只能靠用户 pause/delete
-      // (script runner 第一方接 signal,abort 对它有效)。要根治应给 script 补默认超时,
-      // 属独立改动,不塞进本 PR。
       if ((attempt.executionMode ?? 'agent') === 'script') continue;
-      // 强制收口只针对"runner 在场却不理 abort"这一种卡死。runner 不在场的两端都不能
-      // 走强制收口,共同点是 abort 无从下手、而删掉 attempt 会让这条 fire 从槽位记账和
-      // 守卫视野里一起消失 —— 挂起的 await 一旦返回它还会继续往下写:
-      //   - controller 未注册:fire 卡在 claimDueFire / insertRun / runNow 的 storage.get
-      //     上,runner 根本没启动(review #944 第五轮 P1);
-      //   - phase === 'finalizing':runner 已经返回,但终态落库(updateRun / get / update)
-      //     卡住。此时 unregisterInflight 已经摘掉 controller,"controller 缺席"并不等于
-      //     "这条 fire 结束了" —— 第五轮我在 forceReleaseStalledRun 里正是这么断言的,
-      //     于是 finalizing 卡死会被当成已收口而删掉 attempt,run 行停在 'running'、
-      //     自动认领清空的 nextFireAt 也没人补,任务停摆到重启(第六轮 P1)。
-      // 两端一律保持追踪(继续占槽、继续出现在诊断快照里)并节流告警。本地 SQLite 卡住
-      // 一小时意味着整个宿主已经不可用,不是单条 run 能自愈的层级;真值得做的是把它暴露
-      // 出来,而不是悄悄把账做平。
       if (!attempt.controllerRegistered || attempt.phase === 'finalizing') {
-        // 先过阈值:正常 fire 也会有几毫秒处于这两个窗口,不能一进窗口就报卡死。
-        // finalizing 从进入该阶段起算 —— 守卫 abort 生效的正常路径下 lastProgressAt
-        // 已经旧了整个 runStallMs,用它判定会在落库刚开始那一刻就误报(见 finalizingSince)。
         const wedgedSince =
           attempt.phase === 'finalizing'
             ? attempt.finalizingSince ?? attempt.lastProgressAt
@@ -3023,8 +4139,6 @@ export class Scheduler extends EventEmitter {
         continue;
       }
       if (now - attempt.stallAbortedAt < this.runStallAbortGraceMs) continue;
-      // fire-and-forget 必须自带 catch:本函数跑在心跳定时器回调里,emitEvent 的
-      // listener 抛错会变成 unhandled rejection 并可能拖垮宿主进程(review P2)。
       void this.forceReleaseStalledRun(attempt, now).catch((err) => {
         this.logger?.error?.('scheduler: forceReleaseStalledRun threw', {
           schedulerInstanceId: this.schedulerInstanceId,
@@ -3037,10 +4151,6 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /**
-   * runner 不在场的卡死(前置 await 未注册 controller / 终态落库卡住)的告警。不做处置,
-   * 只保证可发现 —— 见 enforceStallGuard 里的理由。心跳每 15s 重入,按 runStallMs 节流。
-   */
   private logStorageStall(attempt: InflightAttempt, now: number, wedgedMs: number): void {
     const last = attempt.storageStallLoggedAt;
     if (last !== undefined && now - last < this.runStallMs) return;
@@ -3056,40 +4166,14 @@ export class Scheduler extends EventEmitter {
         wedgedMs,
         runStallMs: this.runStallMs,
         slotsInUse: this.countSlotsInUse(),
-        maxConcurrentRuns: this.maxConcurrentRuns,
+        maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
       },
     );
   }
 
-  /**
-   * 强制收回一条卡死 run 的槽位并就地收口。abort 没能让 runner settle 时的最后手段。
-   *
-   * 收口顺序与 fireOneInner 的失败分支保持一致:先落 run 行终态,再按 recurring
-   * 语义重排 schedule。**必须重排** —— claimDueFire 已把 nextFireAt 清空,不补排的话
-   * 这条 recurring 任务会静默停摆到下次进程重启(与 rescheduleAfterSweep 同款理由)。
-   *
-   * run 记 'failed' 而不是 'aborted':卡死是异常,必须可见(红点 + 按任务 notify
-   * 配置通知)。'aborted' 在 UI 上呈现为"用户中断",会把故障伪装成正常操作。
-   */
   private async forceReleaseStalledRun(attempt: InflightAttempt, now: number): Promise<void> {
     const { runId, scheduleId } = attempt;
-    // 竞态收窄:runner 在宽限最后一刻 settle 时,fire 的 finally 已经同步摘掉
-    // controller、正在走自己的终态收口。此时不抢 —— 否则会把一次真实成功记成
-    // failed。controller 还在 = runner 确实没动静,继续强制收口。
-    //
-    // 让位时**不删 attempt**:controller 缺席只说明"runner 返回了",不说明"这条 fire
-    // 结束了" —— 它可能正卡在终态落库上。删掉就等于让一条仍在往下写的 fire 从槽位记账
-    // 和守卫视野里一起消失(第六轮 P1)。槽位一律由 fire 自己的 finally 经
-    // finishInflightAttempt 释放;真卡住了就留在账上,由 logStorageStall 持续暴露。
     if (!this.inflightControllers.has(runId)) return;
-    // 摘 controller + 转 'finalizing':同步完成,保证本轮之后的 tick / 守卫都不再重复
-    // 走强制收口(phase='finalizing' 会被守卫分流到 logStorageStall 那条只观测的分支)。
-    //
-    // **attempt 留到收口真正结束再删**(第七轮 P1)。下面的 updateRun / 重排若卡住,提前
-    // 删掉 attempt 就等于:run 行还停在 'running'、自动认领清空的 nextFireAt 还没补,而这
-    // 条 run 已经从槽位记账和守卫视野里一起消失 —— 与第六轮修的 runner-finalization
-    // 同一个坑,只是这次发生在强制收口自己的落库上。槽位统一由下面 finally 里的
-    // finishInflightAttempt 释放;真卡住就留在账上,由 logStorageStall 持续暴露。
     this.abandonedRuns.add(runId);
     this.inflightControllers.delete(runId);
     this.transitionAttempt(attempt, 'finalizing', 'force-release');
@@ -3109,6 +4193,9 @@ export class Scheduler extends EventEmitter {
     }
     this.runIdToBoundSessionId.delete(runId);
     this.silencedRuns.delete(runId);
+    this.quietFailedRuns.delete(runId);
+    this.consecutiveDeferrals.delete(scheduleId);
+    this.resetPersistentPrecheck(scheduleId);
     const noProgressMs = now - attempt.lastProgressAt;
     this.logger?.error?.('scheduler: force-releasing stalled run slot (runner never settled)', {
       schedulerInstanceId: this.schedulerInstanceId,
@@ -3116,28 +4203,20 @@ export class Scheduler extends EventEmitter {
       ...this.describeInflightRun(attempt, now),
       noProgressMs,
       abortGraceMs: this.runStallAbortGraceMs,
-      // 槽位在下面的收口结束后才释放,所以这里的 slotsInUse 仍含本条。
       slotsInUse: this.countSlotsInUse(),
       slotReleasePending: true,
-      maxConcurrentRuns: this.maxConcurrentRuns,
+      maxConcurrentRuns: this.effectiveMaxConcurrentRuns(),
     });
     this.emitRuntimeState();
-    // 认领 attempt 的清理权,**必须紧贴 try**:此后只有下面的 finally 能删它。
-    // 否则一条迟到 settle 的 runner(在 abandonedRuns 标记之后、收口 await 期间返回)
-    // 会让 fireOne / runNow 自己的外层 finally 先把 attempt 删掉 —— 未完成的收口
-    // 就此从槽位记账和守卫视野里消失,落库若卡住,run 行停在 'running'、自动认领清空的
-    // nextFireAt 也没人补,而新任务照常放行(review #944 第十三轮 P1)。
     attempt.forceReleaseOwnsCleanup = true;
     try {
       await this.finishForceReleasedRun(attempt, now, noProgressMs, sessionId);
     } finally {
-      // 唯一的槽位释放出口(收口成功 / 落库失败 / 抛错都要走到)。
       attempt.forceReleaseOwnsCleanup = false;
       this.finishInflightAttempt(runId);
     }
   }
 
-  /** forceReleaseStalledRun 的收口段:落 run 行终态 + 恢复排期。见那里的注释。 */
   private async finishForceReleasedRun(
     attempt: InflightAttempt,
     now: number,
@@ -3148,9 +4227,6 @@ export class Scheduler extends EventEmitter {
     const errorMsg =
       `run stalled: no progress for ${Math.round(noProgressMs / 60_000)}min ` +
       `and did not stop within ${Math.round(this.runStallAbortGraceMs / 1000)}s of abort`;
-    // 终态落库失败时**不能**继续按"已收口"广播:那样 UI 会显示 failed,而 DB 行仍是
-    // 'running' 并稍后被僵尸清扫改成 interrupted,两边对不上(review P1)。此时槽位已经
-    // 收回(目的达到),run 行交给心跳过期后的清扫兜底,并显式告警。
     let persisted = false;
     try {
       persisted = (await this.storage.updateRun(runId, {
@@ -3167,73 +4243,51 @@ export class Scheduler extends EventEmitter {
         'scheduler: stalled run terminal state not persisted; leaving row to the stale-run sweep',
         { schedulerInstanceId: this.schedulerInstanceId, processId: this.processId, runId, scheduleId },
       );
-      // 不广播 failed —— 不制造一个数据库里不存在的终态(UI 会显示失败,DB 行却还是
-      // 'running' 并稍后被清扫改成 interrupted,两边分叉)。
-      //
-      // 但**排期照旧要恢复**:run 行的终态与 schedule 的下次触发是两件独立的事。
-      // 自动 claim 已经清空 nextFireAt,这里若一并跳过重排,周期任务会静默停摆到
-      // 进程重启 —— 上一轮为修"落库失败仍广播 failed"加的 early return 恰好引入了
-      // 这个新问题(review #944 第三轮)。
       await this.replanAfterStalledClaim(attempt, now);
       this.emitEvent({ type: 'changed', scheduleId });
-      // **通知也照旧要投**。它与 'failed' 事件是两条独立通道:不广播事件是为了不让 UI
-      // 和 DB 分叉,但这一轮确实失败了,用户配的桌面 / 飞书提醒不该因为一次写盘失败就
-      // 消失。尤其是 runner 迟到 settle 的那条竞态:它已经因为 isRunAbandoned 而主动
-      // 让出了通知权,这里再跳过就等于两边都不投,用户什么都收不到
-      // (review #944 第十五轮 P1)。
       if (this.needsForcedFailureNotification(runId)) {
         void this.notifyForcedFailure(scheduleId, runId, errorMsg);
       }
       return;
     }
     this.emitFailed(scheduleId, runId, errorMsg, sessionId);
-    // 迟到 settle 的 runner 可能已经先投过失败通知(第十三轮起 attempt 在收口期间保留,
-    // 所以 onRunnerNotified 的记录此刻是可读的)。两侧都自查才能做到"恰好一条":
-    // runner 先投 → 这里跳过;这里先投 → runner 经 isRunAbandoned 跳过
-    // (review #944 第十四轮 P1)。
     if (this.needsForcedFailureNotification(runId)) {
       void this.notifyForcedFailure(scheduleId, runId, errorMsg);
     }
-    // 重排:**不能**复用 rescheduleAfterSweep —— 它遇到"该 schedule 仍有 running 行"
-    // 就放弃补排,而同一 schedule 上并发的 runNow 正好构成这种情形;runNow 收口只写
-    // lastFinishedAt、从不重排,于是没人恢复排期,任务永久停摆(review P1)。这里明确
-    // 知道被弃的是一个自动 claim,直接按 recurring 语义补排。
     await this.replanAfterStalledClaim(attempt, now);
     this.emitEvent({ type: 'changed', scheduleId });
   }
 
-  /**
-   * 卡死自动 claim 的排期补偿。语义与 fireOneInner 的正常重排一致:读回真实行(run
-   * 期间用户可能改过 cron / 暂停 / 删除)、尊重 manual 与已消耗的一次性任务、不覆盖
-   * 已 paused 的行。与 rescheduleAfterSweep 的唯一区别:不因"还有别的 running 行"
-   * 而放弃 —— 调用方已经确定这条自动 claim 的排期需要恢复。
-   *
-   * **只补偿自动 claim**。runNow 从不认领自动触发、也从不改 nextFireAt(见 runNow 顶注:
-   * "手动触发不应改变下一次按 cron 排定的时间"),所以强制收口一条卡死的手动 run 时不能
-   * 顺手补排:那会替一个自己没持有的 claim 写排期 —— 同 schedule 上真正在跑的自动 run
-   * 可能与新排出来的这次重叠,一次性任务还会因为 lastFiredAt 尚未落定而被当成没消耗过、
-   * 就此复活(第六轮 P1)。手动 run 卡死只收自己的槽位和 run 行。
-   *
-   * recurring=false 的自动 claim 走**过期**而不是重排 —— 见函数体内注释(第七轮 P1)。
-   */
-  private async replanAfterStalledClaim(attempt: StalledClaimPlan, now: number): Promise<void> {
-    const { scheduleId } = attempt;
+  private async replanAfterStalledClaim(plan: StalledClaimPlan, now: number): Promise<void> {
+    const { scheduleId } = plan;
+    const attempt: ReplanAttempt = {
+      ...plan,
+      issueSeq: (this.replanIssueSeq += 1),
+      generation: this.listActiveGeneration,
+    };
+    this.replanLatestIssue.set(scheduleId, attempt.issueSeq);
     try {
-      await this.applyStalledClaimReplan(attempt, now);
-      // **任何确定性结论都要摘除重试凭据**:补上了 / 行已删 / 已 paused / 已消耗 /
-      // 别的路径已经补过。只要还留着,这条凭据就永久上膛 —— 等那次合法触发被认领、
-      // nextFireAt 又被清空时,重叠的 tick 会把这条陈旧重试再应用一次,凭空排出一次
-      // 触发,与正在跑的那一轮重叠(第十八轮 P1:上一版只在 try 尾部 delete,函数体里
-      // 每一个早退分支都绕过了它)。
-      this.pendingReplans.delete(scheduleId);
-    } catch (err) {
-      // 只有"这次没做成"才保留/上膛,由后续 tick 重试(见 retryPendingReplans)。
+      const settled = await this.applyStalledClaimReplan(attempt, now);
+      if (this.isSupersededReplanAttempt(scheduleId, attempt)) return;
+      if (settled && attempt.generation === this.listActiveGeneration) {
+        this.pendingReplans.delete(scheduleId);
+        return;
+      }
       this.pendingReplans.set(scheduleId, {
         scheduleId,
         runId: attempt.runId,
         startedAt: attempt.startedAt,
         source: attempt.source,
       });
+    } catch (err) {
+      if (!this.isSupersededReplanAttempt(scheduleId, attempt)) {
+        this.pendingReplans.set(scheduleId, {
+          scheduleId,
+          runId: attempt.runId,
+          startedAt: attempt.startedAt,
+          source: attempt.source,
+        });
+      }
       this.logger?.warn?.('scheduler: replan after stalled run failed — queued for retry', {
         scheduleId,
         runId: attempt.runId,
@@ -3242,8 +4296,77 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /** replanAfterStalledClaim 的函数体;抛错即"本次没做成",由调用方决定重试。 */
-  private async applyStalledClaimReplan(attempt: StalledClaimPlan, now: number): Promise<void> {
+  private isSupersededReplanAttempt(scheduleId: string, attempt: ReplanAttempt): boolean {
+    const tracked = this.pendingReplans.get(scheduleId);
+    if (tracked && tracked.startedAt > attempt.startedAt) return true;
+    const latest = this.replanLatestIssue.get(scheduleId);
+    return latest !== undefined && latest > attempt.issueSeq;
+  }
+
+  private isRetiredReplanWrite(scheduleId: string, row: Schedule | undefined): boolean {
+    if (!row || row.nextFireAt === undefined) return false;
+    const receipt = this.replanWriteReceipts
+      .get(scheduleId)
+      ?.find((r) => r.identity === replanWriteIdentity(row));
+    if (!receipt) return false;
+    const latest = this.replanLatestIssue.get(scheduleId);
+    const superseded = latest !== undefined && receipt.issueSeq < latest;
+    const olderGeneration = receipt.generation < this.listActiveGeneration;
+    return superseded || olderGeneration;
+  }
+
+  private recordReplanWrite(
+    scheduleId: string,
+    value: number,
+    issueSeq: number,
+    base: Schedule,
+  ): ReplanWriteReceipt {
+    const receipts = this.replanWriteReceipts.get(scheduleId) ?? [];
+    const receipt: ReplanWriteReceipt = {
+      value,
+      issueSeq,
+      generation: this.listActiveGeneration,
+      identity: replanWriteIdentity({ ...base, nextFireAt: value }),
+    };
+    receipts.push(receipt);
+    this.replanWriteReceipts.set(scheduleId, receipts);
+    return receipt;
+  }
+
+  private refreshReplanWriteReceipt(
+    scheduleId: string,
+    receipt: ReplanWriteReceipt,
+    persisted: Schedule,
+  ): void {
+    if (!this.replanWriteReceipts.get(scheduleId)?.includes(receipt)) return;
+    receipt.identity = replanWriteIdentity(persisted);
+  }
+
+  private dropReplanWrite(scheduleId: string, value: number, issueSeq: number): void {
+    const receipts = this.replanWriteReceipts.get(scheduleId);
+    if (!receipts) return;
+    const rest = receipts.filter((r) => !(r.value === value && r.issueSeq === issueSeq));
+    if (rest.length === 0) this.replanWriteReceipts.delete(scheduleId);
+    else this.replanWriteReceipts.set(scheduleId, rest);
+  }
+
+  private settleReplanWrite(scheduleId: string, value: number, issueSeq: number): void {
+    const receipts = this.replanWriteReceipts.get(scheduleId);
+    if (!receipts) return;
+    const rest = receipts.filter((r) => r.issueSeq >= issueSeq);
+    if (rest.length === 0) this.replanWriteReceipts.delete(scheduleId);
+    else this.replanWriteReceipts.set(scheduleId, rest);
+  }
+
+  private invalidateReplanWriteReceipts(scheduleId: string): void {
+    if (this.replanWriteReceipts.delete(scheduleId)) {
+      this.logger?.info?.('scheduler: invalidated replan write receipts after a scheduling edit', {
+        scheduleId,
+      });
+    }
+  }
+
+  private async applyStalledClaimReplan(attempt: ReplanAttempt, now: number): Promise<boolean> {
     const { scheduleId } = attempt;
     if (attempt.source !== 'automatic') {
       this.logger?.info?.('scheduler: skipping replan for stalled non-automatic run', {
@@ -3253,70 +4376,173 @@ export class Scheduler extends EventEmitter {
         runId: attempt.runId,
         source: attempt.source,
       });
-      return;
+      return true;
     }
     {
-      const current = await this.storage.get(scheduleId);
-      if (!current) return; // 行已删,无需补排
-      if (current.status !== 'active') return; // paused / expired:resume 时自己会重算
-      if (await this.expireSchedule(current, now)) return;
-      if (current.nextFireAt !== undefined) return; // 已有排期(别的路径已补),不覆盖
-      // 一次性任务(Once)必须**过期**而不是重排。强制收口没走 fireOneInner 的正常终态段,
-      // lastFiredAt 从未落定,computeNextFireAt 因此把它当成"还没跑过"又排一次 —— 一个
-      // 失败的 Once 任务会自己再跑一遍(第七轮 P1)。这里补上正常路径的那套写入:记下
-      // 这次已消耗的触发 + 置 expired + 清 nextFireAt。
-      // lastFiredAt 用 attempt.startedAt(登记时刻):强制收口路径手里没有 run 行的
-      // firedAt,两者只差一次 claim 的毫秒级延迟。
-      //
-      // manual 排除在外(防御性):manual 的 nextFireAt 永不被设置,tick 也就永远不会产生
-      // 自动 attempt,这个分支理论上到不了 manual 行;但真到了也不能把它标 expired ——
-      // 那会让一个"只按需手动跑"的任务在 UI 上变成已过期。
-      if (!current.recurring && !current.manual) {
-        const updated = await this.storage.update(scheduleId, {
-          lastFiredAt: attempt.startedAt,
-          lastFinishedAt: now,
-          status: 'expired',
-          nextFireAt: undefined,
-        });
-        this.activeSchedules.delete(scheduleId);
-        this.logger?.info?.('scheduler: expired one-shot schedule after stalled run', {
+      const generation = this.listActiveGeneration;
+      const current = await this.replanStorage.get(scheduleId);
+      if (!current) return true;
+      if (current.status !== 'active') return true;
+      if (await this.expireSchedule(current, now, undefined, this.replanStorage)) return true;
+      if (this.listActiveGeneration !== generation) {
+        this.logger?.info?.('scheduler: retired replan skipped before writing', {
           schedulerInstanceId: this.schedulerInstanceId,
           processId: this.processId,
           scheduleId,
           runId: attempt.runId,
-          persisted: updated !== null,
         });
-        return;
+        return false;
       }
-      const next = computeNextFireAt(current, now);
-      if (next === undefined) return; // manual:按语义不续命
-      const updated = await this.storage.update(scheduleId, { nextFireAt: next });
-      if (updated && updated.status === 'active') {
-        this.activeSchedules.set(scheduleId, updated);
+      const retiredWrite = this.isRetiredReplanWrite(scheduleId, current);
+      if (current.nextFireAt !== undefined && !retiredWrite) return true;
+      if (!current.recurring && !current.manual) {
+        const updated = await this.expireStalledOneShot(scheduleId, current, attempt, now);
+        if (updated) return true;
+        const fresh = await this.replanStorage.get(scheduleId);
+        if (
+          fresh &&
+          fresh.status === 'active' &&
+          fresh.recurring &&
+          !fresh.manual &&
+          fresh.nextFireAt === undefined
+        ) {
+          const settled = await this.replanRecurringSchedule(scheduleId, fresh, attempt, now);
+          return settled;
+        }
+        return true;
       }
-      this.logger?.info?.('scheduler: replanned schedule after stalled run', {
-        schedulerInstanceId: this.schedulerInstanceId,
-        processId: this.processId,
-        scheduleId,
-        nextFireAt: next,
-      });
+      const settled = await this.replanRecurringSchedule(scheduleId, current, attempt, now);
+      return settled;
     }
   }
 
-  /**
-   * 重试上一次因存储瞬时错误而没做成的排期补偿。每个 tick 跑一次,顺序、串行、不并发 ——
-   * 队列通常是空的,非空时也只有个别条目(卡死本身是罕见事件)。
-   * 仍失败的条目留在队列里等下一个 tick;成功或确定无需补排的由 replanAfterStalledClaim
-   * 自己摘除。
-   */
+  private async expireStalledOneShot(
+    scheduleId: string,
+    row: Schedule,
+    attempt: ReplanAttempt,
+    now: number,
+  ): Promise<Schedule | null> {
+    const updated = await this.replanStorage.update(scheduleId, {
+      lastFiredAt: attempt.startedAt,
+      lastFinishedAt: now,
+      status: 'expired',
+      nextFireAt: undefined,
+    }, row);
+    if (updated?.status === 'expired') this.activeSchedules.delete(scheduleId);
+    this.logger?.info?.('scheduler: expired one-shot schedule after stalled run', {
+      schedulerInstanceId: this.schedulerInstanceId,
+      processId: this.processId,
+      scheduleId,
+      runId: attempt.runId,
+      persisted: updated !== null,
+    });
+    return updated;
+  }
+
+  private writeReplanNextFireAt(
+    scheduleId: string,
+    fresh: Schedule,
+    freshNext: number,
+    attempt: ReplanAttempt,
+  ): Promise<Schedule | null> {
+    const write = this.replanStorage.update(scheduleId, { nextFireAt: freshNext }, fresh, 'replan');
+    const receipt = this.recordReplanWrite(scheduleId, freshNext, attempt.issueSeq, fresh);
+    void write.then(
+      (row) => {
+        if (row) {
+          this.refreshReplanWriteReceipt(scheduleId, receipt, row);
+          this.settleReplanWrite(scheduleId, freshNext, attempt.issueSeq);
+        } else this.dropReplanWrite(scheduleId, freshNext, attempt.issueSeq);
+      },
+      () => this.dropReplanWrite(scheduleId, freshNext, attempt.issueSeq),
+    );
+    return write;
+  }
+
+  private async replanRecurringSchedule(
+    scheduleId: string,
+    current: Schedule,
+    attempt: ReplanAttempt,
+    now: number,
+  ): Promise<boolean> {
+    const next = computeNextFireAt(current, now, { ignorePersistedNextFireAt: true });
+    if (next === undefined) return true;
+    const write = this.writeReplanNextFireAt(scheduleId, current, next, attempt);
+    let updated = await write;
+    if (!updated) {
+      const fresh = await this.replanStorage.get(scheduleId);
+      if (
+        fresh &&
+        fresh.status === 'active' &&
+        this.isRetiredReplanWrite(scheduleId, fresh)
+      ) {
+        const freshNext = computeNextFireAt(fresh, now, { ignorePersistedNextFireAt: true });
+        if (freshNext !== undefined) {
+          updated = await this.writeReplanNextFireAt(scheduleId, fresh, freshNext, attempt);
+          if (!updated) return false;
+        }
+      } else if (
+        fresh &&
+        fresh.status === 'active' &&
+        !fresh.manual &&
+        fresh.nextFireAt === undefined
+      ) {
+        if (fresh.recurring) {
+          const freshNext = computeNextFireAt(fresh, now, { ignorePersistedNextFireAt: true });
+          if (freshNext !== undefined) {
+            updated = await this.writeReplanNextFireAt(scheduleId, fresh, freshNext, attempt);
+            if (!updated) return false;
+          }
+        } else {
+          const expired = await this.expireStalledOneShot(scheduleId, fresh, attempt, now);
+          return expired !== null;
+        }
+      }
+    }
+    if (updated && updated.status === 'active') {
+      this.activeSchedules.set(scheduleId, updated);
+    }
+    this.logger?.info?.('scheduler: replanned schedule after stalled run', {
+      schedulerInstanceId: this.schedulerInstanceId,
+      processId: this.processId,
+      scheduleId,
+      runId: attempt.runId,
+      nextFireAt: next,
+      persisted: updated !== null,
+    });
+    return true;
+  }
+
   private async retryPendingReplans(now: number): Promise<void> {
     if (this.pendingReplans.size === 0) return;
     for (const pending of [...this.pendingReplans.values()]) {
-      await this.replanAfterStalledClaim(pending, now);
+      const inFlight = this.inFlightReplans.get(pending.scheduleId);
+      if (
+        inFlight &&
+        inFlight.startedAt >= pending.startedAt &&
+        inFlight.generation >= this.listActiveGeneration
+      ) continue;
+      if (!this.mayIssueStorageRequest(replanKey(pending.scheduleId))) {
+        continue;
+      }
+      const attempt = this.replanAfterStalledClaim(pending, now);
+      this.inFlightReplans.set(pending.scheduleId, {
+        startedAt: pending.startedAt,
+        attempt,
+        generation: this.listActiveGeneration,
+      });
+      this.trackOutstandingRequest(replanKey(pending.scheduleId), attempt);
+      try {
+        await attempt;
+      } finally {
+        const tracked = this.inFlightReplans.get(pending.scheduleId);
+        if (tracked && tracked.attempt === attempt) {
+          this.inFlightReplans.delete(pending.scheduleId);
+        }
+      }
     }
   }
 
-  /** 卡死收口的 run 错误文案(强制释放与"守卫 abort 被 runner 响应"两条路径共用)。 */
   private describeStallAbort(runError: string | undefined): string {
     const base =
       `run aborted by stall guard: no progress for over ` +
@@ -3324,7 +4550,6 @@ export class Scheduler extends EventEmitter {
     return runError ? `${base} (${runError})` : base;
   }
 
-  /** 把卡死收口经 host 注入的出口投出去;通知失败绝不影响收口。 */
   private async notifyForcedFailure(
     scheduleId: string,
     runId: string,
@@ -3332,7 +4557,7 @@ export class Scheduler extends EventEmitter {
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
-      await this.notifyForcedFailureHook({ scheduleId, runId, errorMsg });
+      await this.runInBackground(() => this.notifyForcedFailureHook!({ scheduleId, runId, errorMsg }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {
         scheduleId,
@@ -3342,7 +4567,6 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  /** Skip a late terminal write after shutdown or forced stall release. */
   private consumeAbandonedRun(runId: string): boolean {
     if (!this.abandonedRuns.has(runId)) return false;
     this.abandonedRuns.delete(runId);
@@ -3355,25 +4579,75 @@ export class Scheduler extends EventEmitter {
   }
 }
 
-function computeNextFireAt(schedule: Schedule, fromMs: number): number | undefined {
+function replanWriteIdentity(row: Schedule): string {
+  return JSON.stringify([
+    row.scheduleRevision ?? 0,
+    row.lastFiredAt ?? null,
+    row.nextFireAt ?? null,
+    row.status,
+    row.recurring,
+    row.manual ?? false,
+    row.cronExpr ?? null,
+    row.timezone ?? null,
+    row.intervalMs ?? null,
+    row.expireAt ?? null,
+  ]);
+}
+
+function computeNextFireAt(
+  schedule: Schedule,
+  fromMs: number,
+  options?: { ignorePersistedNextFireAt?: boolean; preserveRecentMisfire?: boolean },
+): number | undefined {
   if (hasExpired(schedule, fromMs)) return undefined;
-  // manual schedule 永远不参与自动触发，跳过 cron 计算（runNow 是单独路径）
   if (schedule.manual) return undefined;
   if (!schedule.recurring && schedule.lastFiredAt !== undefined) return undefined;
-  // interval schedules still persist cron metadata. Validate it before taking
-  // the interval fast path so legacy rows accepted by older parsers cannot
-  // evade startup/DB-sync quarantine and fire from a stale nextFireAt.
-  nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone);
-  if (schedule.intervalMs !== undefined) {
-    // 冷启动：基线取 lastFinishedAt（跑过）或 createdAt（没跑过），再 max(base+N, now+N)
-    // —— 漏掉的不补发，重新起 N 倒计时。
-    return beforeDeadline(schedule, nextIntervalFire(
-      schedule.lastFinishedAt ?? schedule.createdAt,
-      schedule.intervalMs,
-      fromMs,
-    ));
+  const nextCronAt = nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone);
+  const persistedNextAt = options?.ignorePersistedNextFireAt ? undefined : beforeDeadline(schedule, schedule.nextFireAt);
+  if (
+    schedule.recurring && schedule.preRunHook?.command?.trim() &&
+    schedule.lastFinishedAt !== undefined && persistedNextAt !== undefined &&
+    persistedNextAt > Math.max(fromMs, schedule.lastFinishedAt) &&
+    persistedNextAt <= schedule.lastFinishedAt + MAX_NEXT_CHECK_AHEAD_MS
+  ) {
+    return persistedNextAt;
   }
-  return beforeDeadline(schedule, nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone));
+  if (schedule.intervalMs !== undefined) {
+    const intervalMs = schedule.intervalMs;
+    const maxPreservedNextFireAt = fromMs + intervalMs + Math.floor(intervalMs / 2);
+    if (
+      persistedNextAt !== undefined &&
+      persistedNextAt > fromMs &&
+      persistedNextAt <= maxPreservedNextFireAt
+    ) {
+      return persistedNextAt;
+    }
+    const hasOverduePersistedNext = persistedNextAt !== undefined && persistedNextAt <= fromMs;
+    if (!hasOverduePersistedNext) {
+      const planned = (schedule.lastFinishedAt ?? schedule.createdAt) + intervalMs;
+      if (planned > fromMs && planned <= fromMs + intervalMs) {
+        return beforeDeadline(schedule, planned);
+      }
+    }
+    const phaseAnchor =
+      schedule.createdAt <= fromMs
+        ? schedule.createdAt
+        : (schedule.lastFinishedAt ?? schedule.createdAt);
+    return beforeDeadline(schedule, nextIntervalFire(phaseAnchor, intervalMs, fromMs));
+  }
+  if (
+    options?.preserveRecentMisfire &&
+    persistedNextAt !== undefined &&
+    Number.isFinite(persistedNextAt) &&
+    persistedNextAt > 0 &&
+    persistedNextAt <= fromMs &&
+    fromMs - persistedNextAt <= STARTUP_MISFIRE_GRACE_MS &&
+    (schedule.lastFiredAt === undefined || schedule.lastFiredAt < persistedNextAt) &&
+    nextCronOrMonthlyFire(schedule.cronExpr, persistedNextAt - 1, schedule.timezone) === persistedNextAt
+  ) {
+    return persistedNextAt;
+  }
+  return beforeDeadline(schedule, nextCronAt);
 }
 
 function normalizeExpireAt(value: number | null | undefined): number | undefined {

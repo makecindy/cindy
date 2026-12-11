@@ -1,0 +1,280 @@
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  buildGlobalMemoryTidyPrompt,
+  createGlobalMemoryTidyCoordinator,
+  DEFAULT_MEMORY_TIDY_CADENCE,
+  defaultTidyState,
+  evaluateGlobalMemoryTidyPlan,
+  GLOBAL_MEMORY_TIDY_STATE_FILE,
+  readGlobalMemoryTidyState,
+  resolveEffectiveCadence,
+  selectLocalTidyRoute,
+  TIDY_CORE_INDEX_SOFT_BYTES,
+  TIDY_ERROR_RETRY_BACKOFF_MS,
+  TIDY_MAX_BOTS_PER_RUN,
+  TIDY_MIN_HUMAN_MESSAGES,
+  type TidyTeammateInput,
+} from '../globalMemoryTidy.js';
+import { teammateProjectMemoryDir } from '../botProjectMemory.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+describe('globalMemoryTidy', () => {
+  let root = '';
+  let globalSkillsDir = '';
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'global-memory-tidy-'));
+    globalSkillsDir = path.join(root, 'global-skills');
+    await fs.mkdir(globalSkillsDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    if (root) await fs.rm(root, { recursive: true, force: true });
+  });
+
+  async function makeBot(botId: string, displayName: string, memoryEnabled = true): Promise<TidyTeammateInput> {
+    const workspace = path.join(root, 'bots', botId, 'workspace');
+    await fs.mkdir(teammateProjectMemoryDir(workspace), { recursive: true });
+    return { botId, displayName, workspace, memoryEnabled };
+  }
+
+  it('skips memory-disabled buddies, gates idle runs to zero LLM calls, caps to top 4, and gathers global context', async () => {
+    const disabled = await makeBot('bot-off', 'Silent', false);
+    const idle = await makeBot('bot-idle', 'Idle', true);
+    const activeBots: TidyTeammateInput[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const bot = await makeBot(`bot-${i}`, `Buddy${i}`, true);
+      await fs.writeFile(
+        path.join(teammateProjectMemoryDir(bot.workspace), 'MEMORY.md'),
+        i === 1 ? `# Core\n${'x'.repeat(TIDY_CORE_INDEX_SOFT_BYTES + 128)}\n` : `# Core for Buddy${i}\n- concise\n`,
+      );
+      activeBots.push(bot);
+    }
+
+    const skillFolder = path.join(globalSkillsDir, 'pdf-helper');
+    await fs.mkdir(skillFolder, { recursive: true });
+    await fs.writeFile(
+      path.join(skillFolder, 'SKILL.md'),
+      '---\nname: pdf-helper\ndescription: Extract tables from PDF files\n---\nInstructions\n',
+    );
+
+    const countHumanMessages = vi.fn(async (botId: string) => {
+      if (botId === 'bot-idle') return 5;
+      if (botId === 'bot-1') return 40;
+      if (botId.startsWith('bot-')) return TIDY_MIN_HUMAN_MESSAGES + 2;
+      return 0;
+    });
+
+    const idlePlan = await evaluateGlobalMemoryTidyPlan({
+      teammates: [disabled, idle],
+      state: defaultTidyState(),
+      now: Date.now(),
+      manual: false,
+      globalSkillsDir,
+      countHumanMessages,
+    });
+    expect(idlePlan.shouldRun).toBe(false);
+    expect(idlePlan.reason).toBe('no-backlog');
+    expect(countHumanMessages).not.toHaveBeenCalledWith('bot-off', expect.any(Number));
+
+    const activePlan = await evaluateGlobalMemoryTidyPlan({
+      teammates: [disabled, idle, ...activeBots],
+      state: defaultTidyState(),
+      now: Date.now(),
+      manual: false,
+      globalSkillsDir,
+      countHumanMessages,
+    });
+    expect(activePlan.shouldRun).toBe(true);
+    expect(activePlan.candidates).toHaveLength(TIDY_MAX_BOTS_PER_RUN);
+    expect(activePlan.omittedCount).toBe(1);
+    expect(activePlan.candidates[0]!.botId).toBe('bot-1');
+    expect(activePlan.installedGlobalSkills).toEqual([
+      { name: 'pdf-helper', description: 'Extract tables from PDF files' },
+    ]);
+
+    const prompt = buildGlobalMemoryTidyPrompt(activePlan);
+    expect(prompt).toContain('Buddy1');
+    expect(prompt).toContain('pdf-helper');
+    expect(prompt).not.toContain('Silent');
+    expect(prompt).toContain('MEMORY.md');
+  });
+
+  it('enforces cadence, auto-archives sessions, snapshots only on updates, and preserves watermarks on error', async () => {
+    const bot = await makeBot('bot-main', 'Mimi', true);
+    await fs.writeFile(
+      path.join(teammateProjectMemoryDir(bot.workspace), 'MEMORY.md'),
+      '# Core\n- concise\n',
+    );
+
+    let clock = 1_800_000_000_000;
+    const executeTidyPrompt = vi.fn<
+      (input: { prompt: string; workingDir: string; extraDirs: string[]; writableDirs: string[] }) =>
+        Promise<{ ok: boolean; output: string; sessionId?: string }>
+    >(async () => ({ ok: true, output: 'Merged duplicate release notes for Mimi.', sessionId: 'tidy-sess-1' }));
+    const archiveSession = vi.fn(async (_sessionId: string) => {});
+    const snapshotTeammate = vi.fn(async () => {});
+
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root,
+      assertCurrent: () => {},
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async () => TIDY_MIN_HUMAN_MESSAGES + 5,
+      executeTidyPrompt,
+      archiveSession,
+      snapshotTeammate,
+      globalSkillsDir,
+      now: () => clock,
+    });
+
+    const initialStatus = await coordinator.getStatus();
+    expect(initialStatus.cadence).toBe(DEFAULT_MEMORY_TIDY_CADENCE);
+    expect(initialStatus.isCustomCadence).toBe(false);
+
+    const first = await coordinator.run({ manual: false });
+    expect(first.outcome).toBe('updated');
+    expect(first.touchedBots).toEqual(['Mimi']);
+    expect(executeTidyPrompt).toHaveBeenCalledOnce();
+    expect(archiveSession).toHaveBeenCalledWith('tidy-sess-1');
+    expect(snapshotTeammate).toHaveBeenCalledWith('bot-main', bot.workspace, 'Tidy teammate memory and skills');
+    const persistedAfterDefaultRun = JSON.parse(
+      await fs.readFile(path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE), 'utf8'),
+    ) as Record<string, unknown>;
+    expect('cadenceOverride' in persistedAfterDefaultRun).toBe(false);
+    expect('cadence' in persistedAfterDefaultRun).toBe(false);
+
+    clock += DAY_MS;
+    const tooSoon = await coordinator.run({ manual: false });
+    expect(tooSoon.outcome).toBe('skipped');
+    expect(tooSoon.summary).toBe('cadence-not-due');
+    expect(executeTidyPrompt).toHaveBeenCalledOnce();
+
+    const offStatus = await coordinator.setCadence('off');
+    expect(offStatus.isCustomCadence).toBe(true);
+    clock += 30 * DAY_MS;
+    expect((await coordinator.run({ manual: false })).summary).toBe('cadence-off');
+
+    executeTidyPrompt.mockResolvedValueOnce({ ok: true, output: 'NO_CHANGES', sessionId: 'tidy-sess-2' });
+    const quiet = await coordinator.run({ manual: true });
+    expect(quiet.outcome).toBe('idle');
+    expect(snapshotTeammate).toHaveBeenCalledOnce();
+    expect(archiveSession).toHaveBeenCalledWith('tidy-sess-2');
+
+    const resetStatus = await coordinator.setCadence(null);
+    expect(resetStatus.cadence).toBe(DEFAULT_MEMORY_TIDY_CADENCE);
+    expect(resetStatus.isCustomCadence).toBe(false);
+    const beforeError = await readGlobalMemoryTidyState(root);
+    expect(beforeError.cadenceOverride).toBeUndefined();
+    expect(resolveEffectiveCadence(beforeError)).toBe(DEFAULT_MEMORY_TIDY_CADENCE);
+    const prevReviewedAt = beforeError.bots['bot-main']!.reviewedAt;
+    const prevLastRunAt = beforeError.lastRunAt;
+    clock += 10 * DAY_MS;
+    executeTidyPrompt.mockResolvedValueOnce({ ok: false, output: 'rate limited', sessionId: 'tidy-sess-3' });
+    const failed = await coordinator.run({ manual: false });
+    expect(failed.outcome).toBe('error');
+    expect(archiveSession).toHaveBeenCalledWith('tidy-sess-3');
+    const afterError = await readGlobalMemoryTidyState(root);
+    expect(afterError.bots['bot-main']!.reviewedAt).toBe(prevReviewedAt);
+    expect(afterError.lastRunAt).toBe(prevLastRunAt);
+    expect(afterError.lastErrorAt).toBe(clock);
+
+    clock += 60 * 60 * 1000;
+    const inBackoff = await coordinator.run({ manual: false });
+    expect(inBackoff.outcome).toBe('skipped');
+    expect(inBackoff.summary).toBe('error-backoff');
+
+    clock += TIDY_ERROR_RETRY_BACKOFF_MS;
+    executeTidyPrompt.mockResolvedValueOnce({ ok: true, output: 'NO_CHANGES', sessionId: 'tidy-sess-4' });
+    const recovered = await coordinator.run({ manual: false });
+    expect(recovered.outcome).toBe('idle');
+    const afterRecovery = await readGlobalMemoryTidyState(root);
+    expect(afterRecovery.lastErrorAt).toBe(0);
+    expect(afterRecovery.lastRunAt).toBe(clock);
+  });
+
+  it('preserves concurrent setCadence during an in-flight run, guards concurrent file edits, and stabilizes baselineAt', async () => {
+    const bot = await makeBot('bot-race', 'Race', true);
+    let clock = 1_900_000_000_000;
+    const seenSince: number[] = [];
+    let releaseRun!: () => void;
+    let enteredRun!: () => void;
+    const runEntered = new Promise<void>((r) => { enteredRun = r; });
+
+    const coordinator = createGlobalMemoryTidyCoordinator({
+      readOwnerRoot: () => root,
+      assertCurrent: () => {},
+      listLocalTeammates: async () => [bot],
+      countHumanMessages: async (_botId, sinceMs) => {
+        seenSince.push(sinceMs);
+        return seenSince.length === 1 ? 5 : TIDY_MIN_HUMAN_MESSAGES + 1;
+      },
+      executeTidyPrompt: async () => {
+        enteredRun();
+        await new Promise<void>((r) => { releaseRun = r; });
+        clock += 60_000;
+        return { ok: true, output: 'Updated notes.', sessionId: 'tidy-race' };
+      },
+      hasConcurrentActivity: async () => true,
+      globalSkillsDir,
+      now: () => clock,
+    });
+
+    expect((await coordinator.run({ manual: false })).outcome).toBe('skipped');
+    const firstSince = seenSince[0]!;
+    clock += 20 * DAY_MS;
+
+    const runStartClock = clock;
+    const inFlight = coordinator.run({ manual: false });
+    await runEntered;
+    expect(seenSince[1]).toBe(firstSince);
+    await coordinator.setCadence('off');
+    releaseRun();
+    const res = await inFlight;
+    expect(res.outcome).toBe('updated');
+
+    const finalState = await readGlobalMemoryTidyState(root);
+    expect(finalState.cadenceOverride).toBe('off');
+    expect(resolveEffectiveCadence(finalState)).toBe('off');
+    expect(finalState.bots['bot-race']!.filesSince).toBe(runStartClock);
+
+    await fs.writeFile(
+      path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE),
+      JSON.stringify({ version: 1, cadence: 'weekly', baselineAt: 1, lastRunAt: 0, lastErrorAt: 0, lastOutcome: null, lastSummary: '', lastTouchedBots: [], bots: {}, globalSkillsReviewedAt: 0 }),
+    );
+    expect((await readGlobalMemoryTidyState(root)).cadenceOverride).toBeUndefined();
+    await fs.writeFile(
+      path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE),
+      JSON.stringify({ version: 1, cadence: 'monthly', baselineAt: 1, lastRunAt: 0, lastErrorAt: 0, lastOutcome: null, lastSummary: '', lastTouchedBots: [], bots: {}, globalSkillsReviewedAt: 0 }),
+    );
+    expect((await readGlobalMemoryTidyState(root)).cadenceOverride).toBe('monthly');
+  });
+
+  it('prefers the saved available local built-in fallback over the first catalog entry when ACP or a remote route is active', () => {
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const inspected = { current: acp, available: [{ route: claude }, { route: codex }, { route: acp }] };
+
+    expect(selectLocalTidyRoute(inspected, codex)).toEqual({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    expect(selectLocalTidyRoute({ ...inspected, current: { ...claude, agentDeviceId: 'remote-pc' } }, codex)).toEqual({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    expect(selectLocalTidyRoute({ current: acp, available: [{ route: claude }, { route: acp }] }, codex)).toEqual({
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+    });
+  });
+});

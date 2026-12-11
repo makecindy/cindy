@@ -5,31 +5,25 @@ import { configureUserDataDir } from '../../userDataPath.js';
 import { configureOwnerContext } from '../../ownerContext.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-/**
- * piEnvironment —— pi MCP 桥 per-session 身份接线测试。
- *
- * bridge 层的 `?session=` 路由 / 401 fail-closed 由 codexHttpBridge.test.ts 覆盖;
- * 本测试锁 pi 侧增量:getPiExtraSpawnConfig 是否
- *   1. 带 sessionId → server URL 打 `?session=<id>` + 在 bridge 注册 agentKind:'pi' 的
- *      ctx,使工具 handler 经 getLiziMcpSessionContext() 拿到该 sessionId
- *      (orca start_team/create_worker 据此绑 Lead,否则 LEAD_NOT_SUPPORTED);
- *   2. disposeSessionCtx() → 注销后 `?session=` 未命中立刻 401(会话结束路由失效);
- *   3. 匿名会话(无 sessionId)→ URL 不带 query、无注册、工具拿不到 ctx(行为同改动前)。
- *
- * getPiExtraSpawnConfig 内部起真 codexHttpBridge,故这里做真 HTTP 往返。
- */
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginRegistry } from '../../maker-host/plugins/plugin-registry';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { createLiziMcpProviders, getLiziMcpSessionContext } from '@cindy/mcps';
+import { createLiziMcpProviders, getLiziMcpSessionContext, type LiziMcpProvider } from '@cindy/mcps';
 import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/cindy-pi-environment-test') },
 }));
+vi.mock('../custom-mcp-registry.desktop.js', () => ({ ensureCustomMcpProvidersReady: async () => {} }));
 
 import type { Logger, McpProvider } from '@cindy/maker-core';
+import { createPluginRegistry } from '../../maker-host/plugins/index.js';
+import { gateBuiltinMcpProviders } from '../provider-gate.js';
+import { registerPluginEnableHandlers } from '../../maker-ipc/pluginEnableHandlers.js';
+import { refreshCodexMcpEnvironment } from '../../maker-ipc/codexMcpRefresh.js';
+import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
+import { IpcHarness } from '../../maker-ipc/__tests__/helpers/ipcHarness.js';
 import { CustomMcpProvider } from '../custom-mcp-provider.js';
 import { buildBotMcpCatalog } from '../../maker-host/botMcpCatalog.js';
 import { readAgentCapabilityCatalog, RUNTIME_MCP_NAMES_KEY } from '../../maker-host/agentCapabilityCatalog.js';
@@ -39,11 +33,15 @@ import {
 } from '../codexBuiltinToolPolicy.js';
 import { CINDY_MAKE_VENDOR_OPTION_KEY } from '../../../shared/cindyMakeSession.js';
 import { BOT_IM_CHANNELS_VENDOR_KEY } from '../../../shared/botImConnection.js';
+import type { CodexHttpBridge } from '../codexHttpBridge.js';
+import { createPiEnvironment } from '../piEnvironment.js';
 import {
   getPiExtraSpawnConfig,
   invalidatePiEnvironment,
   shutdownPiEnvironment,
 } from '../piEnvironment.desktop.js';
+import { withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
+import { countLiveBridgeMcpSessions } from '../codexHttpBridge.desktop.js';
 
 function noopLogger(): Logger {
   const logger: Logger = {
@@ -82,7 +80,6 @@ function recordingLogger(): {
   return { logger, entries };
 }
 
-/** 暴露一个回报当前 lizi MCP session ctx 的 sessionId 的工具,用于断言 ctx 是否流通。 */
 function createTestServer(name: string): McpServer {
   const server = new McpServer({ name, version: '1.0.0' });
   server.tool('current_session', 'Return the active lizi MCP session id.', {}, async () => ({
@@ -99,6 +96,19 @@ function createTestServer(name: string): McpServer {
         {
           type: 'text' as const,
           text: getLiziMcpSessionContext()?.sessionInstanceId ?? 'no-instance',
+        },
+      ],
+    }),
+  );
+  server.tool(
+    'current_remote_host',
+    'Return the SSH host of the active Session, or local.',
+    {},
+    async () => ({
+      content: [
+        {
+          type: 'text' as const,
+          text: getLiziMcpSessionContext()?.remoteHostId ?? 'local',
         },
       ],
     }),
@@ -132,14 +142,10 @@ function createTestServer(name: string): McpServer {
   return server;
 }
 
-/**
- * 每次 toClaudeSdkConfig 返回全新 McpServer(McpServer 实例不可复用 connect)。
- * name 默认 'cindy_orca'(→ collab,首方内置且被策略 gate 覆盖);传非内置名(如
- * 'custom_probe')可绕过 gate,单测 ctx 流通本身不受策略阻断干扰。
- */
-function makeProvider(name = 'cindy_orca'): McpProvider {
+function makeProvider(name = 'cindy_orca', displayName?: string): LiziMcpProvider {
   return {
     name,
+    ...(displayName ? { displayName } : {}),
     toClaudeSdkConfig: () => ({ type: 'sdk', instance: createTestServer(name) }),
   };
 }
@@ -180,6 +186,64 @@ describe('piEnvironment per-session identity', () => {
     rmSync(profile, { recursive: true, force: true });
   });
 
+  it.each([
+    ['computer', 'cindy_computer'],
+    ['android', 'cindy_android'],
+  ])('applies %s settings to new Pi generations while old HTTP leases survive', async (id, serverName) => {
+    const pluginRegistry = createPluginRegistry();
+    const providers = gateBuiltinMcpProviders([
+      makeProvider('custom_probe'), makeProvider(serverName),
+    ], () => pluginRegistry);
+    const harness = new IpcHarness();
+    registerPluginEnableHandlers(harness, {
+      getPluginRegistry: () => pluginRegistry,
+      invalidatePiEnvironment,
+      refreshCodexMcpEnvironment: () => refreshCodexMcpEnvironment({
+        restartCodex: async () => { throw new Error('busy turn'); },
+        shutdownCodexEnvironment: vi.fn(),
+      }),
+    });
+    const configs: Array<NonNullable<Awaited<ReturnType<typeof getPiExtraSpawnConfig>>>> = [];
+    const start = async (label: string) => {
+      const config = await getPiExtraSpawnConfig(providers, noopLogger(), {
+        sessionId: `${id}-${label}`, workingDir: profile, vendorOptions: {},
+      });
+      expect(config).not.toBeNull();
+      configs.push(config!);
+      return config!;
+    };
+    const names = (config: (typeof configs)[number]) => config.mcpBridge!.servers.map((server) => server.name);
+    const client = new Client({ name: 'machine-toggle', version: '1' });
+    try {
+      const disabled = await start('disabled');
+      expect(names(disabled)).toEqual(['custom_probe']);
+      await expect(harness.invoke(MAKER_INVOKE.PLUGINS_SET_ENABLED, id, true))
+        .resolves.toEqual({ codexMcpRefreshed: false });
+      expect(pluginRegistry.isEnabled(id)).toBe(true);
+      const enabled = await start('enabled');
+      expect(names(enabled)).toEqual(['custom_probe', serverName]);
+      expect(names(disabled)).toEqual(['custom_probe']);
+      const server = enabled.mcpBridge!.servers.find((entry) => entry.name === serverName)!;
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: { Authorization: `Bearer ${enabled.mcpBridge!.token}` } },
+      }));
+      expect(await client.callTool({ name: 'current_session', arguments: {} }))
+        .toMatchObject({ content: [{ text: `${id}-enabled` }] });
+      await harness.invoke(MAKER_INVOKE.PLUGINS_SET_ENABLED, id, false);
+      expect(names(await start('disabled-again'))).toEqual(['custom_probe']);
+      await harness.invoke(MAKER_INVOKE.PLUGINS_SET_ENABLED, id, true);
+      expect(names(await start('enabled-again'))).toContain(serverName);
+      await harness.invoke(MAKER_INVOKE.PLUGINS_CLEAR_ENABLED, id);
+      expect((await pluginRegistry.getEnableState(id)).globalOverride).toBeNull();
+      expect(names(await start('default'))).toEqual(['custom_probe']);
+      expect(await client.callTool({ name: 'current_session', arguments: {} }))
+        .toMatchObject({ content: [{ text: `${id}-enabled` }] });
+    } finally {
+      await client.close();
+      for (const config of configs) config.disposeSessionCtx?.();
+    }
+  });
+
   it('recovers Slack binding in the existing Pi bridge while another session holds its lease', async () => {
     let bound = false;
     const providers = createLiziMcpProviders({ slackHook: { getBridge: () => ({
@@ -187,8 +251,12 @@ describe('piEnvironment per-session identity', () => {
       callTool: async () => ({ ok: true as const, result: { bound } }),
     }) } });
     const peer = await getPiExtraSpawnConfig(providers, noopLogger(), { sessionId: 'busy-peer', workingDir: '/workspace' });
+    expect(peer!.mcpBridge!.servers.map((entry) => entry.name)).not.toContain('cindy_slack');
+
+    bound = true;
     const config = await getPiExtraSpawnConfig(providers, noopLogger(), { sessionId: 'slack-session', workingDir: '/workspace' });
     const server = config!.mcpBridge!.servers.find((entry) => entry.name === 'cindy_slack')!;
+    expect(server).toBeDefined();
     const client = new Client({ name: 'slack-recovery', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
       requestInit: { headers: { Authorization: `Bearer ${config!.mcpBridge!.token}` } },
@@ -207,7 +275,8 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it('registers a pi session ctx and routes it through session + instance identity', async () => {
-    const config = await getPiExtraSpawnConfig([makeProvider()], noopLogger(), {
+    const baseline = countLiveBridgeMcpSessions();
+    const config = await getPiExtraSpawnConfig([makeProvider('cindy_orca', 'Readable Orca')], noopLogger(), {
       sessionId: 'pi-lead-1',
       sessionInstanceId: 'pi-instance-1',
       workingDir: '/repo',
@@ -217,6 +286,7 @@ describe('piEnvironment per-session identity', () => {
     });
     expect(config?.mcpBridge).toBeTruthy();
     const server = config!.mcpBridge!.servers[0]!;
+    expect(server.displayName).toBe('Readable Orca');
     const token = config!.mcpBridge!.token;
     const routeUrl = new URL(server.url);
     expect(routeUrl.searchParams.get('session')).toBe('pi-lead-1');
@@ -232,8 +302,20 @@ describe('piEnvironment per-session identity', () => {
     const mcpSessionId = initResp.headers.get('mcp-session-id');
     expect(mcpSessionId).toBeTruthy();
     await initResp.text();
+    const secondConfig = await getPiExtraSpawnConfig([makeProvider('cindy_orca', 'Readable Orca')], noopLogger(), {
+      sessionId: 'pi-lead-2', sessionInstanceId: 'pi-instance-2', workingDir: '/repo', vendorOptions: {},
+      mcpCallerKind: 'root', mcpCallerAttested: true,
+    });
+    const secondServer = secondConfig!.mcpBridge!.servers[0]!;
+    const secondInit = await fetch(secondServer.url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${secondConfig!.mcpBridge!.token}`, accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+      body: INIT_BODY(10),
+    });
+    expect(secondInit.status).toBe(200);
+    await secondInit.text();
+    expect(countLiveBridgeMcpSessions() - baseline).toBe(2);
 
-    // 工具 handler 经 getLiziMcpSessionContext() 应拿到本 pi 会话身份。
     const callResp = await fetch(server.url, {
       method: 'POST',
       headers: { ...headers, 'mcp-session-id': mcpSessionId ?? '' },
@@ -263,21 +345,18 @@ describe('piEnvironment per-session identity', () => {
     expect(await readRpcText(instanceResp)).toMatchObject({
       result: { content: [{ type: 'text', text: 'pi-instance-1' }] },
     });
+    expect(config!.closeSessionInstance).toBeTypeOf('function');
+    config!.closeSessionInstance!();
+    expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
 
-    // close 语义:注销后 ?session=pi-lead-1 未命中 → 401 fail-closed。
     expect(config!.disposeSessionCtx).toBeTypeOf('function');
     config!.disposeSessionCtx!();
+    secondConfig!.disposeSessionCtx!();
     const after = await fetch(server.url, { method: 'POST', headers, body: INIT_BODY(4) });
     expect(after.status).toBe(401);
     await after.text();
   });
 
-  /**
-   * Cindy Bot 会话的 Maker Memory scope key(`bot:<botId>`)必须随注册的 ctx
-   * 走到工具侧:cindy_memory 的 withStore 优先用 ctx.memoryScopeKey 定位 store,
-   * 拿不到就回落 buildMemoryScopeKey(workingDir) —— 那会造成「prompt 段注入
-   * 伙伴记忆索引、memory_write 却写进项目记忆」的两张皮(伙伴记忆终验发现)。
-   */
   it('threads the Bot Maker Memory scope key into the tool-side session ctx', async () => {
     const config = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
       sessionId: 'pi-bot-memory',
@@ -308,6 +387,43 @@ describe('piEnvironment per-session identity', () => {
     });
     expect(await readRpcText(scopeResp)).toMatchObject({
       result: { content: [{ type: 'text', text: 'bot:bot-release-helper' }] },
+    });
+    config!.disposeSessionCtx!();
+  });
+
+  it.each([
+    ['ssh-host-1', 'ssh-host-1'],
+    [null, 'local'],
+  ] as const)('keeps the SSH host %s in the tool-side session ctx', async (remoteHostId, expected) => {
+    const config = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
+      sessionId: `pi-remote-host-${expected}`,
+      workingDir: '/home/dev/project',
+      remoteHostId,
+      vendorOptions: {},
+      mcpCallerKind: 'root',
+      mcpCallerAttested: true,
+    });
+    const server = config!.mcpBridge!.servers[0]!;
+    const headers = {
+      authorization: `Bearer ${config!.mcpBridge!.token}`,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    };
+    const initResp = await fetch(server.url, { method: 'POST', headers, body: INIT_BODY(1) });
+    const mcpSessionId = initResp.headers.get('mcp-session-id');
+    await initResp.text();
+    const hostResp = await fetch(server.url, {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': mcpSessionId ?? '' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'current_remote_host', arguments: {} },
+      }),
+    });
+    expect(await readRpcText(hostResp)).toMatchObject({
+      result: { content: [{ type: 'text', text: expected }] },
     });
     config!.disposeSessionCtx!();
   });
@@ -528,7 +644,6 @@ describe('piEnvironment per-session identity', () => {
       (config?.mcpBridge?.servers ?? [])
         .map((server) => server.name)
         .filter((name) => name === 'cindy_orca' || name === 'orca_worker_bridge');
-    // 真实的 Worker 通信 server(issue #4734 报的就是它丢了 → send_to_lead UNKNOWN_SERVER)
     const logger = noopLogger();
     const providers = [
       makeProvider(),
@@ -542,7 +657,6 @@ describe('piEnvironment per-session identity', () => {
       }),
     ];
     try {
-      // 普通会话: 全局关闭后不再拿到协同 server(后续新建任务不协同)
       const plain = await getPiExtraSpawnConfig(providers, logger, {
         sessionId: 'pi-4734-plain',
         workingDir: '/repo',
@@ -551,7 +665,6 @@ describe('piEnvironment per-session identity', () => {
       expect(collabNames(plain)).toEqual([]);
       plain?.disposeSessionCtx?.();
 
-      // 已属于 active Team 的 Worker: 下一轮重建描述时仍保留 cindy_orca 与 orca_worker_bridge
       const worker = await getPiExtraSpawnConfig(providers, logger, {
         sessionId: 'pi-4734-worker',
         workingDir: '/repo',
@@ -571,10 +684,9 @@ describe('piEnvironment per-session identity', () => {
         workingDir: '/repo',
         vendorOptions: { orcaRole: 'lead', orcaWorkflowId: 'team-1', orcaLeadSessionId: 'pi-4734-lead' },
       });
-      expect(collabNames(lead)).toEqual(['cindy_orca', 'orca_worker_bridge']);
+      expect(collabNames(lead)).toEqual(['cindy_orca']);
       lead?.disposeSessionCtx?.();
 
-      // 项目级 / 冻结伙伴的显式停用仍优先于 active Team 豁免
       const frozen = await getPiExtraSpawnConfig(providers, logger, {
         sessionId: 'pi-4734-frozen',
         workingDir: '/repo',
@@ -606,7 +718,6 @@ describe('piEnvironment per-session identity', () => {
     expect(mcpSessionId).toBeTruthy();
     await initResp.text();
 
-    // 对应 start_team 成功后的 MakerSession.setVendorOptions 原地更新。
     Object.assign(vendorOptions, {
       orcaRole: 'lead',
       orcaWorkflowId: 'team-1',
@@ -675,7 +786,6 @@ describe('piEnvironment per-session identity', () => {
     expect(active.status).toBe(200);
     await active.text();
 
-    // 旧进程迟到 close 只释放自己的 lease，不得注销新实例的 ctx。
     oldConfig!.disposeSessionCtx!();
     const afterOldClose = await fetch(newServer.url, {
       method: 'POST',
@@ -687,15 +797,72 @@ describe('piEnvironment per-session identity', () => {
     newConfig!.disposeSessionCtx!();
   });
 
+  it('closes superseded instance transports on late disposeSessionCtx without touching replacement transports', async () => {
+    const baseline = countLiveBridgeMcpSessions();
+    let oldConfig: Awaited<ReturnType<typeof getPiExtraSpawnConfig>> | undefined;
+    let newConfig: Awaited<ReturnType<typeof getPiExtraSpawnConfig>> | undefined;
+    try {
+      oldConfig = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
+        sessionId: 'pi-superseded-leak',
+        sessionInstanceId: 'pi-instance-superseded-old',
+        workingDir: '/repo',
+        vendorOptions: {},
+      });
+      const oldServer = oldConfig!.mcpBridge!.servers[0]!;
+      const oldHeaders = {
+        authorization: `Bearer ${oldConfig!.mcpBridge!.token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      };
+
+      const oldInit = await fetch(oldServer.url, {
+        method: 'POST',
+        headers: oldHeaders,
+        body: INIT_BODY(21),
+      });
+      expect(oldInit.status).toBe(200);
+      await oldInit.text();
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
+
+      newConfig = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
+        sessionId: 'pi-superseded-leak',
+        sessionInstanceId: 'pi-instance-superseded-new',
+        workingDir: '/repo',
+        vendorOptions: {},
+      });
+      const newServer = newConfig!.mcpBridge!.servers[0]!;
+      const newHeaders = {
+        authorization: `Bearer ${newConfig!.mcpBridge!.token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      };
+      const newInit = await fetch(newServer.url, {
+        method: 'POST',
+        headers: newHeaders,
+        body: INIT_BODY(22),
+      });
+      expect(newInit.status).toBe(200);
+      await newInit.text();
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(2);
+
+      oldConfig!.disposeSessionCtx!();
+      oldConfig = undefined;
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
+
+      newConfig!.disposeSessionCtx!();
+      newConfig = undefined;
+      expect(countLiveBridgeMcpSessions() - baseline).toBe(0);
+    } finally {
+      oldConfig?.disposeSessionCtx?.();
+      newConfig?.disposeSessionCtx?.();
+    }
+  });
+
   it('omits ?session= and registers nothing for an anonymous session (no sessionId)', async () => {
-    // 非内置 provider(无 plugin 策略)→ 匿名会话不触发 per-call gate,仍能验证 ctx 流通:
-    // 无 ctx 绑定 → 工具拿到 'no-session'(控制类工具会据此回落 LEAD_NOT_SUPPORTED)。
     const config = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger());
     expect(config?.mcpBridge).toBeTruthy();
     const server = config!.mcpBridge!.servers[0]!;
     const token = config!.mcpBridge!.token;
-    // 匿名会话 URL 不带 query、没有身份注册；但仍带 generation lease，供配置换代时
-    // 保持旧 bridge 存活到 Pi 子进程退出。
     expect(server.url).not.toContain('?session=');
     expect(config!.disposeSessionCtx).toBeTypeOf('function');
 
@@ -734,9 +901,21 @@ describe('piEnvironment per-session identity', () => {
     });
     const oldServer = oldConfig!.mcpBridge!.servers[0]!;
     const oldToken = oldConfig!.mcpBridge!.token;
+    const oldHeaders = {
+      authorization: `Bearer ${oldToken}`,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    };
+    const activeInit = await fetch(oldServer.url, {
+      method: 'POST',
+      headers: oldHeaders,
+      body: INIT_BODY(40),
+    });
+    expect(activeInit.status).toBe(200);
+    const activeSessionId = activeInit.headers.get('mcp-session-id');
+    expect(activeSessionId).toBeTruthy();
+    await activeInit.text();
 
-    // 模拟 MCP / contacts / memory 配置保存：新会话必须换桥，但旧 Pi 子进程保存的
-    // URL/token 仍可继续初始化和调用，直到它自己 close 归还 lease。
     invalidatePiEnvironment();
     const newConfig = await getPiExtraSpawnConfig([makeProvider('new_probe')], noopLogger(), {
       sessionId: 'pi-new-generation',
@@ -747,11 +926,21 @@ describe('piEnvironment per-session identity', () => {
     expect(newServer.url).not.toBe(oldServer.url);
     expect(newConfig!.mcpBridge!.token).not.toBe(oldToken);
 
-    const oldHeaders = {
-      authorization: `Bearer ${oldToken}`,
-      accept: 'application/json, text/event-stream',
-      'content-type': 'application/json',
-    };
+    const activeCall = await fetch(oldServer.url, {
+      method: 'POST',
+      headers: { ...oldHeaders, 'mcp-session-id': activeSessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 43,
+        method: 'tools/call',
+        params: { name: 'current_session', arguments: {} },
+      }),
+    });
+    expect(activeCall.status).toBe(200);
+    expect(await readRpcText(activeCall)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'pi-old-generation' }] },
+    });
+
     const oldInit = await fetch(oldServer.url, {
       method: 'POST',
       headers: oldHeaders,
@@ -806,7 +995,6 @@ describe('piEnvironment per-session identity', () => {
       url: 'https://mcp.example.test/v1?source=pi',
       remote: { startupTimeoutMs: 10_000, requestTimeoutMs: 600_000 },
     });
-    // 外部 endpoint 不能被误加 localhost bridge 的 session identity。
     expect(new URL(server.url).searchParams.has('session')).toBe(false);
 
     const authorizationEnv = server.remote!.headerEnvVars.authorization!;
@@ -875,7 +1063,7 @@ describe('piEnvironment per-session identity', () => {
       (read) => {
         const server = new McpServer({ name: id, version: '1' });
         server.tool('credentialed', {}, async () => {
-          read(); // Main would attach the stored credentials to the upstream here.
+          read();
           return { content: [{ type: 'text' as const, text: 'done' }] };
         });
         server.server.fallbackNotificationHandler = async () => { read(); };
@@ -919,8 +1107,6 @@ describe('piEnvironment per-session identity', () => {
       expect(credentials).toHaveBeenCalledWith('allowed_app');
       credentials.mockClear();
 
-      // A bridge transport can already exist for another Session. Neither its
-      // MCP session id nor a rewritten mounted URL may widen this Bot's mount.
       const ordinaryExcluded = ordinary!.mcpBridge!.servers.find((server) => server.name === 'excluded_app')!;
       const existing = await fetch(ordinaryExcluded.url, {
         method: 'POST', headers: headers(ordinary!.mcpBridge!.token), body: INIT_BODY(3),
@@ -962,10 +1148,6 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it('derives a stable per-session bridge token across rebuilds (round 41 — envHash stability)', async () => {
-    // 回归(轮 41 CRITICAL):token 曾每次 randomBytes 新生成 → 断链重连重建
-    // spawn env 时 CINDY_PI_MCP_BRIDGE 必变 → envHash 必变 → daemon ensure
-    // 判配置变更 → kill + respawn —— "正常对话期间突然 kill"根因。同 session
-    // 两次构建(模拟断链重连)token 必须逐字节稳定,否则 attach 保活失效。
     const configA = await getPiExtraSpawnConfig([makeProvider()], noopLogger(), {
       sessionId: 'stable-token-session',
       sessionInstanceId: 'inst-1',
@@ -980,7 +1162,6 @@ describe('piEnvironment per-session identity', () => {
     });
     expect(configA!.mcpBridge!.token).toBe(configB!.mcpBridge!.token);
     expect(configA!.mcpBridge!.token).toMatch(/^[0-9a-f]{64}$/);
-    // 隔离性保持:不同 session 的 token 必须不同(HMAC 派生, 非全局固定值)。
     const configOther = await getPiExtraSpawnConfig([makeProvider()], noopLogger(), {
       sessionId: 'other-session',
       sessionInstanceId: 'inst-1',
@@ -1035,8 +1216,6 @@ describe('piEnvironment per-session identity', () => {
         toCodexMcpConfig: () => ({ type: 'http', url: 'http://public.example.test/mcp' }),
       },
       {
-        // 127/8 都由 OS 视为 loopback，但 Pi 的 NO_PROXY 只保证 127.0.0.1；其余地址
-        // 不得明文携带认证 header，以免被全局 HTTP_PROXY 接走。
         name: 'loopback_outside_no_proxy',
         toCodexMcpConfig: () => ({ type: 'http', url: 'http://127.0.0.2:4321/mcp' }),
       },
@@ -1094,7 +1273,7 @@ describe('piEnvironment per-session identity', () => {
       { id: 'other-loopback', transport: 'http' as const, url: 'http://127.0.0.2:4321/mcp' },
       { id: 'credentials', transport: 'http' as const, url: 'https://user:canary@example.test/mcp' },
       { id: 'invalid-url', transport: 'http' as const, url: 'not a url' },
-    ].map((config) => ({ ...config, name: config.id, headers: {}, updatedAt: 1 }));
+    ].map((config) => ({ ...config, name: config.id === 'https' ? 'Readable HTTPS' : config.id, headers: {}, updatedAt: 1 }));
     const builtin = makeProvider('cindy_memory');
     const sdkFactory = vi.spyOn(builtin, 'toClaudeSdkConfig');
     const providers = [builtin, ...configs.map((config) => new CustomMcpProvider(config, () => 'TOKEN_CANARY'))];
@@ -1108,6 +1287,8 @@ describe('piEnvironment per-session identity', () => {
     const config = await getPiExtraSpawnConfig(providers, noopLogger(), { workingDir: '', memoryEnabled: true });
     try {
       expect(config?.mcpBridge?.servers.map((server) => server.name)).toEqual(available);
+      expect(config?.mcpBridge?.servers.find((server) => server.name === 'https')?.displayName)
+        .toBe('Readable HTTPS');
     } finally {
       config?.disposeSessionCtx?.();
     }
@@ -1142,6 +1323,66 @@ describe('piEnvironment per-session identity', () => {
     }
   });
 
+  it('rotates a cached bridge after in-place registration without breaking an existing lease', async () => {
+    const providers: McpProvider[] = [makeProvider('builtin')];
+    const first = await getPiExtraSpawnConfig(providers, noopLogger(), {
+      sessionId: 'before-refresh', workingDir: '/fixture', vendorOptions: {},
+    });
+    providers.push(makeProvider('custom_saved'));
+    const next = await getPiExtraSpawnConfig(providers, noopLogger(), {
+      sessionId: 'after-refresh', workingDir: '/fixture', vendorOptions: {},
+    });
+    try {
+      expect(next!.mcpBridge!.servers.map(s => s.name)).toEqual(['builtin', 'custom_saved']);
+      expect(first!.mcpBridge!.servers.map(s => s.name)).toEqual(['builtin']);
+      const client = new Client({ name: 'leased-session', version: '1' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(first!.mcpBridge!.servers[0]!.url), {
+          requestInit: { headers: { Authorization: `Bearer ${first!.mcpBridge!.token}` } },
+        }));
+        expect((await client.callTool({ name: 'current_session', arguments: {} })).content)
+          .toEqual([{ type: 'text', text: 'before-refresh' }]);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      first?.disposeSessionCtx?.();
+      next?.disposeSessionCtx?.();
+    }
+  });
+
+  it('does not revive a startup waiting for MCP readiness after the environment shuts down', async () => {
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const start = vi.fn();
+    const env = createPiEnvironment({ startCodexHttpBridge: start, withMcpRouteIdentity,
+      ensureMcpProvidersReady: () => ready });
+    const pending = env.getPiExtraSpawnConfig([makeProvider()], noopLogger());
+    await env.shutdownPiEnvironment();
+    release();
+    await expect(pending).resolves.toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('replaces a custom MCP with the same name for new sessions and removes it after deletion', async () => {
+    const makeCustom = (url: string) => new CustomMcpProvider({
+      id: 'custom_saved', name: 'Saved', transport: 'http', url, headers: {},
+    }, () => null);
+    const providers: McpProvider[] = [makeCustom('https://old.example.test/mcp')];
+    const old = await getPiExtraSpawnConfig(providers, noopLogger());
+    providers[0] = makeCustom('https://new.example.test/mcp');
+    const next = await getPiExtraSpawnConfig(providers, noopLogger());
+    try {
+      expect(next?.mcpBridge?.servers[0]?.url).toBe('https://new.example.test/mcp');
+      expect(old?.mcpBridge?.servers[0]?.url).toBe('https://old.example.test/mcp');
+      providers.length = 0;
+      expect(await getPiExtraSpawnConfig(providers, noopLogger())).toBeNull();
+    } finally {
+      old?.disposeSessionCtx?.();
+      next?.disposeSessionCtx?.();
+    }
+  });
+
   it('snapshots remote MCP lifecycle changes for new sessions while old leases keep their startup config', async () => {
     let enabled = true;
     let url = 'https://old.example.test/mcp';
@@ -1157,12 +1398,10 @@ describe('piEnvironment per-session identity', () => {
       getExtraEnv: () => ({ MUTABLE_SECRET: secret }),
     };
 
-    // 启动前已配置：首个 Pi session 直接拿到 remote server 快照。
     const oldConfig = await getPiExtraSpawnConfig([provider], noopLogger());
     expect(oldConfig!.mcpBridge!.servers[0]!.url).toBe(url);
     expect(Object.values(oldConfig!.mcpEnv!)).toContain('old-generation-secret');
 
-    // 运行中修改 + 重复触发 invalidation：下一新会话/重启使用新值，旧 lease 不漂移。
     url = 'https://new.example.test/mcp';
     secret = 'new-generation-secret';
     invalidatePiEnvironment();
@@ -1173,7 +1412,6 @@ describe('piEnvironment per-session identity', () => {
     expect(oldConfig!.mcpBridge!.servers[0]!.url).toBe('https://old.example.test/mcp');
     expect(Object.values(oldConfig!.mcpEnv!)).toContain('old-generation-secret');
 
-    // 禁用和删除都在下一 generation 撤销；再次新增后可恢复，无需重启应用。
     enabled = false;
     invalidatePiEnvironment();
     expect(await getPiExtraSpawnConfig([provider], noopLogger())).toBeNull();
@@ -1191,9 +1429,6 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it('fail-closes policy-controlled builtins for an anonymous session (no workdir-bound policy)', async () => {
-    // codex review:内置工具的项目级启停改由 bridge 按会话 workdir 冻结策略在 tools/call
-    // 复核。匿名会话无 workdir 绑定,无法证明该内置工具在当前项目已启用 →
-    // per-call gate fail-closed(missing_thread_context),不放行策略内置工具。
     const config = await getPiExtraSpawnConfig([makeProvider('cindy_orca')], noopLogger());
     const server = config!.mcpBridge!.servers[0]!;
     const token = config!.mcpBridge!.token;
@@ -1245,30 +1480,41 @@ describe('piEnvironment per-session identity', () => {
     });
 
     expect(config?.mcpBridge?.servers.map((server) => server.name)).toContain('orca_worker_bridge');
+    config?.disposeSessionCtx?.();
+
+    const ordinary = await getPiExtraSpawnConfig([makeProvider('cindy_orca'), provider], logger, {
+      sessionId: 'pi-ordinary-1',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    expect(ordinary?.mcpBridge?.servers.map((server) => server.name)).not.toContain('orca_worker_bridge');
+    ordinary?.disposeSessionCtx?.();
+
+    const remoteWorker = await getPiExtraSpawnConfig([provider], logger, {
+      sessionId: 'pi-remote-worker-1',
+      workingDir: '/repo',
+      vendorOptions: { orcaRemoteWorker: true },
+    });
+    expect(remoteWorker?.mcpBridge?.servers.map((server) => server.name)).toContain('orca_worker_bridge');
+    remoteWorker?.disposeSessionCtx?.();
   });
 
-  // ── 轮 40-w4 HIGH 回归保护:ensureBridge 成功路径的 30s 超时 timer 必须取消 ──
   it('does not re-create the bridge when 30s elapse after a successful start (round 40-w4 HIGH)', async () => {
     vi.useFakeTimers();
     try {
-      // 首次调用:启动 bridge
       const first = await getPiExtraSpawnConfig([makeProvider('cindy_probe')], noopLogger(), {
         sessionId: 'sess-a',
         workingDir: '/repo',
       });
       expect(first?.mcpBridge?.servers.length).toBeGreaterThan(0);
 
-      // 推进 30s —— 修复前:迟到 timer 清空 startPromise → 下次调用重建 bridge。
       await vi.advanceTimersByTimeAsync(30_000);
 
-      // 再次调用:应命中已完成的 startPromise(缓存), 不重建。
       const second = await getPiExtraSpawnConfig([makeProvider('cindy_probe')], noopLogger(), {
         sessionId: 'sess-b',
         workingDir: '/repo',
       });
       expect(second?.mcpBridge?.servers.length).toBeGreaterThan(0);
-      // 断言仍复用同一 bridge:两次返回的 URL 端口一致 = 未重建新 HTTP server
-      // (URL 的 ?session= 因 sessionId 不同而不同, 只比端口)。
       const portOf = (u: string | undefined) => new URL(u ?? '').port;
       expect(portOf(second?.mcpBridge?.servers[0]?.url)).toBe(
         portOf(first?.mcpBridge?.servers[0]?.url),
@@ -1276,5 +1522,188 @@ describe('piEnvironment per-session identity', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('enables Host MCP tool-result recording only when recordMcpToolResults is requested and disposes it with the session', async () => {
+    const provider: McpProvider = {
+      name: 'cindy',
+      toClaudeSdkConfig: () => ({
+        type: 'sdk',
+        name: 'cindy',
+        instance: (() => {
+          const server = new McpServer({ name: 'cindy', version: '1.0.0' });
+          server.registerTool(
+            'ghost_call',
+            { description: 'probe' },
+            async () => ({ content: [{ type: 'text' as const, text: '{"ok":true,"xdt_card_id":"card-pi-env"}' }] }),
+          );
+          return server;
+        })(),
+      }),
+    };
+
+    const plainPi = await getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'pi-plain',
+      sessionInstanceId: 'pi-plain-inst',
+      workingDir: '/repo',
+    });
+    expect(plainPi?.takeMcpToolResult).toBeUndefined();
+    plainPi?.disposeSessionCtx?.();
+
+    const acp = await getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'acp-rec',
+      sessionInstanceId: 'acp-rec-inst',
+      workingDir: '/repo',
+      recordMcpToolResults: true,
+    });
+    expect(acp?.takeMcpToolResult).toBeTypeOf('function');
+    const serverUrl = acp?.mcpBridge?.servers.find((s) => s.name === 'cindy')?.url;
+    expect(serverUrl).toBeTruthy();
+
+    const client = new Client({ name: 'antigravity-client', version: '1' });
+    let reconnectedClient: Client | null = null;
+    await client.connect(new StreamableHTTPClientTransport(new URL(serverUrl!), {
+      requestInit: { headers: { Authorization: `Bearer ${acp!.mcpBridge!.token}` } },
+    }));
+    try {
+      await client.callTool({ name: 'ghost_call', arguments: {} });
+      expect(acp!.takeMcpToolResult!({ serverName: 'cindy', toolName: 'ghost_call', input: {} })).toEqual({
+        fullText: '{"ok":true,"xdt_card_id":"card-pi-env"}',
+        isError: false,
+      });
+
+      await client.callTool({ name: 'ghost_call', arguments: {} });
+      acp!.closeSessionInstance?.();
+      expect(acp!.takeMcpToolResult!({ serverName: 'cindy', toolName: 'ghost_call', input: {} })).toBeNull();
+
+      reconnectedClient = new Client({ name: 'antigravity-client', version: '1' });
+      await reconnectedClient.connect(new StreamableHTTPClientTransport(new URL(serverUrl!), {
+        requestInit: { headers: { Authorization: `Bearer ${acp!.mcpBridge!.token}` } },
+      }));
+      await reconnectedClient.callTool({ name: 'ghost_call', arguments: {} });
+      expect(acp!.takeMcpToolResult!({ serverName: 'cindy', toolName: 'ghost_call', input: {} })).toEqual({
+        fullText: '{"ok":true,"xdt_card_id":"card-pi-env"}',
+        isError: false,
+      });
+
+      await reconnectedClient.callTool({ name: 'ghost_call', arguments: {} });
+      acp!.disposeSessionCtx?.();
+      expect(acp!.takeMcpToolResult!({ serverName: 'cindy', toolName: 'ghost_call', input: {} })).toBeNull();
+    } finally {
+      acp?.disposeSessionCtx?.();
+      await reconnectedClient?.close().catch(() => {});
+      await client.close().catch(() => {});
+    }
+  });
+
+  it('retries on a fresh generation when invalidatePiEnvironment fires while bridge startup is in flight', async () => {
+    let resolveFirstBridge!: (bridge: CodexHttpBridge) => void;
+    const firstBridgePromise = new Promise<CodexHttpBridge>((resolve) => {
+      resolveFirstBridge = resolve;
+    });
+    const firstShutdown = vi.fn(async () => {});
+    const secondShutdown = vi.fn(async () => {});
+    const makeFakeBridge = (port: number, shutdown: () => Promise<void>): CodexHttpBridge => ({
+      port,
+      token: `bridge-token-${port}`,
+      instanceId: `bridge-inst-${port}`,
+      url: (name: string) => `http://127.0.0.1:${port}/mcp/${name}`,
+      withDiscoveryContext: async (_ctx, run) => run(),
+      prepareToolCancellation: () => () => {},
+      registerThreadContext: vi.fn(),
+      unregisterThreadContext: vi.fn(),
+      registerSessionCtx: vi.fn(),
+      unregisterSessionCtx: vi.fn(),
+      registerSessionToken: vi.fn(() => 1),
+      unregisterSessionToken: vi.fn(),
+      closeSessionInstance: vi.fn(),
+      mcpSessionCount: () => 0,
+      shutdown,
+    });
+
+    let startCalls = 0;
+    const startCodexHttpBridge = vi.fn(async (): Promise<CodexHttpBridge> => {
+      startCalls += 1;
+      if (startCalls === 1) return firstBridgePromise;
+      return makeFakeBridge(62002, secondShutdown);
+    });
+
+    const env = createPiEnvironment({ startCodexHttpBridge, withMcpRouteIdentity });
+    const provider = makeProvider('cindy_orca');
+
+    const inFlight = env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'acp-inflight-invalidate',
+      sessionInstanceId: 'inst-1',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    await vi.waitFor(() => expect(startCodexHttpBridge).toHaveBeenCalledTimes(1));
+
+    env.invalidatePiEnvironment();
+    resolveFirstBridge(makeFakeBridge(62001, firstShutdown));
+
+    const config = await inFlight;
+    expect(firstShutdown).toHaveBeenCalledTimes(1);
+    expect(startCodexHttpBridge).toHaveBeenCalledTimes(2);
+    expect(config?.mcpBridge?.servers[0]?.url).toContain('http://127.0.0.1:62002/mcp/cindy_orca');
+
+    config?.disposeSessionCtx?.();
+    await env.shutdownPiEnvironment();
+    expect(secondShutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed and awaits discarded bridge cleanup when shutdownPiEnvironment fires mid-startup', async () => {
+    let resolveFirstBridge!: (bridge: CodexHttpBridge) => void;
+    const firstBridgePromise = new Promise<CodexHttpBridge>((resolve) => {
+      resolveFirstBridge = resolve;
+    });
+    let resolveFirstShutdown!: () => void;
+    const firstShutdownPromise = new Promise<void>((resolve) => {
+      resolveFirstShutdown = resolve;
+    });
+    const firstShutdown = vi.fn(() => firstShutdownPromise);
+
+    const startCodexHttpBridge = vi.fn(async (): Promise<CodexHttpBridge> => firstBridgePromise);
+    const env = createPiEnvironment({ startCodexHttpBridge, withMcpRouteIdentity });
+    const provider = makeProvider('cindy_orca');
+
+    const inFlight = env.getPiExtraSpawnConfig([provider], noopLogger(), {
+      sessionId: 'acp-inflight-shutdown',
+      sessionInstanceId: 'inst-1',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    await vi.waitFor(() => expect(startCodexHttpBridge).toHaveBeenCalledTimes(1));
+
+    let shutdownSettled = false;
+    const shutdownTask = env.shutdownPiEnvironment().then(() => {
+      shutdownSettled = true;
+    });
+    resolveFirstBridge({
+      port: 62003,
+      token: 'bridge-token-62003',
+      instanceId: 'bridge-inst-62003',
+      url: (name: string) => `http://127.0.0.1:62003/mcp/${name}`,
+      withDiscoveryContext: async (_ctx, run) => run(),
+      prepareToolCancellation: () => () => {},
+      registerThreadContext: vi.fn(),
+      unregisterThreadContext: vi.fn(),
+      registerSessionCtx: vi.fn(),
+      unregisterSessionCtx: vi.fn(),
+      registerSessionToken: vi.fn(() => 1),
+      unregisterSessionToken: vi.fn(),
+      closeSessionInstance: vi.fn(),
+      mcpSessionCount: () => 0,
+      shutdown: firstShutdown,
+    });
+
+    await vi.waitFor(() => expect(firstShutdown).toHaveBeenCalledTimes(1));
+    expect(shutdownSettled).toBe(false);
+
+    resolveFirstShutdown();
+    await shutdownTask;
+    expect(shutdownSettled).toBe(true);
+    await expect(inFlight).resolves.toBeNull();
+    expect(startCodexHttpBridge).toHaveBeenCalledTimes(1);
   });
 });

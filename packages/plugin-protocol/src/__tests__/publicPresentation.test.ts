@@ -1,7 +1,3 @@
-// Public sharing DTO v1: parsing must discard private installation/owner data
-// and reject incompatible input. Existing delivery DTO tests do not cover this
-// public projection. Minimal unit inputs add one private field or malformed ID;
-// no sockets, accounts or database are required.
 import { describe, expect, it } from "vitest";
 import { parsePublicPluginPresentation } from "../publicPresentation.js";
 

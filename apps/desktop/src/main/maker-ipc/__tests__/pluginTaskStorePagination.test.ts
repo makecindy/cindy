@@ -42,6 +42,10 @@ it('durably revokes only create ownership while retaining plans, run results and
     add.run('broken','p','create','','broken-key','hash','{bad');
     add.run('run','p','send','task','send-key','hash','{"status":"completed"}');
     add.run('other','q','create','','other-key','hash','{}');
+    const addRun = sqlite.prepare("INSERT INTO plugin_task_requests VALUES (?, ?, 'send', ?, ?, ?, '{}', 0, 1)");
+    addRun.run('linked-run', 'p', 'task', 'remote-follow-up:fixture', '');
+    addRun.run('ordinary-run', 'p', 'task', 'remote-follow-up:chosen-by-plugin', 'public-send-hash');
+    addRun.run('foreign-run', 'q', 'other', 'remote-follow-up:elsewhere', '');
     const route={agentKind:'codex' as const,providerId:'test',model:'test',effort:'high',fastMode:false};
     const unused=async():Promise<never>=>{throw Error('unexpected dispatch/control');};
     const service=createPluginTaskService({store,assertCurrent(){},assertAuthorized(){},
@@ -58,6 +62,35 @@ it('durably revokes only create ownership while retaining plans, run results and
     expect(JSON.parse((await restarted.get('broken'))!.payload)).toEqual({ownershipRevoked:true});
     expect(await restarted.get('run')).toMatchObject({payload:'{"status":"completed"}',revision:0});
     expect(await restarted.get('other')).toMatchObject({payload:'{}',revision:0});
+    const key = 'remote-follow-up:fixture';
+    expect(await restarted.findRemoteFollowUp('task', key)).toEqual({ id: 'linked-run', pluginId: 'p' });
+    expect(await restarted.findRemoteFollowUp('task', 'remote-follow-up:chosen-by-plugin')).toBeUndefined();
+    expect(await restarted.findRemoteFollowUp('task', 'remote-follow-up:elsewhere')).toBeUndefined();
+    await restarted.relocatePlugin('p', 'archived-installation');
+    expect(await restarted.findRemoteFollowUp('task', key)).toEqual({ id: 'linked-run', pluginId: 'archived-installation' });
+  } finally { sqlite.close(); }
+});
+
+it('uninstall revokes IM permission grants in SQLite so they can no longer loosen a conversation', async () => {
+  const sqlite=new Database(':memory:');
+  try {
+    sqlite.exec(`CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT,
+      operation TEXT, target_id TEXT, request_key TEXT, fingerprint TEXT, payload TEXT,
+      revision INTEGER, created_at INTEGER)`);
+    const store=createPluginTaskStore({drizzle:drizzle(sqlite)} as unknown as DbClient);
+    const route={agentKind:'codex' as const,providerId:'test',model:'test',effort:'high',fastMode:false};
+    const unused=async():Promise<never>=>{throw Error('unexpected task operation');};
+    const service=createPluginTaskService({store,assertCurrent(){},assertAuthorized(){},readSession:async()=>null,
+      readModelPreference:()=>route,readPermissionMode:()=>undefined,readLiveSession:()=>undefined,resolveRoute:unused,
+      createSession:unused,dispatch:unused,inspect:unused,cancel:unused,
+      resolveImProject:async()=>({route,permissionMode:'ask',workingDir:'/project',assertCurrent(){},matches:()=>true}),
+    });
+    const grant=await service.recordImPermissionGrant('p','/project','bypassPermissions');
+    const other=await service.recordImPermissionGrant('q','/project','bypassPermissions');
+    await store.revokePlugin('p');
+    await expect(service.create('p',{requestKey:'k',title:'Group',imProject:'/project',
+      imOverride:{permissionMode:'bypassPermissions',permissionGrant:grant}})).rejects.toMatchObject({code:'CONFIRMATION_REQUIRED'});
+    expect(JSON.parse((await store.find('q','imPermission','/project',other))!.payload)).toEqual({permissionMode:'bypassPermissions'});
   } finally { sqlite.close(); }
 });
 
@@ -84,9 +117,6 @@ it('pages by creation time and ID without losing later records with smaller UUID
   } finally { sqlite.close(); }
 });
 
-// Production receipt store: indexed per-key SQLite writes must preserve cancellation
-// across restarts/late ACKs. Existing owned-task tests do not cover target reservations.
-// Minimal input: reserve one key, cancel, accept late, then reopen the store (unit, :memory:).
 it.each([undefined, { version: 1 as const, task: 'Make a report' }])('retains target cancellation and request identities without replacing unrelated receipts (%j)', async delegation => {
   const sqlite = new Database(':memory:');
   try {
@@ -110,14 +140,12 @@ it.each([undefined, { version: 1 as const, task: 'Make a report' }])('retains ta
     expect(await restarted.get('p', 'key')).toEqual({ ...receipt, status: 'cancelled' });
     expect(await restarted.getById(other.id)).toMatchObject({ ...other, status: 'accepted', delivery: 'queue' });
     expect(sqlite.prepare('SELECT * FROM plugin_task_requests WHERE id = ?').get(other.id)).toEqual(before);
-    // Exact original input + task association survives restart; a later turn cannot replace it.
     const terminal = { instanceId: 'native', generation: 3, outcome: 'completed' as const, outputMessageId: 'reply' };
     await restarted.settle(receipt.id, 'other-task', terminal);
     expect((await restarted.get('p','key'))?.terminal).toBeUndefined();
     await restarted.settle(receipt.id, 'task', terminal);
     await restarted.settle(receipt.id, 'task', { ...terminal, generation:4, outcome:'failed' });
     expect((await createPluginTargetStore(db, () => {}).get('p','key'))?.terminal).toEqual(terminal);
-    // Cancel-before-send stays cancelled, and repeated cancellation retains the original identity.
     const cancelled = await restarted.cancel('p', 'early');
     expect(await restarted.cancel('p', 'early')).toEqual(cancelled);
     expect(await restarted.reserve({ ...receipt, id: 'plugin-target:late', requestKey: 'early' })).toBe(false);
@@ -132,13 +160,9 @@ it('rejects a target-store write against a stale account snapshot before mutatio
     await expect(store.cancel('p', 'key')).rejects.toThrow('Owner changed');
     await expect(store.reserve({ id: 'id', pluginId: 'p', requestKey: 'key', hash: 'hash', status: 'pending' }))
       .rejects.toThrow('Owner changed');
-    // There is deliberately no table: a SQL operation would fail with a different error.
   } finally { sqlite.close(); }
 });
 
-// Unit, real in-memory receipt SQL + production Auto resolver. Prior tests only
-// covered created plugin tasks; a bot target had no scoped review intent.
-// Minimal input: one currently accepted plugin-target receipt and canonical bot.
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';

@@ -24,8 +24,6 @@ function Fixture({ embedded, modal }: { embedded: boolean; modal: boolean }) {
   const [value, setValue] = useState(snapshot);
   const content = <CodexResetCredits variant={embedded ? 'embedded' : 'dialog'} snapshot={value} busy={false} canReset onReset={() => {}}
     onChanged={() => setValue({ ...snapshot })} />;
-  // Regression: TodaySpendChip hosts this list in a modal. The standalone fixture cannot
-  // detect a rules portal hidden under that modal's scrim; exercise real pointer hits here.
   if (modal) return <Dialog.Root defaultOpen>
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" />

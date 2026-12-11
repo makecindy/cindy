@@ -1,8 +1,3 @@
-/**
- * Consent switch for copying the user's Chromium logins into the agent browser.
- * Only meaningful for the standalone external backend.
- */
-
 import { useTranslation } from 'react-i18next';
 
 import { SettingsRow } from '@/components/ui/settings-rows';

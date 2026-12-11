@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 
 import {
   coerceLayout,
@@ -10,6 +11,7 @@ import {
   insertRootSplitPane,
   LAYOUT_SCHEMA_VERSION,
   MAX_TREE_DEPTH,
+  MIN_SPLIT_CHILD_FRACTION,
   paneEdgeRelativeToChat,
   removeRootSplitPaneByKind,
   setPaneCollapsed,
@@ -28,7 +30,6 @@ import {
   type SplitNode,
 } from '../layoutTree';
 
-/** 构造一棵最小合法树的便捷函数,测试里按需改坏它。 */
 function makeLayout(mutate?: (l: Layout) => void): Layout {
   const layout = createDefaultLayout();
   mutate?.(layout);
@@ -147,7 +148,6 @@ describe('validateLayout · 结构性不变量', () => {
   });
 
   it(`深度超过 ${MAX_TREE_DEPTH} 被拒`, () => {
-    // 逐层嵌套 split,直到超过上限。
     let node: LayoutNode = { type: 'pane', id: 'chat', panelKind: 'chat-main' };
     for (let i = 0; i < MAX_TREE_DEPTH + 1; i += 1) {
       node = {
@@ -202,7 +202,6 @@ describe('coerceLayout · 垃圾进,默认树出,永不抛异常', () => {
   it('循环引用不抛异常,回退默认树', () => {
     const circular: Record<string, unknown> = { schemaVersion: LAYOUT_SCHEMA_VERSION };
     circular.self = circular;
-    // structuredClone 支持循环引用,但形状校验会拒绝 —— 无论哪层拦下都必须回退而非抛出。
     expect(() => coerceLayout(circular)).not.toThrow();
     expect(coerceLayout(circular).fallback).toBe(true);
   });
@@ -288,7 +287,6 @@ describe('setSplitChildFraction', () => {
     expect(sum).toBeCloseTo(1);
     expect(children[0].fraction).toBeCloseTo(0.6);
     expect(children[1].fraction).toBeCloseTo(0.4);
-    // 原树保持默认占比(0.5/0.5,B1b-1 对齐右栏既有 50/50 默认)。
     expect(
       (layout.content as { children: { fraction: number }[] }).children[0].fraction,
     ).toBeCloseTo(0.5);
@@ -327,7 +325,6 @@ describe('insertRootSplitPane / removeRootSplitPaneByKind(加装/卸载)', () =>
     expect(children.reduce((a, c) => a + c.fraction, 0)).toBeCloseTo(1);
     expect(children[1].fraction).toBeCloseTo(0.2);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
-    // 原树仍是两块。
     expect((layout.content as { children: unknown[] }).children.length).toBe(2);
   });
 
@@ -372,7 +369,6 @@ describe('insertRootSplitPane / removeRootSplitPaneByKind(加装/卸载)', () =>
   it('卸载拒绝:kind 不存在 / 移除后不足两块', () => {
     const layout = createDefaultLayout();
     expect(removeRootSplitPaneByKind(layout, 'ghost:ghost').applied).toBe(false);
-    // 两块状态下移除 right-tabs 会剩一块 → 拒绝。
     expect(removeRootSplitPaneByKind(layout, 'right-tabs').applied).toBe(false);
   });
 
@@ -406,7 +402,6 @@ describe('swapRootSplitChildrenByKind(N 面板换位)', () => {
       'ghost:hello',
       'chat-main',
     ]);
-    // fraction 跟着面板走:hello 仍是 0.2。
     expect(children[1].fraction).toBeCloseTo(0.2);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
   });
@@ -494,7 +489,7 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
     const after = (r.layout.content as { children: { fraction: number }[] }).children.map(
       (c) => c.fraction,
     );
-    expect(after[0]).toBeCloseTo(before[0]); // chat 不动
+    expect(after[0]).toBeCloseTo(before[0]);
     expect(after[1]).toBeCloseTo(before[1] - 0.1);
     expect(after[2]).toBeCloseTo(before[2] + 0.1);
     expect(after.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
@@ -502,24 +497,34 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
   });
 
   it('转移导致任一侧低于 0.05 → 拒绝并返回原引用', () => {
-    const layout = createDefaultLayout(); // 0.5 / 0.5
+    const layout = createDefaultLayout();
     expect(transferSplitFraction(layout, 'root', 0, 1, 0.48).applied).toBe(false);
     expect(transferSplitFraction(layout, 'root', 0, 1, 0.4).applied).toBe(true);
   });
 
   it('恰好夹到 0.05 下限的转移必须放行:浮点残差不得判成非法(否则松手回弹)', () => {
-    // 调用方(缝把手)按下限夹取 amount 后,减回去会得到 0.04999999999999999 ——
-    // 裸比较 < 0.05 会整单拒绝,拖动的整段位移作废(2026-07-29 实测右栏回弹)。
     const layout = createDefaultLayout();
     const children = (layout.content as SplitNode).children;
-    children[0].fraction = 0.4589135021784424; // 用户现场树的 chat 份额
+    children[0].fraction = 0.4589135021784424;
     children[1].fraction = 0.5410864978215576;
-    const amount = children[0].fraction - 0.05; // 夹到下限
-    expect(children[0].fraction - amount).toBeLessThan(0.05); // 浮点残差前提成立
+    const amount = children[0].fraction - 0.05;
+    expect(children[0].fraction - amount).toBeLessThan(0.05);
     const r = transferSplitFraction(layout, 'root', 0, 1, amount);
     expect(r.applied).toBe(true);
     expect((r.layout.content as SplitNode).children[0].fraction).toBeCloseTo(0.05, 6);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
+  });
+
+  it('低于下限的一侧可以被拖宽一点(只拒绝收窄,不拒绝走向合法)', () => {
+    const atFloor = transferSplitFraction(createDefaultLayout(), 'root', 1, 0, 0.45).layout;
+    const withLeft = ensureTabGroupPane(atFloor, 'left').layout;
+    const children = (withLeft.content as SplitNode).children;
+    const right = children.findIndex((c) => c.node.type === 'pane' && c.node.panelKind === 'right-tabs');
+    const chat = children.findIndex((c) => c.node.type === 'pane' && c.node.panelKind === 'chat-main');
+    expect(children[right].fraction).toBeLessThan(MIN_SPLIT_CHILD_FRACTION);
+    const r = transferSplitFraction(withLeft, 'root', chat, right, 0.005);
+    expect(r.applied).toBe(true);
+    expect(transferSplitFraction(withLeft, 'root', right, chat, 0.001).applied).toBe(false);
   });
 
   it('非法入参(amount=0 / 同下标 / 越界 / split 不存在)全部拒绝', () => {
@@ -532,7 +537,6 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
 });
 
 describe('transferSplitFractionRelay(压缩 chat 的多来源接力提交)', () => {
-  /** 现场树形:chat 份额已顶 0.05 下限,右侧栏折叠着但账上还有 0.206。 */
   function userTreeWithCollapsedRsb(): Layout {
     const layout = createDefaultLayout();
     const split = layout.content as SplitNode;
@@ -557,20 +561,18 @@ describe('transferSplitFractionRelay(压缩 chat 的多来源接力提交)', () 
 
   it('主来源(已顶 0.05)不够:差额由后面的折叠兄弟接力,三方各保下限', () => {
     const layout = userTreeWithCollapsedRsb();
-    // 拖 25px(share 0.0151):chat 无账可出,全部从折叠的 right-tabs 出。
     const r = transferSplitFractionRelay(layout, 'root', [2, 0], 3, 0.0151);
     expect(r.applied).toBe(true);
     const fractions = (r.layout.content as SplitNode).children.map((c) => c.fraction);
-    expect(fractions[2]).toBeCloseTo(0.05, 6); // chat 仍顶下限
-    expect(fractions[0]).toBeCloseTo(0.206 - 0.0151, 6); // 折叠兄弟出账
-    expect(fractions[3]).toBeCloseTo(0.622 + 0.0151, 6); // 收方全额进账
+    expect(fractions[2]).toBeCloseTo(0.05, 6);
+    expect(fractions[0]).toBeCloseTo(0.206 - 0.0151, 6);
+    expect(fractions[3]).toBeCloseTo(0.622 + 0.0151, 6);
     expect(fractions.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
     expect(validateLayout(r.layout)).toEqual({ ok: true });
   });
 
   it('接力总额不够 → 整单拒绝并返回原引用(拖缝松手回弹的判据)', () => {
     const layout = userTreeWithCollapsedRsb();
-    // chat 0(0.05 顶死)+ right-tabs 最多让 0.156,0.2 必然不够。
     const r = transferSplitFractionRelay(layout, 'root', [2, 0], 3, 0.2);
     expect(r.applied).toBe(false);
     expect(r.layout).toBe(layout);
@@ -642,18 +644,10 @@ describe('findSplitChildByPanelKind', () => {
       minWidth: 400,
     };
     expect(findSplitChildByPanelKind(layout, 'right-tabs')).toBeNull();
-    // sidebar 的 session-list 不在 content 树里,按约定不被本函数寻址。
     expect(findSplitChildByPanelKind(layout, 'session-list')).toBeNull();
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果:paneEdgeRelativeToChat;可观察的是升级前停靠在布局树里的 `ghost:<id>`
-//   相对聊天区的边(左 / 右 / 上 / 下),以及树里没有该面板时返回 null。
-// - Bug / 规则依据:PR #6468 review「存量停靠面板被用户拖到别处,升级后不能被重置」。
-// - 现有覆盖缺口:新增函数。
-// - 最小失败输入:chat 右侧插入的面板、chat 左侧插入的面板、chat 所在列里上 / 下的面板。
-// - tier:unit(纯函数)。
 describe('paneEdgeRelativeToChat', () => {
   it('derives the side of a legacy docked panel relative to chat-main', () => {
     const base = createDefaultLayout();
@@ -664,7 +658,6 @@ describe('paneEdgeRelativeToChat', () => {
     expect(paneEdgeRelativeToChat(base, 'right-tabs')).toBe('right');
     expect(paneEdgeRelativeToChat(base, 'ghost:missing')).toBeNull();
 
-    // 面板在聊天所在列的上 / 下:最近公共分割是纵向。
     const column = makeLayout((l) => {
       const root = l.content as SplitNode;
       const chat = root.children[0].node;
@@ -681,5 +674,89 @@ describe('paneEdgeRelativeToChat', () => {
     });
     expect(paneEdgeRelativeToChat(column, 'ghost:top')).toBe('top');
     expect(paneEdgeRelativeToChat(column, 'ghost:bottom')).toBe('bottom');
+  });
+});
+
+describe('布局树操作的模型化性质', () => {
+  type Op =
+    | { kind: 'insert'; panelKind: number; index: number; fraction: number }
+    | { kind: 'remove'; panelKind: number }
+    | { kind: 'swap'; a: number; b: number }
+    | { kind: 'ensure'; group: number }
+    | { kind: 'set'; split: number; child: number; fraction: number }
+    | { kind: 'transfer'; split: number; from: number; to: number; amount: number }
+    | { kind: 'relay'; split: number; sources: number[]; to: number; amount: number }
+    | { kind: 'collapse'; pane: number; collapsed: boolean };
+  const KINDS = ['ghost:a', 'ghost:b', 'right-tabs', 'chat-main', 'tab-group:left', 'tab-group:top'];
+  const fraction = fc.double({ min: 0, max: 1, noNaN: true });
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    fc.record({ kind: fc.constant('insert' as const), panelKind: fc.nat(KINDS.length - 1), index: fc.nat(6), fraction }),
+    fc.record({ kind: fc.constant('remove' as const), panelKind: fc.nat(KINDS.length - 1) }),
+    fc.record({ kind: fc.constant('swap' as const), a: fc.nat(KINDS.length - 1), b: fc.nat(KINDS.length - 1) }),
+    fc.record({ kind: fc.constant('ensure' as const), group: fc.nat(TAB_GROUP_IDS.length - 1) }),
+    fc.record({ kind: fc.constant('set' as const), split: fc.nat(3), child: fc.nat(5), fraction }),
+    fc.record({ kind: fc.constant('transfer' as const), split: fc.nat(3), from: fc.nat(5), to: fc.nat(5), amount: fc.double({ min: -0.6, max: 0.6, noNaN: true }) }),
+    fc.record({ kind: fc.constant('relay' as const), split: fc.nat(3), sources: fc.uniqueArray(fc.nat(5), { maxLength: 3 }), to: fc.nat(5), amount: fc.double({ min: 0, max: 0.6, noNaN: true }) }),
+    fc.record({ kind: fc.constant('collapse' as const), pane: fc.nat(9), collapsed: fc.boolean() }),
+  );
+  const splitsOf = (node: LayoutNode, out: SplitNode[] = []): SplitNode[] => {
+    if (node.type === 'split') {
+      out.push(node);
+      for (const child of node.children) splitsOf(child.node, out);
+    }
+    return out;
+  };
+  let nextId = 0;
+  const apply = (layout: Layout, op: Op) => {
+    const splits = splitsOf(layout.content);
+    const splitId = (index: number) => splits[index % splits.length]?.id ?? 'root';
+    switch (op.kind) {
+      case 'insert':
+        return insertRootSplitPane(layout, { id: `p${nextId++}`, panelKind: KINDS[op.panelKind]! }, { index: op.index, fraction: op.fraction });
+      case 'remove':
+        return removeRootSplitPaneByKind(layout, KINDS[op.panelKind]!);
+      case 'swap':
+        return swapRootSplitChildrenByKind(layout, KINDS[op.a]!, KINDS[op.b]!);
+      case 'ensure':
+        return ensureTabGroupPane(layout, TAB_GROUP_IDS[op.group]!);
+      case 'set':
+        return setSplitChildFraction(layout, splitId(op.split), op.child, op.fraction);
+      case 'transfer':
+        return transferSplitFraction(layout, splitId(op.split), op.from, op.to, op.amount);
+      case 'relay':
+        return transferSplitFractionRelay(layout, splitId(op.split), op.sources, op.to, op.amount);
+      case 'collapse': {
+        const panes = walkPanes(layout);
+        return setPaneCollapsed(layout, panes[op.pane % panes.length]!.id, op.collapsed);
+      }
+    }
+  };
+
+  it('任意操作序列:树始终合法、不改输入、拒绝即原引用、份额精确归一、低于下限的一侧总能被拖宽', () => {
+    fc.assert(
+      fc.property(fc.array(opArb, { maxLength: 25, size: 'max' }), (ops) => {
+        let layout = createDefaultLayout();
+        for (const op of ops) {
+          const before = JSON.stringify(layout);
+          const result = apply(layout, op);
+          expect(JSON.stringify(layout), 'input mutated').toBe(before);
+          if (!result.applied) expect(result.layout).toBe(layout);
+          expect(validateLayout(result.layout)).toEqual({ ok: true });
+          expect(coerceLayout(JSON.parse(JSON.stringify(result.layout))).fallback).toBe(false);
+          for (const split of splitsOf(result.layout.content)) {
+            const sum = split.children.reduce((acc, child) => acc + child.fraction, 0);
+            expect(Math.abs(sum - 1)).toBeLessThan(1e-9);
+            split.children.forEach((child, index) => {
+              if (child.fraction >= MIN_SPLIT_CHILD_FRACTION) return;
+              const donor = split.children.findIndex((other, j) => j !== index && other.fraction - 0.001 >= MIN_SPLIT_CHILD_FRACTION);
+              if (donor < 0) return;
+              expect(transferSplitFraction(result.layout, split.id, donor, index, 0.001).applied, 'below-floor child cannot grow').toBe(true);
+            });
+          }
+          layout = result.layout;
+        }
+      }),
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c40), numRuns: Number(process.env.INVARIANT_RUNS ?? 300) },
+    );
   });
 });

@@ -4,21 +4,37 @@ import { BUNDLED_CATALOG, buildUserProvider, connectedProvidersForAgent, provide
 
 import { checkModelRoute } from '../model-route-guard.js';
 import { createProviderService, type ConnectionReadOptions } from '../provider-service.js';
+import { projectSubscriptionPoolCatalog } from '../subscriptionPoolCatalog.js';
 import { cindyAiAccountName, cindyAiAccountLogoKind } from '../../../shared/cindyAiPresentation.js';
 import { organizationProviderLogoKind } from '../../organizationProviderLogo.js';
 import type { XdOrgIdentity } from '../../../shared/xdOrg.js';
 
-/** 注入内置 bundled 目录作为「当前生效目录」(桌面端真实注入的是 active-catalog 的 getActiveCatalog)。 */
 const bundledCatalog = () => BUNDLED_CATALOG;
 
 describe('createProviderService', () => {
-  // Unit, #10223: successful catalog transport does not mean every native read
-  // succeeded. Publish retry evidence only for disconnected rows, so healthy or
-  // intentionally disconnected providers do not produce background recovery.
+  it('returns the read-only picker snapshot without joining its pending pool refresh', async () => {
+    let release!: () => void;
+    const upstream = new Promise<void>(resolve => { release = resolve; });
+    const service = createProviderService({
+      getCatalog: bundledCatalog,
+      refreshPickerPools: () => upstream,
+      connection: { xd: () => true, anthropic: () => false, openai: () => true, xai: () => false },
+    });
+    let rows: Awaited<ReturnType<typeof service.listProviders>> | undefined;
+    const read = service.listProviders({ allowSideEffects: false, waitForDiscovery: true,
+      picker: { scope: 'available' } }).then(value => { rows = value; });
+    try {
+      await vi.waitFor(() => expect(rows?.find(p => p.id === 'openai')?.connected).toBe(true));
+    } finally {
+      release();
+      await read;
+    }
+  });
   it.each([
     { connected: false, unavailable: true, expected: true },
     { connected: false, unavailable: false, expected: undefined },
-    { connected: true, unavailable: true, expected: undefined },
+    { connected: true, unavailable: true, expected: true },
+    { connected: true, unavailable: false, expected: undefined },
   ])('projects native read evidence (connected=$connected, unavailable=$unavailable)', async ({ connected, unavailable, expected }) => {
     const svc = createProviderService({
       getCatalog: bundledCatalog,
@@ -30,8 +46,6 @@ describe('createProviderService', () => {
     expect(providers.find(p => p.id === 'anthropic')).not.toHaveProperty('subscriptionReadUnavailable');
   });
 
-  // Unit: the real list projection must brand only XD's exact enterprise provider,
-  // including mixed Auto/concrete model lists, and re-read membership after account changes.
   it('projects enterprise branding from current membership without applying local display preferences', async () => {
     let user: XdOrgIdentity | null = { membershipKind: 'org', orgSlug: 'xd', orgName: 'XD' };
     const model = { id: 'byok-openai-codex/gpt-6.1-terra', name: 'Terra', contextWindow: 200000, efforts: [], defaultEffort: null };
@@ -45,13 +59,14 @@ describe('createProviderService', () => {
       ] }),
       connection: { xd: () => false, anthropic: () => false, openai: () => false, xai: () => false },
       getOrganizationProviderLogoKind: p => organizationProviderLogoKind(p, user),
+      getProviderConnectionIcons: () => ({ 'byok-test': 'personal', 'user-test': 'work' }),
       getProviderPresentation: () => ({ name: 'Stale local name', removed: true, logoKind: 'xd' }),
     });
     const read = () => svc.listProviders({ snapshotOnly: true });
     const xd = await read();
     expect(xd[0]).toMatchObject({ name: 'Enterprise Codex', logoKind: 'openai-spectrum' });
     expect(xd[0].removed).not.toBe(true);
-    expect(xd.slice(1).map(p => p.logoKind)).toEqual([undefined, undefined]);
+    expect(xd.slice(1).map(p => p.logoKind)).toEqual([undefined, 'work']);
     user = { membershipKind: 'org', orgSlug: 'other', orgName: 'XD' };
     expect((await read())[0].logoKind).toBeUndefined();
     user = null;
@@ -60,9 +75,6 @@ describe('createProviderService', () => {
     expect((await read())[0].logoKind).toBe('openai-spectrum');
   });
 
-  // #9501, unit: existing view tests never supply advanced-settings budgets.
-  // One exact route with a 1M override must retain the 200k settings default,
-  // expose 1M to Remote Agent selection, and follow defaults again after reset.
   it('projects live owner budgets by exact route without replacing settings defaults', async () => {
     const model = { id: 'claude-opus-5-5[1m]', name: 'Opus', contextWindow: 200_000, efforts: [], defaultEffort: null };
     const provider = { id: 'custom', name: 'Custom', source: 'user' as const, auth: { method: 'none' as const },
@@ -127,7 +139,7 @@ describe('createProviderService', () => {
     expect((await read()).logoKind).toBe('cindy');
     expect(BUNDLED_CATALOG.providers.find(p => p.id === 'xd')?.name).toBe('XD Gateway');
   });
-  it('snapshot mode suppresses side effects and skips both account presentation readers', async () => {
+  it.each([true, false])('omits account presentation with snapshotOnly=%s without weakening connection options', async snapshotOnly => {
     const read = vi.fn((_options: ConnectionReadOptions) => true);
     const account = vi.fn(async () => ({ source: 'unknown' as const }));
     const svc = createProviderService({
@@ -136,10 +148,10 @@ describe('createProviderService', () => {
       openAiAccountInfo: account,
       subscriptionAccountInfo: account,
     });
-    await svc.listProviders({ allowSideEffects: true, snapshotOnly: true });
+    await svc.listProviders({ allowSideEffects: true, snapshotOnly, includeAccountPresentation: false });
     expect(read).toHaveBeenCalledTimes(4);
     for (const [options] of read.mock.calls) {
-      expect(options).toMatchObject({ allowSideEffects: false, snapshotOnly: true });
+      expect(options).toMatchObject({ allowSideEffects: !snapshotOnly, snapshotOnly });
     }
     expect(account).not.toHaveBeenCalled();
     await svc.listProviders();
@@ -241,6 +253,99 @@ describe('createProviderService', () => {
     expect(result[0].availableMediaModelIds).toEqual([]);
   });
 
+  it('checks only included credentials and retains only the requested model of a suspended source', async () => {
+    const providers = ['on', 'off', 'other'].map(id => buildUserProvider({
+      id, name: id, runtimes: { codex: { baseUrl: 'https://provider.invalid/v1', models: [
+        { id: 'current', name: 'Current' }, { id: 'sibling', name: 'Sibling' },
+      ] } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+    const reads: string[] = [];
+    const builtin = vi.fn(() => false);
+    const media = vi.fn(() => []);
+    const svc = createProviderService({
+      getCatalog: () => ({ ...BUNDLED_CATALOG, providers }),
+      getModelAccess: () => ({ disabledProviders: { off: true, other: true } }),
+      connection: { xd: builtin, anthropic: builtin, openai: builtin, xai: builtin },
+      customApiKeyConnected: p => { reads.push(p.id); return true; }, getAvailableMediaModels: media,
+    });
+    const describe = vi.fn();
+    const active = await svc.listProviders({ picker: { scope: 'available', describe } });
+    expect(active.map(p => p.id)).toEqual(['on']);
+    expect(reads.splice(0)).toEqual(['on']);
+    expect(describe).toHaveBeenCalledWith(['on', 'off', 'other'], ['off', 'other']);
+    const bound = await svc.listProviders({ picker: { scope: { agent: 'codex', providerId: 'off', modelId: 'current' } } });
+    expect(bound).toHaveLength(1);
+    expect(bound[0]).toMatchObject({ id: 'off', connected: true, suspended: true });
+    expect(bound[0].models.codex?.map(m => m.id)).toEqual(['current']);
+    expect(reads.splice(0)).toEqual(['off']);
+    const removed = { agent: 'codex' as const, providerId: 'off', modelId: 'no-longer-discovered' };
+    expect(await svc.listProviders({ picker: { scope: removed, describe } })).toEqual([]);
+    expect(describe).toHaveBeenLastCalledWith([], ['off']);
+    expect(reads).toEqual([]);
+    expect(builtin).not.toHaveBeenCalled();
+    expect(media).not.toHaveBeenCalled();
+    expect((await svc.listProviders()).map(p => p.id)).toEqual(['on', 'off', 'other']);
+    expect(reads).toEqual(['on', 'off', 'other']);
+  });
+
+  it.each(['openai', 'team-pool', 'imported-codex'])('restores an implicit model from the cold suspended pool %s', async id => {
+    const openai = BUNDLED_CATALOG.providers.find(p => p.id === 'openai')!;
+    const anthropic = BUNDLED_CATALOG.providers.find(p => p.id === 'anthropic')!;
+    const pool = { ...openai, id,
+      ...(id === 'team-pool' ? { subscriptionPool: 'openai' as const } : {}),
+      ...(id === 'imported-codex' ? { auth: { ...openai.auth, native: 'codex' as const } } : {}),
+    };
+    const model = { ...openai.models.codex![0], id: 'discovered-only' };
+    const unrelated = buildUserProvider({ id: 'other', name: 'Other', runtimes: {
+      codex: { baseUrl: 'https://other.invalid/v1', models: [{ id: 'other-model', name: 'Other model' }] },
+    } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const catalog = { ...BUNDLED_CATALOG, providers: [pool, unrelated, anthropic] };
+    let discovered = false;
+    const refreshes: string[][] = [];
+    const otherConnection = vi.fn(() => true);
+    const svc = createProviderService({
+      getCatalog: () => catalog,
+      getModelAccess: () => ({ disabledProviders: { [id]: true, other: true, anthropic: true } }),
+      refreshPickerPools: async providers => {
+        refreshes.push(providers.map(p => p.id));
+        discovered = providers.some(p => p.id === id);
+      },
+      projectCatalog: (base, routing, include) => projectSubscriptionPoolCatalog(base, {
+        readPool: () => ({ strategy: 'order', accounts: [], legacyCodexAccounts: { 'imported-codex': 'account' } }),
+        codexAccountState: () => ({ authenticated: false }), readMergedProviderAccount: () => undefined,
+        accountProviderId: () => 'openai', readProviderBoundAccountIds: () => new Set(),
+        readSubscriptionPoolCodexModels: () => discovered ? [model, { ...model, id: 'sibling' }] : [],
+        getActiveCatalogWithCodexModels: models => ({ ...base, providers: [{ ...openai, models: { codex: [...models] } }] }),
+        readSubscriptionPoolClaudeModels: () => null, getActiveCatalogWithClaudeModels: () => base,
+      }, routing, include),
+      connection: { openai: () => discovered, xd: otherConnection, anthropic: otherConnection, xai: otherConnection },
+      subscriptionPoolConnected: () => discovered, codexAccountConnected: () => discovered,
+      customApiKeyConnected: otherConnection,
+    });
+    expect(await svc.listProviders({ picker: { scope: 'available' } })).toEqual([]);
+    expect(refreshes.splice(0).flat()).toEqual([]);
+    const views = await svc.listProviders({ picker: { scope: { agent: 'codex', providerId: null, modelId: model.id } } });
+    expect(views).toMatchObject([{ id, connected: true, suspended: true, models: { codex: [{ id: model.id }] } }]);
+    expect(refreshes).toEqual([[id]]);
+    expect(otherConnection).not.toHaveBeenCalled();
+  });
+
+  it('preserves Auto membership for a suspended Cindy source without checking its login', async () => {
+    const xd = BUNDLED_CATALOG.providers.find(p => p.id === 'xd')!;
+    const sample = xd.models.codex![0];
+    const providers = [{ ...xd, models: { codex: [{ ...sample, id: 'auto/team' }, { ...sample, id: 'chat' }] } }];
+    const read = vi.fn(() => true);
+    const svc = createProviderService({
+      getCatalog: () => ({ ...BUNDLED_CATALOG, providers }),
+      getModelAccess: () => ({ disabledProviders: { xd: true } }),
+      connection: { xd: read, anthropic: read, openai: read, xai: read },
+    });
+    const [identity] = await svc.listProviders({ picker: { scope: 'available' } });
+    expect(identity).toMatchObject({ id: 'xd', suspended: true, routing: {} });
+    expect(identity.models.codex?.map(m => m.id)).toEqual(['auto/team']);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('lists providers with injected connection state', async () => {
     const svc = createProviderService({
       getCatalog: bundledCatalog,
@@ -248,7 +353,6 @@ describe('createProviderService', () => {
     });
     const providers = await svc.listProviders();
     const byId = Object.fromEntries(providers.map((p) => [p.id, p.connected]));
-    // gemini(内置 API-key 供应商)未注入 builtinApiKeyConnected ⇒ 缺省未连接。
     expect(byId).toEqual({ anthropic: false, openai: false, xai: false, xd: true, gemini: false });
   });
 
@@ -273,7 +377,6 @@ describe('createProviderService', () => {
     expect((await svc.listProviders()).find((p) => p.id === 'xd')!.connected).toBe(false);
     xdConnected = true;
     expect((await svc.listProviders()).find((p) => p.id === 'xd')!.connected).toBe(true);
-    // 目录每次现读(active-catalog 已持有进程级单例,零额外 IO);连接态实时反映。
     expect(getCatalog).toHaveBeenCalledTimes(2);
   });
 
@@ -364,8 +467,6 @@ describe('createProviderService', () => {
     const connectionGate = new Promise<void>((resolve) => { releaseConnection = resolve; });
     const getFullCatalog = vi.fn(() => freshFullCatalog);
     const svc = createProviderService({
-      // Desktop's default catalog is the user-selectable projection; policy callers need
-      // a lazy full-catalog override without capturing a pre-claim snapshot.
       getCatalog: bundledCatalog,
       connection: {
         xd: () => false,
@@ -387,8 +488,6 @@ describe('createProviderService', () => {
     expect(provider?.models['claude-code']).toEqual([discoveredModel]);
   });
 
-  // Unit regression: imported account members must pass through the same access
-  // overrides as raw members. Existing override tests had no catalog projection.
   it('applies model disable overrides to projected account membership', async () => {
     const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
     const model = { id: 'pool-model', name: 'Pool model', contextWindow: 200_000,

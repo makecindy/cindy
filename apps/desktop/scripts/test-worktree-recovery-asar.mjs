@@ -1,5 +1,3 @@
-// Explicit Electron regression: node apps/desktop/scripts/test-worktree-recovery-asar.mjs
-// Uses only synthetic temp fixtures; never starts Cindy or reads its profile/keychain.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createRequire, builtinModules } from 'node:module';

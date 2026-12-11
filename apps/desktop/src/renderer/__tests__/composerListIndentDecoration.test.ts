@@ -23,13 +23,6 @@ import {
 } from '@/components/new-chat/VoiceInputDraftDecoration';
 import { applyListContinuation } from '@/lib/composerListContinuation';
 
-/**
- * composer 列表行缩进 decoration:
- * - buildListIndentDecorations 的范围计算(hardBreak 分行、多行、整行缩进);
- * - 真实编辑器集成:decoration 渲染进 DOM,打完前缀立即出现、删掉即消失;
- * - ChatInput 注册 + globals.css 样式存在的接线契约。
- */
-
 let editor: Editor | null = null;
 
 const TestAtom = TiptapNode.create({
@@ -85,6 +78,13 @@ describe('buildListIndentDecorations', () => {
   it('keeps fallback decoration for rows that have not been promoted yet', () => {
     const ed = makeEditor(['1. one', '  - nested', '> quote']);
     expect(indentSpans(ed)).toEqual(['1. one', '  - nested', '> quote']);
+  });
+
+  it('keeps the authored indentation of pasted text with embedded line breaks', () => {
+    const text = '1、交付清单 2026/12/11\n  （1）初稿\n  （2)复核\n\n2、验收';
+    const ed = makeEditor([text]);
+    expect(ed.view.dom.querySelector('[data-composer-list-prefix-length]')).toBeNull();
+    expect(ed.state.doc.textContent).toBe(text);
   });
 
   it('builds paired hanging-indent variables without embedding user text', () => {
@@ -182,11 +182,26 @@ describe('buildListIndentDecorations', () => {
     const ed = makeEditor(['intro', '- item', '2. x']);
     const found = buildListIndentDecorations(ed.state.doc).find();
     expect(found).toHaveLength(2);
-    // "intro"(5) + br(1) → "- item" 行起点 offset 6,contentBase 1
     expect(found[0].from).toBe(7);
-    expect(found[0].to).toBe(13); // 整行 "- item"
+    expect(found[0].to).toBe(13);
     expect(found[1].from).toBe(14);
-    expect(found[1].to).toBe(18); // 整行 "2. x"
+    expect(found[1].to).toBe(18);
+  });
+
+  it.each(['\n', '\r\n', '\r'])('keeps literal %j breaks outside hanging indents', (separator) => {
+    const pasted = ['1、清单 2026/12/11', '  （1）甲', '  （2)乙', '', '2、验收'].join(separator);
+    const ed = makeEditor([pasted]);
+    expect(buildListIndentDecorations(ed.state.doc).find()).toHaveLength(0);
+    expect(ed.state.doc.textContent).toBe(pasted);
+
+    ed.commands.setContent({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [{ type: 'text', text: pasted }, { type: 'hardBreak' }, { type: 'text', text: '- next' }],
+      }],
+    });
+    expect(indentSpans(ed)).toEqual(['- next']);
   });
 
   it('decorates a prefix-only line (即时反馈:刚打完 `1. ` 就缩进)', () => {
@@ -347,10 +362,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
         },
       });
 
-      // Force a plugin-view update after the decoration DOM is mounted. Directly
-      // writing measured pixels back to these nodes makes ProseMirror's
-      // DOMObserver restore the declared decoration styles in Chromium, which
-      // can create an update loop and freeze the renderer.
       editor.view.updateState(editor.state);
 
       expect(getBoundingClientRect).not.toHaveBeenCalled();
@@ -373,7 +384,7 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     }
   });
 
-  it('suspends list decoration but keeps stable CJK punctuation during IME composition', () => {
+  it('keeps a single-line hanging indent and CJK punctuation stable during IME composition', () => {
     vi.useFakeTimers();
     editor = new Editor({
       element: document.createElement('div'),
@@ -398,7 +409,7 @@ describe('ComposerListIndentDecoration in a real editor', () => {
 
     editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
     expect(editor.view.composing).toBe(true);
-    expect(editor.view.dom.querySelector('.composer-list-block-indent')).toBeNull();
+    expect(editor.view.dom.querySelector('.composer-list-block-indent')).not.toBeNull();
     expect(editor.view.dom.querySelectorAll('span[style*="font-family"]')).toHaveLength(
       punctuationCount,
     );
@@ -407,7 +418,7 @@ describe('ComposerListIndentDecoration in a real editor', () => {
       editor.state.tr.insertText('中', editor.state.doc.content.size - 1).setMeta('composition', 1),
     );
     expect(editor.getText()).toBe('1. 《旧》中');
-    expect(editor.view.dom.querySelector('.composer-list-block-indent')).toBeNull();
+    expect(editor.view.dom.querySelector('.composer-list-block-indent')).not.toBeNull();
     expect(editor.view.dom.querySelectorAll('span[style*="font-family"]')).toHaveLength(
       punctuationCount,
     );
@@ -422,6 +433,67 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     expect(editor.view.dom.querySelectorAll('span[style*="font-family"]').length).toBeGreaterThan(
       0,
     );
+  });
+
+  it.each([
+    { name: 'a plain comment row', composeAfter: '评论', kept: ['> 引用一', '> 引用二'] },
+    { name: 'a quote row', composeAfter: '> 引用二', kept: ['> 引用一'] },
+  ])('keeps other rows indented while composing on $name', ({ composeAfter, kept }) => {
+    vi.useFakeTimers();
+    const ed = makeEditor(['> 引用一', '评论', '> 引用二']);
+    let composePos = -1;
+    ed.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text === composeAfter) composePos = pos + node.nodeSize;
+    });
+    ed.commands.setTextSelection(composePos);
+    expect(indentSpans(ed)).toEqual(['> 引用一', '> 引用二']);
+
+    ed.view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    expect(indentSpans(ed)).toEqual(kept);
+    ed.view.dispatch(ed.state.tr.insertText('中', composePos).setMeta('composition', 1));
+    expect(indentSpans(ed)).toEqual(kept);
+
+    ed.view.dom.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    vi.runOnlyPendingTimers();
+    expect(indentSpans(ed)).toEqual(
+      composeAfter === '评论' ? ['> 引用一', '> 引用二'] : ['> 引用一', '> 引用二中'],
+    );
+  });
+
+  it.each([
+    {
+      name: 'a long letter run',
+      content: [{ type: 'text', text: '> abcdefghijklmn' }],
+      quoteContainer: false,
+    },
+    {
+      name: 'an inline chip (paragraph fallback)',
+      content: [
+        { type: 'text', text: '> 看 ' },
+        { type: 'testAtom' },
+        { type: 'text', text: ' 这段' },
+      ],
+      quoteContainer: true,
+    },
+  ])('keeps the quote layout hook when $name switches the row layout', ({ content, quoteContainer }) => {
+    editor = new Editor({
+      element: document.createElement('div'),
+      extensions: [Document, Paragraph, Text, HardBreak, TestAtom, ComposerListIndentDecoration],
+      content: { type: 'doc', content: [{ type: 'paragraph', content }] },
+    });
+    const marker = Array.from(editor.view.dom.querySelectorAll('span')).find(
+      (element) => element.textContent?.startsWith('>') && element.childElementCount === 0,
+    );
+    expect(marker?.closest('.composer-list-quote')).not.toBeNull();
+    expect(editor.view.dom.querySelector('p.composer-list-quote-container') !== null).toBe(
+      quoteContainer,
+    );
+  });
+
+  it('keeps the list indent for a fallback paragraph that mixes quotes and list rows', () => {
+    const ed = makeEditor(['> 引用，内容', '1. 列表，内容']);
+    expect(ed.view.dom.querySelector('.composer-list-fallback-container')).not.toBeNull();
+    expect(ed.view.dom.querySelector('.composer-list-quote-container')).toBeNull();
   });
 
   it('keeps full-width parentheses from changing width across repeated IME composition', () => {
@@ -876,8 +948,6 @@ describe('ComposerListIndentDecoration in a real editor', () => {
     expect(container?.querySelector('[data-test-atom]')).not.toBeNull();
     expect(container?.querySelector('.composer-list-fallback-prefix')?.textContent).toBe('- ');
     expect(container?.querySelectorAll('.composer-list-line-indent')).toHaveLength(0);
-    // The fallback does not suppress CjkPunctDecoration, so body punctuation
-    // still receives an explicit font span instead of being silently skipped.
     expect(container?.querySelectorAll('span[style*="font-family"]')).not.toHaveLength(0);
   });
 
@@ -1076,10 +1146,8 @@ describe('ComposerListIndentDecoration in a real editor', () => {
   it('appears the moment the prefix becomes complete, and disappears when broken', () => {
     const ed = makeEditor(['1.']);
     expect(indentSpans(ed)).toHaveLength(0);
-    // 打出空格,前缀完整 → 缩进立即出现
     ed.commands.insertContentAt(ed.state.doc.content.size - 1, ' ');
     expect(ed.view.dom.querySelector('.composer-list-block-indent')?.textContent).toBe('1. ');
-    // 删掉空格 → 缩进消失
     ed.commands.deleteRange({
       from: ed.state.doc.content.size - 2,
       to: ed.state.doc.content.size - 1,

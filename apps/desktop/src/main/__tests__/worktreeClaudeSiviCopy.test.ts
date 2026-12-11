@@ -1,9 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 
 import { copyClaudeSiviDirs } from '../worktree/WorktreeManager';
+
+vi.mock('../worktree/gitExec', () => ({
+  gitExec: async () => ({ stdout: '', stderr: '' }),
+}));
 
 describe('copyClaudeSiviDirs', () => {
   let tmpRoot: string;
@@ -40,6 +44,39 @@ describe('copyClaudeSiviDirs', () => {
     expect(fs.existsSync(path.join(worktreePath, '.sivi', 'souls', 'main.json'))).toBe(true);
 
     expect(fs.existsSync(path.join(worktreePath, '.claude', 'worktrees'))).toBe(false);
+  });
+
+  it('keeps external relative links pointed at their original targets after copying twice', async () => {
+    const externalDir = path.join(tmpRoot, 'repo-shared');
+    fs.mkdirSync(externalDir);
+    fs.writeFileSync(path.join(externalDir, 'SKILL.md'), '# shared');
+
+    for (const configDir of ['.claude', '.sivi']) {
+      const sourceDir = path.join(baseRepo, configDir);
+      fs.symlinkSync(path.relative(sourceDir, externalDir), path.join(sourceDir, 'shared'), 'dir');
+    }
+
+    for (const options of [{ overwriteExisting: false }, {}]) {
+      await copyClaudeSiviDirs(baseRepo, worktreePath, options);
+
+      for (const configDir of ['.claude', '.sivi']) {
+        const copiedLink = path.join(worktreePath, configDir, 'shared');
+        expect(fs.lstatSync(copiedLink).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(path.join(copiedLink, 'SKILL.md'), 'utf8')).toBe('# shared');
+      }
+    }
+  });
+
+  it('relocates a repository-relative link even if its spelling leaves and reenters the repository', async () => {
+    const linkedSkill = path.join(worktreePath, '.claude', 'skills', 'shared');
+    const sourceTarget = path.join('..', '..', '..', path.basename(baseRepo), '.claude', 'rules');
+    fs.symlinkSync(sourceTarget, path.join(baseRepo, '.claude', 'skills', 'shared'), 'dir');
+
+    await copyClaudeSiviDirs(baseRepo, worktreePath);
+
+    expect(fs.realpathSync(linkedSkill)).toBe(
+      fs.realpathSync(path.join(worktreePath, '.claude', 'rules')),
+    );
   });
 
   it('restore mode preserves snapshot files while copying missing config', async () => {

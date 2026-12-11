@@ -1,8 +1,3 @@
-/**
- * gitlabAccountsMigration 单测:老 GitLab 集成(单账号 PAT safe-storage)
- * → cindy-gitlab 意识多连接声明(gitlab_conn)的一次性搬账(规则 14,
- * 内存假体零 Electron)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -27,7 +22,6 @@ interface FakeRow {
   label: string | null;
 }
 
-/** 内存假体连接管理器:按 ghostId+declKey 分桶,行为对齐 GhostConnectionManager 的最小面。 */
 function memoryManager(seedRows?: FakeRow[]): GitlabAccountsMigrationManager & {
   rows: FakeRow[];
   defaultId: string | null;
@@ -70,7 +64,6 @@ function memoryManager(seedRows?: FakeRow[]): GitlabAccountsMigrationManager & {
 function makeDeps(overrides?: Partial<GitlabAccountsMigrationDeps>): GitlabAccountsMigrationDeps {
   return {
     readLegacyToken: () => available('glpat_legacy_token'),
-    // 缺省与 readLegacyToken 一致地"在场";幂等留痕用例单独覆盖两种取值。
     legacyTokenExists: () => true,
     readLegacyConnection: () => available({ baseUrl: 'https://gitlab.example.com', username: 'devuser' }),
     manager: memoryManager(),
@@ -81,8 +74,6 @@ function makeDeps(overrides?: Partial<GitlabAccountsMigrationDeps>): GitlabAccou
 describe('migrateGitlabAccounts', () => {
   it('成功迁移:返回 1,连接落到 gitlab_conn 名下(label = 老 username)并设为默认', () => {
     const manager = memoryManager();
-    // 老存储侧只有两个只读函数(deps 形态本身保证不了删除通道),这里额外
-    // 断言 legacy 常量仍指向老文件名——防止后人误把迁移改成"搬完就删"。
     expect(LEGACY_GITLAB_TOKEN_FILE).toBe('gitlab_token.enc');
     expect(LEGACY_GITLAB_CONNECTION_FILE).toBe('gitlab_connection.json');
 
@@ -114,13 +105,10 @@ describe('migrateGitlabAccounts', () => {
     ).toBe(0);
     expect(manager.rows).toHaveLength(1);
     expect(manager.rows[0].token).toBe('glpat_manual');
-    // 已有连接时直接短路,连老 token 都不解密。
     expect(legacyReads).toBe(0);
   });
 
   it('幂等跳过留痕:老 token 文件在场时打 info(只探存在性不解密),不在场时静默', () => {
-    // 场景:首启 upsert 失败后用户手动加了别的实例——重试链在此截断,日志
-    // 是排查"迁移为什么没跑"的唯一线索(对抗性 review P1-2)。
     const manager = memoryManager();
     manager.rows.push({ id: 'conn-manual', host: 'git.manual.com', token: 'glpat_manual', label: null });
     const infos: string[] = [];
@@ -222,7 +210,6 @@ describe('migrateGitlabAccounts', () => {
       migrated: 0,
       retryPending: true,
     });
-    // 假体的 rows 只经真 upsert 写入,失败路径不落任何行,保持"没迁过"状态。
     expect(manager.rows).toHaveLength(0);
   });
 });

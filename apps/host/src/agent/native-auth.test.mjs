@@ -1,15 +1,17 @@
-// Unit: the production adapters must not claim OAuth without a current binding
-// or accidentally launch Codex against ~/.codex. All files and synthetic tokens
-// belong to a new temporary profile; no real CLI or account is accessed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createCodexLocalCliAuth, createClaudeGatewayAuth } from './runtime.mjs';
+import { createCodexLocalCliAuth, createClaudeGatewayAuth } from './runtime.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { createHostCodexCredentials } from './codex-credentials.ts';
+import { buildClaudeEnv } from '../../../../packages/maker-core/src/agents/claude-code/env-builder.ts';
+import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/claude-gateway-config.ts';
+import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.ts';
+import { writeInvalidatedSystemCodexAuthMarker } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.ts';
+import { publishClaudeCliLoginStatus, resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
 
 test('Codex uses only its isolated home and requires the current account binding', async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-'));
@@ -29,6 +31,44 @@ test('Codex uses only its isolated home and requires the current account binding
     assert.equal((await auth.getState({ credentialMode: 'gateway-key' })).authSource, 'api-key');
     configureHostOwner({ userDataDir: profile, ownerId: 'native-auth-owner-b' });
     assert.equal((await auth.getState({ providerId: 'openai' })).authenticated, false);
+  } finally {
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('a Codex task on a third-party source passes as the desktop does, whatever the default login is', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-provider-oauth-'));
+  const home = path.join(profile, 'codex-home');
+  try {
+    configureHostOwner({ userDataDir: profile, ownerId: 'native-auth-provider-oauth' });
+    fs.mkdirSync(home, { recursive: true });
+    writeInvalidatedSystemCodexAuthMarker(home, path.join(profile, 'system', 'auth.json'), 'token_revoked', path.join(home, 'auth.json'), 'instance-isolated');
+    const state = { authenticated: true, identity: 'Provider OAuth · Proxy', authSource: 'api-key' };
+    for (const [credential, key] of [[null, CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY], ['fixture-gateway', 'fixture-gateway']]) {
+      const auth = createCodexLocalCliAuth({ credential }, async () => { throw Error('Unexpected route'); }, home);
+      assert.deepEqual(await auth.getState({ credentialMode: 'provider-oauth' }), state);
+      assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'provider-oauth' }), { CODEX_HOME: home, XDT_CODEX_API_KEY: key });
+    }
+  } finally {
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('an independent Codex account task gets its own home in both forms the agent passes', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-account-'));
+  const home = path.join(profile, 'codex-home');
+  const accountHome = path.join(profile, 'codex-accounts', 'account-fixture');
+  try {
+    configureHostOwner({ userDataDir: profile, ownerId: 'native-auth-account' });
+    const accounts = { isCodexAccountProvider: id => id === 'openai' || id === 'codex-account-fixture',
+      codexAccountState: () => ({ authenticated: true, authSource: 'oauth' }), codexAccountHome: () => accountHome };
+    const auth = createCodexLocalCliAuth({ credential: 'fixture-gateway' }, async () => { throw Error('Unexpected route'); }, home, accounts);
+    assert.deepEqual(await auth.getAuthEnv({ providerId: 'codex-account-fixture', credentialMode: 'oauth-bearer' }), { CODEX_HOME: accountHome });
+    const account = { assertCurrent() {}, configDir: accountHome, readState: async () => ({ authenticated: true }) };
+    assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'oauth-bearer', nativeSubscriptionAccount: account }), { CODEX_HOME: accountHome });
+    assert.deepEqual(await auth.getAuthEnv({ providerId: 'openai', credentialMode: 'oauth-bearer' }), { CODEX_HOME: home });
   } finally {
     configureHostOwner({ userDataDir: profile, ownerId: null });
     fs.rmSync(profile, { recursive: true, force: true });
@@ -77,4 +117,79 @@ test('explicit Claude subscription never receives the Cindy gateway key', async 
   assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'oauth-bearer' }), {});
   assert.equal((await auth.getAuthEnv({ providerId: 'xd' })).ANTHROPIC_API_KEY, 'fixture-gateway');
   assert.equal((await createClaudeGatewayAuth(null).getState({ providerId: 'xd' })).authenticated, false);
+});
+
+test('through the loopback proxy, Claude carries only the proxy secrets, each paired with the loopback address', async () => {
+  const PROXY = 'http://127.0.0.1:4545';
+  const UPSTREAM = 'https://gateway.invalid';
+  let ready = false;
+  const proxy = { isReady: () => ready, endpoint: () => (ready ? PROXY : UPSTREAM),
+    inboundSecret: () => 'runtime-secret-fixture', gatewayInboundSecret: () => 'gateway-secret-fixture' };
+  const auth = createClaudeGatewayAuth({ credential: 'fixture-gateway' }, async () => {
+    throw new Error('the proxy routes explicit sources; the adapter must not resolve them');
+  }, undefined, proxy);
+  assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'provider-oauth', providerId: 'cprov-fixture' }),
+    { ANTHROPIC_API_KEY: CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY });
+  assert.deepEqual(await auth.getState({ credentialMode: 'provider-oauth', providerId: 'cprov-fixture' }),
+    { authenticated: false, errorReason: 'proxy_not_ready' });
+  assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'gateway-key' }), { ANTHROPIC_API_KEY: 'fixture-gateway' });
+  assert.deepEqual(await auth.getAuthEnv({}), { ANTHROPIC_API_KEY: 'fixture-gateway' });
+  assert.equal(await auth.getOneShotAuth(), null, 'the desktop fallback: the key on the engine endpoint');
+  ready = true;
+  assert.equal((await auth.getState({ credentialMode: 'provider-oauth', providerId: 'cprov-fixture' })).authenticated, true);
+  assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'provider-oauth', providerId: 'cprov-fixture' }),
+    { ANTHROPIC_API_KEY: 'runtime-secret-fixture', ANTHROPIC_BASE_URL: PROXY });
+  assert.deepEqual(await auth.getAuthEnv({ credentialMode: 'gateway-key' }), { ANTHROPIC_API_KEY: 'gateway-secret-fixture', ANTHROPIC_BASE_URL: PROXY });
+  assert.deepEqual(await auth.getAuthEnv({}), { ANTHROPIC_API_KEY: 'gateway-secret-fixture', ANTHROPIC_BASE_URL: PROXY });
+  assert.deepEqual(await auth.getAuthEnv({ providerId: 'anthropic', credentialMode: 'oauth-bearer' }), {});
+  assert.deepEqual(await auth.getOneShotAuth(), { apiKey: 'gateway-secret-fixture', baseURL: PROXY });
+  const noKey = createClaudeGatewayAuth(null, undefined, undefined, proxy);
+  assert.deepEqual(await noKey.getState({ credentialMode: 'gateway-key' }), { authenticated: false, errorReason: 'no_key' });
+  assert.deepEqual(await noKey.getAuthEnv({ credentialMode: 'gateway-key' }), {});
+  assert.equal(await noKey.getOneShotAuth(), null);
+
+  const spawn = async (flip) => {
+    let read = false;
+    const runtimeConfig = { get endpoint() { const value = proxy.endpoint(); if (!read) { read = true; ready = flip(ready); } return value; } };
+    const env = await buildClaudeEnv(auth, runtimeConfig, { credentialMode: 'gateway-key' });
+    return [env.ANTHROPIC_BASE_URL, env.ANTHROPIC_API_KEY];
+  };
+  ready = false;
+  assert.deepEqual(await spawn(() => true), [PROXY, 'gateway-secret-fixture'], 'became ready: the secret with the loopback address');
+  ready = true;
+  assert.deepEqual(await spawn(() => false), [PROXY, 'fixture-gateway'], 'stopped: the key itself, never the secret');
+  ready = false;
+  assert.deepEqual(await spawn(() => false), [UPSTREAM, 'fixture-gateway'], 'never ready: the key on the upstream, as on the desktop');
+});
+
+test('while a desktop uses the profile, the Claude state starts no CLI: the status read before, or unknown', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-held-'));
+  t.after(() => { resetClaudeCliLoginStatusForTest(); configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); });
+  configureHostOwner({ userDataDir: profile, ownerId: 'native-auth-owner-held' });
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  let spawns = 0;
+  const cli = { readClaudeCliLoginStatus: async () => { spawns++; return { loggedIn: true }; }, claudeCliNetworkEnv: async () => ({}) };
+  const proxy = { isReady: () => true, endpoint: () => 'http://127.0.0.1:4545', inboundSecret: () => 'runtime-secret-fixture',
+    gatewayInboundSecret: () => 'gateway-secret-fixture' };
+  let held = true;
+  const lanes = { direct: createClaudeGatewayAuth(null, undefined, cli, null, undefined, () => held),
+    proxy: createClaudeGatewayAuth(null, undefined, cli, proxy, undefined, () => held) };
+  resetClaudeCliLoginStatusForTest();
+  for (const [lane, auth] of Object.entries(lanes)) {
+    assert.deepEqual(await auth.getState(), { authenticated: false, errorReason: 'HOST_PROFILE_IN_USE_BY_DESKTOP' }, lane);
+  }
+  assert.equal(spawns, 0, 'no claude auth status while held');
+  for (const loggedIn of [true, false]) {
+    publishClaudeCliLoginStatus({ loggedIn });
+    for (const [lane, auth] of Object.entries(lanes)) {
+      const state = await auth.getState();
+      assert.equal(state.authenticated, loggedIn, `${lane}, signed in: ${loggedIn}`);
+      assert.notEqual(state.errorReason, 'HOST_PROFILE_IN_USE_BY_DESKTOP', lane);
+    }
+  }
+  assert.equal(spawns, 0, 'no claude auth status while held');
+  held = false;
+  resetClaudeCliLoginStatusForTest();
+  for (const auth of Object.values(lanes)) await auth.getState();
+  assert.equal(spawns, 2);
 });

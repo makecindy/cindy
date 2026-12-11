@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { remoteSessionStore } from './remoteSessionStore';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
@@ -27,20 +27,44 @@ import type { RemoteMessage } from './types';
 
 type ProcessMessage = BotGroupProcessMessage & Partial<Pick<RemoteMessage, 'id' | 'mobileToolInputProjection'>>;
 
+type ProcessResult = { messages: BotGroupProcessMessage[]; failed: boolean };
+type CachedProcess = {
+  result: ProcessResult;
+  boundary: boolean;
+  mirror: readonly RemoteMessage[];
+  invalidation: object | undefined;
+  subscription: number | null;
+  connectionEpoch: number | undefined;
+};
+const ProcessCache = createContext<Map<string, CachedProcess> | null>(null);
+
+export function BotGroupProcessCacheProvider({ scope, active = true, children }: { scope: string; active?: boolean; children: ReactNode }) {
+  const { accountGeneration } = useAuth();
+  const cache = useMemo(() => new Map<string, CachedProcess>(), [accountGeneration, scope]);
+  useFocusEffect(useCallback(() => () => cache.clear(), [cache]));
+  useEffect(() => { if (!active) cache.clear(); }, [active, cache]);
+  return <ProcessCache.Provider value={cache}>{children}</ProcessCache.Provider>;
+}
+
 export function BotGroupProcess({ process, owned, deviceId }: { process: BotGroupProcessRef; owned: boolean; deviceId: string }) {
   const { accountGeneration } = useAuth();
+  const cache = useContext(ProcessCache);
   const executionDeviceId = process.deviceId || deviceId;
-  if (!owned || !executionDeviceId) return null;
-  return <BotGroupProcessHistory key={`${accountGeneration}:${executionDeviceId}:${process.sessionId}:${process.clientId}:${process.executionId}`} process={process} deviceId={executionDeviceId} />;
+  const cacheKey = JSON.stringify([accountGeneration, executionDeviceId, process.groupId, process.sessionId, process.clientId, process.executionId]);
+  if (!owned || !executionDeviceId) { cache?.delete(cacheKey); return null; }
+  return <BotGroupProcessHistory key={cacheKey} cacheKey={cacheKey} process={process} deviceId={executionDeviceId} />;
 }
-function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProcessRef; deviceId: string }) {
+function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotGroupProcessRef; deviceId: string; cacheKey: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const { invoke, subscribe, unsubscribe, getSubscriptionIdentity } = useDeviceLink();
+  const link = useDeviceLink();
+  const { invoke, subscribe, unsubscribe, getSubscriptionIdentity } = link;
+  const latestLink = useRef(link); latestLink.current = link;
+  const cache = useContext(ProcessCache);
   const subscriptionIdentity = getSubscriptionIdentity?.(deviceId, [`session:${process.sessionId}`]) ?? null;
   const refreshAfterRecovery = useRef<(() => void) | null>(null);
   const observedSubscription = useRef(subscriptionIdentity);
-  const [result, setResult] = useState<{ messages: BotGroupProcessMessage[]; failed: boolean }>();
+  const [result, setResult] = useState<ProcessResult | undefined>(() => cache?.get(cacheKey)?.result);
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -50,6 +74,24 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     let cancelled = false;
     let closed = false;
     setSubscriptionFailed(false);
+    const snapshot = () => ({
+      mirror: remoteSessionStore.getMessages(process.sessionId),
+      invalidation: remoteSessionStore.getHistoryInvalidationToken(process.sessionId),
+      subscription: latestLink.current.getSubscriptionIdentity?.(deviceId, [`session:${process.sessionId}`]) ?? null,
+      connectionEpoch: latestLink.current.getConnectionState?.(deviceId).connectionEpoch,
+    });
+    const cached = cache?.get(cacheKey);
+    const current = snapshot();
+    const reusable = attempt === 0 && cached && cached.invalidation === current.invalidation
+      && cached.connectionEpoch === current.connectionEpoch && (cached.boundary
+        || cached.mirror === current.mirror && cached.subscription === current.subscription
+          && (current.subscription !== null || cached.result.failed));
+    if (reusable) {
+      cache?.delete(cacheKey); cache?.set(cacheKey, cached);
+      setResult(cached.result); setLoading(false);
+      if (cached.boundary) return;
+    }
+    let latestResult = cached?.result ?? result;
     let reading = false;
     let refreshPending = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,6 +114,14 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       clearTimeout(timer);
       reading = true;
       refreshPending = false;
+      const atRead = snapshot();
+      const remember = (result: ProcessResult) => {
+        latestResult = result;
+        cache?.delete(cacheKey);
+        cache?.set(cacheKey, { ...atRead, result, boundary: closed && !result.failed });
+        while (cache && cache.size > 64) cache.delete(cache.keys().next().value!);
+        setResult(result); setLoading(false);
+      };
       const active = () => !cancelled;
       setLoading(true);
       void readBotGroupProcessMessages(process, clientId => invoke<BotGroupProcessMessage[]>(deviceId,
@@ -79,8 +129,8 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
           background: true,
           preSend: () => { if (!active()) throw new Error('Group history read cancelled'); },
         }), () => !active(), () => { if (active()) stopUpdates(); })
-        .then(messages => { if (active()) { setResult({ messages, failed: false }); setLoading(false); } })
-        .catch(() => { if (active()) { setResult(previous => ({ messages: previous?.messages ?? [], failed: true })); setLoading(false); } })
+        .then(messages => { if (active()) remember({ messages, failed: false }); })
+        .catch(() => { if (active()) remember({ messages: latestResult?.messages ?? [], failed: true }); })
         .finally(() => {
           reading = false;
           if (refreshPending) refresh();
@@ -88,7 +138,6 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     };
     const changed = () => {
       if (cancelled || closed) return;
-      // Keep one read in flight; pushes and re-ACKs share one trailing refresh.
       if (reading) { refreshPending = true; return; }
       clearTimeout(timer);
       timer = setTimeout(refresh, 50);
@@ -100,20 +149,15 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       const nextInvalidation = remoteSessionStore.getHistoryInvalidationToken(process.sessionId);
       const invalidated = nextInvalidation !== undefined && nextInvalidation !== invalidation;
       const origin = remoteSessionStore.getSessionDeviceId(process.sessionId);
-      // Hidden group lanes may not be in the task list. The mirror only invalidates;
-      // every record is still re-read from this process's explicit execution device.
       if (cancelled || closed || (next === messages && !invalidated) || (origin && origin !== deviceId)) return;
       messages = next;
       invalidation = nextInvalidation;
       changed();
     });
     refreshAfterRecovery.current = changed;
-    refresh();
+    if (!reusable) refresh();
     return () => { cancelled = true; refreshAfterRecovery.current = null; stopUpdates(); };
-  }, [invoke, subscribe, unsubscribe, deviceId, process.sessionId, process.clientId, process.executionId, attempt]));
-  // A restarted host has no push backlog. Its confirmed subscription changes
-  // even when the hidden lane's global history snapshot cannot enter the mirror.
-  // Keep this separate from focus ownership so a re-ACK never churns the topic.
+  }, [invoke, subscribe, unsubscribe, deviceId, process.sessionId, process.clientId, process.executionId, attempt, cache, cacheKey]));
   useEffect(() => {
     if (observedSubscription.current === subscriptionIdentity) return;
     observedSubscription.current = subscriptionIdentity;
@@ -123,9 +167,8 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     }
   }, [subscriptionIdentity]);
   const failed = result?.failed || subscriptionFailed;
-  // Resolve availability before advertising a disclosure, just like private chat.
   if (!result) return null;
-  return <TeammateProcess id={`group-process:${process.executionId}`} title={title}>
+  return <View style={{ marginTop: 2, marginBottom: spacing.xs }}><TeammateProcess id={`group-process:${process.executionId}`} title={title} compact>
     {loading && <ActivityIndicator color={colors.textSecondary} />}
     {failed && !loading && <>
       <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.unavailable')}</Text>
@@ -134,7 +177,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     {projection.segments.length
       ? <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} deviceId={deviceId} sessionId={process.sessionId} />
       : !failed && !loading && <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.empty')}</Text>}
-  </TeammateProcess>;
+  </TeammateProcess></View>;
 }
 
 export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, running = false }: { messages: readonly ProcessMessage[]; id: string; deviceId: string; sessionId: string; running?: boolean }) {
@@ -153,8 +196,6 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
   const actions = useMemo(() => ({ isSessionStreaming: running, onOpenPayload: setPayload, onLoadToolInput: loadToolInput,
     onResolveRemoteMedia: resolveMedia }), [running, loadToolInput, resolveMedia]);
   const tools = useMemo(() => new Map(normalizeRemoteMessages(messages
-    // Keep non-tool record boundaries: removing commentary can falsely pair a
-    // pending tool with an unrelated result through adjacency fallback.
     .filter(isBotGroupProcessMessageVisible)
     .map(message => ({ ...message, id: message.id ?? message.clientId, sessionId,
       role: message.role as RemoteMessage['role'],
@@ -177,8 +218,6 @@ export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, runn
         {activities.map(activity => {
           if (activity.kind !== 'tool') return null;
           const normalized = tools.get(activity.message.clientId);
-          // Dispatch cards retain their summary but omit result details during
-          // normalization. Group process rows still need the paired result.
           const tool = normalized?.orcaCard?.variant === 'dispatch'
             ? { ...normalized, secondaryBody: normalized.secondaryBody ?? activity.toolResult }
             : normalized;

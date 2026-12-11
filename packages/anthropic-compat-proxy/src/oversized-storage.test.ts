@@ -16,6 +16,28 @@ const free = (bytes: number) => ({ bavail: reserve + bytes, bsize: 1 }) as Await
 afterEach(async () => { disk.mockReset(); await closeTestConnections(); });
 const request = (chunks: Buffer[]) => Readable.from(chunks) as IncomingMessage;
 
+it.each([null, Buffer.alloc(101)])('reports received bytes when recovery returns %s', async recovered => {
+  disk.mockResolvedValue(free(10000));
+  await expect(collectRecoverableBody(request([Buffer.alloc(100), Buffer.alloc(100)]), 100,
+    async () => recovered, new AbortController().signal)).rejects.toMatchObject({
+    message: 'REQUEST_TOO_LARGE', receivedBytes: 200,
+    recoveryReason: recovered ? 'recovered_body_too_large' : 'attachment_recovery_unavailable',
+  });
+});
+
+it('returns the actual received size and recovery reason through HTTP', async () => {
+  disk.mockResolvedValue(free(10000));
+  const raw = JSON.stringify({ input: 'x'.repeat(200) });
+  const proxy = await createAnthropicCompatProxy({ upstream: 'http://127.0.0.1:1', maxRequestBodyBytes: 100,
+    oversizedRequestRecovery: () => async () => null });
+  try {
+    const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({ error: { reason: 'attachment_recovery_unavailable',
+      message: expect.stringContaining(`>${Buffer.byteLength(raw)} bytes`) } });
+  } finally { await proxy.dispose(); }
+});
+
 it('does not check disk or change normal requests on a full disk', async () => {
   disk.mockResolvedValue(free(0));
   const raw = Buffer.alloc(100);
@@ -30,7 +52,6 @@ it('stops chunked upload as available temporary storage runs out', async () => {
   const recover = vi.fn();
   await expect(collectRecoverableBody(request([Buffer.alloc(200), Buffer.alloc(200)]), 100, recover, new AbortController().signal)).rejects.toThrow('RECOVERY_STORAGE_EXHAUSTED');
   expect(recover).not.toHaveBeenCalled();
-  // A failed upload releases its reservation for the next attempt.
   disk.mockResolvedValue(free(800));
   expect(await collectRecoverableBody(request([Buffer.alloc(200)]), 100, async () => Buffer.from('{}'), new AbortController().signal)).toEqual(Buffer.from('{}'));
 });

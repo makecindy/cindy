@@ -63,13 +63,13 @@ describe('performMessageDeletion', () => {
       ['target'],
       expect.any(String),
       undefined,
+      'complete',
     );
     const handoff = vi.mocked(deps.commitDeletion).mock.calls[0]?.[2] ?? '';
     expect(handoff).toContain('keep before');
     expect(handoff).toContain('keep after');
     expect(handoff).not.toContain('delete me');
     expect(handoff).toContain('treat only these records as the prior conversation');
-    // 第三参数是最终历史读取前取的代次(mock deps 未提供 readPendingHandoffGeneration → undefined)
     expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', handoff, undefined);
     expect(deps.onCommitted).toHaveBeenCalledWith(
       {
@@ -138,6 +138,7 @@ describe('performMessageDeletion', () => {
         startedAtInclusive: 100,
         startedAtExclusive: 700,
       },
+      'complete',
     );
     const handoff = vi.mocked(deps.commitDeletion).mock.calls[0]?.[2] ?? '';
     expect(handoff).toContain('diagnose it');
@@ -186,6 +187,7 @@ describe('performMessageDeletion', () => {
         startedAtInclusive: 100,
         startedAtExclusive: 700,
       },
+      'complete',
     );
     const handoff = vi.mocked(deps.commitDeletion).mock.calls[0]?.[2] ?? '';
     expect(handoff).toContain('diagnose it');
@@ -283,6 +285,7 @@ describe('performMessageDeletion', () => {
       ['target'],
       expect.any(String),
       undefined,
+      'complete',
     );
   });
 });

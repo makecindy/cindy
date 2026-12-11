@@ -1,7 +1,5 @@
 import type { GhostPermissionItem } from './ghost';
 import type { AuthorHistoryEvent, ContributionOperation } from './pluginContributionContract';
-/** Personal contribution operations share the exact installed-package snapshot across UI and AI. */
-/** Compared against Main's installation; never used to resolve a filesystem path. */
 export interface ContributionInstallationBinding {
   directory: string;
   approvalToken: string;
@@ -17,11 +15,11 @@ export interface PreparedPluginContribution {
   sha256: string;
   sizeBytes: number;
   releaseNotes?: string;
+  permissionLabels?: string[];
   preflight?: import('./pluginContributionContract').ContributionPreflight;
   expiresAt: string;
 }
 
-/** UI projection only. Review and market facts always come from one server read. */
 export type MyPluginFilter = 'all' | 'pending' | 'needs_action' | 'published';
 export interface ContributionReleaseView {
   releaseId: string;
@@ -40,7 +38,6 @@ export interface ContributionReleaseView {
   reviewedAt: string | null;
   reason: string | null;
   source: string | null;
-  /** Absent historical bytes must never be filled from today's Release metadata. */
   content: {
     name: string;
     description: string;
@@ -57,11 +54,11 @@ export interface MyPluginLocalInstance {
 }
 export type MyPluginLocalInstallation =
   | ({ state: 'installed' } & MyPluginLocalInstance)
-  // Older readers retain their unavailable fallback until an instance is selected.
   | { state: 'missing' | 'unavailable'; candidates?: MyPluginLocalInstance[] };
 export interface MyPluginView {
   pluginId: string;
   name: string;
+  description?: string | null;
   displayAuthor?: string | null;
   authorSettings?: { anonymous: boolean; canEdit: boolean } | null;
   publisherKind?: 'official' | 'personal' | null;
@@ -75,10 +72,8 @@ export interface MyPluginView {
   };
   latestSubmission: ContributionReleaseView | null;
   actions: { submitUpdate: boolean; viewMarket: boolean };
-  /** Main-owned installation match by namespace and plugin ID. */
   localInstanceId: string | null;
   localVersion?: string | null;
-  /** Missing on older readers; absence must not be interpreted as not installed. */
   localInstallation?: MyPluginLocalInstallation;
 }
 export interface MyPluginPageView {
@@ -106,7 +101,6 @@ export interface ContributionTransferView {
   operation: ContributionOperation | null;
   errorCode: string | null;
 }
-/** A server-recorded decision; unread is only this account's local reading state. */
 export interface PluginReviewUpdate {
   pluginId: string;
   key: string;

@@ -6,7 +6,6 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 
-/** 首页零模型单行动卡:未登录走 states.html B,已登录无来源走开通官方服务。 */
 export function HomeZeroModelAction({
   authMode,
   narrow,
@@ -23,7 +22,7 @@ export function HomeZeroModelAction({
     <div data-testid="home-zero-model" className="mt-4 w-full">
       <div
         className={cn(
-          'flex w-full items-center gap-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-[18px] py-4',
+          'flex w-full items-center gap-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-4',
           narrow && 'flex-col items-stretch',
         )}
       >

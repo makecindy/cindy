@@ -30,7 +30,7 @@ describe('ChatInput steer shortcut contract', () => {
     );
     const editorEnterBlock = extractBetween(
       chatInputSource,
-      '// Resolve the configurable send shortcut after structured list handling.',
+      'const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {',
       'return false;\n      },\n    },',
     );
     const windowComposerCaptureBlock = extractBetween(
@@ -38,8 +38,6 @@ describe('ChatInput steer shortcut contract', () => {
       'const enterIntent = resolveComposerEnterIntent(',
       "if (\n        currentState === 'listening'",
     );
-    // Send readiness belongs to automatic actions, not keyboard steering.
-    // chatInputModelLoading.test.tsx exercises its gates through real ChatInput.
     expect(windowKeydownBlock).toContain('showStopButtonRef.current');
     expect(windowKeydownBlock).toContain('const platform = window.electronAPI?.platform;');
     expect(windowKeydownBlock).toContain('isComposerEnterTarget(event.target)');
@@ -68,15 +66,11 @@ describe('ChatInput steer shortcut contract', () => {
     expect(editorEnterBlock).toContain("if (enterIntent === 'native') return false;");
     expect(editorEnterBlock).toContain("if (enterIntent === 'ignore')");
     expect(editorEnterBlock).toContain('void voiceInputStopAndSendRef.current(enterIntent);');
-    // Tiptap's document can change before React renders the Send state.
-    // Keyboard intent must use the live editor rather than the UI readiness ref.
     expect(windowComposerCaptureBlock).not.toContain('composerCanSubmitRef.current');
     expect(editorEnterBlock).not.toContain('composerCanSubmitRef.current');
   });
 
   it('steers without an interrupt confirmation gate (same-turn injection)', () => {
-    // 2026-07-12 统一同轮注入后,插话不再打断当前任务,二次确认弹窗随之移除。
-    // 回归防线:确认门相关符号不得重新出现在 ChatInput 里。
     const handleQueueSteerBlock = extractBetween(
       chatInputSource,
       'const handleQueueSteer = useCallback(',
@@ -132,14 +126,38 @@ describe('ChatInput steer shortcut contract', () => {
     expect(modeB(makeEnterEvent({ metaKey: true, repeat: true }))).toBe('ignore');
   });
 
+  it('maps smart mode single-line and multiline Enter handling', () => {
+    expect(
+      resolveComposerEnterIntent(makeEnterEvent(), 'smart', {
+        turnRunning: false,
+        platform: 'darwin',
+        multiline: false,
+      }),
+    ).toBe('queue');
+    expect(
+      resolveComposerEnterIntent(makeEnterEvent(), 'smart', {
+        turnRunning: false,
+        platform: 'darwin',
+        multiline: true,
+      }),
+    ).toBe('native');
+    expect(
+      resolveComposerEnterIntent(makeEnterEvent({ metaKey: true }), 'smart', {
+        turnRunning: true,
+        platform: 'darwin',
+        followUpBehavior: 'steer',
+        alternateOnModifier: true,
+        multiline: true,
+      }),
+    ).toBe('steer');
+  });
+
   it('wires Settings preference updates to ChatInput copy while preserving row-level steer', () => {
     expect(composerSettingsSource).toContain('useComposerSendShortcutPreference()');
-    expect(composerSettingsSource).toContain("setPreference(enabled ? 'modifier-enter' : 'enter')");
-    expect(composerSettingsSource).toContain("setPreference('enter');");
+    expect(composerSettingsSource).toContain('setPreference(next)');
     expect(chatInputSource).toContain('useComposerSendShortcutPreference()');
     expect(chatInputSource).toContain('getComposerSendShortcutLabel(');
-    expect(chatInputSource).toContain("composerSendShortcutPreference === 'modifier-enter'");
-    expect(chatInputSource).toContain('newChat.sendButton.queueTooltipSendMode');
+    expect(chatInputSource).toContain('${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`');
     expect(pendingQueuePanelSource).toContain('isPendingQueueSteerShortcut');
     expect(pendingQueuePanelSource).toContain('void onSteer(entry.clientId);');
   });

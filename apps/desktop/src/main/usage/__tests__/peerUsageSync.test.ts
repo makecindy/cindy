@@ -14,6 +14,7 @@ import {
   type PeerUsageSyncDeps,
 } from '../peerUsageSync';
 import {
+  createUsageTaskDeltaCache,
   decodeUsageDeviceRowsResponse,
   isUnixMs,
   parseUsageDeviceRowsRequest,
@@ -312,7 +313,6 @@ describe('usage device rows wire format', () => {
       ],
       tasks: [task('renamed', 'Old'), task('deleted', 'Gone')],
     };
-    // 两个任务在增量区间内都没有新用量;被控端返回的是全部任务的当前元数据。
     const merged = mergeIncrementalRows(cached, '2026-09-25', {
       ...rowsFor(['2026-09-25']),
       tasks: [task('renamed', 'New')],
@@ -401,7 +401,6 @@ describe('createPeerUsageSync', () => {
     const sync = createPeerUsageSync(h.deps);
 
     await sync.sync();
-    // 旧正式版 / 版本未知:连都不连(建链就会让对方显示受控);只尝试更新的版本。
     expect(invoke.mock.calls.map((call) => call[0])).toEqual(['candidate']);
     expect((await sync.snapshot()).devices.map((d) => [d.deviceId, d.status])).toEqual([
       ['self', 'ok'],
@@ -411,7 +410,6 @@ describe('createPeerUsageSync', () => {
       ['candidate', 'unsupported'],
     ]);
 
-    // 同一版本不再重试;对方更新后再试一次。
     h.advance(61_000);
     await sync.sync();
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -488,7 +486,6 @@ describe('createPeerUsageSync', () => {
     });
     expect(snapshot.peerRows.has('laptop')).toBe(true);
 
-    // 新进程从磁盘缓存恢复, 目录读到之前照常参与合并。
     const restored = createPeerUsageSync({
       ...h.deps,
       listDevices: async () => Promise.reject(new Error('offline')),
@@ -530,7 +527,6 @@ describe('createPeerUsageSync', () => {
       syncedAt: 1_000_000,
     });
     expect(snapshot.peerRows.has('laptop')).toBe(true);
-    // 用量行没变:聚合版本不动,读取失败的状态作为展示元数据在读取时附上。
     expect(sync.version()).toBe(before);
   });
 
@@ -637,12 +633,148 @@ describe('createPeerUsageSync', () => {
       readCache: (id) => (id === 'user-a' ? cacheGate : Promise.resolve(null)),
     });
     const pending = sync.snapshot();
-    // 读缓存期间切换账号,且在缓存返回前没有其它调用触发 reset。
     h.setUser('user-b');
     releaseCache(oldCache);
     const snapshot = await pending;
     expect(snapshot.peerRows.size).toBe(0);
     expect(snapshot.devices).toEqual([]);
     expect((await sync.snapshot()).peerRows.size).toBe(0);
+  });
+});
+
+it('preserves auxiliary receipts and the task token split through the cross-device sanitizer', () => {
+  const row = { day: '2026-11-17', agentKind: 'auxiliary', source: 'title', providerId: 'saved-provider',
+    requestCount: 2, model: 'helper', money: { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' },
+    inputTokens: 10, outputTokens: 2, cacheReadTokens: 3, cacheCreateTokens: 0 };
+  const parsed = sanitizeUsageDeviceRows({ spendDays: [], modelRows: [row], tasks: [],
+    sessionRows: [{ day: '2026-11-17', sessionId: 'task', tokens: 20, auxiliaryTokens: 15 }] });
+  expect(parsed?.modelRows).toEqual([row]);
+  expect(parsed?.sessionRows[0]).toMatchObject({ tokens: 20, auxiliaryTokens: 15 });
+});
+
+describe('incremental task metadata delta sync', () => {
+  it('sends only changed and removed tasks on incremental sync, isolates account scopes, and stays compatible with older peers', async () => {
+    const taskDeltaCache = createUsageTaskDeltaCache();
+    let hostScope = 'user-a';
+    const historicalTasks = Array.from({ length: 200 }, (_, index) => ({
+      sessionId: `task-${index}`,
+      title: `Historical task title number ${index} with realistic summary text`,
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      source: 'cindy',
+      contextTokens: 40_000 + index,
+      contextWindow: 200_000,
+      lastActiveAt: 1_790_000_000_000 + index,
+    }));
+    let liveTasks = [...historicalTasks];
+    let liveSessionRows = historicalTasks.map((task, index) => ({
+      day: index === 0 ? '2026-11-24' : '2026-10-01',
+      sessionId: task.sessionId,
+      tokens: 1_000 + index,
+    }));
+    const wireSizes: number[] = [];
+    const seenRequests: unknown[] = [];
+
+    const readFromHost = async (rawRequest: unknown) => {
+      const parsed = parseUsageDeviceRowsRequest(rawRequest);
+      if (!parsed) throw new Error('invalid request');
+      const response = await readUsageDeviceRows(
+        {
+          getAllSpendDays: async () => [{ day: '2026-11-24', monies: [usd(2)] }],
+          getModelUsageSince: async (since) =>
+            rowsFor(['2026-10-01', '2026-11-24']).modelRows.filter((row) => row.day >= since),
+          getSessionUsageSince: async (since) => ({
+            rows: liveSessionRows.filter((row) => row.day >= since),
+            tasks: liveTasks,
+          }),
+          remoteVisibleTaskIds: async (ids) => new Set(ids),
+          todayKey: () => '2026-11-24',
+          taskDeltaCache,
+          scopeKey: () => hostScope,
+        },
+        parsed,
+      );
+      if ('rowsGz' in response) wireSizes.push(Buffer.byteLength(response.rowsGz, 'utf8'));
+      return response;
+    };
+
+    const h = harness({
+      listDevices: async () => ({ devices: [device({ deviceId: 'studio', name: 'Studio' })] }),
+      invoke: async (_id, _channel, args) => {
+        seenRequests.push(args[0]);
+        return { ok: true as const, result: await readFromHost(args[0]) };
+      },
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    await sync.sync();
+    expect(seenRequests[0]).toEqual({});
+    const initialSize = wireSizes[0];
+    expect((await sync.snapshot()).peerRows.get('studio')?.tasks).toHaveLength(200);
+
+    liveTasks = [
+      { ...historicalTasks[0], title: 'Renamed active task', contextTokens: 95_000 },
+      ...historicalTasks.slice(2),
+      {
+        sessionId: 'task-new',
+        title: 'Fresh task',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        source: 'cindy',
+        contextTokens: 1_200,
+        contextWindow: 200_000,
+        lastActiveAt: 1_790_000_999_000,
+      },
+    ];
+    liveSessionRows = [
+      { day: '2026-11-24', sessionId: 'task-0', tokens: 2_500 },
+      ...liveSessionRows.slice(1),
+      { day: '2026-11-24', sessionId: 'task-new', tokens: 800 },
+    ];
+    h.advance(61_000);
+    await sync.sync();
+
+    expect(seenRequests[1]).toMatchObject({
+      sinceDay: '2026-11-23',
+      tasksBase: expect.any(String),
+    });
+    expect(wireSizes[1]).toBeLessThan(initialSize / 4);
+    const merged = (await sync.snapshot()).peerRows.get('studio')!;
+    expect(merged.tasks).toHaveLength(200);
+    expect(merged.tasks.find((t) => t.sessionId === 'task-0')?.title).toBe('Renamed active task');
+    expect(merged.tasks.find((t) => t.sessionId === 'task-1')).toBeUndefined();
+    expect(merged.sessionRows.find((r) => r.sessionId === 'task-1')).toBeUndefined();
+    expect(merged.sessionRows.find((r) => r.sessionId === 'task-199')?.tokens).toBe(1_199);
+    expect(merged.tasks.find((t) => t.sessionId === 'task-new')?.title).toBe('Fresh task');
+
+    const legacyDecoded = await decodeUsageDeviceRowsResponse(await readFromHost({ sinceDay: '2026-11-23' }));
+    expect(legacyDecoded).toMatchObject({ kind: 'rows' });
+    if (legacyDecoded?.kind !== 'rows') throw new Error('expected rows');
+    expect(legacyDecoded.tasksDelta).toBeUndefined();
+    expect(legacyDecoded.rows.tasks).toHaveLength(200);
+
+    const userAToken = (seenRequests[1] as { tasksBase: string }).tasksBase;
+    hostScope = 'user-b';
+    liveTasks = [historicalTasks[5]];
+    const crossAccountDecoded = await decodeUsageDeviceRowsResponse(
+      await readFromHost({ sinceDay: '2026-11-23', tasksBase: userAToken }),
+    );
+    if (crossAccountDecoded?.kind !== 'rows') throw new Error('expected rows');
+    expect(crossAccountDecoded.tasksDelta).toBeUndefined();
+    expect(crossAccountDecoded.rows.tasks.map((t) => t.sessionId)).toEqual(['task-5']);
+
+    const boundedCache = createUsageTaskDeltaCache(3);
+    const scopeTokens: string[] = [];
+    for (let gen = 0; gen < 5; gen += 1) {
+      const encoded = boundedCache.encode(`user-a#gen-${gen}`, null, [historicalTasks[gen]]);
+      scopeTokens.push(encoded.tasksToken);
+    }
+    const evictedGen0 = boundedCache.encode('user-a#gen-0', scopeTokens[0], [historicalTasks[0]]);
+    expect(evictedGen0.tasksDelta).toBeUndefined();
+    expect(evictedGen0.tasksToken).not.toBe(scopeTokens[0]);
+    const retainedGen4 = boundedCache.encode('user-a#gen-4', scopeTokens[4], [historicalTasks[4]]);
+    expect(retainedGen4.tasksToken).toBe(scopeTokens[4]);
+    expect(retainedGen4.tasks).toEqual([]);
+    expect(retainedGen4.tasksDelta).toEqual({ removedTaskIds: [] });
   });
 });

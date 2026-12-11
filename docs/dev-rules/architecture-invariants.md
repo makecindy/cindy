@@ -1,87 +1,24 @@
 # 架构原则与不变量
 
-> 权威工程规则。用于依赖方向、进程职责、多端执行和布局结构的设计决策。
-> 约束新增和正在修改的代码，不要求为形式统一专项重构存量；布局树变换始终保持合法。
+> **读取时机**：修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前；新增主进程 IPC 通道或本机能力之前；在 `apps/desktop/src/main` 改 Host 待迁通道的业务逻辑或新增持久化写入之前
+> **适用路径**：`apps/host/**`、`apps/desktop/src/main/**/*.desktop.ts`、`apps/desktop/src/main/**/*Core.ts`、`apps/desktop/src/main/**` 下注册 IPC 的位置、`apps/desktop/src/main/maker-ipc/**`、`apps/desktop/src/main/layout/**`、`apps/desktop/src/shared/layoutTree.ts`、`apps/desktop/src/renderer/panels/registry.ts`、`apps/desktop/src/renderer/features/cc-agent/**`、`apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`、`apps/mobile/src/session/HomeSurface.tsx`、`packages/maker-shared/src/liveTaskPriority.ts`
 
-> 源码注释按 §1 包解耦、§2 main 静态依赖、§3 布局树引用本文，这三个编号不要重排。
+（包解耦、Main 禁动态 `import()`、`*Core.ts` 禁 import Electron/`*.desktop`、自定义 `React.memo` comparator 漏比较 prop 均已由 `pnpm check:engineering-guards` 机械门禁。）
 
-## 用工程投入换取用户效率
-
-技术方案以[产品原则](../product-rules/core-product-principles.md)的用户总成本为尺度：把重复操作、
-等待、纠错和不必要的模型消耗消化在产品内部，不因实现方便把成本交给用户。清楚的职责和可复用
-的机制让这份投入惠及每个入口。
-
-## 1. 让能力独立于承载它的界面（package 解耦）
-
-共享 package 独立提供能力，经初始化、配置或回调获得宿主能力，不 import Desktop Renderer
-或 Main；桌面、手机和远程入口因此能复用能力，而不连带引入某个界面的进程与生命周期。
-
-Agent 编排集中在 maker-core，Main 承担宿主能力，Renderer 表达状态和用户意图。确定的流程
-与约束由代码保证，模型只判断真正需要推理的部分。依赖与信任边界见
-[Electron 进程职责](electron-security-and-process-boundaries.md)，Agent 与宿主的分工见
-[maker-core](maker-core-and-agent-behavior.md)。
-
-## 2. Main 只用静态依赖
-
-Main 只用顶层静态 import，禁止运行时动态 `import()`：依赖在打包时可见，加载时机和错误
-路径不留给运行期猜测。
-
-## 3. 把用户的选择与系统演进分开（含主界面布局树）
-
-配置记录用户的明确选择，默认值随产品演进；恢复默认就是重新跟随当前默认。
-[配置契约](configuration-and-overrides.md)定义两者的合并与迁移语义。
-同理，扩展暂时不可用不意味着用户放弃它，升级也不应要求用户重做已有配置或授权；
-持久数据与存量插件分别遵循[数据迁移](database-and-migrations.md)和
-[插件兼容](plugin-security-and-authoring.md)的具体边界。
-
-主界面布局体现这一区分：位置是用户偏好，面板身份是 `panelKind`，不能把“左栏／右栏”
-当作业务身份。布局是用户级的全局递归 split／pane 树，不属于某个 session，
-启动首帧就应呈现保存的布局，避免先画默认布局再跳变。
-
-树中的 `chat-main` 恰好一个，始终可见、不可关闭或折叠，最小宽度 400px。
-未注册、沉睡或已抽离的面板保留位置但不渲染，恢复后原位出现。
-新面板通过 registry 接入标准 pane chrome 与平台顶部安全区；
-折叠记忆按面板声明的 global／per-session／none 语义处理。
-
-右侧栏的页签住在**页签组**里（`shared/layoutTree.ts` 的 `TAB_GROUP_IDS`）：右侧组沿用
-`right-tabs`，左／上／下边组的 `panelKind` 是 `tab-group:<边>`，上下组与 `chat-main` 同在
-一层 `chat-column` 纵向分割里。页签归属由 renderer 记（`tabGroups.ts`），边组 pane 在
-组里第一次有页签时经 `ensureTabGroupPane` 插入，之后**只隐藏不删除**（组空了就按未注册
-kind 隐藏）；根横排里包着 `chat-main` 的那块是唯一的弹性区域。
-
-边组 pane 里的 webview 宿主**不能因路由切换被卸载**：卸载即销毁 webContents，回来整页
-重载（#8081）。离开聊天页（设置页除外）时，在聊天页出现过的边组改为**停放**
-（`setPanelKindParked`）：pane 原位保持挂载，容器 0 宽／0 高、`aria-hidden`、不画分割线、
-不进份额账本，树里的 `fraction` 不动、不写布局。停放不改变其它注销条件（组空了、页签
-弹到独立窗口、整栏分离、右栏窗口状态未加载仍然注销）；从未在聊天页出现过的组不挂载。
-停放项与解除停放后的容器必须同 key 同类型，否则 React 会重挂载。
-
-布局结构以 `apps/desktop/src/shared/layoutTree.ts` 为准，持久化在
-`apps/desktop/src/main/layout/LayoutStore.ts`，注册在
-`apps/desktop/src/renderer/panels/registry.ts` 与 `builtinPanels.tsx`。
-修改布局树至少运行相关定向测试与 typecheck，命令见[桌面开发](desktop-development.md)。
-
-## 4. 让不同入口共享事实
-
-同一任务的状态、权限和执行结果由共同的业务入口解释。控制端呈现执行端的事实，界面上的
-“已收到”不等于执行端的“已完成”。手机经 device-link 控制电脑，SSH 工作区的文件与进程在
-远程主机，路径和操作都按实际执行位置解析。
-
-重试和恢复的范围与故障范围相称：一个请求或一台控制端出故障，不拆掉其他设备正在用的共享
-连接。拓扑、通道准入与恢复约束见[远程与手机适配](remote-and-mobile-adaptation.md)，跨版本
-交互见[协议兼容](protocol-compatibility.md)。
-
-## 5. 共用主体与两个启动器（桌面装配、Node Host）
-
-任务、账号、插件、调度等业务主体由桌面和 Node Host（`apps/host`）共用，只写一份：
-
-- **共用主体不直接依赖 Electron。** 需要窗口、钥匙串、原生对话框等平台能力时，由主体声明
-  端口（工厂参数，例如 `createCodexProxyHost(ports)`），平台自己注入。
-- **桌面装配放在 `*.desktop.ts`。** 这类文件可以 import `electron`，只负责把桌面实现绑定到
-  端口；Host 在 `apps/host` 里绑定自己的实现。共用主体里不要再 import `*.desktop.ts`。
-- **给共用主体新增依赖或端口，两个启动器都要接。** 只改桌面装配，桌面的类型检查和测试都会
-  通过，Host 却要到运行时才报错。
-- **改完共用主体运行 Host 的测试和类型检查：** `pnpm --filter @cindy/host test` 与
-  `pnpm --filter @cindy/host typecheck`；CI 会在相关改动上执行同样的两项。
-
-Host 的实验范围与已知缺口见 [docs/host/headless-runtime-plan.md](../host/headless-runtime-plan.md)。
+- **布局树**：面板身份是 `panelKind` 而非左/右位置；`chat-main` 唯一、不可关闭/折叠、最小宽 400px；含 webview 的边组离页时只能 `setPanelKindParked` 停放不可卸载（否则重载 webContents，#8081），停放前后保持同 key 同类型。
+- **双启动器共用主体**：给 `*Core.ts` 或共享服务（如 `sessionControlService.ts`）新增端口/依赖时，Desktop（`*.desktop.ts` / `apps/desktop/src/main/maker-ipc/register.ts`）与 Node Host（`apps/host/src/agent/session-control.ts`）必须同步接入必填类型依赖（禁给静默默认回退），并运行 `pnpm --filter @cindy/host test && pnpm --filter @cindy/host typecheck`；端口使用转调闭包，不在模块加载时固化函数引用。
+- **主进程本机能力**：新增主进程 IPC 通道或本机能力时，先登记 Host 合同，在 Host 实现零 Electron 核心，Desktop 嵌入模式复用同一核心。只在 `apps/desktop/src/main` 注册的新通道会被 `pnpm check:host-channels` 按待迁移基线只减不增拦下；窗口能力按 `OWNERSHIP_RULES` 归 B，不受此限。
+  - 动态代理在 `scripts/host-channel-coverage.mjs` 的 `IPC_PROXY_INPUTS` 登记函数及其通道参数，补调用点的正反用例。调用方传字面量、可静态展开的常量数组／对象或共享 Host 注册表，使 CI 能逐项核对键。遇到 unresolved，按报出的源码行改为显式通道或补上输入解析，提交前跑 `pnpm check:host-channels`。审查时仍须核对转发目标、观测包装和运行时行为。
+- **改到旧路径时往共用核心挪**（`pnpm check:host-migration-direction` 守门，只看本 PR 相对 base 的增量，不要求顺手迁完）。「桌面专属文件」指 `apps/desktop/src/main` 下直接 import `electron`、或 Host 不加载的非 `*Core.ts` 源文件；「共用核心」指 Host 能加载且不 import `electron` 的模块（`*Core.ts`、`localDb/worker/opHandlers/*`、`packages/*`）。
+  - **不新增第二个写入方**：新增的 SQLite 写（Drizzle `insert/update/delete(表)`、`INSERT/UPDATE/DELETE` 语句）和 profile 目录文件写（路径来自 `getPath('userData')`、`ownerScoped*Path` 等）只能写在共用核心里。先 `rg "insert\(<表名>\)|INTO <表名>"` 找该表已有的写入函数并调用它；没有就在同目录新建 `xxxCore.ts` 放写入函数，桌面和 Host 都调它。只属于本窗口的文件（窗口位置、外观缓存）在 `docs/host/migration-direction-baseline.json` 的 `exemptions` 写明 `file`、`check: "profile"` 和理由。
+  - **A 类待迁通道只加转接**：`docs/host/channel-coverage.md` 标 A、C-后台或需 Host 处理的 C-两段式通道，其处理函数及两层内的桌面专属被调函数里，净新增代码不超过容差。新增分支、校验、查询、写入放进同目录 `xxxCore.ts`（依赖经参数传入，禁 import `electron`／`*.desktop`），处理函数只留「校验发送方 → 取窗口或本机参数 → 调核心 → 返回」。不必登记合同、不改覆盖表，Host 侧接入由迁移包完成。B/W 类窗口通道不受限；只改文案、只改测试的 PR 不触发。例：改前在 `ipcMain.handle('demo:save', async (_e, raw) => { if (!raw.name.trim()) throw …; const row = await db.select()…; if (row) return row; return db.insert(demoRows).values(…); })` 里补校验；改后 `demoCore.ts` 导出 `saveDemo(db, rawName)` 含校验、查询与写入，处理函数只剩 `assertTrustedSender(event); return saveDemo(getDb(), raw.name);`。
+  - **绿灯通道可以整条迁完，其余只走到上一步**：自己新功能的通道、数据与运行时已在 Host 的只读通道、`docs/host/migration-direction-baseline.json` 的 `adoptable` 所列通道（按条目的 `conditions` 准入）为绿灯；其余待迁通道（仍卡在旧桌面独占、多进程双写或外部资源交接，`pending` 写明了部分通道的解封前提）为黄灯，只抽 `*Core.ts`，不改 Host 路由和 manifest。绿灯迁完的做法：业务逻辑放零 Electron 的 `*Core.ts`；Host 接线写在 `apps/host/src/assembly/<家族>.ts` 和 `packages/maker-shared/src/hostIpcEntries/*`，不改 `apps/host/src/main.ts`；每个 `await` 之后、提交之前重查账号 owner 和 hold 代次，hold 期间读路径不做隐式恢复写（不改名 `.bak`、不重建文件）；验收跑 `pnpm --filter @cindy/host typecheck` 和隔离路径、竞态单测，重新生成覆盖表，用 `pnpm check:host-channels` 确认该键转为合同，并从债务基线删掉它（覆盖表仍保留活跃通道的分类行）。
+  - 新家族在 `packages/maker-shared/src/hostIpcEntries/` 声明合同，在 `apps/host/src/assembly/` 实现装配。分别到 `packages/maker-shared/src/hostIpcDomains/<域>.ts` 和 `apps/host/src/assembly/domains/<域>.ts` 按家族名排序登记。IM 用 `im`，本地模型与 SSH 用 `models-ssh`，插件用 `plugins`，群聊与会话用 `sessions`，工作树与自动化用 `worktree-automation`；其他现有家族见 `shared`。向已有家族加键时直接更新该家族的合同、指纹和装配。
+  - Host 的业务依赖在 `apps/host/src/assembly/wiring/` 挂载。群聊与房间用 `group-chat`，会话与草稿用 `sessions`，插件用 `plugins`，工作树与 Git 用 `worktrees`，自动化和维护用 `automation`，SSH 用 `remote-ssh`，IM 用 `im`，账号与模型用 `profile-models`。绿灯通道按资源归属接入。域函数从现有运行时服务组装家族端口，可替换的账号、连接和运行时在调用时读取；新增键无需修改 `main.ts` 或组合入口。
+- **子系统状态真源**：
+  - **Orca Worker 注意力**：已读/待关注红点唯一真源是 `apps/desktop/src/renderer/features/cc-agent/lib/workerAttentionStore.ts` 的确认状态，禁止与 `worker.status === 'done'` 等运行态做 `||` 拼接。
+  - **Inbox / Home 分组**：Desktop 与 Mobile 的待处理/工作中分组共用 `packages/maker-shared/src/liveTaskPriority.ts`（`taskInboxSection` / `liveTaskPriorityRank`）与 `packages/maker-shared/src/mobileHome.ts`，不要在单端另写并行分组规则。
+  - **收件箱「完成」**：读过不算处理；待处理任务须点「完成」或「稍后处理」才离开。普通任务点「完成」归档；单独置顶或绑定启用中自动化的任务不归档、不回收工作目录，由任务所属宿主记录 `inboxHandledAt`，回到置顶区或进行中。宿主只在提交的活动时间仍匹配时写入，避免迟到确认盖过新活动；写入失败留在待处理。新结果、需回应或失败的自动化轮次等新活动可使任务回到待处理，静默自动化不推进活动时间。旧宿主缺字段时沿用旧规则，控制端不发送新字段；新宿主以 `null` 表示从未完成。
+  - **自定义 `React.memo` 比较器**：给带手动字段比对 comparator 的 memo 组件（如 `GeneratedFilesCard`、`WorkToolActivityRow` 等）新增解构 prop 时必须同步更新 comparator，避免静默不重渲染（已由 `pnpm check:engineering-guards` 的 `memoCustomComparatorPropCoverage` 机械门禁）。
+- **Orca 回报合批**：`queuedTurnBatch.ts` 只合并队首连续、派发设置一致的合格消息，不等新消息、不重排。仅宿主标记的 Worker 主动回报可跨发送方合批，且须去同一 Lead；不得与系统兜底回报混批。只合并模型输入，逐条保留 Worker 身份、历史来源与可见内容；混合来源后的队列提示按条标注来源，不把后续消息归为队首发送方。真人输入和独立授权的请求逐条派发。
+- **测试目录替身**：测 `os.homedir()` 时注入替身，不要只改 `process.env.HOME`（threads 池下 libuv 不读线程 env）。

@@ -1,21 +1,56 @@
 import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
-import type { FilePeerRange } from '@cindy/device-link';
+import type { FilePeerPreview, FilePeerRange } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
-type PeerUpload = (device: string, uri: string, metadata: Omit<PeerAttachment, 'ticket'>, signal?: AbortSignal) => Promise<string | null>;
+type PeerUpload = (
+  device: string,
+  uri: string,
+  metadata: Omit<PeerAttachment, 'ticket'>,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+) => Promise<string | null>;
 let upload: PeerUpload | null = null;
+type PeerUploadAvailability = (device: string, size: number) => boolean;
+let uploadAvailability: PeerUploadAvailability | null = null;
 let reset: ((device: string) => void) | null = null;
 export function installPeerReset(value: (device: string) => void) {
   reset = value;
   return () => { if (reset === value) reset = null; };
 }
 export function resetMobilePeer(device: string) { reset?.(device); }
-export function installPeerUpload(value: PeerUpload) {
+let streamTransport: ((device: string) => boolean) | null = null;
+let streamPath: ((device: string) => 'direct' | 'relay' | null) | null = null;
+export function installPeerStreamTransport(
+  value: (device: string) => boolean,
+  pathOf: (device: string) => 'direct' | 'relay' | null = () => null,
+) {
+  streamTransport = value;
+  streamPath = pathOf;
+  return () => {
+    if (streamTransport === value) {
+      streamTransport = null;
+      streamPath = null;
+    }
+  };
+}
+export function peerStreamTransport(device: string): boolean { return streamTransport?.(device) === true; }
+export function peerStreamPath(device: string): 'direct' | 'relay' | null { return streamPath?.(device) ?? null; }
+export function installPeerUpload(value: PeerUpload, available?: PeerUploadAvailability) {
   upload = value;
-  return () => { if (upload === value) upload = null; };
+  uploadAvailability = available ?? null;
+  return () => {
+    if (upload === value) {
+      upload = null;
+      uploadAvailability = null;
+    }
+  };
+}
+export function canAttemptMobilePeerUpload(device: string, size: number): boolean {
+  if (!upload) return false;
+  if (!uploadAvailability) return true;
+  try { return uploadAvailability(device, size) === true; } catch { return true; }
 }
 export async function tryMobilePeerUpload(...args: Parameters<PeerUpload>) { return upload?.(...args) ?? null; }
-/** 读整份文件之前确认直连可用(只查对端能力,不传字节);没有可用传输时视为不可直连。 */
 type PeerUploadProbe = (device: string, size: number) => Promise<boolean>;
 let uploadProbe: PeerUploadProbe | null = null;
 export function installPeerUploadProbe(value: PeerUploadProbe) {
@@ -39,6 +74,7 @@ export interface LocalPeerMedia {
   size: number;
   mimeType: string;
   version?: string;
+  preview?: boolean;
 }
 const localUris = new WeakMap<object, { uri: string; expiresAt: string }>();
 const owned = new Map<
@@ -58,13 +94,11 @@ export function releasePeerMedia(uri: string) {
   try {
     entry.dispose();
   } catch {
-    /* The next process sweeps interrupted staging files. */
   }
 }
 export function clearPeerMedia() {
   for (const uri of owned.keys()) releasePeerMedia(uri);
 }
-/** Short-lived staging only. Consumers copy into their existing preview/cache ownership. */
 export function recordPeerMedia(
   value: LocalPeerMedia,
   uri: string,
@@ -89,6 +123,8 @@ type Download = (
   metadata?: FileVersionMetadata,
   onProgress?: (loaded: number, total: number) => void,
   range?: FilePeerRange,
+  onStart?: () => void,
+  preview?: FilePeerPreview,
 ) => Promise<LocalPeerMedia | null>;
 let download: Download | null = null;
 export function installPeerFileDownload(value: Download) {
@@ -104,23 +140,25 @@ export async function tryMobilePeerFile(
   trace?: number,
   metadata?: FileVersionMetadata,
   onProgress?: (loaded: number, total: number) => void,
+  preview?: FilePeerPreview,
 ) {
+  if (preview) {
+    return download?.(device, url, signal, trace, metadata, onProgress, undefined, undefined, preview) ?? null;
+  }
   return download?.(device, url, signal, trace, metadata, onProgress) ?? null;
 }
 
-/** Budget includes retained files; reserve room for the consumer copy and keep 256 MiB free. */
 export function canStagePeerMedia(size: number, availableBytes = Infinity): boolean {
   return Number.isSafeInteger(size) && size >= 0 && size <= FILE_PEER_MAX_BYTES &&
     ownedBytes + size <= 4 * 1024 * 1024 * 1024 &&
     availableBytes >= 2 * size + PEER_FILE_DISK_RESERVE_BYTES;
 }
 
-/** Keep the existing transfer reserve free even when keeping reusable disk copies. */
 export const PEER_FILE_DISK_RESERVE_BYTES = 256 * 1024 * 1024;
 
-/** A range is transient and must never enter the complete-file/version cache. */
-export async function tryMobilePeerFileRange(device: string, url: string, range: FilePeerRange, signal?: AbortSignal) {
-  return download?.(device, url, signal, undefined, undefined, undefined, range) ?? null;
+export async function tryMobilePeerFileRange(device: string, url: string, range: FilePeerRange, signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void, onStart?: () => void) {
+  return download?.(device, url, signal, undefined, undefined, onProgress, range, onStart) ?? null;
 }
 
 type PeerMediaPlayback = Pick<import('@cindy/agent-net/portable').NativeMediaStream, 'url' | 'isOpen' | 'close' | 'retain'>;

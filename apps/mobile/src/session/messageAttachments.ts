@@ -1,8 +1,7 @@
+import { isUncPathOutsideWorkdir, resolveChatAbsPath } from '@/session/chatPathCandidate';
 import type { NormalizedAttachment } from '@/session/messageNormalize';
 import { isMobileMarkdownImageDirectUrl, mobileMarkdownImageUrlForWorkdir } from '@/session/messageMarkdown';
 
-/** Persisted SVGs may live in files[], but their presentation is an image.
- * Keep the original attachment untouched and use the existing remote/SSH resolver. */
 export function svgAttachmentForDisplay(
   attachment: NormalizedAttachment,
   workdir?: string,
@@ -15,6 +14,7 @@ export function svgAttachmentForDisplay(
   if (mime !== 'image/svg+xml' && !/\.svg$/i.test(attachment.name)) return attachment;
   const source = attachment.path || attachment.uri;
   if (!source) return attachment;
+  if (workdir && isUncPathOutsideWorkdir(workdir, resolveChatAbsPath(source, workdir))) return attachment;
   const uri = mobileMarkdownImageUrlForWorkdir(source, workdir, messageKey, remoteHostId, sessionId);
   if (!uri) return attachment;
   return { ...attachment, kind: 'image', mimeType: 'image/svg+xml', uri, previewable: isMobileMarkdownImageDirectUrl(uri) };
@@ -25,9 +25,6 @@ export interface PartitionedMessageAttachments {
   fileAttachments: NormalizedAttachment[];
 }
 
-/**
- * Keeps desktop message attachment order stable inside each mobile presentation group.
- */
 export function partitionMessageAttachments(
   attachments: readonly NormalizedAttachment[],
 ): PartitionedMessageAttachments {

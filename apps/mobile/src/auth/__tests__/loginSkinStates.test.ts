@@ -7,9 +7,11 @@ import * as loginLayout from '../loginSkinLayout';
 import { isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164, CN_PHONE_PREFIX } from '../cnPhone';
 import { isValidEmail } from '@cindy/auth-client';
 import { canResumePendingConsent, makeConsentStamp } from '../consentGate';
+import { clearQrLoginIntent, getPendingQrLoginIntent, receiveQrLoginIntent, takePendingQrLoginIntent, takeQrLoginIntentForNavigation } from '../qrLoginIntent';
 
 import {
   CindyAuthClient,
+  encodeQrLoginUrl,
   reduceAuthFlow,
   ssoOrgDiscoveryToMethods,
   type AuthFlowState,
@@ -22,15 +24,6 @@ import {
 } from '../loginSkinLayout';
 import { loginSizes } from '../../theme/tokens';
 
-/**
- * PR4a 全登录态测试(SC-1 harness 真链 + SC-7 slice pr4a 状态行)。
- *
- * 形态 = 仓内既有双轨:
- *  - 状态构造走 harness 真链:真实 CindyAuthClient + createScenarioFetch
- *    (zod/错误归一全真)→ reduceAuthFlow 纯投影出 AuthFlowState,断言 step/字段;
- *  - 渲染层接线走读源码断言(login.tsx 依赖 expo/RN 运行时,node vitest 不加载),
- *    核对各状态分支消费新皮肤组件、testID 与 dispatch 措辞 verbatim 保留。
- */
 vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'zh-CN' }],
 }));
@@ -62,7 +55,7 @@ function readRenderCallbacks(node: ts.Node) {
 }
 readRenderCallbacks(loginTree);
 function productionRender(name: string, state: any, overrides: Record<string, unknown> = {}) {
-  const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput'].map((key) => [key, key]));
+  const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginInlinePrompt', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput'].map((key) => [key, key]));
   const bindings = { React, ...loginLayout, ...components, isValidEmail, CN_PHONE_PREFIX, isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164,
     auth: { loginState: state, isBusy: false, dispatchLoginAction: vi.fn(async () => undefined), clearAuthError: vi.fn() },
     loginText: (key: string) => key, authErrorText: (code: string) => code,
@@ -70,6 +63,7 @@ function productionRender(name: string, state: any, overrides: Record<string, un
     backNode: null, errorNode: null, accountRecoveryNode: null, resendDeadline: null, ssoOrgMode: false, ssoOrg: '', ssoOrgHistory: [], ssoOrgHistoryOpen: false,
     socialProviderModes: new Map([['apple', 'native'], ['google', 'browser']]),
     requireConsent: vi.fn((action: () => void) => action()), Platform: { OS: 'android' },
+    isQrScanSupported: () => true, router: { push: vi.fn() },
     LoginConsentRow: 'LoginConsentRow', consentAccepted: false, setConsentAccepted: vi.fn(), openLegalLink: vi.fn(),
     getSsoOrgHistorySnapshot: () => [], ssoOrgEditedRef: { current: false },
     verificationCode: '', bindingContact: '', bindingCode: '', ssoVerificationCode: '', styles: {},
@@ -90,8 +84,6 @@ function control(tree: any, id: string): any {
 }
 
 describe('production login state renderers', () => {
-  // Browser launch can fail or remain pending without a native surface. The real
-  // wait renderer must expose the failure and let its owner abandon that epoch.
   it.each(['failure', 'pending'])('keeps the browser %s recoverable through the production wait renderer', (kind) => {
     const reset = vi.fn();
     const errorNode = React.createElement('LoginErrorText', { testID: 'login.error' }, 'Browser unavailable');
@@ -105,12 +97,12 @@ describe('production login state renderers', () => {
     expect(reset).toHaveBeenCalledOnce();
   });
 
-  it.each(['phone', 'email', 'apple', 'google', 'sso'])('routes the actual %s entry through its consent authority', (entry) => {
+  it.each(['phone', 'email', 'apple', 'google', 'sso', 'scan'])('routes the actual %s entry through its consent authority', (entry) => {
     const requireConsent = vi.fn();
     const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
     const rendered = productionRender('renderIdentifier', state, { requireConsent, identifierKind: entry === 'email' ? 'email' : 'phone', identifier: entry === 'email' ? 'user@example.invalid' : '13800000000' });
     if (entry === 'phone' || entry === 'email') control(rendered.tree, 'login.continueButton').onPress();
-    else control(rendered.tree, entry === 'sso' ? 'login.ssoEntryButton' : 'login.' + entry + 'Button').onPress();
+    else control(rendered.tree, entry === 'sso' ? 'login.ssoEntryButton' : entry === 'scan' ? 'login.scanPrompt' : 'login.' + entry + 'Button').onPress();
     expect(rendered.bindings.auth.dispatchLoginAction).not.toHaveBeenCalled();
     if (entry === 'sso') {
       expect(requireConsent).not.toHaveBeenCalled();
@@ -118,7 +110,45 @@ describe('production login state renderers', () => {
     } else expect(requireConsent).toHaveBeenCalledOnce();
   });
 
-  // This is the actual gate from the page, including its stale-auth stamp check.
+  it('prompts QR sign-in under the first-screen continue button and opens the scanner only after consent', () => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state);
+    const prompt = control(rendered.tree, 'login.scanPrompt');
+    expect(prompt).toMatchObject({ template: 'scanPrompt', actionLabel: 'signupScan', disabled: false });
+    expect(control(rendered.tree, 'login.scanButton')).toBeUndefined();
+    prompt.onPress();
+    expect(rendered.bindings.requireConsent).toHaveBeenCalledOnce();
+    expect(rendered.bindings.auth.clearAuthError).toHaveBeenCalledOnce();
+    expect((rendered.bindings.router as { push: ReturnType<typeof vi.fn> }).push).toHaveBeenCalledWith('/qr-scan');
+    expect(rendered.bindings.auth.dispatchLoginAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['auth error', { error: 'Code expired', errorNode: React.createElement('LoginErrorText', { testID: 'login.error' }, 'Code expired') }],
+    ['format error', { identifierFormatError: 'phone' }],
+  ])('yields the QR prompt slot to the %s', (_label, overrides) => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state, overrides);
+    expect(control(rendered.tree, 'login.error')).toBeDefined();
+    expect(control(rendered.tree, 'login.scanPrompt')).toBeUndefined();
+  });
+
+  it('hides the first-screen QR prompt on builds without the camera module', () => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state, { isQrScanSupported: () => false });
+    expect(control(rendered.tree, 'login.scanPrompt')).toBeUndefined();
+  });
+
+  it('keeps the first-screen QR prompt inert while login is busy', () => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state, { disabled: true });
+    const prompt = control(rendered.tree, 'login.scanPrompt');
+    expect(prompt.disabled).toBe(true);
+    prompt.onPress();
+    expect(rendered.bindings.requireConsent).not.toHaveBeenCalled();
+    expect((rendered.bindings.router as { push: ReturnType<typeof vi.fn> }).push).not.toHaveBeenCalled();
+  });
+
   it.each(['agree', 'dismiss', 'context-changed'])('continues only the still-authorized consent action: %s', (finish) => {
     const names = new Set(['requireConsent', 'agreeConsent', 'dismissConsent']);
     const fragments: string[] = [];
@@ -141,6 +171,57 @@ describe('production login state renderers', () => {
     expect(action).toHaveBeenCalledTimes(finish === 'agree' ? 1 : 0);
     expect(bindings.pendingConsentAction.current).toBeNull();
     expect(bindings.setConsentDialogOpen).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(['agree', 'dismiss', 'expired', 'replaced', 'signed-in-elsewhere', 'already-signed-in'])('only claims the QR link with the required consent: %s', (finish) => {
+    const names = new Set(['agreeQrConsent', 'dismissQrConsent']);
+    const actions: string[] = [];
+    function visit(node: ts.Node) {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.has(node.name.text) && node.initializer) {
+        actions.push('const ' + node.name.text + ' = ' + node.initializer.getText(loginTree) + ';');
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(loginTree);
+    const code = ts.transpileModule(actions.join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const auth = { beginQrLogin: vi.fn() };
+    const agreeConsent = vi.fn();
+    const payload = { kind: 'handoff' as const, region: 'cn' as const, id: 'H'.repeat(22), scanToken: 'T'.repeat(32), deviceName: 'Test desktop', platform: 'darwin' };
+    const link = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    vi.useFakeTimers();
+    try {
+      receiveQrLoginIntent(link);
+      const pendingQrLogin = getPendingQrLoginIntent()!;
+      if (finish === 'already-signed-in') {
+        expect(takeQrLoginIntentForNavigation(pendingQrLogin.id, true)?.payload).toEqual(payload);
+        expect(getPendingQrLoginIntent()).toBeNull();
+        return;
+      }
+      expect(takeQrLoginIntentForNavigation(pendingQrLogin.id, false)).toBeNull();
+      expect(auth.beginQrLogin).not.toHaveBeenCalled();
+      expect(getPendingQrLoginIntent()).toBe(pendingQrLogin);
+      if (finish === 'signed-in-elsewhere') {
+        expect(takeQrLoginIntentForNavigation(pendingQrLogin.id, true)).toBeNull();
+        expect(auth.beginQrLogin).not.toHaveBeenCalled();
+        expect(getPendingQrLoginIntent()).toBeNull();
+        return;
+      }
+
+      const gate = new Function('qrConsentId', 'takePendingQrLoginIntent', 'agreeConsent', 'auth', code + '\nreturn {agreeQrConsent, dismissQrConsent};')(
+        pendingQrLogin.id, takePendingQrLoginIntent, agreeConsent, auth,
+      );
+      if (finish === 'expired') vi.advanceTimersByTime(120_000);
+      if (finish === 'replaced') receiveQrLoginIntent(link);
+      if (finish === 'dismiss') gate.dismissQrConsent(); else gate.agreeQrConsent();
+      expect(agreeConsent).toHaveBeenCalledTimes(finish === 'agree' ? 1 : 0);
+      if (finish === 'agree') expect(auth.beginQrLogin).toHaveBeenCalledExactlyOnceWith(payload);
+      else expect(auth.beginQrLogin).not.toHaveBeenCalled();
+      if (finish === 'replaced') expect(getPendingQrLoginIntent()?.id).toBeGreaterThan(pendingQrLogin.id);
+      else expect(getPendingQrLoginIntent()).toBeNull();
+    } finally {
+      clearQrLoginIntent();
+      vi.useRealTimers();
+    }
   });
 
   it('enforces phone validation and E.164 dispatch through the actual submit handler', () => {
@@ -187,7 +268,6 @@ describe('loginSkin 全登录态(harness 真链 + 渲染层接线)', () => {
   });
 
   it('identifier-input:输入 focus/filled 切 controlBorderActive 边与 Bold 墨字(figma §4.1)', async () => {
-    // global 圆钮组合真链兜底:providers 行为不因 region 漂移
     const providers = await makeClient(
       'providers:global-social',
       'global',
@@ -250,7 +330,7 @@ describe('loginSkin 全登录态(harness 真链 + 渲染层接线)', () => {
 
   it('verification-code-empty:request-code 真链→步骤态,居中验证码输入接线', async () => {
     const client = makeClient('providers:both');
-    await client.requestCode('phone', '13800000000'); // 真链 200 {status:sent}
+    await client.requestCode('phone', '13800000000');
     const state = reduceAuthFlow(null, {
       type: 'code-requested',
       kind: 'phone',

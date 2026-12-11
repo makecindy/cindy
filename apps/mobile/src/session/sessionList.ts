@@ -19,7 +19,6 @@ export * from '@cindy/maker-shared/session-list';
 
 type ListTranslator = (key: string, values?: Record<string, string | number>) => string;
 
-/** Status, count and time labels repeat across rows and list rebuilds. */
 export function createSessionListTranslator(): ListTranslator {
   return memoizedTranslation;
 }
@@ -134,8 +133,11 @@ export function deviceSessionEmptyState(
 
 export function buildRemoteSessionCardPreview(
   item: RemoteSessionListItem,
-  options: { running?: boolean } = {},
+  options: { running?: boolean; pinnedCard?: boolean } = {},
 ): string | null {
+  if (options.pinnedCard) {
+    return item.session.summary?.trim() || item.messagePreview?.trim() || null;
+  }
   return buildRemoteSessionCardPreviewShared(item, {
     ...options,
     localizer: mobilePresentationLocalizer,
@@ -152,11 +154,13 @@ export function localizeRemoteSessionListItem(
   translate: ListTranslator = createSessionListTranslator(),
 ): RemoteSessionListItem {
   const collaboration = collaborationLabel(item.session.orcaRole, translate);
-  const agent = item.session.agentKind === 'codex'
+  const agent = item.session.source === 'plugin-page' ? item.session.pluginSession?.name : item.session.agentKind === 'codex'
     ? 'Codex'
     : item.session.agentKind === 'pi'
       ? 'Pi'
-      : 'Claude Code';
+      : item.session.agentKind === 'acp'
+        ? translate('models.pluginEngines.genericName')
+        : 'Claude Code';
   const localizedItems = item.automationGroup?.items.map((member) => localizeRemoteSessionListItem(member, now, translate));
   const localizedChildren = localizedItems?.map((member) => ({
     sessionId: member.session.id,
@@ -229,7 +233,7 @@ function collaborationLabel(role: string | null | undefined, translate: ListTran
 }
 
 function isDialogue(session: RemoteSessionListItem['session']): boolean {
-  return session.workspaceKind === 'dialogue' || !session.workingDir;
+  return !session.companion?.taskProjectDir && (session.workspaceKind === 'dialogue' || !session.workingDir);
 }
 
 function relativeActivity(iso: string, now: number, translate: ListTranslator): string {

@@ -1,17 +1,33 @@
-/**
- * @cindy/im
- *
- * Pure IM transport package. Provides the BaseIM abstraction and one or more
- * channel implementations (currently feishu). Hosts inject storage / IPC /
- * paths via IMHost; no electron / drizzle / maker imports here.
- */
-
 export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';
 export { UnsupportedInboundMediaError } from './inboundKind.js';
-export { buildInboundMessageFacts } from './inboundFacts.js';
+export {
+  GROUP_HISTORY_NOTE,
+  SHARED_BOT_GROUP_IDENTITY_NOTE,
+  QUOTE_AS_REQUEST_NOTE,
+  buildInboundMessageFacts,
+  quotedMessageNote,
+} from './inboundFacts.js';
 export type { InboundMessageFacts } from './inboundFacts.js';
+export {
+  sanitizeSharedBotOwnerName,
+  formatSharedBotPlainSignature,
+  formatSharedBotMarkdownSignature,
+  formatSharedBotHtmlSignature,
+  hasTrailingSharedBotSignature,
+  extractOwnerFromTrailingSignature,
+  stripTrailingSharedBotSignature,
+  closeUnclosedCodeFence,
+  appendTelegramGroupMarkdownSignature,
+  appendTelegramGroupPlainSignature,
+  appendTelegramGroupHtmlSignature,
+  isBareCindyBotAuthor,
+  parseCindyBotAuthor,
+  normalizeSharedBotStoredAuthor,
+  formatSharedBotGroupAuthor,
+} from './sharedBotAttribution.js';
+export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
@@ -22,6 +38,7 @@ export type {
   RichChannelIM,
   ImFinalOutput,
   ImOutputDriver,
+  OutboundTurnToken,
 } from './channelIM.js';
 
 export type { Logger } from './logger.js';
@@ -39,7 +56,11 @@ export type {
   InteractiveCardButton,
   InteractiveCardSpec,
   StreamingTextHandle,
+  StreamingReplaceOptions,
   StreamingFinalizeOptions,
+  StreamingPlanItem,
+  StreamingPlanItemStatus,
+  StreamingPlanSnapshot,
   StreamingProcessRecord,
   SendFileResult,
 } from './types.js';
@@ -48,6 +69,15 @@ export { FeishuIM, createFeishuIM } from './feishu/index.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
+export {
+  requestAppRegistration as requestFeishuAppRegistration,
+  pollAppRegistration as pollFeishuAppRegistration,
+} from './feishu/appRegistration.js';
+export type {
+  AppRegistrationBeginResult as FeishuAppRegistrationBegin,
+  AppRegistrationPollResult as FeishuAppRegistrationPoll,
+  AppRegistrationSuccessResult as FeishuAppRegistrationSuccess,
+} from './feishu/appRegistration.js';
 export {
   decodeLaneUserId as decodeFeishuLaneUserId,
   encodeLaneUserId as encodeFeishuLaneUserId,
@@ -60,10 +90,14 @@ export type {
 export { FeishuApiError } from './feishu/outbound.js';
 export type { FeishuApiMethod, FeishuChatMembersPage } from './feishu/outbound.js';
 export type { AttachmentRef as FeishuAttachmentRef } from './feishu/incomingContent.js';
+export { FEISHU_MERGE_FORWARD_PLACEHOLDER } from './feishu/incomingContent.js';
 export type { DownloadResult as FeishuDownloadResult } from './feishu/attachmentDownloader.js';
 
 export { DiscordIM, createDiscordIM } from './discord/index.js';
 export type { DiscordConfigState, DiscordIMOptions } from './discord/index.js';
+export { DiscordOperationError, discordOperationFailure } from './discord/operations.js';
+export type { DiscordOperations, DiscordHistoryMessage } from './discord/operations.js';
+export type { DiscordFinalTextStorage } from './discord/finalTextOutbox.js';
 export {
   decodeDiscordLaneUserId,
   encodeDiscordLaneUserId,
@@ -83,8 +117,6 @@ export type {
 export type { DiscordGuildChannelInfo, DiscordGuildInfo } from './discord/guildDirectory.js';
 
 export { TelegramIM, createTelegramIM } from './telegram/index.js';
-// expressive 档变体池 —— 官方 bot 的 ack 表情复用同一份, 两个 bot 的表情语义
-// 不该各说各话(#1855)。
 export {
   PROCESSING_REACTION_POOL,
   EXPRESSIVE_DONE_POOL,
@@ -99,14 +131,18 @@ export type {
   TelegramOutboundMediaKind,
 } from './telegram/index.js';
 export { TELEGRAM_OUTBOUND_MEDIA } from './telegram/index.js';
-export { TelegramApiError } from './telegram/api.js';
-export type { TelegramApiClient, TgChatMemberUpdated, TgMessage } from './telegram/api.js';
+export { createTelegramApiClient, TelegramApiError } from './telegram/api.js';
+export type {
+  TelegramApiClient,
+  TgChatMemberUpdated,
+  TgExternalReplyInfo,
+  TgMessage,
+  TgMessageOrigin,
+} from './telegram/api.js';
 export { TELEGRAM_DEFAULT_BEHAVIOR } from './telegram/index.js';
 export type { TelegramBehaviorConfig } from './telegram/index.js';
 export { TELEGRAM_PERSONAL_CAPABILITIES } from './telegram/presentationCapabilities.js';
 export type { TelegramDriverCapabilities } from './telegram/presentationCapabilities.js';
-// 运行中过程消息: 生命周期、单帧上限、渲染与失败判据 —— 官方 bot 的 msg.op 进度
-// 消息与个人 driver 同源(官方只实现 TelegramProgressDeps 的 msg.op 版)。
 export { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from './telegram/progressFrame.js';
 export {
   startTelegramProgressCarrier,
@@ -138,6 +174,26 @@ export type {
 } from './telegram/messageLifecycle.js';
 export { WecomIM, createWecomIM } from './wecom/index.js';
 export type { WecomConfigState, WecomIMOptions } from './wecom/index.js';
+export {
+  requestWecomAppRegistration,
+  pollWecomAppRegistration,
+  buildWecomQrPageUrl,
+  defaultWecomHttpGetJson,
+  wecomPlatformCode,
+} from './wecom/appRegistration.js';
+export type {
+  WecomAppRegistrationBeginResult,
+  WecomAppRegistrationPollResult,
+  WecomAppRegistrationSuccessResult,
+  WecomHttpGetJson,
+} from './wecom/appRegistration.js';
+export {
+  buildWecomTemplateCard,
+  parseWecomButtonKey,
+  stripMarkdownForWecomCard,
+  WECOM_CARD_MAX_BUTTONS,
+  WECOM_CARD_PAGE_SIZE,
+} from './wecom/cards.js';
 export {
   decodeWecomLane,
   encodeWecomGroupLane,
@@ -185,3 +241,5 @@ export type { BlueBubblesState, BlueBubblesStateStorage } from './bluebubbles/st
 export { LocalWebhookReceiver } from './localWebhook.js';
 
 export { applyBlueBubblesReceiptUpdate, type BlueBubblesReceiptUpdate } from './bluebubbles/state.js';
+
+export type { FileDeliveryPayload } from './feishu/fileDeliveryLedger.js';

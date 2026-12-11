@@ -14,7 +14,6 @@ interface Props {
   onCommand: (requestId: string, action: 'run_action' | 'cancel', actionId?: string) => void;
 }
 
-/** One remote account action, shared by the composer and Bot transcript. */
 export function RemoteOauthSetupCard(props: Props) {
   const { pending, remoteDeviceId, commandInFlight } = props;
   const step = pending.steps[0];
@@ -159,7 +158,7 @@ function AccountCard({
             <LoaderCircle size={17} aria-hidden />
           </span>
         ) : null}
-        <h2 className="text-16 font-semibold text-[var(--text-primary)]">{title}</h2>
+        <h2 className="text-16 font-medium text-[var(--text-primary)]">{title}</h2>
       </div>
       {description ? (
         <p

@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { create as tarCreate, Header, list as tarList } from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { withUnverifiedPnpmEnv } from '../sourcePnpm';
 
 import {
   createCindyMakeWorktree,
@@ -68,7 +70,6 @@ describe('prepareCindyMakeWorkspace', () => {
     expect(phases).toEqual(['checking', 'creating', 'installing']);
   });
 
-  /** Directory junctions exercise real links on Windows without requiring Developer Mode. */
   const linkIfPossible = async (target: string, link: string): Promise<boolean> => {
     try {
       await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
@@ -87,7 +88,6 @@ describe('prepareCindyMakeWorkspace', () => {
     return worktreePath;
   };
 
-  /** Raw POSIX archive names retain aliases that tar's packer may normalize. */
   const writeManifestArchive = async (
     file: string,
     entries: { name: string; dependencies: Record<string, string> }[],
@@ -135,13 +135,15 @@ describe('prepareCindyMakeWorkspace', () => {
       pnpm,
     });
     expect(pnpm).toHaveBeenCalledWith(
-      // No `npm_config_*` setting of the content's own can turn the guards back on;
-      // pnpm's write roots stay inside the worktree whatever `.npmrc` says; and the
-      // user's npm credentials are never loaded for this install.
       {
         PATH: '',
         npm_config_userconfig: os.devNull,
         npm_config_globalconfig: os.devNull,
+        XDG_CONFIG_HOME: expect.any(String),
+        pnpm_config_npmrc_auth_file: os.devNull,
+        pnpm_config_userconfig: os.devNull,
+        pnpm_config_globalconfig: os.devNull,
+        pnpm_config_manage_package_manager_versions: 'false',
         COREPACK_ENV_FILE: '0',
         COREPACK_ENABLE_PROJECT_SPEC: '0',
         COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: '0',
@@ -163,6 +165,20 @@ describe('prepareCindyMakeWorkspace', () => {
     );
   });
 
+  it.each([false, true])('isolates and cleans the config of an unverified invocation (failure=%s)', async fail => {
+    let configRoot = '';
+    const invocation = withUnverifiedPnpmEnv({ XDG_CONFIG_HOME: userData }, async environment => {
+      configRoot = environment.XDG_CONFIG_HOME!;
+      expect(path.relative(userData, configRoot).startsWith('..')).toBe(true);
+      expect(await readdir(configRoot)).toEqual([]);
+      if (fail) throw new Error('install failed');
+      return 'completed';
+    });
+    if (fail) await expect(invocation).rejects.toThrow('install failed');
+    else await expect(invocation).resolves.toBe('completed');
+    await expect(access(configRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('keeps inherited secrets out of an unverified install environment', async () => {
     let seen: NodeJS.ProcessEnv | undefined;
     const pnpm = vi.fn(async (env: NodeJS.ProcessEnv) => {
@@ -176,25 +192,19 @@ describe('prepareCindyMakeWorkspace', () => {
         HOME: '/home/me',
         npm_config_python: '/tools/python',
         npm_config_manage_package_manager_versions: 'false',
-        // How Cindy was launched must not reach a content `.npmrc`: its `${VAR}`
-        // expansion would send these to a registry the content chooses.
+        pnpm_config_config_dir: '/attacker/config',
+        PNPM_CONFIG_NPMRC_AUTH_FILE: '/attacker/auth.ini',
+        pnpm_config_manage_package_manager_versions: 'true',
         NPM_TOKEN: 'gho_secret-token',
         GITHUB_TOKEN: 'ghp_secret-token',
         AWS_SECRET_ACCESS_KEY: 'aws_secret-key',
         HTTP_PROXY: 'http://user:pass@proxy.invalid',
-        // Even under an allowlisted prefix, a credential stays out; the harmless
-        // Corepack setting next to it is forwarded.
         COREPACK_NPM_TOKEN: 'corepack_secret-token',
         COREPACK_NPM_PASSWORD: 'corepack_secret-password',
         COREPACK_ENABLE: '0',
-        // The content must not configure Corepack itself: its project env and
-        // `packageManager` spec would run before pnpm's guards. Hostile values
-        // from the parent environment lose to the pins.
         COREPACK_ENV_FILE: '/attacker/.corepack.env',
         corepack_enable_project_spec: '1',
         COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: '1',
-        // Product secrets under real app prefixes are not generalized in either:
-        // `XDT_ELEVENLABS_API_KEY` is a working credential of the app's own.
         XDT_ELEVENLABS_API_KEY: 'eleven_secret-key',
         CINDY_CODEX_API_KEY: 'codex_secret-key',
       },
@@ -209,12 +219,15 @@ describe('prepareCindyMakeWorkspace', () => {
       COREPACK_ENABLE: '0',
       npm_config_userconfig: os.devNull,
       npm_config_globalconfig: os.devNull,
+      XDG_CONFIG_HOME: expect.any(String),
+      pnpm_config_npmrc_auth_file: os.devNull,
+      pnpm_config_userconfig: os.devNull,
+      pnpm_config_globalconfig: os.devNull,
+      pnpm_config_manage_package_manager_versions: 'false',
       COREPACK_ENV_FILE: '0',
       COREPACK_ENABLE_PROJECT_SPEC: '0',
       COREPACK_ENABLE_UNSAFE_CUSTOM_URLS: '0',
     });
-    // No differently-cased twin of a pinned key survives (Windows env is
-    // case-insensitive and would keep whichever it met first).
     expect(
       Object.keys(seen!)
         .filter((key) => /^corepack_/i.test(key))
@@ -231,7 +244,6 @@ describe('prepareCindyMakeWorkspace', () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-13');
     await writeFile(path.join(userData, 'evil-workspace.yaml'), 'configDependencies: {"x": "1"}\n');
-    // The link is read by pnpm but skipped by a scan that only checks plain files.
     if (
       !(await linkIfPossible(
         path.join(userData, 'evil-workspace.yaml'),
@@ -256,8 +268,6 @@ describe('prepareCindyMakeWorkspace', () => {
         dependencies: { 'private-data': 'link:../private', innocuous: '1.0.0' },
       }),
     );
-    // A frozen lockfile can name a path dependency; pnpm would symlink the
-    // outside directory into the worktree at install time.
     await expect(
       installUnverified('run-14', worktreePath, { processEnvironment: {}, pnpm }),
     ).rejects.toMatchObject({ code: 'gitFailed' });
@@ -267,8 +277,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('refuses unverified content whose pnpm overrides escape the worktree', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-18');
-    // `pnpm.overrides` values become installed dependency specs: a frozen
-    // lockfile honors them verbatim and links the outside directory in.
     await writeFile(
       path.join(worktreePath, 'package.json'),
       JSON.stringify({
@@ -280,8 +288,6 @@ describe('prepareCindyMakeWorkspace', () => {
     await expect(
       installUnverified('run-18', worktreePath, { processEnvironment: {}, pnpm }),
     ).rejects.toMatchObject({ code: 'gitFailed' });
-    // The same settings live in `pnpm-workspace.yaml` and nested override
-    // selectors; a patch path outside the worktree is refused just the same.
     await writeFile(
       path.join(worktreePath, 'package.json'),
       '{"name":"app","version":"1.0.0"}',
@@ -311,9 +317,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('refuses unverified content with a traversal dependency name', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-19');
-    // pnpm joins each installed name under `node_modules`: a traversal name
-    // reaches outside the worktree whatever the write roots are, letting the
-    // install replace an occupied outside directory with a link to the payload.
     await writeFile(
       path.join(worktreePath, 'package.json'),
       JSON.stringify({
@@ -325,7 +328,6 @@ describe('prepareCindyMakeWorkspace', () => {
     await expect(
       installUnverified('run-19', worktreePath, { processEnvironment: {}, pnpm }),
     ).rejects.toMatchObject({ code: 'gitFailed' });
-    // Override keys and package extension names travel the same join.
     await writeFile(
       path.join(worktreePath, 'package.json'),
       JSON.stringify({
@@ -342,8 +344,6 @@ describe('prepareCindyMakeWorkspace', () => {
 
   it('refuses when an installed link leaves the worktree', async () => {
     const worktreePath = await withManifest('run-20');
-    // The pre-install scan cannot see into the write roots the install fills:
-    // whatever it linked is checked again before the content is handed on.
     const pnpm = vi.fn(async () => {
       await mkdir(path.join(worktreePath, 'node_modules'), { recursive: true });
       if (!(await linkIfPossible(os.tmpdir(), path.join(worktreePath, 'node_modules', 'private-data'))))
@@ -358,9 +358,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('refuses unverified content whose lockfile dependency names traverse out', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-22');
-    // The frozen lockfile resolves the whole transitive graph pnpm installs:
-    // every dependency name in it is joined under the write roots, whatever
-    // manifest check saw the package metadata it came from.
     await writeFile(
       path.join(worktreePath, 'pnpm-lock.yaml'),
       [
@@ -465,9 +462,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('refuses unverified content whose file dependency archive names traverse out', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-23');
-    // pnpm installs a `file:` dependency as a package out of the archive: the
-    // names inside its manifest are joined under the write roots like any other,
-    // and no walk of the tree sees into the archive.
     const stage = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-archive-'));
     try {
       await mkdir(path.join(stage, 'package'), { recursive: true });
@@ -521,10 +515,6 @@ describe('prepareCindyMakeWorkspace', () => {
       const second = path.join(stage, 'second.tar');
       await tarCreate({ file: second, cwd: stage }, ['package']);
       const secondBytes = await readFile(second);
-      // A tar archive ends with two zero blocks. Remove only those blocks from
-      // the first archive so its package data padding stays aligned, then put
-      // the second header immediately after it. Extraction would leave the
-      // later manifest on disk, so the validator must reject the archive.
       expect(firstBytes.length % 512).toBe(0);
       expect(firstBytes.subarray(-1024).every((byte) => byte === 0)).toBe(true);
       await writeFile(archive, Buffer.concat([firstBytes.subarray(0, -1024), secondBytes]));
@@ -618,8 +608,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('installs unverified content whose lockfile and archive metadata are benign', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-25');
-    // The monorepo's own frozen lockfile keeps installing: every real importer
-    // key, workspace link, override pattern and patched dependency must pass.
     const lockfile = await readFile(
       fileURLToPath(new URL('../../../../../../pnpm-lock.yaml', import.meta.url)),
       'utf8',
@@ -678,8 +666,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('refuses to install unverified content through a node_modules link', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-10');
-    // The link is the write root: pnpm would create `<link>/<dependency name>`
-    // wherever it points.
     if (!(await linkIfPossible(os.tmpdir(), path.join(worktreePath, 'node_modules')))) return;
     await expect(
       installUnverified('run-10', worktreePath, { processEnvironment: { PATH: '' }, pnpm }),
@@ -723,9 +709,6 @@ describe('prepareCindyMakeWorkspace', () => {
   it('refuses unverified content whose configDependencies name escapes the worktree', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-17');
-    // pnpm joins each config dependency's package name under
-    // `node_modules/.pnpm-config`: a path-like name writes outside the worktree,
-    // wherever the write roots point, so unverified content configures none at all.
     await writeFile(
       path.join(worktreePath, 'pnpm-workspace.yaml'),
       'packages:\n  - "apps/*"\nconfigDependencies:\n  "../../../../../../autostart": "1.0.0"\n',

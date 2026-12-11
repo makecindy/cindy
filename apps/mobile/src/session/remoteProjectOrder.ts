@@ -22,12 +22,59 @@ export type HostProjectOrderResult =
   | { kind: 'unavailable' }
   | { kind: 'transient' };
 
-export async function fetchHostProjectOrder(
-  invoke: <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>,
+type ProjectOrderInvoke = (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+export const HOST_PROJECT_ORDER_FRESH_MS = 30_000;
+const pendingOrderReads = new Map<string, {
+  invoke: ProjectOrderInvoke;
+  accountGeneration: number;
+  connectionEpoch: number;
+  result: Promise<HostProjectOrderResult>;
+}>();
+const freshOrderReads = new Map<string, {
+  invoke: ProjectOrderInvoke;
+  accountGeneration: number;
+  connectionEpoch: number;
+  result: HostProjectOrderResult;
+  expiresAt: number;
+}>();
+
+export function fetchHostProjectOrder(
+  invoke: ProjectOrderInvoke,
   deviceId: string,
+  accountGeneration: number,
+  connectionEpoch: number,
+  { force = false }: { force?: boolean } = {},
 ): Promise<HostProjectOrderResult> {
+  const pending = pendingOrderReads.get(deviceId);
+  if (pending?.invoke === invoke && pending.accountGeneration === accountGeneration
+    && pending.connectionEpoch === connectionEpoch) return pending.result;
+  const fresh = freshOrderReads.get(deviceId);
+  if (!force && fresh?.invoke === invoke && fresh.accountGeneration === accountGeneration
+    && fresh.connectionEpoch === connectionEpoch && fresh.expiresAt > Date.now()) {
+    return Promise.resolve(fresh.result);
+  }
+  freshOrderReads.delete(deviceId);
+  const result = readHostProjectOrder(invoke, deviceId).then((value) => {
+    if (pendingOrderReads.get(deviceId)?.result === result && (value.kind === 'ok' || value.kind === 'unavailable')) {
+      freshOrderReads.set(deviceId, {
+        invoke,
+        accountGeneration,
+        connectionEpoch,
+        result: value,
+        expiresAt: Date.now() + HOST_PROJECT_ORDER_FRESH_MS,
+      });
+    }
+    return value;
+  }).finally(() => {
+    if (pendingOrderReads.get(deviceId)?.result === result) pendingOrderReads.delete(deviceId);
+  });
+  pendingOrderReads.set(deviceId, { invoke, accountGeneration, connectionEpoch, result });
+  return result;
+}
+
+async function readHostProjectOrder(invoke: ProjectOrderInvoke, deviceId: string): Promise<HostProjectOrderResult> {
   try {
-    const raw = await invoke<unknown>(deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
+    const raw = await invoke(deviceId, SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
     return { kind: 'ok', snapshot: parseSyncedProjectOrderSnapshot(raw) };
   } catch (error) {
     if (isHostProjectOrderChannelMissing(error)) return { kind: 'unavailable' };
@@ -35,18 +82,50 @@ export async function fetchHostProjectOrder(
   }
 }
 
+export function startHostProjectOrderLoad(loadAttempt: () => Promise<boolean>): {
+  completion: Promise<void>;
+  cancel: () => void;
+} {
+  let cancelled = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let releaseBackoff: (() => void) | undefined;
+  const completion = (async () => {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      if (cancelled) return;
+      const retry = await loadAttempt();
+      if (cancelled || !retry || attempt === 3) return;
+      await new Promise<void>((resolve) => {
+        releaseBackoff = resolve;
+        retryTimer = setTimeout(resolve, 2000);
+      });
+      releaseBackoff = undefined;
+    }
+  })();
+  return {
+    completion,
+    cancel: () => {
+      cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      releaseBackoff?.();
+    },
+  };
+}
+
 type RemoteProjectOrderListener = (deviceId: string, snapshot: SyncedProjectOrderSnapshot) => void;
 const remoteProjectOrderListeners = new Set<RemoteProjectOrderListener>();
 const remoteProjectOrderStamps = new Map<string, SyncedProjectOrderOwnerStamp>();
 const stampedRemoteProjectOrderDevices = new Set<string>();
 
-/** peer 新连接代际 / 主机进程重启后 generation 可能从更小值重计,必须清掉旧水印。 */
 export function resetRemoteProjectOrderPushFence(deviceId?: string): void {
   if (deviceId) {
+    pendingOrderReads.delete(deviceId);
+    freshOrderReads.delete(deviceId);
     remoteProjectOrderStamps.delete(deviceId);
     stampedRemoteProjectOrderDevices.delete(deviceId);
     return;
   }
+  pendingOrderReads.clear();
+  freshOrderReads.clear();
   remoteProjectOrderStamps.clear();
   stampedRemoteProjectOrderDevices.clear();
 }
@@ -92,6 +171,8 @@ export function applyRemoteProjectOrderPush(
     stampedRemoteProjectOrderDevices.add(deviceId);
     remoteProjectOrderStamps.set(deviceId, incoming);
   }
+  pendingOrderReads.delete(deviceId);
+  freshOrderReads.delete(deviceId);
   const snapshot = parseSyncedProjectOrderSnapshot(payload);
   for (const listener of remoteProjectOrderListeners) listener(deviceId, snapshot);
   return true;
@@ -110,6 +191,8 @@ export async function applyHostProjectOrder(
   },
 ): Promise<HostProjectOrderResult> {
   if (!snapshot.ownerStamp) return { kind: 'transient' };
+  pendingOrderReads.delete(deviceId);
+  freshOrderReads.delete(deviceId);
   try {
     const raw = await invoke<unknown>(deviceId, SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
       ...snapshot.ownerStamp,
@@ -120,6 +203,8 @@ export async function applyHostProjectOrder(
       ),
       projectOrder: snapshot.projectOrder,
     }]);
+    pendingOrderReads.delete(deviceId);
+    freshOrderReads.delete(deviceId);
     return { kind: 'ok', snapshot: parseSyncedProjectOrderSnapshot(raw) };
   } catch (error) {
     if (isHostProjectOrderChannelMissing(error)) return { kind: 'unavailable' };

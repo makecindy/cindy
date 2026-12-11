@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { GhostOauthAccountManager } from '../../../desktop/src/main/cindy-brain/ghostOauthAccounts.js';
 import { GhostConnectionManager } from '../../../desktop/src/main/cindy-brain/ghostConnections.js';
+import { GhostSavedCredentialManager } from '../../../desktop/src/main/cindy-brain/ghostSavedCredentials.js';
 import { GhostSetupChangeBus } from '../../../desktop/src/main/cindy-brain/ghostSetupChangeBus.js';
 import { GhostSetupCoordinator } from '../../../desktop/src/main/cindy-brain/ghostSetupCoordinator.js';
 import { GhostSetupInteractionBridge } from '../../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
@@ -25,17 +26,15 @@ import { ConnectionTokenProvider, type IssuedConnectionToken } from '../../../de
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { hostOutbound } from '../outbound.mjs';
+import { heldCredentialError, holdCredentialFetch } from '../agent/held-credentials.js';
 
 export interface PluginAccountPorts {
   hasLogin(): boolean;
   post(service: 'oauthBrokerApiBaseUrl' | 'authApiBaseUrl', path: string, body: Record<string, unknown>): Promise<unknown>;
   endpoint(service: 'oauthBrokerApiBaseUrl'): string;
   openExternal(url: string): Promise<void>;
-  modelAccessReady(): boolean;
 }
 
-/** Owner-scoped assembly of the existing OAuth/setup services. The browser and
- * Node adapter never receive refresh tokens, OIDC tokens or raw setup values. */
 export function createHostPluginAuthorization(options: {
   owner: string;
   root(...parts: string[]): string;
@@ -49,8 +48,11 @@ export function createHostPluginAuthorization(options: {
   account: PluginAccountPorts;
   publish(channel: string, payload: unknown): void;
   signal: AbortSignal;
+  isProfileHeld?(): boolean;
 }) {
   const { owner, root, current, assertCurrent, getGhost, secret, identity, account } = options;
+  const held = () => options.isProfileHeld?.() === true;
+  const heldWhat = 'this plugin sign-in is not renewed';
   const log = createLogger('host-plugin-auth');
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const changes = new GhostSetupChangeBus(log);
@@ -68,19 +70,34 @@ export function createHostPluginAuthorization(options: {
       assertCurrent(); return task();
     });
   }
+  const approvedSource = (id: string, ghost: InstalledGhost | null) => ghost?.enabled && ghost.approval?.state === 'approved'
+    ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
+  const connectionSource = (id: string) => approvedSource(id, current() ? getGhost(id) : null);
+  const connectionSources = () => !current() ? [] : options.list().flatMap(installed => {
+    const instanceKey = installedGhostStoragePart(installed);
+    const source = connectionSource(instanceKey);
+    return source ? [source] : [];
+  });
+  const brokerPublicUrl = (path: string) => `${account.endpoint('oauthBrokerApiBaseUrl').replace(/\/+$/, '')}${path}`;
   const oauth = new GhostOauthAccountManager({
+    connectionSources, connectionSource,
     vault: { read: secret.readGhostSecret, readStrict: secret.readGhostSecretStrict,
-      store: secret.storeGhostSecret, remove: secret.removeGhostSecret },
-    fetchImpl: (url, init) => hostOutbound.outboundFetch(url, { ...init,
-      signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), options.signal]) }),
+      store: (...args) => (held() ? false : secret.storeGhostSecret(...args)),
+      remove: (...args) => { if (!held()) secret.removeGhostSecret(...args); } },
+    fetchImpl: holdCredentialFetch((url: Parameters<typeof fetch>[0], init?: RequestInit) => hostOutbound.outboundFetch(url, { ...init,
+      signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), options.signal]) }), held, heldWhat),
     fetchAvatarHop: (url, init) => hostOutbound.guardedOutboundFetch(url, { ...init, credentials: 'omit',
       signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), options.signal]) }, assertCurrent),
     openExternal: url => { assertCurrent(); return account.openExternal(url); },
     broker: createGhostOauthBrokerClient({
       hasLoginToken: account.hasLogin,
-      apiPost: (path, body) => { assertCurrent(); return account.post('oauthBrokerApiBaseUrl', path, body); }, logger: log,
+      apiPost: (path, body) => {
+        assertCurrent();
+        if (held()) throw heldCredentialError(heldWhat);
+        return account.post('oauthBrokerApiBaseUrl', path, body);
+      }, logger: log,
     }),
-    resolveBrokerPublicUrl: path => `${account.endpoint('oauthBrokerApiBaseUrl').replace(/\/+$/, '')}${path}`,
+    resolveBrokerPublicUrl: brokerPublicUrl,
     captureConnectTarget: target,
     isConnectTargetCurrent: (id, key, decl, expected) => {
       if (!current() || (expected !== undefined && (target(id) === null || target(id) !== expected))) return false;
@@ -92,8 +109,31 @@ export function createHostPluginAuthorization(options: {
     onAccountConnected: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey),
     onAccountStatusChanged: ({ ghostId, secretKey }) => changed(ghostId, 'oauth', secretKey), logger: log,
   });
+  const oauthReadOnly = (roster: {
+    lookup(id: string): InstalledGhost | null;
+    readFacts<T>(run: () => T): T;
+  }, sources?: () => ReturnType<typeof connectionSources>) => {
+    const { lookup } = roster;
+    const refused = () => { throw new Error('Read-only OAuth view'); };
+    const view = new GhostOauthAccountManager({
+      connectionSources: sources,
+      connectionSource: id => approvedSource(id, current() ? lookup(id) : null),
+      vault: { read: secret.readGhostSecret, store: () => false, remove: () => {} },
+      fetchImpl: refused as unknown as typeof fetch,
+      openExternal: refused,
+      resolveBrokerPublicUrl: brokerPublicUrl,
+      isTokenBrokerAuthorized: (id, brokerSlug) => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup, brokerSlug)),
+      logger: log,
+    });
+    return {
+      listReusableAccounts: view.listReusableAccounts.bind(view),
+      listAccounts: (id: string, key: string, decl?: Parameters<typeof view.listAccounts>[2]) => view.listAccounts(id, key, decl),
+      clientConfigured: (id: string, key: string, decl?: Parameters<typeof view.clientConfigured>[2]) => view.clientConfigured(id, key, decl),
+    };
+  };
   const connections = new GhostConnectionManager({ vault: {
     read: secret.readGhostSecret, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
+    revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });
   const connectionTokens = new ConnectionTokenProvider({ issue: async audience => {
@@ -106,9 +146,8 @@ export function createHostPluginAuthorization(options: {
     assertCurrent(); const ghost = getGhost(id);
     if (!ghost) throw new Error('PLUGIN_SETUP_UNAVAILABLE');
     const storeId = installedGhostStoragePart(ghost);
-    return assessPluginSetup({ translate: i18n.t, manifest: ghost.manifest, probes: pluginSetupProbes(stores, storeId, ghost.manifest),
+    return assessPluginSetup({ manifest: ghost.manifest, probes: pluginSetupProbes(stores, storeId, ghost.manifest),
       revision: changes.currentRevision(storeId),
-      clientConfigReady: key => key === 'model-provider' && account.modelAccessReady(),
       reauthSuggestion: () => pluginOauthReauthSuggestion(oauth, storeId, ghost.manifest),
     });
   };
@@ -153,15 +192,47 @@ export function createHostPluginAuthorization(options: {
     executeInlineAction: async args => {
       assertCurrent();
       return executeGhostSetupInlineSubmission({ translate: i18n.t, getAssessment: assess,
-        getManifest: id => getGhost(id)?.manifest ?? null, storeSecret: secret.storeGhostSecret,
+        getManifest: id => getGhost(id)?.manifest ?? null,
+        storeSecret: (...secretArgs) => (held() ? false : secret.storeGhostSecret(...secretArgs)),
         emitChange: (id, key) => changed(id, 'secret', key), logger: log }, args);
     },
     timeoutMessage: () => i18n.t('newChat.pluginSetup.timeout'),
     cancelledMessage: () => i18n.t('newChat.pluginSetup.cancelled'), logger: log,
   });
+  let savedCredentials: GhostSavedCredentialManager | undefined;
+  function savedCredentialManager(): GhostSavedCredentialManager {
+    return savedCredentials ??= new GhostSavedCredentialManager({
+      vault: { read: secret.readGhostSecret, readStrict: secret.readGhostSecretStrict,
+        store: secret.storeGhostSecret, remove: secret.removeGhostSecret },
+      connections, connectionSources, connectionSource, captureTarget: target,
+      withMutationLock,
+    });
+  }
   return {
-    oauth, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    reuseViews(roster: Parameters<typeof oauthReadOnly>[0], ids: string[]) {
+      const source = (id: string) => approvedSource(id, roster.lookup(id));
+      const sources = () => ids.flatMap(id => source(id) ?? []);
+      const refused = (): never => { throw new Error('Read-only credential view'); };
+      const vault = { read: secret.readGhostSecret, store: refused, remove: refused };
+      const saved = new GhostSavedCredentialManager({ vault, connectionSource: source, connectionSources: sources,
+        connections: new GhostConnectionManager({ vault: { ...vault, readTail: () => null } }),
+        captureTarget: refused, withMutationLock: refused,
+      });
+      return { saved, oauth: oauthReadOnly(roster, sources) };
+    },
     changed,
+    resolveSavedCredential(id: string, key: string) {
+      return savedCredentialManager().resolve(id, key);
+    },
+    async cleanupSourceReferences(from: string, check?: () => void, to: string | null = null) {
+      await withMutationLock(from, () => check?.());
+      check?.();
+      const targets = secret.listGhostAccountReferenceKeys(options.list().map(installedGhostStoragePart));
+      await savedCredentialManager().relocateSourceReferences(from, to, targets);
+      check?.();
+      await oauth.relocateSourceReferences(from, to, targets);
+    },
     bindConnection(args: { ghostId: string; actionId: string; onCommitted(): void }) {
       const ghost = getGhost(args.ghostId); if (!ghost) return null;
       const id = installedGhostStoragePart(ghost);

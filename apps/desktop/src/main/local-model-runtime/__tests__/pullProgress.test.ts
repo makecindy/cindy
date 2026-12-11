@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyOllamaPullEvent, createPullSpeedTracker } from '../pullProgress.js';
+import {
+  applyOllamaPullEvent,
+  createPullDownloadTracker,
+  createPullSpeedTracker,
+} from '../pullProgress.js';
+import type { LocalModelPullProgress } from '../../../shared/localModelRuntime.js';
 
 describe('applyOllamaPullEvent', () => {
   it('sums layered blob progress into one percent', () => {
@@ -119,5 +124,53 @@ describe('applyOllamaPullEvent', () => {
       speed,
     );
     expect(next.bytesPerSecond).toBe(2_500_000);
+  });
+});
+
+describe('createPullDownloadTracker', () => {
+  const snap = (patch: Partial<LocalModelPullProgress>): LocalModelPullProgress => ({
+    name: 'qwen3.8:27b',
+    status: 'downloading',
+    phase: 'downloading',
+    done: false,
+    ...patch,
+  });
+
+  it('never claims 100% before the pull succeeds, even when a later layer appears', () => {
+    const track = createPullDownloadTracker(() => 0);
+    expect(track(snap({ phase: 'manifest' })).download).toMatchObject({ phase: 'preparing' });
+    const first = track(snap({ completed: 80, total: 100, percent: 80, bytesPerSecond: 10 }));
+    expect(first.download).toMatchObject({ phase: 'downloading', percent: 80, etaSeconds: 2 });
+    const layerDone = track(snap({ completed: 100, total: 100, percent: 100, bytesPerSecond: 10 }));
+    expect(layerDone.download?.percent).toBeLessThan(100);
+    const grown = track(snap({ completed: 120, total: 400, percent: 30, bytesPerSecond: 10 }));
+    expect(grown.download).toMatchObject({ loaded: 120, total: 400, percent: 30, etaSeconds: 28 });
+    expect(grown.percent).toBe(30);
+    expect(track(snap({ phase: 'success', done: true })).download?.percent).toBe(100);
+  });
+
+  it.each([
+    ['paused', 'paused'],
+    ['cancelled', 'cancelled'],
+    ['error', 'failed'],
+  ] as const)('marks a %s pull without dropping its bytes', (phase, shown) => {
+    const track = createPullDownloadTracker(() => 0);
+    track(snap({ completed: 50, total: 100, percent: 50, bytesPerSecond: 10 }));
+    expect(track(snap({ phase, done: true })).download).toMatchObject({
+      phase: shown,
+      loaded: 50,
+      speedBps: 0,
+      etaSeconds: null,
+    });
+  });
+
+  it('fills the bar when the pull succeeds', () => {
+    const track = createPullDownloadTracker(() => 0);
+    track(snap({ completed: 50, total: 100, percent: 50 }));
+    expect(track(snap({ phase: 'success', percent: 100, done: true })).download).toMatchObject({
+      phase: 'completed',
+      loaded: 100,
+      percent: 100,
+    });
   });
 });

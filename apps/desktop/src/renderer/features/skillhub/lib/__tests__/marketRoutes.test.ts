@@ -198,7 +198,35 @@ describe('market management copy and errors', () => {
       'skill hub PATCH /api/s2s/v1/skills/lark-calendar returned 404',
       'HUB_404',
       i18n.t,
-    )).toBe('Hub management API is not ready. Please try again later');
+    )).toBe('Hub management API is not ready. Try again later.');
+  });
+
+  it('explains client-mode refusals in localized copy', () => {
+    expect(marketActionErrorKey(
+      'Client mode does not support deleting published Skills yet',
+      'UNSUPPORTED_CAPABILITY',
+    )).toBe('skillhub.marketErrors.unsupportedCapability');
+    expect(marketActionErrorMessage(
+      'Client mode does not support deleting published Skills yet',
+      'UNSUPPORTED_CAPABILITY',
+      i18n.t,
+    )).toBe('This action is not available while connected to this computer.');
+  });
+
+  it('explains an unconfirmed Host result in localized copy', () => {
+    expect(marketActionErrorKey(
+      'The deletion result is unknown; refresh the market before retrying',
+      'REMOTE_RESULT_UNKNOWN',
+    )).toBe('skillhub.marketErrors.resultUnknown');
+    expect(marketActionErrorKey(
+      'The Host took the request; its answer never arrived',
+      'RESULT_UNKNOWN',
+    )).toBe('skillhub.marketErrors.resultUnknown');
+    expect(marketActionErrorMessage(
+      'The deletion result is unknown; refresh the market before retrying',
+      'REMOTE_RESULT_UNKNOWN',
+      i18n.t,
+    )).toBe('The result is unconfirmed. Refresh to check again before retrying.');
   });
 
   it('does not hide real authorization failures behind missing endpoint copy', () => {

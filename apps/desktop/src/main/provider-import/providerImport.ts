@@ -1,11 +1,3 @@
-/**
- * Provider imports from deep links and local JSON files.
- *
- * External input may contain credentials, so it is converted immediately into a
- * short-lived Main-process draft. Only the opaque import id and redacted previews
- * are ever sent through Electron IPC to the Renderer.
- */
-
 import { createHash, randomUUID } from 'node:crypto';
 import { validateHeaderName, validateHeaderValue } from 'node:http';
 import {
@@ -119,6 +111,7 @@ type DraftRecord = {
     reload: () => Promise<LocalSourceEntry | undefined>;
     issue?: LocalProviderIssue;
     completed?: string;
+    needsDestinationConsent?: boolean;
   };
 };
 
@@ -225,7 +218,6 @@ function assertHttpHeaderValue(value: string, label: string): void {
   try {
     validateHeaderValue('X-Provider-Import', value);
   } catch {
-    // Validator errors must never expose imported credential values.
     fail(`${label} contains an invalid HTTP header value`);
   }
 }
@@ -297,7 +289,6 @@ function parseModel(value: unknown, label: string): ProviderRuntimeModelConfig {
       fail(`${label}.${field} must be a boolean`);
     }
   }
-  // A link selects a model, not compatibility engines. Explicit off remains off.
   if (model.defaultEnabled === false) result.defaultEnabled = false;
   if (typeof model.supportsImageInput === 'boolean')
     result.supportsImageInput = model.supportsImageInput;
@@ -338,7 +329,6 @@ type ParsedEndpoint = {
   apiKey?: string;
 };
 
-/** Discovery uses catalog-sized limits, independently of the compact deep-link payload. */
 export function assertProviderImportModels(
   models: readonly { id: string; name: string; contextWindow?: number }[],
 ): void {
@@ -636,9 +626,6 @@ function parsePayload(value: unknown, maxModels: number): ProviderImportDraft {
   ) {
     fail('endpoint credentials are only supported with API-key authentication');
   }
-  // OAuth model discovery sends the access token to this URL. A deep link is untrusted input,
-  // so it must not be able to nominate an unrelated collector host. This restriction applies
-  // at the external import boundary and does not change existing manually-authored providers.
   if (auth?.method === 'oauth' && auth.oauth?.modelsDiscoveryUrl) {
     const discoveryOrigin = new URL(auth.oauth.modelsDiscoveryUrl).origin;
     if (!endpoints.some((endpoint) => new URL(endpoint.baseUrl).origin === discoveryOrigin)) {
@@ -647,9 +634,6 @@ function parsePayload(value: unknown, maxModels: number): ProviderImportDraft {
   }
   const candidates = new Map<AgentKind, ParsedEndpoint[]>();
   for (const endpoint of endpoints) {
-    // Generic OAuth credentials are held by Cindy's OAuth runner and Pi does not consume them.
-    // Keep the compact vendor format useful by omitting Pi from implicit defaults; an explicit
-    // Pi target remains an error so a vendor cannot accidentally advertise an unusable runtime.
     const targets =
       endpoint.targets ??
       defaultTargets(endpoint.protocol).filter(
@@ -693,7 +677,6 @@ function parsePayload(value: unknown, maxModels: number): ProviderImportDraft {
     const key = selected.apiKey ?? sharedApiKey;
     if (auth?.method === 'apiKey' && key) keys[agent] = key;
   }
-  // A vendor slug is a naming hint, never the identity of an existing local account.
   return {
     kind: 'custom',
     config: { id: `${id.slice(0, 24)}-${randomUUID().slice(0, 8)}`, name, auth, runtimes },
@@ -718,7 +701,6 @@ function pruneExpired(now = Date.now()): void {
     if (!record.confirming && record.expiresAt <= now) drafts.delete(id);
 }
 
-/** Both transports use the same validation, ownership, preview and confirmation lifecycle. */
 function createDraft(value: unknown, maxModels: number, scope?: ProviderImportScope): string {
   const draft = parsePayload(value, maxModels);
   if (draft.kind === 'custom' && draft.config.auth?.method === 'oauth') {
@@ -743,7 +725,6 @@ function createDraft(value: unknown, maxModels: number, scope?: ProviderImportSc
   return importId;
 }
 
-/** Main-only: the file contains a v1 payload, never a URL or renderer-provided path. */
 export function createProviderImportDraftFromFile(
   bytes: Buffer,
   scope: ProviderImportScope,
@@ -756,11 +737,9 @@ function decodeProviderImportFile(bytes: Buffer): unknown {
     fail('provider import file exceeds the size limit');
   const decoded = bytes.toString('utf8');
   if (!Buffer.from(decoded, 'utf8').equals(bytes)) fail('provider import file is not UTF-8');
-  // UTF-8 BOMs are common in files saved by Windows editors.
   return JSON.parse(decoded.replace(/^\uFEFF/, ''));
 }
 
-/** Validate the whole batch before exposing any drafts; rollback only in-memory drafts on failure. */
 export function createProviderImportDraftsFromFile(
   bytes: Buffer,
   scope: ProviderImportScope,
@@ -801,7 +780,6 @@ export function createProviderImportDraftsFromFile(
   }
 }
 
-/** Parse the exact `provider/import` path and create a short-lived secret-bearing draft. */
 export function createProviderImportDraftFromRest(rest: string): string | null {
   if (!rest.startsWith('provider/')) return null;
   if (rest.length > MAX_URL_LENGTH || rest.includes('#')) return null;
@@ -832,7 +810,6 @@ function normalizedUrl(value: string): string {
   }
 }
 
-/** Only credentials for the same explicitly selected destinations may be replaced. */
 export function importKeysForCurrentConfig(
   draft: ProviderImportDraft,
   current: CustomProviderConfig,
@@ -915,7 +892,6 @@ function resolveDraft(
   return { action: 'create', providerId: draft.config.id };
 }
 
-/** Resolve public catalog IDs locally once, then freeze exactly what the user reviews. */
 function materializePreset(record: DraftRecord, presets: readonly ProviderPreset[]): void {
   const draft = record.draft;
   if (draft.kind !== 'custom' || !draft.presetId) return;
@@ -1038,7 +1014,7 @@ export function beginProviderImportConfirm(
   scope: ProviderImportScope,
   providers: readonly ProviderView[],
   target?: unknown,
-): { draft: ProviderImportDraft; resolution: ProviderImportResolution } {
+): { draft: ProviderImportDraft; resolution: ProviderImportResolution; destinationToConfirm?: string } {
   const record = requireRecord(importId);
   if (record.scope && !sameScope(record.scope, scope)) fail('the active account changed');
   if (!record.scope || !record.resolution) fail('preview this import again before confirming');
@@ -1047,7 +1023,10 @@ export function beginProviderImportConfirm(
   if (JSON.stringify(latest) !== JSON.stringify(record.resolution))
     fail('provider list changed; preview the import again');
   record.confirming = true;
-  return { draft: record.draft, resolution: latest };
+  const destinationToConfirm = record.local?.needsDestinationConsent
+    ? new URL(record.local.entry.endpoints[0].baseUrl).href
+    : undefined;
+  return { draft: record.draft, resolution: latest, destinationToConfirm };
 }
 
 export function finishProviderImportConfirm(importId: string, succeeded: boolean): void {
@@ -1067,12 +1046,10 @@ export function cancelProviderImport(importId: unknown): void {
   if (typeof importId === 'string' && !drafts.get(importId)?.confirming) drafts.delete(importId);
 }
 
-/** Test-only reset for deterministic isolation. */
 export function clearProviderImportDraftsForTest(): void {
   drafts.clear();
 }
 
-/** Stable Main-only comparison. Neither this material nor its digest crosses IPC. */
 export function localEntryVersion(entry: LocalSourceEntry): string {
   return createHash('sha256')
     .update(JSON.stringify(canonical(entry)))
@@ -1135,7 +1112,6 @@ function rebuildLocalDraft(record: DraftRecord): void {
     local.issue = 'invalid';
   }
 }
-/** Shares the existing quota, expiry, owner and confirmation store. */
 export function createLocalProviderImport(
   source: LocalProviderSource,
   entry: LocalSourceEntry,
@@ -1163,7 +1139,10 @@ export function createLocalProviderImport(
 export function isLocalProviderImport(id: unknown): boolean {
   return typeof id === 'string' && !!drafts.get(id)?.local;
 }
-/** Main-only access for comparing with owner-scoped persisted credentials. */
+export function needsLocalProviderDestinationConsent(id: unknown): boolean {
+  const local = typeof id === 'string' ? drafts.get(id)?.local : undefined;
+  return local?.needsDestinationConsent === true && !local.completed;
+}
 export function localProviderImportDraft(
   id: string,
   scope: ProviderImportScope,
@@ -1194,7 +1173,6 @@ export function localProviderImportItem(
 ): LocalProviderImportItem {
   const record = localRecord(id, scope),
     local = record.local!;
-  // Malformed URL text may itself contain a secret. Never show query/userinfo fragments.
   const safeUrl = (raw: string): string => {
     try {
       const u = new URL(raw);
@@ -1233,20 +1211,19 @@ export function editLocalProviderImport(
   const name = boundedString(edit.name, 'name', 60);
   if (!Array.isArray(edit.endpoints) || edit.endpoints.length !== local.entry.endpoints.length)
     fail('invalid local endpoints');
+  let needsDestinationConsent = false;
   const endpoints = edit.endpoints.map((raw, i) => {
     const e = object(raw, 'endpoint');
     exactFields(e, ['baseUrl', 'protocol', 'apiKey'], 'endpoint');
     const baseUrl = httpUrl(e.baseUrl, 'baseUrl', false, true);
     if (!PROTOCOLS.includes(e.protocol as ProviderWireProtocol)) fail('invalid protocol');
     const prior = local.entry.endpoints[i];
-    // Exact destination/protocol edits release old credentials and discovery destination.
     let same = false;
     try {
       same =
         new URL(baseUrl).toString() === new URL(prior.baseUrl).toString() &&
         e.protocol === prior.protocol;
     } catch {
-      /* missing source URL */
     }
     const { apiKey: oldKey, headers, modelsUrl, requestPath, ...rest } = prior;
     const ordinaryHeaders = Object.fromEntries(
@@ -1263,6 +1240,18 @@ export function editLocalProviderImport(
     const authHeaders = Object.entries(headers ?? {}).filter(([k]) =>
       /^(authorization|x-api-key|api-key|x-goog-api-key)$/i.test(k),
     );
+    const completingClaudeHeaderAuth =
+      local.source === 'claude-code' &&
+      prior.baseUrl === '' &&
+      !oldKey &&
+      e.protocol === prior.protocol &&
+      authHeaders.some(([, value]) => !!value);
+    const retainsUnboundHeaders = completingClaudeHeaderAuth && replacement === undefined;
+    needsDestinationConsent ||=
+      retainsUnboundHeaders ||
+      (same &&
+        local.needsDestinationConsent === true &&
+        (replacement === undefined || Object.keys(ordinaryHeaders).length > 0));
     const headerAuth =
       !oldKey &&
       e.protocol === prior.protocol &&
@@ -1286,6 +1275,7 @@ export function editLocalProviderImport(
       baseUrl,
       protocol: e.protocol as ProviderWireProtocol,
       ...(same ? { apiKey: oldKey, headers, modelsUrl, requestPath } : {}),
+      ...(retainsUnboundHeaders ? { headers } : {}),
       ...(replacement !== undefined
         ? {
             apiKey: headerAuth ? undefined : replacement || undefined,
@@ -1294,6 +1284,7 @@ export function editLocalProviderImport(
         : {}),
     };
   });
+  local.needsDestinationConsent = needsDestinationConsent;
   local.entry = { ...local.entry, name, endpoints };
   rebuildLocalDraft(record);
   return localProviderImportItem(id as string, scope);
@@ -1301,14 +1292,16 @@ export function editLocalProviderImport(
 export async function checkLocalProviderImportSource(
   id: unknown,
   scope: ProviderImportScope,
+  confirming = false,
 ): Promise<string | undefined> {
   if (!isLocalProviderImport(id)) return;
   const record = localRecord(id, scope),
     local = record.local!;
-  if (record.confirming) fail('local confirmation is running');
+  if (record.confirming !== confirming) fail('local confirmation state changed');
   if (local.completed) return local.completed;
   const current = await local.reload();
   localRecord(id, scope);
+  if (record.expiresAt <= Date.now()) fail('local import expired');
   if (!current || localEntryVersion(current) !== local.original) {
     local.issue = 'changed';
     record.resolution = undefined;
@@ -1316,7 +1309,6 @@ export async function checkLocalProviderImportSource(
   }
   if (local.issue) fail('local import requires input');
 }
-/** Ignore discovered models only when the source supplied no explicit model selection. */
 export function equivalentLocalProvider(
   draft: ProviderImportDraft,
   config: CustomProviderConfig,

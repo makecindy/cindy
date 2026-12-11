@@ -61,8 +61,6 @@ vi.mock('@/lib/makerTransport', () => ({
   aroundMessagesByClientIdFor: vi.fn(async () => []),
   dismissErrorMessageFor: vi.fn(async () => undefined),
   isRemoteSession: vi.fn(() => false),
-  // useSessionEstimatedValue 的历史初值入口:本套测试全部按本机会话走,直接委托给
-  // 下方 messageService mock(既有用例继续用它驱动/断言调用次数)。
   estimatedSessionValueFor: vi.fn(async (sessionId: string) =>
     (await import('@/lib/messageService')).estimatedSessionValue(sessionId),
   ),
@@ -269,8 +267,8 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     );
     expect(panelSource).toContain('viewVisible={viewVisible}');
     expect(panelSource).toContain('chatRealtime={chatRealtime}');
-    expect(sessionViewSource).toContain(
-      'useCCAgentChat(sessionId, handleTitleUpdate, { chatRealtime })',
+    expect(sessionViewSource).toMatch(
+      /useCCAgentChat\(confirmedSessionId, handleTitleUpdate, \{\s*chatRealtime,/,
     );
     expect(sessionViewSource).toContain('key={sessionId}');
     expect(messageStreamSource).toContain('if (isNearBottomRef.current) {');
@@ -493,6 +491,48 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     });
 
     expect(screen.getByTestId('estimated-value').textContent).toBe('5.79');
+  });
+
+  it('removes a committed deletion from the value even if a pending history read still includes it', async () => {
+    const sessionId = sid('deleted-estimate');
+    sessionIds.push(sessionId);
+    window.electronAPI = {} as typeof window.electronAPI;
+    let resolveHistory!: (value: EstimatedValueSnapshot) => void;
+    vi.mocked(messageService.estimatedSessionValue).mockReturnValueOnce(
+      new Promise((resolve) => { resolveHistory = resolve; }),
+    );
+
+    const oldest = assistantCostMessage('oldest', 9);
+    const latest = assistantCostMessage('latest', 1);
+    function Wrapper({ children }: { children: React.ReactNode }) {
+      return (
+        <ChatDisplaySnapshotProvider
+          value={displaySnapshot(sessionId, [oldest, latest], {
+            chatRealtime: true,
+            hasMoreMessages: true,
+          })}
+        >
+          {children}
+        </ChatDisplaySnapshotProvider>
+      );
+    }
+
+    const { result } = renderHook(() => useSessionEstimatedValue(sessionId, true), { wrapper: Wrapper });
+    expect(result.current?.amount).toBe(10);
+
+    act(() => makerChatStore.removeMessagesByClientIds(sessionId, ['oldest']));
+    expect(result.current?.amount).toBe(1);
+
+    await act(async () => resolveHistory({
+      totalValueUsd: 19,
+      entries: [
+        { clientId: 'paged-out', money: usdEstimate(10) },
+        { clientId: 'oldest', money: usdEstimate(9) },
+      ],
+    }));
+
+    expect(result.current?.amount).toBe(11);
+    expect(messageService.estimatedSessionValue).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply cleared or stale async estimated-value entries across display providers', async () => {

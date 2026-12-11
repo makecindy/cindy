@@ -30,12 +30,6 @@ async function directoryUnchanged(directory: string, before: DirectorySnapshot):
     && before.entries.every((entry, index) => entry === after.entries[index]);
 }
 
-/**
- * Detached runners can outlive both the parent task and the owning Main process.
- * Keep every durable generation, including terminal or stale ones: its status is
- * not proof that all children stopped, and resume reuses the recorded cwd.
- * This is an on-demand, read-only view; it never controls Pi processes.
- */
 export async function readPiSubagentWorktreeReferences(): Promise<ReadonlyMap<string, readonly string[]> | null> {
   try {
     const agentHome = path.join(getUserDataDir(), 'pi-agent-home');
@@ -55,19 +49,10 @@ export async function readPiSubagentWorktreeReferences(): Promise<ReadonlyMap<st
       if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
       ancestorStats.set(directory, stat);
     }
-    // Once the root exists, any subsequent ENOENT is a changed view, not absence.
     const rootSnapshot = await readDirectory(root);
     const references = new Map<string, readonly string[]>();
     for (const sessionId of rootSnapshot.entries) {
       if (piSubagentLaunchFenceArtifact(sessionId)) {
-        // The Host's own launch fence — and the staging file a crash can leave
-        // between its write and the rename — sits in this root beside the
-        // session directories. As a plain file it is not a session and holds no
-        // reference, so it is skipped rather than failing the whole read: that
-        // failure is what kept every recycle on a machine with one leftover
-        // staging file waiting on "still referenced" for good. Anything else
-        // wearing that name is not something the fence machinery writes, and
-        // stays fail-closed like any other suspicious entry.
         const stat = await fs.lstat(path.join(root, sessionId));
         if (stat.isSymbolicLink() || !stat.isFile()) return null;
         continue;
@@ -106,7 +91,6 @@ export async function readPiSubagentWorktreeReferences(): Promise<ReadonlyMap<st
     }
     return references;
   } catch {
-    // Configs can contain user content. Do not log parse errors or their excerpts.
     log.warn('PI Subagent worktree references are unreadable; preserving');
     return null;
   }

@@ -1,11 +1,3 @@
-/**
- * Hooks for git-review read state.
- *
- * Refresh triggers are explicit refresh, window focus, and the current Agent
- * turn ending. Ordinary stream updates must not repeatedly reload the whole
- * Review tree while the Agent is still working.
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { createLogger } from '@/lib/logger';
@@ -30,13 +22,6 @@ const reviewLoadCache = new LruCache<string, unknown>(20);
 
 type ReviewTurnActivityStore = Pick<typeof makerChatStore, 'getRunningSnapshot' | 'subscribe'>;
 
-/**
- * Subscribe to the current session's running -> stopped edge.
- *
- * The session store also publishes text, tool, usage, and other stream updates.
- * Reloading the full Git diff for every quiet gap between those updates can
- * rebuild thousands of Review nodes several times during one Agent turn.
- */
 export function subscribeReviewRefreshOnTurnEnd(
   sessionId: string,
   callbacks: {
@@ -62,7 +47,6 @@ interface LoadState<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
-  /** IPC error code (e.g. 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'); null when error is absent or not an IPC error. */
   errorCode: string | null;
   refresh: () => void;
   setData: (data: T) => void;
@@ -117,12 +101,12 @@ function useGitReviewLoad<T>(
     cacheKey?: string | null;
     preserveWhenDisabled?: boolean;
     scopeKey?: string | null;
+    enabled?: boolean;
   } = {},
 ): LoadState<T> {
   const cacheKey = options.cacheKey ?? null;
   const preserveWhenDisabled = options.preserveWhenDisabled ?? false;
-  // scope = 数据归属的会话/设备身份(`<deviceId|local>:<sessionId>`)。cacheKey 还编码
-  // oid / baseRef / whitespace 等查询参数,粒度比 scope 细。
+  const enabled = options.enabled ?? true;
   const scopeKey = options.scopeKey ?? cacheKey;
   const [data, setDataState] = useState<T | null>(() => {
     const cached = cacheKey ? (reviewLoadCache.get(cacheKey) as T | undefined) : undefined;
@@ -132,15 +116,6 @@ function useGitReviewLoad<T>(
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const requestRef = useRef(0);
-  // 渲染期 keyed reset(React "derived state during render"),不等 useEffect——effect
-  // 跑在 paint 之后,切换的第一帧会把上一个 key 的旧审查结果画给新会话(review P1):
-  //  - 新 key 有缓存 → 当帧采纳缓存;
-  //  - scope(会话/设备)变了且无缓存 → 当帧清空 fail closed,绝不把 A 会话的 diff
-  //    画给 B 会话;
-  //  - 同 scope 内换 key(切 commit / baseRef / whitespace)且无缓存 → 保留旧数据,
-  //    由 loading 态覆盖(既有 cache continuity 契约,见 useReviewGitState.test)。
-  // preserveWhenDisabled 仅保护「scope 变 null 的禁用窗口」(commit/branch diff 视图
-  // 暂时失焦),非空 scope 之间的切换一律重置。
   const [paintedScopeKey, setPaintedScopeKey] = useState(scopeKey);
   const [paintedCacheKey, setPaintedCacheKey] = useState(cacheKey);
   if (paintedScopeKey !== scopeKey || paintedCacheKey !== cacheKey) {
@@ -149,8 +124,6 @@ function useGitReviewLoad<T>(
     setPaintedCacheKey(cacheKey);
     const cached = cacheKey ? (reviewLoadCache.get(cacheKey) as T | undefined) : undefined;
     if (scopeChanged) {
-      // 立即让旧 scope 的在途请求失效；不能等新 scope 的 load effect，旧请求可能
-      // 在 render 与 effect 之间完成并把 A 会话数据写回 B 会话。
       requestRef.current += 1;
       setLoading(false);
     }
@@ -170,7 +143,10 @@ function useGitReviewLoad<T>(
     [cacheKey],
   );
 
+  const pendingDebouncedRefreshRef = useRef(false);
+
   const load = useCallback(() => {
+    pendingDebouncedRefreshRef.current = false;
     if (!sessionId) {
       requestRef.current += 1;
       if (!preserveWhenDisabled) setDataState(null);
@@ -201,24 +177,77 @@ function useGitReviewLoad<T>(
       });
   }, [sessionId, fetch, logLabel, preserveWhenDisabled, setData]);
   const debouncedLoad = useDebouncedCallback(load, REFRESH_DEBOUNCE_MS);
+  const prevLoadRef = useRef<typeof load | null>(null);
+  const hasLoadedRef = useRef(false);
+  const dirtyWhileHiddenRef = useRef(false);
+
+  const scheduleDebouncedRefresh = useCallback(() => {
+    pendingDebouncedRefreshRef.current = true;
+    debouncedLoad();
+  }, [debouncedLoad]);
+
+  const cancelTurnStartRefresh = useCallback(() => {
+    pendingDebouncedRefreshRef.current = false;
+    debouncedLoad.cancel();
+  }, [debouncedLoad]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    const loadChanged = prevLoadRef.current !== load;
+    if (loadChanged) {
+      prevLoadRef.current = load;
+      hasLoadedRef.current = false;
+    }
+    if (!enabled) {
+      debouncedLoad.cancel();
+      if (loadChanged || !hasLoadedRef.current || pendingDebouncedRefreshRef.current) {
+        dirtyWhileHiddenRef.current = true;
+        pendingDebouncedRefreshRef.current = false;
+      }
+      return;
+    }
+    if (!hasLoadedRef.current || dirtyWhileHiddenRef.current) {
+      hasLoadedRef.current = true;
+      dirtyWhileHiddenRef.current = false;
+      pendingDebouncedRefreshRef.current = false;
+      load();
+    }
+  }, [debouncedLoad, enabled, load]);
 
   useEffect(() => {
     if (!sessionId) return;
-    const onFocus = () => debouncedLoad();
+    if (!enabled) {
+      const markDirty = () => {
+        dirtyWhileHiddenRef.current = true;
+      };
+      window.addEventListener('focus', markDirty);
+      const unsubscribe = subscribeReviewRefreshOnTurnEnd(sessionId, {
+        onTurnEnd: markDirty,
+        cancelPendingRefresh: debouncedLoad.cancel,
+      });
+      return () => {
+        window.removeEventListener('focus', markDirty);
+        unsubscribe();
+      };
+    }
+    const onFocus = () => scheduleDebouncedRefresh();
     window.addEventListener('focus', onFocus);
+    let active = true;
     const unsubscribe = subscribeReviewRefreshOnTurnEnd(sessionId, {
-      onTurnEnd: debouncedLoad,
-      cancelPendingRefresh: debouncedLoad.cancel,
+      onTurnEnd: scheduleDebouncedRefresh,
+      cancelPendingRefresh: () => {
+        if (active) {
+          cancelTurnStartRefresh();
+        } else {
+          debouncedLoad.cancel();
+        }
+      },
     });
     return () => {
+      active = false;
       window.removeEventListener('focus', onFocus);
       unsubscribe();
     };
-  }, [sessionId, debouncedLoad]);
+  }, [sessionId, enabled, debouncedLoad, scheduleDebouncedRefresh, cancelTurnStartRefresh]);
 
   return { data, loading, error, errorCode, refresh: load, setData };
 }
@@ -227,6 +256,8 @@ export function useReviewGitState(
   sessionId: string | null,
   ignoreWhitespace = false,
   deviceId: string | null = null,
+  workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewData> {
   const fetchReviewData = useCallback(
     (currentSessionId: string) =>
@@ -235,9 +266,10 @@ export function useReviewGitState(
   );
   return useGitReviewLoad(sessionId, fetchReviewData, 'git review load failed', {
     cacheKey: sessionId
-      ? `${deviceId ?? 'local'}:worktree:${sessionId}:${ignoreWhitespace ? 'w' : 'plain'}`
+      ? `${deviceId ?? 'local'}:worktree:${sessionId}:${workdir ?? ''}:${ignoreWhitespace ? 'w' : 'plain'}`
       : null,
-    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}` : null,
+    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+    enabled,
   });
 }
 
@@ -259,14 +291,17 @@ export function useReviewCommits(
   sessionId: string | null,
   baseRef: string | null,
   deviceId: string | null = null,
+  workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewCommitListData> {
   const fetchReviewCommits = useCallback(
     (currentSessionId: string) =>
       gitReviewApiFor(deviceId).commits({ sessionId: currentSessionId, baseRef }),
-    [baseRef, deviceId],
+    [baseRef, deviceId, workdir],
   );
   return useGitReviewLoad(sessionId, fetchReviewCommits, 'git review commits failed', {
-    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}` : null,
+    scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
+    enabled,
   });
 }
 
@@ -275,6 +310,8 @@ export function useReviewCommitDiff(
   oid: string | null,
   ignoreWhitespace = false,
   deviceId: string | null = null,
+  workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewCommitDiffData> {
   const fetchCommitDiff = useCallback(
     (currentSessionId: string) => {
@@ -294,10 +331,11 @@ export function useReviewCommitDiff(
     {
       cacheKey:
         sessionId && oid
-          ? `${deviceId ?? 'local'}:commit:${sessionId}:${oid}:${ignoreWhitespace ? 'w' : 'plain'}`
+          ? `${deviceId ?? 'local'}:commit:${sessionId}:${workdir ?? ''}:${oid}:${ignoreWhitespace ? 'w' : 'plain'}`
           : null,
-      scopeKey: sessionId && oid ? `${deviceId ?? 'local'}:${sessionId}` : null,
+      scopeKey: sessionId && oid ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: true,
+      enabled,
     },
   );
 }
@@ -308,6 +346,7 @@ export function useReviewBranchDiff(
   ignoreWhitespace = false,
   enabled = true,
   deviceId: string | null = null,
+  workdir: string | null = null,
 ): LoadState<ReviewBranchDiffData> {
   const fetchBranchDiff = useCallback(
     (currentSessionId: string) =>
@@ -324,9 +363,9 @@ export function useReviewBranchDiff(
     'git review branch diff failed',
     {
       cacheKey: sessionId
-        ? `${deviceId ?? 'local'}:branch:${sessionId}:${baseRef ?? 'default'}:${ignoreWhitespace ? 'w' : 'plain'}`
+        ? `${deviceId ?? 'local'}:branch:${sessionId}:${workdir ?? ''}:${baseRef ?? 'default'}:${ignoreWhitespace ? 'w' : 'plain'}`
         : null,
-      scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}` : null,
+      scopeKey: sessionId ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: true,
     },
   );
@@ -337,6 +376,8 @@ export function useReviewFileDiff(
   request: ReviewFileDiffRequest | null,
   refreshVersion = 0,
   deviceId: string | null = null,
+  workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewFileDiffData> {
   const source = request?.source ?? null;
   const path = request?.path ?? null;
@@ -361,7 +402,7 @@ export function useReviewFileDiff(
   );
   const cacheKey =
     sessionId && source && path
-      ? `${deviceId ?? 'local'}:file:${sessionId}:${source}:${commitOid ?? branchBaseRef ?? 'worktree'}:${oldPath ?? ''}:${path}:${ignoreWhitespace ? 'w' : 'plain'}:${refreshVersion}`
+      ? `${deviceId ?? 'local'}:file:${sessionId}:${workdir ?? ''}:${source}:${commitOid ?? branchBaseRef ?? 'worktree'}:${oldPath ?? ''}:${path}:${ignoreWhitespace ? 'w' : 'plain'}:${refreshVersion}`
       : null;
   return useGitReviewLoad(
     sessionId && source && path ? sessionId : null,
@@ -369,8 +410,9 @@ export function useReviewFileDiff(
     'git review file diff failed',
     {
       cacheKey,
-      scopeKey: sessionId && source && path ? `${deviceId ?? 'local'}:${sessionId}` : null,
+      scopeKey: sessionId && source && path ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: true,
+      enabled,
     },
   );
 }
@@ -379,6 +421,8 @@ export function useReviewFileDiffs(
   sessionId: string | null,
   requests: readonly ReviewFileDiffRequest[],
   deviceId: string | null = null,
+  workdir: string | null = null,
+  enabled = true,
 ): LoadState<ReviewFileDiffData[]> {
   const requestKey =
     requests.length > 0
@@ -393,7 +437,6 @@ export function useReviewFileDiffs(
           })),
         )
       : null;
-  // React exhaustive-deps note: requestKey encodes request contents; array identity changes alone should not reload the batch.
   const fetchFileDiffs = useCallback(
     (currentSessionId: string) =>
       mapWithConcurrency(requests, FILE_DIFF_BATCH_CONCURRENCY, (request) =>
@@ -415,9 +458,10 @@ export function useReviewFileDiffs(
     'git review file diff batch failed',
     {
       cacheKey:
-        sessionId && requestKey ? `${deviceId ?? 'local'}:files:${sessionId}:${requestKey}` : null,
-      scopeKey: sessionId && requestKey ? `${deviceId ?? 'local'}:${sessionId}` : null,
+        sessionId && requestKey ? `${deviceId ?? 'local'}:files:${sessionId}:${workdir ?? ''}:${requestKey}` : null,
+      scopeKey: sessionId && requestKey ? `${deviceId ?? 'local'}:${sessionId}:${workdir ?? ''}` : null,
       preserveWhenDisabled: false,
+      enabled,
     },
   );
 }

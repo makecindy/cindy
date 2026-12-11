@@ -2,7 +2,10 @@ import { parentPort } from 'node:worker_threads';
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import type { Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
+import { serveWorkerSessions } from './session/workerSessions.js';
+import { createAgentNetRtcBridge } from './webrtcBridge.js';
 
 if (!parentPort) throw new Error('AGENT_NET_WORKER_PORT_REQUIRED');
 const port = parentPort, send = (value: unknown) => port.postMessage(value);
@@ -25,6 +28,9 @@ const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) =
     headers, body: init?.body });
 });
 let socket: AgentNetSocket | undefined, timer: ReturnType<typeof setInterval> | undefined;
+let sessionMessage: ((message: unknown) => boolean) | undefined;
+let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
+let detachRtcBridge: (() => void) | undefined;
 let receivedDirectory = false;
 const ids = new Set<string>();
 const code = (error: unknown) => error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_WORKER_FAILED';
@@ -32,22 +38,57 @@ class NetworkSocket extends EventEmitter {
   readonly id = ++sequence;
   readyState: number = WebSocket.CONNECTING;
   bufferedAmount = 0;
-  constructor(url: string, headers: unknown) { super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers }); }
+  constructor(url: string, headers: unknown, grant?: Pick<Delegation, 'id' | 'expiresAt'>) {
+    super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers, grant });
+  }
   send(data: unknown) { if (this.readyState === WebSocket.OPEN) send({ type: 'ws-send', id: this.id, data }); }
-  terminate() { this.readyState = WebSocket.CLOSED; network.delete(this.id); send({ type: 'ws-close', id: this.id }); }
+  close(code = 1000, reason = '') {
+    if (this.readyState === WebSocket.CLOSED || this.readyState === WebSocket.CLOSING) return;
+    if (this.readyState !== WebSocket.OPEN) { this.terminate(); return; }
+    this.readyState = WebSocket.CLOSING;
+    send({ type: 'ws-close', id: this.id, code, reason });
+  }
+  terminate() {
+    if (this.readyState === WebSocket.CLOSED) return;
+    this.readyState = WebSocket.CLOSED; network.delete(this.id); send({ type: 'ws-close', id: this.id });
+    setImmediate(() => this.emit('close', 1006));
+  }
 }
 function client(value: any): AgentNetClient {
+  const grant = value.delegation ? { id: value.delegation.id, expiresAt: value.delegation.expiresAt } : undefined;
   return new AgentNetClient(value.base, value.identity, value.certificate, value.rootPublicKey, value.delegation, {
     ownerPinnedHttp: value.ownerPinnedHttp,
     fetch: hostFetch,
-    createWebSocket: async (url, options) => new NetworkSocket(url, options.headers) as unknown as WebSocket,
+    createWebSocket: async (url, options) => new NetworkSocket(url, options.headers, grant) as unknown as WebSocket,
   });
 }
+let bufferedScheduled = false;
+function reportBuffered() {
+  if (bufferedScheduled) return;
+  bufferedScheduled = true;
+  setImmediate(() => { bufferedScheduled = false; if (socket) send({ type: 'buffered', queued: socket.bufferedAmount }); });
+}
 function snapshot() {
-  if (!socket) return;
-  send({ type: 'status', queued: socket.bufferedAmount, known: [...ids], peers: [...ids].map((id) => [id, {
-    available: socket!.supports(id), path: socket!.pathTo(id), rttMs: socket!.peerSnapshot(id)?.rttMs ?? null,
-  }]) });
+  const current = socket;
+  if (!current) return;
+  for (const id of current.knownPeers()) ids.add(id);
+  const known = [...ids];
+  const peers = known.map((id) => {
+    const route = current.peerSnapshot(id);
+    return [id, {
+      available: current.supports(id),
+      path: route?.path ?? null,
+      rttMs: route?.rttMs ?? null,
+      directRttMs: route?.directRttMs ?? null,
+      relayRttMs: route?.relayRttMs ?? null,
+      pathPreference: route?.pathPreference ?? 'auto',
+      peerRelayVia: route?.peerRelayVia ?? null,
+      ...(route?.directTransport ? { directTransport: route.directTransport } : {}),
+      usesSharedRelay: route?.usesSharedRelay ?? false,
+      dialing: current.isDialing(id),
+    }];
+  });
+  send({ type: 'status', queued: current.bufferedAmount, known, peers, relayRoute: current.relayRoute() });
 }
 port.on('message', (message) => {
   if (message.type === 'http-result') {
@@ -66,31 +107,76 @@ port.on('message', (message) => {
     if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value); }
     return;
   }
+  if (message.type === 'rtc-event') {
+    rtcBridge?.receive(message.event);
+    return;
+  }
   if (message.type === 'init' && !socket) {
     const options = message.options as AgentNetSocketOptions;
     for (const view of options.cachedDirectory ?? []) ids.add(view.certificate.deviceId);
+    const nativeBinding = typeof message.nativeBinding === 'string' && !message.tap && !options.bindAddress && !options.bindPort
+      ? message.nativeBinding : undefined;
+    if (message.webrtcEnabled === true) {
+      rtcBridge = createAgentNetRtcBridge();
+      detachRtcBridge = rtcBridge.attach((command) => send({ type: 'rtc-command', command }));
+    }
+    let fellBack = false;
     void AgentNetSocket.open({ ...options, client: client(message.client),
+      ...(rtcBridge ? { webrtcRuntime: rtcBridge.runtime, webrtcRole: message.webrtcRole === 'initiator' ? 'initiator' : 'responder' } : {}),
+      ...(nativeBinding ? { native: { binding: nativeBinding, onFallback(code: string) { fellBack = true; send({ type: 'engine', engine: 'wasm', code }); } } } : {}),
+      onLog(level, text) { send({ type: 'log', level, message: text }); },
       onDirectory(directory) { receivedDirectory = true; for (const view of directory) ids.add(view.certificate.deviceId); send({ type: 'directory', directory }); snapshot(); },
       onDelegationRequests(requests) { send({ type: 'delegation-requests', requests }); },
       onDelegations(delegations) { send({ type: 'delegations', delegations }); },
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
+      onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
+      onRelayClosed(closeCode, serverReason, localReason) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason }); },
+      onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },
       ...(message.tap ? { tap: (data, via) => send({ type: 'tap', data, via }) } : {}),
     }).then((value) => {
       socket = value;
+      if (nativeBinding && !fellBack) send({ type: 'engine', engine: 'native' });
+      sessionMessage = serveWorkerSessions(value, send);
       if (!receivedDirectory) send({ type: 'directory', cached: true, directory: (options.cachedDirectory ?? []).filter((view) =>
         socket!.certificateFor(view.certificate.deviceId)?.signature === view.certificate.signature) });
       socket.on('message', (raw) => { send({ type: 'frame-in', frame: raw.toString() }); snapshot(); });
-      socket.once('close', (status) => { if (timer) clearInterval(timer); send({ type: 'closed', code: status }); });
+      socket.onDrain(reportBuffered);
+      socket.once('close', (status) => { if (timer) clearInterval(timer); detachRtcBridge?.(); detachRtcBridge = undefined; send({ type: 'closed', code: status }); });
       snapshot(); timer = setInterval(snapshot, 1000); timer.unref(); send({ type: 'ready' });
     }).catch((error) => send({ type: 'failed', code: code(error) }));
     return;
   }
   if (!socket) return;
+  if (sessionMessage?.(message)) return;
   if (message.type === 'frame') {
-    try { socket.send(message.frame); } catch (error) { send({ type: 'failed', code: code(error) }); }
+    try {
+      if (message.wireGuard) socket.sendGuarded(message.frame, message.wireGuard);
+      else socket.send(message.frame, message.handoffOnClose === true);
+    } catch (error) { send({ type: 'failed', code: code(error) }); }
     finally { send({ type: 'ack', bytes: message.bytes }); snapshot(); }
+  }
+  if (message.type === 'scrub-pending') {
+    socket.scrubUnauthorizedPending();
+    snapshot();
   }
   if (message.type === 'renew') void socket.replaceClient(client(message.client)).then(() => send({ type: 'renewed', id: message.id }),
     (error) => send({ type: 'renewed', id: message.id, code: code(error) }));
+  if (message.type === 'restrict' && message.rule && typeof message.rule === 'object') { socket.restrictPeers(message.rule); snapshot(); }
+  if (message.type === 'set-peer-path-preference' && typeof message.deviceId === 'string'
+    && (message.preference === 'auto' || message.preference === 'direct' || message.preference === 'relay')) {
+    socket.setPeerPathPreference(message.deviceId, message.preference);
+    snapshot();
+  }
+  if (message.type === 'network-changed') socket.networkChanged();
+  if (message.type === 'refresh-local-candidates') socket.refreshLocalCandidates();
+  if (message.type === 'set-stun-servers' && Array.isArray(message.servers)) {
+    socket.setStunServers(message.servers.filter((value: unknown): value is string => typeof value === 'string'));
+  }
+  if (message.type === 'duplicate-identity-cooldown') socket.setDuplicateIdentityCooldown(message.active === true);
+  if (message.type === 'relay-stalled') {
+    socket.relayStalled(typeof message.deviceId === 'string' ? message.deviceId : undefined);
+  }
+  if (message.type === 'refresh-directory') void socket.refreshDirectory().catch(() => undefined);
+  if (message.type === 'relay-restart') socket.restartRelay();
   if (message.type === 'close') socket.close(message.code);
 });

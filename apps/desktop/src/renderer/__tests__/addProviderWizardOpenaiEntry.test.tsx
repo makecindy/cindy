@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit regression: a signed-in CLI used to be silently reused from Add Provider.
- * The real wizard must show its identity, require an explicit choice, and keep
- * both choices within one provider. Native credentials are mocked at the IPC boundary.
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,7 +34,7 @@ const provider = (id: string): ProviderView => ({
 const preview: SubscriptionPoolView = {
   providerId: 'openai',
   configured: false,
-  strategy: 'least',
+  strategy: 'expiring',
   accounts: [
     {
       id: 'default',
@@ -53,7 +48,9 @@ const preview: SubscriptionPoolView = {
     },
   ],
 };
+let listedProviders: ProviderView[] = [];
 function renderWizard(providerId: string, onDone = vi.fn(), connected = false) {
+  listedProviders = ['anthropic', 'openai'].map((id) => ({ ...provider(id), connected }));
   return render(
     <AddProviderWizard
       providers={['anthropic', 'openai'].map((id) => ({ ...provider(id), connected }))}
@@ -66,8 +63,9 @@ function renderWizard(providerId: string, onDone = vi.fn(), connected = false) {
 }
 beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = {
-    subscriptionAccounts: { command: vi.fn(async () => preview) },
+    subscriptionAccounts: { command: vi.fn(async () => preview), onChanged: vi.fn(() => () => undefined) },
     maker: {
+      listProviders: vi.fn(async () => ({ providers: listedProviders })),
       listProviderPresets: vi.fn(async () => ({ presets: [] })),
       localModelList: vi.fn(async () => ({
         status: { runtime: 'ollama', kind: 'absent', appInstalled: false },
@@ -106,10 +104,14 @@ describe('AddProviderWizard — explicit subscription account choice', () => {
         screen.getByRole('button', {
           name:
             target === 'default'
-              ? 'subscriptionAccounts.signIn.useAccount'
+              ? /subscriptionAccounts\.signIn\.useAccount/
               : 'subscriptionAccounts.signIn.anotherAccount',
         }),
       );
+      if (target === 'new') {
+        fireEvent.click((await screen.findAllByRole('radio'))[1]!);
+        fireEvent.click(screen.getByText('subscriptionAccounts.placement.signInContinue'));
+      }
       await waitFor(() => expect(onDone).toHaveBeenCalledExactlyOnceWith(providerId));
       expect(window.electronAPI.subscriptionAccounts.command).toHaveBeenCalledWith({
         action: 'connect',
@@ -147,6 +149,32 @@ describe('AddProviderWizard — explicit subscription account choice', () => {
       );
     },
   );
+  it.each(['ready', 'signed-out'] as const)(
+    'offers only a new sign-in once the CLI login is already added (CLI %s)',
+    async (status) => {
+      vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
+        ...preview,
+        defaultAdded: true,
+        accounts: [{ ...preview.accounts[0], status }],
+      });
+      renderWizard('openai');
+      const another = await screen.findByRole('button', {
+        name: 'subscriptionAccounts.signIn.anotherAccount',
+      });
+      expect(screen.queryByText('existing@example.com')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      for (const name of [/subscriptionAccounts\.signIn\.useAccount/, 'subscriptionAccounts.signIn.useCodex'])
+        expect(screen.queryByRole('button', { name })).toBeNull();
+      fireEvent.click(another);
+      await waitFor(() =>
+        expect(window.electronAPI.subscriptionAccounts.command).toHaveBeenCalledWith({
+          action: 'create',
+          providerId: 'openai',
+          loginKey: expect.any(String),
+        }),
+      );
+    },
+  );
   it('keeps detection failures visible and retries without granting authorization', async () => {
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockRejectedValueOnce(
       new Error('unavailable'),
@@ -155,7 +183,7 @@ describe('AddProviderWizard — explicit subscription account choice', () => {
     renderWizard('openai', onDone);
     await screen.findByRole('alert');
     expect(
-      screen.queryByRole('button', { name: 'subscriptionAccounts.signIn.useAccount' }),
+      screen.queryByRole('button', { name: /subscriptionAccounts\.signIn\.useAccount/ }),
     ).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'subscriptionAccounts.signIn.retry' }));
     await screen.findByText('existing@example.com');

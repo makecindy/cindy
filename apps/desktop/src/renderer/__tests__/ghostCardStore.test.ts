@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * ghostCardStore.test.ts — 意识卡片 renderer store 单测。
- * 覆盖:推送入库(ready + 活卡登记/换海报刷新)、ensureCard 幂等与
- * ready/missing/失败路径、推送与取件竞态(ready 不被回退)、订阅通知。
- */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,12 +7,16 @@ import {
   ensureCard,
   ensureSessionCards,
   getGhostCardEntry,
+  getGhostCardPending,
   getGhostCardSnapshot,
   ingestCardPush,
+  retainLocalCardSession,
   subscribeGhostCards,
 } from '@/cindy-brain/ghostCardStore';
 
 import { markGhostCardSuperseded } from '@cindy/maker-shared/ghost-card-form';
+import type { GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { findSessionPrCard, projectPrCard } from '@/cindy-brain/useSessionPrCard';
 
 type GetCardResult = { card: { ghostId: string; html: string; height: number } | null };
@@ -38,6 +37,7 @@ function mockApi(
 
 afterEach(() => {
   __resetGhostCardStoreForTest();
+  ownerTesting.reset();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
@@ -51,6 +51,115 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
 });
 
 describe('ghostCardStore', () => {
+  it.each(['slow', null] as const)('merges unaffected snapshot cards after a %s push', async (phase) => {
+    const snapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'pending' } as const;
+    const newer = phase ? { ...view, phase } : null;
+    let pushPending!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof pushPending) => { pushPending = listener; },
+      getCardPendingSnapshot: () => snapshot.promise,
+    } };
+    subscribeGhostCards(vi.fn());
+    pushPending({ callId: 'second', pending: newer });
+    snapshot.resolve({ first: view, second: view });
+    await snapshot.promise;
+    expect(getGhostCardPending('first')).toEqual(view);
+    expect(getGhostCardPending('second')).toEqual(newer);
+  });
+
+  it('clears pending views and reloads the snapshot when the renderer changes accounts', async () => {
+    const oldSnapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const nextSnapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'slow' } as const;
+    let pushPending!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof pushPending) => { pushPending = listener; },
+      getCardPendingSnapshot: vi.fn().mockReturnValueOnce(oldSnapshot.promise).mockReturnValueOnce(nextSnapshot.promise),
+    } };
+    setDataOwnerGeneration('first', 1);
+    subscribeGhostCards(vi.fn());
+    pushPending({ callId: 'old-pushed', pending: view });
+    expect(getGhostCardPending('old-pushed')).toEqual(view);
+    setDataOwnerGeneration('second', 2);
+    oldSnapshot.resolve({ 'old-snapshot': view });
+    nextSnapshot.resolve({ 'new-snapshot': view });
+    await nextSnapshot.promise;
+    expect(getGhostCardPending('old-pushed')).toBeNull();
+    expect(getGhostCardPending('old-snapshot')).toBeNull();
+    expect(getGhostCardPending('new-snapshot')).toEqual(view);
+  });
+
+  it.each([
+    { sessionId: 'old', animatedHtml: '<b>live</b>', state: 'done' as const },
+    { sessionId: 'old', animatedHtml: '<b>live</b>', state: null },
+    { sessionId: null },
+  ])(
+    'reclaims finished historical pushes %o', async (extra) => {
+      mockApi(async () => ({ card: { ghostId: 'g1', html: '<p>x</p>', height: 240 } }));
+      for (let i = 0; i <= 512; i++) ingestCardPush(push(String(i), extra));
+      await vi.waitFor(() => expect(getGhostCardEntry('0')).toBeUndefined());
+      ensureCard('0', 'reopened');
+      await vi.waitFor(() => expect(getGhostCardEntry('0')).toMatchObject({ status: 'ready', html: '<p>x</p>' }));
+    },
+  );
+
+  it.each([true, false])('protects a fork reference across a racing push (%s)', async racing => {
+    const saved = { ghostId: 'g1', html: '<p>x</p>', height: 240 };
+    mockApi(async () => ({ card: saved }));
+    const closeSource = retainLocalCardSession('source');
+    const closeFork = retainLocalCardSession('fork');
+    if (racing) ensureCard('shared', 'fork');
+    ingestCardPush(push('shared', { sessionId: racing ? null : 'source' }));
+    if (!racing) ensureCard('shared', 'fork');
+    closeSource();
+    for (let i = 0; i < 512; i++) ingestCardPush(push(String(i), { sessionId: 'fork' }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(getGhostCardEntry('shared')?.status).toBe('ready');
+    closeFork();
+    await vi.waitFor(() => expect(getGhostCardEntry('shared')).toBeUndefined());
+  });
+
+  it('retries the history check without another push or view change', async () => {
+    vi.useFakeTimers();
+    try {
+      let persisted = false;
+      mockApi(async () => ({ card: persisted ? { ghostId: 'g1', html: '<p>x</p>', height: 240 } : null }));
+      retainLocalCardSession('open');
+      ingestCardPush(push('retry', { sessionId: 'closed' }));
+      for (let i = 0; i < 512; i++) ingestCardPush(push(String(i), { sessionId: 'open' }));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getGhostCardEntry('retry')?.status).toBe('ready');
+      persisted = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(getGhostCardEntry('retry')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the last visible view and restores evicted history after it closes', async () => {
+    const rows = Array.from({ length: 512 }, (_, i) => ({
+      callId: 'history-' + i, ghostId: 'g1', html: '<p>saved</p>', height: 80,
+    }));
+    const list = vi.fn(async () => ({ cards: rows }));
+    mockApi(async () => ({ card: null }), list);
+    ingestCardPush(push('unsaved', { sessionId: 'background', turnCard: true }));
+    const closeTask = retainLocalCardSession('task');
+    const closePreview = retainLocalCardSession('task');
+    await vi.waitFor(() => expect(getGhostCardEntry('history-0')?.status).toBe('ready'));
+    closeTask();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(getGhostCardEntry('history-0')?.status).toBe('ready');
+    closePreview();
+    await vi.waitFor(() => expect(getGhostCardEntry('history-0')).toBeUndefined());
+    expect(getGhostCardEntry('unsaved')?.status).toBe('ready');
+    const closeAgain = retainLocalCardSession('task');
+    await vi.waitFor(() => expect(getGhostCardEntry('history-0')?.status).toBe('ready'));
+    expect(list).toHaveBeenCalledTimes(2);
+    closeAgain();
+  });
+
   it('preserves the logical identity of an in-place plugin on its live card', () => {
     ingestCardPush(push('org', { ghostId: 'helper', logicalGhostId: '_ns__acme__helper', sessionId: 'session-a' }));
     expect(getGhostCardSnapshot().liveCards[0]).toMatchObject({
@@ -92,7 +201,7 @@ describe('ghostCardStore', () => {
     mockApi(getCard);
 
     ensureCard('hit');
-    ensureCard('hit'); // 幂等:loading 中不再发
+    ensureCard('hit');
     ensureCard('miss');
     await vi.waitFor(() => {
       expect(getGhostCardSnapshot().byCallId.get('hit')).toMatchObject({
@@ -102,7 +211,7 @@ describe('ghostCardStore', () => {
       expect(getGhostCardSnapshot().byCallId.get('miss')).toEqual({ status: 'missing' });
     });
     expect(getCard).toHaveBeenCalledTimes(2);
-    ensureCard('miss'); // missing 已缓存,不重打
+    ensureCard('miss');
     expect(getCard).toHaveBeenCalledTimes(2);
   });
 
@@ -140,9 +249,9 @@ describe('ghostCardStore', () => {
     noteCardMeasuredHeight('c1', 613);
     expect(getGhostCardSnapshot().byCallId.get('c1')).toMatchObject({ height: 613 });
     expect(cb).toHaveBeenCalledTimes(1);
-    noteCardMeasuredHeight('c1', 613); // 等值不广播
+    noteCardMeasuredHeight('c1', 613);
     expect(cb).toHaveBeenCalledTimes(1);
-    noteCardMeasuredHeight('nope', 300); // 未知条目静默
+    noteCardMeasuredHeight('nope', 300);
     expect(cb).toHaveBeenCalledTimes(1);
   });
 
@@ -150,9 +259,7 @@ describe('ghostCardStore', () => {
     ingestCardPush(push('msg-clientid', { turnCard: true }));
     const snap = getGhostCardSnapshot();
     expect(snap.byCallId.get('msg-clientid')).toMatchObject({ status: 'ready' });
-    // 不进锚定池:同意识进行中的 ghost_call 启发式锚定不会抢走它。
     expect(snap.liveCards).toHaveLength(0);
-    // 普通工具卡照常登记,互不影响。
     ingestCardPush(push('tool-call-id'));
     expect(getGhostCardSnapshot().liveCards).toHaveLength(1);
   });
@@ -165,17 +272,13 @@ describe('ghostCardStore', () => {
       ],
     }));
     mockApi(undefined, list);
-    // 推送先到的卡不被批量覆盖。
     ingestCardPush(push('msg-clientid', { ghostId: 'gX', html: '<p>live</p>' }));
 
     ensureSessionCards('s1');
-    ensureSessionCards('s1'); // 幂等:同会话不重打
+    ensureSessionCards('s1');
     await vi.waitFor(() => {
-      // tool 卡按 callId 落入。
       expect(getGhostCardEntry('tool-uuid')).toMatchObject({ status: 'ready', html: '<p>tool</p>' });
     });
-    // 自绘卡 = 消息 clientId 为键(AssistantMessage 据 getGhostCardEntry(clientId) 判自绘)。
-    // 推送先到,批量不回退。
     expect(getGhostCardEntry('msg-clientid')).toMatchObject({ status: 'ready', html: '<p>live</p>' });
     expect(list).toHaveBeenCalledTimes(1);
   });
@@ -187,8 +290,6 @@ describe('ghostCardStore', () => {
       .mockResolvedValueOnce({ cards: [{ callId: 'c9', ghostId: 'g', html: '<p>ok</p>', height: 160 }] });
     mockApi(undefined, list as unknown as (id: string) => Promise<ListResult>);
     ensureSessionCards('s1');
-    // 首次失败后 loadedSessions 回滚(catch 内),再次调用才真正重取。轮询驱动:
-    // loadedSessions 仍占位时 ensureSessionCards 是 no-op,清空后下一次触发 resolved 调用。
     await vi.waitFor(() => {
       ensureSessionCards('s1');
       expect(getGhostCardEntry('c9')).toMatchObject({ status: 'ready' });
@@ -196,16 +297,15 @@ describe('ghostCardStore', () => {
   });
 });
 
-// The popover must not operate another task's follow-up. Existing store tests did not
-// select cards by task + PR. Unit tier, in-memory inputs.
 describe('PR popover card identity', () => {
   const html = '<div data-ghost-pr-status="Octo/repo#42">Following</div><button data-ghost-action="prui:settings" aria-label="PR 设置"></button>';
   it('keeps live updates on the original action identity and excludes other tasks and PRs', () => {
     ingestCardPush(push('mine', { sessionId: 'task-a', html }));
     ingestCardPush(push('foreign', { sessionId: 'task-b', html }));
     ingestCardPush(push('other-pr', { sessionId: 'task-a', html: html.replace('#42', '#43') }));
-    expect(findSessionPrCard(getGhostCardSnapshot(), 'task-a', 'github:github.com/octo/repo#42')?.callId).toBe('mine');
-    expect(findSessionPrCard(getGhostCardSnapshot(), 'task-a', 'github:github.com/octo/repo#42')?.settingsLabel).toBe('PR 设置');
+    const mine = findSessionPrCard(getGhostCardSnapshot(), 'task-a', 'github:github.com/octo/repo#42');
+    expect(mine?.callId).toBe('mine');
+    expect(projectPrCard(mine!.html, 'Following').settingsLabel).toBe('PR 设置');
     ingestCardPush(push('mine', { html: html.replace('Following', 'Stopped') }));
     expect(findSessionPrCard(getGhostCardSnapshot(), 'task-a', 'github:github.com/octo/repo#42')?.html).toContain('Stopped');
     expect(findSessionPrCard(getGhostCardSnapshot(), 'task-c', 'github:github.com/octo/repo#42')).toBeNull();
@@ -224,20 +324,20 @@ describe('PR popover card identity', () => {
   });
 });
 
-// Exercise real sanitized GitHub card markup: footer actions keep their bridge
-// attributes, while native title/CI and the separate settings panel own layout.
 describe('PR popover presentation', () => {
   it('separates the existing controls from the duplicate card header and CI', async () => {
     const { default: cards } = await import('../../../scripts/fixtures/pr-popover/cards.json');
-    const following = projectPrCard(cards['on-summary-task']);
+    const following = projectPrCard(cards['on-summary-task'], 'Following');
     const footer = document.createElement('div');
     footer.innerHTML = following.summaryHtml!;
     expect(footer.querySelector('[data-ghost-action="pr:stop"]')).not.toBeNull();
-    expect(footer.querySelector('[data-ghost-live-label]')).not.toBeNull();
+    const live = footer.querySelector('[data-ghost-live-label="Following"]');
+    expect(live?.textContent).toBe('Following');
+    expect(live?.querySelector('[data-ghost-live]')).not.toBeNull();
     expect(footer.querySelector('[data-ghost-pr-status]')).toBeNull();
     expect(footer.textContent).not.toContain('build(mobile)');
     expect(following.settingsHtml).toBeNull();
-    const settings = projectPrCard(cards['off-settings-custom']);
+    const settings = projectPrCard(cards['off-settings-custom'], 'Following');
     const panel = document.createElement('div');
     panel.innerHTML = settings.settingsHtml!;
     expect(settings.settingsLabel).toBe('PR 设置');
@@ -247,21 +347,39 @@ describe('PR popover presentation', () => {
     expect(settings.summaryHtml).not.toContain('prset:modelPick');
   });
   it('keeps a pending action visible even when the plugin temporarily removes buttons', () => {
-    const pending = projectPrCard('<div data-ghost-pr-open-only="octo/repo#42" style="margin-left:auto">正在开启跟进…</div>');
+    const pending = projectPrCard('<div data-ghost-pr-open-only="octo/repo#42" style="margin-left:auto">正在开启跟进…</div>', 'Following');
     expect(pending.summaryHtml).toContain('正在开启跟进…');
     expect(pending.settingsHtml).toBeNull();
   });
-  // A PR followed by another task used to leave the popover without any follow state,
-  // which read as a missing feature. Its card has no open-only controls, so the cases
-  // above never reached it. Unit tier, sanitized plugin snapshot as input.
   it('shows the state and task link of a PR followed by another task', async () => {
     const { default: cards } = await import('../../../scripts/fixtures/pr-popover/cards.json');
-    const reference = projectPrCard(cards['reference-task']);
+    const reference = projectPrCard(cards['reference-task'], 'Following');
     const row = document.createElement('div');
     row.innerHTML = reference.summaryHtml!;
     expect(row.querySelector('.pr-summary-actions')?.textContent).toBe('其他任务正在跟进打开跟进任务 ↗');
     expect(row.querySelector('[data-ghost-action="pr:open-task"]')?.getAttribute('data-ghost-session-link'))
       .toBe('cindy://session/follow-task');
     expect(reference.settingsLabel).toBeNull();
+  });
+
+  it('preserves the full 3-scope settings container when marked with data-ghost-pr-settings', () => {
+    const html = [
+      '<div data-ghost-width="full">',
+      '<button data-ghost-action="prui:settings" aria-label="收起 PR 设置"></button>',
+      '<div data-ghost-pr-open-only="octo/repo#42" style="margin-left:auto"><button data-ghost-action="pr:follow" aria-label="自动跟进"></button></div>',
+      '<div data-ghost-pr-open-only="octo/repo#42"><div data-ghost-pr-settings="PR 设置" style="border-top:1px solid var(--border-default);padding:12px 16px">',
+      '<div class="scope-bar"><button data-ghost-action="prset:scope:pr" data-ghost-selected="">本 PR</button><button data-ghost-action="prset:scope:repo">本仓库</button><button data-ghost-action="prset:scope:global">所有任务</button></div>',
+      '<button data-ghost-toggle="off" data-ghost-action="prset:autoMerge">全绿后自动合并</button>',
+      '</div></div>',
+      '</div>',
+    ].join('');
+    const projected = projectPrCard(html, 'Following');
+    expect(projected.settingsLabel).toBe('PR 设置');
+    expect(projected.summaryHtml).toContain('pr:follow');
+    expect(projected.summaryHtml).not.toContain('prset:scope:pr');
+    const panel = document.createElement('div');
+    panel.innerHTML = projected.settingsHtml!;
+    expect(panel.querySelector('[data-ghost-action="prset:scope:pr"]')).not.toBeNull();
+    expect(panel.querySelector('[data-ghost-action="prset:autoMerge"]')).not.toBeNull();
   });
 });

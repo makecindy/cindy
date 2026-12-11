@@ -33,8 +33,6 @@ const choice = {
   voice: 'voice-id',
 };
 
-// Unit: preview must preserve the host-selected encoded format as well as PCM;
-// otherwise a successful MiniMax request still fails at the preview player.
 it.each(['pcm', 'mp3'] as const)('previews %s through the selected model and closes playback after draining', async format => {
   const { controller, api, player } = fixture();
   const encoded = { format: 'mp3' as const, data: new Uint8Array([1]).buffer };
@@ -105,4 +103,8 @@ it('shows errors without retrying or changing the selected model', async () => {
   expect(controller.getSnapshot()).toBe('error');
   expect(api.preview).toHaveBeenCalledOnce();
   expect(api.stopPreview).toHaveBeenCalledOnce();
+
+  api.preview.mockRejectedValueOnce(new Error('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.'));
+  await controller.start(choice, 'sample');
+  expect(controller.getSnapshot()).toBe('quota');
 });

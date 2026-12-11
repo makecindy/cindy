@@ -1,12 +1,11 @@
-// Integration: real migrations, SQLite, shared header migration and credential
-// files in a newly created profile. The injected key is synthetic; this does
-// not exercise a user's keyring, OAuth provider or a real model.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { configureHostOwner } from '../src/agent/claude-auth.mjs';
 import { createHostProviderConfig } from '../src/agent/provider-config.ts';
+import { createHostPiNativeProviders } from '../src/agent/pi-native-providers.ts';
+import { getActiveCatalog } from '../../desktop/src/main/maker-host/active-catalog.ts';
 import { createCredentialStore } from '../src/credentials/store.mjs';
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -37,8 +36,6 @@ try {
   await createCustomProvider({ id: 'key-fixture', name: 'Key fixture', auth: { method: 'apiKey' }, runtimes: { pi: runtime } });
   await createCustomProvider({ id: 'header-fixture', name: 'Header fixture', auth: { method: 'apiKey' },
     runtimes: { pi: { ...runtime, headers: { Authorization: 'Bearer synthetic-header-value' } } } });
-  // Current CRUD correctly strips header secrets. Seed an old-format row to
-  // exercise migration of installations created before encrypted headers.
   opened.db.prepare('UPDATE custom_providers SET runtimes = ? WHERE id = ?').run(
     JSON.stringify({ pi: { ...runtime, headers: { Authorization: 'Bearer synthetic-header-value' } } }),
     'header-fixture',
@@ -54,7 +51,8 @@ try {
   views = await config.publicViews();
   assert.equal(views.find(p => p.id === 'key-fixture').connected, true);
   assert.equal(JSON.stringify(views).includes('synthetic-api-key'), false);
-  const native = await config.piNativeProviders();
+  const native = await createHostPiNativeProviders({ userDataDir: profile, piBinaryPath: null, endpoint: () => '',
+    getCatalog: () => getActiveCatalog(), claudeProxy: null, providerConfig: config }).resolvePiNativeProviders({ workingDir: profile, model: 'fixture-model', purpose: 'preview' });
   const provider = native.providers.find(p => p.id === 'key-fixture');
   assert.ok(provider);
   assert.equal(provider.models[0].contextWindow, 8192);

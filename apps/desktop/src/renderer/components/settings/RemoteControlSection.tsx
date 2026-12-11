@@ -1,74 +1,59 @@
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
-/**
- * RemoteControlSection —— 统一的「远程控制」设置页。
- *
- * 合并原「设备互联」(device-link)与「远端机器」(SSH)两个入口,两块功能在同一页内上下排列:
- *   1. 我的设备:同账号设备一处管理 —— 本机承载被控总开关 + relay 状态,其余设备逐台管
- *      「我控制它 / 允许它控制本机」+ 重命名 / 删除(MyDevicesPanel)
- *   2. SSH:原 RemoteSection 原样嵌入(showTitle=false,标题由本页统一给)
- * (Slack 连接子块已迁至「IM 机器人」页 Cindy 栏, 见 ImBotSection.tsx + HookConnectionsSection.tsx)
- *
- * 「Agent-Net (Beta)」开关(useRemoteConnectionV2,默认关，由主进程保存并切换这台电脑的传输):
- * 打开后「我的设备」只留本机卡片(改名、允许控制本机、远程桌面等),下面紧接拓扑图
- * (features/remote-connection-v2);其它设备不再列出,在拓扑里看(用户裁决 2026-11-07)。
- * 关闭时与原来完全一致。连接线路与 SSH 开不开都一样。设备深链在打开时:本机定位本机卡片,
- * 其它设备打开拓扑里那台设备的卡片(useRemoteDevicesDeepLink 给出聚焦目标)。
- *
- * 两个子块都是无上限列表,页面默认全部收起;收起态 header 右侧带状态摘要,
- * 各子块独立展开,状态不持久化(刷新回默认,与 PinnedSection 先例一致)。
- * 「我的设备」的本机卡(被控总开关 + relay 状态)是全页最常用控件,以 pinned
- * 形式常驻折叠区外,折叠只收其它设备列表。收起只做 CSS 隐藏、内容保持挂载:
- * 子组件的数据订阅与内联编辑状态不因折叠丢失,展开瞬间无重新加载跳变(规则 7)。
- *
- * device-link 数据(开关 / 设备列表 / controlledBy)由 useDeviceLinkSettings 取一份;
- * SSH 主机摘要由本组件自取轻量快照(list + onStatusChanged),不侵入 RemoteSection。
- */
 
-import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 
 import { useDeviceLinkSettings, type DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
-import { Switch } from '@/components/ui/switch';
 import { MyDevicesPanel } from './MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from './RelayServicePanel';
 import { RemoteDesktopSetting } from './RemoteDesktopSetting';
-import { OwnComputerModelAccessSetting } from './OwnComputerModelAccessSetting';
+import { RemoteTerminalSetting } from './RemoteTerminalSetting';
+import { RemotePowerControlSetting } from './RemotePowerControlSetting';
+import { SshAccessSetting } from './SshAccessSetting';
+import { useSshDeviceHosts } from './SshDeviceHostRow';
+import { selfDeviceName } from './deviceLabels';
 import { RemoteSection } from './RemoteSection';
 import { CollapsibleSubSection } from './CollapsibleSubSection';
+import { CloudComputerRow } from './CloudComputerRow';
 import { useRemoteDevicesDeepLink } from './useRemoteDevicesDeepLink';
 import { useAuth } from '@/contexts/AuthContext';
+import { CloudDeviceDirectory } from '@/features/cloud-settings/CloudDeviceDirectory';
+import {
+  CloudComputerSlotProvider,
+  mergeCloudSlots,
+} from '@/features/cloud-computers/CloudComputerSlotProvider';
+import { useCloudComputerEntry } from '@/features/device-link/cloudComputerEntry';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { NetworkProtocolCard } from '@/features/remote-connection-v2/NetworkProtocolCard';
 import { RemoteConnectionV2Section } from '@/features/remote-connection-v2/RemoteConnectionV2Section';
+import { usePeerLinks } from '@/features/remote-connection-v2/usePeerLinks';
+import { forgetSeenDevice } from '@/features/remote-device/deviceSeenRegistry';
 import { toast } from '@/lib/toast';
-import { SETTINGS_SECTION_TITLE_CLASS, SettingsCard, SettingsPageHeader, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import type { AgentNetSwitchRejoin } from '../../../shared/selfHostedRelay';
+import { SETTINGS_SECTION_TITLE_CLASS, SettingsPageHeader } from '@/components/ui/settings-rows';
 
 export { CollapsibleSubSection } from './CollapsibleSubSection';
 
-/** SSH 状态 → 摘要状态点的优先级:有已连接给绿,其次进行中给橙,再次失败给红,否则灰。 */
 const SSH_PROGRESS_STATUSES: ReadonlySet<RemoteHostSnapshot['status']> = new Set([
   'connecting',
   'authenticating',
   'reconnecting',
 ]);
 
-/**
- * 「我的设备」收起态摘要:其它设备数量。本机卡常驻外层,relay 状态与被控开关
- * 在卡上直接可见,摘要不再重复;状态点也免了(本机卡自带)。
- */
 function deviceSummary(
   s: DeviceLinkSettings,
   t: (k: string, o?: Record<string, unknown>) => string,
+  standaloneCount = 0,
 ): string | null {
   if (s.devices === null) return null;
-  const others = s.devices.filter((d) => !d.isSelf).length;
+  const others = s.devices.filter((d) => !d.isSelf).length + standaloneCount;
   return others === 0
     ? t('settings.remoteControl.summary.noOtherDevices')
     : t('settings.remoteControl.summary.otherDevices', { count: others });
 }
 
-/** 「SSH」收起态摘要:主机数 + 已连接数。 */
 function sshSummary(
   hosts: RemoteHostSnapshot[] | null,
   t: (k: string, o?: Record<string, unknown>) => string,
@@ -101,7 +86,7 @@ function sshSummary(
 export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const { entry, activation } = useSettingsSearchNavigation();
   const { t } = useTranslation();
-  const { mode } = useAuth();
+  const { mode, dataOwnerId } = useAuth();
   const deviceLinkAvailable = mode === 'cloud';
   const s = useDeviceLinkSettings(deviceLinkAvailable);
   const v2 = useRemoteConnectionV2();
@@ -111,30 +96,59 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
       const known = ['NOT_SIGNED_IN', 'SECURE_STORAGE_UNAVAILABLE', 'PORT_IN_USE', 'START_FAILED', 'FAILED'].includes(code) ? code : 'FAILED';
       toast.error(t(`settings.remoteControl.relay.errors.${known}`));
     };
+    const rejoined = (event: Event) => {
+      const result = (event as CustomEvent<{ result: AgentNetSwitchRejoin }>).detail?.result;
+      if (result === 'rejoined') toast.success(t('settings.devices.rejoin.done'));
+      else if (result === 'agent-net-unavailable') toast.success(t('settings.devices.rejoin.doneWithoutAgentNet'));
+      else toast.error(t(result === 'unsupported' ? 'settings.devices.rejoin.unsupported' : 'settings.devices.rejoin.failed'));
+    };
     window.addEventListener('agent-net-preference-error', report);
-    return () => window.removeEventListener('agent-net-preference-error', report);
+    window.addEventListener('agent-net-rejoin-result', rejoined);
+    return () => {
+      window.removeEventListener('agent-net-preference-error', report);
+      window.removeEventListener('agent-net-rejoin-result', rejoined);
+    };
   }, [t]);
   const deepLink = useRemoteDevicesDeepLink();
+  const topologyDeepLink = { ...deepLink, focusDeviceId: null, focusRequestKey: null };
+  const deviceNames = useMemo(
+    () => new Map((s.devices ?? []).map((device) => [device.deviceId, device.name] as const)),
+    [s.devices],
+  );
+  const onlineDeviceIds = useMemo(
+    () => new Set((s.devices ?? []).filter((device) => device.online).map((device) => device.deviceId)),
+    [s.devices],
+  );
+  const cloudComputerEntry = useCloudComputerEntry();
+  const selfDevice = s.devices?.find((device) => device.isSelf);
+  const sshHosts = useSshDeviceHosts(deviceLinkAvailable);
   const relay = useSelfHostedRelayState(deviceLinkAvailable);
+  const peerLinks = usePeerLinks(deviceLinkAvailable && (deepLink.devicesOpen || v2.enabled));
+  const relayName =
+    relay.state?.mode === 'self-hosted' && relay.state.relay?.name
+      ? relay.state.relay.name
+      : t('settings.remoteControl.v2.relay.official');
   const location = useLocation();
   const [sshOpen, setSshOpen] = useState(
     () => new URLSearchParams(location.search).get('section') === 'remoteControl.ssh',
   );
 
-  // SSH 主机轻量快照 —— 只为收起态摘要服务。RemoteSection 内部自管自己的一份;
-  // 这里不外提它的状态是有意的(979 行组件不为一行摘要重构)。
   const [hosts, setHosts] = useState<RemoteHostSnapshot[] | null>(null);
 
   useLayoutEffect(() => {
-    if (entry?.targetId === 'settings-search-target-remote-ssh') setSshOpen(true);
-  }, [entry, activation]);
+    if (
+      entry?.targetId === 'settings-search-target-remote-ssh' ||
+      new URLSearchParams(location.search).get('section') === 'remoteControl.ssh'
+    ) {
+      setSshOpen(true);
+    }
+  }, [entry, activation, location.search]);
 
   const refreshHosts = useCallback(async () => {
     try {
       const res = await window.electronAPI.remoteSsh.list();
       setHosts(res.hosts);
     } catch {
-      // 摘要是 best-effort:失败保持 null 不显示;真实错误由展开后的 RemoteSection 呈现
     }
   }, []);
 
@@ -157,14 +171,11 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
     };
   }, [refreshHosts]);
 
-  // 每次开合都重拉一次快照:RemoteSection 里的添加 / 删除不广播列表变更,
-  // 收起瞬间重新同步,避免摘要计数漂移。
   const toggleSsh = useCallback(() => {
     setSshOpen((v) => !v);
     void refreshHosts();
   }, [refreshHosts]);
 
-  const devSumText = deviceSummary(s, t);
   const sshSum = sshSummary(hosts, t);
 
   return (
@@ -175,52 +186,80 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
       />
 
       <div className="mt-4 flex flex-col gap-6">
-        {deviceLinkAvailable && v2.enabled ? (
-          <>
-            {/* Agent-Net:「我的设备」只留本机卡片,其它设备在下面的拓扑里看 */}
-            <section id={remoteControlSettings.devices.targetId} className="flex flex-col gap-3">
-              <h3 className="text-14 font-medium text-[var(--text-primary)]">{t(remoteControlSettings.devices.titleKey)}</h3>
-              <MyDevicesPanel
-                s={s}
-                variant="self"
-                selfSettings={<div className="flex flex-col gap-2"><OwnComputerModelAccessSetting /><RemoteDesktopSetting /></div>}
-                focusDeviceId={deepLink.focusDeviceId}
-                focusRequestKey={deepLink.focusRequestKey}
-              />
-            </section>
-            <RemoteConnectionV2Section s={s} relay={relay} deepLink={deepLink} />
-          </>
-        ) : null}
-
         {deviceLinkAvailable ? (
           <>
-            {v2.enabled ? null : (
-              <CollapsibleSubSection
-                id={remoteControlSettings.devices.targetId}
-                title={t(remoteControlSettings.devices.titleKey)}
-                summary={devSumText}
-                dotColor={null}
-                open={deepLink.devicesOpen}
-                onToggle={deepLink.toggleDevices}
-                pinned={
-                  <MyDevicesPanel
-                    s={s}
-                    variant="self"
-                    selfSettings={<div className="flex flex-col gap-2"><OwnComputerModelAccessSetting /><RemoteDesktopSetting /></div>}
-                    focusDeviceId={deepLink.focusDeviceId}
-                    focusRequestKey={deepLink.focusRequestKey}
-                  />
-                }
-              >
-                <MyDevicesPanel
-                  s={s}
-                  variant="others"
-                  focusDeviceId={deepLink.focusDeviceId}
-                  focusRequestKey={deepLink.focusRequestKey}
-                />
-              </CollapsibleSubSection>
-            )}
-            {/* 设备之间经哪条线路连接:紧跟在「我的设备」下面直接展示,当前线路一眼可见,不再单独占一个入口。 */}
+            <CloudDeviceDirectory
+              enabled={deviceLinkAvailable}
+              directory={s.listError ? [] : (s.devices?.map((device) => device.deviceId) ?? null)}
+              names={deviceNames}
+              offline={s.devices?.filter((device) => !device.online).map((device) => device.deviceId)}
+              devicesOpen={deepLink.devicesOpen}
+            >
+              {(cisCloud) => (
+                <CloudComputerSlotProvider
+                  enabled={deviceLinkAvailable}
+                  entry={cloudComputerEntry}
+                  directory={s.listError ? [] : (s.devices?.map((device) => device.deviceId) ?? null)}
+                  onlineDeviceIds={onlineDeviceIds}
+                  sshHosts={sshHosts.hosts}
+                >
+                  {({ slot: cloudComputerSlot, machinesCount }) => {
+                    const cloud = mergeCloudSlots(cloudComputerSlot, cisCloud);
+                    return (
+                      <CollapsibleSubSection
+                        id={remoteControlSettings.devices.targetId}
+                        title={t(remoteControlSettings.devices.titleKey)}
+                        summary={deviceSummary(s, t, cloud?.standaloneCards?.length ?? 0)}
+                        dotColor={null}
+                        open={deepLink.devicesOpen}
+                        onToggle={deepLink.toggleDevices}
+                        pinned={
+                          <div className="flex flex-col gap-2">
+                            <MyDevicesPanel
+                              s={s}
+                              variant="self"
+                              devicesOpen={deepLink.devicesOpen}
+                              selfSettings={
+                                <div className="flex flex-col gap-2">
+                                  <RemoteDesktopSetting />
+                                  <RemoteTerminalSetting />
+                                  <RemotePowerControlSetting />
+                                  <SshAccessSetting
+                                    selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}
+                                    selfDeviceId={selfDevice?.deviceId}
+                                    deviceNames={deviceNames}
+                                  />
+                                </div>
+                              }
+                              focusDeviceId={deepLink.focusDeviceId}
+                              focusRequestKey={deepLink.focusRequestKey}
+                            />
+                            <CloudComputerRow
+                              entry={cloudComputerEntry}
+                              hasMachines={machinesCount > 0}
+                            />
+                          </div>
+                        }
+                      >
+                        <MyDevicesPanel
+                          s={s}
+                          variant="others"
+                          devicesOpen={deepLink.devicesOpen}
+                          cloud={cloud}
+                          sshHosts={sshHosts}
+                          peerLinks={peerLinks}
+                          relayName={relayName}
+                          onDeviceRemoved={(deviceId) => forgetSeenDevice(dataOwnerId ?? null, deviceId)}
+                          focusDeviceId={deepLink.focusDeviceId}
+                          focusRequestKey={deepLink.focusRequestKey}
+                        />
+                      </CollapsibleSubSection>
+                    );
+                  }}
+                </CloudComputerSlotProvider>
+              )}
+            </CloudDeviceDirectory>
+            {v2.enabled ? <RemoteConnectionV2Section s={s} relay={relay} peerLinks={peerLinks} deepLink={topologyDeepLink} /> : null}
             <section id={remoteControlSettings.relay.targetId} className="flex flex-col gap-3">
               <div className="flex flex-col gap-0.5">
                 <h3 className={SETTINGS_SECTION_TITLE_CLASS}>
@@ -250,45 +289,11 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
         {children}
 
         {deviceLinkAvailable ? (
-          <SettingsSection title={t(remoteControlSettings.v2.sectionKey)} headingLevel={3}>
-            <SettingsCard id={remoteControlSettings.v2.targetId}>
-              <SettingsRow
-                title={t(remoteControlSettings.v2.titleKey)}
-                hint={
-                  v2.changedBy && v2.changedBy.enabled === v2.enabled ? (
-                    <>
-                      {t(remoteControlSettings.v2.descriptionKey)}
-                      {/* 原型:别的设备远程改了这个开关时，写明是谁、几点(agent-net.md「远程切换其他电脑的连接方式」) */}
-                      <span className="mt-1 block text-[var(--text-secondary)]">
-                        {t(v2.changedBy.enabled ? 'settings.remoteControl.v2.peerSwitch.changedBy.on' : 'settings.remoteControl.v2.peerSwitch.changedBy.off', {
-                          name: v2.changedBy.deviceName,
-                          time: new Date(v2.changedBy.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                        })}
-                      </span>
-                    </>
-                  ) : (
-                    t(remoteControlSettings.v2.descriptionKey)
-                  )
-                }
-                trailing={
-                  <Switch
-                    data-setting-id={remoteControlSettings.v2.id}
-                    checked={v2.enabled}
-                    onCheckedChange={v2.setEnabled}
-                    aria-label={t(remoteControlSettings.v2.titleKey)}
-                  />
-                }
-              />
-              {v2.enabled ? (
-                <SettingsRow
-                  id={remoteControlSettings.onlyEncrypted.targetId}
-                  title={t(remoteControlSettings.onlyEncrypted.titleKey)}
-                  hint={t(remoteControlSettings.onlyEncrypted.descriptionKey)}
-                  trailing={<Switch data-setting-id={remoteControlSettings.onlyEncrypted.id} checked={v2.onlyEncrypted} onCheckedChange={v2.setOnlyEncrypted} aria-label={t(remoteControlSettings.onlyEncrypted.titleKey)} />}
-                />
-              ) : null}
-            </SettingsCard>
-          </SettingsSection>
+          <NetworkProtocolCard
+            v2={v2}
+            id={remoteControlSettings.v2.targetId}
+            settingId={remoteControlSettings.v2.id}
+          />
         ) : null}
       </div>
     </div>

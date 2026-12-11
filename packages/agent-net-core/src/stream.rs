@@ -1,60 +1,71 @@
-//! 一条连接里的多条流。
-//!
-//! 确认、重传、校验、拥塞控制都留在连接这一层，分片序号全连接共用。流只管两件事：
-//! 发送方决定下一个分片给谁，接收方按流各自交付。一个流丢包不耽误别的流。
-//!
-//! 流是单向的，两个方向各编各的号，要一问一答就各开一条。
-//!
-//! 分片序号连续、又属于同一条流时不带流头，所以只有一条流时没有额外开销。
-//! 流头放在分片内容的最前面，校验包能一起算回来；分片长度字段的最高位表示有没有流头。
-
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
-/// 不开流时用的默认流，一直存在。
 pub const DEFAULT_STREAM: u32 = 0;
-/// `[流号 4][流内序号 4][标记 1]`。
 pub(crate) const STREAM_HEADER_LEN: usize = 9;
-/// 分片长度字段的最高位：这个分片带流头。
 pub(crate) const HEADED_LENGTH_BIT: u16 = 0x8000;
 const FLAG_FIN: u8 = 1;
-const PRIORITIES: usize = 3;
-/// 同一优先级里每条流连发这么多个分片再换下一条：换流要带流头，轮得太勤开销不小。
+pub const PRIORITY_LEVELS: usize = 8;
+const PRIORITIES: usize = PRIORITY_LEVELS;
 const ROUND_QUANTUM: u32 = 8;
-/// 高优先级连续占用这么多个分片后，让低优先级发一个，免得被彻底饿死。
 const STARVATION_LIMIT: u32 = 15;
 
-/// 流的优先级，只影响本端发送顺序。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Priority {
-    /// 聊天、远程控制这类小消息，有数据就先发。
-    Interactive,
-    #[default]
-    Normal,
-    /// 大文件这类后台传输，用剩下的带宽。
-    Background,
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Priority(u8);
 
+#[allow(non_upper_case_globals)]
 impl Priority {
+    pub const Interactive: Priority = Priority(1);
+    pub const Normal: Priority = Priority(3);
+    pub const Background: Priority = Priority(6);
+
+    pub const fn level(level: u8) -> Option<Priority> {
+        if (level as usize) < PRIORITY_LEVELS { Some(Priority(level)) } else { None }
+    }
+
+    pub const fn value(self) -> u8 {
+        self.0
+    }
+
+    pub const fn is_urgent(self) -> bool {
+        self.0 <= Priority::Interactive.0
+    }
+
     fn rank(self) -> usize {
-        match self {
-            Priority::Interactive => 0,
-            Priority::Normal => 1,
-            Priority::Background => 2,
-        }
+        self.0 as usize
     }
 
     pub(crate) fn is_lower_than(self, other: Priority) -> bool {
         self.rank() > other.rank()
     }
+
+    pub(crate) fn is_lowest(self) -> bool {
+        self.rank() == PRIORITIES - 1
+    }
 }
 
-/// 收到的流发生了变化。
+impl Default for Priority {
+    fn default() -> Self {
+        Priority::Normal
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamProgress {
+    pub acked_bytes: u64,
+    pub buffered: usize,
+    pub stalled_us: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SendProgress {
+    pub queued: [usize; PRIORITY_LEVELS],
+    pub stalled_us: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// 对端开了一条新流。
     Opened(u32),
-    /// 对端写完了，数据也全读走了。
     Finished(u32),
 }
 
@@ -85,21 +96,25 @@ impl StreamHeader {
 pub(crate) struct SendStream {
     pub(crate) priority: Priority,
     pub(crate) pending: VecDeque<u8>,
-    /// 已经切成分片、还没确认的字节。
     pub(crate) unacked: usize,
+    pub(crate) outstanding: usize,
     pub(crate) next_seq: u64,
-    /// 对端允许发到的流内序号（不含）。默认流不用它，看确认帧里的窗口。
     pub(crate) credit_end: u64,
     pub(crate) finishing: bool,
     pub(crate) fin_sent: bool,
+    pub(crate) acked: u64,
+    pub(crate) progress_at: u64,
 }
 
 impl SendStream {
     pub(crate) fn new(priority: Priority, credit_end: u64) -> Self {
-        Self { priority, pending: VecDeque::new(), unacked: 0, next_seq: 0, credit_end, finishing: false, fin_sent: false }
+        Self { priority, pending: VecDeque::new(), unacked: 0, outstanding: 0, next_seq: 0, credit_end, finishing: false, fin_sent: false, acked: 0, progress_at: 0 }
     }
 
-    /// 还有东西要切成分片。
+    pub(crate) fn waiting(&self) -> bool {
+        !self.pending.is_empty() || self.outstanding > 0
+    }
+
     pub(crate) fn has_data(&self) -> bool {
         !self.pending.is_empty() || (self.finishing && !self.fin_sent)
     }
@@ -108,7 +123,6 @@ impl SendStream {
         self.fin_sent && self.pending.is_empty() && self.unacked == 0
     }
 
-    /// 把前 `count` 个字节挪到 `out` 后面。
     pub(crate) fn take_pending(&mut self, count: usize, out: &mut Vec<u8>) {
         let (front, back) = self.pending.as_slices();
         let first = count.min(front.len());
@@ -118,18 +132,14 @@ impl SendStream {
     }
 }
 
-/// 决定下一个分片给哪条流。
 #[derive(Default)]
 pub(crate) struct Scheduler {
-    /// 每个优先级上一次发的流，和它这一轮还能连发几个。
     last: [Option<u32>; PRIORITIES],
     quantum_left: [u32; PRIORITIES],
-    /// 比最低的那个有数据的优先级高的流，已经连续发了几个分片。
-    high_run: u32,
+    waited: [u32; PRIORITIES],
 }
 
 impl Scheduler {
-    /// `ready` 判断这条流现在能不能发。
     pub(crate) fn pick(&self, streams: &BTreeMap<u32, SendStream>, mut ready: impl FnMut(u32, &SendStream) -> bool) -> Option<u32> {
         let mut candidates: [Option<u32>; PRIORITIES] = [None; PRIORITIES];
         let mut next_after_last: [Option<u32>; PRIORITIES] = [None; PRIORITIES];
@@ -147,41 +157,38 @@ impl Scheduler {
         }
         let choice = |rank: usize| next_after_last[rank].or(candidates[rank]);
         let highest = (0..PRIORITIES).find(|&rank| candidates[rank].is_some())?;
-        if self.high_run >= STARVATION_LIMIT
-            && let Some(lower) = (highest + 1..PRIORITIES).find(|&rank| candidates[rank].is_some())
-        {
-            return choice(lower);
+        if let Some(starved) = (highest + 1..PRIORITIES).rev().find(|&rank| candidates[rank].is_some() && self.waited[rank] >= STARVATION_LIMIT) {
+            return choice(starved);
         }
         choice(highest)
     }
 
-    /// 发了一个低优先级的重传。它和新分片一样算低优先级在前进：只认新分片的话，
-    /// 重传队列排空之前计数清不了零，高优先级要一直让路。
     pub(crate) fn record_retransmission(&mut self) {
-        self.high_run = 0;
+        self.waited = [0; PRIORITIES];
     }
 
-    pub(crate) fn record(&mut self, id: u32, priority: Priority, higher_than_lowest: bool) {
+    pub(crate) fn record(&mut self, id: u32, priority: Priority, streams: &BTreeMap<u32, SendStream>) {
         let rank = priority.rank();
         self.quantum_left[rank] = if self.last[rank] == Some(id) { self.quantum_left[rank].saturating_sub(1) } else { ROUND_QUANTUM - 1 };
         self.last[rank] = Some(id);
-        self.high_run = if higher_than_lowest { self.high_run + 1 } else { 0 };
+        let mut waiting = [false; PRIORITIES];
+        for stream in streams.values().filter(|stream| stream.has_data()) {
+            waiting[stream.priority.rank()] = true;
+        }
+        for (other, waited) in self.waited.iter_mut().enumerate() {
+            *waited = if other == rank || !waiting[other] { 0 } else if other > rank { waited.saturating_add(1) } else { *waited };
+        }
     }
 }
 
 pub(crate) struct RecvStream {
     pub(crate) next_seq: u64,
-    /// 到了但前面还缺分片：流内序号 → 连接分片序号。内容还留在连接的乱序缓冲里。
     pub(crate) waiting: BTreeMap<u64, u64>,
     pub(crate) ready: VecDeque<Vec<u8>>,
     pub(crate) ready_offset: usize,
-    /// 带结束标记的分片的流内序号。
     pub(crate) fin_seq: Option<u64>,
-    /// 应用读完的分片数。
     pub(crate) consumed: u64,
-    /// 告诉过对端可以发到哪里。
     pub(crate) granted_end: u64,
-    /// 这个额度还要跟着几个确认发出去。
     pub(crate) grant_repeats: u8,
 }
 
@@ -199,7 +206,6 @@ impl RecvStream {
         }
     }
 
-    /// 对端写完了，应用也读完了。
     pub(crate) fn is_drained(&self) -> bool {
         self.fin_seq.is_some_and(|fin| self.next_seq > fin) && self.ready.is_empty()
     }

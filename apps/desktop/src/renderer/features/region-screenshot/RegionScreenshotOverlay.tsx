@@ -49,6 +49,7 @@ import {
   DEFAULT_ANNOTATION_COLOR,
   DEFAULT_MARKER_COLOR,
   drawAnnotations,
+  previewCanvasOptions,
   isMeaningfulAnnotation,
   moveAnnotation,
   nextStepNumber,
@@ -63,7 +64,7 @@ import {
   type ShapeAnnotation,
   type TextAnnotation,
 } from './annotations';
-import { bitmapToImageData, cropOpaqueImageDataToBitmap, imageDataToBitmap, type RegionScreenshotOverlayBridge } from './bridge';
+import { bitmapToImageData, cropOpaqueImageDataToBitmap, imageDataToBitmap, profiledDesktopBitmap, type RegionScreenshotOverlayBridge } from './bridge';
 import { colorHex, colorRgb, Magnifier, type PixelColor } from './Magnifier';
 import { ScreenshotAiMenu, ScreenshotModeBar, ScreenshotStyleBar, ScreenshotToolbar, TOOL_SHORTCUTS, type ScreenshotMode } from './ScreenshotToolbar';
 import { SCREENSHOT_INK, SCREENSHOT_OVERLAY, type ScreenshotInk } from './screenshotColors';
@@ -73,13 +74,10 @@ import { ScreenshotEditorViewport } from './ScreenshotEditorViewport';
 import { isPreciseWheel, WHEEL_GESTURE_GAP_MS } from './trackpad';
 import type { RegionCaptureBegin, RegionCaptureMode } from '../../../shared/regionCapture';
 
-/** 小于这个尺寸的拖动视为误点, 不形成选区。 */
 const MIN_SELECTION = 4;
-/** 按下后移动超过这个距离才算拖动 (否则是单击选中吸附区域)。 */
 const DRAG_THRESHOLD = 3;
 const HANDLE_TOLERANCE = 6;
 const GAP = 8;
-/** 触控板一次滑动会产生很多滚轮事件, 累计到这个量才切换一级。 */
 const WHEEL_STEP = 60;
 
 interface ActiveSession {
@@ -90,7 +88,7 @@ interface ActiveSession {
   lastRegion: RegionRect | null;
   frameSize: RegionSize;
   frameData: ImageData;
-  /** 界面元素可用区域: 避开菜单栏、刘海与 Dock / 任务栏。 */
+  preview?: HTMLImageElement;
   safeArea: RegionRect;
 }
 
@@ -107,7 +105,6 @@ interface ToolStyle {
 }
 
 interface Editing {
-  /** 正在改的已有文字标注; 新建时为 null。 */
   id: string | null;
   at: RegionPoint;
   color: ScreenshotInk;
@@ -154,20 +151,13 @@ function handlePosition(rect: RegionRect, handle: RegionHandle): RegionPoint {
   return { x, y };
 }
 
-/**
- * 框选浮层。每块显示器一个, 预热后隐藏复用: BEGIN 时绘制定格画面并清空交互态,
- * END 时清空画面与全部状态。
- *
- * 选区描边、暗化遮罩、手柄与选中标注的虚线框是覆盖在任意屏幕内容上的功能像素,
- * 两种模式取同一值 (白描边 + 暗色外圈); 工具条、放大镜、尺寸标签等界面 chrome
- * 一律走主题 token, 跟随 Cindy 的浅色 / 深色模式。
- */
 export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridge: RegionScreenshotOverlayBridge; imageEditor?: boolean }) {
   const { t } = useTranslation();
   const isMac = window.electronAPI?.platform === 'darwin';
   const modLabel = isMac ? '⌘' : 'Ctrl+';
   const rootRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLCanvasElement>(null);
+  const pixelSampler = useRef<OffscreenCanvasRenderingContext2D | null>(null);
   const annotationCanvasRef = useRef<HTMLCanvasElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
@@ -203,7 +193,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   const [toolbarSize, setToolbarSize] = useState<RegionSize>({ width: 640, height: 38 });
   const [overToolbar, setOverToolbar] = useState(false);
 
-  // 事件处理里读最新值, 避免每次渲染重新绑定全局监听。
   const state = useRef({
     session,
     selection,
@@ -239,14 +228,13 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     captureMode,
   };
   const busyRef = useRef(false);
-  /** BEGIN 带来的鼠标位置, 会话状态生效后立即据此吸附 (见下方 effect)。 */
   const initialCursorRef = useRef<RegionPoint | null>(null);
   const wheelRef = useRef(0);
-  /** 触控板一次滑动 (含惯性) 只切换一级吸附层级。 */
   const wheelGestureRef = useRef({ last: 0, stepped: false });
   const elementsRef = useRef<{
     inFlight: boolean;
     pending: RegionPoint | null;
+    selectAfterHit?: (point: RegionPoint, hit: RegionScreenshotHit | null) => void;
     cache: { point: RegionPoint; hit: RegionScreenshotHit } | null;
     defaults: Map<number, RegionRect[]>;
   }>({ inFlight: false, pending: null, cache: null, defaults: new Map() });
@@ -254,8 +242,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   const viewport = session?.viewport ?? { width: window.innerWidth, height: window.innerHeight };
   const safe = session?.safeArea ?? { x: 0, y: 0, width: viewport.width, height: viewport.height };
   const isSelected = selection !== null && (drag === null || drag.kind !== 'select');
-
-  // ── 会话生命周期 ─────────────────────────────────────────────────────────
 
   const resetInteraction = useCallback(() => {
     setLive(null);
@@ -286,9 +272,17 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   }, []);
 
   useEffect(() => {
-    const offBegin = bridge.onBegin((payload: RegionScreenshotBegin) => {
+    let generation = 0;
+    let previewUrl: string | undefined;
+    const releasePreview = () => {
+      generation++;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = undefined;
+    };
+    const offBegin = bridge.onBegin(async (payload: RegionScreenshotBegin) => {
+      releasePreview();
+      const currentGeneration = generation;
       if (payload.locale && i18n.language !== payload.locale) void i18n.changeLanguage(payload.locale);
-      // 隐藏期间用户可能改了主题; 每次截图按当前设置重新套用。
       themeService.applyTheme(getInitialThemeVariant().theme);
       resetInteraction();
       setTranslationPreference(payload.translationPreference ?? 'ui');
@@ -298,10 +292,15 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         setSelection({ x: 0, y: 0, width: payload.frame.width, height: payload.frame.height });
       }
       initialCursorRef.current = payload.cursor ?? null;
-      // 各工具上次用的颜色 / 粗细跨截图保留 (浮层复用, 本次运行内有效)。
       const frameData = bitmapToImageData(payload.frame);
-      // The layout effect writes the frozen frame once after React has mounted
-      // its canvas (including the independent editor's first image).
+      let preview: HTMLImageElement | undefined;
+      if (payload.previewProfile) {
+        previewUrl = URL.createObjectURL(profiledDesktopBitmap(payload.frame, payload.previewProfile));
+        preview = new Image();
+        preview.src = previewUrl;
+        try { await preview.decode(); } catch { preview = undefined; }
+        if (generation !== currentGeneration) return;
+      }
       setSession({
         token: payload.token,
         scaleFactor: payload.scaleFactor,
@@ -310,15 +309,9 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         lastRegion: payload.lastRegion,
         frameSize: { width: payload.frame.width, height: payload.frame.height },
         frameData,
+        preview,
         safeArea: payload.safeArea ?? { x: 0, y: 0, width: payload.viewport.width, height: payload.viewport.height },
       });
-      // 窗口显示后才会合成新帧: 等两帧再报告已绘制, main 随即淡入。
-      if (!imageEditor) requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          bridge.painted(payload.token);
-          if (document.hasFocus()) bridge.focused(payload.token);
-        }),
-      );
     });
     const offTranslation = bridge.onTranslationLanguageChanged?.(({ token, preference }) => {
       if (state.current.session?.token !== token) return;
@@ -330,6 +323,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       if (i18n.language !== locale) void i18n.changeLanguage(locale);
     });
     const offEnd = bridge.onEnd(() => {
+      releasePreview();
       resetInteraction();
       setActiveDisplay(false);
       setSession(null);
@@ -358,11 +352,10 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     const onBlur = () => setAiMenuOpen(false);
     window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
-    // 重新挂载 (热更新 / 错误边界重建) 时可能正处在一次截图中: 本页已没有会话状态,
-    // 请 main 结束它, 避免留下一块无法退出的黑屏。首次挂载时没有会话, main 忽略。
     bridge.abandon();
     bridge.shellReady();
     return () => {
+      releasePreview();
       offBegin();
       offEnd();
       offClear();
@@ -381,8 +374,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     canvas.getContext('2d')?.putImageData(session.frameData, 0, 0);
     if (imageEditor) bridge.painted(session.token);
   }, [session, live, longResult, bridge, imageEditor]);
-
-  // ── 标注图层 ───────────────────────────────────────────────────────────
 
   const annotationSource = useCallback((): AnnotationSource | null => {
     const frame = frameRef.current;
@@ -410,7 +401,8 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       canvas.width = width;
       canvas.height = height;
     }
-    const ctx = canvas.getContext('2d');
+    const preview = !longResultRef.current && session?.preview;
+    const ctx = canvas.getContext('2d', preview ? previewCanvasOptions : undefined);
     if (!ctx) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);
@@ -418,10 +410,8 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     if (!source) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const visible = annotations.filter((a) => !(editing?.id && a.id === editing.id));
-    drawAnnotations(ctx, draft ? [...visible, draft] : visible, source);
+    drawAnnotations(ctx, draft ? [...visible, draft] : visible, preview ? { ...source, frame: preview, profiledPreview: true } : source);
   }, [annotations, draft, editing?.id, viewport.width, viewport.height, annotationSource, session, imageEditor]);
-
-  // ── 撤销 / 重做 ────────────────────────────────────────────────────────
 
   const commitAnnotations = useCallback((next: Annotation[]) => {
     const { annotations: previous, undoStack: stack } = state.current;
@@ -452,7 +442,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     setSelectedId(null);
   }, []);
 
-  /** 结束文字编辑, 返回提交后的标注列表 (导出时同步拿到最新结果)。 */
   const commitEditing = useCallback((): Annotation[] => {
     const current = state.current.editing;
     const list = state.current.annotations;
@@ -483,31 +472,18 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     return next ?? list;
   }, [commitAnnotations]);
 
-  // ── 吸附候选 ───────────────────────────────────────────────────────────
-
   const refreshHover = useCallback((point: RegionPoint) => {
     const current = state.current.session;
     if (!current) return;
     const cache = elementsRef.current.cache;
-    // A parent rectangle containing a new point does not prove that its old
-    // element chain (or the window under a transparent pixel) is still valid.
     const hit = cache && cache.point.x === point.x && cache.point.y === point.y ? cache.hit : null;
     const rectangularWindow = topWindowAt(current.windows, point);
-    // Keep a corrected target (including an explicit null for an unknown
-    // occluder) while this point is pending under the same captured front window.
-    // This is only a display fallback: requestElements still queries the new
-    // point, and its reply is authoritative. Leaving a known corrected target's
-    // bounds or entering a different front window ends retention immediately.
     const pendingHit = !hit && cache && rectangularWindow
       && cache.hit.window?.id !== rectangularWindow.id
       && topWindowAt(current.windows, cache.point)?.id === rectangularWindow.id
       && (!cache.hit.window || rectContains(cache.hit.window.rect, point)) ? cache.hit : null;
     const window = hit ? hit.window : pendingHit ? pendingHit.window : rectangularWindow;
     const snapshot = current.windows.find((candidate) => candidate.id === window?.id);
-    // Default regions belong to the frozen capture, not a point query. UIA may
-    // finish later or fail without making the outline bounce back to the window.
-    // Older helpers/macOS can retain a known content region while a new query is
-    // pending, but never reuse its fine element chain at a different point.
     const remembered = window && elementsRef.current.defaults.get(window.id)?.find((rect) => rectContains(rect, point));
     const native = snapshot?.snapRects?.find((rect) => rectContains(rect, point));
     const preferred = native && window && !sameRegion(native, window.rect) ? native
@@ -543,12 +519,13 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       tracker.inFlight = true;
       void bridge
         .elementsAt(current.token, window.id, point.x, point.y)
+        .catch(() => null)
         .then((hit) => {
-          if (state.current.session?.token !== current.token || elementsRef.current !== tracker || !hit) return;
+          if (state.current.session?.token !== current.token || elementsRef.current !== tracker) return;
+          tracker.selectAfterHit?.(point, hit);
+          if (!hit) return;
           const latest = state.current.pointer;
           if (latest && latest.x === point.x && latest.y === point.y && !state.current.selection && !state.current.drag) {
-            // Some browsers have no content HWND. Learn their document regions
-            // once per capture; an empty/partial UIA reply must not erase them.
             if (hit.window && hit.preferredRect && !sameRegion(hit.preferredRect, hit.window.rect)) {
               const regions = tracker.defaults.get(hit.window.id) ?? [];
               if (regions.length < 256 && !regions.some((rect) => sameRegion(rect, hit.preferredRect!))) {
@@ -573,8 +550,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     [bridge, refreshHover],
   );
 
-  // 鼠标不动也要立刻高亮指针下的窗口 / 元素: 不等第一次 pointermove。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const cursor = initialCursorRef.current;
     if (!session || !cursor) return;
     initialCursorRef.current = null;
@@ -584,7 +560,16 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     requestElements(cursor);
   }, [session, refreshHover, requestElements]);
 
-  // ── 导出 ───────────────────────────────────────────────────────────────
+  useLayoutEffect(() => {
+    if (!session || imageEditor) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        bridge.painted(session.token);
+        if (document.hasFocus()) bridge.focused(session.token);
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [session, bridge, imageEditor]);
 
   const runAction = useCallback(
     async (action: RegionScreenshotAction) => {
@@ -605,25 +590,24 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       const source = annotationSource();
       if (!mapped || !source) return;
       const { crop, output } = mapped;
-      // Unedited, pixel-aligned captures already have their pixels in memory.
-      // Avoid an extra canvas backing store and GPU readback. Resizing,
-      // annotations and alpha compositing retain the existing canvas path.
-      let image = list.length === 0 && crop.width === output.width && crop.height === output.height
+      const profiledFrame = long ? undefined : current.preview;
+      let image = !profiledFrame && list.length === 0 && crop.width === output.width && crop.height === output.height
         ? cropOpaqueImageDataToBitmap(current.frameData, crop)
         : null;
       if (!image) {
         const canvas = document.createElement('canvas');
         canvas.width = output.width;
         canvas.height = output.height;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
         if (!ctx) return;
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(frame, crop.x, crop.y, crop.width, crop.height, 0, 0, output.width, output.height);
+        const exportFrame = profiledFrame ?? frame;
+        ctx.drawImage(exportFrame, crop.x, crop.y, crop.width, crop.height, 0, 0, output.width, output.height);
         const sx = output.width / rect.width;
         const sy = output.height / rect.height;
         ctx.setTransform(sx, 0, 0, sy, -rect.x * sx, -rect.y * sy);
-        drawAnnotations(ctx, list, source);
+        drawAnnotations(ctx, list, { ...source, frame: exportFrame });
         image = imageDataToBitmap(ctx.getImageData(0, 0, output.width, output.height));
       }
       busyRef.current = true;
@@ -664,11 +648,18 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     if (rect && !rectContains(rect, point)) return null;
     const x = Math.min(frameSize.width - 1, Math.max(0, Math.floor(((point.x - (rect?.x ?? 0)) * frameSize.width) / (rect?.width ?? size.width))));
     const y = Math.min(frameSize.height - 1, Math.max(0, Math.floor(((point.y - (rect?.y ?? 0)) * frameSize.height) / (rect?.height ?? size.height))));
+    if (current.preview && !longResultRef.current) {
+      const ctx = pixelSampler.current ??= new OffscreenCanvas(1, 1).getContext('2d', {
+        colorSpace: 'srgb', willReadFrequently: true,
+      });
+      if (!ctx) return null;
+      ctx.drawImage(current.preview, x, y, 1, 1, 0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return { r, g, b };
+    }
     const index = (y * frameSize.width + x) * 4;
     return { r: frameData.data[index], g: frameData.data[index + 1], b: frameData.data[index + 2] };
   }, []);
-
-  // ── 指针 ───────────────────────────────────────────────────────────────
 
   const localPoint = (event: { clientX: number; clientY: number }): RegionPoint => {
     const bounds = imageEditor ? rootRef.current?.getBoundingClientRect() : null;
@@ -692,6 +683,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     const s = state.current;
     if (!s.session || busyRef.current) return;
     if (event.button !== 0) return;
+    elementsRef.current.selectAfterHit = undefined;
     const point = localPoint(event);
     if (s.aiMenuOpen) {
       setAiMenuOpen(false);
@@ -719,7 +711,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       startEditing(point, hit && hit.kind === 'text' ? hit : null);
       return;
     }
-    // 画笔 / 荧光笔可以直接画在已有标注上; 其它工具点中已有标注时改为选中它。
     if (hit && s.tool !== 'pen' && s.tool !== 'marker') {
       setSelectedId(hit.id);
       setDrag({ kind: 'move-annotation', original: hit, origin: point, moved: false });
@@ -755,7 +746,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     state.current.pointer = point;
     const current = s.drag;
     if (!current) {
-      if (!s.selection) {
+      if (!s.selection && !elementsRef.current.selectAfterHit) {
         refreshHover(point);
         requestElements(point);
       }
@@ -818,7 +809,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     switch (current.kind) {
       case 'select': {
         if (!current.moved) {
-          // 单击: 选中当前吸附的窗口 / 元素。
           const target = s.hover?.candidates[s.hover.level];
           if (target) selectRegion(target);
           return;
@@ -849,7 +839,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       }
       case 'move-annotation': {
         if (!current.moved) return;
-        // 拖动过程中已经改了列表; 撤销点记在拖动前。
         const before = s.annotations.map((a) => (a.id === current.original.id ? current.original : a));
         setUndoStack([...s.undoStack, before]);
         setRedoStack([]);
@@ -876,7 +865,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     const step = wheelRef.current < 0 ? 1 : -1;
     wheelRef.current = 0;
     if (precise) gesture.stepped = true;
-    // 向上滚 = 扩大到外层 (父元素 / 窗口 / 整屏), 向下滚 = 回到内层。
     setHover((previous) =>
       previous
         ? {
@@ -915,7 +903,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       return;
     }
     if (s.selection && !longResultRef.current) {
-      // 右键: 先退回框选 (丢弃选区与标注), 没有选区时退出截图。
       setSelection(null);
       setTool(null);
       setAnnotations([]);
@@ -928,8 +915,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     if (!imageEditor) cancel();
   };
 
-  // ── 键盘 ───────────────────────────────────────────────────────────────
-
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (liveRef.current) {
@@ -941,7 +926,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
         return;
       }
       const s = state.current;
-      // 页面没有会话却被看见 (异常状态): Esc 仍然要能退出。
       if (!s.session && event.key === 'Escape') {
         bridge.abandon();
         return;
@@ -964,9 +948,28 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       }
       const rect = s.selection;
       if (!rect) {
-        if (key === ' ') {
+        if (key === ' ' && !s.drag && !(event.target instanceof HTMLElement && event.target.closest('button, input, select, textarea'))) {
           event.preventDefault();
-          selectRegion({ x: 0, y: 0, ...s.session.viewport });
+          const screenRect = { x: 0, y: 0, ...s.session.viewport };
+          const point = s.pointer;
+          const tracker = elementsRef.current;
+          if (tracker.selectAfterHit) return;
+          const cache = tracker.cache;
+          if (!point || !topWindowAt(s.session.windows, point)) {
+            selectRegion(screenRect);
+          } else if (!tracker.inFlight && cache?.point.x === point.x && cache.point.y === point.y) {
+            selectRegion(cache.hit.window?.rect ?? screenRect);
+          } else {
+            tracker.selectAfterHit = (queried, hit) => {
+              if (queried.x !== point.x || queried.y !== point.y) return;
+              tracker.selectAfterHit = undefined;
+              const latest = state.current;
+              if (!latest.drag && !latest.selection) {
+                selectRegion(hit?.window?.rect ?? screenRect);
+              }
+            };
+            if (!tracker.inFlight) requestElements(point);
+          }
         } else if (key.toLowerCase() === 'r' && !mod && s.session.lastRegion) {
           event.preventDefault();
           selectRegion(s.session.lastRegion);
@@ -1044,22 +1047,18 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bridge, cancel, colorAt, commitAnnotations, commitEditing, isMac, redo, runAction, selectRegion, undo]);
+  }, [bridge, cancel, colorAt, commitAnnotations, commitEditing, isMac, redo, requestElements, runAction, selectRegion, undo]);
 
-  // 编辑文字时把焦点交给输入框。
   useEffect(() => {
     if (editing) textAreaRef.current?.focus();
   }, [editing?.id, editing?.at.x, editing?.at.y]);
 
-  // 工具条按实际尺寸摆放。
   useLayoutEffect(() => {
     const element = toolbarRef.current;
     if (!element) return;
     const { offsetWidth: width, offsetHeight: height } = element;
     if (width !== toolbarSize.width || height !== toolbarSize.height) setToolbarSize({ width, height });
   });
-
-  // ── 样式 ───────────────────────────────────────────────────────────────
 
   const translationProps = {
     translationPreference,
@@ -1098,8 +1097,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     }
   };
 
-  // ── 渲染 ───────────────────────────────────────────────────────────────
-
   const highlight = selection ?? (hover ? hover.candidates[hover.level] ?? null : null);
   const scale = session?.scaleFactor ?? 1;
   const dragging = drag !== null && drag.kind !== 'move-annotation' && drag.kind !== 'draw';
@@ -1122,7 +1119,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
   let toolbarStyle: CSSProperties | null = null;
 
   if (isSelected && selection && !dragging) {
-    // 工具条只放在安全区内: 不被刘海遮住, 也不压在 Dock / 任务栏上; 选区本身可以覆盖它们。
     const bottom = selection.y + selection.height;
     const safeBottom = safe.y + safe.height;
     const extra = styleTool ? toolbarSize.height + GAP : 0;
@@ -1227,7 +1223,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
     <div
       ref={rootRef}
       className={imageEditor ? "relative h-full w-full select-none overflow-hidden" : "fixed inset-0 select-none overflow-hidden"}
-      style={{ cursor, background: imageEditor ? undefined : SCREENSHOT_OVERLAY.backdrop }}
+      style={{ cursor, background: session && !imageEditor ? SCREENSHOT_OVERLAY.backdrop : undefined }}
       onPointerEnter={() => {
         if (!state.current.session) return;
         setActiveDisplay(true);
@@ -1237,7 +1233,6 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerLeave={() => {
-        // 指针移到另一块屏: 这块屏不再显示放大镜和吸附高亮。
         if (!imageEditor) setActiveDisplay(false);
         setAiMenuOpen(false);
         setPointer(null);
@@ -1248,7 +1243,9 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
       onContextMenu={onContextMenu}
     >
       <canvas ref={frameRef} className={longResult ? 'absolute block' : 'absolute inset-0 block h-full w-full'} style={longResult && selection ? { left: selection.x, top: selection.y, width: selection.width, height: selection.height } : undefined} />
-      <canvas ref={annotationCanvasRef} className="pointer-events-none absolute inset-0 block h-full w-full" />
+      {session?.preview && !longResult && <img alt="" draggable={false} src={session.preview.src}
+        className="pointer-events-none absolute inset-0 block h-full w-full" />}
+      <canvas key={session?.preview && !longResult ? 'profiled' : 'raw'} ref={annotationCanvasRef} className="pointer-events-none absolute inset-0 block h-full w-full" />
       {session && !imageEditor &&
         (highlight ? (
           <div
@@ -1333,7 +1330,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
           }}
         />
       )}
-      {session && !imageEditor && activeDisplay && <div className="absolute z-20 w-max -translate-x-1/2" style={{ left: modeBarCenter ?? safe.x + safe.width / 2, top: safe.y + 12, maxWidth: safe.width - 24 }} onPointerEnter={() => setOverToolbar(true)} onPointerLeave={() => setOverToolbar(false)}>
+      {session && !imageEditor && activeDisplay && <div className="absolute z-page-float w-max -translate-x-1/2" style={{ left: modeBarCenter ?? safe.x + safe.width / 2, top: safe.y + 12, maxWidth: safe.width - 24 }} onPointerEnter={() => setOverToolbar(true)} onPointerLeave={() => setOverToolbar(false)}>
         <ScreenshotModeBar mode={captureMode} finished={!!longResult} canAsk={isSelected && !dragging} aiMenuOpen={aiMenuOpen}
           {...translationProps}
           area={safe} onPositionChange={setModeBarCenter}
@@ -1344,7 +1341,7 @@ export function RegionScreenshotOverlay({ bridge, imageEditor = false }: { bridg
 
       {showMagnifier && pointer && session && (
         <Magnifier
-          frame={frameRef.current}
+          frame={session.preview ?? frameRef.current}
           frameSize={session.frameSize}
           point={pointer}
           viewport={viewport}

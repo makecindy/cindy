@@ -1,59 +1,28 @@
-/**
- * Away guard (Settings → App behavior → Keep working while away, macOS, default off).
- *
- * While it is on, this Mac never idle-sleeps its display into the lock screen, so an
- * Agent can start or keep working at any time, including tasks sent from a phone
- * later. Once the owner has been away for the chosen time (the system's own
- * display-sleep time by default), every display gets a black cover and Agents keep
- * working behind it. Physical input at this Mac turns into the real system lock (the
- * native helper does this itself), so the owner unlocks with Touch ID or password.
- * Turning the setting off, a new display, or the masks failing also end in the real
- * lock. Remote desktop sessions do not end the cover: the remote viewer captures
- * through it, and a session alone does not prove anyone protects this screen.
- * Nothing here ever unlocks the screen.
- *
- * Fail-safe direction: whenever the guard cannot prove masks are up (missing
- * permission, mask failure, unknown input state), it releases the display
- * assertion so macOS sleeps and locks exactly as it would without Cindy.
- */
+import type { AwayGuardFailure } from '../../shared/awayGuard';
+
+export function awayGuardFailure(error: unknown): AwayGuardFailure {
+  return error instanceof Error && error.message === 'DESKTOP_ACCESSIBILITY_REQUIRED'
+    ? 'permission' : 'unavailable';
+}
 
 export interface AwayGuardDeps {
   enabled(): boolean;
   screenLocked(): boolean;
-  /**
-   * Milliseconds since the owner's last keyboard/pointer input. Infinity when the
-   * newest input was the Agent's own; null when the system cannot tell.
-   */
   msSinceOwnerInput(): number | null;
-  /** Owner absence after which the cover goes up. */
   awayAfterMs(): number;
   keepDisplayAwake(awake: boolean): void;
-  /** Rejects when masks or the native input guard cannot start. */
   showMasks(): Promise<void>;
-  /**
-   * Locks the screen, then removes the masks. Rejects when the lock is not confirmed;
-   * the masks then stay up until the system locks by itself.
-   */
+  coverNewDisplays(): Promise<void>;
   lockAndHideMasks(): Promise<void>;
-  /** Removes the masks without locking (already locked, or a preview ran out). */
   hideMasks(): void;
+  notifyFailure(reason: AwayGuardFailure): void;
   now(): number;
   log(event: string, detail?: Record<string, unknown>): void;
 }
 
-/** After masks fail to start, fall back to the system lock instead of retrying every tick. */
 export const AWAY_GUARD_RETRY_MS = 60_000;
-/**
- * Settings → "Try it": cover now; if nobody touches the Mac, simply uncover when this
- * runs out. The owner was at this unlocked Mac a moment ago, so ending without a lock
- * leaves it exactly as it was.
- */
 export const AWAY_GUARD_PREVIEW_MS = 2 * 60_000;
 
-/**
- * This user's console session from `ioreg -n Root -d1`: locked when its screen is
- * locked or another user has the console. Null when the session is not listed.
- */
 export function consoleSessionLocked(ioreg: string, uid: number | undefined): boolean | null {
   if (uid === undefined) return null;
   const user = new RegExp(`"kCGSSessionUserIDKey"=${uid}(?![0-9])`);
@@ -62,15 +31,30 @@ export function consoleSessionLocked(ioreg: string, uid: number | undefined): bo
   return session.includes('"CGSSessionScreenIsLocked"=Yes') || !session.includes('"kCGSSessionOnConsoleKey"=Yes');
 }
 
+export function parseWindowsDisplayOffMs(stdout: string, onBattery: boolean): number {
+  const values = [...stdout.matchAll(/:\s*0x([0-9a-f]+)\s*$/gim)].map((match) =>
+    Number.parseInt(match[1], 16),
+  );
+  if (values.length < 2) return 0;
+  const seconds = values[values.length - (onBattery ? 1 : 2)];
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
 type MaskState = 'none' | 'showing' | 'shown' | 'ending';
 
 export class AwayGuardController {
   private mask: MaskState = 'none';
   private ownerInputAt: number;
   private retryAt = 0;
+  private lastFailure?: AwayGuardFailure;
+  get backgroundFailure(): AwayGuardFailure | undefined {
+    return this.lastFailure;
+  }
   private previewUntil = 0;
   private displayAddedWhileShowing = false;
   private ticking = false;
+  private persistent: 'awake' | 'system' | null = null;
+  private showing: Promise<boolean> | null = null;
 
   constructor(private readonly deps: AwayGuardDeps) {
     this.ownerInputAt = deps.now();
@@ -80,7 +64,6 @@ export class AwayGuardController {
     return this.mask !== 'none';
   }
 
-  /** Every display is covered and the helper is already consuming physical input. */
   get inputShielded(): boolean {
     return this.mask === 'shown';
   }
@@ -95,42 +78,94 @@ export class AwayGuardController {
     }
   }
 
-  /**
-   * Settings → "Try it": cover the displays now, without waiting for work or absence,
-   * so the owner can check the lock and unlock path. Physical input locks as with a
-   * real cover; running out uncovers without a lock.
-   */
-  async preview(): Promise<void> {
-    if (this.mask !== 'none' || this.deps.screenLocked()) return;
-    this.beginShowing();
-    try {
-      await this.deps.showMasks();
-    } catch (error) {
-      if ((this.mask as MaskState) === 'showing') this.mask = 'none';
-      throw error;
-    }
-    if (!(await this.finishShowing())) return;
+  async preview(): Promise<boolean> {
+    if (this.deps.screenLocked()) return false;
+    if (this.mask === 'showing' && this.showing) return this.showing;
+    if (this.mask !== 'none') return this.inputShielded;
+    if (!(await this.show())) return false;
+    if (this.persistent) return true;
     this.previewUntil = this.deps.now() + AWAY_GUARD_PREVIEW_MS;
     this.deps.keepDisplayAwake(true);
     this.deps.log('preview shown');
+    return true;
   }
 
-  /** The masks or the helper went away on their own (input lock, window loss). */
+  async activate(): Promise<void> {
+    try {
+      await this.coverRemoteExit();
+      if (this.inputShielded) this.deps.log('manual cover shown');
+    } catch (error) {
+      this.deps.keepDisplayAwake(false);
+      throw error;
+    }
+  }
+
+  async coverRemoteExit(): Promise<void> {
+    if (this.deps.screenLocked()) return;
+    if (this.mask === 'ending') throw new Error('DESKTOP_LOCK_PENDING');
+    this.persistent = 'awake';
+    this.previewUntil = 0;
+    try {
+      if (this.mask !== 'shown') await this.show();
+      if (!this.inputShielded && !this.deps.screenLocked())
+        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      if (this.inputShielded) this.deps.keepDisplayAwake(true);
+    } catch (error) {
+      this.persistent = null;
+      throw error;
+    }
+  }
+
+  async lockCover(reason: string): Promise<boolean> {
+    if (this.mask === 'showing' && this.showing) await this.showing.catch(() => false);
+    if (this.mask === 'ending') return true;
+    if (this.mask !== 'shown') return false;
+    await this.end(true, reason);
+    return true;
+  }
+
+  private show(): Promise<boolean> {
+    if (this.showing) return this.showing;
+    this.beginShowing();
+    this.showing = Promise.resolve().then(async () => {
+      try {
+        await this.deps.showMasks();
+        return await this.finishShowing();
+      } catch (error) {
+        if (this.mask === 'showing') this.mask = 'none';
+        throw error;
+      } finally {
+        this.showing = null;
+      }
+    });
+    return this.showing;
+  }
+
+  screenLockedNow(): void {
+    this.persistent = null;
+    this.previewUntil = 0;
+    this.ownerInputAt = this.deps.now();
+    if (this.mask === 'shown' || this.mask === 'showing') {
+      this.mask = 'none';
+      this.deps.hideMasks();
+      this.deps.log('masks released', { reason: 'locked' });
+    }
+    if (this.mask === 'none') this.deps.keepDisplayAwake(false);
+  }
+
   masksEnded(): void {
+    this.persistent = null;
     this.previewUntil = 0;
     if (this.mask === 'none') return;
     this.mask = 'none';
-    // Whoever touched this Mac counts as present: never re-cover right away.
     this.ownerInputAt = this.deps.now();
     this.deps.log('masks ended');
   }
 
-  /** A display was added while covered: it is not masked, so lock. */
   async displaysChanged(): Promise<void> {
-    // Masks are built for the displays seen when showing began; recheck once they are up.
     if (this.mask === 'showing') this.displayAddedWhileShowing = true;
     if (this.mask !== 'shown') return;
-    await this.end(true, 'display added');
+    await this.coverAddedDisplays('display added');
   }
 
   private beginShowing(): void {
@@ -138,32 +173,52 @@ export class AwayGuardController {
     this.displayAddedWhileShowing = false;
   }
 
-  /** True when the masks are up and still cover every display. */
   private async finishShowing(): Promise<boolean> {
     if (this.mask !== 'showing') return false;
     this.mask = 'shown';
-    if (!this.displayAddedWhileShowing) return true;
-    await this.end(true, 'display added while covering');
-    return false;
+    if (this.displayAddedWhileShowing && !(await this.coverAddedDisplays('display added while covering')))
+      return false;
+    this.lastFailure = undefined;
+    return true;
+  }
+
+  private async coverAddedDisplays(reason: string): Promise<boolean> {
+    try {
+      await this.deps.coverNewDisplays();
+      this.deps.log('masks extended', { reason });
+      return this.mask === 'shown';
+    } catch (error) {
+      this.deps.log('masks not extended', { reason, error: error instanceof Error ? error.message : String(error) });
+      if (this.mask === 'shown') await this.end(true, reason);
+      return false;
+    }
   }
 
   private async evaluate(): Promise<void> {
     const { deps } = this;
-    // A preview is still putting its masks up; let it finish first.
     if (this.mask === 'showing') return;
     const now = deps.now();
     if (deps.screenLocked()) {
-      // The owner unlocking starts a fresh absence period.
       this.ownerInputAt = now;
       this.previewUntil = 0;
-      return this.standDown(false, 'locked');
+      this.persistent = null;
+      return this.standDown('locked');
     }
+    if (this.persistent && this.mask === 'shown') return deps.keepDisplayAwake(this.persistent === 'awake' || deps.enabled());
     if (this.previewUntil) {
       if (this.mask === 'shown' && now < this.previewUntil) return deps.keepDisplayAwake(true);
       this.previewUntil = 0;
       if (this.mask === 'shown') return this.end(false, 'preview ended');
     }
-    if (!deps.enabled()) return this.standDown(true, 'disabled');
+    if (!deps.enabled()) {
+      this.lastFailure = undefined;
+      if (this.mask === 'shown') {
+        this.persistent = 'system';
+        deps.log('cover kept for the system lock', { reason: 'disabled' });
+        return deps.keepDisplayAwake(false);
+      }
+      return this.standDown('disabled');
+    }
     if (this.mask !== 'none') {
       deps.keepDisplayAwake(this.mask !== 'ending');
       return;
@@ -180,39 +235,38 @@ export class AwayGuardController {
     }
     deps.keepDisplayAwake(true);
     if (now - this.ownerInputAt < deps.awayAfterMs()) return;
-    this.beginShowing();
     try {
-      await deps.showMasks();
-      if (await this.finishShowing()) deps.log('masks shown');
+      if (await this.show()) deps.log('masks shown');
     } catch (error) {
       if ((this.mask as MaskState) === 'showing') this.mask = 'none';
       this.retryAt = now + AWAY_GUARD_RETRY_MS;
       deps.keepDisplayAwake(false);
       deps.log('masks unavailable', { error: error instanceof Error ? error.message : String(error) });
+      const reason = awayGuardFailure(error);
+      if (deps.enabled() && !deps.screenLocked() && reason !== this.lastFailure) {
+        this.lastFailure = reason;
+        deps.notifyFailure(reason);
+      }
     }
   }
 
-  private async standDown(lock: boolean, reason: string): Promise<void> {
+  private standDown(reason: string): void {
     if (this.mask === 'shown' || this.mask === 'showing') {
-      if (lock) {
-        await this.end(true, reason);
-      } else {
-        this.mask = 'none';
-        this.deps.hideMasks();
-        this.deps.log('masks released', { reason });
-      }
+      this.mask = 'none';
+      this.deps.hideMasks();
+      this.deps.log('masks released', { reason });
     }
     if (this.mask === 'none') this.deps.keepDisplayAwake(false);
   }
 
   private async end(lock: boolean, reason: string): Promise<void> {
     this.mask = 'ending';
+    this.persistent = null;
     this.previewUntil = 0;
     try {
       if (lock) await this.deps.lockAndHideMasks();
       else this.deps.hideMasks();
     } catch (error) {
-      // The masks stay up; with the display released macOS sleeps and locks by itself.
       this.deps.log('lock not confirmed', { reason, error: error instanceof Error ? error.message : String(error) });
     } finally {
       this.mask = 'none';

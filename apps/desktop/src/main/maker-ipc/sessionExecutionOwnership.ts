@@ -1,4 +1,3 @@
-/** Shared by callers of ordinary Sessions; never grants caller authorization. */
 export interface SessionExecutionIdentity {
   instanceId: string;
   generation: number;
@@ -16,7 +15,6 @@ export function isSameSessionExecution(
   );
 }
 
-/** Recheck inside the native restart fence: the Session may change while waiting. */
 export async function controlOwnedSessionExecution(params: {
   sessionId: string;
   matches: () => boolean;
@@ -41,7 +39,6 @@ export interface OwnedQueuedInput {
   retrySourceClientId?: string;
 }
 
-/** Recovery aliases retain the original input's ownership, not a Session-wide grant. */
 export function queuedInputBelongsTo(
   item: OwnedQueuedInput,
   owns: (clientId: string) => boolean,
@@ -51,7 +48,6 @@ export function queuedInputBelongsTo(
   );
 }
 
-/** Ownership is supplied by a trusted adapter (Bot identity or persisted plugin input IDs). */
 export async function withdrawOwnedSessionInputs(params: {
   sessionId: string;
   queue: {
@@ -68,4 +64,22 @@ export async function withdrawOwnedSessionInputs(params: {
       params.queue.remove(params.sessionId, item.clientId);
   }
   await params.flush(params.sessionId);
+}
+
+export async function stopOwnedSessionInput(params: Parameters<typeof withdrawOwnedSessionInputs>[0] & {
+  activeInput: () => OwnedQueuedInput | null;
+  withSessionLock: (sessionId: string, operation: () => Promise<void>) => Promise<void>;
+  stopTurn: (stillOwned: () => boolean) => Promise<void>;
+}): Promise<void> {
+  await withdrawOwnedSessionInputs(params);
+  const matches = () => {
+    const input = params.activeInput();
+    return !!input && queuedInputBelongsTo(input, params.owns);
+  };
+  await controlOwnedSessionExecution({
+    sessionId: params.sessionId,
+    matches,
+    withSessionLock: params.withSessionLock,
+    operation: () => params.stopTurn(matches),
+  });
 }

@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
 
-// Integration: the real screen must start at the cached file's index and keep
-// its position when the background directory request settles (reported on iOS).
 const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
@@ -39,7 +37,7 @@ vi.mock('expo-router', () => {
 });
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ SystemNavigationBack: () => null, useSystemNavigationBack: () => false }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }) }));
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, contentTop: 48, sharedStatusRow: false }) }));
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
 vi.mock('@/auth/AuthContext', () => { const auth = {}; return { useAuth: () => auth }; });
 vi.mock('@/device-link/DeviceLinkContext', () => { const link = { openLink: async () => {} }; return { useDeviceLink: () => link }; });
 vi.mock('@/device-link/unresponsiveDevicesStore', () => { const devices = new Set(); return { useUnresponsiveDevices: () => devices }; });
@@ -107,8 +105,6 @@ async function open(cached = true) {
 }
 
 function expectVisiblePage(relPath: string, meta: string) {
-  // Metadata now belongs to each page's floating chrome. Exercise the real
-  // renderItem boundary without mounting the native readers in jsdom.
   type PageProps = {
     visible: boolean;
     active: boolean;
@@ -129,9 +125,6 @@ function expectVisiblePage(relPath: string, meta: string) {
   });
 }
 describe('cached file preview presentation', () => {
-  // Native iOS acceptance exposed a thumbnail that never upgraded after the
-  // pending effect was cancelled. Mount the actual page, defer the transfer,
-  // then revisit it or replace its transport callback before bytes arrive.
   it.each(['revisit', 'transport refresh'])('resumes original SVG loading after %s', async (change) => {
     await open();
     const row = state.pager.renderItem({

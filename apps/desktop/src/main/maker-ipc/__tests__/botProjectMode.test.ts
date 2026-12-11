@@ -2,58 +2,81 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
+import type { ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
 
 import { MEMORY_STORAGE_MIGRATION_RECEIPT } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const loader = vi.hoisted(() => ({
-  loadProjectSchedules: vi.fn<(dir: string) => Promise<Array<{ id: string }> | null>>(async () => null),
-  upsertSchedule: vi.fn(async () => ({})),
+  loadProjectSchedules: vi.fn<(dir: string) => Promise<Array<Partial<ProjectScheduleConfig> & { id: string }> | null>>(async () => null),
+  upsertSchedule: vi.fn(async (_dir: string, _config: ProjectScheduleConfig, _options?: unknown) => ({})),
   removeSchedule: vi.fn(async () => ({})),
 }));
 const aliases = vi.hoisted(() => ({
   rows: [] as Array<{ projectKey: string; alias: string }>,
   upsert: vi.fn(async (projectKey: string, alias: string) => ({ projectKey, alias })),
+  send: vi.fn(),
+  tap: vi.fn(),
+  ownerStamp: { dataOwnerId: 'fixture', ownerGeneration: 1 },
 }));
 
 const snapshot = vi.hoisted(() => vi.fn(async () => ({})));
 
-vi.mock('electron', () => ({ app: { getPath: () => '/tmp' }, BrowserWindow: { getAllWindows: () => [] } }));
+vi.mock('electron', () => ({ app: { getPath: () => '/tmp' },
+  BrowserWindow: { getAllWindows: () => [{ webContents: { send: aliases.send } }] } }));
 vi.mock('../../git-snapshot/gitSnapshotService.js', () => ({ createSnapshotDetailed: snapshot }));
 vi.mock('../../scheduler-host/index.desktop.js', () => ({ getProjectAutomationLoader: () => loader }));
 vi.mock('../../i18n.desktop.js', () => ({ t: () => '{{name}} · Review memory' }));
-vi.mock('../../localDb/ipc/projectAliases.js', () => ({
+vi.mock('../../localDb/ipc/projectAliasesCore.js', () => ({
   listProjectAliases: async () => aliases.rows,
   upsertProjectAlias: aliases.upsert,
 }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({}) }));
+vi.mock('../../device-link/broadcast-tap.js', () => ({
+  captureDataOwnerBroadcastScope: () => ({ ownerStamp: aliases.ownerStamp }),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+  tapWindowBroadcast: aliases.tap,
+}));
+vi.mock('../../security/trustedAppRenderer.js', () => ({ isTrustedAppRendererWindow: () => true }));
 vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({ normalizeRecentWorkdirPath: (p: string) => p, upsertRecentWorkdir: async () => false }));
 vi.mock('../../worktree/WorktreeManager.js', () => ({ detectCwd: async () => ({ gitInstalled: false }) }));
 
-import { BOT_PROJECT_MEMORY_REVIEW_ID, ensureBotProjectAutomations, moveTeammateMemoryIntoProject, nameBotProject, prepareBotProjectWorkspace } from '../botProjectMode.js';
+import { BOT_PROJECT_LOCAL_GITIGNORE, BOT_PROJECT_MEMORY_GITIGNORE, createBotDefaultProjectSchedule, ensureBotProjectAutomations, ensureTeammateProjectIgnored, moveTeammateMemoryIntoProject } from '../botProjectMode.js';
+import { nameBotProject, prepareBotProjectWorkspace } from '../botProjectMode.desktop.js';
 import { legacyTeammateProjectMemoryDir, teammateProjectMemoryDir, teammateWorkspaceDir } from '../botProjectMemory.js';
+import { importBotSkillFiles } from '../botSkillStore.js';
+import { OWN_RULES_HEADING, importedStandardSkill } from '../botProjectTemplate.js';
 
-// Teammate V2 (2026-11-06): the nightly review is the project's own automation,
-// added once on the teammate's model; an owner's later edit or removal is kept.
+it('gives a new default task model inheritance while retaining every existing model preference', () => {
+  const defaults = { id: 'future-default-task', name: 'Future default', prompt: 'Do useful work', cronExpr: '0 9 * * *' };
+  expect(createBotDefaultProjectSchedule(defaults)).toMatchObject({ ...defaults, followTeammateModel: true });
+  const chosen = { ...defaults, model: 'chosen-c', providerId: 'custom', fastMode: 'ultrafast' as const };
+  expect(createBotDefaultProjectSchedule(defaults, chosen)).toMatchObject(chosen);
+  expect(createBotDefaultProjectSchedule(defaults, chosen).followTeammateModel).toBeUndefined();
+  expect(createBotDefaultProjectSchedule(defaults, { ...defaults, followTeammateModel: false }).followTeammateModel).toBe(false);
+  expect(createBotDefaultProjectSchedule(defaults, { ...defaults, followTeammateModel: true }).followTeammateModel).toBe(true);
+});
+
 describe('ensureBotProjectAutomations', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
+  let root = '';
+  let workingDir = '';
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-review-'));
+    workingDir = path.join(root, 'workspace');
+    await fs.mkdir(workingDir);
+  });
+  afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
-  it('adds the memory review to the teammate project on its own model, only once', async () => {
+  it('is retired and no longer creates per-teammate memory review schedules or check scripts', async () => {
     const route = { harness: 'pi' as const, model: 'm1', providerId: 'p1', effort: 'medium', fastMode: false };
-    await expect(ensureBotProjectAutomations({ botId: 'bot-1', displayName: 'Mimi', workingDir: '/w', route })).resolves.toBe(true);
-    expect(loader.upsertSchedule).toHaveBeenCalledWith('/w', expect.objectContaining({
-      id: BOT_PROJECT_MEMORY_REVIEW_ID, agentKind: 'pi', model: 'm1', providerId: 'p1',
-      name: 'Mimi · Review memory', persistentSession: true, silentWhenIdle: true,
-      prompt: expect.stringContaining('teammate id bot-1'),
-    }), { keepUnreadable: true });
-
-    loader.loadProjectSchedules.mockResolvedValueOnce([{ id: BOT_PROJECT_MEMORY_REVIEW_ID }]);
-    await expect(ensureBotProjectAutomations({ botId: 'bot-1', displayName: 'Mimi', workingDir: '/w', route })).resolves.toBe(false);
-    expect(loader.upsertSchedule).toHaveBeenCalledOnce();
+    await expect(ensureBotProjectAutomations({ botId: 'bot-1', displayName: 'Mimi', workingDir, route })).resolves.toBe(false);
+    expect(loader.upsertSchedule).not.toHaveBeenCalled();
+    await expect(fs.stat(path.join(root, '.memory-review-check-v1.cjs'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 
-// 2026-11-07: a teammate project named just "Cindy" sat next to the user's "cindy" repo.
-// It now carries the standard name; a name the user gave the project is never replaced.
 describe('nameBotProject', () => {
   beforeEach(() => { vi.clearAllMocks(); aliases.rows = []; });
 
@@ -69,7 +92,6 @@ describe('nameBotProject', () => {
     await nameBotProject('bot-1', '/w', 'Mimi', 'Cindy');
     expect(aliases.upsert).toHaveBeenLastCalledWith('local:/w', 'Buddy Mimi');
 
-    // An existing V2 default is renamed even when the buddy's own name did not change.
     aliases.rows = [{ projectKey: 'local:/w', alias: 'Teammate Mimi' }];
     await nameBotProject('bot-1', '/w', 'Mimi');
     expect(aliases.upsert).toHaveBeenLastCalledWith('local:/w', 'Buddy Mimi');
@@ -84,18 +106,16 @@ describe('nameBotProject', () => {
     await nameBotProject('bot-1', '/w', 'Mimi', 'Cindy');
     expect(aliases.upsert).not.toHaveBeenCalled();
   });
+
+  it('broadcasts a saved teammate alias to the desktop sidebar and remote subscribers', async () => {
+    aliases.rows = [{ projectKey: 'local:/w', alias: 'Buddy Cindy' }];
+    await nameBotProject('bot-1', '/w', 'Mimi', 'Cindy');
+    expect(aliases.upsert).toHaveBeenCalledWith('local:/w', 'Buddy Mimi');
+    expect(aliases.send).toHaveBeenCalledExactlyOnceWith(PROJECT_ALIASES_CHANGED_CHANNEL, {}, aliases.ownerStamp);
+    expect(aliases.tap).toHaveBeenCalledExactlyOnceWith(PROJECT_ALIASES_CHANGED_CHANNEL, {}, aliases.ownerStamp);
+  });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：moveTeammateMemoryIntoProject（启动时 botV2Migration 对已升级伙伴、以及
- *   prepareBotProjectWorkspace 调用）执行后项目里与项目外的记忆文件、回执、.gitignore 与版本快照。
- * - 规则依据：cindy-bots-runtime.md「V2 伙伴记忆」：伙伴记忆搬进伙伴项目 `.cindy/memory/` 只做一次，
- *   不覆盖项目里已有（更新）的记录，旧位置原样保留；记录随项目 Git 记版本，派生文件不进 Git。
- * - 现有覆盖缺口：新增的一次性搬迁，无既有覆盖。
- * - 最小失败输入：项目外旧位置有一条同名旧记录 + 一条独有记录；项目里已有同名新记录；搬完后删掉一条再跑。
- * - tier：unit（临时目录真实文件 I/O；有 git 时用真 `git check-ignore` 核对忽略规则；快照服务替换为观察点）。
- */
 describe('moveTeammateMemoryIntoProject', () => {
   let root = '';
   beforeEach(async () => {
@@ -119,6 +139,7 @@ describe('moveTeammateMemoryIntoProject', () => {
     await put(outside, 'project_launch.md', 'only outside');
     await put(outside, 'MEMORY.md', 'old index');
     await put(inside, 'user_tea.md', 'newer');
+    await expect(ensureTeammateProjectIgnored({ workspace })).resolves.toBe('ready');
 
     await expect(moveTeammateMemoryIntoProject({ botId: 'bot_mia', ownerRoot: root, workspace })).resolves.toBe(1);
     expect(await fs.readFile(path.join(inside, 'user_tea.md'), 'utf8')).toBe('newer');
@@ -127,16 +148,14 @@ describe('moveTeammateMemoryIntoProject', () => {
     expect((await fs.readdir(outside)).sort()).toEqual(['MEMORY.md', 'project_launch.md', 'user_tea.md']);
     expect(snapshot).toHaveBeenCalledOnce();
 
-    // Records and the store's copy receipt are versioned; what the store derives is not.
     const ignored = (file: string) => spawnSync('git', ['check-ignore', '-q', file], { cwd: workspace }).status === 0;
-    for (const file of ['MEMORY.md', 'fts.db', 'fts.db-wal', 'meta.json', 'user_tea.md.12.ab.tmp']) {
+    for (const file of ['fts.db', 'fts.db-wal', 'meta.json', 'user_tea.md.12.ab.tmp']) {
       expect(ignored(`.cindy/memory/${file}`), file).toBe(true);
     }
-    for (const file of ['user_tea.md', MEMORY_STORAGE_MIGRATION_RECEIPT]) {
+    for (const file of ['MEMORY.md', 'user_tea.md', MEMORY_STORAGE_MIGRATION_RECEIPT]) {
       expect(ignored(`.cindy/memory/${file}`), file).toBe(false);
     }
 
-    // Once: a record deleted in the project afterwards does not come back.
     await fs.rm(path.join(inside, 'project_launch.md'));
     await expect(moveTeammateMemoryIntoProject({ botId: 'bot_mia', ownerRoot: root, workspace })).resolves.toBeNull();
     await expect(fs.stat(path.join(inside, 'project_launch.md'))).rejects.toThrow();
@@ -144,8 +163,74 @@ describe('moveTeammateMemoryIntoProject', () => {
   });
 });
 
-// 2026-11-09 review: a V1 teammate that already had its own hand-off skill lost it to the
-// starter template's copy during the upgrade. The teammate's own skill must win.
+describe('ensureTeammateProjectIgnored', () => {
+  let root = '';
+  afterEach(async () => { if (root) await fs.rm(root, { recursive: true, force: true }); });
+
+  it('keeps the memory store receipt versioned under the name maker-core writes', () => {
+    expect(BOT_PROJECT_MEMORY_GITIGNORE).toContain(`!.cindy/memory/${MEMORY_STORAGE_MIGRATION_RECEIPT}`);
+  });
+
+  it('appends the ordered block below the owner\'s lines, once', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-gitignore-'));
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    await fs.mkdir(workspace, { recursive: true });
+    const before = 'node_modules/\r\n.env\r\n# mine\r\n!keep.log';
+    await fs.writeFile(path.join(workspace, '.gitignore'), before);
+    await fs.writeFile(path.join(workspace, '.env'), 'COMMITTED=1');
+
+    await expect(ensureTeammateProjectIgnored({ botId: 'bot_mia', workspace })).resolves.toBe('ready');
+    const text = await fs.readFile(path.join(workspace, '.gitignore'), 'utf8');
+    expect(text).toBe(`${before}\r\n\r\n${[
+      '# Cindy: keep credentials, environments, worktrees and memory caches out of versions',
+      ...BOT_PROJECT_LOCAL_GITIGNORE, ...BOT_PROJECT_MEMORY_GITIGNORE,
+    ].join('\r\n')}\r\n`);
+    await expect(fs.readFile(path.join(workspace, '.env'), 'utf8')).resolves.toBe('COMMITTED=1');
+
+    await fs.writeFile(path.join(workspace, '.gitignore'), text.replace('token.json\r\n', ''));
+    await expect(ensureTeammateProjectIgnored({ botId: 'bot_mia', workspace })).resolves.toBe('ready');
+    expect(await fs.readFile(path.join(workspace, '.gitignore'), 'utf8')).not.toContain('token.json');
+  });
+
+  it('completes a project once when two callers ask at the same time', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-gitignore-race-'));
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    await fs.mkdir(workspace, { recursive: true });
+    const file = path.join(workspace, '.gitignore');
+    await fs.writeFile(file, 'auth.json\n');
+    const write = vi.spyOn(fs, 'writeFile');
+    try {
+      await expect(Promise.all([ensureTeammateProjectIgnored({ workspace }), ensureTeammateProjectIgnored({ workspace })]))
+        .resolves.toEqual(['ready', 'ready']);
+      expect(write.mock.calls.filter(([target, , options]) => target === file && (options as { flag?: string } | undefined)?.flag !== 'wx')).toEqual([]);
+    } finally { write.mockRestore(); }
+    const text = await fs.readFile(file, 'utf8');
+    expect(text.startsWith('auth.json\n')).toBe(true);
+    expect(text.split('\n').filter(line => line === 'token.json')).toHaveLength(1);
+  });
+
+  it('reports a .gitignore it cannot write as failed, leaving it alone and writing no receipt', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-gitignore-dir-'));
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    await fs.mkdir(path.join(workspace, '.gitignore'), { recursive: true });
+    await expect(ensureTeammateProjectIgnored({ botId: 'bot_mia', workspace })).resolves.toBe('failed');
+    expect((await fs.stat(path.join(workspace, '.gitignore'))).isDirectory()).toBe(true);
+    await expect(fs.readdir(path.join(workspace, '.gitignore'))).resolves.toEqual([]);
+    await expect(fs.lstat(path.join(path.dirname(workspace), 'project-gitignore.json'))).rejects.toThrow();
+  });
+
+  it('completes an existing project\'s .gitignore during the first upgrade', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-gitignore-upgrade-'));
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    await fs.mkdir(workspace, { recursive: true });
+    await fs.writeFile(path.join(workspace, '.gitignore'), 'data/\n');
+    await prepareBotProjectWorkspace({ botId: 'bot_mia', displayName: 'Mia', ownerRoot: root });
+    const text = await fs.readFile(path.join(workspace, '.gitignore'), 'utf8');
+    expect(text.startsWith('data/\n')).toBe(true);
+    expect(text).toContain('\n.venv/\n');
+  });
+});
+
 describe('prepareBotProjectWorkspace', () => {
   let root = '';
   afterEach(async () => { if (root) await fs.rm(root, { recursive: true, force: true }); });
@@ -160,11 +245,35 @@ describe('prepareBotProjectWorkspace', () => {
 
     const { workingDir } = await prepareBotProjectWorkspace({ botId: 'bot_mia', displayName: 'Mia', ownerRoot: root });
     const skill = path.join(workingDir, '.agents', 'skills', 'hand-off');
-    await expect(fs.readFile(path.join(skill, 'SKILL.md'), 'utf8')).resolves.toBe(own);
+    const text = await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8');
+    expect(text.slice(text.indexOf(OWN_RULES_HEADING))).toContain('Owner-specific handover');
     await expect(fs.readFile(path.join(skill, 'checklist.md'), 'utf8')).resolves.toBe('company checklist');
   });
 
-  // QA recheck: with the project's Skills folder linked elsewhere, the starter template wrote through the link.
+  it.each([true, false])('adopts imported hand-off rules and keeps its enabled=%s choice on restart', async enabled => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-import-settings-'));
+    const botId = 'imported';
+    const profile = path.join(root, 'bots', botId);
+    const args = { botId, ownerRoot: root, displayName: 'Fixture' };
+    const { workingDir } = await prepareBotProjectWorkspace(args);
+    const files = [{ name: 'SKILL.md', bytes: Buffer.from('---\nname: hand-off\n---\nInclude the project reference.'), executable: false },
+      { name: 'example.txt', bytes: Buffer.from('Example'), executable: false }];
+    const publish = () => importBotSkillFiles(root, botId, 'hand-off', files, () => {}, enabled, importedStandardSkill('hand-off'));
+    await publish();
+    await publish();
+    const folder = path.join(enabled ? path.join(workingDir, '.agents/skills') : path.join(profile, 'disabled-skills'), 'hand-off');
+    const content = await fs.readFile(path.join(folder, 'SKILL.md'), 'utf8');
+    expect(content.slice(content.indexOf(OWN_RULES_HEADING))).toContain('Include the project reference.');
+    expect(await fs.readFile(path.join(folder, 'example.txt'), 'utf8')).toBe('Example');
+    await fs.mkdir(path.join(profile, 'memories'), { recursive: true });
+    await fs.writeFile(path.join(profile, 'memories', 'project_previous.md'), 'Removed in the project');
+    await fs.writeFile(path.join(profile, 'v2-migration.json'), '{}');
+    await prepareBotProjectWorkspace(args);
+    await expect(fs.stat(path.join(teammateProjectMemoryDir(workingDir), 'project_previous.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.readFile(path.join(folder, 'SKILL.md'), 'utf8')).toBe(content);
+    if (!enabled) await expect(fs.stat(path.join(workingDir, '.agents/skills/hand-off'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('writes nothing through a Skills folder the project linked elsewhere', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-skill-link-'));
     const elsewhere = path.join(root, 'elsewhere');
@@ -179,9 +288,6 @@ describe('prepareBotProjectWorkspace', () => {
     await expect(fs.readFile(path.join(workspace, 'skills-from-v1', 'report', 'SKILL.md'), 'utf8')).resolves.toBe('v1');
   });
 
-  // QA 2026-11-10: a Skill folder the project already had was skipped whole (its other files lost),
-  // every link was dropped (a Skill's own `instructions.md -> real.md` broke), and a memory folder
-  // that could not be read counted as empty, so the upgrade finished without the memories.
   // symlink-platform-skip: Windows cannot make a folder unreadable with chmod, which the retry case needs.
   it.skipIf(process.platform === 'win32')('merges Skill files, keeps links inside a Skill and retries an unreadable memory folder', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-skill-merge-'));
@@ -192,7 +298,6 @@ describe('prepareBotProjectWorkspace', () => {
     await fs.symlink('real.md', path.join(legacy, 'instructions.md'));
     await fs.writeFile(path.join(root, 'secret.txt'), 'outside');
     await fs.symlink(path.join(root, 'secret.txt'), path.join(legacy, 'outside.md'));
-    // QA recheck: a link back to its own folder looped forever; a folder where the project has a file failed every start.
     await fs.symlink('.', path.join(legacy, 'loop'));
     await fs.mkdir(path.join(legacy, 'templates'));
     await fs.writeFile(path.join(legacy, 'templates', 'brief.md'), 'brief');
@@ -205,7 +310,6 @@ describe('prepareBotProjectWorkspace', () => {
     await fs.mkdir(existing, { recursive: true });
     await fs.writeFile(path.join(existing, 'SKILL.md'), 'project skill');
     await fs.writeFile(path.join(existing, 'templates'), 'a file here');
-    // QA recheck: a link the project has must not be written through.
     const elsewhere = path.join(root, 'elsewhere');
     await fs.mkdir(elsewhere);
     await fs.symlink(elsewhere, path.join(workspace, '.agents', 'skills', 'linked'));
@@ -218,12 +322,10 @@ describe('prepareBotProjectWorkspace', () => {
     expect(prepared.skippedSkillLinks).toEqual([path.join('report', 'outside.md')]);
     await expect(fs.readFile(path.join(existing, 'templates'), 'utf8')).resolves.toBe('a file here');
     await expect(fs.readFile(path.join(existing, 'templates-from-v1', 'brief.md'), 'utf8')).resolves.toBe('brief');
-    // A second name for a folder inside the Skill is not a loop: both paths the Skill uses work.
     await expect(fs.readFile(path.join(existing, 'examples', 'brief.md'), 'utf8')).resolves.toBe('brief');
     expect(await fs.readdir(elsewhere)).toEqual([]);
     await expect(fs.readFile(path.join(workspace, '.agents', 'skills', 'linked-from-v1', 'SKILL.md'), 'utf8')).resolves.toBe('linked v1');
 
-    // A retried upgrade reuses its side copy instead of adding another.
     await prepareBotProjectWorkspace({ botId: 'bot_mia', displayName: 'Mia', ownerRoot: root });
     expect((await fs.readdir(existing)).filter((name) => name.startsWith('templates'))).toEqual(['templates', 'templates-from-v1']);
 

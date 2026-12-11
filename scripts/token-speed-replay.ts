@@ -1,10 +1,3 @@
-// Replays recorded Claude Code and Codex turns through the app's speed
-// measurement and compares what the speed panel would have shown with the real
-// usage in the recording. Takes recordings from scripts/token-speed-capture.ts,
-// raw (.jsonl) or compact (.json); with no argument it replays the fixtures the
-// tests use.
-//
-// Run with: pnpm exec tsx scripts/token-speed-replay.ts [capture.jsonl | fixture.json ...]
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -25,41 +18,44 @@ import {
 import {
   beginCodexGenerationTurn,
   codexSpeedSnapshot,
+  codexUsageRefreshDue,
   finalizeCodexGenerationTurn,
   newCodexRuntimeState,
+  noteCodexResponseEnded,
+  noteCodexResponseTiming,
   settleCodexSpeedUsage,
   translateAgentMessageDelta,
+  translateReasoningSummaryTextDelta,
+  translateReasoningTextDelta,
   translateItemNotification,
 } from '../packages/maker-core/src/agents/codex/translator.js';
+import { codexResponseSampledTokens } from '../packages/maker-core/src/agents/codex/app-server/response-timing.js';
 import { estimateWordTokens } from '../packages/maker-core/src/agents/shared/calibrated-token-speed.js';
 import {
   emptyRateHistory,
   recordTokenSpeed,
+  type SpeedReading,
   type TokenSpeedSnapshot,
 } from '../packages/maker-shared/src/runningTokenRateHistory.js';
 
-/** One recorded message with its arrival time: an Agent SDK message or a Codex notification. */
 export interface CaptureLine {
   t: number;
   msg: Record<string, unknown>;
 }
 
-/** One model response as it really went, rebuilt from the usage it reported. */
 interface Request {
   start: number;
   end: number;
   output: number;
   thinking: number;
   thinkingSpans: [number, number][];
-  /** Arrival times and sizes of visible output; the real visible tokens are spread along them. */
   visible: [number, number][];
 }
 
-/** What measures the stream. The built-in ones run the code the app runs. */
 export interface SpeedDriver {
-  /** Feeds one message; returns true when the panel would refresh. */
   feed(line: CaptureLine): boolean;
   snapshot(now: number): TokenSpeedSnapshot | undefined;
+  lastRequestRate?(): number | undefined;
 }
 
 interface Harness {
@@ -123,6 +119,7 @@ const claude: Harness = {
         return true;
       },
       snapshot: (now) => state.tokenSpeed.snapshot(now),
+      lastRequestRate: () => state.tokenSpeed.lastRequestRate,
     };
   },
 };
@@ -160,7 +157,6 @@ const codex: Harness = {
       }
       const usage = codexUsage(line);
       if (msg.method === 'thread/tokenUsage/updated' && (usage?.outputTokens ?? 0) > 0) {
-        // A response that only called a tool streams nothing: it has output and no stream time.
         const request = open ?? { start: t, end: t, output: 0, thinking: 0, thinkingSpans: [], visible: [] };
         request.output = usage?.outputTokens ?? 0;
         request.thinking = Math.min(request.output, usage?.reasoningOutputTokens ?? 0);
@@ -176,6 +172,7 @@ const codex: Harness = {
     const queue = { push: () => true } as never;
     const ctx = { rt, log } as never;
     let lastRefresh = -Infinity;
+    let publishedLiveRate = false;
     return {
       feed(line) {
         const { t, msg } = line;
@@ -188,19 +185,33 @@ const codex: Harness = {
           case 'item/started':
           case 'item/completed':
             translateItemNotification(msg.method === 'item/started' ? 'started' : 'completed', params as never, queue, ctx);
-            return false;
+            if (msg.method === 'item/completed') return false;
+            break;
+          case 'item/updated':
+            translateItemNotification('updated', params as never, queue, ctx);
+            if (!['agentMessage', 'reasoning'].includes(String(codexItem(line)?.type))) return false;
+            break;
           case 'item/agentMessage/delta':
             translateAgentMessageDelta(params as never, queue, ctx);
-            // The agent refreshes its status after a delta, a few times a second at most.
-            if (t - lastRefresh < 250) return false;
-            lastRefresh = t;
-            return true;
+            break;
+          case 'item/reasoning/summaryTextDelta':
+            translateReasoningSummaryTextDelta(params as never, queue, ctx);
+            break;
+          case 'item/reasoning/textDelta':
+            translateReasoningTextDelta(params as never, queue, ctx);
+            break;
           case 'thread/tokenUsage/updated': {
             const last = codexUsage(line);
             if (!last || !((last.outputTokens ?? 0) > 0)) return false;
             settleCodexSpeedUsage(rt, { outputTokens: last.outputTokens ?? 0, reasoningOutputTokens: last.reasoningOutputTokens }, t);
-            return true;
+            break;
           }
+          case 'turn/moderationMetadata':
+            noteCodexResponseEnded(rt, turnId, t);
+            return false;
+          case 'cindy/response/timing':
+            if (!useServerTiming) return false;
+            return noteCodexResponseTiming(rt, { ...(params as { sampledTokensTotal: number; samplingMs: number }), turnId });
           case 'turn/completed':
             finalizeCodexGenerationTurn(rt, turnId, t);
             rt.tokenSpeed.stop(undefined, t);
@@ -208,8 +219,15 @@ const codex: Harness = {
           default:
             return false;
         }
+        const boundary = msg.method === 'item/started' ||
+          (msg.method === 'thread/tokenUsage/updated' && rt.generationPendingToolIds.size > 0);
+        if (!boundary && !codexUsageRefreshDue(rt, lastRefresh, publishedLiveRate, t)) return false;
+        publishedLiveRate = rt.generationTimingReliable && rt.tokenSpeed.hasLiveRate;
+        lastRefresh = t;
+        return true;
       },
       snapshot: (now) => codexSpeedSnapshot(rt, now),
+      lastRequestRate: () => rt.tokenSpeed.lastRequestRate,
     };
   },
 };
@@ -228,7 +246,6 @@ export function readCapture(path: string): CaptureLine[] {
   return expandRecordedStream(recorded) as CaptureLine[];
 }
 
-/** Real output received by `now`, and the stream time (first byte to last) that carried it. */
 function truthOf(requests: Request[]) {
   const at = (now: number): { tokens: number; clockMs: number } => {
     let tokens = 0;
@@ -250,7 +267,6 @@ function truthOf(requests: Request[]) {
     }
     return { tokens, clockMs };
   };
-  /** The wall time at which the stream clock read `clockMs`. */
   const whenClock = (clockMs: number): number => {
     let remaining = clockMs;
     for (const request of requests) {
@@ -269,8 +285,9 @@ export interface ReplayResult {
   model: string;
   requests: number;
   realTokens: number;
+  timedTokens: number;
   streamMs: number;
-  /** Shown value divided by the real value, at every status update while running. */
+  qualifyingRate: number | null;
   rate: number[];
   tokens: number[];
   average: number[];
@@ -278,53 +295,110 @@ export interface ReplayResult {
   final: TokenSpeedSnapshot | undefined;
   chart: number[];
   peak: number;
+  requestReadings: number;
+  vsServer: number[];
 }
+
+function serverRates(lines: CaptureLine[]): number[] {
+  const rates: number[] = [];
+  let previous = 0;
+  for (const line of lines) {
+    if (line.msg.method === 'turn/started') previous = 0;
+    if (line.msg.method !== 'cindy/response/timing') continue;
+    const { sampledTokensTotal, samplingMs } = line.msg.params as { sampledTokensTotal: number; samplingMs: number };
+    rates.push((codexResponseSampledTokens(sampledTokensTotal, previous) * 1_000) / samplingMs);
+    previous = sampledTokensTotal;
+  }
+  return rates;
+}
+
+const useServerTiming = !process.argv.includes('--no-server-timing');
 
 export function replay(lines: CaptureLine[], driver?: SpeedDriver): ReplayResult {
   const harness = harnessOf(lines);
   const requests = harness.requests(lines);
-  const truth = truthOf(requests);
+  const timed = requests.filter(request => request.end > request.start);
+  const truth = truthOf(timed);
+  const qualifying = timed.filter(request => request.end - request.start >= 1_000);
+  const qualifiedRate = (completed: Request[]) => {
+    const ms = completed.reduce((sum, request) => sum + request.end - request.start, 0);
+    const tokens = completed.reduce((sum, request) => sum + request.output, 0);
+    return ms > 0 ? tokens * 1_000 / ms : null;
+  };
   const measure = driver ?? harness.driver();
   const result: ReplayResult = {
     model: harness.model(lines),
     requests: requests.length,
     realTokens: requests.reduce((sum, request) => sum + request.output, 0),
-    streamMs: requests.reduce((sum, request) => sum + (request.end - request.start), 0),
+    qualifyingRate: qualifiedRate(qualifying),
+    timedTokens: timed.reduce((sum, request) => sum + request.output, 0),
+    streamMs: timed.reduce((sum, request) => sum + (request.end - request.start), 0),
     rate: [], tokens: [], average: [], firstReadingMs: null, final: undefined, chart: [], peak: 0,
+    requestReadings: 0, vsServer: [],
   };
+  const truthByRequest = serverRates(lines);
   let history = emptyRateHistory(null);
-  let lastRate = 0;
+  let lastMeasurementTime: number | undefined;
+  let lastRequestIndex = 0;
+  const requestRates = new Map<number, number>();
+  let previousReading: SpeedReading | null | undefined;
+  const recordRequestRate = (snapshot: TokenSpeedSnapshot) => {
+    const latest = snapshot.measurement?.latest;
+    const request = snapshot.request;
+    const rate = measure.lastRequestRate
+      ? measure.lastRequestRate()
+      : latest?.kind === 'request' && latest !== previousReading ? latest.rate : undefined;
+    if (request && rate !== undefined) requestRates.set(request.index, rate);
+    previousReading = latest;
+  };
   const firstStart = requests[0]?.start ?? 0;
-  // The Codex translator reads the clock itself: let it read the recording's.
   const realNow = Date.now;
   let clock = 0;
   Date.now = () => clock;
   try {
     for (const line of lines) {
       clock = line.t;
-      if (!measure.feed(line)) continue;
+      const published = measure.feed(line);
+      if (!published && line.msg.method !== 'thread/tokenUsage/updated') continue;
       const shown = measure.snapshot(line.t);
       if (!shown) continue;
+      recordRequestRate(shown);
+      if (!published) continue;
       history = recordTokenSpeed(history, { startedAt: 1, speed: shown, now: line.t });
+      const latest = shown.measurement?.latest;
+      const index = shown.request?.index ?? 0;
+      if (index > lastRequestIndex && shown.measurement?.average != null) {
+        const reference = qualifiedRate(qualifying.filter(request => request.end <= line.t));
+        if (reference) result.average.push(shown.measurement.average / reference);
+      }
+      lastRequestIndex = index;
       const real = truth.at(line.t);
       if (real.clockMs < 1_000 || real.tokens < 20) continue;
-      result.tokens.push(shown.tokens / real.tokens);
-      if (shown.average > 0) result.average.push(shown.average / ((real.tokens * 1_000) / real.clockMs));
-      if (!shown.streaming) continue;
-      const before = truth.at(truth.whenClock(Math.max(0, real.clockMs - WINDOW_MS)));
-      const realRate = ((real.tokens - before.tokens) * 1_000) / (real.clockMs - before.clockMs);
-      // Only a reading that changed is a new measurement; a held one was judged when it was taken.
-      if (shown.rate > 0 && shown.rate !== lastRate && realRate > 0) {
-        result.rate.push(shown.rate / realRate);
-        result.firstReadingMs ??= line.t - firstStart;
-      }
-      lastRate = shown.rate;
+      const untimedOutput = requests.filter(request => request.start === request.end && request.end <= line.t)
+        .reduce((sum, request) => sum + request.output, 0);
+      result.tokens.push((shown.totalOutputTokens ?? shown.tokens) / (real.tokens + untimedOutput));
+      if (!latest || latest.measuredAt === lastMeasurementTime) continue;
+      lastMeasurementTime = latest.measuredAt;
+      result.firstReadingMs ??= latest.measuredAt - firstStart;
+      if (latest.kind !== 'stream') continue;
+      const sample = truth.at(latest.measuredAt);
+      const before = truth.at(truth.whenClock(Math.max(0, sample.clockMs - WINDOW_MS)));
+      const realRate = ((sample.tokens - before.tokens) * 1_000) / (sample.clockMs - before.clockMs);
+      if (realRate > 0) result.rate.push(latest.rate / realRate);
     }
     const end = lines.at(-1)?.t ?? 0;
     result.final = measure.snapshot(end);
-    if (result.final) history = recordTokenSpeed(history, { startedAt: 1, speed: result.final, now: end });
+    if (result.final) {
+      recordRequestRate(result.final);
+      history = recordTokenSpeed(history, { startedAt: 1, speed: result.final, now: end });
+    }
   } finally {
     Date.now = realNow;
+  }
+  result.requestReadings = requestRates.size;
+  for (const [index, rate] of requestRates) {
+    const server = truthByRequest[index - 1];
+    if (server > 0) result.vsServer.push(rate / server);
   }
   result.chart = history.samples.map((sample) => sample.rate);
   result.peak = history.peak;
@@ -339,18 +413,20 @@ function quantiles(values: number[]): string {
 }
 
 export function printReport(name: string, result: ReplayResult): void {
-  const realTps = (result.realTokens * 1_000) / result.streamMs;
-  console.log(`\n${name}: ${result.model}, ${result.requests} requests, ${result.realTokens} real output tokens over ` +
-    `${(result.streamMs / 1_000).toFixed(1)}s of stream = ${realTps.toFixed(1)} tok/s`);
-  console.log('  shown / real while the turn runs (1.00 = exact)');
-  console.log(`    recent speed   ${quantiles(result.rate)}` +
+  const realTps = result.streamMs > 0 ? (result.timedTokens * 1_000 / result.streamMs).toFixed(1) : '—';
+  console.log(`\n${name}: ${result.model}, ${result.requests} requests, ${result.realTokens} reported output tokens, ${result.timedTokens} with timing over ` +
+    `${(result.streamMs / 1_000).toFixed(1)}s of stream = ${realTps} tok/s`);
+  console.log('  shown / replay reference (stream timing within a request is reconstructed)');
+  console.log(`    stream estimate ${quantiles(result.rate)}` +
     (result.firstReadingMs !== null ? `, first reading after ${(result.firstReadingMs / 1_000).toFixed(1)}s` : ''));
   console.log(`    output so far  ${quantiles(result.tokens)}`);
-  console.log(`    turn average   ${quantiles(result.average)}`);
+  console.log(`    settled average ${quantiles(result.average)}`);
+  console.log(`  requests with a reading of their own: ${result.requestReadings} of ${result.requests}` +
+    (result.vsServer.length > 0 ? `; reading / provider-reported speed ${quantiles(result.vsServer)}` : ''));
   const final = result.final;
   console.log(final
-    ? `  when the turn ended: ${final.tokens} tokens (real ${result.realTokens}), average ${final.average.toFixed(1)} tok/s ` +
-      `(real ${realTps.toFixed(1)}), peak ${result.peak.toFixed(0)} tok/s`
+    ? `  when the turn ended: ${final.totalOutputTokens ?? final.tokens} tokens (reported ${result.realTokens}), average ${final.measurement?.average?.toFixed(1) ?? '—'} tok/s ` +
+      `(reference for requests >=1s: ${result.qualifyingRate?.toFixed(1) ?? '—'}), peak ${result.peak.toFixed(0)} tok/s`
     : '  when the turn ended: nothing shown');
   if (result.chart.length > 0) {
     console.log(`  chart: ${result.chart.length} points, ${Math.min(...result.chart).toFixed(0)}–${Math.max(...result.chart).toFixed(0)} tok/s`);
@@ -360,7 +436,8 @@ export function printReport(name: string, result: ReplayResult): void {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const fixtures = ['claude-code', 'codex'].map((agent) =>
     fileURLToPath(new URL(`../packages/maker-core/src/agents/${agent}/fixtures`, import.meta.url)));
-  const paths = process.argv.length > 2 ? process.argv.slice(2) : fixtures.flatMap((dir) => {
+  const args = process.argv.slice(2).filter((arg) => arg !== '--no-server-timing');
+  const paths = args.length > 0 ? args : fixtures.flatMap((dir) => {
     try {
       return readdirSync(dir).filter((name) => name.endsWith('.json')).map((name) => join(dir, name));
     } catch {

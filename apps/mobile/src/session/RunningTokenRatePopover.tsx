@@ -2,14 +2,14 @@ import type { ViewInstance, TextInstance } from 'react-native';
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, BackHandler, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { Text } from "@/components/AppText";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Path } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import {
   emptyRateHistory,
+  formatThinkingShare,
   loadCachedRateHistory,
   recordRunningTokenRate,
   saveCachedRateHistory,
-  RATE_SAMPLE_FRESH_MS,
   type RateHistory,
 } from "@cindy/maker-shared/usage-format";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
@@ -36,11 +36,12 @@ export function formatTokenRate(rate: number | null): string {
       : rate.toFixed(1).replace(/\.0$/, "");
 }
 
-/** Key this component by account/device/session so gestures and counters never cross tasks. */
 export function RunningTokenRatePopover({
   sessionKey,
   startedAt,
   outputTokens,
+  totalOutputTokens = outputTokens,
+  measuredAverage,
   generationDurationMs,
   generationReliable,
   children,
@@ -52,13 +53,14 @@ export function RunningTokenRatePopover({
   sessionKey: string;
   startedAt: number | null;
   outputTokens: number;
+  totalOutputTokens?: number;
+  measuredAverage?: number | null;
   generationDurationMs: number;
   generationReliable: boolean;
   children: ReactNode;
   label: string;
   availableRegion?: LayoutRect;
   enabled?: boolean;
-  /** When the status row already sampled, reuse that history instead of recording twice. */
   history?: RateHistory;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -69,7 +71,6 @@ export function RunningTokenRatePopover({
   const insets = useSafeAreaInsets();
   const anchorRef = useRef<ViewInstance>(null);
   const triggerRef = useRef<ViewInstance>(null);
-  // Plain Views are not accessibility elements; focus the card's first label.
   const cardFocusTarget = useRef<TextInstance>(null);
   const [anchor, setAnchor] = useState({ x: 0, y: 0, width: 0, height: 0 });
   const [cardHeight, setCardHeight] = useState(0);
@@ -77,7 +78,6 @@ export function RunningTokenRatePopover({
     anchorRef.current?.measureInWindow((x, y, width, height) => {
       setAnchor({ x, y, width, height });
     });
-  // The composer owns region selection, including folds, occlusions and keyboard.
   const region = availableRegion ?? {
     x: insets.left,
     y: insets.top,
@@ -111,7 +111,6 @@ export function RunningTokenRatePopover({
   useEffect(() => {
     if (!enabled) setMode("closed");
   }, [enabled]);
-  // A pane can move or resize without changing the native window dimensions.
   useEffect(
     () => setMode("closed"),
     [
@@ -127,8 +126,6 @@ export function RunningTokenRatePopover({
       region.height,
     ],
   );
-  // Pinned cards float without a backdrop: the conversation keeps scrolling
-  // underneath, and only a tap outside the card and its trigger closes it.
   const within = (
     x: number,
     y: number,
@@ -153,9 +150,6 @@ export function RunningTokenRatePopover({
       setMode("closed");
     },
   );
-  // The card is not an accessibility modal, so the chat stays usable. Screen
-  // reader focus moves into it on open and, however it closes, back to the
-  // trigger; only an outside tap keeps focus wherever that tap went.
   const cardFocused = useRef(false);
   const closedByOutsideTap = useRef(false);
   useEffect(() => {
@@ -210,27 +204,12 @@ export function RunningTokenRatePopover({
     if (managedHistory) return;
     saveCachedRateHistory(sessionKey, internalHistory);
   }, [managedHistory, sessionKey, internalHistory]);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (history.latestSampleAt === undefined) return;
-    setNow(Date.now());
-    const timer = setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, history.latestSampleAt + RATE_SAMPLE_FRESH_MS - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [history.latestSampleAt]);
-  // Keep observing counters before the first rate is available. Only the
-  // interaction surface is conditional; it must not own sampling lifetime.
   if (!enabled) return <View pointerEvents="none">{children}</View>;
   const recent =
-    generationReliable &&
-    (startedAt === null || startedAt === history.startedAt) &&
-    history.latestSampleAt !== undefined &&
-    Math.max(now, Date.now()) - history.latestSampleAt < RATE_SAMPLE_FRESH_MS
+    startedAt === null || startedAt === history.startedAt
       ? history.latestRate
       : null;
-  const average =
+  const average = measuredAverage !== undefined ? measuredAverage :
     generationReliable && generationDurationMs > 0 && outputTokens > 0
       ? (outputTokens * 1000) / generationDurationMs
       : null;
@@ -245,7 +224,14 @@ export function RunningTokenRatePopover({
   const line = points
     .map((point, index) => `${index ? "L" : "M"}${point.x},${point.y}`)
     .join(" ");
-  const last = points.at(-1);
+  const thinkingShare =
+    (startedAt === null || startedAt === history.startedAt) &&
+    history.markStartedAt === history.startedAt
+      ? formatThinkingShare(
+          history.turnThinkingTokens ?? -1,
+          history.turnThinkingOutputTokens ?? 0,
+        )
+      : null;
   const rateText = (rate: number | null) =>
     rate === null
       ? "—"
@@ -289,7 +275,7 @@ export function RunningTokenRatePopover({
         <View style={styles.top}>
           <View style={styles.metric}>
             <Text ref={cardFocusTarget} style={styles.label}>
-              {t("session.screen.currentRate")}
+              {t(history.latestKind === "request" && recent !== null ? "session.screen.lastRequestRate" : "session.screen.currentRate")}
             </Text>
             <Text style={styles.value}>
               {formatTokenRate(recent)}{" "}
@@ -321,31 +307,24 @@ export function RunningTokenRatePopover({
                 />
               </>
             )}
-            {last && (
-              <Circle
-                cx={last.x}
-                cy={last.y}
-                r={2.5}
-                fill={colors.textPrimary}
-              />
-            )}
           </Svg>
         </View>
-        <View style={styles.top}>
+        <View style={thinkingShare !== null ? styles.metricsSpread : styles.top}>
           {[
             ["averageRate", rateText(average)],
             [
               "outputTotal",
               t("session.screen.tokenCount", {
                 tokens:
-                  outputTokens >= 1000
-                    ? `${(outputTokens / 1000).toFixed(1)}k`
-                    : outputTokens,
+                  totalOutputTokens >= 1000
+                    ? `${(totalOutputTokens / 1000).toFixed(1)}k`
+                    : totalOutputTokens,
               }),
             ],
-            ["observedPeak", rateText(samples.length ? history.peak : null)],
+            ["observedPeak", rateText(samples.length || history.peak > 0 ? history.peak : null)],
+            ...(thinkingShare !== null ? [["thinkingShare", thinkingShare]] : []),
           ].map(([key, value]) => (
-            <View style={styles.metric} key={key}>
+            <View style={thinkingShare !== null ? styles.metricCompact : styles.metric} key={key}>
               <Text style={styles.label}>{t(`session.screen.${key}`)}</Text>
               <Text style={styles.detail}>{value}</Text>
             </View>
@@ -410,8 +389,6 @@ export function RunningTokenRatePopover({
       >
         {children}
       </Pressable>
-      {/* A window-sized host keeps the card hit-testable on Android, where
-          touches outside a parent's bounds never reach its children. */}
       {mode !== "closed" && <RootOverlay>{card}</RootOverlay>}
     </View>
   );
@@ -440,7 +417,14 @@ const makeStyles = (colors: ThemeColors) =>
       gap: spacing.md,
     },
     top: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+    metricsSpread: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: spacing.sm,
+    },
     metric: { flex: 1, gap: spacing.xs },
+    metricCompact: { flexShrink: 1, gap: spacing.xs },
     label: {
       color: colors.textSecondary,
       fontSize: typeScale.caption,

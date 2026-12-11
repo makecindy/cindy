@@ -1,6 +1,5 @@
 import ExpoModulesCore
 
-/** Forwards WeChat custom-scheme and universal-link responses to the shared SDK delegate. */
 public class XdtWechatLoginAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   public func application(
     _ app: UIApplication,

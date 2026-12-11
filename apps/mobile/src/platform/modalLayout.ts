@@ -1,6 +1,5 @@
 import { keyboardControlRegion, type WindowGeometry } from './windowGeometry';
 
-/** Legacy custom panels float in roomy windows; navigation rails belong to the presenting page. */
 export function modalLayout(window: WindowGeometry, keyboardHeight = 0) {
   const region = keyboardControlRegion(window, keyboardHeight);
   const floating = window.width >= 600 || window.width > window.height;

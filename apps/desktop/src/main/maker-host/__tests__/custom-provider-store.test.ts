@@ -1,6 +1,6 @@
-/**
- * custom-provider-store —— 校验纯函数 + localDb CRUD（per-runtime，in-memory db 注入）+ 账号隔离。
- */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -22,7 +22,7 @@ import {
   validateCustomProviderConfig,
 } from '../custom-provider-store.js';
 import { buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse,
-  type CustomProviderConfig } from '@cindy/model-providers';
+  BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
 import { mapCodexAppServerModelsToCatalog } from '../codex-model-discovery.js';
 
 const CREATE_SQL = `
@@ -52,9 +52,9 @@ const valid: CustomProviderConfig = {
 let raw: Database.Database | null = null;
 let client: DbClient | null = null;
 
-function mountDb(): void {
-  const dbHandle = new Database(':memory:');
-  dbHandle.exec(CREATE_SQL);
+function mountDb(filename = ':memory:', initialize = true): void {
+  const dbHandle = new Database(filename);
+  if (initialize) dbHandle.exec(CREATE_SQL);
   raw = dbHandle;
   client = {
     query: async <T = unknown>(sql: string, params: unknown[] = []) =>
@@ -80,8 +80,37 @@ afterEach(() => {
 });
 
 describe('custom provider updates through the runtime database proxy', () => {
-  // Regression: account model/list -> storage normalization -> reload used to drop
-  // Ultrafast. Exercise real CRUD/CAS and catalog projection, including revocation.
+  it('restores Token Rhythm configuration and explicit model overrides after closing and reopening SQLite', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-tokenrhythm-'));
+    const file = join(directory, 'fixture.db');
+    try {
+      mountDb(file);
+      const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;
+      const config: CustomProviderConfig = { id: 'tokenrhythm-fixture', name: 'Fake Key / Simulated Data', runtimes:
+        Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [agent, {
+          ...runtime, catalogPresetId: preset.id, models: [
+            { id: 'account-model', name: 'User name', contextWindow: 8192, maxOutputTokens: 512, defaultEnabled: false },
+            { id: 'manual-model', name: 'Manual model' },
+          ],
+        }])) };
+      await createCustomProvider(config);
+      clearCurrentDbClient(client!);
+      raw!.close(); raw = null; client = null;
+      mountDb(file, false);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored).toMatchObject(config);
+      const provider = buildUserProvider(restored, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      for (const agent of provider.agents) {
+        expect(provider.models[agent]![0]).toMatchObject({ id: 'account-model', contextWindow: 8192, maxOutput: 512, defaultEnabled: false });
+        expect(provider.models[agent]![1].id).toBe('manual-model');
+      }
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close(); raw = null; client = null;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('persists native account speed discovery without granting another account or engine access', async () => {
     mountDb();
     const native: CustomProviderConfig = { id: 'openai-one', name: 'Account one',
@@ -103,7 +132,6 @@ describe('custom provider updates through the runtime database proxy', () => {
     expect(await updateCustomProviderIfUnchanged(native.id, before, next)).toBe(true);
     const restored = (await getCustomProvider(native.id))!;
     expect(restored.runtimes.codex!.models[0].supportsUltrafastMode).toBe(true);
-    // Saving a pre-discovery settings snapshot must not revoke a freshly learned grant.
     expect((await updateCustomProvider(native.id, before))!.runtimes.codex!.models[0].supportsUltrafastMode).toBe(true);
     expect(buildUserProvider(restored).models.codex![0].supportsUltrafastMode).toBe(true);
     expect(buildUserProvider((await getCustomProvider('openai-two'))!).models.codex![0].supportsUltrafastMode).toBe(false);
@@ -112,8 +140,6 @@ describe('custom provider updates through the runtime database proxy', () => {
         [agent]: { baseUrl: 'https://example.test/v1', models: restored.runtimes.codex!.models },
       } }).models[agent]![0].supportsUltrafastMode).not.toBe(true);
     }
-    // A real refresh without the entitlement must replace the saved true. The
-    // descriptive name/effort metadata may still use the existing sparse merge.
     for (const fields of [{ service_tiers: [{ id: 'priority' }] }, {}]) {
       await updateCustomProviderIfUnchanged(native.id, (await getCustomProvider(native.id))!, restored);
       const current = (await getCustomProvider(native.id))!;
@@ -123,8 +149,6 @@ describe('custom provider updates through the runtime database proxy', () => {
         { ...current, runtimes: { codex: { ...current.runtimes.codex!, models: refreshed } } });
       expect(buildUserProvider((await getCustomProvider(native.id))!).models.codex![0].supportsUltrafastMode).toBe(false);
     }
-    // Accepted replacement login clears before best-effort discovery. A failed
-    // refresh writes nothing, so a reload must still expose no old entitlement.
     await updateCustomProviderIfUnchanged(native.id, (await getCustomProvider(native.id))!, restored);
     expect(await updateCustomProviderIfUnchanged(native.id, restored,
       clearCodexAccountUltrafast(restored))).toBe(true);
@@ -297,7 +321,6 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
     expect(validateCustomProviderConfig({ ...valid, id: 'xai' }, { allowLegacyXai: true }).ok).toBe(
       true,
     );
-    // 'cindy' 撞 pi 网关 provider id,必须保留
     expect(validateCustomProviderConfig({ ...valid, id: 'cindy' }).ok).toBe(false);
   });
 
@@ -593,6 +616,20 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
 });
 
 describe('custom-provider-store CRUD (per-runtime)', () => {
+  it('round-trips explicit deferred tools on Claude Messages only', async () => {
+    mountDb();
+    const runtime = { baseUrl: 'http://127.0.0.1:8080/v1', models: [{ id: 'local', name: 'Local' }], supportsDeferredTools: true };
+    const config = { id: 'custom-messages', name: 'Messages', runtimes: { 'claude-code': runtime } };
+    for (const runtimes of [
+      { 'claude-code': { ...runtime, supportsDeferredTools: 'true' } },
+      { 'claude-code': { ...runtime, wireProtocol: 'openai-chat' } },
+      { pi: { ...runtime, wireProtocol: 'anthropic-messages' } },
+    ]) expect(validateCustomProviderConfig({ ...config, runtimes }).ok).toBe(false);
+    await createCustomProvider(config);
+    expect((await getCustomProvider(config.id))?.runtimes['claude-code']?.supportsDeferredTools).toBe(true);
+    await updateCustomProvider(config.id, { ...config, runtimes: { 'claude-code': { ...runtime, supportsDeferredTools: false } } });
+    expect((await getCustomProvider(config.id))?.runtimes['claude-code']?.supportsDeferredTools).toBeUndefined();
+  });
   it('round-trips an explicit standalone Images API independently of chat wire and hosted tools', async () => {
     mountDb();
     const config = {
@@ -718,7 +755,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     const got = await getCustomProvider('openrouter');
     expect(got?.name).toBe('OpenRouter');
 
-    // 编辑：加上 claude-code runtime（独立 baseUrl/models）。
     const updated = await updateCustomProvider('openrouter', {
       ...valid,
       name: 'OR v2',
@@ -902,6 +938,20 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     ]);
   });
 
+  it('round-trips the upstream listing marker and rejects non-true values', async () => {
+    mountDb();
+    const runtime = (listedUpstream?: unknown) => ({ codex: { baseUrl: 'https://gw.example/v1', models: [
+      { id: 'listed', name: 'Listed', discoveredMetadata: {}, listedUpstream },
+      { id: 'manual', name: 'Manual' },
+    ] } });
+    expect(validateCustomProviderConfig({ id: 'gw', name: 'Gateway', runtimes: runtime(false) } as never).ok).toBe(false);
+    await createCustomProvider({ id: 'gw', name: 'Gateway', runtimes: runtime(true) as never });
+    expect((await getCustomProvider('gw'))?.runtimes.codex?.models).toEqual([
+      { id: 'listed', name: 'Listed', discoveredMetadata: {}, listedUpstream: true },
+      { id: 'manual', name: 'Manual' },
+    ]);
+  });
+
   it('round-trips only an explicitly enabled Codex image-generation capability', async () => {
     mountDb();
     await createCustomProvider({
@@ -957,6 +1007,25 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
         },
       }).ok,
     ).toBe(false);
+  });
+
+  it('keeps the Pi catalog marker when models are only removed', async () => {
+    mountDb();
+    const model = (id: string) => ({ id, name: id, contextWindow: 1_000_000 });
+    const original = await createCustomProvider({
+      id: 'official-pi-removed', name: 'Official Pi', runtimes: { pi: {
+        baseUrl: 'https://api.deepseek.com', wireProtocol: 'openai-chat', piCatalogProviderId: 'deepseek',
+        models: [model('deepseek-v4-pro'), model('deepseek-v4-flash')],
+      } },
+    });
+    const removed = await updateCustomProvider('official-pi-removed', { ...original, runtimes: { pi: {
+      ...original.runtimes.pi!, models: [original.runtimes.pi!.models[0]!],
+    } } });
+    expect(removed?.runtimes.pi?.piCatalogProviderId).toBe('deepseek');
+    const edited = await updateCustomProvider('official-pi-removed', { ...original, runtimes: { pi: {
+      ...original.runtimes.pi!, models: [{ ...original.runtimes.pi!.models[0]!, contextWindow: 64_000 }],
+    } } });
+    expect(edited?.runtimes.pi).not.toHaveProperty('piCatalogProviderId');
   });
 
   it('clears the Pi catalog marker when any write path changes saved model metadata', async () => {
@@ -1513,9 +1582,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     expect(await updateCustomProvider('ghost', valid)).toBeNull();
   });
 
-  // updated_at 列声明为 INTEGER，但表不是 STRICT，所以历史脏数据可能是文本。旧实现直接
-  // 对它 +1 得到字符串拼接，Math.max 变 NaN，写入 NOT NULL 整数列即失败 —— 那个供应商
-  // 此后永久保存不了。
   it('still saves when updated_at holds a non-numeric value', async () => {
     mountDb();
     await createCustomProvider(valid, 1_000);
@@ -1548,7 +1614,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
   it('keeps the optimistic-lock bump strictly increasing when the clock does not advance', async () => {
     mountDb();
     await createCustomProvider(valid, 9_000);
-    // now 早于库里的 updatedAt：仍必须写出更大的值，否则乐观锁比较会失效。
     await updateCustomProvider('openrouter', { ...valid, name: 'Same tick' }, 1_000);
     const row = raw!
       .prepare("SELECT updated_at AS updatedAt FROM custom_providers WHERE id = 'openrouter'")
@@ -1564,7 +1629,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
       .prepare('UPDATE custom_providers SET updated_at = ? WHERE id = ?')
       .run('not-a-timestamp', 'openrouter');
 
-    // where 子句用旧值做乐观锁比较，文本值也要能匹配上并写回一个合法整数。
     expect(
       await updateCustomProviderIfUnchanged(
         'openrouter',
@@ -1595,7 +1659,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
   it('CAS: MAX_SAFE_INTEGER seed — writer B succeeds, stale reader A is rejected', async () => {
     mountDb();
 
-    // Seed a provider with updated_at = MAX_SAFE_INTEGER (corrupted/legacy data)
     raw!
       .prepare(
         `INSERT INTO custom_providers
@@ -1612,7 +1675,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
         Number.MAX_SAFE_INTEGER,
       );
 
-    // Read raw updated_at to snapshot version
     const versionA = (
       raw!
         .prepare('SELECT updated_at AS updatedAt FROM custom_providers WHERE id = ?')
@@ -1620,11 +1682,9 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     ).updatedAt;
     expect(versionA).toBe(Number.MAX_SAFE_INTEGER);
 
-    // Reader A reads the config snapshot
     const readerA = await getCustomProvider('max-cas');
     expect(readerA).not.toBeNull();
 
-    // Writer B performs a normal edit
     await updateCustomProvider(
       'max-cas',
       {
@@ -1635,7 +1695,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
       1_700_000_000_000,
     );
 
-    // B's write must produce a different updated_at
     const versionB = (
       raw!
         .prepare('SELECT updated_at AS updatedAt FROM custom_providers WHERE id = ?')
@@ -1644,17 +1703,10 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     expect(versionB).not.toBe(Number.MAX_SAFE_INTEGER);
     expect(versionB).not.toBe(versionA);
 
-    // Verify B's content is correct
     const afterB = await getCustomProvider('max-cas');
     expect(afterB).not.toBeNull();
     expect(afterB!.name).toBe('MaxCAS Edited by B');
 
-    // Reader A tries a stale CAS update — config equality check fails
-    // because writer B changed the name. This证明生产路径在 B 修改后
-    // 拒绝 A 的过时写入。注意：此处 name 不一致导致 equality check
-    // 先于 CAS timestamp 检查返回 false，因此不单独证明 CAS 失败。
-    // 真正的 CAS-only 拦截需要 config equality 通过但 timestamp 过时，
-    // 这在单线程测试中难以自然构造（需要 hook SELECT 和 UPDATE 之间）。
     const staleResult = await updateCustomProviderIfUnchanged(
       'max-cas',
       readerA!,
@@ -1663,7 +1715,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     );
     expect(staleResult).toBe(false);
 
-    // Verify B's content was NOT overwritten by A
     const final_ = await getCustomProvider('max-cas');
     expect(final_).not.toBeNull();
     expect(final_!.name).toBe('MaxCAS Edited by B');
@@ -1672,7 +1723,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
   it('CAS: normal seed — writer B succeeds, stale reader A is rejected', async () => {
     mountDb();
 
-    // Seed with normal updated_at
     raw!
       .prepare(
         `INSERT INTO custom_providers
@@ -1681,7 +1731,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
       )
       .run('normal-cas', 'NormalCAS', JSON.stringify(valid.runtimes), null, 0, 1, 1000);
 
-    // Reader A snapshots the version
     const versionA = (
       raw!
         .prepare('SELECT updated_at AS updatedAt FROM custom_providers WHERE id = ?')
@@ -1689,11 +1738,9 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     ).updatedAt;
     expect(versionA).toBe(1000);
 
-    // Reader A reads config snapshot
     const readerA = await getCustomProvider('normal-cas');
     expect(readerA).not.toBeNull();
 
-    // Writer B edits
     await updateCustomProvider(
       'normal-cas',
       {
@@ -1704,7 +1751,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
       2000,
     );
 
-    // B's updated_at changed
     const versionB = (
       raw!
         .prepare('SELECT updated_at AS updatedAt FROM custom_providers WHERE id = ?')
@@ -1712,8 +1758,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     ).updatedAt;
     expect(versionB).not.toBe(versionA);
 
-    // Reader A stale CAS update — name mismatch causes config equality
-    // check to fail before CAS timestamp check.
     const staleResult = await updateCustomProviderIfUnchanged(
       'normal-cas',
       readerA!,
@@ -1722,7 +1766,6 @@ describe('custom-provider-store CRUD (per-runtime)', () => {
     );
     expect(staleResult).toBe(false);
 
-    // B's content preserved
     const final_ = await getCustomProvider('normal-cas');
     expect(final_).not.toBeNull();
     expect(final_!.name).toBe('NormalCAS Edited by B');

@@ -1,21 +1,58 @@
-/* Both reply runtimes use the same narrow-panel presentation. Controls stay in
-   flow below the content, leaving the full message column available for reading. */
 .thread-panel {
   --chat-bubble-gutter: 0px;
 }
 
-.thread-panel .chat-bubble-toolbar {
+.thread-panel-inline-actions .chat-bubble-toolbar {
   position: relative;
   inset: auto;
-  margin: 8px 0 0 auto;
+  margin: var(--space-2) 0 0 auto;
   max-width: 100%;
   opacity: 1;
   pointer-events: auto;
 }
 
-/* The existing Markdown table scroller owns wide columns. Don't reduce dates,
-   numbers and domains to individual characters to make them fit the panel. */
+@media (hover: hover) {
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author):has(.chat-thread-hover-toolbar) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(50%);
+    justify-items: start;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) > :not(.chat-thread-author) {
+    grid-column: 1 / -1;
+  }
+
+  .thread-panel .chat-thread-author {
+    grid-area: 1 / 1;
+    align-self: center;
+  }
+
+  .thread-panel .chat-bubble-layout:has(> .chat-thread-author) .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    grid-area: 1 / 2;
+    max-width: 100%;
+    justify-self: end;
+  }
+}
+
+@media (hover: none) {
+  .thread-panel .chat-thread-hover-toolbar {
+    position: relative;
+    inset: auto;
+    margin: var(--space-1) 0 0 auto;
+    max-width: 100%;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .thread-panel :is(th, td) {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.thread-panel :is(th, td) code {
   overflow-wrap: normal;
   word-break: normal;
 }

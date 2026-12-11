@@ -31,10 +31,10 @@ const state = vi.hoisted(() => ({
   drain: vi.fn(),
   exported: vi.fn(),
   uploadedProgress: vi.fn(),
-  /** Models a long in-flight upload: it only ends when its signal aborts. */
   stallUpload: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
+  importRejects: null as string | null,
   siblingRunning: false,
   noSpace: false,
   restoresFail: false,
@@ -48,11 +48,10 @@ const state = vi.hoisted(() => ({
   workers: [] as string[],
   estimateLimits: [] as number[],
   timeoutAction: '' as string,
+  offlineError: null as Error | null,
   exclusions: [] as string[],
-  /** Entries each snapshot reports it left behind. */
   skipped: [] as Array<{ path: string; code: string }>,
   migrationWarn: vi.fn(),
-  /** Native transcript the export streams beside the package when the target supports it. */
   transcript: '' as string,
   transcriptCount: 1,
   exportOversize: null as null | {
@@ -61,11 +60,29 @@ const state = vi.hoisted(() => ({
     transcriptBytes: number;
     transcriptFileBytes?: number[];
   },
-  /** Target without the `externalTranscripts` capability. */
   oldTarget: false,
+  copyOnlyTarget: false,
+  oldTargetNoAcp: false,
+  acpHarnesses: new Map<
+    string,
+    Array<{ key: string; availability: { state: 'available' | 'unavailable' | 'unknown' } }>
+  >(),
   importedTranscripts: [] as Array<{ path: string; content: string }>,
   recentProjects: [] as string[],
   archiveDownloadFails: false,
+  archiveDownloadGate: undefined as (() => Promise<void>) | undefined,
+  lastReceive: null as unknown,
+  oldCancelTarget: false,
+  gitMove: false,
+  gitMoveSnapshot: vi.fn(),
+  gitMoveRepository: null as null | { root: string; remote: string },
+  cloneUnavailable: false,
+  overlayFails: false,
+  noGitMoveTarget: false,
+  worktrees: new Map<string, { path: string; baseRepo: string; branch: string }>(),
+  createdWorktree: vi.fn(),
+  removedWorktree: vi.fn(),
+  deletedBranch: vi.fn(),
 }));
 vi.mock('../../logger', async (original) => {
   const actual = await original<typeof import('../../logger')>();
@@ -78,7 +95,7 @@ vi.mock('../../logger', async (original) => {
   };
 });
 vi.mock('../../localDb/ipc/sessionCreatedBroadcast', () => ({
-  emitSessionCreated: (id: string) => state.created(id),
+  emitSessionCreated: (id: string, opts?: unknown) => state.created(id, opts),
 }));
 vi.mock('electron', () => ({ app: { getPath: () => state.root }, ipcMain: { handle: vi.fn() } }));
 vi.mock('../../dialogue-workspace-settings', () => ({
@@ -108,6 +125,11 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => `${device()}:owner`,
   isAppSessionBoundaryPending: () => false,
 }));
+vi.mock('../../ownerContext', () => ({
+  ownerScopedPath: (...parts: string[]) => path.join(state.root, device(), ...parts),
+  activeDataOwnerId: () => `${device()}:owner`,
+  ownerGeneration: () => 1,
+}));
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: () => state.dbs.get(device()),
   tryGetDbClient: () => state.dbs.get(device()),
@@ -120,6 +142,8 @@ vi.mock('../../localDb/orcaTeamStore', () => ({
   getActiveTeamByLead: async () => ({ id: 'team' }),
 }));
 vi.mock('../../device-link/invoke-context', () => ({
+  runOutsideDeviceLinkInvokeContext: (fn: () => unknown) =>
+    state.context.run({ device: device() }, fn),
   getDeviceLinkInvokeContext: () => {
     const peer = state.context.getStore()?.peer;
     return peer ? { controllerDeviceId: peer } : null;
@@ -137,15 +161,25 @@ vi.mock('../../device-link', () => ({
     opts?: { preSend(): void },
   ) => {
     opts?.preSend();
+    if (state.offlineError) throw state.offlineError;
+    if (state.oldCancelTarget && args[0].action === 'cancel-receive')
+      return { ok: false, error: { code: 'IPC_ERROR', message: 'MIGRATION_INVALID_REQUEST' } };
     if (state.timeoutAction === args[0].action) {
       const { DeviceLinkError } = await import('@cindy/device-link');
       throw new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 180000ms');
     }
     const peer = device();
+    if (args[0].action === 'receive') state.lastReceive = args[0];
     const result = await state.context.run({ device: target, peer }, () =>
       requestTaskMigration(args[0]),
     );
     if (state.oldTarget && args[0].action === 'caps') delete result.externalTranscripts;
+    if (state.copyOnlyTarget && args[0].action === 'caps') delete result.taskMove;
+    if (state.noGitMoveTarget && args[0].action === 'caps') delete result.gitMove;
+    if (state.oldTargetNoAcp && args[0].action === 'caps' && Array.isArray(result.agents)) {
+      result.agents = result.agents.filter((a) => a !== 'acp');
+      delete result.acpProviders;
+    }
     if (state.loseReply === args[0].action) {
       state.loseReply = '';
       throw new Error('connection lost after commit');
@@ -179,6 +213,7 @@ vi.mock('../../device-link/mediaTransfer.desktop', () => ({
 vi.mock('../../device-link/remoteAttachment', () => ({
   parseRemoteAttachmentRef: (ref: string) => parseAttachmentOssRef(ref),
   materializeRemoteAttachment: async (ref: { ossKey: string }, destination: string) => {
+    if (destination.endsWith('.tar.gz.enc')) await state.archiveDownloadGate?.();
     if (state.archiveDownloadFails && destination.endsWith('.tar.gz.enc')) {
       state.archiveDownloadFails = false;
       throw new Error('download interrupted');
@@ -205,6 +240,11 @@ vi.mock('../../maker-host/createDesktopProviderService', () => ({
 }));
 vi.mock('../../maker-host/model-route-guard', () => ({
   pickEnabledFallbackModel: () => ({ model: 'target-model', providerId: 'target-provider' }),
+}));
+vi.mock('../../cindy-brain/pluginHarnesses', () => ({
+  getPluginHarnessRegistry: () => ({
+    list: () => state.acpHarnesses.get(device()) ?? [],
+  }),
 }));
 vi.mock('../../worktree/resourceLock', async (original) => ({
   ...(await original<typeof import('../../worktree/resourceLock')>()),
@@ -233,20 +273,68 @@ vi.mock('../../session-share/sessionShareExport', () => ({
         : [];
     for (const transcript of staged)
       await fs.writeFile(path.join(external!.dir, transcript.file), state.transcript);
+    const sourceRow = state.rows.get('A')?.get('fork');
+    const workerRows = state.workers
+      .map((id) => state.rows.get('A')?.get(id))
+      .filter((row): row is Record<string, unknown> => Boolean(row));
+    const isAcpLead = sourceRow?.agentKind === 'acp';
+    const hasAcpWorker = workerRows.some((row) => row.agentKind === 'acp');
+    const hasBuiltinWorker = workerRows.some((row) => row.agentKind !== 'acp');
+    const fidelity = isAcpLead
+      ? hasBuiltinWorker
+        ? 'partial'
+        : 'db-only'
+      : hasAcpWorker
+        ? 'partial'
+        : 'full';
     return {
       status: 'ok',
-      fidelity: 'full',
+      fidelity,
+      missingTranscripts: [],
       ...state.exportMedia,
       ...(external ? { externalTranscripts: staged } : {}),
     };
   },
 }));
 vi.mock('../../session-share/sessionShareImport', () => ({
-  inspectShareFile: async () => ({
-    draftId: 'draft',
-    encrypted: false,
-    preview: { fidelity: 'full', orcaWorkerCount: state.workers.length, agentKind: 'cc' },
-  }),
+  inspectShareFile: async () => {
+    const sourceRow = state.rows.get('A')?.get('fork');
+    const workerRows = state.workers
+      .map((id) => state.rows.get('A')?.get(id))
+      .filter((row): row is Record<string, unknown> => Boolean(row));
+    const agentKind = (sourceRow?.agentKind as 'cc' | 'codex' | 'pi' | 'acp') ?? 'cc';
+    const acpWorkers = workerRows.filter((row) => row.agentKind === 'acp');
+    const hasAcpWorker = acpWorkers.length > 0;
+    const hasBuiltinWorker = workerRows.some((row) => row.agentKind !== 'acp');
+    const fidelity =
+      agentKind === 'acp'
+        ? hasBuiltinWorker
+          ? 'partial'
+          : 'db-only'
+        : hasAcpWorker
+          ? 'partial'
+          : 'full';
+    return {
+      draftId: 'draft',
+      encrypted: false,
+      preview: {
+        fidelity,
+        orcaWorkerCount: state.workers.length,
+        agentKind,
+        ...(agentKind === 'acp'
+          ? { providerId: (sourceRow?.providerId as string | null) ?? null }
+          : {}),
+        ...(hasAcpWorker
+          ? {
+              hasAcpWorker: true,
+              acpWorkerProviderIds: acpWorkers.map(
+                (row) => (row.providerId as string | null) ?? null,
+              ),
+            }
+          : {}),
+      },
+    };
+  },
   cancelShareDraft() {},
   commitShareImport: async (
     _opts: unknown,
@@ -256,33 +344,60 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         workingDir: string;
         workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
         externalTranscripts?: ReadonlyMap<string, string>;
+        worktreePath?: string;
+        beforeCommit?: () => void;
       };
     },
   ) => {
     state.imports();
+    scope.migration.beforeCommit?.();
+    if (state.importRejects) {
+      const code = state.importRejects;
+      state.importRejects = null;
+      throw Object.assign(new Error('import stopped'), { code });
+    }
     for (const [transcriptPath, file] of scope.migration.externalTranscripts ?? [])
       state.importedTranscripts.push({
         path: transcriptPath,
         content: await fs.readFile(file, 'utf8'),
       });
+    const sourceRow = state.rows.get('A')?.get('fork');
+    const workerRows = state.workers
+      .map((id) => state.rows.get('A')?.get(id))
+      .filter((row): row is Record<string, unknown> => Boolean(row));
+    const agentKind = (sourceRow?.agentKind as 'cc' | 'codex' | 'pi' | 'acp') ?? 'cc';
+    const hasAcpWorker = workerRows.some((row) => row.agentKind === 'acp');
+    const hasBuiltinWorker = workerRows.some((row) => row.agentKind !== 'acp');
+    const fidelity =
+      agentKind === 'acp'
+        ? hasBuiltinWorker
+          ? 'partial'
+          : 'db-only'
+        : hasAcpWorker
+          ? 'partial'
+          : 'full';
     const { sessionId, workingDir } = scope.migration;
     state.rows.get(device())!.set(sessionId, {
       id: sessionId,
       workingDir,
+      worktreePath: scope.migration.worktreePath ?? null,
       remoteHostId: null,
       status: 'active',
       source: 'shared',
-      agentKind: 'cc',
+      agentKind,
+      providerId: (sourceRow?.providerId as string | null) ?? null,
       orcaRole: null,
     });
     for (const worker of scope.migration.workers ?? []) {
+      const sourceWorker = state.rows.get('A')?.get(worker.sourceSessionId);
       state.rows.get(device())!.set(worker.sessionId, {
         id: worker.sessionId,
         workingDir: worker.workingDir,
         remoteHostId: null,
         status: 'active',
         source: 'shared',
-        agentKind: 'cc',
+        agentKind: (sourceWorker?.agentKind as string) ?? 'cc',
+        providerId: (sourceWorker?.providerId as string | null) ?? null,
         orcaRole: 'worker',
       });
     }
@@ -290,7 +405,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
       state.importsFail = false;
       throw new Error('DB committed but acknowledgement lost');
     }
-    return { fidelity: 'full' };
+    return { fidelity };
   },
 }));
 vi.mock('../workspace', async (original) => ({
@@ -318,12 +433,80 @@ vi.mock('../workspace', async (original) => ({
     if (state.restoresFail) throw new Error('restore interrupted');
   },
 }));
-import { requestTaskMigration, registerTaskMigrationIpc } from '../service';
+vi.mock('../gitMove', () => ({
+  assertGitMove() {},
+  estimateGitMove: async () => (state.gitMove ? { fileCount: 2, bytes: 5, commits: 1 } : null),
+  snapshotGitMove: async (source: string, directory: string) => {
+    state.gitMoveSnapshot();
+    if (!state.gitMove) return null;
+    await fs.mkdir(directory, { recursive: true });
+    await fs.copyFile(path.join(source, 'draft'), path.join(directory, 'a.tar.gz.enc'));
+    await fs.writeFile(path.join(directory, 'repository.bundle'), 'local commits');
+    return {
+      unpackedBytes: 8,
+      archive: { file: 'a.tar.gz.enc', files: {} },
+      git: { head: 'head', headRef: 'refs/heads/cindy/fix-login', indexTree: 'index', ref: 'ref' },
+      gitMove: {
+        url: 'https://git.example.test/app.git',
+        prerequisites: [],
+        tree: 'tree',
+        upstream: 'cindy/fix-login',
+      },
+      skipped: [],
+    };
+  },
+  findMoveRepository: async () => state.gitMoveRepository,
+  deleteMoveBranch: async (root: string, branch: string) => state.deletedBranch(root, branch),
+  restoreIntoRepository: async (
+    _snapshot: unknown,
+    directory: string,
+    repository: { root: string },
+    create: (base: string, name: string, head: string) => Promise<{ path: string; branch: string }>,
+  ) => {
+    const worktree = await create(repository.root, 'fix-login-2', 'head');
+    await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(worktree.path, 'draft'));
+    if (state.overlayFails) {
+      state.overlayFails = false;
+      throw new Error('overlay interrupted');
+    }
+    return worktree;
+  },
+  restoreByCloning: async (_snapshot: unknown, directory: string, target: string) => {
+    if (state.cloneUnavailable) throw new Error('MIGRATION_REPOSITORY_UNAVAILABLE');
+    await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(target, 'draft'));
+  },
+}));
+vi.mock('../../worktree/WorktreeManager', () => ({
+  createWorktree: async (request: { sessionId: string; baseRepo: string; name: string }) => {
+    state.createdWorktree(request);
+    const dir = path.join(request.baseRepo, '.cindy-worktrees', request.name);
+    await fs.mkdir(dir, { recursive: true });
+    const meta = { path: dir, baseRepo: request.baseRepo, branch: `cindy/${request.name}` };
+    state.worktrees.set(request.sessionId, meta);
+    return { ok: true, meta };
+  },
+  getForSession: (id: string) => state.worktrees.get(id) ?? null,
+  removeWorktreeForSession: async (id: string, options: { canRemove(): Promise<boolean> }) => {
+    const allowed = await options.canRemove();
+    state.removedWorktree(id, allowed);
+    if (allowed) {
+      await fs.rm(state.worktrees.get(id)!.path, { recursive: true, force: true });
+      state.worktrees.delete(id);
+    }
+  },
+}));
+import {
+  recoverTaskMoveArrivals,
+  requestTaskMigration,
+  registerTaskMigrationIpc,
+  setTaskMoveHost,
+  type TaskMoveHost,
+} from '../service';
+import { assertTaskAcceptsInput, readTaskMoveState } from '../moveFence';
 import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession';
 import { migrationScope } from '../journal';
 
 async function settled(sessionId = 'fork') {
-  // Match vitest.config.ts's platform budget rather than waitFor's 1-second default.
   await vi.waitFor(
     async () => {
       const status = await requestTaskMigration({ action: 'status', sessionId });
@@ -360,6 +543,7 @@ describe('resumable cross-computer copy', () => {
     state.remove.mockReset();
     state.loseReply = '';
     state.importsFail = false;
+    state.importRejects = null;
     state.siblingRunning = false;
     state.noSpace = false;
     state.restoresFail = false;
@@ -367,15 +551,32 @@ describe('resumable cross-computer copy', () => {
     state.sharingLatest = [];
     state.workers = [];
     state.estimateLimits = [];
+    state.oldTargetNoAcp = false;
+    state.acpHarnesses.clear();
     state.timeoutAction = '';
+    state.offlineError = null;
     state.exclusions = [];
     state.transcript = '';
     state.transcriptCount = 1;
     state.exportOversize = null;
     state.oldTarget = false;
+    state.copyOnlyTarget = false;
     state.importedTranscripts = [];
     state.recentProjects = [];
     state.archiveDownloadFails = false;
+    state.archiveDownloadGate = undefined;
+    state.lastReceive = null;
+    state.oldCancelTarget = false;
+    state.gitMove = false;
+    state.gitMoveSnapshot.mockClear();
+    state.gitMoveRepository = null;
+    state.cloneUnavailable = false;
+    state.overlayFails = false;
+    state.noGitMoveTarget = false;
+    state.worktrees.clear();
+    state.createdWorktree.mockClear();
+    state.removedWorktree.mockClear();
+    state.deletedBranch.mockClear();
     state.migrationWarn.mockClear();
     const cwd = path.join(state.root, 'shared');
     await fs.mkdir(cwd);
@@ -408,7 +609,6 @@ describe('resumable cross-computer copy', () => {
       });
   });
   afterEach(async () => {
-    // A failed assertion must not tear down directories while a background transfer writes.
     for (const [device, rows] of state.rows) {
       await state.context.run({ device }, async () => {
         for (const id of rows.keys()) await settled(id);
@@ -436,11 +636,6 @@ describe('resumable cross-computer copy', () => {
     return separate;
   }
 
-  // V2 encryption rule: a locally started migration has no inbound invoke
-  // context. Peer-file refusal must still pass the known destination into the
-  // real media routing context, rather than upload plaintext or fail strict mode.
-  // Existing tests stubbed uploadLocalFile without observing its destination.
-  // Unit tier: real service/AsyncLocalStorage, memory transfer and temporary files.
   it('binds every outbound fallback upload to the migration destination', async () => {
     await start();
     expect((await settled()).stage).toBe('complete');
@@ -457,7 +652,6 @@ describe('resumable cross-computer copy', () => {
         (result) => result.type === 'return' && result.value === fd,
       );
       if (syncFs.fstatSync(fd).isFile()) {
-        // Emulate Windows: FlushFileBuffers rejects a read-only file handle.
         expect(open.mock.calls[index]?.[1]).toBe('r+');
       }
       flush(fd);
@@ -477,7 +671,8 @@ describe('resumable cross-computer copy', () => {
     vi.mocked(moveSessionProjectFromHost).mockResolvedValueOnce({
       ok: true,
       sessionId: 'fork',
-      workingDir: '/another',
+      workingDir: '/repo/.cindy-worktrees/task',
+      projectDir: '/another',
       workspaceKind: 'project',
     });
     const result = await state.context.run({ device: 'A', peer: 'B' }, () =>
@@ -491,7 +686,7 @@ describe('resumable cross-computer copy', () => {
     );
     expect(result).toMatchObject({
       deviceId: 'A',
-      projectMove: { sessionId: 'fork', workingDir: '/another', workspaceKind: 'project' },
+      projectMove: { sessionId: 'fork', workingDir: '/repo/.cindy-worktrees/task', projectDir: '/another', workspaceKind: 'project' },
     });
     expect(state.snapshot).not.toHaveBeenCalled();
     expect(state.imports).not.toHaveBeenCalled();
@@ -626,10 +821,28 @@ describe('resumable cross-computer copy', () => {
     await team();
     const result = await requestTaskMigration({ action: 'estimate', sessionId: 'fork' });
     expect(result.estimate).toEqual({ fileCount: 2, bytes: 16 });
-    // The file cap applies to the whole team, not to each directory separately.
     expect(state.estimateLimits).toEqual([TASK_MIGRATION_MAX_FILES, TASK_MIGRATION_MAX_FILES - 1]);
     expect(state.exported).not.toHaveBeenCalled();
     expect(state.files.size).toBe(0);
+  });
+  it('estimates only the changes a move would send, and the whole folder otherwise', async () => {
+    const estimate = async (changesOnly?: true) =>
+      (
+        await requestTaskMigration({
+          action: 'estimate',
+          sessionId: 'fork',
+          ...(changesOnly ? { changesOnly } : {}),
+        })
+      ).estimate;
+    state.gitMove = true;
+    expect(await estimate(true)).toEqual({ fileCount: 2, bytes: 5, changesOnly: { commits: 1 } });
+    expect(state.estimateLimits).toEqual([]);
+    expect(await estimate()).toEqual({ fileCount: 1, bytes: 8 });
+    state.rows.get('A')!.get('fork')!.workspaceKind = 'dialogue';
+    expect(await estimate(true)).toEqual({ fileCount: 1, bytes: 8 });
+    state.rows.get('A')!.get('fork')!.workspaceKind = 'project';
+    await team();
+    expect(await estimate(true)).toEqual({ fileCount: 2, bytes: 16 });
   });
   it('stops a local estimate at the same budget the remote wait uses', async () => {
     const start = Date.now();
@@ -655,12 +868,28 @@ describe('resumable cross-computer copy', () => {
       handler({} as never, 'B', { action: 'estimate', sessionId: 'fork' }),
     ).rejects.toThrow('MIGRATION_TIMEOUT');
   });
+  it.each(['sdk', 'desktop'])(
+    'preserves the offline reason across migration IPC (%s)',
+    async (kind) => {
+      const { ipcMain } = await import('electron');
+      const { DeviceLinkError } = await import('@cindy/device-link');
+      const handler = vi
+        .mocked(ipcMain.handle)
+        .mock.calls.findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      state.offlineError =
+        kind === 'sdk'
+          ? new DeviceLinkError('DEVICE_OFFLINE', 'route unavailable')
+          : new Error('[DEVICE_LINK_DEVICE_OFFLINE] route unavailable');
+      await expect(
+        handler({} as never, 'B', { action: 'status', sessionId: 'fork' }),
+      ).rejects.toThrow(kind === 'sdk' ? 'DEVICE_OFFLINE' : 'DEVICE_LINK_DEVICE_OFFLINE');
+    },
+  );
   it('ignores tasks running in other registered worktrees under the copied root', async () => {
     const rows = state.rows.get('A')!;
     const cwd = rows.get('fork')!.workingDir as string;
     const managed = path.join(cwd, '.cindy-worktrees', 'other');
     await fs.mkdir(managed, { recursive: true });
-    // Git's worktree registry is covered by the integration tier; inject its verdict here.
     state.exclusions = [path.join('.cindy-worktrees', 'other')];
     rows.get('sibling')!.workingDir = managed;
     state.siblingRunning = true;
@@ -731,7 +960,6 @@ describe('resumable cross-computer copy', () => {
       running: true,
       cancelling: true,
     });
-    // Without aborting the stalled upload this never settles.
     const status = await settled();
     expect(status.stage).toBe('cancelled');
     expect(status.error).toBeUndefined();
@@ -779,7 +1007,6 @@ describe('resumable cross-computer copy', () => {
     );
     expect(state.files.size).toBe(0);
     expect(state.imports).not.toHaveBeenCalled();
-    // Closing the failure dialog cancels the copy; the code must survive as the only trace.
     const cancelled = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
     expect(cancelled).toMatchObject({ stage: 'cancelled', error: 'MIGRATION_NO_SPACE' });
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
@@ -887,7 +1114,6 @@ describe('resumable cross-computer copy', () => {
     await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
     expect((await settled()).stage).toBe('complete');
     expect(state.imports).toHaveBeenCalledTimes(1);
-    // The adopted copy still joins the recent projects.
     expect(state.recentProjects).toEqual([path.join(state.root, 'shared 2')]);
   });
 
@@ -913,10 +1139,16 @@ describe('resumable cross-computer copy', () => {
     const receipt = state.context.run({ device: 'B' }, () =>
       migrationScope().readIncoming(result.targetSessionId!)!,
     );
-    // Both test computers share one home, where the source folder already exists.
     expect(receipt.workingDir).toBe(path.join(state.root, 'shared 2'));
     expect(state.recentProjects).toEqual([receipt.workingDir]);
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
+  });
+  it('copies the whole folder even when the repository could move as its changes', async () => {
+    state.gitMove = true;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+    expect(state.gitMoveSnapshot).not.toHaveBeenCalled();
+    expect(state.snapshot).toHaveBeenCalledTimes(1);
   });
   it('reuses its own empty folder on retry instead of leaving a numbered copy behind', async () => {
     state.archiveDownloadFails = true;
@@ -954,8 +1186,6 @@ describe('resumable cross-computer copy', () => {
     await start();
     expect(await copiedDir()).toBe(path.join(state.root, 'app 2'));
   });
-  // #7972: real copy entry must name its destination after membership, but copy cwd files.
-  // Existing coverage only exercised legacy worktree inference; unit, isolated host paths.
   it.each([['products', 'Chosen'], ['app', '.worktrees', 'feature']])(
     'copies explicit project identity independently of the checkout: %j',
     async (...segments) => {
@@ -973,7 +1203,6 @@ describe('resumable cross-computer copy', () => {
   );
   it.each([
     ['parent', ['Code']],
-    // E.g. a Windows reserved name such as CON: the parent exists, the folder itself is refused.
     ['folder', ['Code', 'app 2']],
   ])(
     'falls back to the project folder name when the mirrored %s cannot be created',
@@ -1028,6 +1257,9 @@ describe('resumable cross-computer copy', () => {
     expect(receipt.workers![1].workingDir).not.toBe(separate);
     expect(await fs.readFile(path.join(separate, 'draft'), 'utf8')).toBe('worker files');
     expect(state.created).toHaveBeenCalledTimes(3);
+    expect(state.created).toHaveBeenNthCalledWith(1, result.targetSessionId, undefined);
+    expect(state.created).toHaveBeenNthCalledWith(2, receipt.workers![0].sessionId, { includeArchived: true });
+    expect(state.created).toHaveBeenNthCalledWith(3, receipt.workers![1].sessionId, { includeArchived: true });
   });
   it('recovers a lost receive reply without a second import or source retirement', async () => {
     state.loseReply = 'receive';
@@ -1104,6 +1336,18 @@ describe('resumable cross-computer copy', () => {
     expect(state.exported).not.toHaveBeenCalled();
   });
 
+  it('copies an empty stopped task but rejects a message or unknown metadata beside the marker', async () => {
+    const row = state.rows.get('A')!.get('fork')!;
+    const marker = { type: 'orca-report-stop', version: 1 };
+    for (const other of [{ text: 'pending' }, { type: 'unknown' }, { ...marker, clientId: 'input' }]) {
+      row.payload = JSON.stringify([marker, other]);
+      await expect(start()).rejects.toThrow('MIGRATION_TASK_QUEUED');
+    }
+    row.payload = JSON.stringify([marker]);
+    await start();
+    expect((await settled()).stage).toBe('complete');
+  });
+
   it.each(['receiving', 'committed', 'imported'])(
     'reclaims interrupted receive staging before retrying a %s receipt',
     async (stage) => {
@@ -1111,8 +1355,6 @@ describe('resumable cross-computer copy', () => {
       state.importsFail = stage === 'committed';
       const remove = fs.rm.bind(fs);
       let staging = '';
-      // Leave actual transfer artifacts behind as a process exit would. A completed
-      // import must not confirm completion while cleanup still needs a retry.
       const cleanup = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
         if (
           device() === 'B' &&
@@ -1244,7 +1486,6 @@ describe('resumable cross-computer copy', () => {
     expect(state.importedTranscripts).toEqual([
       { path: 'transcripts/codex/rollout.jsonl', content: state.transcript },
     ]);
-    // Its upload is tracked with the others, so completing the copy deletes it too.
     const transcriptKey = [...state.files].find(([, file]) => file.includes('transcript-0-'))![0];
     expect(state.remove.mock.calls.map(([key]) => key)).toContain(transcriptKey);
   });
@@ -1301,7 +1542,6 @@ describe('resumable cross-computer copy', () => {
   it('reports the size when an updated target would still keep small transcripts inside', async () => {
     const MB = 1024 ** 2;
     state.oldTarget = true;
-    // Thirty 28 MB transcripts stay in the package even on an updated target.
     state.exportOversize = {
       totalBytes: 900 * MB,
       limitBytes: 100 * MB,
@@ -1319,5 +1559,608 @@ describe('resumable cross-computer copy', () => {
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect((await settled()).stage).toBe('complete');
     expect(state.imports).toHaveBeenCalledTimes(1);
+  });
+
+  it('migrates an ACP plugin-engine task via DB-only handoff when target has the required plugin', async () => {
+    state.acpHarnesses.set('B', [
+      { key: 'dsh-acp:dsh', availability: { state: 'available' } },
+    ]);
+    state.rows.get('A')!.get('fork')!.agentKind = 'acp';
+    state.rows.get('A')!.get('fork')!.providerId = 'acp-plugin:dsh-acp:dsh~ab12cd34';
+    await start();
+    const done = await settled();
+    expect(done.stage).toBe('complete');
+    expect(state.rows.get('B')!.get(done.targetSessionId!)?.agentKind).toBe('acp');
+  });
+
+  it('rejects migrating an ACP task to an older target whose caps omit acp', async () => {
+    state.acpHarnesses.set('B', [
+      { key: 'dsh-acp:dsh', availability: { state: 'available' } },
+    ]);
+    state.oldTargetNoAcp = true;
+    state.rows.get('A')!.get('fork')!.agentKind = 'acp';
+    state.rows.get('A')!.get('fork')!.providerId = 'acp-plugin:dsh-acp:dsh';
+    try {
+      await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
+      expect(state.imports).not.toHaveBeenCalled();
+    } finally {
+      state.oldTargetNoAcp = false;
+    }
+  });
+
+  it('rejects migrating an ACP lead or ACP worker when the target lacks or disables that specific plugin', async () => {
+    state.rows.get('A')!.get('fork')!.agentKind = 'acp';
+    state.rows.get('A')!.get('fork')!.providerId = 'acp-plugin:dsh-acp:dsh';
+    const emptyCaps = await state.context.run({ device: 'B' }, () =>
+      requestTaskMigration({ action: 'caps' }),
+    );
+    expect(emptyCaps.agents).not.toContain('acp');
+    expect(emptyCaps.acpProviders).toEqual([]);
+    await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
+    expect(state.imports).not.toHaveBeenCalled();
+
+    state.acpHarnesses.set('B', [
+      { key: 'agy:agy', availability: { state: 'available' } },
+      { key: 'dsh-acp:dsh', availability: { state: 'unavailable' } },
+    ]);
+    await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
+    expect(state.imports).not.toHaveBeenCalled();
+
+    state.rows.get('A')!.get('fork')!.agentKind = 'cc';
+    state.rows.get('A')!.get('fork')!.providerId = null;
+    await team();
+    state.rows.get('A')!.get('shared-worker')!.agentKind = 'acp';
+    state.rows.get('A')!.get('shared-worker')!.providerId = 'acp-plugin:dsh-acp:dsh';
+    await expect(start()).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
+    expect(state.imports).not.toHaveBeenCalled();
+
+    state.acpHarnesses.set('B', [
+      { key: 'dsh-acp:dsh', availability: { state: 'available' } },
+    ]);
+    state.snapshot.mockImplementationOnce(() => {
+      state.acpHarnesses.set('B', []);
+    });
+    await start();
+    expect(await settled()).toMatchObject({
+      stage: 'transferring',
+      error: 'MIGRATION_TARGET_MODEL_UNAVAILABLE',
+    });
+    expect(state.imports).not.toHaveBeenCalled();
+  });
+
+  describe('moving a task to another computer', () => {
+    const names: Record<string, string> = { A: 'Laptop', B: 'Studio' };
+    let idle: (sessionId: string) => void = () => {};
+    let host: {
+      [K in keyof TaskMoveHost]: K extends 'bindings'
+        ? Record<'list' | 'pack' | 'restore' | 'settle' | 'resumeGoals', ReturnType<typeof vi.fn>>
+        : ReturnType<typeof vi.fn>;
+    };
+    beforeEach(() => {
+      host = {
+        onIdle: vi.fn((listener: (sessionId: string) => void) => {
+          idle = listener;
+          return () => {};
+        }),
+        stopTurn: vi.fn(async (sessionId: string) => {
+          state.boundaryBusy = false;
+          idle(sessionId);
+        }),
+        hasInputSince: vi.fn(async () => false),
+        continueTask: vi.fn(async () => {}),
+        writeDivider: vi.fn(async () => {}),
+        bindings: {
+          list: vi.fn(async () => []),
+          pack: vi.fn(async () => ({ schedules: [], goals: [] })),
+          restore: vi.fn(async () => ({ schedules: [], goals: [] })),
+          settle: vi.fn(async () => ({ moved: [], paused: [] })),
+          resumeGoals: vi.fn(async () => {}),
+        },
+        patched: vi.fn(),
+        closeRuntime: vi.fn(async () => {}),
+        deviceName: vi.fn((id: string) => names[id]),
+        selfName: vi.fn(() => names[device()]),
+      };
+      setTaskMoveHost(host as unknown as TaskMoveHost);
+    });
+    const startMove = (move: { autoContinue: boolean; whenRunning?: 'wait' | 'stop' }) =>
+      requestTaskMigration({ action: 'start', sessionId: 'fork', targetDeviceId: 'B', move });
+    async function moved() {
+      await vi.waitFor(
+        async () => {
+          const status = await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+          expect(status.stage).toBe('complete');
+          expect(migrationScope().read('fork')).toMatchObject({ finalized: true });
+        },
+        { timeout: process.platform === 'win32' ? 60_000 : 5_000 },
+      );
+      return requestTaskMigration({ action: 'status', sessionId: 'fork' });
+    }
+
+    it('moves the task, locks this copy for good and continues it on arrival', async () => {
+      const goal = {
+        sessionId: 'fork',
+        objective: 'Ship it',
+        status: 'active',
+        budgetTokens: null,
+        maxTurns: 20,
+        noProgressLimit: null,
+        turnsUsed: 2,
+        tokensUsed: 10,
+        startedAt: 1,
+      };
+      host.bindings.pack.mockResolvedValue({
+        schedules: [
+          { id: 's1', sessionId: 'fork', paused: false, input: { name: 'Nightly' } },
+          { id: 's2', sessionId: 'fork', paused: false, input: { name: 'Hourly' } },
+        ],
+        goals: [goal],
+      });
+      host.bindings.restore.mockResolvedValue({ schedules: ['s1'], goals: ['fork'] });
+      host.bindings.settle.mockResolvedValue({
+        moved: [
+          { kind: 'schedule', name: 'Nightly', moves: true },
+          { kind: 'goal', moves: true },
+        ],
+        paused: [{ kind: 'schedule', name: 'Hourly', reason: 'failed' }],
+      });
+      const started = await startMove({ autoContinue: true });
+      expect(started).toMatchObject({ moving: true, targetDeviceName: 'Studio' });
+      const done = await moved();
+      const target = done.targetSessionId!;
+      expect(done).toMatchObject({
+        moving: true,
+        movedBindings: [
+          { kind: 'schedule', name: 'Nightly', moves: true },
+          { kind: 'goal', moves: true },
+        ],
+        pausedBindings: [{ kind: 'schedule', name: 'Hourly', reason: 'failed' }],
+      });
+      expect(host.bindings.pack).toHaveBeenCalledWith(['fork'], target);
+      expect(host.bindings.restore).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ goals: [goal] }),
+        new Map([['fork', {
+          sessionId: target,
+          folders: { from: path.join(state.root, 'shared'), to: expect.any(String) },
+        }]]),
+      );
+      expect(host.bindings.settle).toHaveBeenCalledWith(['fork'], {
+        schedules: ['s1'],
+        goals: ['fork'],
+      });
+      expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
+      expect(host.writeDivider).toHaveBeenCalledWith('fork', `task-move:${target}:out`, {
+        direction: 'out',
+        from: 'Laptop',
+        to: 'Studio',
+      });
+      await vi.waitFor(() =>
+        expect(host.continueTask).toHaveBeenCalledWith(
+          target,
+          `task-move-continue:${target}`,
+          expect.stringContaining('moved from "Laptop" to this computer ("Studio")'),
+        ),
+      );
+      expect(host.writeDivider).toHaveBeenCalledWith(
+        target,
+        `task-move:${target}:in`,
+        expect.objectContaining({ direction: 'in', from: 'Laptop', to: 'Studio' }),
+      );
+      expect(readTaskMoveState('fork')).toEqual({
+        state: 'moved',
+        deviceId: 'B',
+        deviceName: 'Studio',
+        sessionId: target,
+      });
+      expect(() => assertTaskAcceptsInput('fork')).toThrow(/TASK_MOVED/);
+      expect(() => assertTaskAcceptsInput('sibling')).not.toThrow();
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_MOVED');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_TASK_MOVED' });
+      expect(host.patched).toHaveBeenCalledWith('fork');
+      await vi.waitFor(() => expect(host.bindings.resumeGoals).toHaveBeenCalledWith([target]));
+      await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      expect(host.bindings.settle).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the moved task waiting for the next message when asked to', async () => {
+      await startMove({ autoContinue: false });
+      const done = await moved();
+      expect(done.pausedBindings).toEqual([]);
+      const target = done.targetSessionId!;
+      await vi.waitFor(() =>
+        expect(host.writeDivider).toHaveBeenCalledWith(
+          target,
+          `task-move:${target}:in`,
+          expect.anything(),
+        ),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(host.continueTask).not.toHaveBeenCalled();
+    });
+
+    it('recovers an unfinished arrival at startup without replaying completed steps', async () => {
+      host.bindings.pack.mockResolvedValue({
+        schedules: [],
+        goals: [{
+          sessionId: 'fork', objective: 'Run checks', status: 'paused',
+          budgetTokens: null, maxTurns: 20, noProgressLimit: null,
+          turnsUsed: 2, tokensUsed: 10, startedAt: 1,
+        }],
+      });
+      host.bindings.restore.mockResolvedValue({ schedules: [], goals: ['fork'] });
+      host.continueTask.mockRejectedValue(new Error('temporarily unavailable'));
+      await startMove({ autoContinue: true });
+      const target = (await moved()).targetSessionId!;
+      await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalled());
+      await state.context.run({ device: 'B' }, async () => {
+        expect(migrationScope().readIncoming(target)?.move).toMatchObject({ divided: true });
+        expect(migrationScope().readIncoming(target)?.move?.continued).toBeUndefined();
+        host.continueTask.mockResolvedValue(undefined);
+        await recoverTaskMoveArrivals();
+        expect(migrationScope().readIncoming(target)?.move?.continued).toBe(true);
+        await recoverTaskMoveArrivals();
+      });
+      expect(host.continueTask).toHaveBeenCalledTimes(2);
+      expect(host.continueTask.mock.calls[0]).toEqual(host.continueTask.mock.calls[1]);
+      expect(host.writeDivider.mock.calls.filter(([id]) => id === target)).toHaveLength(1);
+      expect(host.bindings.resumeGoals).not.toHaveBeenCalled();
+    });
+
+    it('lets the running turn finish first and moves once the task is idle', async () => {
+      state.boundaryBusy = true;
+      const info = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
+      expect(info.moveInfo).toMatchObject({ running: true, bindings: [] });
+      const waiting = await startMove({ autoContinue: true });
+      expect(waiting).toMatchObject({ stage: 'preparing', waitingForTurn: true });
+      expect(readTaskMoveState('fork')).toBeNull();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(state.snapshot).not.toHaveBeenCalled();
+      state.boundaryBusy = false;
+      idle('fork');
+      expect((await moved()).waitingForTurn).toBeUndefined();
+      expect(state.snapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the task here when the user writes to it before the turn ends', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: true });
+      host.hasInputSince.mockResolvedValue(true);
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject(
+          { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
+        ),
+      );
+      expect(host.hasInputSince).toHaveBeenCalledWith(['fork'], expect.any(Number));
+      expect(state.snapshot).not.toHaveBeenCalled();
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('keeps the task here when new input arrives during the idle check', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: true });
+      state.drain.mockImplementationOnce(async () => {
+        host.hasInputSince.mockResolvedValue(true);
+      });
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject(
+          { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
+        ),
+      );
+      expect(state.drain).toHaveBeenCalled();
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
+    it('stops the running turn when asked to and then moves', async () => {
+      state.boundaryBusy = true;
+      const started = await startMove({ autoContinue: true, whenRunning: 'stop' });
+      expect(host.stopTurn).toHaveBeenCalledWith('fork', started.targetSessionId);
+      await moved();
+      expect(host.bindings.pack).toHaveBeenCalledWith(['fork'], started.targetSessionId);
+      expect(state.imports).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases the task again when the move fails before the target could have it', async () => {
+      state.noSpace = true;
+      await startMove({ autoContinue: true });
+      expect(await settled()).toMatchObject({
+        stage: 'cancelled',
+        moving: true,
+        error: 'MIGRATION_NO_SPACE',
+      });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(() => assertTaskAcceptsInput('fork')).not.toThrow();
+      state.noSpace = false;
+      await startMove({ autoContinue: true });
+      await moved();
+      expect(state.snapshot).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([false, true])('stays locked after a lost reply until the target confirms it has the task (old target=%s)', async (oldCancelTarget) => {
+      state.oldCancelTarget = oldCancelTarget;
+      state.loseReply = 'receive';
+      const restored = { schedules: ['nightly'], goals: [] };
+      host.bindings.restore.mockResolvedValue(restored);
+      await startMove({ autoContinue: true });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      expect(() => assertTaskAcceptsInput('fork')).toThrow(/TASK_MOVING/);
+      const kept = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+      expect(kept.stage).toBe('complete');
+      expect(readTaskMoveState('fork')?.state).toBe('moved');
+      expect(state.imports).toHaveBeenCalledTimes(1);
+      expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
+    });
+
+    it('only releases the source after a durable cancellation, never during receive or on a lost reply', async () => {
+      let entered!: () => void;
+      let release!: () => void;
+      const receiving = new Promise<void>((resolve) => { entered = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      state.archiveDownloadFails = true;
+      state.archiveDownloadGate = () => { entered(); return gate; };
+      const started = await startMove({ autoContinue: false });
+      const id = started.targetSessionId!;
+      const confirm = () => requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+      const askTarget = (peer: string) => state.context.run({ device: 'B', peer }, () =>
+        requestTaskMigration({ action: 'cancel-receive', id, sourceSessionId: 'fork' }),
+      );
+      try {
+        await receiving;
+        await expect(askTarget('A')).rejects.toThrow('MIGRATION_TARGET_BUSY');
+        await expect(confirm()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      } finally {
+        release();
+      }
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      await expect(askTarget('C')).rejects.toThrow('MIGRATION_ID_CONFLICT');
+      state.oldCancelTarget = true;
+      await expect(confirm()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      state.oldCancelTarget = false;
+      state.loseReply = 'cancel-receive';
+      await expect(confirm()).rejects.toThrow('MIGRATION_TARGET_UNREACHABLE');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      expect(await confirm()).toMatchObject({ stage: 'cancelled' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      await expect(state.context.run({ device: 'B', peer: 'A' }, () => requestTaskMigration(state.lastReceive)))
+        .resolves.toMatchObject({ stage: 'cancelled' });
+      expect(state.imports).not.toHaveBeenCalled();
+      expect(state.rows.get('B')!.has(id)).toBe(false);
+    });
+
+    it('can cancel after a pre-commit interruption followed by a failed retry', async () => {
+      state.archiveDownloadFails = true;
+      let interrupted: ReturnType<ReturnType<typeof migrationScope>['readIncoming']> = null;
+      state.archiveDownloadGate = async () => {
+        const incoming = state.lastReceive as { id: string };
+        interrupted = migrationScope().readIncoming(incoming.id);
+      };
+      await startMove({ autoContinue: false });
+      await settled();
+      expect(interrupted).toMatchObject({ stage: 'receiving', commitPending: false });
+      state.context.run({ device: 'B' }, () => migrationScope().save(interrupted!));
+      state.archiveDownloadGate = undefined;
+      state.archiveDownloadFails = true;
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).resolves.toMatchObject({ stage: 'cancelled' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('lets the user keep the task once a target that exited mid-commit restarts without the task', async () => {
+      state.archiveDownloadFails = true;
+      let interrupted: ReturnType<ReturnType<typeof migrationScope>['readIncoming']> = null;
+      state.archiveDownloadGate = async () => {
+        const incoming = state.lastReceive as { id: string };
+        interrupted = migrationScope().readIncoming(incoming.id);
+      };
+      await startMove({ autoContinue: false });
+      expect(await settled()).toMatchObject({ stage: 'transferring' });
+      const markedBy = (pid: number) => state.context.run({ device: 'B' }, () => migrationScope().save({
+        ...interrupted!, commitPending: true, commitWriter: { pid, nonce: 'another-run' },
+      }));
+      const keep = () => requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+      markedBy(process.ppid);
+      await expect(keep()).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      markedBy(2 ** 30);
+      await expect(keep()).resolves.toMatchObject({ stage: 'cancelled' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('preserves the receipt and the source fence on retry if the database outcome is unknown', async () => {
+      state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
+      await startMove({ autoContinue: false });
+      const failed = await settled();
+      const id = failed.targetSessionId!;
+      const readReceipt = () => state.context.run({ device: 'B' }, () => migrationScope().readIncoming(id));
+      const receipt = readReceipt();
+      expect(receipt).toMatchObject({ stage: 'receiving', commitPending: true });
+      expect(state.rows.get('B')!.has(id)).toBe(false);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      expect(readReceipt()).toEqual(receipt);
+      expect(state.imports).toHaveBeenCalledTimes(1);
+      await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+    });
+
+    it('refuses targets that would keep a second live copy, and Feishu tasks', async () => {
+      state.copyOnlyTarget = true;
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_UNSUPPORTED');
+      state.copyOnlyTarget = false;
+      state.rows.get('A')!.get('fork')!.source = 'feishu';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_FEISHU_TASK');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_FEISHU_TASK' });
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
+    it('moves the whole team and locks every member', async () => {
+      const separate = await team();
+      await startMove({ autoContinue: true });
+      const done = await moved();
+      for (const id of ['fork', ...state.workers]) {
+        expect(readTaskMoveState(id)?.state).toBe('moved');
+        expect(host.writeDivider).toHaveBeenCalledWith(
+          id,
+          `task-move:${done.targetSessionId}:out`,
+          expect.objectContaining({ direction: 'out' }),
+        );
+      }
+      expect(host.bindings.settle).toHaveBeenCalledWith(['fork', ...state.workers], {
+        schedules: [],
+        goals: [],
+      });
+      const receipt = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(done.targetSessionId!))!;
+      const [sharedWorker, separateWorker] = receipt.workers!;
+      const leadDir = path.join(state.root, 'shared');
+      expect(host.bindings.restore.mock.calls[0][1]).toEqual(new Map([
+        ['fork', { sessionId: done.targetSessionId, folders: { from: leadDir, to: receipt.workingDir } }],
+        ['shared-worker', { sessionId: sharedWorker.sessionId, folders: { from: leadDir, to: receipt.workingDir } }],
+        ['separate-worker', { sessionId: separateWorker.sessionId, folders: { from: separate, to: separateWorker.workingDir } }],
+      ]));
+      expect(readTaskMoveState('shared-worker')?.sessionId).not.toBe(done.targetSessionId);
+    });
+
+    describe('sending only the changes of a repository', () => {
+      const repo = () => path.join(state.root, 'target-repo');
+      const prompt = async (target: string) => {
+        await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalled());
+        expect(host.continueTask.mock.calls[0][0]).toBe(target);
+        return host.continueTask.mock.calls[0][2] as string;
+      };
+      beforeEach(async () => {
+        state.gitMove = true;
+        state.gitMoveRepository = { root: repo(), remote: 'origin' };
+        await fs.mkdir(repo());
+      });
+
+      it('lands in a new worktree of the repository already on the target', async () => {
+        await startMove({ autoContinue: true });
+        const target = (await moved()).targetSessionId!;
+        const dir = path.join(repo(), '.cindy-worktrees', 'fix-login-2');
+        expect(state.createdWorktree).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionId: target, baseRepo: repo(), sourceBranch: 'head' }),
+        );
+        expect(state.rows.get('B')!.get(target)).toMatchObject({
+          workingDir: dir,
+          worktreePath: dir,
+        });
+        expect(await fs.readFile(path.join(dir, 'draft'), 'utf8')).toBe('original');
+        expect(state.snapshot).not.toHaveBeenCalled();
+        expect(state.recentProjects).toEqual([]);
+        const text = await prompt(target);
+        expect(text).toContain('on branch cindy/fix-login-2');
+        expect(text).toContain('Ignored files did not come along');
+        expect(text).toContain('git push origin HEAD:cindy/fix-login');
+      });
+
+      it('clones into a new project when the target has no copy of the repository', async () => {
+        state.gitMoveRepository = null;
+        await startMove({ autoContinue: true });
+        const target = (await moved()).targetSessionId!;
+        const row = state.rows.get('B')!.get(target)!;
+        expect(row).toMatchObject({ workingDir: path.join(state.root, 'shared 2'), worktreePath: null });
+        expect(state.recentProjects).toEqual([row.workingDir]);
+        expect(state.createdWorktree).not.toHaveBeenCalled();
+        const text = await prompt(target);
+        expect(text).toContain('on branch cindy/fix-login.');
+        expect(text).not.toContain('git push');
+      });
+
+      it('sends the whole folder instead when the target cannot get the repository', async () => {
+        state.gitMoveRepository = null;
+        state.cloneUnavailable = true;
+        await startMove({ autoContinue: true });
+        const target = (await moved()).targetSessionId!;
+        expect(state.gitMoveSnapshot).toHaveBeenCalledTimes(1);
+        expect(state.snapshot).toHaveBeenCalledTimes(1);
+        expect(state.imports).toHaveBeenCalledTimes(1);
+        expect(migrationScope().read('fork')).toMatchObject({ wholeFolder: true });
+        expect(state.rows.get('B')!.get(target)!.workingDir).toBe(path.join(state.root, 'shared 2'));
+        await expect(fs.stat(path.join(state.root, 'shared 3'))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        expect(await prompt(target)).toContain('the project folder came along');
+      });
+
+      it('removes a worktree no task has taken when restoring into it fails', async () => {
+        state.overlayFails = true;
+        await startMove({ autoContinue: true });
+        const failed = await settled();
+        expect(failed).toMatchObject({ confirming: true });
+        const target = failed.targetSessionId!;
+        expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(target, true);
+        expect(state.worktrees.size).toBe(0);
+        expect(state.deletedBranch).toHaveBeenCalledExactlyOnceWith(repo(), 'cindy/fix-login-2');
+        expect(state.imports).not.toHaveBeenCalled();
+        await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+        await moved();
+        expect(state.rows.get('B')!.get(target)).toMatchObject({
+          worktreePath: path.join(repo(), '.cindy-worktrees', 'fix-login-2'),
+        });
+      });
+
+      it('keeps the worktree once the import has created its task', async () => {
+        state.importsFail = true;
+        await startMove({ autoContinue: true });
+        const failed = await settled();
+        expect(failed).toMatchObject({ confirming: true });
+        expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(failed.targetSessionId, false);
+        expect(state.worktrees.size).toBe(1);
+        expect(state.deletedBranch).not.toHaveBeenCalled();
+      });
+
+      it('keeps the worktree while the database may still commit the import', async () => {
+        state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
+        await startMove({ autoContinue: true });
+        expect(await settled()).toMatchObject({ confirming: true });
+        expect(state.removedWorktree).not.toHaveBeenCalled();
+        expect(state.worktrees.size).toBe(1);
+        expect(state.deletedBranch).not.toHaveBeenCalled();
+      });
+
+      it('removes the worktree when the import is refused before it creates the task', async () => {
+        state.importRejects = 'SHARE_IMPORT_FAILED';
+        await startMove({ autoContinue: true });
+        const failed = await settled();
+        expect(failed).toMatchObject({ confirming: true });
+        expect(state.removedWorktree).toHaveBeenCalledExactlyOnceWith(failed.targetSessionId, true);
+        expect(state.worktrees.size).toBe(0);
+        expect(state.deletedBranch).toHaveBeenCalledExactlyOnceWith(repo(), 'cindy/fix-login-2');
+        await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+        await moved();
+        expect(state.rows.get('B')!.get(failed.targetSessionId!)).toMatchObject({
+          worktreePath: path.join(repo(), '.cindy-worktrees', 'fix-login-2'),
+        });
+      });
+
+      it('moves a chat task whole, so it stays a chat there', async () => {
+        state.rows.get('A')!.get('fork')!.workspaceKind = 'dialogue';
+        await startMove({ autoContinue: false });
+        await moved();
+        expect(state.gitMoveSnapshot).not.toHaveBeenCalled();
+        expect(state.snapshot).toHaveBeenCalledTimes(1);
+      });
+
+      it('packs the whole folder for a target without the capability', async () => {
+        state.noGitMoveTarget = true;
+        await startMove({ autoContinue: false });
+        await moved();
+        expect(state.gitMoveSnapshot).not.toHaveBeenCalled();
+        expect(state.snapshot).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });

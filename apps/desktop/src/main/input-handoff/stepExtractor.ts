@@ -7,45 +7,31 @@ import {
   type InputHandoffDeviceCode,
   type InputHandoffSource,
 } from '@cindy/device-link';
-import type { ControlBinding, NativeAxNode, NativeAxSnapshot, ScreenControl } from './types.js';
+import type { ControlBinding, HandoffFieldPlan, NativeAxNode, NativeAxSnapshot, ScreenControl } from './types.js';
 import { classifyOrigin, isBrowserBundle } from './originPolicy.js';
 import { findDeviceCode } from './deviceCode.js';
 
-/**
- * Maps one native accessibility snapshot to a card step.
- *
- * Generic by design: no site or product knowledge. Web pages are scoped to
- * their visible page area (not the browser toolbar); native windows use every
- * visible control. Text-field values are never part of the input.
- */
-
 export interface ExtractedStep {
-  /** Everything readable on the step; the Host keeps it to act and to detect changes. */
   controls: ScreenControl[];
-  /**
-   * What the owner is asked for: the text fields to type into and any error
-   * about them. Empty when the step has nothing to type; buttons, pick lists,
-   * boxes, headings and links stay with the agent.
-   */
   shown: InputHandoffControl[];
   bindings: Map<string, ControlBinding>;
   source: InputHandoffSource;
-  /** Stable when the visible structure is unchanged; used for settle and change detection. */
   signature: string;
   hasSecure: boolean;
-  /** Full page URL of the scoped web content, for completion hints only. */
   url?: string;
-  /** All visible text, for completion hints only. Never shown to the agent. */
   texts: string[];
-  /** A sign-in code plus a link to open elsewhere, when that is all the step asks for. */
   deviceCode?: InputHandoffDeviceCode;
-  /** A browser window whose page is not readable yet; only its own toolbar could be seen. */
   pageMissing?: boolean;
-  /**
-   * The step asks for an account, a password or a code. The owner signs in on
-   * the window itself; mistaking another form for this only sends them there.
-   */
   signIn?: boolean;
+  hiddenFields?: string[];
+  hiddenTaken?: number;
+  hiddenCandidates?: string[];
+}
+
+export class IncompleteFormError extends Error {
+  constructor(readonly page: Pick<ExtractedStep, 'source' | 'url' | 'signIn'>) {
+    super('Incomplete form');
+  }
 }
 
 const SKIPPED_SUBROLES = new Set([
@@ -60,10 +46,8 @@ const SKIPPED_SUBROLES = new Set([
 ]);
 const TEXT_ROLES = new Set(['AXTextField', 'AXTextArea', 'AXSearchField', 'AXComboBox', 'AXDateTimeArea']);
 const BUTTON_ROLES = new Set(['AXButton', 'AXLink', 'AXMenuButton', 'AXDisclosureTriangle', 'AXMenuItem']);
-/** A password or a one-time code is a sign-in on its own; an account or an email only when the page says it is one. */
 const SIGN_IN_SECRETS = new Set<InputHandoffContentType>(['password', 'one-time-code']);
 const SIGN_IN_ACCOUNTS = new Set<InputHandoffContentType>(['username', 'email']);
-// Whole words only: "Design inspiration" must not read as "sign in", nor "/authors" as an auth page.
 const LOGIN_WORDS = /\b(?:sign ?in|log ?in|log ?on)\b|登录|登入|登陆/i;
 const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth\d*|passport|accounts?)(?=$|[./_-])/i;
 const PRIMARY_LABEL =
@@ -81,6 +65,27 @@ function visible(node: NativeAxNode, windowFrame: number[]): boolean {
   const [wx, wy, ww, wh] = windowFrame;
   return x + w > wx && y + h > wy && x < wx + ww && y < wy + wh;
 }
+
+function laidOutInPage(node: NativeAxNode, page: NativeAxNode, takenHidden: (node: NativeAxNode) => boolean): boolean {
+  if (visible(node, [])) return true;
+  if (!node.frame || !page.frame) return false;
+  if (takenHidden(node)) return true;
+  const [x, y, w, h] = node.frame;
+  const [px, py, pw, ph] = page.frame;
+  const edge = (value: number, start: number, size: number) => Math.abs(value - start) < 2 || Math.abs(value - start - size) < 2;
+  return (w >= 2 && h >= 0 && h < 2 && (edge(y, py, ph) || edge(y + h, py, ph))) ||
+    (h >= 2 && w >= 0 && w < 2 && (edge(x, px, pw) || edge(x + w, px, pw)));
+}
+
+function hiddenFieldInPage(node: NativeAxNode, page: NativeAxNode): boolean {
+  if (!TEXT_ROLES.has(node.role) || node.frame?.length !== 4 || page.frame?.length !== 4) return false;
+  const [x, y, w, h] = node.frame;
+  const [px, py, pw, ph] = page.frame;
+  return w >= 0 && h >= 0 && x >= px && y >= py && x <= px + pw && y <= py + ph;
+}
+
+export const hiddenFieldKeys = (field: { fp: string; domId?: string }, document: string): string[] =>
+  [JSON.stringify(['hidden', document, field.domId ?? null, field.fp])];
 
 const isWithin = (ref: string, scope: string) => ref === scope || ref.startsWith(`${scope}.`);
 const parentRef = (ref: string) => ref.slice(0, Math.max(0, ref.lastIndexOf('.')));
@@ -110,7 +115,6 @@ function textOf(node: NativeAxNode): string | undefined {
   return undefined;
 }
 
-/** Nearest preceding static text above or to the left of the field. */
 function nearbyLabel(field: NativeAxNode, texts: Array<{ node: NativeAxNode; index: number }>, index: number) {
   const frame = field.frame!;
   let best: { text: string; distance: number } | undefined;
@@ -163,32 +167,59 @@ function signatureOf(source: InputHandoffSource, controls: ScreenControl[]): str
   ]);
 }
 
-export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
+export function extractStep(snapshot: NativeAxSnapshot, confirmedHidden?: ReadonlySet<string>): ExtractedStep {
   const windowFrame = snapshot.window.frame ?? [];
   const browser = isBrowserBundle(snapshot.bundleId);
   const nodes = snapshot.nodes.filter((node) => visible(node, windowFrame));
 
-  // Scope web pages to their largest visible web area (drops browser toolbars and tab strips).
   const webAreas = nodes.filter((node) => node.role === 'AXWebArea');
   const topWeb = webAreas
     .filter((area) => !webAreas.some((other) => other !== area && isWithin(area.ref, other.ref)))
     .sort((a, b) => area(b) - area(a))[0];
-  // Without a page, a browser window shows only its toolbar: its address bar is never the owner's to fill.
   const pageMissing = browser && !topWeb;
-  const scoped = topWeb ? nodes.filter((node) => isWithin(node.ref, topWeb.ref)) : pageMissing ? [] : nodes;
+  const documentNames = new Map<NativeAxNode, string>();
+  for (const node of snapshot.nodes) {
+    if (node.role !== 'AXWebArea') continue;
+    const address = node.url?.split('#')[0];
+    documentNames.set(node, address === undefined ? `ref:${node.ref}` : address);
+  }
+  const documents = [...documentNames.keys()].sort((a, b) => b.ref.length - a.ref.length);
+  const documentOf = (node: NativeAxNode) => {
+    const area = documents.find((candidate) => isWithin(node.ref, candidate.ref));
+    return area ? documentNames.get(area)! : '';
+  };
+  const keysOf = (node: NativeAxNode) => hiddenFieldKeys(node, documentOf(node));
+  const hiddenCandidates = topWeb
+    ? snapshot.nodes.filter((node) => isWithin(node.ref, topWeb.ref) && !visible(node, []) && hiddenFieldInPage(node, topWeb))
+    : [];
+  const readers = new Map<string, number>();
+  for (const node of hiddenCandidates) for (const key of keysOf(node)) readers.set(key, (readers.get(key) ?? 0) + 1);
+  const takenHidden = (node: NativeAxNode) => !!topWeb && hiddenFieldInPage(node, topWeb) &&
+    (!!node.focused || keysOf(node).some((key) => readers.get(key) === 1 && confirmedHidden?.has(key)));
+  const scoped = topWeb ? snapshot.nodes.filter((node) => isWithin(node.ref, topWeb.ref) && laidOutInPage(node, topWeb, takenHidden)) : pageMissing ? [] : nodes;
+  const hiddenNodes = scoped.filter((node) => !visible(node, []) && takenHidden(node));
+  const hiddenFields = hiddenNodes.flatMap(keysOf).filter((key) => readers.get(key) === 1);
 
-  // Modal sheets take over the window.
   const sheet = scoped.find((node) => node.role === 'AXSheet');
   const inScope = sheet ? scoped.filter((node) => isWithin(node.ref, sheet.ref)) : scoped;
 
   const origin = topWeb?.url && (browser || /^https?:/i.test(topWeb.url))
     ? classifyOrigin(topWeb.url, browser)
     : undefined;
+  const nestedAreas = topWeb ? snapshot.nodes.filter((node) =>
+    node.role === 'AXWebArea' && node !== topWeb && isWithin(node.ref, topWeb.ref)) : [];
 
   const textNodes: Array<{ node: NativeAxNode; index: number }> = [];
   inScope.forEach((node, index) => {
     if (node.role === 'AXStaticText') textNodes.push({ node, index });
   });
+  const domIds = new Map<string, number>();
+  const fingerprints = new Map<string, number>();
+  for (const node of inScope) {
+    if (!TEXT_ROLES.has(node.role) || (node.subrole && SKIPPED_SUBROLES.has(node.subrole))) continue;
+    if (node.domId) domIds.set(node.domId, (domIds.get(node.domId) ?? 0) + 1);
+    fingerprints.set(node.fp, (fingerprints.get(node.fp) ?? 0) + 1);
+  }
 
   const controls: ScreenControl[] = [];
   const bindings = new Map<string, ControlBinding>();
@@ -196,10 +227,11 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
   const radioGroups = new Map<string, { label: string; members: NativeAxNode[] }>();
   let next = 0;
   const id = () => `c${next++}`;
-  /** Where each control sits in the tree, to place explanatory lines in reading order. */
   const refs = new Map<string, string>();
   let hasSecure = false;
   let lastTextControl: Extract<InputHandoffControl, { kind: 'text' }> | undefined;
+  const offscreen = new Set<string>();
+  const viewport = topWeb?.frame ?? windowFrame;
 
   const groupOf = (radio: NativeAxNode): string => {
     const group = inScope
@@ -216,7 +248,6 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
       let contentType = contentTypeFor(node, label);
       if (contentType === 'password') {
         hasSecure = true;
-        // Pair the preceding field as the account for password managers.
         if (lastTextControl && (lastTextControl.contentType === 'text' || lastTextControl.contentType === 'email'))
           lastTextControl.contentType = 'username';
       }
@@ -236,11 +267,18 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
       };
       controls.push(control);
       lastTextControl = control;
-      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, secure: !!node.secure });
+      if (!takenHidden(node) && !visible(node, viewport)) offscreen.add(controlId);
+      const stable = (node.domId && domIds.get(node.domId) === 1) || fingerprints.get(node.fp) === 1;
+      const frameArea = nestedAreas.filter((area) => isWithin(node.ref, area.ref))
+        .sort((a, b) => b.ref.length - a.ref.length)[0];
+      const frameOrigin = frameArea?.url ? classifyOrigin(frameArea.url, browser).origin : undefined;
+      const identity = JSON.stringify([node.domId, node.fp, label, stable ? null : node.ref, frameOrigin]);
+      const names = [...new Set([node.titleElement, node.title, node.desc, node.placeholder, node.help, nearbyLabel(node, textNodes, index)]
+        .filter((name): name is string => !!name?.trim()).map(clip))];
+      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, identity, secure: !!node.secure, names, ...(frameOrigin ? { frameOrigin } : {}) });
       refs.set(controlId, node.ref);
       return;
     }
-    // Pop-ups, boxes and radios are the agent's to operate; they are read only to tell steps apart.
     if (node.role === 'AXPopUpButton' && (node.options?.length || node.value)) {
       const label = ownLabel(node) ?? nearbyLabel(node, textNodes, index) ?? '';
       const options = (node.options ?? []).slice(0, INPUT_HANDOFF_MAX_OPTIONS).map((option, i) => ({
@@ -271,7 +309,6 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
       }
       const label = (groupNode && ownLabel(groupNode)) ?? '';
       radioGroups.set(key, { label, members: [node] });
-      // Placeholder keeps document order; filled in below.
       controls.push({ id: `radio:${key}`, kind: 'choice', label, options: [] });
       return;
     }
@@ -300,7 +337,6 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     }
   });
 
-  // Resolve radio placeholders into choices.
   for (let i = 0; i < controls.length; i++) {
     const control = controls[i];
     if (control.kind !== 'choice' || !control.id.startsWith('radio:')) continue;
@@ -326,7 +362,8 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     refs.set(controlId, group.members[0].ref);
   }
 
-  // Short pages: a few explanatory lines that are not field labels, so a changed message counts as a new step.
+  const away = fieldsOutOfView(controls, offscreen);
+
   const interactive = controls.filter((control) => control.kind !== 'note').length;
   if (interactive <= 12 && textNodes.length <= 24) {
     let added = 0;
@@ -335,55 +372,47 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
       const text = textOf(node);
       if (!text || text.length < 4 || usedLabels.has(text)) continue;
       if (controls.some((control) => control.kind !== 'note' && control.label === text)) continue;
-      // Insert before the first control that comes after this text in document order.
       const position = controlIndexAfter(inScope, controls, refs, index);
       controls.splice(position, 0, { id: id(), kind: 'note', tone: 'info', text });
       added++;
     }
   }
 
-  // Exactly one primary action: the first labelled like a submit, after the last input.
-  const lastInput = controls.reduce((last, control, i) => (
-    control.kind === 'text' || control.kind === 'choice' || control.kind === 'toggle' ? i : last
-  ), -1);
-  const primary = controls.findIndex(
-    (control, i) => control.kind === 'button' && !control.link && i > lastInput && PRIMARY_LABEL.test(control.label),
-  );
+  const primary = primaryActionIndex(controls, away);
   if (primary >= 0) (controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
 
-  const capped = capControls(controls, bindings);
   const source: InputHandoffSource = {
     app: clip(snapshot.app) || snapshot.bundleId || 'App',
     ...(snapshot.window.title ? { window: clip(snapshot.window.title) } : {}),
     ...(origin?.origin ? { origin: origin.origin } : {}),
     ...(origin?.warning ? { warning: origin.warning } : {}),
   };
-  if (!source.warning && topWeb && hasSecure) {
-    // A password field inside a nested page from another origin.
-    const secureNode = inScope.find((node) => node.secure);
-    const frameArea = secureNode && webAreas
-      .filter((area) => area !== topWeb && isWithin(secureNode.ref, area.ref))
-      .sort((a, b) => b.ref.length - a.ref.length)[0];
-    const nested = frameArea?.url ? classifyOrigin(frameArea.url, browser) : undefined;
-    if (nested?.origin && origin?.origin && nested.origin !== origin.origin) source.warning = 'embedded-frame';
-  }
+  warnForEmbeddedPasswords(source, controls, bindings);
   const texts = inScope.map((node) => textOf(node)).filter((text): text is string => !!text);
-  const deviceCode = findDeviceCode(inScope, capped.some((control) => control.kind === 'text'));
-  const fieldTypes = capped.flatMap((control) => (control.kind === 'text' ? [control.contentType] : []));
+  const fieldTypes = controls.flatMap((control) => (control.kind === 'text' ? [control.contentType] : []));
+  const askedFields = controls.filter((control) => isOwnerField(control) && !away.has(control.id)).length;
   const labels = inScope.filter((node) => !TEXT_ROLES.has(node.role)).map((node) => textOf(node)).filter((text): text is string => !!text);
   let addressSaysLogin = false;
   try {
     if (topWeb?.url) addressSaysLogin = LOGIN_ADDRESS.test(new URL(topWeb.url).host + new URL(topWeb.url).pathname);
-  } catch { /* an address that does not parse says nothing */ }
+  } catch { }
   const looksLikeLogin = addressSaysLogin || labels.some((text) => LOGIN_WORDS.test(text));
-  // A browser page is covered by its web address: without one (or on file:, data:, blob:) it stays an ordinary form.
   const signIn =
     (!browser || /^https?:/i.test(topWeb?.url ?? '')) &&
     (fieldTypes.some((type) => SIGN_IN_SECRETS.has(type)) ||
       (looksLikeLogin && fieldTypes.some((type) => SIGN_IN_ACCOUNTS.has(type))));
+  if (snapshot.truncated || askedFields > INPUT_HANDOFF_MAX_CONTROLS) {
+    throw new IncompleteFormError({
+      source,
+      ...(topWeb?.url ? { url: topWeb.url } : {}),
+      signIn: signIn || (!!snapshot.truncated && /^https?:/i.test(topWeb?.url ?? '')),
+    });
+  }
+  const capped = capControls(controls, bindings, away);
+  const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
   return {
     controls: capped,
-    shown: deviceCode ? [] : ownerControls(capped),
+    shown: deviceCode ? [] : ownerControls(capped).filter((control) => !away.has(control.id)),
     bindings,
     source,
     signature: signatureOf(source, capped),
@@ -393,19 +422,20 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     ...(deviceCode ? { deviceCode } : {}),
     ...(pageMissing ? { pageMissing } : {}),
     ...(signIn ? { signIn } : {}),
+    ...(hiddenFields.length ? { hiddenFields } : {}),
+    ...(hiddenNodes.length ? { hiddenTaken: hiddenNodes.length } : {}),
+    ...(hiddenCandidates.length ? { hiddenCandidates: hiddenCandidates.map((node) => JSON.stringify([node.domId ?? null, node.fp])) } : {}),
   };
 }
 
-/**
- * Only what needs the owner: the text fields to type into, plus any error the
- * page shows about them. Buttons, pick lists and boxes stay with the agent, so
- * a step without a text field asks the owner for nothing.
- */
+function isOwnerField(control: ScreenControl): control is Extract<InputHandoffControl, { kind: 'text' }> {
+  return control.kind === 'text' && control.contentType !== 'search';
+}
+
 function ownerControls(controls: ScreenControl[]): InputHandoffControl[] {
   const shown = (control: ScreenControl): control is InputHandoffControl =>
-    (control.kind === 'text' && control.contentType !== 'search') || (control.kind === 'note' && control.tone === 'error');
-  // A search box alone (a page after sign-in) is not something the owner was asked for.
-  if (!controls.some((control) => control.kind === 'text' && control.contentType !== 'search')) return [];
+    isOwnerField(control) || (control.kind === 'note' && control.tone === 'error');
+  if (!controls.some(isOwnerField)) return [];
   return controls.filter(shown);
 }
 
@@ -423,15 +453,58 @@ function controlIndexAfter(
   return controls.length;
 }
 
-/** Keep inputs and primary actions when a screen is crowded; links go first. */
+function isSubmitAction(control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> {
+  return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
+}
+
+function isFormEndAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+    !/^(?:next|continue|verify|proceed)$/i.test(control.label);
+}
+
+function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
+  const lastField = controls.reduce((last, control, i) =>
+    isOwnerField(control) && !away.has(control.id) ? i : last, -1);
+  const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
+    i > lastField && isOwnerField(control));
+  const end = nextField < 0 ? controls.length : nextField;
+  if (lastField >= 0) {
+    const submit = controls.findIndex((control, i) =>
+      i > lastField && i < end && isFormEndAction(control));
+    if (submit >= 0) return submit;
+  }
+  const lastInput = controls.reduce((last, control, i) =>
+    i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
+  return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
+}
+
+function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {
+  const fields = controls.filter(isOwnerField);
+  if (!offscreen.size || !fields.some((field) => !offscreen.has(field.id))) return new Set();
+  const away = new Set<string>();
+  let run: typeof fields = [];
+  const finish = () => {
+    if (run.every((field) => offscreen.has(field.id))) for (const field of run) away.add(field.id);
+    run = [];
+  };
+  for (const control of controls) {
+    if (isOwnerField(control)) run.push(control);
+    else if (isFormEndAction(control)) finish();
+  }
+  finish();
+  return away;
+}
+
 function capControls(
   controls: ScreenControl[],
   bindings: Map<string, ControlBinding>,
+  away: ReadonlySet<string>,
 ): ScreenControl[] {
   if (controls.length <= INPUT_HANDOFF_MAX_CONTROLS) return controls;
   const rank = (control: ScreenControl) =>
-    control.kind === 'text' || control.kind === 'choice' ? 0
-      : control.kind === 'button' && control.primary ? 0
+    control.kind === 'text' ? (away.has(control.id) || !isOwnerField(control) ? 3 : 0)
+      : control.kind === 'button' && control.primary ? 1
+        : control.kind === 'choice' ? 1
         : control.kind === 'note' && control.tone !== 'info' ? 1
           : control.kind === 'toggle' ? 1
             : control.kind === 'button' && !control.link ? 2
@@ -443,6 +516,75 @@ function capControls(
       .slice(0, INPUT_HANDOFF_MAX_CONTROLS)
       .map((entry) => entry.control.id),
   );
-  for (const control of controls) if (!keep.has(control.id)) bindings.delete(control.id);
+  for (const control of controls) if (!keep.has(control.id) && control.kind !== 'text') bindings.delete(control.id);
   return controls.filter((control) => keep.has(control.id));
+}
+
+function warnForEmbeddedPasswords(source: InputHandoffSource, controls: ScreenControl[], bindings: Map<string, ControlBinding>): void {
+  if (source.warning || !source.origin) return;
+  if (controls.some(control => {
+    if (control.kind !== 'text' || control.contentType !== 'password') return false;
+    const binding = bindings.get(control.id);
+    return binding?.kind === 'text' && !!binding.frameOrigin && binding.frameOrigin !== source.origin;
+  })) source.warning = 'embedded-frame';
+}
+
+const sameLabel = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
+
+function planTargets(fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>, label: string, bindings: Map<string, ControlBinding>) {
+  const exact = fields.filter((c) => c.label === label);
+  if (exact.length) return exact;
+  const loose = fields.filter((c) => sameLabel(c.label, label));
+  if (loose.length) return loose;
+  return fields.filter((c) => {
+    const binding = bindings.get(c.id);
+    return binding?.kind === 'text' && !!binding.names?.some((name) => sameLabel(name, label));
+  });
+}
+
+export function applyFieldPlan(step: ExtractedStep, plan: HandoffFieldPlan[]): boolean {
+  const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
+  const used = new Set<string>();
+  const replacements: Array<{ control: typeof fields[number]; binding: ControlBinding }> = [];
+  for (const field of plan) {
+    const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
+    if (!matches.length || matches.some((items) => items.length !== 1)) return false;
+    const originals = matches.map((items) => items[0]);
+    const bindings = originals.map((c) => step.bindings.get(c.id));
+    if (bindings.some((b) => b?.kind !== 'text')) return false;
+    const textBindings = bindings as Array<ControlBinding & { kind: 'text' }>;
+    for (const original of originals) {
+      if (used.has(original.id)) return false;
+      used.add(original.id);
+    }
+    const split = originals.length > 1;
+    if (split && (field.contentType !== 'one-time-code' || textBindings.some((b) => b.secure) ||
+      field.targets.some((t) => !Number.isSafeInteger(t.length) || t.length! < 1 || t.length! > 64))) return false;
+    const secure = textBindings.some((b) => b.secure) || field.contentType === 'password';
+    const control = { ...originals[0], label: clip(field.label), contentType: secure ? 'password' as const : field.contentType };
+    if (!originals.every((c) => c.filled)) delete control.filled;
+    replacements.push({ control, binding: {
+      ...textBindings[0], secure, nativeSecure: textBindings[0].secure,
+      ...(split ? { segments: textBindings.map((b, i) => ({ ...b, length: field.targets[i].length! })) } : {}),
+    } });
+  }
+  if (!used.size || used.size !== fields.length) return false;
+  const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
+  step.controls = step.controls.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
+  step.shown = step.shown.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
+  for (const id of used) step.bindings.delete(id);
+  for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
+  step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
+  if (step.hasSecure || replacements.some((r) => r.control.contentType === 'one-time-code')) step.signIn = true;
+  warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
+  step.signature = signatureOf(step.source, step.controls);
+  return true;
 }

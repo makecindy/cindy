@@ -1,16 +1,4 @@
-/**
- * compaction-settings-store —— Claude Code 与 Pi 的自动上下文压缩阈值。
- *
- * 文件:
- *   <userData>/compaction-settings.json       { "claudeCodeAutoCompactPct": 90 }
- *   <userData>/pi-compaction-settings.json    { "piAutoCompactPct": 90 }
- *
- * 两个 agent 使用独立 override 文件，恢复其中一个默认值不会覆盖另一个设置；Codex
- * 不读这两份设置。
- *
- * 默认 90 —— Claude Code 与 Pi 对齐 Codex 的 90% 口径。范围固定 50–95，写入和读取都 clamp + round。
- * 同步 R/W —— 文件极小，Electron main 已是 background，不会卡 renderer 主线程。
- */
+import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +12,36 @@ import {
 import { hasCommittedOwner, ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 
+import { inspectSettingsJson } from './inspect-settings-json.js';
+import { inspectSettingsFile, isSettingNumber, validateOptionalSettingsFields, type SettingsFileInspection } from './settings-inspection.js';
+
 const log = desktopMakerLogger.child('compaction-settings-store');
+
+export function inspectCompactionSettings(ownerRoot: string) {
+  return inspectSettingsFile({ filePath: () => settingsFilePath(ownerRoot),
+    defaults: { claudeCodeAutoCompactPct: DEFAULT_PCT }, normalize,
+    validate: (raw) => validateOptionalSettingsFields(raw, { claudeCodeAutoCompactPct: isSettingNumber }),
+  });
+}
+
+export function inspectPiCompactionSettings(ownerRoot: string): SettingsFileInspection<PiCompactionSettings> {
+  const result = inspectSettingsJson(piSettingsFilePath(ownerRoot), (raw) => {
+    validateOptionalSettingsFields(raw, { piAutoCompactPct: isSettingNumber });
+    return normalizePi(raw);
+  });
+  if (result.status !== 'ready') return result;
+  if (Object.hasOwn(result.raw, 'piAutoCompactPct')) {
+    return { status: 'ready', value: result.value, sources: { piAutoCompactPct: 'override' } };
+  }
+  const marker = inspectSettingsJson(piMigrationMarkerPath(ownerRoot), (raw) => raw);
+  if (marker.status !== 'ready') return marker;
+  if (marker.missing) {
+    const legacy = inspectCompactionSettings(ownerRoot);
+    if (legacy.status !== 'ready') return legacy;
+    if (legacy.sources.claudeCodeAutoCompactPct === 'override') return { status: 'migrationPending' };
+  }
+  return { status: 'ready', value: result.value, sources: { piAutoCompactPct: 'default' } };
+}
 
 const MIN_PCT = 50;
 const MAX_PCT = 95;
@@ -61,6 +78,7 @@ function currentStore() {
   let store = stores.get(key);
   if (!store) {
     store = createOverrideSettingsFile<CompactionSettings>({
+  validateOverrides: raw => validateAdditionalSettingsOverrides('claudeCompaction', raw),
       filePath: () => settingsFilePath(ownerRoot ?? undefined),
       defaults: { claudeCodeAutoCompactPct: DEFAULT_PCT },
       normalize,
@@ -72,21 +90,25 @@ function currentStore() {
   return store;
 }
 
-/** 同步读取 Claude Code 自动压缩百分比。第一次从磁盘读, 后续走内存 cache。 */
 export function readCompactionPct(): number {
-  return currentStore().read().claudeCodeAutoCompactPct;
+  const store = currentStore();
+  store.invalidateIfChanged();
+  return store.read().claudeCodeAutoCompactPct;
 }
 
 export function readCompactionState(): OverrideSettingsState<CompactionSettings> {
-  return currentStore().readState();
+  const store = currentStore();
+  store.invalidateIfChanged();
+  return store.readState();
 }
 
-/** 写入 Claude Code 自动压缩百分比, 落盘 + 更新 cache。 */
 export function writeCompactionPct(value: number): void {
   const next: CompactionSettings = {
     claudeCodeAutoCompactPct: clampPct(value),
   };
-  currentStore().writePatch(next);
+  const store = currentStore();
+  store.invalidateIfChanged();
+  store.writePatch(next);
   log.info('compaction setting written', { pct: next.claudeCodeAutoCompactPct });
 }
 
@@ -170,36 +192,42 @@ function migratePiFromLegacyIfNeeded(ownerRoot: string | null): void {
   markPiMigrationDone(ownerRoot);
 }
 
-function currentPiStore() {
+function currentPiStore(migrate = true) {
   const ownerRoot = hasCommittedOwner() ? ownerScopedUserDataPath() : null;
   const key = ownerRoot ?? '<no-session>';
   let store = piStores.get(key);
   if (!store) {
-    migratePiFromLegacyIfNeeded(ownerRoot);
+    if (migrate) migratePiFromLegacyIfNeeded(ownerRoot);
     store = createOverrideSettingsFile<PiCompactionSettings>({
+  validateOverrides: raw => validateAdditionalSettingsOverrides('piCompaction', raw),
       filePath: () => piSettingsFilePath(ownerRoot ?? undefined),
       defaults: { piAutoCompactPct: DEFAULT_PCT },
       normalize: normalizePi,
       log,
       label: 'pi-compaction',
     });
-    piStores.set(key, store);
+    if (migrate) piStores.set(key, store);
   }
   return store;
 }
 
-/** 同步读取 Pi 原生自动压缩百分比。下次 startSession / 恢复任务时读取。 */
 export function readPiCompactionPct(): number {
-  return currentPiStore().read().piAutoCompactPct;
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  return store.read().piAutoCompactPct;
 }
 
 export function readPiCompactionState(): OverrideSettingsState<PiCompactionSettings> {
-  return currentPiStore().readState();
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  return store.readState();
 }
 
 export function writePiCompactionPct(value: number): void {
   const next: PiCompactionSettings = { piAutoCompactPct: clampPct(value) };
-  currentPiStore().writePatch(next);
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  store.writePatch(next);
   log.info('pi compaction setting written', { pct: next.piAutoCompactPct });
 }
 
@@ -211,8 +239,48 @@ export const __testing = {
   resetStores(): void {
     stores.clear();
     piStores.clear();
+    codexStores.clear();
   },
 };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const compactionPortableSettings = portableOverrideSettings(() => currentStore());
+interface CodexCompactionSettings { serverEnabled: boolean | null }
+const codexStores = new Map<string, ReturnType<typeof createOverrideSettingsFile<CodexCompactionSettings>>>();
+function codexStore() {
+  const root = ownerScopedUserDataPath();
+  let store = codexStores.get(root);
+  if (!store) {
+    store = createOverrideSettingsFile<CodexCompactionSettings>({
+      filePath: () => path.join(root, 'codex-compaction-settings.json'),
+      defaults: { serverEnabled: null },
+      normalize: raw => {
+        const value = (raw as Partial<CodexCompactionSettings> | null)?.serverEnabled;
+        return { serverEnabled: typeof value === 'boolean' ? value : null };
+      },
+      log,
+      label: 'codex-compaction',
+    });
+    codexStores.set(root, store);
+  }
+  return store;
+}
+export function readCodexCompactionState() {
+  const store = codexStore();
+  store.invalidateIfChanged();
+  return store.readState();
+}
+export function writeCodexServerCompaction(value: boolean | null): void {
+  const store = codexStore();
+  if (value === null) store.reset();
+  else {
+    store.invalidateIfChanged();
+    store.writePatch({ serverEnabled: value });
+  }
+}
+
+export function getClaudeCompactionSettingsStore() { return currentStore(); }
+export function getPiCompactionSettingsStore() { return currentPiStore(false); }
+
+export function sealExplicitPiCompactionChoice(): void {
+  markPiMigrationDone(hasCommittedOwner() ? ownerScopedUserDataPath() : null);
+}

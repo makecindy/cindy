@@ -1,6 +1,7 @@
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient.js';
+import type { MessageInsertArgs, MessagePublicationGuard } from './client/tx/types.js';
 import { messages, sessions } from './schema.js';
 import { messageCreateToRow } from './mapper.js';
 import type { MessageRole, AgentMeta } from '../../renderer/lib/ccAgent.types.js';
@@ -12,18 +13,18 @@ export interface MessageWriteBody {
   content: unknown;
   toolUseId?: string;
   agentMeta?: AgentMeta | null;
-  agentKind?: 'cc' | 'codex' | 'pi' | null;
+  agentKind?: 'cc' | 'codex' | 'pi' | 'acp' | null;
   createdAt?: number;
 }
 export interface MessageWriteOptions {
   expectedClearBoundaryMs?: number | null;
   beforePublish?: () => Promise<void>;
+  onPublished?: () => void;
+  publicationGuard?: MessagePublicationGuard;
   requireNoUserMessage?: boolean;
+  assertCommit?: () => void;
 }
 
-/** The single durable insert transaction for every runtime. Presentation,
- * media delivery and indexing hooks remain with the caller. Never obtains a
- * different owner database after an await. */
 export async function writeMessageRow(
   dbClient: DbClient,
   sessionId: string,
@@ -42,9 +43,6 @@ export async function writeMessageRow(
     throw new Error('expectedClearBoundaryMs must be null or a non-negative finite number');
   }
 
-  // The unguarded API keeps its historical fast idempotency read. Guarded
-  // optimistic sends must skip it: a pre-clear row can otherwise be returned
-  // before the compare-and-set boundary is checked.
   if (!guarded) {
     const existing = await db
       .select()
@@ -56,6 +54,9 @@ export async function writeMessageRow(
 
   if (guarded && opts?.beforePublish)
     throw new Error('Publication guard cannot be combined with optimistic input');
+  const publicationGuard = opts?.publicationGuard;
+  if (publicationGuard && !opts?.beforePublish)
+    throw new Error('Session publication guard requires a staged message');
   const id = createId();
   const now = Date.now();
   const visibleCreatedAt =
@@ -78,21 +79,23 @@ export async function writeMessageRow(
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
   };
   try {
-    const inserted = await dbClient.tx('message.insert', {
+    const insert: MessageInsertArgs = {
       ...insertArgs,
       ...(opts?.beforePublish ? { publication: 'stage' as const } : {}),
-    });
+    };
+    const inserted = opts?.assertCommit
+      ? await dbClient.tx('message.insert', insert, undefined, opts.assertCommit)
+      : await dbClient.tx('message.insert', insert);
     if (opts?.beforePublish) {
       await opts.beforePublish();
       try {
         const published = await dbClient.tx('message.insert', {
           ...insertArgs,
           publication: 'publish',
+          ...(publicationGuard ? { publicationGuard } : {}),
         });
         if (published.changes !== 1) throw new Error('Message publication lost its pending row');
       } catch (error) {
-        // The worker can commit before its receipt is lost. Recover only this
-        // exact publication, then run the same delivery/indexing hooks below.
         const [committed] = await db
           .select()
           .from(messages)
@@ -116,14 +119,25 @@ export async function writeMessageRow(
         )
           throw error;
       }
-      // Keep this outside the lost-receipt recovery: a failed authorization
-      // check must never be mistaken for a successful committed publication.
       try {
-        await opts.beforePublish();
+        if (publicationGuard) {
+          const [current] = await db
+            .select({ status: sessions.status, sdkSessionId: sessions.sdkSessionId, clearedAt: sessions.clearedAt })
+            .from(sessions)
+            .where(eq(sessions.id, sessionId))
+            .limit(1);
+          if (!current || current.status === 'deleted' || current.status === 'archived'
+            || current.sdkSessionId !== publicationGuard.sdkSessionId
+            || current.clearedAt !== publicationGuard.clearedAt) {
+            throw new Error('Session changed during message publication');
+          }
+        }
+        if (!opts.onPublished) await opts.beforePublish();
       } catch (error) {
         await dbClient.tx('message.insert', { ...insertArgs, publication: 'rollback' });
         throw error;
       }
+      opts.onPublished?.();
     }
     if (guarded && inserted.changes === 0) {
       const [existingAfterGuard] = await db
@@ -194,11 +208,6 @@ export async function writeMessageRow(
     }
     throw err;
   }
-  // 插入成功后不再整行回读:大 content(tool_result 全文)会经 DB worker 的
-  // postMessage 再送回主进程一次。insertRow 就是刚写入的行(新行 rewind_at 恒
-  // NULL);必须过 messageToCamel 走与回读完全相同的解析路径(JSON.parse 失败
-  // 回退裸串、assistant 引文剥离),否则返回值/广播行的类型语义会漂移。幂等命中
-  // 与 UNIQUE / guarded 回退路径仍保留各自的回读(上方),不受影响。
   const row: MessageRow = {
     id: insertRow.id,
     clientId: insertRow.clientId,

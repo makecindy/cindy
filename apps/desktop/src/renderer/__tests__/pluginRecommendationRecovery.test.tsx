@@ -6,15 +6,33 @@ import { act, renderHook } from '@testing-library/react';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pluginSuggestionComposerText } from '../features/cc-agent/pluginHomeSuggestions';
-import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../../shared/pluginIdentity';
+import {
+  findInstalledGhostByInstanceId,
+  installedGhostLogicalIdentity,
+  installedGhostStoragePart,
+} from '../../shared/pluginIdentity';
 
-// Execute the production callbacks without mounting the unrelated full desktop shell.
 function compile(source: string, bindings: Record<string, unknown>) {
   const code = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
   return new Function(...Object.keys(bindings), code)(...Object.values(bindings));
 }
+
+function readProjectScopeBlock() {
+  const path = resolve(__dirname, '../features/plugin/GhostPluginPage.tsx');
+  const page = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
+  const component = page.statements.filter(ts.isFunctionDeclaration)
+    .find(statement => statement.name?.text === 'LocalPluginCatalogSource');
+  const statements = component?.body?.statements.filter(ts.isVariableStatement);
+  const first = statements?.find(statement => statement.getText(page).startsWith('const [scopeDir, setScopeDir]'));
+  const last = statements?.find(statement => statement.getText(page).startsWith('const effectiveEnabled ='));
+  if (!first || !last || first.end >= last.pos) {
+    throw new Error('Could not locate the project scope state and callbacks in GhostPluginPage.tsx');
+  }
+  return page.text.slice(first.getStart(page), last.end);
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe('plugin recommendation recovery', () => {
@@ -52,6 +70,8 @@ describe('plugin recommendation recovery', () => {
         fillComposerWithSuggestion,
         pluginSuggestionComposerText,
         installedGhostStoragePart,
+        installedGhostLogicalIdentity,
+        runPluginInPlace: vi.fn(),
         i18n: { language: 'en' },
         t: () => 'Use plugin mail via ghost_info and ghost_call',
         isRemoteProjectDraft: false,
@@ -63,9 +83,7 @@ describe('plugin recommendation recovery', () => {
       expect(fillComposerWithSuggestion).toHaveBeenCalledOnce();
       const [filled] = fillComposerWithSuggestion.mock.calls[0] as [string];
       expect(filled).toContain('Review my mail');
-      // $command stays as typed text; ChatInput expands it when the user sends.
       expect(filled).toContain(command ? '$mail ' : 'ghost_info');
-      // Hover preview uses the same helper, so it shows exactly this text.
       expect(filled).toBe(
         pluginSuggestionComposerText(
           suggestion.prompt,
@@ -73,10 +91,55 @@ describe('plugin recommendation recovery', () => {
           () => 'Use plugin mail via ghost_info and ghost_call',
         ),
       );
-      // Filling counts as using the plugin (plain-text sends cannot identify it later).
       expect(markUsed).toHaveBeenCalledWith('mail');
     },
   );
+
+  it('installs a missing plugin in place, then fills the composer', async () => {
+    const source = readFileSync(resolve(__dirname, '../features/cc-agent/NewMakerDraftRoute.tsx'), 'utf8');
+    const block = source.slice(source.indexOf('  const runPluginSuggestion ='), source.indexOf('  const handlePluginSuggestion ='));
+    const suggestion = { id: 'one', pluginId: 'mail', prompt: 'Review my mail' };
+    const ghost = { manifest: { id: 'mail', name: 'Mail', command: 'mail' }, dir: '/ghosts/mail', namespace: null, enabled: true };
+    let ghosts: unknown[] = [];
+    const fillComposerWithSuggestion = vi.fn(() => true);
+    const markUsed = vi.fn(async () => ({ ids: ['mail'] }));
+    const navigate = vi.fn();
+    Object.assign(window, { electronAPI: { ghosts: { listSync: () => ({ ghosts }), markUsed } } });
+    const runPluginInPlace = vi.fn(async (_target: unknown, options: { onReady: () => void; isCurrent: () => boolean }) => {
+      expect(options.isCurrent()).toBe(true);
+      ghosts = [ghost];
+      options.onReady();
+    });
+    const run = compile(block + String.fromCharCode(10) + 'return runPluginSuggestion;', {
+      useCallback: (callback: unknown) => callback,
+      sendInFlightRef: { current: false },
+      pluginSuggestionFlight: { current: false },
+      pluginSuggestionMounted: { current: true },
+      currentPluginSuggestionContext: { current: { generation: 1, dataOwnerId: 'owner', targetKey: 'local' } },
+      readPluginRecommendationSnapshot: () => ({ ownerId: 'owner' }),
+      buildHomeTaskCatalog: () => [suggestion],
+      filterGhostsForWorkdir: (list: unknown[]) => list,
+      fillComposerWithSuggestion,
+      pluginSuggestionComposerText,
+      installedGhostStoragePart,
+      installedGhostLogicalIdentity,
+      runPluginInPlace,
+      startPendingPluginSuggestion: vi.fn(() => 'nonce'),
+      i18n: { language: 'en' },
+      t: () => 'Use Mail',
+      isRemoteProjectDraft: false,
+      isDeviceLinkDraft: false,
+      navigate,
+      toast: { error: vi.fn() },
+    });
+    await run({ suggestion, ownerId: 'owner', targetKey: 'local', workingDir: '/project' });
+    expect(runPluginInPlace).toHaveBeenCalledWith({
+      ghostId: 'mail', workingDir: '/project', installSource: 'composer_plugin_suggestion',
+    }, expect.anything());
+    expect(fillComposerWithSuggestion).toHaveBeenCalledWith('$mail Review my mail');
+    expect(markUsed).toHaveBeenCalledWith('mail');
+    expect(navigate).not.toHaveBeenCalled();
+  });
 
   it('fills the selected organization recommendation rather than the same-name root plugin', async () => {
     const source = readFileSync(resolve(__dirname, '../features/cc-agent/NewMakerDraftRoute.tsx'), 'utf8');
@@ -99,6 +162,8 @@ describe('plugin recommendation recovery', () => {
       fillComposerWithSuggestion,
       pluginSuggestionComposerText,
       installedGhostStoragePart,
+      installedGhostLogicalIdentity,
+      runPluginInPlace: vi.fn(),
       i18n: { language: 'en' },
       t: () => 'Use Org',
       isRemoteProjectDraft: false,
@@ -115,7 +180,6 @@ describe('plugin recommendation recovery', () => {
     const source = readFileSync(resolve(__dirname, '../features/cc-agent/NewMakerDraftRoute.tsx'), 'utf8');
     const block = source.slice(source.indexOf('  const runPluginSuggestion ='), source.indexOf('  const handlePluginSuggestion ='));
     const suggestion = { id: 'plugin:_ns__acme__helper:task', pluginId: '_ns__acme__helper', prompt: 'Org task' };
-    // A disabled sibling cannot be chosen, but re-enabling it before send must not make the fill ambiguous.
     const root = { manifest: { id: 'helper', name: 'Root', command: 'org' }, dir: '/ghosts/helper', namespace: null, enabled: false };
     const org = { manifest: { id: 'helper', name: 'Org', command: 'org' }, dir: '/ghosts/_ns/acme/helper', namespace: 'acme', enabled: true };
     const fillComposerWithSuggestion = vi.fn(() => true);
@@ -133,6 +197,8 @@ describe('plugin recommendation recovery', () => {
       fillComposerWithSuggestion,
       pluginSuggestionComposerText,
       installedGhostStoragePart,
+      installedGhostLogicalIdentity,
+      runPluginInPlace: vi.fn(),
       i18n: { language: 'en' },
       t: () => 'Use Org',
       isRemoteProjectDraft: false,
@@ -146,8 +212,7 @@ describe('plugin recommendation recovery', () => {
   });
 
   it('retains project scope for the recommended organization alongside its root sibling', () => {
-    const source = readFileSync(resolve(__dirname, '../features/plugin/GhostPluginPage.tsx'), 'utf8');
-    const block = source.slice(source.indexOf('  const [scopeDir, setScopeDir]'), source.indexOf('  const [recentGhostIds, setRecentGhostIds]'));
+    const block = readProjectScopeBlock();
     const workdirPrefsSync = vi.fn(() => ({ disabled: ['_ns__acme__helper'] }));
     vi.stubGlobal('electronAPI', { ghosts: { workdirPrefsSync } });
     const useScope = compile('return function useScope() { ' + block + '\nreturn {scopeDir, effectiveEnabled}; }', {
@@ -189,14 +254,7 @@ describe('plugin recommendation recovery', () => {
   });
 
   it('loads project overrides on entry and clears them when choosing global scope', () => {
-    const source = readFileSync(
-      resolve(__dirname, '../features/plugin/GhostPluginPage.tsx'),
-      'utf8',
-    );
-    const block = source.slice(
-      source.indexOf('  const [scopeDir, setScopeDir]'),
-      source.indexOf('  const [recentGhostIds, setRecentGhostIds]'),
-    );
+    const block = readProjectScopeBlock();
     const workdirPrefsSync = vi.fn(() => ({ disabled: ['mail'] }));
     vi.stubGlobal('electronAPI', { ghosts: { workdirPrefsSync } });
     const useScope = compile(

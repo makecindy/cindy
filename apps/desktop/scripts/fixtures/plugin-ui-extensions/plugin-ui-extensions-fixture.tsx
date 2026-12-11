@@ -1,6 +1,7 @@
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import manifest from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/ghost.json';
-import { getApprovedGhostHostUi, ghostHostUiApprovalTokens, type InstalledGhost } from '../../../src/shared/ghost';
+import { getApprovedGhostHostUi, type InstalledGhost } from '../../../src/shared/ghost';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { PluginUiProvider, PluginUiSlotControls, PluginUiSidebarSections, readPluginUiEntries } from '../../../src/renderer/cindy-brain/PluginUiContributions';
 import { PluginUiCompletionBridge, type PluginUiCompletionResult } from '../../../src/renderer/cindy-brain/PluginUiCompletionBridge';
@@ -17,19 +18,45 @@ import { ContentHeaderSlot } from '../../../src/renderer/components/layout/Conte
 import { FeatureSidebarSlotProvider } from '../../../src/renderer/features/feature-context';
 import { ctx, mountPage } from '../../ui-page/harness';
 
-// The isolated HTTP fixture needs local correlation IDs for attachment/provider calls.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
+setDataOwnerGeneration('fixture-owner');
 const ghost: InstalledGhost = { manifest: manifest as unknown as InstalledGhost['manifest'], enabled: true,
-  dir: '/fixture', approval: { state: 'approved', revision: 'fixture' }, uiCapabilityApproved: true };
-ghost.approvedHostUi = ghostHostUiApprovalTokens(ghost.manifest);
+  dir: '/fixture', approval: { state: 'approved', revision: 'fixture' } };
 const fields = getApprovedGhostHostUi(ghost)!.settings!;
 const pages = buildPluginSettingsPages([ghost]);
 const documents = buildPluginSettingsSearchDocuments(pages, '插件设置');
 const session = { id: 'fixture-task', title: '示例任务', status: 'active', messagesCount: 3 } as Session;
 const noOp = () => {};
+
+if (ctx.case === 'sidebar-section') {
+  const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')!;
+  Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+    ...src,
+    set(this: HTMLIFrameElement, value: string) {
+      if (value.split('?')[0] !== 'cindy-mcp-app://sidebar-fixture/sandbox') {
+        src.set!.call(this, value);
+        return;
+      }
+      this.addEventListener('load', () => {
+        this.contentWindow!.postMessage = message => {
+          if (message?.type === 'cindy:sandbox-color-scheme') this.contentDocument!.documentElement.style.colorScheme = message.scheme;
+        };
+        const body = this.contentDocument!.body;
+        body.style.cssText = 'margin:8px;font:14px system-ui;color:CanvasText';
+        body.style.colorScheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+        body.textContent = '示例插件页面';
+        window.dispatchEvent(new MessageEvent('message', {
+          source: this.contentWindow,
+          data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-handshake-started' },
+        }));
+      }, { capture: true, once: true });
+    },
+  });
+}
+
 function InputScene() {
   const tray = useAttachments(undefined, 'fixture-draft');
   const [completion, setCompletion] = useState<PluginUiCompletionResult | null>(null);
@@ -58,6 +85,7 @@ function Scene() {
   const sections = readPluginUiEntries('sidebar.section');
   const titlebar = readPluginUiEntries('window.titlebar');
   return <div className="flex h-full min-w-0 bg-[var(--settings-bg)] text-[var(--text-primary)]">
+    <p className="pointer-events-none fixed right-2 top-2 z-50 text-12 text-[var(--text-secondary)]">验收样本，非产品默认界面</p>
     <aside className="flex w-60 shrink-0 flex-col gap-5 border-r border-[var(--border-default)] p-4">
       {entries.length > 0 && <PluginUiSlotControls entries={entries} appearance="navigation" />}
       {sections.length > 0 && <PluginUiSidebarSections entries={sections} sessionId={null} />}
@@ -87,6 +115,9 @@ void mountPage({ host: {
   getFileThumbnail: async () => null,
   cleanupStagedChatAttachments: async () => {},
   maker: { mcpApps: async (_session, input) => {
+    if (input.op === 'open-resource' && ctx.case === 'sidebar-section') {
+      return { viewId: 'sidebar-fixture', transport: 'sandbox', prefersBorder: true };
+    }
     if (input.op === 'plugin-settings') {
       if (input.operation === 'update') value = { ...value, ...input.patch };
       if (input.operation === 'reset') value = { ...defaults };

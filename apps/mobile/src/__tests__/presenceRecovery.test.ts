@@ -17,6 +17,7 @@ import {
   resetPresenceAvailabilityEpochs,
   resetPresenceAvailabilityForConnection,
   schedulePresenceWipeTimer,
+  shouldAdvanceDeviceAvailabilityEpoch,
   updatePresenceAvailability,
 } from '@/device-link/presenceRecovery';
 
@@ -121,6 +122,7 @@ describe('unavailable mirror wipe timer', () => {
       clearTimer: clearTimeout,
       wipe,
       isConfirmationInFlight: undefined as (() => boolean) | undefined,
+      isReconnectPending: undefined as (() => boolean) | undefined,
     };
     schedulePresenceWipeTimer(timers, states, 'dev-1', 5_000, deps);
     return { deps, states, timers, wipe };
@@ -130,15 +132,10 @@ describe('unavailable mirror wipe timer', () => {
     const { states, timers, wipe } = timerHarness();
     vi.advanceTimersByTime(2_000);
 
-    // 收到 transport-timeout:可达性冲销回 unknown(非明确 true)+ 同步清
-    // 掉此前 unavailable 建的 wipe timer(context 分支调 clearPresenceWipeTimer)。
     reconcileAvailabilityAfterInboundFrame(states, new Set(), new Map(), 'dev-1');
     clearPresenceWipeTimer(timers, 'dev-1', clearTimeout);
-    expect(states.has('dev-1')).toBe(false); // unknown,不是明确 true
+    expect(states.has('dev-1')).toBe(false);
 
-    // 随后 open/subscribe/rehydrate 瞬时失败、没有任何恢复进展——旧 timer
-    // 若未被清除,到点时 availability 仍非明确 true,会把刚被直接证明可达
-    // 的设备镜像误删。
     vi.advanceTimersByTime(60_000);
     expect(wipe).not.toHaveBeenCalled();
     vi.useRealTimers();
@@ -247,6 +244,26 @@ describe('unavailable mirror wipe timer', () => {
     vi.useRealTimers();
   });
 
+  it('defers cleanup while the connection is being redialed, up to the first-offline lifetime', () => {
+    const { deps, wipe } = timerHarness();
+    let redialing = true;
+    deps.isReconnectPending = () => redialing;
+    vi.advanceTimersByTime(5_000);
+    expect(wipe).not.toHaveBeenCalled();
+    redialing = false;
+    vi.advanceTimersByTime(1_000);
+    expect(wipe).toHaveBeenCalledWith('dev-1');
+
+    wipe.mockClear();
+    const second = timerHarness();
+    second.deps.isReconnectPending = () => true;
+    vi.advanceTimersByTime(PRESENCE_WIPE_MAX_LIFETIME_MS - 1);
+    expect(second.wipe).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(second.wipe).toHaveBeenCalledWith('dev-1');
+    vi.useRealTimers();
+  });
+
   it('allows only an active confirmation to cross the maximum lifetime', () => {
     const { deps, states, timers, wipe } = timerHarness();
     let confirming = true;
@@ -293,17 +310,12 @@ describe('invoke reachability evidence', () => {
 
 describe('inbound frame availability reconciliation (transport-timeout)', () => {
   it('无 verdict 的 stale presence=false 被入站帧直接冲销,设备重新可发起远程请求', () => {
-    // 场景:增量 presence 漏掉恢复边,availability 遗留 false 但没有任何
-    // verdict——reconcileOfflineVerdictAfterResponse 对此无能为力(要求 verdict
-    // 存在),而收到 transport-timeout 本身已证明对端可达。
     const states = new Map<string, boolean>([['dev-1', false]]);
     const pendingRecovery = new Set<string>();
     const verdicts = new Map<string, PresenceUnavailableVerdict>();
 
     expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(false);
     expect(reconcileAvailabilityAfterInboundFrame(states, pendingRecovery, verdicts, 'dev-1')).toBe(true);
-    // 回到 unknown 乐观补齐 → 本轮 rehydrate 的 availablePlans 不再排除它,
-    // link-open/订阅恢复得以发起
     expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(true);
     expect(pendingRecovery).toEqual(new Set(['dev-1']));
   });
@@ -320,7 +332,6 @@ describe('inbound frame availability reconciliation (transport-timeout)', () => 
       expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(true);
     }
 
-    // disabled 与可达性无关(被控开关关闭),只能由权威 presence 恢复
     const states = new Map<string, boolean>([['dev-1', false]]);
     const pendingRecovery = new Set<string>();
     const verdicts = new Map<string, PresenceUnavailableVerdict>([
@@ -578,5 +589,77 @@ describe('presence availability epochs', () => {
 
     expect(capturePresenceAvailabilityEpoch(epochs, 'dev-1')).toBe(0);
     expect(epochs.next).toBe(0);
+  });
+});
+
+describe('shouldAdvanceDeviceAvailabilityEpoch', () => {
+  it.each([
+    {
+      label: 'initial roster confirming already-online peer does not re-probe',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        recovered: false,
+        source: 'roster' as const,
+      },
+      expected: false,
+    },
+    {
+      label: 'cross-connection pending recovery confirmed via roster advances epoch',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        recovered: true,
+        source: 'roster' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'ws online snapshot before roster advances epoch',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        source: 'ws' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'online to offline transition advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: false,
+        source: 'ws' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'offline to online recovery advances epoch (ws or roster)',
+      input: {
+        previousAvailable: false,
+        nextAvailable: true,
+        source: 'roster' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'online WS snapshot may be a fast reconnect and advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'ws' as const,
+      },
+      expected: true,
+    },
+    {
+      label: 'unchanged roster snapshot does not advance epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'roster' as const,
+      },
+      expected: false,
+    },
+  ])('$label', ({ input, expected }) => {
+    expect(shouldAdvanceDeviceAvailabilityEpoch(input)).toBe(expected);
   });
 });

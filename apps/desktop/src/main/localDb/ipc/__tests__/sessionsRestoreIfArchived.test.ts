@@ -1,9 +1,4 @@
-/**
- * sessionsRestoreIfArchived.test.ts — 批量恢复的持久层 compare-and-set 回归测试。
- *
- * 确认框期间会话可能被删除、由其他入口恢复或移动项目；真实 IPC handler 必须用
- * 一条条件 UPDATE 同时校验 archived 状态和项目身份，不能用 get + update 两步校验。
- */
+import { providerShareGuestPeer } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +16,10 @@ const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  listPluginSessionStatuses: vi.fn<typeof import('../../../maker-ipc/pluginObserveTasks.js').listPluginSessionStatuses>(),
   tapWindowBroadcast: vi.fn(),
+  captureOwner: false,
+  ownerCurrent: true,
   resourceLock: vi.fn(async (_resources: readonly string[], task: () => Promise<unknown>) => task()),
   routeLock: vi.fn(async <T>(_sessionId: string, task: () => Promise<T>): Promise<T> =>
     task(),
@@ -29,7 +27,6 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-  // 导入链会静态引到 WorktreeManager → workdir-probe-host,后者在模块顶层读 app.once。
   app: { getPath: () => os.tmpdir(), once: vi.fn() },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -52,10 +49,17 @@ vi.mock('../../../git-context/prRefsStore', () => ({
 vi.mock('../../../imageCacheStore.desktop', () => ({ removeSession: vi.fn(async () => undefined) }));
 vi.mock('../recentWorkdirs', () => ({ upsertRecentWorkdir: vi.fn(async () => undefined) }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({
+  captureDataOwnerBroadcastScope: () => h.captureOwner
+    ? { ownerStamp: { dataOwnerId: 'test-user', generation: 1 } }
+    : null,
+  isDataOwnerBroadcastScopeCurrent: () => h.ownerCurrent,
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
-vi.mock('../../agentIslandSessionPatch', () => ({ notifyAgentIslandSessionPatch: vi.fn() }));
+vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../agentIslandSessionPatch')>(),
+  notifyAgentIslandSessionPatch: vi.fn(),
+}));
 vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
 vi.mock('../../../sessionIds', () => ({ resolveBusinessSessionId: (id: string) => id }));
 vi.mock('../../../worktree/resourceLock', () => ({
@@ -66,6 +70,7 @@ vi.mock('../../../worktree/recycleEvents', () => ({ notifyWorktreeRecycleOpportu
 
 import { registerSessionIpc } from '../sessions';
 import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
+import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { getDbClient } from '../../client/current';
 import { selectSessionsByIds, selectSessionWithCount, selectSessionListRows, flattenSessionReadRow } from '../../sessionQueries';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
@@ -87,23 +92,30 @@ function createDb(): void {
   h.sqlite?.close();
   const sqlite = new Database(':memory:');
   sqlite.exec(`
+    CREATE TABLE orca_teams(id TEXT, lead_session_id TEXT, status TEXT);
+    CREATE TABLE orca_workers(session_id TEXT, team_id TEXT);
     CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT);
     CREATE TABLE bot_profiles(id TEXT, status TEXT, hidden_at INTEGER);
     CREATE TABLE task_tags(id TEXT PRIMARY KEY,name TEXT,color TEXT,favorite_order INTEGER,sort_order INTEGER,revision INTEGER,name_customized INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE session_task_tags(session_id TEXT,tag_id TEXT);
+    CREATE TABLE plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
       sdk_session_id TEXT,
       total_token_usage INTEGER NOT NULL DEFAULT 0,
       total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_cost_usd_is_approximate INTEGER DEFAULT 0,
       total_cost_amount REAL NOT NULL DEFAULT 0,
       total_cost_currency TEXT,
       total_cost_is_approximate INTEGER NOT NULL DEFAULT 0,
@@ -112,7 +124,7 @@ function createDb(): void {
       context_window_runtime INTEGER,
       fast_mode INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -124,6 +136,8 @@ function createDb(): void {
       forked_at_message_id TEXT,
       worktree_path TEXT,
       source TEXT NOT NULL DEFAULT 'desktop',
+      side_chat_promoted INTEGER NOT NULL DEFAULT 0,
+      side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
       feishu_open_id TEXT,
       feishu_bot_app_id TEXT,
       used_project_context INTEGER NOT NULL DEFAULT 0,
@@ -135,6 +149,7 @@ function createDb(): void {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       codex_history_has_product_prompt INTEGER,
       codex_plan_json TEXT,
       im_bot_context_id TEXT,
@@ -188,19 +203,65 @@ function readStatus(): string {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.captureOwner = false;
+  h.ownerCurrent = true;
   h.routeLock.mockImplementation(async (_sessionId, task) => task());
   h.resourceLock.mockImplementation(async (_resources, task) => task());
   h.handlers.clear();
   createDb();
   setSessionRouteLockImplementation(h.routeLock);
-  registerSessionIpc();
+  registerSessionIpc(undefined, { readSessionStatuses: h.listPluginSessionStatuses });
 });
 
 afterEach(() => {
+  setSessionRestoreObserver(null);
   setSessionRouteLockImplementation(null);
 });
 
 describe('local-db:sessions:restore-if-archived', () => {
+  it('waits for restore retention to be saved before making the task active', async () => {
+    let entered!: () => void;
+    const saving = new Promise<void>((resolve) => { entered = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    setSessionRestoreObserver(async (ids, db) => {
+      expect(ids).toEqual(['target']);
+      expect(db).toBe(h.db);
+      entered();
+      await gate;
+    });
+    const restoring = restore();
+    try {
+      expect(await Promise.race([
+        saving.then(() => 'saving'),
+        restoring.then(() => 'restored'),
+      ])).toBe('saving');
+      expect(readStatus()).toBe('archived');
+      expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await restoring;
+    }
+    expect(readStatus()).toBe('active');
+  });
+
+  it('keeps the task archived if saving restore retention fails', async () => {
+    setSessionRestoreObserver(async () => { throw new Error('RETENTION_WRITE_FAILED'); });
+
+    await expect(restore()).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(readStatus()).toBe('archived');
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the task archived if the owner changes while saving restore retention', async () => {
+    h.captureOwner = true;
+    setSessionRestoreObserver(async () => { h.ownerCurrent = false; });
+
+    await expect(restore()).resolves.toBeNull();
+    expect(readStatus()).toBe('archived');
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
   function managedIdentity(): ExpectedIdentity {
     const root = path.join(os.tmpdir(), 'cindy-restore-lock-fixture', '.cindy-worktrees', 'work');
     const workingDir = path.join(root, 'src');
@@ -244,7 +305,6 @@ describe('local-db:sessions:restore-if-archived', () => {
       tail = next;
       return next;
     });
-    // Hold the first lock holder long enough to enqueue both the restore and a later recycler.
     const blocker = h.resourceLock([], async () => { entered(); await gate; });
     await waiting;
     const restoring = restore('target', identity);
@@ -257,13 +317,16 @@ describe('local-db:sessions:restore-if-archived', () => {
   });
 
   it('restores when archived status and the full project identity still match', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_kind = 'cc', sdk_session_id = 'native-history' WHERE id = 'target'").run();
     const updated = (await restore()) as { id: string; status: string };
 
     expect(updated).toMatchObject({ id: 'target', status: 'active' });
     expect(readStatus()).toBe('active');
+    expect(h.sqlite!.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'target'").get())
+      .toEqual({ sdk_session_id: 'native-history' });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'target',
-      patch: { status: 'active' },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
     });
   });
 
@@ -389,11 +452,42 @@ describe('bounded reconciliation read', () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const get = h.handlers.get('local-db:sessions:get')!;
     const batch = h.handlers.get('local-db:sessions:get-many')!;
-    const expected = await get({}, 'target');
+    const { turnElapsedMs, ...expected } = await get({}, 'target') as Record<string, unknown>;
+    expect(turnElapsedMs).toBeNull();
     const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target', 'missing', 'target']));
     expect(result).toEqual([expected]);
+    h.sqlite!.prepare("UPDATE sessions SET cleared_at = 100 WHERE id = 'target'").run();
+    const afterClear = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
+      () => batch({}, ['target'])) as Array<Record<string, unknown>>;
+    expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
+  it('reads tagged batches of up to 200 ids over an account-owned link without querying previews', async () => {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const channel = 'local-db:sessions:get-many';
+    const batch = h.handlers.get(channel)!;
+    const read = (ids: string[], controllerDeviceId = 'desktop') => runDeviceLinkInvokeContext({ controllerDeviceId, channel },
+      () => batch({}, { projection: 'sidebar-status', ids }));
+    const sessions = [{ id: 'target', status: 'awaiting' as const }];
+    h.listPluginSessionStatuses.mockResolvedValueOnce(sessions);
+    const select = vi.spyOn(getDbClient().drizzle, 'select');
+    try {
+      await expect(read(['target', ...Array<string>(199).fill('missing')])).resolves.toEqual({ sessions });
+      await expect(read(Array<string>(201).fill('target'))).rejects.toThrow('[INVALID_PARAMS]');
+      await expect(read(['target'], providerShareGuestPeer('share', 'member', 'desktop'))).rejects.toThrow('[PERMISSION_DENIED]');
+      expect(h.listPluginSessionStatuses).toHaveBeenCalledExactlyOnceWith(['target', 'missing']);
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      select.mockRestore();
+    }
+  });
+
+  it('returns no running elapsed time for a deleted task with an unmatched start', async () => {
+    const get = h.handlers.get('local-db:sessions:get')!;
+    h.sqlite!.prepare("UPDATE sessions SET status = 'deleted', active_turn_started_at = 301, last_turn_ended_at = 300 WHERE id = 'target'").run();
+    expect(await get({}, 'target')).toMatchObject({ status: 'deleted', turnElapsedMs: null });
+  });
+
   it('rejects untrusted local callers and oversized remote batches before querying', async () => {
     const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
     const batch = h.handlers.get('local-db:sessions:get-many')!;

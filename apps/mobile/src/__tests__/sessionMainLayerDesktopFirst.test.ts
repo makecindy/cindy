@@ -4,9 +4,6 @@ import ts from 'typescript';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-// Execute the page's callbacks with its host boundaries injected. Pure card
-// copy/layout assertions were duplicates of rendering, i18n and layout suites.
-// These regressions need the page's async scope and returned-message handling.
 const page = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function findNode<T extends ts.Node>(find: (node: ts.Node) => node is T): T {
   let result: T | undefined;
@@ -55,7 +52,7 @@ describe('mobile session page async controls', () => {
     const banner = findNode((node): node is ts.JsxSelfClosingElement => ts.isJsxSelfClosingElement(node) && node.tagName.getText(page) === 'ConnectionBanner');
     const replace = vi.fn();
     const bindings = { React, isSharedTaskAccessRevoked: true, ScrollView: 'ScrollView', SharedTaskEndedState: 'Ended',
-      topOverlayHeight: 30, spacing: { lg: 16 }, router: { replace } };
+      messageListTopOverlayHeight: 30, spacing: { lg: 16 }, router: { replace } };
     const tree = evaluate(containingCondition(ended), bindings);
     expect(tree.props.children.type).toBe('Ended');
     tree.props.children.props.onReturnToTasks();

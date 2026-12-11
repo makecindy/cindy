@@ -1,19 +1,10 @@
-/**
- * Best-effort Git bootstrap for newly opened local project folders.
- *
- * Empty non-Git folders are initialized only after the user opts into Git
- * safety snapshots, so Codex file rewind can anchor to a real HEAD without
- * silently mutating default-off projects. Non-empty folders are left untouched
- * until a future explicit-confirmation flow exists.
- */
-
-import { promises as nativeFs } from 'node:fs';
+import { promises as nativeFs, type BigIntStats } from 'node:fs';
 import { operationFileSystem } from '../utils/operationFileSystem';
 import { operationCheckpoint, operationWait } from '../utils/operationBudget';
 import path from 'node:path';
 
 import { detectCwd } from '../worktree/detectCwd';
-import { gitExec } from '../worktree/gitExec';
+import { gitExec, GitExecError } from '../worktree/gitExec';
 import { createLogger } from '../logger';
 import { createSnapshotDetailed, type CreateSnapshotDetailedResult } from './gitSnapshotService';
 
@@ -32,6 +23,7 @@ export interface ProjectGitBootstrapRequest {
   autoSnapshotEnabled?: boolean | null;
   autoInitProjectGit?: boolean | null;
   source?: string;
+  assertCurrent?: () => void;
 }
 
 export interface ProjectGitBootstrapResult {
@@ -44,6 +36,8 @@ export interface ProjectGitBootstrapResult {
 }
 
 const bootstrapQueues = new Map<string, Promise<void>>();
+const pendingInitialSnapshots = new Map<string, { sessionId: string; head: BigIntStats }>();
+const MAX_PENDING_INITIAL_SNAPSHOTS = 128;
 const IGNORED_EMPTY_DIR_ENTRIES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 export function shouldBootstrapProjectGit(request: ProjectGitBootstrapRequest): boolean {
@@ -80,32 +74,46 @@ async function ensureProjectGitInitializedInner(
   request: ProjectGitBootstrapRequest & { workingDir: string },
 ): Promise<ProjectGitBootstrapResult> {
   try {
-    const stat = await fs.stat(request.workingDir);
+    const stat = await fs.stat(request.workingDir, { bigint: true });
     if (!stat.isDirectory()) {
       return { status: 'skipped', reason: 'not-directory' };
     }
 
-    const before = await detectCwd(request.workingDir);
+    const before = await detectCwd(request.workingDir, request.assertCurrent
+      ? { repairSafeDirectory: false }
+      : undefined);
     if (!before.gitInstalled) {
       return { status: 'skipped', reason: 'git-unavailable' };
     }
+    const sessionId = request.sessionId?.trim();
+    const guardedSessionId = request.assertCurrent ? sessionId : undefined;
     if (before.isGitRepo) {
-      return { status: 'already-git', repoRoot: before.repoRoot };
+      if (!guardedSessionId || !(await canResumeInitialSnapshot(request.workingDir, guardedSessionId))) {
+        return { status: 'already-git', repoRoot: before.repoRoot };
+      }
+    } else {
+      pendingInitialSnapshots.delete(request.workingDir);
+      if (!(await isDirectoryEffectivelyEmpty(request.workingDir))) {
+        return { status: 'skipped', reason: 'non-empty-project' };
+      }
+
+      await gitExec(['init'], request.workingDir, request.assertCurrent
+        ? { assertBeforeSpawn: request.assertCurrent, repairSafeDirectory: false }
+        : undefined);
+      if (guardedSessionId) await rememberInitialSnapshot(request.workingDir, guardedSessionId);
     }
 
-    if (!(await isDirectoryEffectivelyEmpty(request.workingDir))) {
-      return { status: 'skipped', reason: 'non-empty-project' };
-    }
-
-    await gitExec(['init'], request.workingDir);
+    request.assertCurrent?.();
     const snapshot = await createSnapshotDetailed(request.workingDir, {
       label: INITIAL_PROJECT_LABEL,
       meta: {
-        sessionId: request.sessionId?.trim() || FALLBACK_SESSION_ID,
+        sessionId: sessionId || FALLBACK_SESSION_ID,
         kind: 'manual',
       },
       allowEmpty: true,
+      assertCurrent: request.assertCurrent,
     });
+    pendingInitialSnapshots.delete(request.workingDir);
 
     log.info('[project-git-bootstrap] initialized empty project git repository', {
       source: request.source,
@@ -133,9 +141,43 @@ async function ensureProjectGitInitializedInner(
   }
 }
 
-async function isDirectoryEffectivelyEmpty(dir: string): Promise<boolean> {
+function readBootstrapHead(dir: string): Promise<BigIntStats | null> {
+  return fs.lstat(path.join(dir, '.git', 'HEAD'), { bigint: true }).then(
+    (head) => head.isFile() && head.dev !== 0n && head.ino !== 0n ? head : null,
+    () => null,
+  );
+}
+
+async function rememberInitialSnapshot(dir: string, sessionId: string): Promise<void> {
+  const head = await readBootstrapHead(dir);
+  if (!head) return;
+  if (pendingInitialSnapshots.size >= MAX_PENDING_INITIAL_SNAPSHOTS) {
+    const oldest = pendingInitialSnapshots.keys().next().value;
+    if (oldest !== undefined) pendingInitialSnapshots.delete(oldest);
+  }
+  pendingInitialSnapshots.set(dir, { sessionId, head });
+}
+
+async function canResumeInitialSnapshot(dir: string, sessionId: string): Promise<boolean> {
+  const pending = pendingInitialSnapshots.get(dir);
+  if (pending?.sessionId !== sessionId) return false;
+  const head = await readBootstrapHead(dir);
+  if (head?.dev === pending.head.dev && head.ino === pending.head.ino &&
+      head.ctimeNs === pending.head.ctimeNs && await isDirectoryEffectivelyEmpty(dir, true)) {
+    try {
+      await gitExec(['rev-parse', '--verify', '--quiet', 'HEAD'], dir, { repairSafeDirectory: false });
+    } catch (error) {
+      if (error instanceof GitExecError && error.exitCode === 1) return true;
+    }
+  }
+  pendingInitialSnapshots.delete(dir);
+  return false;
+}
+
+async function isDirectoryEffectivelyEmpty(dir: string, skipRootGitDirectory = false): Promise<boolean> {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
+    if (skipRootGitDirectory && entry.name === '.git' && entry.isDirectory()) continue;
     if (IGNORED_EMPTY_DIR_ENTRIES.has(entry.name)) continue;
     if (!entry.isDirectory()) return false;
     if (!(await isDirectoryEffectivelyEmpty(path.join(dir, entry.name)))) return false;

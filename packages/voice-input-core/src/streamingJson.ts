@@ -1,8 +1,3 @@
-/**
- * Extracts the best-effort current value of a JSON string field from a partial
- * streaming response. The returned value is preview-only: final acceptance must
- * still parse the complete JSON object.
- */
 export function extractJsonStringFieldSnapshot(text: string, field: string): string | null {
   const escapedField = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`"${escapedField}"\\s*:\\s*"`).exec(text);

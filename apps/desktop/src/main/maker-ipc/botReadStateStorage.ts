@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
   botReadIdentityKey,
+  effectiveBotReadAt,
   type BotReadIdentity,
   type BotReadOwner,
   type BotReadPosition,
@@ -11,6 +13,7 @@ import {
   type BotReadStateResult,
 } from '../../shared/botReadStateStorage.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const MAX_RECORD_BYTES = 16 * 1024;
@@ -39,6 +42,23 @@ const cursorSchema = z.object({
 const digest = (identity: BotReadIdentity) => createHash('sha256').update(botReadIdentityKey(identity)).digest('hex');
 const yieldToMain = () => new Promise<void>(resolve => setImmediate(resolve));
 
+async function readOptional(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
+function decodePosition(raw: string | null, name: string): BotReadPosition | null {
+  if (raw === null) return null;
+  if (Buffer.byteLength(raw, 'utf8') > MAX_RECORD_BYTES) throw new Error('record too large');
+  const { position } = recordSchema.parse(JSON.parse(raw));
+  if (digest(position.identity) !== name) throw new Error('identity mismatch');
+  return position;
+}
+
 interface Partition {
   root: string;
   revision: number;
@@ -46,22 +66,17 @@ interface Partition {
   names: Set<string> | null;
 }
 
-/** Dependencies are owner-scoped Main capabilities, not renderer-provided paths or account authority. */
 export interface BotReadStateStorageDependencies {
   currentOwner: () => { dataOwnerId: string | null; generation: number };
   boundaryPending: () => boolean;
   ownerRoot: () => string;
-  /** The adapter delivers invalidations only to this owner's trusted complete app windows. */
-  publish?: (event: BotReadStateChanged) => void;
+  publish?: (event: BotReadStateChanged, identity: BotReadIdentity) => void;
 }
 
-/**
- * One Main writer merges per-identity facts before acknowledging them. No full-table writes,
- * pruning by roster membership, or localStorage conflict-resolution protocol lives here.
- */
 export function createBotReadStateStorage(deps: BotReadStateStorageDependencies) {
   const instanceId = randomUUID();
   const partitions = new Map<string, Partition>();
+  let retired = false;
   let chain: Promise<unknown> = Promise.resolve();
 
   function checkOwner(owner: BotReadOwner): void {
@@ -77,7 +92,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     const key = JSON.stringify([owner.dataOwnerId, owner.generation, root]);
     let partition = partitions.get(key);
     if (!partition) {
-      // No work may retain a previous account's in-memory projection across a boundary.
       partitions.clear();
       partition = { root, revision: 0, records: new Map(), names: null };
       partitions.set(key, partition);
@@ -89,15 +103,8 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     if (partition.records.has(name)) return partition.records.get(name)!;
     let position: BotReadPosition | null;
     try {
-      const raw = readAtomicFileSync(path.join(partition.root, `${name}.json`));
-      if (raw === null) position = null;
-      else {
-        if (Buffer.byteLength(raw, 'utf8') > MAX_RECORD_BYTES) throw new Error('record too large');
-        position = recordSchema.parse(JSON.parse(raw)).position;
-        if (digest(position.identity) !== name) throw new Error('identity mismatch');
-      }
+      position = decodePosition(readAtomicFileSync(path.join(partition.root, `${name}.json`)), name);
     } catch {
-      // An unreadable/invalid record is not an empty position that a later seed may overwrite.
       throwIpcError('INTERNAL', 'BOT_READ_STATE_READ_FAILED');
     }
     partition.records.set(name, position);
@@ -114,7 +121,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     }
     partition.names = new Set(names.filter(name => /^[a-f0-9]{64}\.json(?:\.bak)?$/.test(name))
       .map(name => name.replace(/\.json(?:\.bak)?$/, '')));
-    // Writes before the first snapshot must not disappear from that snapshot's index.
     for (const [name, value] of partition.records) if (value) partition.names.add(name);
     return partition.names;
   }
@@ -132,12 +138,11 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     if (Buffer.byteLength(raw, 'utf8') > MAX_RECORD_BYTES) throwIpcError('INVALID_PARAMS', 'BOT_READ_RECORD_TOO_LARGE');
     try { atomicWriteFileSync(path.join(partition.root, `${name}.json`), raw); }
     catch { throwIpcError('INTERNAL', 'BOT_READ_STATE_WRITE_FAILED'); }
-    // Only the committed file becomes a shared fact. A failed write leaves cache/revision unchanged.
     partition.records.set(name, next);
     partition.names?.add(name);
     partition.revision += 1;
-    try { deps.publish?.({ owner: { ...owner }, instanceId, revision: partition.revision }); }
-    catch { /* Notification loss must not turn a durable commit into a reported save failure. */ }
+    try { deps.publish?.({ owner: { ...owner }, instanceId, revision: partition.revision }, incoming.identity); }
+    catch { }
     return next;
   }
 
@@ -155,7 +160,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
       const positions: BotReadPosition[] = [];
       for (const incoming of request.positions) {
         positions.push(merge(partition, owner, incoming));
-        // No network await is held in the serial lane; yield large local batches to the main loop.
         if (positions.length % 32 === 0) { await yieldToMain(); checkOwner(owner); }
       }
       return { ...version(), positions };
@@ -172,7 +176,6 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     }
     const names = [...namesFor(partition)].sort().filter(name => name > after);
     const positions: BotReadPosition[] = [];
-    // Reserve room for version/cursor. Each record is bounded independently of account size.
     let bytes = Buffer.byteLength(JSON.stringify({ ...version(), positions }), 'utf8') + 1024;
     for (let index = 0; index < names.length; index += 1) {
       const name = names[index]!;
@@ -190,12 +193,38 @@ export function createBotReadStateStorage(deps: BotReadStateStorageDependencies)
     return { ...version(), positions };
   }
 
+  function enqueue<T>(run: () => Promise<T>): Promise<T> {
+    if (retired) return Promise.reject(createIpcError('PRECONDITION_FAILED', 'BOT_READ_STORAGE_RETIRED'));
+    const operation = chain.then(run);
+    chain = operation.catch(() => undefined);
+    return operation;
+  }
+
   return {
-    /** Queue before parsing/capturing any owner path; queued old-account commands still fail closed. */
+    async retire(): Promise<void> {
+      retired = true;
+      await chain;
+      partitions.clear();
+    },
+    readPosition(owner: BotReadOwner, identity: BotReadIdentity): Promise<number | undefined> {
+      return enqueue(async () => {
+        const partition = partitionFor(owner);
+        const name = digest(identity);
+        let position = partition.records.get(name);
+        if (position === undefined) {
+          const file = path.join(partition.root, `${name}.json`);
+          const main = await readOptional(file);
+          checkOwner(owner);
+          const backup = main === null ? await readOptional(`${file}.bak`) : null;
+          checkOwner(owner);
+          position = decodePosition(main ?? backup, name);
+          if (backup === null) partition.records.set(name, position);
+        }
+        return position ? effectiveBotReadAt(position) : undefined;
+      });
+    },
     access(input: unknown): Promise<BotReadStateResult> {
-      const operation = chain.then(() => run(input));
-      chain = operation.catch(() => undefined);
-      return operation;
+      return enqueue(() => run(input));
     },
   };
 }

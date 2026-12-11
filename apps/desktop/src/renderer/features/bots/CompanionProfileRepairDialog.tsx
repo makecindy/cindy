@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { CompanionProfileRepairDraft, CompanionProfileRepairRequest } from '../../../shared/companionCloud';
-import { companionCloudApi, refreshCompanionCloud } from './companionCloudStore';
+import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud } from './companionCloudStore';
 import { ensureBotProfilesLoaded } from './botStore';
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 
@@ -58,6 +58,10 @@ function RepairForm({ botId, open, onOpenChange }: Props) {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!result?.ok) {
         if (result) conflict.report(result);
+        if (result?.code === 'REMOTE_RESULT_UNKNOWN') {
+          setChanged(true); setError('outcomeUnknown'); refreshCompanionCloud();
+          return;
+        }
         const stale = result && (result.profileRepairError === 'changed' || result.code === 'HOME_CONFLICT');
         setChanged(!!stale);
         setError(stale ? 'changed' : result && result.profileRepairError === 'backup' ? 'backupFailed' : 'saveFailed');
@@ -68,11 +72,16 @@ function RepairForm({ botId, open, onOpenChange }: Props) {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       refreshCompanionCloud(); onOpenChange(false);
       navigate(`/bots/${encodeURIComponent(botId)}`);
-    } catch { if (isDataOwnerGenerationCurrent(owner)) setError('saveFailed'); }
+    } catch (error) {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (isCompanionOutcomeUnknown(error)) {
+        setChanged(true); setError('outcomeUnknown'); refreshCompanionCloud();
+      } else setError('saveFailed');
+    }
     finally { savingRef.current = false; if (isDataOwnerGenerationCurrent(owner)) setSaving(false); }
   };
   return <ConfirmDialog open={open} onOpenChange={value => { if (!savingRef.current) onOpenChange(value); }}
-    presentation="standard" cancelFirst maxWidth={600} contentSelectable
+    maxWidth={600} contentSelectable
     title={t('bots.cloud.repair.title')} description={t('bots.cloud.repair.description')}
     confirmText={t('bots.cloud.repair.save')} cancelText={t('bots.cancel')}
     loading={saving} confirmDisabled={loading || invalid || changed} onConfirm={() => void save()}
@@ -87,7 +96,7 @@ function RepairForm({ botId, open, onOpenChange }: Props) {
             rows={9} className="resize-y" onChange={value => setValues(current => ({ ...current, [field.field]: value }))} />}
         </FormField>;
       })}
-      {error ? <ErrorNotice message={t(`bots.cloud.repair.${error}`)} actions={<>
+      {error ? <ErrorNotice message={t(error === 'outcomeUnknown' ? 'bots.cloud.operationResultUnknown' : `bots.cloud.repair.${error}`)} actions={<>
         <CompanionCindyConflictAction action={conflict.action} />
         {(!draft || changed || error === 'changed') && <Button variant="secondary" size="md" disabled={loading || saving} onClick={() => void load()}>{t('bots.cloud.repair.reload')}</Button>}
       </>} /> : null}

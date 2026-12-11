@@ -6,14 +6,13 @@ import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY, readDisabledBuiltinPluginIds } f
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 
-/** Real HTTP MCP transport and thread identity for native CLI processes. */
 export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemoteMcpBridgeToken(): string | null }) {
   const http = createCodexHttpBridgeRuntime(ports);
   const codex = createCodexEnvironment({ ...http, ...ports });
   const pi = createPiEnvironment(http);
   const logger = createMakerLogger('maker/mcp');
-  const codexDeps: Pick<AgentDeps, 'prepareCodexExtraSpawnConfig' | 'registerCodexMcpThreadContext' |
-    'unregisterCodexMcpThreadContext' | 'prepareCodexMcpToolCancellation' | 'withCodexMcpDiscoveryContext'> = {
+  const codexDeps: Required<Pick<AgentDeps, 'prepareCodexExtraSpawnConfig' | 'registerCodexMcpThreadContext' |
+    'unregisterCodexMcpThreadContext' | 'closeCodexMcpSessionInstance' | 'prepareCodexMcpToolCancellation' | 'withCodexMcpDiscoveryContext'>> = {
     prepareCodexExtraSpawnConfig: providers => codex.getCodexExtraSpawnConfig({ mcpProviders: providers, logger }),
     registerCodexMcpThreadContext: ({ threadId, ...context }) => {
       const disabled = readDisabledBuiltinPluginIds(context.vendorOptions)
@@ -22,13 +21,20 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
         vendorOptions: { ...context.vendorOptions, [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabled } });
     },
     unregisterCodexMcpThreadContext: codex.unregisterCodexMcpThreadContext,
+    closeCodexMcpSessionInstance: codex.closeCodexMcpSessionInstance,
     prepareCodexMcpToolCancellation: codex.prepareCodexMcpToolCancellation,
     withCodexMcpDiscoveryContext: (context, run) => codex.withCodexMcpDiscoveryContext({ ...context, agentKind: 'codex' }, run),
   };
+  const piDeps: Required<Pick<AgentDeps, 'preparePiExtraSpawnConfig'>> = {
+    preparePiExtraSpawnConfig: (providers, ctx) => pi.getPiExtraSpawnConfig(providers, logger, ctx),
+  };
   return {
     codexDeps,
+    piDeps,
     prepareCodexMcp: codex.getCodexExtraSpawnConfig,
-    preparePiMcpBridge: pi.getPiExtraSpawnConfig,
+    shutdownCodexEnvironment: codex.shutdownCodexEnvironment,
+    getActiveCodexBridgeServerNames: codex.getActiveCodexBridgeServerNames,
+    invalidatePiEnvironment: pi.invalidatePiEnvironment,
     async close() {
       const settled = await Promise.allSettled([codex.shutdownCodexEnvironment(), pi.shutdownPiEnvironment()]);
       const errors = settled.flatMap(result => result.status === 'rejected' ? [result.reason] : []);

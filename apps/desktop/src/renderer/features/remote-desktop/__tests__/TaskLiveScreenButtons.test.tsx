@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
-// 测试价值：通过真实入口保护「远程任务的设备（模拟器）在电脑上由同一个插件自己的任务页显示」——只认
-// 那台电脑绑定到当前任务、正在运行的设备；本机装着同一个插件时设备出现就自动打开它的任务页一次（之后
-// 不反复弹出），入口可再次打开；本机没装、没开启或版本太旧时不打开任何页面，而是提示并带用户去安装 /
-// 开启 / 更新；旧版电脑（不支持设备画面）不发列表请求、不出现入口。此前设备画面由宿主自己画，没有
-// 「需要插件」这条路径。最小输入：一台在线可远控的电脑、一份设备列表与本机已装插件；unit tier，单独约 3 秒。
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import i18n from '@/i18n';
@@ -13,11 +8,12 @@ import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDev
 import {
   resetAutoOpenedTaskLiveScreens,
   TaskLiveScreenButtons,
+  TaskLiveScreenNotices,
   taskLiveScreenEntries,
   useAutoOpenTaskLiveScreens,
 } from '../TaskLiveScreenButtons';
 import { useTaskLiveScreens } from '../useTaskLiveScreens';
-import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { getRemoteDesktopProbeHub } from '../remoteDesktopProbeCache';
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 
 const fixture = vi.hoisted(() => ({ devices: [] as DeviceLinkDeviceView[] }));
@@ -30,10 +26,13 @@ vi.mock('@/features/right-sidebar/lib/openPluginTaskTab', () => ({ openPluginTas
 const installed = vi.hoisted(() => ({ ghosts: [] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installed.ghosts }));
 const lookup = vi.hoisted(() => vi.fn());
+const detail = vi.hoisted(() => vi.fn());
+const install = vi.hoisted(() => vi.fn());
+const setEnabled = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
-const notices = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/toast', () => ({ toast: { info: notices } }));
+const toasts = vi.hoisted(() => ({ info: vi.fn(), success: vi.fn(), error: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast: toasts }));
 
 const invoke = vi.fn();
 const listed = (id: string, name: string, taskIds: string[], state = 'running') => ({
@@ -46,12 +45,12 @@ const listed = (id: string, name: string, taskIds: string[], state = 'running') 
   state,
   taskIds,
 });
-/** The same plugin installed on this computer, by default able to show another computer's device. */
 const plugin = (patch: { enabled?: boolean; remote?: boolean } = {}) => ({
   dir: '/plugins/_ns/_root/cindy-simulator',
   namespace: null,
   namespaceState: 'confirmed',
   enabled: patch.enabled !== false,
+  approval: { state: 'approved', revision: 'r' },
   manifest: {
     id: 'cindy-simulator',
     name: 'Device Simulator',
@@ -62,12 +61,112 @@ function Entries() {
   const screens = useTaskLiveScreens('remote', 'task-1');
   const entries = useAutoOpenTaskLiveScreens('task-1', screens);
   return (
-    <ConfirmDialogProvider>
+    <>
       <TaskLiveScreenButtons sessionId="task-1" entries={entries} />
-    </ConfirmDialogProvider>
+      <TaskLiveScreenNotices sessionId="task-1" />
+    </>
   );
 }
+const notice = () => document.querySelector<HTMLElement>('[data-banner-kind="task-live-screen-plugin"]');
 const settle = () => act(async () => void (await Promise.resolve()));
+
+it.each(['installed', 'update-without-remote', 'other-source', 'lookup-unavailable'])(
+  'does not promise or install a remote-view upgrade when none is available: %s',
+  async (state) => {
+    installed.ghosts = [plugin({ remote: false })];
+    lookup.mockResolvedValue({ items: [{
+      pluginId: 'cindy-simulator', ghostId: 'cindy-simulator',
+      namespace: state === 'other-source' ? 'other' : null,
+      installState: state === 'installed' ? 'installed' : 'update-available',
+    }] });
+    if (state === 'lookup-unavailable') lookup.mockResolvedValue({ items: [], unavailableReason: 'offline' });
+    if (state === 'update-without-remote') detail.mockResolvedValue({
+      pluginId: 'cindy-simulator', ghostId: 'cindy-simulator', namespace: null,
+      installState: 'update-available', releaseId: 'newer-release',
+      manifest: plugin({ remote: false }).manifest,
+    });
+    invoke.mockImplementation(async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] });
+    render(<Entries />);
+    await settle();
+    await settle();
+    expect(notice()?.textContent).toContain('does not support remote viewing');
+    expect(lookup).not.toHaveBeenCalled();
+    fireEvent.click(within(notice()!).getByRole('button', { name: 'Check for compatible update' }));
+    for (let i = 0; i < 4; i++) await settle();
+    expect(install).not.toHaveBeenCalled();
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(openTab).not.toHaveBeenCalled();
+    if (state === 'lookup-unavailable') {
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/plugins?ghost=_root__cindy-simulator');
+      expect(toasts.error).not.toHaveBeenCalled();
+      expect(toasts.info).not.toHaveBeenCalled();
+    } else {
+      expect(navigate).not.toHaveBeenCalled();
+      expect(toasts.info).toHaveBeenLastCalledWith(i18n.t('remoteDesktop.liveScreenPlugin.unsupported.unavailable'));
+    }
+    expect(notice()).not.toBeNull();
+  },
+);
+
+it.each(['legacy-root', 'root-current-layout', 'different-detail-source', 'different-detail-id'])(
+  'preserves installed-instance matching for compatible updates: %s',
+  async (scenario) => {
+    const old = {
+      ...plugin({ remote: false }),
+      dir: scenario === 'root-current-layout'
+        ? '/plugins/_ns/_root/cindy-simulator'
+        : '/plugins/cindy-simulator',
+    };
+    installed.ghosts = [old];
+    lookup.mockResolvedValue({ items: [{
+      pluginId: 'cindy-simulator', ghostId: 'cindy-simulator',
+      ...(scenario === 'root-current-layout' ? { namespace: null } : {}),
+      installState: 'update-available',
+    }] });
+    const release = {
+      pluginId: 'cindy-simulator',
+      ghostId: scenario === 'different-detail-id' ? 'other-plugin' : 'cindy-simulator',
+      ...(scenario === 'different-detail-source' ? { namespace: 'acme' } : {}),
+      installState: 'update-available', releaseId: 'legacy-compatible-release',
+      manifest: plugin().manifest,
+    };
+    detail.mockResolvedValue(release);
+    const upgraded = { ...old, manifest: plugin().manifest };
+    install.mockImplementation(async () => {
+      installed.ghosts = [upgraded];
+      return { ghost: upgraded };
+    });
+    invoke.mockImplementation(async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : { screens: [listed('sim-a', 'iPhone Air', ['task-1'])] });
+    render(<Entries />);
+    await settle();
+    await settle();
+    fireEvent.click(within(notice()!).getByRole('button', { name: 'Check for compatible update' }));
+    for (let i = 0; i < 4; i++) await settle();
+    if (scenario === 'legacy-root') {
+      expect(install).toHaveBeenCalledExactlyOnceWith('cindy-simulator', {
+        expectedReleaseId: release.releaseId,
+        installSource: 'live_screen_guide',
+        expectedManifest: release.manifest,
+        expectedInstalledApproval: 'approved:r',
+        allowSourceReplacement: false,
+      });
+      expect(openTab).toHaveBeenCalledWith('task-1', 'cindy-simulator');
+      expect(toasts.info).not.toHaveBeenCalled();
+    } else {
+      expect(install).not.toHaveBeenCalled();
+      expect(openTab).not.toHaveBeenCalled();
+      expect(toasts.info).toHaveBeenLastCalledWith(i18n.t('remoteDesktop.liveScreenPlugin.unsupported.unavailable'));
+    }
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  },
+);
 
 beforeEach(async () => {
   revokedDevicesStore.clearAll();
@@ -89,12 +188,27 @@ beforeEach(async () => {
   invoke.mockReset();
   openTab.mockClear();
   navigate.mockClear();
-  notices.mockClear();
+  for (const fn of Object.values(toasts)) fn.mockClear();
   lookup.mockReset();
   lookup.mockResolvedValue({ items: [{ pluginId: 'cindy-simulator', ghostId: 'cindy-simulator', namespace: null, installState: 'not-installed' }] });
+  detail.mockReset();
+  detail.mockImplementation(async (pluginId: string) => ({
+    ...(await lookup.mock.results.at(-1)?.value)?.items.find((item: { pluginId: string }) => item.pluginId === pluginId),
+    releaseId: `release-${pluginId}`,
+    manifest: { id: 'cindy-simulator', taskView: { html: 'task.html', remote: true } },
+  }));
+  install.mockReset();
+  install.mockResolvedValue({ ghost: plugin() });
+  setEnabled.mockClear();
   installed.ghosts = [plugin()];
   resetAutoOpenedTaskLiveScreens();
-  Object.assign(window, { electronAPI: { deviceLink: { invoke }, pluginMarket: { lookup } } });
+  Object.assign(window, {
+    electronAPI: {
+      deviceLink: { invoke },
+      pluginMarket: { lookup, detail, install },
+      ghosts: { listSync: () => ({ ghosts: installed.ghosts }), setEnabled },
+    },
+  });
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   await i18n.changeLanguage('en');
 });
@@ -108,7 +222,6 @@ it('reads the list only while this window is in front, and again when the user r
   const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
   render(<Entries />);
   await settle();
-  // Every read makes the other computer ask its plugins: a background window stays quiet.
   expect(invoke).not.toHaveBeenCalled();
   focused.mockReturnValue(true);
   vi.useFakeTimers();
@@ -141,19 +254,16 @@ it('opens the plugin’s own task page when a device of this task appears, once,
     expect(invoke).toHaveBeenCalledWith('remote', REMOTE_DESKTOP_CHANNEL, [{ op: 'screens' }]);
     const instance = installedGhostStoragePart(plugin() as never);
     expect(instance).toBe('_root__cindy-simulator');
-    // The device appeared: the plugin's task page opens by itself, without claiming a user gesture.
     expect(openTab).toHaveBeenCalledExactlyOnceWith('task-1', instance, { userInitiated: false });
-    expect(notices).not.toHaveBeenCalled();
+    expect(notice()).toBeNull();
     const buttons = screen.getAllByRole('button');
     expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Device Simulator · iPhone Air',
     ]);
-    // The same device on later reads does not open again (the user may have closed the tab).
     await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
     expect(openTab).toHaveBeenCalledTimes(1);
     fireEvent.click(buttons[0]);
     expect(openTab).toHaveBeenLastCalledWith('task-1', instance);
-    // Shut down and started again: a new appearance.
     screens = [];
     await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
     expect(screen.queryByRole('button')).toBeNull();
@@ -178,7 +288,7 @@ it('shows no entry and asks for no list on a computer without device screens', a
   expect(openTab).not.toHaveBeenCalled();
 });
 
-it('asks for the plugin instead of opening anything when this computer cannot show the device', async () => {
+it('asks above the composer and sets the plugin up right here when this computer cannot show the device', async () => {
   invoke.mockImplementation(
     async (_device: string, _channel: string, [request]: [{ op: string }]) =>
       request.op === 'capabilities'
@@ -189,52 +299,76 @@ it('asks for the plugin instead of opening anything when this computer cannot sh
   const view = render(<Entries />);
   await settle();
   await settle();
-  // Not installed here: a notice says what is needed, once, and leads to the plugin.
   expect(openTab).not.toHaveBeenCalled();
-  expect(notices).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining('Install the “Device Simulator” plugin on this computer'),
-    expect.objectContaining({
-      title: 'Install the “Device Simulator” plugin',
-      action: expect.objectContaining({ label: 'Install' }),
-    }),
-  );
-  // The entry explains the same and goes there only when the user agrees.
-  fireEvent.click(screen.getByRole('button', { name: 'Install the “Device Simulator” plugin' }));
+  expect(toasts.info).not.toHaveBeenCalled();
+  expect(notice()?.textContent).toContain('Install the “Device Simulator” plugin on this computer');
+  fireEvent.click(within(notice()!).getByRole('button', { name: 'Install' }));
   await settle();
+  await settle();
+  await settle();
+  expect(install).toHaveBeenCalledExactlyOnceWith('cindy-simulator', {
+    expectedReleaseId: 'release-cindy-simulator',
+    installSource: 'live_screen_guide',
+    expectedManifest: { id: 'cindy-simulator', taskView: { html: 'task.html', remote: true } },
+    allowSourceReplacement: false,
+  });
   expect(navigate).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Install' }));
-  await settle();
-  await settle();
-  expect(lookup).toHaveBeenLastCalledWith(['cindy-simulator']);
-  expect(navigate).toHaveBeenCalledExactlyOnceWith('/plugins?market=cindy-simulator');
+  expect(openTab).toHaveBeenLastCalledWith('task-1', '_root__cindy-simulator');
+  openTab.mockClear();
 
-  // Installed but turned off, or too old to show another computer's device: say which.
   installed.ghosts = [plugin({ enabled: false })];
   view.rerender(<Entries />);
   await settle();
-  expect(notices).toHaveBeenLastCalledWith(
-    expect.any(String),
-    expect.objectContaining({ title: 'Enable the “Device Simulator” plugin' }),
-  );
+  expect(notice()?.textContent).toContain('Enable the “Device Simulator” plugin');
+  fireEvent.click(within(notice()!).getByRole('button', { name: 'Turn on' }));
+  await settle();
+  expect(setEnabled).toHaveBeenCalledExactlyOnceWith('_root__cindy-simulator', true, 'approved:r');
+
   installed.ghosts = [plugin({ remote: false })];
+  lookup.mockResolvedValue({ items: [{ pluginId: 'cindy-simulator', ghostId: 'cindy-simulator', namespace: null, installState: 'update-available' }] });
   view.rerender(<Entries />);
   await settle();
-  expect(notices).toHaveBeenLastCalledWith(
-    expect.any(String),
-    expect.objectContaining({ title: 'Update the “Device Simulator” plugin' }),
-  );
-  expect(openTab).not.toHaveBeenCalled();
-  // Once it can, the page opens without another request from the user.
+  expect(notice()?.textContent).toContain('does not support remote viewing');
+  fireEvent.click(within(notice()!).getByRole('button', { name: 'Check for compatible update' }));
+  await settle();
+  await settle();
+  await settle();
+  expect(install).toHaveBeenLastCalledWith('cindy-simulator', expect.objectContaining({
+    expectedInstalledApproval: 'approved:r',
+    allowSourceReplacement: false,
+  }));
+  fireEvent.click(within(notice()!).getByRole('button', { name: 'Dismiss' }));
+  expect(notice()).toBeNull();
+  view.rerender(<Entries />);
+  await settle();
+  expect(notice()).toBeNull();
+  openTab.mockClear();
   installed.ghosts = [plugin()];
   view.rerender(<Entries />);
   await settle();
+  expect(notice()).toBeNull();
   expect(openTab).toHaveBeenCalledExactlyOnceWith('task-1', '_root__cindy-simulator', {
     userInitiated: false,
   });
 });
 
-// Multiple providers are independent: one working plugin must not hide another
-// plugin's setup entry. Only same-source logical identity duplicates collapse.
+it('does not open the earlier task’s device when an install finishes after switching tasks', async () => {
+  installed.ghosts = [];
+  let finish!: (value: { ghost: unknown }) => void;
+  install.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+  const entries = taskLiveScreenEntries([listed('sim-a', 'iPhone Air', ['task-1'])] as never, []);
+  const view = render(<TaskLiveScreenButtons sessionId="task-1" entries={entries} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Install the “Device Simulator” plugin' }));
+  for (let i = 0; i < 4; i++) await settle();
+  expect(install).toHaveBeenCalledOnce();
+  view.rerender(<TaskLiveScreenButtons sessionId="task-2" entries={entries} />);
+  await act(async () => finish({ ghost: plugin() }));
+  await settle();
+  expect(toasts.success).toHaveBeenCalledOnce();
+  expect(openTab).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+});
+
 it('keeps every plugin entry and setup need while merging duplicate install keys', () => {
   const own = plugin();
   const a = listed('a', 'Phone', ['task-1']);
@@ -288,17 +422,14 @@ it('matches stamped logical source instead of the physical install name', () => 
   ).toEqual([]);
 });
 
-// Review #4540881698: the old helper mock hid cross-source installation links.
-// Unit: exercise the actual shared route through both the notice and manual entry;
-// one same-name listing from another source must never become the destination.
 it.each([
-  { name: 'organization alongside root', identity: '_ns__acme__cindy-simulator', sources: [null, 'acme'], route: '/plugins?market=item-1' },
-  { name: 'local with only root available', identity: '_ns__local__cindy-simulator', sources: [null], route: '/plugins' },
-  { name: 'root with unknown legacy source', identity: 'cindy-simulator', sources: [undefined], route: '/plugins' },
-  { name: 'root with explicit verified source', identity: 'cindy-simulator', sources: [null], route: '/plugins?market=item-0' },
-  { name: 'ambiguous same-source listings', identity: '_ns__acme__cindy-simulator', sources: ['acme', 'acme'], route: '/plugins' },
-  { name: 'no listing', identity: '_ns__acme__cindy-simulator', sources: [], route: '/plugins' },
-])('routes both setup actions by verified identity: $name', async ({ identity, sources, route }) => {
+  { name: 'organization alongside root', identity: '_ns__acme__cindy-simulator', sources: [null, 'acme'], installs: 'item-1' },
+  { name: 'local with only root available', identity: '_ns__local__cindy-simulator', sources: [null], installs: null },
+  { name: 'root with unknown legacy source', identity: 'cindy-simulator', sources: [undefined], installs: null },
+  { name: 'root with explicit verified source', identity: 'cindy-simulator', sources: [null], installs: 'item-0' },
+  { name: 'ambiguous same-source listings', identity: '_ns__acme__cindy-simulator', sources: ['acme', 'acme'], installs: null },
+  { name: 'no listing', identity: '_ns__acme__cindy-simulator', sources: [], installs: null },
+])('installs only the listing from the verified source: $name', async ({ identity, sources, installs }) => {
   installed.ghosts = [];
   lookup.mockResolvedValue({ items: sources.map((namespace, i) => ({
     pluginId: `item-${i}`, ghostId: 'cindy-simulator', installState: 'not-installed',
@@ -311,13 +442,88 @@ it.each([
   render(<Entries />);
   await settle();
   await settle();
-  await act(async () => notices.mock.calls[0][1].action.onClick());
-  expect(navigate).toHaveBeenLastCalledWith(route);
-  navigate.mockClear();
+  const check = () => {
+    if (installs) expect(install).toHaveBeenLastCalledWith(installs, expect.objectContaining({ allowSourceReplacement: false }));
+    else {
+      expect(install).not.toHaveBeenCalled();
+      expect(toasts.info).toHaveBeenLastCalledWith(i18n.t('newChat.pluginSuggestions.unavailable'));
+    }
+    expect(navigate).not.toHaveBeenCalled();
+    install.mockClear();
+    toasts.info.mockClear();
+  };
+  fireEvent.click(within(notice()!).getByRole('button', { name: 'Install' }));
+  for (let i = 0; i < 4; i++) await settle();
+  check();
   fireEvent.click(screen.getByRole('button', { name: 'Install the “Device Simulator” plugin' }));
+  for (let i = 0; i < 4; i++) await settle();
+  check();
+});
+
+it('reuses cached capabilities and fresh screens when switching tasks on the same remote device', async () => {
+  invoke.mockImplementation(
+    async (_device: string, _channel: string, [request]: [{ op: string }]) =>
+      request.op === 'capabilities'
+        ? { version: 1, enabled: true, liveScreens: true }
+        : {
+            screens: [
+              listed('sim-a', 'iPhone Air', ['task-1']),
+              listed('sim-b', 'iPad Pro', ['task-2']),
+            ],
+          },
+  );
+  function SwitchableEntries({ sessionId }: { sessionId: string }) {
+    const screens = useTaskLiveScreens('remote', sessionId);
+    const entries = useAutoOpenTaskLiveScreens(sessionId, screens);
+    return <TaskLiveScreenButtons sessionId={sessionId} entries={entries} />;
+  }
+
+  vi.useFakeTimers();
+  try {
+    const view = render(<SwitchableEntries sessionId="task-1" />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(screen.getByRole('button', { name: 'Device Simulator · iPhone Air' })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    view.rerender(<SwitchableEntries sessionId="task-2" />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(screen.getByRole('button', { name: 'Device Simulator · iPad Pro' })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(
+      invoke.mock.calls.filter(([, , [req]]) => (req as { op?: string })?.op === 'capabilities'),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([, , [req]]) => (req as { op?: string })?.op === 'screens'),
+    ).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a new screen list when a read from before the device reset fails', async () => {
+  const oldRead = Promise.withResolvers<unknown>();
+  const readScreens = vi.fn().mockResolvedValue({
+    screens: [listed('sim', 'iPhone Air', ['old-task', 'new-task', 'next-task'])],
+  }).mockReturnValueOnce(oldRead.promise);
+  invoke.mockImplementation((_device, _channel, [request]) =>
+    request.op === 'screens' ? readScreens() : Promise.resolve({ version: 1, enabled: true, liveScreens: true }),
+  );
+  const first = renderHook(() => useTaskLiveScreens('remote', 'old-task'));
   await settle();
-  fireEvent.click(screen.getByRole('button', { name: 'Install' }));
+  expect(readScreens).toHaveBeenCalledOnce();
+
+  act(() => getRemoteDesktopProbeHub(window.electronAPI.deviceLink)?.invalidateDevice('remote'));
+  const second = renderHook(() => useTaskLiveScreens('remote', 'new-task'));
   await settle();
+  expect(second.result.current.screens).toHaveLength(1);
+  expect(readScreens).toHaveBeenCalledTimes(2);
+  first.unmount();
+
+  await act(async () => oldRead.reject(new Error('PEER_OFFLINE')));
+  const third = renderHook(() => useTaskLiveScreens('remote', 'next-task'));
   await settle();
-  expect(navigate).toHaveBeenLastCalledWith(route);
+  expect(third.result.current.screens).toHaveLength(1);
+  expect(readScreens).toHaveBeenCalledTimes(2);
 });

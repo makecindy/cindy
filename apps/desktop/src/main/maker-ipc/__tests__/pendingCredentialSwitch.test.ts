@@ -1,5 +1,20 @@
+import { getPendingCredentialSwitchTargetWith, registerPendingCredentialSwitchWith } from '../pendingCredentialSwitchAccess.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { rehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory.js';
+import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../localDb/client/DbTransport.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { runMigrations } from '../../localDb/migrate.js';
+import { configureMigrationRuntime } from '../../localDb/migrationRuntime.js';
+import * as schema from '../../localDb/schema.js';
+import { configureSqliteVecExtPath, loadSqliteVec } from '../../localDb/sqliteVecLoader.js';
+import { getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
 
 import {
   clearSessionProvider,
@@ -10,6 +25,9 @@ import {
   PendingCredentialSwitchService,
   type PendingCredentialSwitchDeps,
 } from '../pendingCredentialSwitch.js';
+import { createPendingCredentialSwitchRouteReader, createPendingCredentialSwitchService } from '../pendingCredentialSwitchAssembly.js';
+import { applyRuntimeSetModelChange } from '../runtimeSetModel.js';
+import { withSendToSessionLock } from '../sendToSessionLock.js';
 
 const touchedSessions = new Set<string>();
 
@@ -269,7 +287,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('still applies the route when closing the session fails hard', async () => {
-    // close 失败不能让用户的选择静默蒸发:route 照写,下一次发送由 getHost 仲裁兜底。
     const sessionId = rememberSession('pending-switch-close-failed');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -286,8 +303,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('applies the latest registration when the user re-selects during the async close (last click wins)', async () => {
-    // review P1(2026-07-04):await closeSession 期间用户又切了一次来源,收口必须用
-    // 当前登记而非进入函数时捕获的 stale target,否则后选被先选覆盖。
     const sessionId = rememberSession('pending-switch-reselect-during-close');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -330,8 +345,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('does not double-apply when its own close triggers the session-closed hook', async () => {
-    // onTurnSettled 的 apply 内部 closeSession 会触发宿主的 closed 事件接线,
-    // 该事件反过来调 onSessionClosed —— 完成权必须归 turn-settled 路径,只广播一次。
     const sessionId = rememberSession('pending-switch-reentrant-close');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -339,7 +352,6 @@ describe('PendingCredentialSwitchService', () => {
     ]);
     const service = h.service;
     h.closeSession.mockImplementationOnce(async () => {
-      // 模拟 register.ts 的 closed 状态钩子在 close 过程中同步回调。
       service.onSessionClosed(sessionId);
     });
 
@@ -352,8 +364,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('self-heals via the retry timer when the turn ends without a done/error event', async () => {
-    // stop/interrupt/SDK crash 可能只发 status idle、不发 done/error:事件接线两条
-    // 路径都不触发,pending 门会把队列冻死 —— 自愈定时器必须兜住。
     const sessionId = rememberSession('pending-switch-self-heal');
     setSessionProvider(sessionId, 'openai');
     let running = true;
@@ -363,11 +373,9 @@ describe('PendingCredentialSwitchService', () => {
     );
 
     h.service.register(sessionId, { model: 'gpt-5.5', providerId: 'xd' });
-    // 第一轮定时器触发时仍在跑 → 保留 pending 并续期。
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(h.service.has(sessionId)).toBe(true);
 
-    // turn 静默死亡(无 done/error 事件),tracker 归 idle。
     running = false;
     await vi.waitFor(() => {
       expect(h.service.has(sessionId)).toBe(false);
@@ -378,7 +386,6 @@ describe('PendingCredentialSwitchService', () => {
   });
 
   it('keeps the queue wake even when the applied broadcast throws', async () => {
-    // broadcast 只是 UI 提示;它抛错(如目标窗口已销毁)不允许连带吞掉队列唤醒。
     const sessionId = rememberSession('pending-switch-broadcast-throw');
     setSessionProvider(sessionId, 'openai');
     const h = createHarness([
@@ -401,6 +408,19 @@ describe('PendingCredentialSwitchService', () => {
     h.service.onSessionClosed('never-registered');
     expect(h.broadcastApplied).not.toHaveBeenCalled();
     expect(h.onApplied).not.toHaveBeenCalled();
+  });
+
+  it('gives the proxy the pending target and the model it replaces', () => {
+    const h = createHarness([]);
+    const read = createPendingCredentialSwitchRouteReader(h.service);
+    h.service.register('route-with-previous', {
+      model: 'gpt-5.5', providerId: 'xd', previousRoute: { model: 'gpt-5.4', providerId: 'openai' },
+    });
+    h.service.register('route-without-previous', { model: 'gpt-5.5', providerId: 'xd' });
+
+    expect(read('route-with-previous')).toEqual({ model: 'gpt-5.5', providerId: 'xd', previousModel: 'gpt-5.4' });
+    expect(read('route-without-previous')).toEqual({ model: 'gpt-5.5', providerId: 'xd' });
+    expect(read('never-registered')).toBeUndefined();
   });
 
   describe('收口前的停用重裁决(PR #744 review 第七轮起,宽松降级形态)', () => {
@@ -439,8 +459,6 @@ describe('PendingCredentialSwitchService', () => {
     });
 
     it('目标模型全部拷贝被停用 ⇒ 连模型一起换到启用兜底并回写(store + DB + 广播)', async () => {
-      // renderer 已把停用模型预写进 DB:只清来源不够 —— 下一次懒 resume 会经停用的
-      // 隐式来源重建(resume 免裁决,PR #744 review 第十四轮)。
       const sessionId = rememberSession('pending-switch-revalidate-model-swap');
       setSessionProvider(sessionId, 'openai');
       const resolveRoute = vi.fn(async () => ({
@@ -493,8 +511,6 @@ describe('PendingCredentialSwitchService', () => {
         model: 'claude-opus-5',
         providerId: 'xd',
         agentKind: 'claude-code',
-        // 回滚成套:renderer 已把目标 model/effort/fast 落盘,只回滚 model 会让旧
-        // 模型配上目标档位被上游拒(第十八轮)。
         previousRoute: {
           model: 'claude-sonnet-4-6',
           providerId: 'openai',
@@ -530,7 +546,7 @@ describe('PendingCredentialSwitchService', () => {
         [{ id: sessionId, agentKind: 'claude-code', remoteHostId: null, isTurnRunning: () => false }],
         { resolveRoute, retryDelayMs: 60_000 },
       );
-      h.persistRoute.mockRejectedValueOnce(new Error('disk on fire'));
+      h.persistRoute.mockRejectedValue(new Error('disk on fire'));
 
       h.service.register(sessionId, {
         model: 'claude-opus-5',
@@ -539,10 +555,44 @@ describe('PendingCredentialSwitchService', () => {
       });
       await h.service.onTurnSettled(sessionId);
 
-      // DB 还躺着 renderer 预写的停用目标:此刻唤醒队列 = 排队消息按停用路由懒 resume。
       expect(h.service.has(sessionId)).toBe(true);
       expect(h.onApplied).not.toHaveBeenCalled();
       expect(h.broadcastApplied).not.toHaveBeenCalled();
+      expect(getSessionProvider(sessionId)).toBe('openai');
+      await h.service.onTurnSettled(sessionId);
+      expect(h.persistRoute).toHaveBeenCalledTimes(2);
+      const receipt = Promise.withResolvers<void>();
+      h.persistRoute.mockReturnValueOnce(receipt.promise);
+      const finishing = h.service.onTurnSettled(sessionId);
+      await vi.waitFor(() => expect(h.persistRoute).toHaveBeenCalledTimes(3));
+      expect(getSessionProvider(sessionId)).toBe('openai');
+      expect(h.onApplied).not.toHaveBeenCalled();
+      receipt.resolve();
+      await finishing;
+      expect(getSessionProvider(sessionId)).toBe('anthropic');
+      expect(h.service.has(sessionId)).toBe(false);
+      expect(h.onApplied).toHaveBeenCalledExactlyOnceWith(sessionId);
+    });
+
+    it('does not claim the old route is intact if the desktop DB lost the write receipt', async () => {
+      const id = rememberSession('pending-desktop-unknown-receipt');
+      setSessionProvider(id, 'old-source');
+      const resolveRoute = vi.fn<NonNullable<PendingCredentialSwitchDeps['resolveRoute']>>()
+        .mockResolvedValueOnce({ model: 'next', providerId: 'new-source', degraded: false })
+        .mockResolvedValueOnce({ providerId: null, degraded: true })
+        .mockResolvedValue({ model: 'next', providerId: 'new-source', degraded: false });
+      const { service, persistRoute, broadcastFailed } = createHarness([], { resolveRoute });
+      persistRoute.mockRejectedValueOnce(createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'reply lost'));
+      service.register(id, { model: 'next', providerId: 'new-source', agentKind: 'codex',
+        deferredSelection: { agentKind: 'codex', effort: 'medium', fastMode: false, clearScheduledBaseline: false } });
+      await service.onTurnSettled(id);
+      await service.onTurnSettled(id);
+      expect(service.has(id)).toBe(true);
+      expect(getSessionProvider(id)).toBe('old-source');
+      expect(broadcastFailed).not.toHaveBeenCalled();
+      await service.onTurnSettled(id);
+      expect(service.has(id)).toBe(false);
+      expect(getSessionProvider(id)).toBe('new-source');
     });
 
     it('目录里一个启用对话模型都没有 ⇒ 只清显式来源(store null + DB 回写 null)', async () => {
@@ -574,8 +624,6 @@ describe('PendingCredentialSwitchService', () => {
     });
 
     it('复核异常 ⇒ fail-closed:route 不写、保留登记(队列门不解除)、留给自愈重试', async () => {
-      // DB 里躺着 renderer 预写的目标路由(可能恰在等待期间被停用),异常时收口唤醒
-      // 会让排队消息按未经复核的路由懒 resume(PR #744 review 第二十轮)。
       const sessionId = rememberSession('pending-switch-revalidate-throw');
       setSessionProvider(sessionId, 'openai');
       const resolveRoute = vi.fn(async () => {
@@ -618,8 +666,6 @@ describe('PendingCredentialSwitchService', () => {
       h.service.register(sessionId, { model: 'gpt-5.5', providerId: 'xd', agentKind: 'codex' });
       await h.service.onTurnSettled(sessionId);
       expect(getSessionProvider(sessionId)).toBe('xd');
-      // R23:裁决接线存在时收口恒写幂等回正(吸收旧 finalizer 迟到写竞态),
-      // 路由未改也回写 (providerId, model) —— 对 renderer 已写值的幂等重写。
       expect(h.persistRoute).toHaveBeenCalledWith(sessionId, {
         providerId: 'xd',
         model: 'gpt-5.5',
@@ -628,8 +674,6 @@ describe('PendingCredentialSwitchService', () => {
         desiredFastMode: false,
       });
 
-      // agentKind 缺席:任一 agent 的裁决要求改动(此处 codex 判 reroute)即清空显式
-      // 来源,绝不把按别的 agent 解析出的来源钉给真实会话(第十二、十三轮)。
       const sessionId2 = rememberSession('pending-switch-no-agentkind');
       setSessionProvider(sessionId2, 'openai');
       const resolveRoute2 = vi.fn(async (agent: string, model: string, providerId: string | null) =>
@@ -648,5 +692,194 @@ describe('PendingCredentialSwitchService', () => {
       expect(resolveRoute2).toHaveBeenCalledWith('claude-code', 'gpt-5.5', 'xd');
       expect(resolveRoute2).toHaveBeenCalledWith('codex', 'gpt-5.5', 'xd');
     });
+  });
+});
+
+describe('the desktop pending switch service on a migrated database', () => {
+  const vec = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+
+  it.each(['success', 'connection changes after the write', 'statement aborts'] as const)(
+    'settles a model without effort levels when %s', async outcome => {
+    const rebindAfterWrite = outcome === 'connection changes after the write';
+    const abort = outcome === 'statement aborts';
+    const dir = mkdtempSync(path.join(tmpdir(), 'pending-switch-effort-'));
+    const file = path.join(dir, 'cindy.db');
+    configureMigrationRuntime({ drizzleDir: fileURLToPath(new URL('../../../../drizzle', import.meta.url)), isPackaged: true });
+    configureSqliteVecExtPath(fileURLToPath(new URL(`../../../../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vec}`, import.meta.url)));
+    const db = createBetterSqliteDatabase(file);
+    expect(loadSqliteVec(db).loaded).toBe(true);
+    await runMigrations(db, file);
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    setCurrentDbClient(client, 'pending-switch-effort');
+    const sessionId = rememberSession('pending-switch-no-effort');
+    let pendingService: PendingCredentialSwitchService | undefined;
+    try {
+      const now = Date.now();
+      await getDbClient().drizzle.insert(schema.sessions).values({ id: sessionId, model: 'claude-opus-4-7', effort: 'high',
+        agentKind: 'cc', providerId: rebindAfterWrite || abort ? 'old-source' : 'anthropic', createdAt: now, updatedAt: now });
+      const views = [{ id: 'anthropic', connected: true, agents: ['claude-code'], source: 'user', routing: { 'claude-code': {} },
+        models: { 'claude-code': [{ id: 'claude-haiku-4-5', efforts: [], defaultEffort: null, supportsFastMode: false }] } }];
+      const wakeSession = vi.fn();
+      const refreshQueuedRoute = vi.fn();
+      const broadcastSessionPatched = vi.fn();
+      const broadcastToAllWindows = vi.fn();
+      const error = vi.fn();
+      const service = createPendingCredentialSwitchService({
+        maker: { listActiveSessions: () => [], closeSession: async () => {} },
+        isSessionInTurn: () => false,
+        applyPiPendingSelection: vi.fn(),
+        broadcastToAllWindows,
+        inputCoordinator: { wakeSession },
+        resolveLenientSessionRoute: async (_agent, model, providerId) => ({ model, providerId, degraded: false }),
+        getSessionDbAgentKind: () => 'cc',
+        getDesktopProviderService: () => ({ listProviders: async () => views }) as never,
+        resolveConfiguredContextWindow: () => null,
+        agentInputCoordinatorHolder: { refreshQueuedRoute },
+        broadcastSessionPatched,
+        log: { debug() {}, info() {}, warn() {}, error } as never,
+      });
+      pendingService = service;
+      setSessionEffort(sessionId, 'high');
+
+      if (rebindAfterWrite) {
+        setSessionProvider(sessionId, 'old-source');
+        db.function('fixture_rebind_owner_connection', () => {
+          setCurrentDbClient(client, 'pending-switch-effort');
+          return 1;
+        });
+        db.exec('CREATE TEMP TRIGGER rebind_after_route_write AFTER UPDATE OF model ON sessions ' +
+          'BEGIN SELECT fixture_rebind_owner_connection(); END');
+      }
+      if (abort) {
+        setSessionProvider(sessionId, 'old-source');
+        db.exec(`CREATE TEMP TRIGGER abort_deferred_patch BEFORE UPDATE OF model ON sessions
+          BEGIN SELECT RAISE(ABORT, 'fixture statement rollback'); END`);
+      }
+      await registerPendingCredentialSwitchWith({
+        pendingCredentialSwitchHolder: service,
+        agentInputCoordinatorHolder: { wakeSession },
+        getSessionDbAgentKind: () => 'cc',
+        getMaker: () => ({ getSession: () => null }) as never,
+      }, sessionId, { model: 'claude-haiku-4-5', providerId: 'anthropic',
+        ...(rebindAfterWrite || abort ? { deferredSelection: { agentKind: 'claude-code' as const,
+          effort: null, fastMode: false, clearScheduledBaseline: false } } : {}) });
+      await service.onTurnSettled(sessionId);
+      if (abort) {
+        expect(service.has(sessionId)).toBe(false);
+        expect(broadcastToAllWindows).toHaveBeenCalledExactlyOnceWith('maker:session-credential-switch-failed',
+          { sessionId, reason: 'apply-failed', previousSettingsRetained: true });
+        const stored = { model: 'claude-opus-4-7', providerId: 'old-source', effort: 'high', fastMode: false };
+        expect(broadcastSessionPatched).toHaveBeenCalledExactlyOnceWith(sessionId, { ...stored, agentSwitchIntent: null });
+        expect(refreshQueuedRoute).toHaveBeenCalledExactlyOnceWith(sessionId, stored);
+        expect(wakeSession).toHaveBeenCalledOnce();
+        expect(db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?').get(sessionId))
+          .toEqual({ model: stored.model, providerId: stored.providerId });
+        await service.onTurnSettled(sessionId);
+        expect(error).toHaveBeenCalledOnce();
+        return;
+      }
+      if (rebindAfterWrite) {
+        expect(db.prepare('SELECT provider_id FROM sessions WHERE id = ?').get(sessionId))
+          .toEqual({ provider_id: 'anthropic' });
+        expect(broadcastToAllWindows).not.toHaveBeenCalled();
+        expect(getSessionProvider(sessionId)).toBe('old-source');
+        expect(service.has(sessionId)).toBe(true);
+        expect(wakeSession).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledOnce();
+        error.mockClear();
+        db.exec('DROP TRIGGER rebind_after_route_write');
+        await service.onTurnSettled(sessionId);
+      }
+
+      expect(error).not.toHaveBeenCalled();
+      expect(service.has(sessionId)).toBe(false);
+      expect(wakeSession).toHaveBeenCalledWith(sessionId, 'pending-credential-switch-applied');
+      expect(db.prepare('SELECT model, effort, provider_id AS providerId FROM sessions WHERE id = ?').get(sessionId))
+        .toEqual({ model: 'claude-haiku-4-5', effort: 'high', providerId: 'anthropic' });
+      expect(getSessionEffort(sessionId)).toBeNull();
+      expect(refreshQueuedRoute).toHaveBeenCalledWith(sessionId, expect.objectContaining({ model: 'claude-haiku-4-5', effort: undefined }));
+      const patch = broadcastSessionPatched.mock.calls[0]?.[1];
+      if (rebindAfterWrite) {
+        expect(patch).toMatchObject({ effort: '', runtimeEffective: { effort: null } });
+      } else {
+        expect(patch).not.toHaveProperty('effort');
+      }
+    } finally {
+      pendingService?.clear(sessionId);
+      setSessionEffort(sessionId, null);
+      clearCurrentDbClient(client);
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['native close', 'hot setModel'])('keeps the same-value effort edit across failed %s', async failure => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'restore-pending-credential-'));
+    const file = path.join(dir, 'cindy.db');
+    configureMigrationRuntime({ drizzleDir: fileURLToPath(new URL('../../../../drizzle', import.meta.url)), isPackaged: true });
+    configureSqliteVecExtPath(fileURLToPath(new URL(`../../../../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vec}`, import.meta.url)));
+    const db = createBetterSqliteDatabase(file);
+    expect(loadSqliteVec(db).loaded).toBe(true);
+    await runMigrations(db, file);
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+    setCurrentDbClient(client, 'restore-pending-credential');
+    const id = rememberSession('restore-original-registration');
+    const failureError = new Error(`fixture ${failure} failed`);
+    const live = { id, agentKind: 'claude-code' as const, model: 'claude-opus-4-7',
+      setModel: async () => { throw failureError; } };
+    const liveMaker = { getSession: () => live, listActiveSessions: () => [live],
+      closeSession: async () => { throw failureError; } };
+    const wakeSession = vi.fn();
+    const service = createPendingCredentialSwitchService({
+      maker: { listActiveSessions: () => [], closeSession: async () => {} },
+      isSessionInTurn: () => false,
+      applyPiPendingSelection: vi.fn(),
+      broadcastToAllWindows: vi.fn(),
+      inputCoordinator: { wakeSession },
+      resolveLenientSessionRoute: async (_agent, model, providerId) => ({ model, providerId, degraded: false }),
+      getSessionDbAgentKind: () => 'cc',
+      getDesktopProviderService: () => ({ listProviders: async () => [{
+        id: 'anthropic', source: 'user', connected: true, agents: ['claude-code'],
+        models: { 'claude-code': [{ id: 'claude-haiku-4-5', efforts: ['medium', 'high'], defaultEffort: 'medium' }] },
+      }] }) as never,
+      resolveConfiguredContextWindow: () => null,
+      agentInputCoordinatorHolder: null,
+      broadcastSessionPatched: vi.fn(),
+      log: { debug() {}, info() {}, warn() {}, error() {} } as never,
+    });
+    const access = { pendingCredentialSwitchHolder: service, agentInputCoordinatorHolder: { wakeSession },
+      getSessionDbAgentKind: () => 'cc' as const, getMaker: () => liveMaker as never };
+    const register = (sessionId: string, target: Parameters<typeof registerPendingCredentialSwitchWith>[2]) =>
+      registerPendingCredentialSwitchWith(access, sessionId, target);
+    try {
+      const now = Date.now();
+      await client.drizzle.insert(schema.sessions).values({ id, model: live.model, agentKind: 'cc',
+        providerId: 'anthropic', effort: 'high', createdAt: now, updatedAt: now });
+      setSessionProvider(id, 'anthropic');
+      setSessionEffort(id, 'high');
+      await withSendToSessionLock(id, async () => {
+        await register(id, { model: 'claude-haiku-4-5', providerId: 'anthropic',
+          deferredSelection: { agentKind: 'claude-code', effort: 'medium', fastMode: false, clearScheduledBaseline: false } });
+        await client.exec('UPDATE sessions SET effort = ? WHERE id = ?', ['high', id]);
+        service.noteCommittedAxis(id, { effort: true });
+        await expect(applyRuntimeSetModelChange({
+          maker: liveMaker, sessionId: id, model: live.model,
+          forceSessionRebuild: failure === 'native close',
+          getPendingCredentialSwitch: sessionId => getPendingCredentialSwitchTargetWith(access, sessionId),
+          clearPendingCredentialSwitch: sessionId => service.clear(sessionId),
+          registerPendingCredentialSwitch: register,
+        })).rejects.toBe(failureError);
+      });
+      await service.onTurnSettled(id);
+      expect(db.prepare('SELECT model, effort FROM sessions WHERE id = ?').get(id))
+        .toEqual({ model: 'claude-haiku-4-5', effort: 'high' });
+      expect(wakeSession).toHaveBeenCalledOnce();
+    } finally {
+      service.clear(id);
+      setSessionEffort(id, null);
+      clearCurrentDbClient(client);
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -141,8 +141,6 @@ describe('message persistence clear boundary', () => {
     ).toBeUndefined();
   });
 
-  // PR #6425: unit coverage through createMessage + the real SQLite transaction.
-  // Existing clear-token tests do not cover a user write after the idempotency read.
   it('omits an opening when a user message wins the insert race, without broadcasting it', async () => {
     h.userOnInsert = true;
     await expect(createMessage('s1', {
@@ -151,12 +149,32 @@ describe('message persistence clear boundary', () => {
     expect(sqlite.prepare('SELECT client_id FROM messages').all()).toEqual([{ client_id: 'user-first' }]);
     expect(h.broadcast).not.toHaveBeenCalled();
 
-    // The same guard admits an empty chat and retains clientId idempotency.
     sqlite.prepare('DELETE FROM messages').run();
     const body = { clientId: 'opening', role: 'assistant' as const, content: 'Welcome' };
     const first = await createMessage('s1', body, { requireNoUserMessage: true });
     expect(await createMessage('s1', body, { requireNoUserMessage: true })).toEqual(first);
     expect(sqlite.prepare('SELECT COUNT(*) AS count FROM messages').get()).toEqual({ count: 1 });
+
+    sqlite.prepare('DELETE FROM messages').run();
+    sqlite.prepare(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES ('syn-1', 'legacy-1', 's1', 'user', ?, 10),
+              ('syn-2', 'legacy-2', 's1', 'user', ?, 11)`,
+    ).run(
+      JSON.stringify({ text: '[UI_ACTION_TRIGGER]The user has just invited you.' }),
+      '[UI_ACTION_TRIGGER]raw trigger',
+    );
+    await expect(createMessage('s1', {
+      clientId: 'opening-after-legacy', role: 'assistant', content: 'Welcome',
+    }, { requireNoUserMessage: true })).resolves.toMatchObject({ clientId: 'opening-after-legacy', content: 'Welcome' });
+
+    sqlite.prepare(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES ('img-1', 'user-img', 's1', 'user', ?, 12)`,
+    ).run(JSON.stringify({ text: '[UI_ACTION_TRIGGER]attached', images: [{ id: 'i1' }] }));
+    await expect(createMessage('s1', {
+      clientId: 'opening-blocked', role: 'assistant', content: 'Welcome',
+    }, { requireNoUserMessage: true })).rejects.toMatchObject({ code: 'MESSAGE_USER_ALREADY_SPOKE' });
   });
 
   it('rewinds a row that lost the clear race and is idempotent', async () => {
@@ -208,13 +226,10 @@ describe('message persistence clear boundary', () => {
     const insert = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, 's1', ?, ?, ?, ?, ?)");
     const schedulerMeta = "{\"origin\": {\"kind\": \"scheduler\"}}";
     insert.run('visible-scheduler', 'sched-live', 'user', 'live', schedulerMeta, 1, null);
-    // Never reached the vendor: the only row stamped with rewind_at=50.
     insert.run('hidden-scheduler', 'sched-hidden', 'user', 'hidden', schedulerMeta, 2, 50);
     insert.run('hidden-user', 'user-hidden', 'user', 'hello', null, 3, 60);
-    // Delivered, then rewound by the user: rewind.commit stamps the prompt and its reply alike.
     insert.run('manual-prompt', 'sched-manual', 'user', 'manual', schedulerMeta, 4, 70);
     insert.run('manual-reply', 'reply-manual', 'assistant', 'done', null, 5, 70);
-    // Delivered: dispatch recorded the execution model, even though the row is now alone.
     insert.run('dispatched-prompt', 'sched-dispatched', 'user', 'dispatched', "{\"origin\": {\"kind\": \"scheduler\"}, \"executionModel\": {\"model\": \"m\"}}", 6, 80);
     sqlite.prepare('UPDATE sessions SET list_preview = ?, list_message_count = ? WHERE id = ?').run('hidden', 6, 's1');
     await expect(purgeRewoundSchedulerPrompts(100)).resolves.toEqual({ deleted: 1, sessionIds: ['s1'], cursor: null });
@@ -234,7 +249,6 @@ describe('message persistence clear boundary', () => {
     const schedulerMeta = "{\"origin\": {\"kind\": \"scheduler\"}}";
     const total = 620;
     for (let i = 0; i < total; i += 1) {
-      // Mostly ordinary tombstones; two scheduler prompts sit past the first 500-row window.
       const meta = i === 510 || i === 600 ? schedulerMeta : null;
       insert.run(`t-${i}`, `c-${i}`, meta, i, 1_000 + i);
     }
@@ -243,7 +257,6 @@ describe('message persistence clear boundary', () => {
     const second = await purgeRewoundSchedulerPrompts(100, first.cursor!);
     expect(second).toEqual({ deleted: 2, sessionIds: ['s1'], cursor: null });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: total - 2 });
-    // A page filled to `limit` re-reads the same window before moving on.
     for (let i = 0; i < 3; i += 1) insert.run(`s-${i}`, `sc-${i}`, schedulerMeta, 2_000 + i, 3_000 + i);
     await expect(purgeRewoundSchedulerPrompts(2, 2_000)).resolves.toEqual({ deleted: 2, sessionIds: ['s1'], cursor: 2_000 });
     await expect(purgeRewoundSchedulerPrompts(2, 2_000)).resolves.toEqual({ deleted: 1, sessionIds: ['s1'], cursor: null });

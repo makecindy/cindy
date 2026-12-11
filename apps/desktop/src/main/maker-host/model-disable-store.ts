@@ -1,19 +1,4 @@
-/**
- * model-disable-store —— 「模型 / 供应商停用」override 的持久化(main 侧唯一真源)。
- *
- * File: <userData>/model-disable-prefs.json
- *
- * 形态:{ disabledModels: { "<providerId>:<modelId>": true }, disabledProviders: { "<providerId>": true } }
- * - 只存「显式停用」的条目(值恒 true);缺席 = 启用 —— 系统默认全启用,规则 20:
- *   只记 override 不快照默认,新增模型 / 供应商天然跟随「默认启用」。
- * - 恢复启用 = 删除对应条目(不是写 false),与「恢复默认」语义一致。
- * - 为什么在 main 而不是 renderer localStorage(对比 modelVisibilityPrefs):停用是
- *   **准入**判定,MCP create_worker / IM hook / scheduler 都跑在 main、且可能在
- *   renderer 窗口不存在时执行,准入真源必须 main 可靠可读。renderer 经
- *   PROVIDER_LIST 的 ProviderView 标志位(suspended / model.disabled)消费,不另存副本。
- * - 与「显示 / 隐藏」(modelVisibilityPrefs)是两根正交的轴,语义见
- *   @cindy/model-providers 的 disableOverrides.ts 头注。
- */
+import path from 'node:path';
 
 import {
   isModelDisabled,
@@ -24,12 +9,12 @@ import {
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
+import { inspectSettingsJson, isSettingsRecord } from './inspect-settings-json.js';
 
 const log = desktopMakerLogger.child('model-disable-store');
 
 const providerDisableListeners = new Set<(providerId: string) => void>();
 
-/** Notify account services after the authoritative provider override is persisted. */
 export function onProviderDisableChange(listener: (providerId: string) => void): () => void {
   providerDisableListeners.add(listener);
   return () => { providerDisableListeners.delete(listener); };
@@ -48,25 +33,13 @@ function notifyProviderDisableChange(providerId: string): void {
 interface ModelAccessPrefs {
   disabledModels: Record<string, true>;
   disabledProviders: Record<string, true>;
+  hiddenProviders: Record<string, true>;
 }
 
-const DEFAULTS: ModelAccessPrefs = { disabledModels: {}, disabledProviders: {} };
+const DEFAULTS: ModelAccessPrefs = { disabledModels: {}, disabledProviders: {}, hiddenProviders: {} };
 
-/**
- * 单 section 条目总量硬上限(深防线,PR #744 review):正常路径已有 IPC 边界的尺寸 +
- * 目录成员双重校验,这里兜的是「绕过 IPC 直改文件 / 未来新增写入口漏校验」——超限的
- * 新增写入被丢弃并告警,防止这份同步读写的 JSON 无界膨胀拖死 main。上限取目录现实
- * 规模(数百)的一个数量级以上,正常用户永远碰不到。
- */
 const MAX_ENTRIES_PER_SECTION = 4096;
 
-/**
- * 只收 value === true 的字符串 key 条目;其它形态(false / 非布尔 / 空 key)一律丢弃 =
- * 启用。有效条目同样受 MAX_ENTRIES_PER_SECTION 截断:写入路径的上限挡不住「直接
- * 手改 / 恶意进程灌大文件」,读入不截断的话超大 map 会被完整持有并在下次 writePatch
- * 原样重写放大(PR #744 review 第八轮)。超限部分按遍历序丢弃(= 视为启用,恢复
- * 默认方向,无副作用)。
- */
 function sanitizeSection(raw: unknown): Record<string, true> {
   const out: Record<string, true> = {};
   if (raw && typeof raw === 'object') {
@@ -87,10 +60,11 @@ function sanitizeSection(raw: unknown): Record<string, true> {
 }
 
 function normalize(raw: unknown): ModelAccessPrefs {
-  if (!raw || typeof raw !== 'object') return { disabledModels: {}, disabledProviders: {} };
+  if (!raw || typeof raw !== 'object') return { disabledModels: {}, disabledProviders: {}, hiddenProviders: {} };
   return {
     disabledModels: sanitizeSection((raw as { disabledModels?: unknown }).disabledModels),
     disabledProviders: sanitizeSection((raw as { disabledProviders?: unknown }).disabledProviders),
+    hiddenProviders: sanitizeSection((raw as { hiddenProviders?: unknown }).hiddenProviders),
   };
 }
 
@@ -102,14 +76,54 @@ const store = createOverrideSettingsFile<ModelAccessPrefs>({
   label: 'model-disable',
 });
 
-/** 当前停用 override 快照(注入 provider-service → buildRegistry)。 */
+export function inspectModelDisableOverrides(ownerRoot: string) {
+  return inspectSettingsJson(path.join(ownerRoot, 'model-disable-prefs.json'), (raw) => {
+    for (const key of ['disabledModels', 'disabledProviders']) {
+      const section = raw[key];
+      if (section === undefined) continue;
+      if (!isSettingsRecord(section) || Object.keys(section).length > MAX_ENTRIES_PER_SECTION ||
+        Object.entries(section).some(([id, value]) => !id || value !== true)) throw new Error('invalid disable overrides');
+    }
+    const value = normalize(raw);
+    for (const key of ['disabledModels', 'disabledProviders'] as const) {
+      if (isSettingsRecord(raw[key]) && Object.keys(raw[key]).length !== Object.keys(value[key]).length) throw new Error('unrepresentable disable key');
+    }
+    return value;
+  });
+}
+
 export function readModelDisableOverrides(): ModelDisableOverrides {
-  // 隐藏配置层级的文件也是正式契约:mtime 守卫让「直接手改文件」在下一次读取生效。
   store.invalidateIfChanged();
   return store.read();
 }
 
-/** 写/清一批 (供应商, 模型) 的停用标记。disabled=false 即删除条目(恢复启用 = 删 override)。 */
+export function copyProviderDisableOverrides(
+  sourceId: string,
+  targetId: string,
+  remappedModel?: { source: string; target: string },
+): void {
+  if (!sourceId || !targetId || sourceId === targetId) return;
+  store.invalidateIfChanged();
+  const current = store.read();
+  const disabledModels = { ...current.disabledModels };
+  const disabledProviders = { ...current.disabledProviders };
+  const prefix = `${sourceId}:`;
+  for (const key of Object.keys(current.disabledModels)) {
+    if (!key.startsWith(prefix)) continue;
+    const modelId = key.slice(prefix.length);
+    const targetModelId = modelId === remappedModel?.source ? remappedModel.target : modelId;
+    disabledModels[modelDisableKey(targetId, targetModelId)] = true;
+  }
+  if (current.disabledProviders[sourceId]) disabledProviders[targetId] = true;
+  const hiddenProviders = { ...current.hiddenProviders };
+  if (current.hiddenProviders[sourceId]) hiddenProviders[targetId] = true;
+  if (Object.keys(disabledModels).length > MAX_ENTRIES_PER_SECTION
+    || Object.keys(disabledProviders).length > MAX_ENTRIES_PER_SECTION
+    || Object.keys(hiddenProviders).length > MAX_ENTRIES_PER_SECTION)
+    throw new Error('Too many model access overrides');
+  store.writePatch({ disabledModels, disabledProviders, hiddenProviders });
+}
+
 export function setModelsDisabled(
   providerId: string,
   modelIds: readonly string[],
@@ -150,10 +164,6 @@ export function setModelsDisabled(
   log.info('model access override written', { providerId, count: modelIds.length, disabled });
 }
 
-/**
- * 将旧版媒体裸 ID 的停用项迁移到当前唯一的 namespaced modelId。迁移幂等且只在
- * 唯一匹配时落盘，避免同 basename 多模型时把用户选择错误套到另一条路由。
- */
 export function migrateLegacyNamespacedModelDisableOverrides(
   providerId: string,
   modelIds: readonly string[],
@@ -182,10 +192,8 @@ export function migrateLegacyNamespacedModelDisableOverrides(
   log.info('legacy namespaced model disable overrides migrated', { providerId, migrated });
 }
 
-/** 测试专用:纯函数导出(normalize 坏形态清洗;读写链路由 providerHandlers 测试覆盖)。 */
 export const __testing = { normalize };
 
-/** 写/清供应商级停用标记。disabled=false 即删除条目。 */
 export function setProviderDisabled(providerId: string, disabled: boolean): void {
   if (!providerId) return;
   store.invalidateIfChanged();
@@ -209,12 +217,28 @@ export function setProviderDisabled(providerId: string, disabled: boolean): void
   notifyProviderDisableChange(providerId);
 }
 
-/**
- * 事务式清理:同步清掉该供应商全部 override 并返回恢复函数(把清理前的条目原样
- * 写回)。自定义供应商删除事务用 —— 清理进事务、失败可恢复,而不是删除成功后的
- * best-effort(清理失败会让同 id 重建复活旧停用状态,PR #744 review 第二十轮)。
- * 清理自身抛错 = 事务未产生破坏,由调用方中止删除。
- */
+export function setProviderHidden(providerId: string, hidden: boolean): void {
+  if (!providerId) return;
+  store.invalidateIfChanged();
+  const hiddenProviders = { ...store.read().hiddenProviders };
+  if (hidden && hiddenProviders[providerId] !== true) {
+    if (Object.keys(hiddenProviders).length >= MAX_ENTRIES_PER_SECTION) {
+      log.warn('provider hidden entry dropped: section at hard cap', {
+        providerId,
+        cap: MAX_ENTRIES_PER_SECTION,
+      });
+      return;
+    }
+    hiddenProviders[providerId] = true;
+  } else if (!hidden && providerId in hiddenProviders) {
+    delete hiddenProviders[providerId];
+  } else {
+    return;
+  }
+  store.writePatch({ hiddenProviders });
+  log.info('provider picker visibility override written', { providerId, hidden });
+}
+
 export function stageProviderDisableOverridesClear(providerId: string): () => boolean {
   if (!providerId) return () => true;
   store.invalidateIfChanged();
@@ -224,10 +248,13 @@ export function stageProviderDisableOverridesClear(providerId: string): () => bo
   const modelIds = Object.keys(current.disabledModels)
     .filter((key) => key.startsWith(prefix))
     .map((key) => key.slice(prefix.length));
-  if (!hadProviderEntry && modelIds.length === 0) return () => true;
+  const hadHiddenEntry = current.hiddenProviders[providerId] === true;
+  if (!hadProviderEntry && !hadHiddenEntry && modelIds.length === 0) return () => true;
   clearProviderDisableOverrides(providerId);
+  if (hadHiddenEntry) setProviderHidden(providerId, false);
   return () => {
     try {
+      if (hadHiddenEntry) setProviderHidden(providerId, true);
       if (hadProviderEntry) setProviderDisabled(providerId, true);
       if (modelIds.length > 0) setModelsDisabled(providerId, modelIds, true);
       return true;
@@ -241,10 +268,6 @@ export function stageProviderDisableOverridesClear(providerId: string): () => bo
   };
 }
 
-/**
- * 清掉某供应商名下的**全部** override(供应商级 + 该来源全部逐模型条目)。
- * 幂等;无条目即 no-op。事务式消费方走 stageProviderDisableOverridesClear。
- */
 export function clearProviderDisableOverrides(providerId: string): void {
   if (!providerId) return;
   store.invalidateIfChanged();
@@ -269,5 +292,5 @@ export function clearProviderDisableOverrides(providerId: string): void {
   if (current.disabledProviders[providerId]) notifyProviderDisableChange(providerId);
 }
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const modelDisablePortableSettings = portableOverrideSettings(store);
+export function getHostModelAccessStore() { return store; }

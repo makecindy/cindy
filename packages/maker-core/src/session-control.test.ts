@@ -111,8 +111,6 @@ function waitForSessionEvent(session: Session, type: AgentEvent['type']): Promis
 }
 
 describe('Session graceful-stop control state', () => {
-  // #7259: pre-dispatch snapshots need the reservation's cancellation signal.
-  // Unit tier; a suspended acceptance hook exposes the missing cancellation.
   it('aborts acceptance preparation and never dispatches after Stop', async () => {
     const stub = createHandle();
     const sendSpy = vi.spyOn(stub.handle, 'send');
@@ -508,7 +506,7 @@ describe('Session graceful-stop control state', () => {
       input: {},
     }));
     await vi.waitFor(() => {
-      expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(1);
+      expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(2);
     });
 
     await expect(session.requestGracefulStop()).resolves.toEqual({
@@ -517,7 +515,6 @@ describe('Session graceful-stop control state', () => {
     });
     expect(stub.requestGracefulStop).not.toHaveBeenCalled();
 
-    // Keep the deliberately hanging interaction promises referenced until the assertion completes.
     expect(pendingInteractions).toHaveLength(2);
   });
 
@@ -683,11 +680,12 @@ describe('Session current-generation terminal observation', () => {
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 1 });
 
     stub.handle.send = vi.fn(async () => {
-      throw new TurnDispatchRejectedError('provider rejected before acceptance');
+      throw new TurnDispatchRejectedError('private upstream details', { diagnostic: 'pi-retry-history-frame-too-large' });
     });
     await expect(session.send('second')).resolves.toEqual({
       accepted: false,
       reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'pi-retry-history-frame-too-large',
     });
     expect(session.getTurnGeneration()).toBe(1);
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 1 });
@@ -1132,8 +1130,6 @@ describe('Session current-generation terminal observation', () => {
       },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // In-flight error after N already observed error is N+1 start-failure.
-    // Leftover fence only applies to terminals attributed to a prior generation.
     expect(session.getObservedCurrentTurnTerminal()).toMatchObject({
       kind: 'error',
       generation: 2,
@@ -1374,4 +1370,72 @@ describe('Session current-generation terminal observation', () => {
     await secondDone;
     expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'done', generation: 2 });
   });
+});
+
+it('releases a throwing reservation observer so the next Session send can start', async () => {
+  const stub = createHandle();
+  const session = createSession(stub);
+  const release = vi.fn();
+  const reserve = vi.fn().mockImplementationOnce(() => { throw new Error('reservation failed'); }).mockReturnValue(release);
+  session.setTurnLifecycleObserver({ onTurnReserved: reserve, beforeProviderStart() {}, onUndispatched() {}, onTerminal() {} });
+  try {
+    await expect(session.send('first')).rejects.toThrow('reservation failed');
+    expect(await session.send('retry')).toEqual({ accepted: true });
+    expect(release).toHaveBeenCalledWith(true);
+  } finally { await session.close(); }
+});
+
+it('gates Session.send on beforeTurn with abort signal across all callers', async () => {
+  const stub = createHandle();
+  const handleSend = vi.spyOn(stub.handle, 'send');
+  const order: string[] = [];
+  let failOnce = true;
+  let releaseWait: (() => void) | null = null;
+  const session = new Session({
+    id: 'session-before-turn-gate',
+    agentKind: 'acp',
+    workDir: '/repo',
+    handle: stub.handle,
+    capabilities: {} as never,
+    logger: createLogger() as never,
+    turnStallMs: 0,
+    beforeTurn: async (_s, signal) => {
+      order.push('beforeTurn');
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('worktree checkout failed');
+      }
+      if (signal) {
+        await new Promise<void>((resolve, reject) => {
+          releaseWait = resolve;
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      }
+    },
+  });
+  try {
+    const onAccepted = vi.fn();
+    await expect(session.send('im-direct-1', { onAccepted })).rejects.toThrow('worktree checkout failed');
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(handleSend).not.toHaveBeenCalled();
+
+    const ac = new AbortController();
+    const cancelled = session.send('im-direct-2', { signal: ac.signal, onAccepted });
+    await Promise.resolve();
+    ac.abort();
+    await expect(cancelled).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(handleSend).not.toHaveBeenCalled();
+
+    const okPromise = session.send('im-direct-3', {
+      onAccepted: () => { order.push('onAccepted'); },
+    });
+    await Promise.resolve();
+    releaseWait!();
+    await expect(okPromise).resolves.toEqual({ accepted: true });
+    expect(order).toEqual(['beforeTurn', 'beforeTurn', 'beforeTurn', 'onAccepted']);
+    expect(handleSend).toHaveBeenCalledTimes(1);
+  } finally {
+    await session.close();
+  }
 });

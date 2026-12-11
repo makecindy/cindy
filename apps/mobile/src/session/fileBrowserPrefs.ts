@@ -1,8 +1,3 @@
-/**
- * 文件浏览的视图/排序偏好,按 workdir 记忆(标题 ⌄ 菜单切换,规则:配置的
- * 用户 override 与默认值分离——未显式改过的 workdir 始终跟随系统默认)。
- * 内存 Map 同步读 + AsyncStorage 异步持久化,模式对齐 composerDraftStore。
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { FileBrowserSortMode, FileBrowserViewMode } from '@/session/fileBrowserGrid';

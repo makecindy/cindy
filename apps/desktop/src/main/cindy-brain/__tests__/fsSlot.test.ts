@@ -1,8 +1,5 @@
-/**
- * fsSlot 单测:资格审 / 路径纪律 / data 三件套往返 / workdir 权限三档与
- * 确认记忆 / save 票据透传 / 远程工作区拒绝。全部走注入 deps + os.tmpdir
- * 临时目录(规则 23:凭证与生成物不落仓库工作区),零 Electron。
- */
+import { GhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
+import { PluginRetirement } from '../pluginRetirement.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -40,13 +37,9 @@ interface HarnessOverrides {
   saveWrite?: FsSlotDeps['writeSaveDeposit'];
   callSessionId?: string | null;
   callGhostId?: string;
-  /** 脚本通道条目的落盘根(schedule.workingDir);undefined = 会话调用不带。 */
   callScriptWorkdir?: string | null;
-  /** 脚本声明的唯一可写相对路径(out_file);非 null 时只放行该路径。 */
   callScriptWritePath?: string | null;
-  /** 条目通道;缺省按 callSessionId 推导(null ⇒ script,否则 session)。 */
   callChannel?: 'session' | 'script';
-  /** 严格在途查询结果:false = 模拟已交卷/已清扫(返回 null)。缺省 true。 */
   inFlight?: boolean | (() => boolean);
 }
 
@@ -95,7 +88,6 @@ function deferredSignal() {
   return { promise, resolve };
 }
 
-/** Real Session authority with an in-memory provider, so the production resolver is exercised. */
 function makeLiveSession(workDir: string, permissionMode: 'auto' | 'ask' | 'bypassPermissions') {
   let planMode: boolean | null = false;
   let close!: () => void;
@@ -125,7 +117,6 @@ describe('workdirWriteVerdict(权限映射表)', () => {
     expect(workdirWriteVerdict('default', false)).toBe('confirm');
     expect(workdirWriteVerdict('plan', false)).toBe('deny');
     expect(workdirWriteVerdict('future-unknown-mode', false)).toBe('confirm');
-    // plan 开关正交:任何模式下开着都拒。
     expect(workdirWriteVerdict('bypassPermissions', true)).toBe('deny');
   });
 });
@@ -145,7 +136,6 @@ describe('validateFsRelPath(路径纪律)', () => {
     expect(validateFsRelPath(`a/${'x'.repeat(300)}.txt`)).not.toBeNull();
     expect(validateFsRelPath('')).not.toBeNull();
     expect(validateFsRelPath(undefined)).not.toBeNull();
-    // 尾点段(Windows 静默剥尾点,回执名与真身不一致)与深链(配额扫描攻击向量)拒。
     expect(validateFsRelPath('report./a.txt')).not.toBeNull();
     expect(validateFsRelPath('a.txt.')).not.toBeNull();
     expect(validateFsRelPath(Array.from({ length: 17 }, (_v, i) => `d${i}`).join('/'))).not.toBeNull();
@@ -170,14 +160,123 @@ describe('GhostFsSlot', () => {
     await fs.promises.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  // §21 unit: existing workdir tests require a live Agent call. A fresh Host
-  // picker reference instead enables autonomous IO, but never a different
-  // plugin, revoked group, stale inode or escaped symlink. The production slot
-  // and shared file-browser core perform the actual operations.
+  it.each(['before-write', 'accepted-write'] as const)('retirement drains real data fs at %s without reviving the old caller', async point => {
+    const { deps } = makeHarness(dataRoot);
+    const reached = deferredSignal(), release = deferredSignal();
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit(GHOST_ID);
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
+    const originalMkdir = fs.promises.mkdir, originalWrite = fs.promises.writeFile;
+    const target = path.join(dataRoot, GHOST_ID, 'record.txt');
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+      if (String(args[0]) === target && point === 'accepted-write') { reached.resolve(); await release.promise; }
+      return originalWrite(...args);
+    });
+    vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+      const result = await originalMkdir(...args);
+      if (String(args[0]) === path.dirname(target) && point === 'before-write') { reached.resolve(); await release.promise; }
+      return result;
+    });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'record.txt', content: 'anonymous' });
+    await reached.promise;
+    const retired = gate.retire(GHOST_ID);
+    expect(gate.admit(GHOST_ID)).not.toBeNull();
+    expect(slot.hasInFlightRequests(GHOST_ID)).toBe(true);
+    release.resolve();
+    expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    await retired;
+    expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
+    if (point === 'before-write') { expect(write).not.toHaveBeenCalled(); expect(fs.existsSync(target)).toBe(false); }
+    else expect(await fs.promises.readFile(target, 'utf8')).toBe('anonymous');
+    expect(await slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'new.txt', content: 'new epoch' })).toMatchObject({ ok: true });
+  });
+
+  it.each(['session-ask', 'session-auto', 'realpath-ask', 'realpath-auto', 'lstat-ask', 'lstat-auto',
+    'review-allow', 'review-block', 'review-ask', 'review-reject'] as const)(
+    'retirement before confirmation at %s prevents late prompts and drains the request', async point => {
+      const reached = deferredSignal(), release = deferredSignal();
+      const pause = async () => { reached.resolve(); await release.promise; };
+      const reviewAction = vi.fn(async () => {
+        if (point.startsWith('review-')) await pause();
+        if (point === 'review-reject') throw new Error('review unavailable');
+        return { verdict: point === 'review-allow' ? 'allow' as const : point === 'review-block' ? 'block' as const : 'ask' as const };
+      });
+      const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir,
+        permissionMode: point.endsWith('-ask') && !point.startsWith('review-') ? 'ask' : 'auto',
+        planModeEnabled: false, remoteHostId: null, reviewAction } });
+      const broadcast = vi.fn();
+      const bridge = new GhostGrantConfirmBridge({ broadcast });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+        invalidate: id => bridge.invalidate(id), revoke: async () => {} });
+      const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
+        getSessionSnapshot: async (...args) => {
+          if (point.startsWith('session-')) await pause();
+          return deps.getSessionSnapshot(...args);
+        },
+        requestWriteConfirm: (id, payload) => {
+          const result = bridge.request(id, payload);
+          bridge.resolve(bridge.pendingSnapshots()[0]!.request.requestId, { confirmed: true });
+          return result;
+        } });
+      const realpath = fs.promises.realpath, lstat = fs.promises.lstat;
+      const target = path.join(await realpath(workdir), 'late.txt');
+      await fs.promises.writeFile(target, 'unchanged');
+      if (point.startsWith('realpath-')) vi.spyOn(fs.promises, 'realpath').mockImplementation(async (...args) => {
+        if (String(args[0]) === workdir) await pause();
+        return realpath(...args);
+      });
+      if (point.startsWith('lstat-')) vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+        if (String(args[0]) === target) await pause();
+        return lstat(...args);
+      });
+      const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'late.txt', content: 'stale' });
+      await reached.promise;
+      const retired = gate.retire(GHOST_ID);
+      release.resolve();
+      expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+      await retired;
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(reviewAction).toHaveBeenCalledTimes(point.startsWith('review-') ? 1 : 0);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('unchanged');
+      expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
+      expect(gate.admit(GHOST_ID)).toBeNull();
+    });
+
+  it('instance invalidation drains a real pending write grant without recording a user denial', async () => {
+    const asked = deferredSignal();
+    const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());
+    const bridge = new GhostGrantConfirmBridge({ broadcast });
+    const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null } });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate: id => bridge.invalidate(id), revoke: async () => {} });
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
+      requestWriteConfirm: (id, payload) => bridge.request(id, payload) });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
+    await asked.promise;
+    const requestId = bridge.pendingSnapshots()[0]!.request.requestId;
+    await gate.retire(GHOST_ID);
+    expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    expect(bridge.resolve(requestId, { confirmed: true })).toBe(false);
+    expect(broadcast.mock.calls.at(-1)?.[1]).not.toHaveProperty('resolvedAs');
+    expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
+  });
+
+  it('does not write from an old workdir confirmation after retirement', async () => {
+    const asked = deferredSignal(), answer = deferredSignal();
+    const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+      confirm: async () => { asked.resolve(); await answer.promise; return { confirmed: true }; } });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit(GHOST_ID);
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
+    await asked.promise; const retired = gate.retire(GHOST_ID); answer.resolve();
+    expect(await pending).toMatchObject({ ok: false }); await retired;
+    expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
+  });
+
   it('亲选引用可自主读写列删监听，撤权与根替换立即失效', async () => {
     const ghost = makeGhost(false);
     ghost.manifest.agent = { hostTools: ['files'] };
-    ghost.approvedHostToolGroups = ['files'];
     const stat = await fs.promises.stat(workdir, { bigint: true });
     const directory = { ref: 'picked', path: await fs.promises.realpath(workdir), dev: stat.dev.toString(), ino: stat.ino.toString() };
     const { deps } = makeHarness(dataRoot);
@@ -203,11 +302,11 @@ describe('GhostFsSlot', () => {
     expect(fs.existsSync(path.join(outside, 'secret.txt'))).toBe(false);
     expect(await slot.handleFsRequest('other', { root: 'picked', directoryRef: 'picked', op: 'list' })).toMatchObject({ ok: false });
     expect(await call('delete', { path: 'folder/a.txt' })).toMatchObject({ ok: true, existed: true });
-    ghost.approvedHostToolGroups = [];
+    ghost.enabled = false;
     notify({ path: 'folder/b.txt', type: 'create' });
     expect(await call('changes', { watchId: watch.watchId })).toMatchObject({ ok: false });
     expect(release).toHaveBeenCalledOnce();
-    ghost.approvedHostToolGroups = ['files'];
+    ghost.enabled = true;
     await fs.promises.rename(workdir, `${workdir}-previous`);
     await fs.promises.mkdir(workdir);
     expect(await call('write', { path: 'new.txt', content: 'never' })).toMatchObject({ ok: false });
@@ -215,8 +314,6 @@ describe('GhostFsSlot', () => {
     slot.disposeAll();
   });
 
-  // §21: the additional MCP surface must use a real task snapshot rather than
-  // borrow a plugin picker reference, and must retain the live Plan boundary.
   it('同一文件服务读取真实任务目录，并拒绝计划模式写入或借用插件目录引用', async () => {
     const session = { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null };
     const { slot, deps } = makeHarness(dataRoot, { session });
@@ -460,7 +557,6 @@ describe('GhostFsSlot', () => {
       type: 'fs-request', op: 'write', root: 'data', path: 'reports/result.json', content: '{"n":1}',
     });
     expect(w).toMatchObject({ ok: true, op: 'write', path: 'reports/result.json', bytes: 7 });
-    // 字节真身落在 <dataRoot>/<ghostId>/ 下
     const onDisk = await fs.promises.readFile(path.join(dataRoot, GHOST_ID, 'reports', 'result.json'), 'utf8');
     expect(onDisk).toBe('{"n":1}');
 
@@ -486,10 +582,8 @@ describe('GhostFsSlot', () => {
       type: 'fs-request', op: 'delete', root: 'data', path: 'bin/blob.bin',
     });
     expect(d).toMatchObject({ ok: true, op: 'delete', existed: true });
-    // 空目录剪枝:bin/ 独占目录随最后一个文件删除被回收(reports/ 仍有文件,保留)。
     expect(fs.existsSync(path.join(dataRoot, GHOST_ID, 'bin'))).toBe(false);
     expect(fs.existsSync(path.join(dataRoot, GHOST_ID, 'reports'))).toBe(true);
-    // 幂等:再删同名回 existed:false,不报错。
     const d2 = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'delete', root: 'data', path: 'bin/blob.bin',
     });
@@ -518,7 +612,6 @@ describe('GhostFsSlot', () => {
     expect(l).toMatchObject({ ok: true, entries: [] });
   });
 
-  // Integration: the task plugin must distinguish a fresh ledger from unreadable storage.
   it('data:missing ledger returns NOT_FOUND but permission errors never indicate an empty ledger', async () => {
     const { slot } = makeHarness(dataRoot);
     const request = { type: 'fs-request', op: 'read', root: 'data', path: 'ledger/r000000.json' };
@@ -539,7 +632,6 @@ describe('GhostFsSlot', () => {
     } finally { lstat.mockRestore(); }
   });
 
-  // Unit: a file may disappear after lstat; only ENOENT permits ledger initialization.
   it.each(['ENOENT', 'EACCES', 'EIO'])('data:readFile %s preserves the missing-versus-unreadable distinction', async code => {
     const { slot } = makeHarness(dataRoot);
     const request = { type: 'fs-request', op: 'read', root: 'data', path: 'ledger.json' };
@@ -565,8 +657,6 @@ describe('GhostFsSlot', () => {
     expect((r as { message: string }).message).toContain('超限');
   });
 
-  // Unit: allowing a page tool must not allow its workdir write. Existing cases
-  // had no page grant; minimum input is one remembered page call then a denied write.
   it('still confirms workdir writes after the page tool was allowed for the task', async () => {
     const grant = { sessionId: 'sess-1', serverId: 'plugin-test', tool: 'write', revision: 'one', clearedAt: null };
     const owner = {}; pagePermissionGrants.allow(owner, grant);
@@ -606,13 +696,11 @@ describe('GhostFsSlot', () => {
     });
     expect(w1).toMatchObject({ ok: true });
     expect(confirmCalls).toHaveLength(1);
-    // 同目录第二笔:免弹。
     const w2 = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'docs/b.md', content: 'b', callId: 'call-1',
     });
     expect(w2).toMatchObject({ ok: true });
     expect(confirmCalls).toHaveLength(1);
-    // 换目录:再弹;用户拒 → 不写盘。
     allow = false;
     const w3 = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'other/c.md', content: 'c', callId: 'call-1',
@@ -620,7 +708,6 @@ describe('GhostFsSlot', () => {
     expect(w3).toMatchObject({ ok: false });
     expect(confirmCalls).toHaveLength(2);
     expect(fs.existsSync(path.join(workdir, 'other', 'c.md'))).toBe(false);
-    // 会话清理后记忆失效:同 docs/ 目录重新弹。
     allow = true;
     slot.cleanupForSession('sess-1');
     const w4 = await slot.handleFsRequest(GHOST_ID, {
@@ -779,8 +866,6 @@ describe('GhostFsSlot', () => {
     }
   });
 
-  // 测试价值：第21项经真实 fs-request 读取、列举、删除已授权工作目录。
-  // 原覆盖只验证拒绝三种操作；最小输入为在途 call-1 与一个普通文件，tier=unit。
   it('workdir:read/list/delete 共用已授权工作目录，列表不暴露隐藏文件与链接', async () => {
     await fs.promises.writeFile(path.join(workdir, 'x.md'), 'hello');
     await fs.promises.writeFile(path.join(workdir, '.env'), 'private');
@@ -828,36 +913,41 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, request)).toMatchObject({ ok: false });
   });
 
-  it.each(['allow', 'block', 'ask'] as const)('workdir:Auto 删除遵循当前宿主审核的 %s 裁决', async verdict => {
+  it.each(['auto', 'ask', 'bypassPermissions'] as const)('workdir:%s 删除不追加插件侧审核或确认', async permissionMode => {
     await fs.promises.writeFile(path.join(workdir, 'x.md'), 'hello');
-    const reviewAction = vi.fn(async () => ({ verdict }));
+    const reviewAction = vi.fn(async () => ({ verdict: 'block' as const }));
     const { slot, confirmCalls } = makeHarness(dataRoot, {
-      session: { workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null, reviewAction },
+      session: { workingDir: workdir, permissionMode, planModeEnabled: false, remoteHostId: null, reviewAction },
+      confirm: async () => ({ confirmed: false }),
     });
     expect(await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', root: 'workdir', op: 'delete', path: 'x.md', callId: 'call-1',
-    })).toMatchObject({ ok: verdict !== 'block' });
-    expect(fs.existsSync(path.join(workdir, 'x.md'))).toBe(verdict === 'block');
-    expect(reviewAction).toHaveBeenCalledOnce();
-    expect(confirmCalls).toHaveLength(verdict === 'ask' ? 1 : 0);
+    })).toMatchObject({ ok: true });
+    expect(fs.existsSync(path.join(workdir, 'x.md'))).toBe(false);
+    expect(reviewAction).not.toHaveBeenCalled();
+    expect(confirmCalls).toHaveLength(0);
   });
 
-  it('workdir:删除确认明确标识删除且不沿用写入记忆，确认期间交卷不执行', async () => {
-    await fs.promises.writeFile(path.join(workdir, 'x.md'), 'hello');
+  it('workdir:删除前的实际 IO 期间交卷仍不执行，也不请求二次确认', async () => {
+    const target = path.join(await fs.promises.realpath(workdir), 'x.md');
+    await fs.promises.writeFile(target, 'hello');
     let live = true;
     const { slot, deps } = makeHarness(dataRoot, {
       inFlight: () => live,
       session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
     });
-    deps.requestWriteConfirm = vi.fn(async (_sessionId, payload) => {
-      expect(payload.lane).toBe('fs_delete');
-      live = false;
-      return { confirmed: true as const };
+    const lstat = fs.promises.lstat;
+    let reads = 0;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const stat = await lstat(...args);
+      if (args[0] === target && ++reads === 2) live = false;
+      return stat;
     });
+    deps.requestWriteConfirm = vi.fn(async () => ({ confirmed: false as const, reason: 'cancelled' as const }));
     expect(await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'delete', root: 'workdir', path: 'x.md', callId: 'call-1',
     })).toMatchObject({ ok: false });
-    expect(deps.requestWriteConfirm).toHaveBeenCalledOnce();
+    expect(deps.requestWriteConfirm).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(workdir, 'x.md'))).toBe(true);
   });
 
@@ -875,8 +965,8 @@ describe('GhostFsSlot', () => {
     expect(await fs.promises.readFile(path.join(outside, 'x.md'), 'utf8')).toBe('private');
   });
 
-  it('workdir:监听通过游标续读，拒绝他插件，交卷立即释放宿主 watcher', async () => {
-    const { slot, deps } = makeHarness(dataRoot, {
+  it.each(['call-end', 'retired-generation'] as const)('workdir watch survives setup, then closes at %s', async ending => {
+    const { deps } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
     });
     const lifetime = new AbortController();
@@ -884,6 +974,8 @@ describe('GhostFsSlot', () => {
     let changed!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
     deps.getCallSignal = () => lifetime.signal;
     deps.watchDirectory = async (_root, emit) => { changed = emit; return close; };
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
     const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
     expect(started).toMatchObject({ ok: true, op: 'watch', cursor: 0 });
@@ -896,7 +988,12 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: true, op: 'changes', cursor: 1,
       events: [{ sequence: 1, path: 'x.md', type: 'update' }], resetRequired: false });
     expect(await slot.handleFsRequest(GHOST_ID, { ...pull, cursor: 1 })).toMatchObject({ ok: true, events: [] });
-    lifetime.abort();
+    if (ending === 'call-end') lifetime.abort();
+    else {
+      await gate.retire(GHOST_ID);
+      expect(gate.admit(GHOST_ID)).toBeNull();
+      changed({ path: 'stale.md', type: 'update' });
+    }
     expect(close).toHaveBeenCalledOnce();
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: false });
   });
@@ -946,8 +1043,6 @@ describe('GhostFsSlot', () => {
     })).toMatchObject({ ok: false });
   });
 
-  // symlink 逃逸:Windows 上普通用户建 symlink 需要开发者模式,建不出来就跳过
-  //(路径纪律与 realpath 收敛在两端共用同一段代码,POSIX 端覆盖即可)。
   it('workdir:经 symlink 目录逃逸拒', async () => {
     const outside = path.join(tmpRoot, 'outside');
     await fs.promises.mkdir(outside, { recursive: true });
@@ -955,7 +1050,7 @@ describe('GhostFsSlot', () => {
     try {
       await fs.promises.symlink(outside, linkPath, 'dir');
     } catch {
-      return; // 无权限建 symlink(Windows 非开发者模式),跳过
+      return;
     }
     const { slot } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'bypassPermissions', planModeEnabled: false, remoteHostId: null },
@@ -976,7 +1071,6 @@ describe('GhostFsSlot', () => {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'reports/result.json', content: '{"n":1}', callId: 'call-1',
     });
     expect(r).toMatchObject({ ok: true, op: 'write', path: 'reports/result.json' });
-    // 脚本通道无会话可弹确认卡:直写,确认桥零调用。
     expect(confirmCalls).toHaveLength(0);
     expect(await fs.promises.readFile(path.join(workdir, 'reports', 'result.json'), 'utf8')).toBe('{"n":1}');
   });
@@ -991,8 +1085,6 @@ describe('GhostFsSlot', () => {
   });
 
   it('workdir:会话通道的无会话调用(sessionId null)报「无会话上下文」,不冒名脚本通道(review nit)', async () => {
-    // resolveSessionContext 查无时会登记 channel:'session' + sessionId:null——
-    // 照拒,但话术必须保住「无会话上下文」,不能误报「脚本通道」。
     const { slot } = makeHarness(dataRoot, { callSessionId: null, callChannel: 'session' });
     const r = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'x.md', content: 'x', callId: 'call-1',
@@ -1002,8 +1094,6 @@ describe('GhostFsSlot', () => {
   });
 
   it('workdir(脚本通道):已交卷/已清扫的 callId 立即失效(用完即废,review M1)', async () => {
-    // inFlight:false 模拟条目已 settle/回收——即使归属账(宽限窗)里还查得到,
-    // 目录授权也必须在交卷时点失效,不等懒清扫。
     const { slot } = makeHarness(dataRoot, {
       callSessionId: null,
       callScriptWorkdir: workdir,
@@ -1019,12 +1109,10 @@ describe('GhostFsSlot', () => {
 
   it('workdir(脚本通道):越界路径/不存在的根/非绝对根都拒', async () => {
     const { slot } = makeHarness(dataRoot, { callSessionId: null, callScriptWorkdir: workdir });
-    // 越界相对路径:全套路径纪律对脚本通道同样生效。
     expect(await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: '../escape.txt', content: 'x', callId: 'call-1',
     })).toMatchObject({ ok: false });
     expect(fs.existsSync(path.join(tmpRoot, 'escape.txt'))).toBe(false);
-    // 根不存在:fail-closed,不为脚本通道自动 mkdir 根目录。
     const missing = makeHarness(dataRoot, {
       callSessionId: null,
       callScriptWorkdir: path.join(tmpRoot, 'no-such-dir'),
@@ -1034,9 +1122,7 @@ describe('GhostFsSlot', () => {
     });
     expect(rMissing).toMatchObject({ ok: false });
     expect((rMissing as { message: string }).message).toContain('脚本工作目录不存在');
-    // 失败必须无副作用:根目录没有被顺手建出来。
     expect(fs.existsSync(path.join(tmpRoot, 'no-such-dir'))).toBe(false);
-    // 非绝对根:登记侧只应放绝对路径,这里防御性拒。
     const relative = makeHarness(dataRoot, { callSessionId: null, callScriptWorkdir: 'relative/dir' });
     expect(await relative.slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'x.md', content: 'x', callId: 'call-1',
@@ -1062,12 +1148,10 @@ describe('GhostFsSlot', () => {
       callScriptWorkdir: workdir,
       callScriptWritePath: 'reports/result.json',
     });
-    // 声明路径:放行。
     const ok = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'reports/result.json', content: '{}', callId: 'call-1',
     });
     expect(ok).toMatchObject({ ok: true });
-    // 根内其它路径(合法相对路径但未声明):拒——在途插件写不了 src/ 等无关文件。
     const denied = await slot.handleFsRequest(GHOST_ID, {
       type: 'fs-request', op: 'write', root: 'workdir', path: 'src/evil.ts', content: 'x', callId: 'call-1',
     });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 import { createLogger } from '@/lib/logger';
 
@@ -21,16 +21,8 @@ const EMPTY_SNAPSHOT: RsbNativePopupSnapshot = {
   crash: null,
 };
 
-/** Native child views sit above the host DOM regardless of CSS z-index. Use the
- * host's hit test so every full-window preview (including portals outside the
- * chat tree) can cover the native page without destroying its browsing context.
- * Local content and the slot's own full-window ancestors are not occluders. */
 function isCoveredByGlobalOverlay(slot: HTMLElement, x: number, y: number): boolean {
-  // Preview panels have margins and are siblings of their full-window scrim.
-  // Walking only the top hit's ancestors misses the scrim beneath the panel.
   for (const hit of document.elementsFromPoint(x, y)) {
-    // Layers below the slot do not cover it. Also stop for a slot descendant
-    // (e.g. a guest placeholder) or ancestor instead of hiding for background UI.
     if (hit.contains(slot) || slot.contains(hit)) return false;
     let element: Element | null = hit;
     while (element && !element.contains(slot)) {
@@ -58,9 +50,11 @@ export function useNativePopupSurface(
   tabId: string,
   slotRef: RefObject<HTMLDivElement | null>,
   visible: boolean,
+  focusRequest = 0,
 ): UseNativePopupSurfaceResult {
   const [snapshot, setSnapshot] = useState<RsbNativePopupSnapshot>(EMPTY_SNAPSHOT);
   const [closed, setClosed] = useState(false);
+  const consumedFocusRequest = useRef(focusRequest);
 
   useEffect(() => {
     if (!surfaceId || !sessionId) return;
@@ -119,10 +113,10 @@ export function useNativePopupSurface(
           right > left &&
           bottom > top &&
           !isCoveredByGlobalOverlay(slot!, (left + right) / 2, (top + bottom) / 2);
-        // A streaming chat can mutate the host DOM on every frame. Only send
-        // changes in native geometry/visibility, not one IPC per text update.
+        const focus = actuallyVisible && consumedFocusRequest.current !== focusRequest;
+        consumedFocusRequest.current = focusRequest;
         if (
-          lastUpdate?.visible === actuallyVisible &&
+          !focus && lastUpdate?.visible === actuallyVisible &&
           lastUpdate.bounds.x === left && lastUpdate.bounds.y === top &&
           lastUpdate.bounds.width === width && lastUpdate.bounds.height === height
         ) return;
@@ -130,6 +124,7 @@ export function useNativePopupSurface(
           surfaceId,
           bounds: { x: left, y: top, width, height },
           visible: actuallyVisible,
+          ...(focus ? { focus: true } : {}),
         };
         lastUpdate = update;
         void window.electronAPI.rsbNativePopup
@@ -141,9 +136,6 @@ export function useNativePopupSurface(
     if (slot) resizeObserver?.observe(slot);
     const intersectionObserver = slot ? new IntersectionObserver(sync) : null;
     if (slot) intersectionObserver?.observe(slot);
-    // Overlay mount/unmount, retained previews toggling class/style, and closing
-    // animations must all update native visibility, even when the slot does not
-    // resize. Observe only in foreground; activation performs a fresh hit test.
     const overlayObserver = visible ? new MutationObserver(sync) : null;
     overlayObserver?.observe(document.body, {
       childList: true,
@@ -175,7 +167,7 @@ export function useNativePopupSurface(
         })
         .catch(() => undefined);
     };
-  }, [slotRef, surfaceId, visible]);
+  }, [slotRef, surfaceId, visible, focusRequest]);
 
   const command = useCallback(
     (input: RsbNativePopupCommand) => {

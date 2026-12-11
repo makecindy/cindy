@@ -1,19 +1,9 @@
 // @vitest-environment jsdom
-/**
- * useAttachmentsRejections.test.ts
- * ---------------------------------------------------------------------------
- * Regression for the inline attachment-rejection feedback. A non-attachable
- * file (here: a 0-byte empty file) must surface as an inline `rejections`
- * entry (rendered in the composer) rather than a transient top-center toast
- * that users missed.
- *
- * 对标 Codex Desktop 去掉大小 / 数量 / 类型校验后,rejection 的触发源收敛为
- * "文件本身不可用"(fileEmpty / readFailed);这里用空文件触发。
- */
 import { useLayoutEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ghostHostUiApprovalTokens, type InstalledGhost } from '../../shared/ghost';
+import { File as BrowserFile, Blob as BrowserBlob } from 'node:buffer';
+import { type InstalledGhost } from '../../shared/ghost';
 
 const toastWarning = vi.hoisted(() => vi.fn());
 const stageChatAttachment = vi.hoisted(() => vi.fn());
@@ -23,7 +13,6 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => p
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
-  // Echo the key + interpolate name/reason so the assertions stay readable.
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars ? `${key}:${JSON.stringify(vars)}` : key,
@@ -39,16 +28,18 @@ import {
   clearDraft,
   discardDraft,
   getDraft,
+  moveDraftToSession,
+  saveDraft,
   setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
+import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 
-/** Build a minimal FileList-like object addFiles can iterate. */
 function fileListOf(files: Array<{ name: string; size: number }>): FileList {
-  const arr = files.map((f) => ({ name: f.name, size: f.size })) as unknown as File[];
+  const arr = files.map((f) => new BrowserFile([new Uint8Array(f.size)], f.name)) as unknown as File[];
   return Object.assign(arr, { item: (i: number) => arr[i] }) as unknown as FileList;
 }
 
@@ -73,7 +64,7 @@ function enableAttachmentProvider(extensions = ['.pdf']) {
           { id: 'parse', title: 'Parse attachment', position: 'composer.attachment', tool: 'parse', accept: { extensions } },
         ] },
       } } };
-  ghost.approvedHostUi = ghostHostUiApprovalTokens(ghost.manifest); plugins.ghosts = [ghost];
+  plugins.ghosts = [ghost];
 }
 
 beforeEach(() => {
@@ -99,9 +90,24 @@ afterEach(() => {
 });
 
 describe('useAttachments inline rejections', () => {
-  // B, unit: the real add/drop hook must keep the user's file while processing,
-  // append text through the same draft and discard late output after removal.
-  // Existing read/cache failures do not exercise plugin processing.
+  it('shows a MCP App attachment in the mounted composer without replacing text', () => {
+    const sessionId = 'mcp-app-mounted-composer';
+    const text = { type: 'doc' as const, content: [{ type: 'paragraph' as const, content: [{ type: 'text' as const, text: 'keep this draft' }] }] };
+    saveDraft(sessionId, { text, attachments: [], quotes: [], browserComments: [] });
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    const added = {
+      id: 'mcp-app-attachment', name: 'sample.txt', path: '/cache/sample.txt', ext: '.txt',
+      size: 12, category: 'text' as const, mimeType: 'text/plain',
+    };
+
+    act(() => appendMcpAppComposerAttachment(sessionId, added));
+
+    expect(result.current.attachments).toEqual([added]);
+    expect(getDraft(sessionId)?.text).toEqual(text);
+    unmount();
+    clearDraft(sessionId);
+  });
+
   it('keeps the original attachment during processing and applies the result to its own draft', async () => {
     enableAttachmentProvider();
     const pending = deferred<unknown>(); plugins.call.mockReturnValue(pending.promise);
@@ -109,15 +115,116 @@ describe('useAttachments inline rejections', () => {
     await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
     expect(result.current.attachments.map(file => file.name)).toEqual(['input.pdf']);
     expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action',
-      input: { attachment: { name: 'input.pdf', uri: '/tmp/input.pdf', size: 5, mimeType: 'application/pdf' } } }));
+      input: { attachment: { name: 'input.pdf', bytes: new Uint8Array(5), size: 5, mimeType: 'application/pdf' } } }));
     await act(async () => pending.resolve({ handled: true, text: 'Extracted text' }));
     expect(JSON.stringify(getDraft('plugin-attachment')?.text)).toContain('Extracted text');
     expect(result.current.attachments).toEqual([]);
     act(() => discardDraft('plugin-attachment'));
   });
-  // Unit, #9987: addFiles must adopt a valid result across an unrelated roster
-  // broadcast. Removal/revocation coverage does not rebuild the provider entry;
-  // the minimal failure is a cloned roster while its tool call is pending.
+  it.each(['without pre-upload', 'with pre-upload'] as const)('applies an in-flight plugin result after switching devices %s', async preUpload => {
+    enableAttachmentProvider();
+    const pending = deferred<unknown>(); plugins.call.mockReturnValue(pending.promise);
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: 'plugin-device-A' } },
+    );
+    await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
+    expect(getDraft('plugin-device-A')?.attachments.map(file => file.name)).toEqual(['input.pdf']);
+    act(() => {
+      if (preUpload === 'with pre-upload') {
+        const draft = getDraft('plugin-device-A')!;
+        saveDraft('plugin-device-A', { ...draft, attachments: draft.attachments.map(file => ({
+          ...file,
+          remoteTargetDeviceId: 'previous-device',
+          remoteStagedPath: '/remote/input.pdf',
+          remoteMaterializedSourcePath: file.path,
+        })) }, { silent: true });
+      }
+      moveDraftToSession('plugin-device-A', 'plugin-device-B', {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Typed before switching' }] }],
+      });
+      rerender({ key: 'plugin-device-B' });
+    });
+    const moved = result.current.attachments[0];
+    expect(moved?.name).toBe('input.pdf');
+    expect(moved).not.toHaveProperty('remoteTargetDeviceId');
+    expect(moved).not.toHaveProperty('remoteStagedPath');
+    await act(async () => pending.resolve({ handled: true, text: 'Extracted text', files: [
+      { name: 'result.txt', path: '/cache/result.txt.bin', size: 1, mimeType: 'text/plain' },
+    ] }));
+    expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action' }));
+    expect(JSON.stringify(getDraft('plugin-device-B')?.text)).toContain('Typed before switching');
+    expect(JSON.stringify(getDraft('plugin-device-B')?.text)).toContain('Extracted text');
+    expect(getDraft('plugin-device-B')?.attachments.map(file => file.name)).toEqual(['result.txt']);
+    unmount();
+    clearDraft('plugin-device-A');
+    clearDraft('plugin-device-B');
+  });
+  it('cancels an in-flight plugin request when the file leaves the moved draft', async () => {
+    enableAttachmentProvider();
+    const pending = deferred<unknown>();
+    plugins.call.mockImplementation((_session, input) => input.op === 'plugin-action' ? pending.promise : Promise.resolve({}));
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: 'plugin-move-remove-A' } },
+    );
+    await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
+    act(() => {
+      moveDraftToSession('plugin-move-remove-A', 'plugin-move-remove-B', null);
+      rerender({ key: 'plugin-move-remove-B' });
+    });
+    expect(plugins.call).not.toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
+    act(() => result.current.removeFile(result.current.attachments[0].id));
+    await act(async () => pending.resolve({ handled: true, text: 'Late text' }));
+    expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
+    expect(JSON.stringify(getDraft('plugin-move-remove-B')?.text ?? '')).not.toContain('Late text');
+    expect(getDraft('plugin-move-remove-B')?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft('plugin-move-remove-A');
+    clearDraft('plugin-move-remove-B');
+  });
+  it('reads selected File bytes only for a matching provider and reuses clipboard bytes', async () => {
+    const files = fileListOf([{ name: 'input.pdf', size: 5 }]);
+    const read = vi.spyOn(files[0]!, 'arrayBuffer');
+    const { result } = renderHook(() => useAttachments('byte-input'));
+    await act(async () => { await result.current.addFiles(files); });
+    expect(read).not.toHaveBeenCalled();
+    expect(plugins.call).not.toHaveBeenCalled();
+    enableAttachmentProvider(['.png']);
+    await act(async () => { await result.current.addFiles(files); });
+    expect(read).not.toHaveBeenCalled();
+    enableAttachmentProvider(['.pdf', '.png']);
+    plugins.call.mockResolvedValue({ handled: false });
+    await act(async () => { await result.current.addFiles(files); });
+    expect(read).toHaveBeenCalledOnce();
+    const cached = vi.fn(async () => ({ url: 'cindy-media://blobs/clipboard.png' }));
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: cached });
+    const blob = new BrowserBlob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' });
+    const readClipboard = vi.spyOn(blob, 'arrayBuffer');
+    await act(async () => { await result.current.addClipboardImage(blob as unknown as Blob); });
+    expect(readClipboard).toHaveBeenCalledOnce();
+    expect(cached).toHaveBeenCalledOnce();
+    const input = plugins.call.mock.calls.at(-1)![1].input.attachment;
+    expect(input.bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(input).not.toHaveProperty('uri');
+    expect(input).not.toHaveProperty('path');
+    act(() => discardDraft('byte-input'));
+  });
+  it.each(['remove', 'owner'] as const)('does not dispatch after %s changes while File bytes are loading', async kind => {
+    setDataOwnerGeneration('owner-a');
+    enableAttachmentProvider();
+    const pending = deferred<ArrayBuffer>();
+    const files = fileListOf([{ name: 'input.pdf', size: 5 }]);
+    vi.spyOn(files[0]!, 'arrayBuffer').mockReturnValue(pending.promise);
+    const { result } = renderHook(() => useAttachments(undefined, 'late-file-bytes'));
+    await act(async () => { await result.current.addFiles(files); });
+    if (kind === 'remove') act(() => result.current.removeFile(result.current.attachments[0]!.id));
+    else act(() => setDataOwnerGeneration('owner-b'));
+    await act(async () => pending.resolve(new Uint8Array(5).buffer));
+    expect(plugins.call).not.toHaveBeenCalled();
+    act(() => discardDraft('late-file-bytes'));
+  });
   it('applies the attachment result after an unrelated plugin refresh rebuilds the roster', async () => {
     enableAttachmentProvider();
     const key = 'plugin-unrelated-refresh';
@@ -149,7 +256,7 @@ describe('useAttachments inline rejections', () => {
     if (kind === 'remove') act(() => result.current.removeFile(result.current.attachments[0].id));
     else {
       plugins.ghosts = structuredClone(plugins.ghosts);
-      if (kind === 'revoke') plugins.ghosts[0].approvedHostUi = [];
+      if (kind === 'revoke') plugins.ghosts[0].approval = { state: 'invalid' };
       else if (kind === 'disable') plugins.ghosts[0].enabled = false;
       else plugins.ghosts[0].approval = { state: 'approved', revision: 'two' };
     }
@@ -161,12 +268,10 @@ describe('useAttachments inline rejections', () => {
     expect(cleanupStaged).toHaveBeenCalledWith(['/cache/output.txt.bin']);
     act(() => discardDraft(key));
   });
-  // Unit, #9987: removal/revocation did not cover editing the same attachment id.
-  // Saving image annotations during an in-flight provider call must win, and
-  // returned staged files must be released without deleting the annotated image.
-  it('preserves saved image annotations when the attachment provider finishes late', async () => {
+  it.each(['in place', 'after a device switch'] as const)('preserves saved image annotations %s when the attachment provider finishes late', async placement => {
     enableAttachmentProvider(['.png']);
-    const key = 'plugin-late-annotation';
+    const sourceKey = 'plugin-late-annotation-source';
+    const key = placement === 'in place' ? sourceKey : 'plugin-late-annotation-target';
     const pending = deferred<unknown>();
     plugins.call.mockImplementation((_session, input) => input.op === 'plugin-action' ? pending.promise : Promise.resolve({}));
     const cleanupImages = vi.fn(async () => {});
@@ -174,9 +279,16 @@ describe('useAttachments inline rejections', () => {
       cacheImageFromPath: vi.fn(async () => ({ url: 'cindy-media://blobs/photo.png' })),
       cleanupCachedImages: cleanupImages,
     });
-    const { result } = renderHook(() => useAttachments(key));
+    const { result, rerender } = renderHook(
+      ({ draftKey }: { draftKey: string }) => useAttachments(sourceKey, draftKey),
+      { initialProps: { draftKey: sourceKey } },
+    );
     await act(async () => { await result.current.addFiles(fileListOf([{ name: 'photo.png', size: 5 }])); });
-    expect(plugins.call).toHaveBeenCalledWith(key, expect.objectContaining({ op: 'plugin-action' }));
+    expect(plugins.call).toHaveBeenCalledWith(sourceKey, expect.objectContaining({ op: 'plugin-action' }));
+    if (key !== sourceKey) act(() => {
+      moveDraftToSession(sourceKey, key, null);
+      rerender({ draftKey: key });
+    });
     const id = result.current.attachments[0].id;
     act(() => result.current.updateFile(id, { annotationStrokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: 0.4 }] }] }));
     const annotated = result.current.attachments[0];
@@ -199,7 +311,6 @@ describe('useAttachments inline rejections', () => {
     let sent = false;
     const { result, unmount } = renderHook(() => {
       const attachments = useAttachments(key, key);
-      // PR #8937: send can clear the tray before the selected file's draft effect runs.
       useLayoutEffect(() => {
         if (!sent && attachments.attachments.length > 0) {
           sent = true;
@@ -263,7 +374,6 @@ describe('useAttachments inline rejections', () => {
     });
     expect(result.current.rejections).toHaveLength(1);
 
-    // Switching to another session must not leave A's pill above B's composer.
     act(() => rerender({ sid: 'session-B' }));
     expect(result.current.rejections).toHaveLength(0);
   });
@@ -389,6 +499,143 @@ describe('useAttachments inline rejections', () => {
     unmount();
     clearDraft('attachment-session-A');
     clearDraft('attachment-session-B');
+  });
+
+  it('lets a file that finishes after a new-task device switch follow the moved draft', async () => {
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      getFilePath: (file: { name: string }) => `/tmp/${file.name}`,
+      peekFileHeader: vi.fn(() => peek.promise),
+      cleanupCachedImages: vi.fn(async () => undefined),
+    };
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: 'device-draft-A' } },
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.addFiles(fileListOf([{ name: 'README', size: 5 }]));
+    });
+    act(() => {
+      moveDraftToSession('device-draft-A', 'device-draft-B', {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Typed before switching' }] }],
+      });
+      rerender({ key: 'device-draft-B' });
+    });
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pending;
+    });
+
+    expect(result.current.attachments).toEqual([expect.objectContaining({ name: 'README' })]);
+    expect(getDraft('device-draft-B')?.attachments).toEqual([expect.objectContaining({ name: 'README' })]);
+    expect(getDraft('device-draft-A')?.attachments ?? []).toEqual([]);
+
+    unmount();
+    clearDraft('device-draft-A');
+    clearDraft('device-draft-B');
+  });
+
+  it('keeps a reopened source draft independent while an older attachment follows the move', async () => {
+    const sourceKey = 'attachment-reopened-local';
+    const targetKey = 'attachment-previous-remote';
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    Object.assign(window.electronAPI, { peekFileHeader: vi.fn(() => peek.promise) });
+    const initial = renderHook(() => useAttachments(undefined, sourceKey));
+    let pendingFile!: Promise<void>;
+    act(() => { pendingFile = initial.result.current.addFiles(fileListOf([{ name: 'README', size: 5 }])); });
+    initial.unmount();
+    act(() => { moveDraftToSession(sourceKey, targetKey, null); });
+
+    const reopened = renderHook(() => useAttachments(undefined, sourceKey));
+    await act(async () => { await reopened.result.current.addFiles(fileListOf([{ name: 'fresh.pdf', size: 5 }])); });
+    expect(reopened.result.current.attachments.map(file => file.name)).toEqual(['fresh.pdf']);
+    expect(getDraft(sourceKey)?.attachments.map(file => file.name)).toEqual(['fresh.pdf']);
+    expect(getDraft(targetKey)?.attachments ?? []).toEqual([]);
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pendingFile;
+    });
+    expect(getDraft(targetKey)?.attachments.map(file => file.name)).toEqual(['README']);
+    expect(reopened.result.current.attachments.map(file => file.name)).toEqual(['fresh.pdf']);
+    reopened.unmount();
+    clearDraft(sourceKey);
+    clearDraft(targetKey);
+  });
+
+  it.each(['sent', 'discarded'] as const)('does not revive a moved draft after it was %s', async reason => {
+    const sourceKey = 'attachment-ended-source-' + reason;
+    const targetKey = 'attachment-ended-target-' + reason;
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    Object.assign(window.electronAPI, { peekFileHeader: vi.fn(() => peek.promise) });
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: sourceKey } },
+    );
+    let pendingFile!: Promise<void>;
+    act(() => { pendingFile = result.current.addFiles(fileListOf([{ name: 'README', size: 5 }])); });
+    act(() => {
+      moveDraftToSession(sourceKey, targetKey, null);
+      rerender({ key: targetKey });
+    });
+    act(() => {
+      if (reason === 'sent') clearDraft(targetKey, { reason });
+      else discardDraft(targetKey);
+    });
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pendingFile;
+    });
+    expect(result.current.attachments).toEqual([]);
+    expect(getDraft(targetKey)).toBeUndefined();
+    expect(getDraft(sourceKey)?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft(sourceKey);
+    clearDraft(targetKey);
+  });
+
+  it('starts the plugin for a file that finishes reading after a device switch', async () => {
+    enableAttachmentProvider(['.fixture']);
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    const pendingPlugin = deferred<unknown>();
+    Object.assign(window.electronAPI, { peekFileHeader: vi.fn(() => peek.promise) });
+    plugins.call.mockReturnValue(pendingPlugin.promise);
+    const sourceKey = 'plugin-late-file-source';
+    const intermediateKey = 'plugin-late-file-intermediate';
+    const targetKey = 'plugin-late-file-target';
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: sourceKey } },
+    );
+    let pendingFile!: Promise<void>;
+    act(() => { pendingFile = result.current.addFiles(fileListOf([{ name: 'input.fixture', size: 5 }])); });
+    act(() => {
+      moveDraftToSession(sourceKey, intermediateKey, null);
+      rerender({ key: intermediateKey });
+    });
+    act(() => {
+      moveDraftToSession(intermediateKey, targetKey, null);
+      rerender({ key: targetKey });
+    });
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pendingFile;
+    });
+    expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action' }));
+    await act(async () => pendingPlugin.resolve({ handled: true, text: 'Extracted after switching', files: [
+      { name: 'output.txt', path: '/cache/output.txt.bin', size: 1, mimeType: 'text/plain' },
+    ] }));
+
+    expect(JSON.stringify(getDraft(targetKey)?.text)).toContain('Extracted after switching');
+    expect(result.current.attachments.map(file => file.name)).toEqual(['output.txt']);
+    expect(getDraft(sourceKey)?.attachments ?? []).toEqual([]);
+    expect(getDraft(intermediateKey)?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft(sourceKey);
+    clearDraft(intermediateKey);
+    clearDraft(targetKey);
   });
 
   it('keeps a delayed clipboard cache bound to the session captured before navigation', async () => {

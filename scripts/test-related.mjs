@@ -49,8 +49,6 @@ const SKIP_BASENAMES = new Set([
 	".prettierignore",
 	".eslintignore",
 ]);
-// A fork's origin can lag behind the contribution target. Prefer the upstream
-// default branch before origin, and use local branches only as a fallback.
 const GIT_BASE_REFS = [
 	"refs/remotes/upstream/HEAD", "upstream/main", "upstream/master",
 	"refs/remotes/origin/HEAD", "origin/main", "origin/master", "main", "master",
@@ -81,8 +79,6 @@ export function isWideFile(file) {
 export function shouldRunTestRunner(files) {
 	return files.some((file) => {
 		const normalized = normalizeRelPath(file);
-		// These text artifacts are executable test inputs, not explanatory docs:
-		// glossary-rules and third-party-notices validate their generated content.
 		if (
 			normalized === "i18n/GLOSSARY.md" ||
 			normalized.startsWith("docs/legal/notices/")
@@ -171,7 +167,6 @@ export function resolveGitBaseRef(runGit) {
 			runGit(["rev-parse", "--verify", ref]);
 			return ref;
 		} catch {
-			// try the next conventional main-branch name
 		}
 	}
 	return null;

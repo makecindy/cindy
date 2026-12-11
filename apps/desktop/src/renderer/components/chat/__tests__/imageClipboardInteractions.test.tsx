@@ -17,7 +17,6 @@ import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const managed = `cindy-media://blobs/${'a'.repeat(64)}.png`;
-// Logical remote paths and xdt-file URLs are platform-independent protocol values.
 const localFile = 'xdt-file://local/?path=%2Ffixture%2Fpreview.png';
 const nativeCopy = vi.fn();
 const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
@@ -60,8 +59,6 @@ beforeEach(() => {
   });
   vi.spyOn(toast, 'success').mockImplementation(() => 'ok');
   vi.spyOn(toast, 'error').mockImplementation(() => 'error');
-  // JSDOM lacks image/canvas decoding. Keep production source loading, menu,
-  // encoding orchestration and clipboard bridge; isolate only the bitmap platform.
   Object.defineProperty(HTMLImageElement.prototype, 'decode', {
     configurable: true,
     value: vi.fn().mockResolvedValue(undefined),
@@ -88,6 +85,11 @@ async function copyFromMenu(image: HTMLElement) {
   fireEvent.load(image);
   fireEvent.contextMenu(image, { clientX: 30, clientY: 40 });
   fireEvent.click(await screen.findByRole('menuitem', { name: label('chat.media.copyImage') }));
+}
+
+async function downloadFromMenu(image: HTMLElement) {
+  fireEvent.contextMenu(image);
+  fireEvent.click(await screen.findByRole('menuitem', { name: label('chat.shareImage.download') }));
 }
 
 async function previewAction(key: string) {
@@ -119,8 +121,8 @@ describe('shared production image interactions', () => {
         expect(fileCopy).toHaveBeenCalledWith({ filePath: '/fixture/preview.png' }),
       );
       expect(toast.success).toHaveBeenCalledWith(label('chat.media.imageCopied'));
-      // Both task and companion message toolbars expose Copy directly. It copies
-      // Markdown text, never the image or its path; the image menu stays separate.
+      await downloadFromMenu(img);
+      expect(save).toHaveBeenCalledWith({ url: img.getAttribute('src') });
       fireEvent.click(screen.getByRole('button', { name: label('chat.messageActionBar.copy') }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('![preview](/fixture/preview.png)'));
       expect(nativeCopy).not.toHaveBeenCalled();
@@ -182,6 +184,9 @@ describe('shared production image interactions', () => {
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(1));
     expect(readBytes).toHaveBeenCalledWith({ url: remoteSrc });
+    await downloadFromMenu(img);
+    expect(save).toHaveBeenCalledWith({ url: remoteSrc });
+    save.mockClear();
     fireEvent.click(img);
     await previewAction('chat.media.copyImage');
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(2));
@@ -253,6 +258,32 @@ describe('shared production image interactions', () => {
       expect(toast.success).not.toHaveBeenCalled();
     },
   );
+  it.each([true, false])(
+    'offers system open after a Markdown image error only for confirmed local sessions (%s)',
+    (localConfirmed) => {
+      render(
+        <Tooltip.Provider>
+          <ChatSessionFileProvider
+            value={{ sessionId: 's1', workingDir: '/fixture', origin: { kind: 'local' }, localConfirmed }}
+          >
+            <MarkdownRenderer workingDir="/fixture" currentSessionId="s1" content={`![preview](${localFile})`} />
+          </ChatSessionFileProvider>
+        </Tooltip.Provider>,
+      );
+      fireEvent.error(screen.getByAltText('preview'));
+      expect(screen.getByText(label('chat.imageMissing.unavailable'))).toBeTruthy();
+      const action = screen.queryByRole('button', { name: `${label('chat.media.openWithApp')}: preview` });
+      if (localConfirmed) {
+        expect(action).not.toBeNull();
+        fireEvent.click(action!);
+        expect(open).toHaveBeenCalledExactlyOnceWith({ url: localFile });
+      } else {
+        expect(action).toBeNull();
+        expect(open).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('keeps remote Markdown ownership in the inline menu', async () => {
     render(
       <ChatSessionFileProvider

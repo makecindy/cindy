@@ -18,7 +18,6 @@ export type MobileTapdbInitStatus =
 
 let initPromise: Promise<MobileTapdbInitStatus> | null = null;
 
-/** 自建线通过 Expo extra 烘焙的 TapDB 公开配置。 */
 interface SelfHostTapdbConfig {
   clientId?: string;
   clientToken?: string;
@@ -33,14 +32,6 @@ function selfHostTapdbConfig(): SelfHostTapdbConfig {
   return cindy?.tapdb ?? {};
 }
 
-/**
- * 初始化 TapDB —— **只有用户明示同意《隐私政策》且统计开关开启时**才会真正初始化
- * 原生 SDK。
- *
- * 原生 SDK 一旦 init 就无法反初始化(TapTap Core 没有 opt-out API),所以同意闸必须
- * 挡在 init 之前,而不是靠事后停止上报。未放行时返回 `not_consented` 且**不缓存**
- * 这个结果——用户在登录页同意后会再调一次,那一次才真正 init。
- */
 export function initMobileTapdb(): Promise<MobileTapdbInitStatus> {
   if (initPromise) return initPromise;
 
@@ -82,53 +73,55 @@ function startInit(): Promise<MobileTapdbInitStatus> {
       xdt_app_version: getMobileTapdbVersion(),
     },
   })
-    .then((available) => available ? { ok: true as const } : { ok: false as const, reason: 'native_unavailable' as const })
+    .then(async (available) => {
+      if (!available) return { ok: false as const, reason: 'native_unavailable' as const };
+      await clearNativeTapdbUser();
+      return { ok: true as const };
+    })
     .catch(() => ({ ok: false as const, reason: 'native_error' as const }));
 
   return initPromise;
 }
 
-/**
- * 每次用到 SDK 之前都要重新问一遍同意闸,不能只信 `initPromise` 的缓存结果。
- *
- * 反例:账号 A 同意过 → SDK 已 init(initPromise 永久 resolved)→ 登出撤销同意 →
- * 账号 B 走企业 SSO 登录(SSO 被协议门豁免,B 从没同意过)。若直接复用缓存的
- * `{ ok: true }`,就会给一个从未同意的用户绑定账号标识并上报。
- */
 async function ensureReportingAllowed(): Promise<boolean> {
   await hydrateAnalyticsConsent();
   if (!isAnalyticsAllowed()) return false;
   const status = await initMobileTapdb();
-  return status.ok;
+  return status.ok && isAnalyticsAllowed();
 }
 
-export async function setTapdbUser(userId: string): Promise<void> {
-  if (!(await ensureReportingAllowed())) return;
-  await setTapdbUserId(userId).catch(() => undefined);
+let identityRevision = 0;
+let identityWrite: Promise<void> = Promise.resolve();
+
+export function setTapdbUser(usageAlias?: string): Promise<void> {
+  const revision = ++identityRevision;
+  identityWrite = identityWrite.catch(() => undefined).then(() => applyIdentity(revision, usageAlias));
+  return identityWrite;
+}
+
+async function applyIdentity(revision: number, usageAlias?: string): Promise<void> {
+  if (!(await ensureReportingAllowed()) || identityRevision !== revision) return;
+  await clearNativeTapdbUser().catch(() => undefined);
+  if (usageAlias && /^use1_[a-f0-9]{48}$/.test(usageAlias) && isAnalyticsAllowed() && identityRevision === revision) {
+    try {
+      await setTapdbUserId(usageAlias);
+    } catch {
+    }
+  }
 }
 
 export async function clearTapdbUser(): Promise<void> {
-  // 只对已经 init 的实例有意义;没 init 过就没什么可解绑的,更不该为了一次登出
-  // 把 SDK 拉起来。这里不用 ensureReportingAllowed:解绑是"减少"而非"开始"采集,
-  // 撤销同意后仍然应该允许执行。
+  const revision = ++identityRevision;
+  await identityWrite.catch(() => undefined);
+  if (revision !== identityRevision) return;
   if (!initPromise) return;
   const status = await initPromise;
   if (!status.ok) return;
   await clearNativeTapdbUser().catch(() => undefined);
 }
 
-/**
- * 用户在设置里关掉统计时调用:立刻解绑账号标识,并停止我们主动触发的一切上报。
- *
- * 原生 SDK 不支持反初始化,本次进程内已 init 的实例依然在;"完全不初始化"在下次
- * 冷启动生效(那时 isAnalyticsAllowed() 已经是 false)。这也是设置页文案不承诺
- * "立即抹除"的原因。
- */
-export async function stopMobileTapdbReporting(): Promise<void> {
-  if (!initPromise) return;
-  const status = await initPromise;
-  if (!status.ok) return;
-  await clearNativeTapdbUser().catch(() => undefined);
+export function stopMobileTapdbReporting(): Promise<void> {
+  return clearTapdbUser();
 }
 
 export function resolveTapdbChannel(value: string | undefined, platform = Platform.OS): string {

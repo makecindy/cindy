@@ -16,12 +16,12 @@ describe('Bot named worker transactions', () => {
     db.pragma('foreign_keys = ON');
     db.exec(`
       CREATE TABLE sessions (
-        id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT, project_dir TEXT, workspace_kind TEXT NOT NULL,
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, title_source TEXT, working_dir TEXT, project_dir TEXT, workspace_kind TEXT NOT NULL,
         model TEXT NOT NULL, effort TEXT NOT NULL, permission_mode TEXT NOT NULL, status TEXT NOT NULL,
         scheduled_model_baseline TEXT,
         sdk_session_id TEXT, total_token_usage INTEGER NOT NULL, total_cost_usd REAL NOT NULL,
         context_tokens INTEGER NOT NULL, context_window INTEGER NOT NULL, fast_mode INTEGER NOT NULL,
-        plan_mode_enabled INTEGER NOT NULL, cleared_at INTEGER, pinned_at INTEGER, user_send_at INTEGER,
+        plan_mode_enabled INTEGER NOT NULL, cleared_at INTEGER, pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, user_send_at INTEGER,
         agent_kind TEXT NOT NULL, orca_role TEXT, parent_session_id TEXT, forked_at_message_id TEXT,
         worktree_path TEXT, extra_dirs TEXT NOT NULL, remote_host_id TEXT, provider_id TEXT, agent_device_id TEXT,
         source TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -55,8 +55,6 @@ describe('Bot named worker transactions', () => {
 
   afterEach(() => db.close());
 
-  // #6759: exercise the actual save transaction, then discard process-local
-  // reconciliation state before IM preparation and automation restore.
   function savedModelFixture() {
     const original: ScheduledModelSelection = {
       agentKind: 'codex', model: 'old', providerId: 'connected-custom', effort: 'high', fastMode: false,
@@ -105,7 +103,8 @@ describe('Bot named worker transactions', () => {
       },
       apply: async (_id, route) => {
         if (failApply) throw new Error('provider unavailable');
-        current = { ...route, effort: route.effort as ScheduledModelSelection['effort'] };
+        if (route.agentKind === 'acp') throw new Error('expected a built-in route in this fixture');
+        current = { ...route, agentKind: route.agentKind, effort: route.effort as ScheduledModelSelection['effort'] };
       },
       onSelectionAccepted: async () => { writeBaseline(null); },
     });
@@ -126,8 +125,18 @@ describe('Bot named worker transactions', () => {
       changeOwner: () => { owner = 'account-b'; }, failApply: (fail: boolean) => { failApply = fail; } };
   }
 
-  // Permission-only saves can now create a Profile version without model input.
-  // Exercise their intersection with the durable automation restore transaction.
+  it.each([false, true])('preserves the plugin route across a profile save (legacy marker: %s)', legacy => {
+    const h = savedModelFixture();
+    const providerId = 'acp-plugin:example:engine';
+    db.prepare("UPDATE sessions SET agent_kind = 'acp', provider_id = ?, sdk_session_id = 'plugin-thread'")
+      .run(providerId);
+    h.writeBaseline(legacy ? JSON.stringify({ ...h.original, agentKind: 'claude-code', providerId,
+      scopeId: 'saved-session:profile:1', pendingBotProfileVersion: 1 }) : null);
+    h.save('new');
+    expect(JSON.parse(h.readBaseline()!)).toMatchObject({ agentKind: 'acp', providerId, pendingBotProfileVersion: 2 });
+    expect(db.prepare('SELECT sdk_session_id FROM sessions').pluck().get()).toBe('plugin-thread');
+  });
+
   it.each([false, true])('preserves the fallback on a permission-only save (stale payload: %s)', async stalePayload => {
     const h = savedModelFixture();
     const baseline = h.readBaseline();
@@ -325,8 +334,6 @@ describe('Bot named worker transactions', () => {
     expect(h.current().model).toBe('runtime-fallback');
   });
 
-  // #9960: exercise the worker transaction, not a projection of its singleton predicate.
-  // Shadow ids are a main-owned input; legacy callers omit it. No row is archived or re-keyed.
   it('excludes only the supplied inactive Cindy from creation and restore, preserving effective conflicts', () => {
     const args = { id: 'orphan', displayName: 'Old Cindy', description: '', avatar: '🤖', avatarColor: 'blue',
       identitySource: 'Identity', capabilitiesJson: '{"templateId":"cindy"}', now: 1 };
@@ -334,18 +341,30 @@ describe('Bot named worker transactions', () => {
     const original = db.prepare('SELECT * FROM bot_profiles WHERE id = ?').get('orphan');
     tx(db, { name: 'bots.createProfile', args: { ...args, id: 'incoming', displayName: 'Cloud Cindy', inactiveCindyIds: ['orphan'] } });
     expect(db.prepare('SELECT * FROM bot_profiles WHERE id = ?').get('orphan')).toEqual(original);
-    // A second live Cindy is still rejected even though the orphan is excluded.
     expect(() => tx(db, { name: 'bots.createProfile', args: { ...args, id: 'third', displayName: 'Third', inactiveCindyIds: ['orphan'] } }))
       .toThrow('matching companion');
     expect(() => tx(db, { name: 'bots.updateProfile', args: { id: 'orphan', expectedCurrentVersion: 1, now: 2,
       inactiveCindyIds: [], profileContentChanged: false } })).toThrow('matching companion');
-    // Deleting reserves the identity until that lifecycle finishes, even for a shadowed id.
     db.prepare("UPDATE bot_profiles SET status = 'deleting' WHERE id = 'orphan'").run();
     db.prepare("UPDATE bot_profiles SET status = 'archived' WHERE id = 'incoming'").run();
     expect(() => tx(db, { name: 'bots.createProfile', args: { ...args, id: 'third', displayName: 'Third', inactiveCindyIds: ['orphan'] } }))
       .toThrow('matching companion');
     expect(() => tx(db, { name: 'bots.createProfile', args: { ...args, id: 'third', inactiveCindyIds: true } }))
       .toThrow('inactiveCindyIds');
+  });
+
+  it('retires a cloud copy without deleting its profile version, and releases its name', () => {
+    const args = { id: 'old', displayName: 'Mia', description: '', avatar: '🤖', avatarColor: 'blue', identitySource: 'Identity', capabilitiesJson: '{}', now: 1 };
+    tx(db, { name: 'bots.createProfile', args });
+    expect(tx(db, { name: 'bots.retireCloudCopy', args: { botId: 'old', at: 2 } })).toEqual({ changed: true });
+    expect(tx(db, { name: 'bots.retireCloudCopy', args: { botId: 'old', at: 3 } })).toEqual({ changed: false });
+    tx(db, { name: 'bots.createProfile', args: { ...args, id: 'new' } });
+    expect(db.prepare('SELECT id,status FROM bot_profiles ORDER BY id').all()).toEqual([
+      { id: 'new', status: 'active' }, { id: 'old', status: 'archived' },
+    ]);
+    expect(db.prepare('SELECT identity_source FROM bot_profile_versions WHERE bot_id=?').get('old')).toEqual({ identity_source: 'Identity' });
+    db.prepare("UPDATE bot_profiles SET status='deleting' WHERE id='new'").run();
+    expect(tx(db, { name: 'bots.retireCloudCopy', args: { botId: 'new', at: 4 } })).toEqual({ changed: false });
   });
 
   it('atomically rejects duplicate names and a second Cindy without touching the first profile', () => {
@@ -428,8 +447,6 @@ describe('Bot named worker transactions', () => {
     ).toEqual({ hiddenAt: null, pinnedAt: null });
   });
 
-  // #6895: model saves must retire only live profile-following restores, and
-  // a later write failure must roll back both the profile and the restore clear.
   it('retires only active profile-following restores atomically with the model save', () => {
     tx(db, { name: 'bots.createProfile', args: {
       id: 'bot-1', displayName: 'Hermes', description: '', avatar: '🤖', avatarColor: 'violet',
@@ -448,8 +465,6 @@ describe('Bot named worker transactions', () => {
     }
     const args = { id: 'bot-1', identitySource: 'identity', capabilitiesJson: '{"model":"new"}',
       profileContentChanged: true, expectedCurrentVersion: 1, clearScheduledModelBaseline: true, now: 4 };
-    // Fail the permission write after restore retirement, not its early input
-    // validation, so this still verifies rollback of the combined transaction.
     db.exec(`CREATE TRIGGER reject_permission_write BEFORE UPDATE OF permission_mode ON sessions
       BEGIN SELECT RAISE(ABORT, 'permission write failed'); END`);
     expect(() => tx(db, { name: 'bots.updateProfile', args: { ...args, canonicalPermissionMode: 'auto' } }))
@@ -466,8 +481,6 @@ describe('Bot named worker transactions', () => {
     }
     expect(db.prepare('SELECT current_version FROM bot_profiles').pluck().get()).toBe(2);
   });
-  // #6782: production worker transactions; unit tier. Existing tests do not
-  // interleave a composer permission commit with a settings save captured earlier.
   it.each([['ask', 'bypassPermissions', 'trusted'], ['trusted', 'ask', 'ask']])(
     'keeps the explicit permission when an older model save lands afterwards (%s → %s)',
     (previousPermission, mode, expectedPermission) => {
@@ -517,17 +530,13 @@ describe('Bot named worker transactions', () => {
     } })).toEqual({
       created: false, canonicalSessionId: 'session-1', archivedCanonicalSessionId: null,
     });
-    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('session-1'))
-      .toBe('active');
+    expect(db.prepare('SELECT status, title_source FROM sessions WHERE id = ?').get('session-1'))
+      .toEqual({ status: 'active', title_source: 'default' });
     expect(db.prepare("SELECT session_id FROM bot_session_links WHERE role = 'canonical'").pluck().get())
       .toBe('session-1');
     expect(db.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(1);
   });
 
-  // #6782: production named transactions must propagate a canonical choice in both
-  // directions. Existing tests never changed permission after creating a channel.
-  // Minimal failure: ask main + ask channel, save main bypass -> channel stayed ask.
-  // Unit tier, isolated SQLite; this also covers new-lane snapshots and old-data repair.
   it('cascades canonical permissions without changing history or delegated work', () => {
     tx(db, { name: 'bots.createProfile', args: {
       id: 'bot-1', displayName: 'Hermes', description: '', avatar: '🤖', avatarColor: 'violet',
@@ -540,12 +549,11 @@ describe('Bot named worker transactions', () => {
     } });
     tx(db, { name: 'bots.createChannelLane', args: { botId: 'bot-1', routeKey: 'im:feishu:g:1', session: session('feishu') } });
     expect(db.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-1'").pluck().get()).toBe('main');
-    // `routine` lanes of the removed V1 routines remain in older databases.
     for (const [id, role] of [['group', 'group'], ['thread', 'thread'], ['delegation', 'delegation'], ['history', 'history'],
       ['routine', 'routine'], ['second-routine', 'routine']]) {
-      db.prepare(`INSERT INTO sessions SELECT ?, title, working_dir, project_dir, workspace_kind, model, effort, permission_mode, status,
+      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, permission_mode, status,
         scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
-        plan_mode_enabled, cleared_at, pinned_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
+        plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
         worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id);
       db.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, created_at, archived_at) VALUES (?, ?, ?, 1, ?, 1, ?)')
         .run(id, 'bot-1', id, role, role === 'history' ? 1 : null);
@@ -556,7 +564,6 @@ describe('Bot named worker transactions', () => {
       expect(['main', 'feishu', 'group', 'thread', 'routine', 'second-routine'].map(mode)).toEqual(Array(6).fill(next));
       expect(['delegation', 'history'].map(mode)).toEqual(['ask', 'ask']);
     }
-    // A stale preflight must not mint a lane with authority older than the Profile.
     tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'main', mode: 'bypassPermissions' } });
     tx(db, { name: 'bots.createChannelLane', args: { botId: 'bot-1', routeKey: 'im:feishu:g:2', session: session('new') } });
     expect(mode('new')).toBe('bypassPermissions');
@@ -567,18 +574,73 @@ describe('Bot named worker transactions', () => {
       .toEqual(Array(7).fill('bypassPermissions'));
     expect(JSON.parse(db.prepare('SELECT capabilities_json FROM bot_profile_versions WHERE bot_id = ?').pluck().get('bot-1') as string).permissions)
       .toBe('trusted');
-    // Main is authoritative in both directions; never choose the widest snapshot.
     db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id = 'main'").run();
     expect(tx(db, { name: 'bots.reconcileLanePermission', args: { sessionId: 'main' } }))
       .toMatchObject({ mode: 'ask', canonicalSessionId: 'main' });
     expect(['main', 'feishu', 'group', 'thread', 'new', 'routine', 'second-routine'].map(mode)).toEqual(Array(7).fill('ask'));
     expect(['delegation', 'history'].map(mode)).toEqual(['ask', 'ask']);
-    // A lone stale routine must also be repaired when the Profile already matches main.
     db.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id = 'routine'").run();
     expect(tx(db, { name: 'bots.reconcileLanePermission', args: { sessionId: 'routine' } })).toMatchObject({ mode: 'ask', changed: true });
     expect(mode('routine')).toBe('ask');
     expect(tx(db, { name: 'bots.reconcileLanePermission', args: { sessionId: 'history' } })).toMatchObject({ mode: null });
     expect(db.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(9);
+  });
+
+  it('removes only proven-undispatched empty single-run V1 routine tasks from teammate history, once', () => {
+    db.exec(`
+      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        rewind_at INTEGER);
+      CREATE TABLE schedule_runs (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL);
+      -- A polymorphic reference: no foreign key, and a column name that says nothing about tasks.
+      CREATE TABLE media_refs (id TEXT PRIMARY KEY, ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL);
+      CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+    `);
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'bot-1', displayName: 'Hermes', description: '', avatar: '🤖', avatarColor: 'violet',
+      identitySource: 'identity', capabilitiesJson: '{}', now: 1,
+    } });
+    tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      session: { id: 'main', title: 'Hermes', workingDir: '/tmp/fixture', workspaceKind: 'dialogue', model: 'm',
+        effort: 'high', permissionMode: 'ask', agentKind: 'codex', extraDirs: '[]', source: 'bot', createdAt: 1, updatedAt: 1 },
+      now: 1,
+    } });
+    const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const rows: Array<[id: string, role: string, routeKey: string | null, status: string]> = [
+      ['empty-fresh', 'history', `routine:r1:${uuid}`, 'archived'],
+      ['empty-persistent', 'history', 'routine:r2', 'archived'],
+      ['empty-unproven', 'history', `routine:r1:${uuid.replace('0f', '6f')}`, 'archived'],
+      ['with-message', 'history', `routine:r1:${uuid.replace('0f', '1f')}`, 'archived'],
+      ['with-rewound', 'history', `routine:r1:${uuid.replace('0f', '2f')}`, 'archived'],
+      ['with-run', 'history', `routine:r1:${uuid.replace('0f', '3f')}`, 'archived'],
+      ['with-media', 'history', `routine:r1:${uuid.replace('0f', '5f')}`, 'archived'],
+      ['old-canonical', 'history', null, 'archived'],
+      ['delegated', 'history', 'delegation:d1', 'archived'],
+      ['restored', 'history', `routine:r1:${uuid.replace('0f', '4f')}`, 'active'],
+      ['routine-lane', 'routine', 'routine:r3', 'archived'],
+    ];
+    for (const [id, role, routeKey, status] of rows) {
+      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, permission_mode, ?,
+        scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
+        plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
+        worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id, status);
+      db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, route_key, created_at, archived_at)
+        VALUES (?, 'bot-1', ?, 1, ?, ?, 1, ?)`).run(id, id, role, routeKey, role === 'history' ? 2 : null);
+    }
+    db.prepare("INSERT INTO messages (id, session_id, rewind_at) VALUES ('m1', 'with-message', NULL), ('m2', 'with-rewound', 5)").run();
+    db.prepare("INSERT INTO schedule_runs (id, session_id) VALUES ('run-1', 'with-run')").run();
+    db.prepare("INSERT INTO media_refs (id, ref_kind, ref_id) VALUES ('ref-1', 'session-attachment', 'with-media')").run();
+    const remaining = () => db.prepare('SELECT id FROM sessions ORDER BY id').pluck().all();
+    const kept = ['delegated', 'empty-persistent', 'empty-unproven', 'main', 'old-canonical', 'restored', 'routine-lane',
+      'with-media', 'with-message', 'with-rewound', 'with-run'];
+    const args = { neverDispatchedSessionIds: rows.map(([id]) => id).filter((id) => id !== 'empty-unproven') };
+
+    expect(tx(db, { name: 'bots.pruneEmptyLegacyRoutineHistory', args })).toEqual({ removed: 1, botIds: ['bot-1'] });
+    expect(remaining()).toEqual(kept);
+    expect(db.prepare("SELECT COUNT(*) FROM bot_session_links WHERE session_id = 'empty-fresh'").pluck().get()).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) FROM messages').pluck().get()).toBe(2);
+    expect(tx(db, { name: 'bots.pruneEmptyLegacyRoutineHistory', args })).toEqual({ removed: 0, botIds: [] });
+    expect(remaining()).toEqual(kept);
   });
 
   it('does not insert a losing canonical CAS session', () => {
@@ -596,6 +658,49 @@ describe('Bot named worker transactions', () => {
     } });
     expect(result).toEqual({ created: false, canonicalSessionId: null, archivedCanonicalSessionId: null });
     expect(db.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(0);
+  });
+
+  it('never escalates :policy:ro above ask or :policy:auto above auto during permission propagation', () => {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'bot-1', displayName: 'Ask Cindy', description: '', avatar: '🤖', avatarColor: 'violet',
+      identitySource: 'identity', capabilitiesJson: '{"permissions":"trusted"}', now: 1,
+    } });
+    const session = (id: string, permissionMode = 'bypassPermissions') => ({
+      id, title: id, workingDir: '/tmp/fixture', workspaceKind: 'dialogue',
+      model: 'm', effort: 'high', permissionMode, agentKind: 'codex', extraDirs: '[]', source: 'bot', createdAt: 1, updatedAt: 1,
+    });
+    tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1, session: session('main', 'bypassPermissions'), now: 1,
+    } });
+    const addLane = (id: string, routeKey: string, permissionMode: string) => {
+      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, ?, status,
+        scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
+        plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
+        worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id, permissionMode);
+      db.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, profile_version, role, route_key, created_at) VALUES (?, ?, ?, 1, ?, ?, 1)')
+        .run(id, 'bot-1', id, 'group', routeKey);
+    };
+    addLane('ro-lane', 'group:g1:access:tools:2:policy:ro', 'ask');
+    addLane('auto-lane', 'group:g1:access:tools:2:policy:auto', 'auto');
+    addLane('full-lane', 'group:g1:access:tools:2:policy:full', 'bypassPermissions');
+
+    const mode = (id: string) => db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(id);
+
+    tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'main', mode: 'bypassPermissions' } });
+    expect(mode('main')).toBe('bypassPermissions');
+    expect(mode('ro-lane')).toBe('ask');
+    expect(mode('auto-lane')).toBe('auto');
+    expect(mode('full-lane')).toBe('bypassPermissions');
+
+    db.prepare("UPDATE sessions SET permission_mode = 'bypassPermissions' WHERE id IN ('ro-lane', 'auto-lane')").run();
+    tx(db, { name: 'bots.reconcileLanePermission', args: { sessionId: 'ro-lane' } });
+    expect(mode('main')).toBe('bypassPermissions');
+    expect(mode('ro-lane')).toBe('ask');
+    expect(mode('auto-lane')).toBe('auto');
+    expect(mode('full-lane')).toBe('bypassPermissions');
+
+    tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'main', mode: 'ask' } });
+    expect(['main', 'ro-lane', 'auto-lane', 'full-lane'].map(mode)).toEqual(['ask', 'ask', 'ask', 'ask']);
   });
 
   it('treats the canonical link as authority and repairs only the compatibility mirror', () => {
@@ -683,4 +788,69 @@ describe('Bot named worker transactions', () => {
     expect(db.prepare("SELECT role FROM bot_session_links WHERE bot_id = 'bot-1'").pluck().get())
       .toBe('route');
   });
+  it('renames the canonical chat together with the buddy', () => {
+    tx(db, { name: 'bots.createProfile', args: {
+      id: 'renamed-bot', displayName: 'Old Name', description: '', avatar: '', avatarColor: 'blue',
+      identitySource: 'identity', capabilitiesJson: JSON.stringify({ modelChain: [] }), now: 1,
+    } });
+    tx(db, { name: 'bots.replaceCanonicalSession', args: {
+      botId: 'renamed-bot', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      session: { id: 'renamed-session', title: 'Old Name', workingDir: '/tmp/renamed-session',
+        workspaceKind: 'dialogue', model: 'temporary', effort: 'high', permissionMode: 'ask',
+        agentKind: 'codex', remoteHostId: null, providerId: null, extraDirs: '[]',
+        source: 'bot', createdAt: 2, updatedAt: 2 }, now: 2,
+    } });
+    tx(db, { name: 'bots.updateProfile', args: {
+      id: 'renamed-bot', expectedCurrentVersion: 1, now: 3,
+      displayName: 'New Name', profileContentChanged: false,
+    } });
+    expect(db.prepare('SELECT title FROM sessions WHERE id = ?').pluck().get('renamed-session'))
+      .toBe('New Name');
+  });
+
+  it('updates scheduled_model_baseline permissionMode without corrupting a temporary plugin row', () => {
+    const baseline = JSON.stringify({
+      scopeId: 'scope-1',
+      agentKind: 'claude-code',
+      agentDeviceId: null,
+      model: 'claude-sonnet-4-6',
+      providerId: null,
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'acceptEdits',
+    });
+    db.prepare(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status, scheduled_model_baseline,
+       total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+       agent_kind, extra_dirs, source, created_at, updated_at)
+      VALUES ('temp-acp', 'Task', 'dialogue', 'gemini-4', '', 'default', 'active', ?,
+       0, 0, 0, 0, 0, 0, 'acp', '[]', 'desktop', 1, 1)`).run(baseline);
+
+    expect(tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'temp-acp', mode: 'bypassPermissions' } }))
+      .toEqual({ updated: true });
+    const row = db.prepare('SELECT permission_mode, scheduled_model_baseline FROM sessions WHERE id = ?')
+      .get('temp-acp') as { permission_mode: string; scheduled_model_baseline: string };
+    expect(row.permission_mode).toBe('default');
+    expect(JSON.parse(row.scheduled_model_baseline)).toMatchObject({
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+    });
+
+    db.prepare(`INSERT INTO sessions
+      (id, title, workspace_kind, model, effort, permission_mode, status, scheduled_model_baseline,
+       total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled,
+       agent_kind, extra_dirs, source, created_at, updated_at)
+      VALUES ('temp-codex', 'Task 2', 'dialogue', 'gpt-5.4', 'high', 'acceptEdits', 'active', ?,
+       0, 0, 0, 0, 0, 0, 'codex', '[]', 'desktop', 1, 1)`).run(baseline);
+    expect(tx(db, { name: 'bots.persistSessionPermission', args: { sessionId: 'temp-codex', mode: 'ask' } }))
+      .toEqual({ updated: true });
+    const builtinRow = db.prepare('SELECT permission_mode, scheduled_model_baseline FROM sessions WHERE id = ?')
+      .get('temp-codex') as { permission_mode: string; scheduled_model_baseline: string };
+    expect(builtinRow.permission_mode).toBe('ask');
+    expect(JSON.parse(builtinRow.scheduled_model_baseline)).toMatchObject({
+      agentKind: 'claude-code',
+      permissionMode: 'ask',
+    });
+  });
+
 });

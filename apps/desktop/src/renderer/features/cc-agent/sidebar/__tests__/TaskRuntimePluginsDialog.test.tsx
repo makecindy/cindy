@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import enCommon from '@/i18n/locales/en/common.json';
+import { GHOST_CONTROL_POINTS } from '../../../../../shared/ghost';
 import { TaskRuntimePluginsDialog } from '../TaskRuntimePluginsDialog';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -21,8 +23,6 @@ beforeEach(() => {
 afterEach(cleanup);
 const session = { id: 'task', agentKind: 'pi', status: 'active' } as Session;
 
-// Unit, production dialog: empty controls must not turn into five placeholder
-// sections. Existing coverage gave every control a candidate and missed this case.
 it('does not render empty runtime control groups', async () => {
   candidates.mockImplementation(async (point: string) => point === 'will-compose-context'
     ? [{ pluginId: 'reference', name: 'Reference provider' }] : []);
@@ -31,8 +31,6 @@ it('does not render empty runtime control groups', async () => {
   expect(screen.getAllByRole('group')).toHaveLength(1);
 });
 
-// Unit, real dialog/checkbox/save path: installation does not opt tasks in.
-// The saved IPC payload must contain only explicit choices, with no extra calls.
 it('starts unselected and saves only explicit task choices', async () => {
   render(<TaskRuntimePluginsDialog session={session} onDismiss={dismiss} />);
   const router = await screen.findByRole('checkbox', { name: 'will-start-turn' });
@@ -47,12 +45,31 @@ it('starts unselected and saves only explicit task choices', async () => {
   }]]);
 });
 
-it('does not save a stale owner selection and disables unsupported request control', async () => {
-  render(<TaskRuntimePluginsDialog session={{ ...session, agentKind: 'codex' }} onDismiss={dismiss} />);
-  const editor = await screen.findByRole('checkbox', { name: 'will-model-request' });
-  expect((editor as HTMLInputElement).disabled).toBe(true);
+it('enables request control on local Codex and managed ACP, and ignores stale owner saves', async () => {
+  const { rerender } = render(<TaskRuntimePluginsDialog session={{ ...session, agentKind: 'codex' }} onDismiss={dismiss} />);
+  const codexEditor = await screen.findByRole('checkbox', { name: 'will-model-request' });
+  expect((codexEditor as HTMLInputElement).disabled).toBe(false);
+
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, providerId: 'acp-plugin:fixture:dsh@provider' }} onDismiss={dismiss} />);
+  expect((screen.getByRole('checkbox', { name: 'will-model-request' }) as HTMLInputElement).disabled).toBe(false);
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, providerId: 'acp-plugin:fixture:dsh' }} onDismiss={dismiss} />);
+  expect((screen.getByRole('checkbox', { name: 'will-model-request' }) as HTMLInputElement).disabled).toBe(true);
+
+  rerender(<TaskRuntimePluginsDialog session={{ ...session, providerId: 'acp-plugin:fixture:dsh@provider', remoteHostId: 'ssh-box' }} onDismiss={dismiss} />);
+  const remoteEditor = await screen.findByRole('checkbox', { name: 'will-model-request' });
+  expect((remoteEditor as HTMLInputElement).disabled).toBe(true);
   setDataOwnerGeneration('other-owner');
   fireEvent.click(screen.getByRole('button', { name: 'runtimePlugins.save' }));
   expect(runtimePlugins).toHaveBeenCalledTimes(1);
   expect(dismiss).not.toHaveBeenCalled();
+});
+
+it('provides localized labels for every control point failureAction', () => {
+  const labels = enCommon.scheduler.editor.preRunPlugin.onFailure as Record<string, string>;
+  for (const spec of Object.values(GHOST_CONTROL_POINTS)) {
+    for (const action of spec.failureActions) {
+      expect(typeof labels[action]).toBe('string');
+      expect(labels[action].trim().length).toBeGreaterThan(0);
+    }
+  }
 });

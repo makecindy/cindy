@@ -1,9 +1,17 @@
 import { delegationEndpointCertificate, type Delegation } from '@cindy/agent-net-protocol';
 import { parseProviderShareScope, parseSharedTaskScope, type Envelope } from '@cindy/device-link-protocol';
-import { parseProviderSharePeer, parseSharedTaskPeer } from '@cindy/device-link';
+import { parseProviderSharePeer, parseSharedTaskPeer, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer,
+  sharedTaskHostPeer } from '@cindy/device-link';
 
 export interface ScopedPeerTarget { relayId: string; transportKey: string; delegation: Delegation; }
-/** Resolve a local logical peer only within its verified resource/member. */
+export function delegatedPeerKey(d: Delegation, remote: 'host' | 'guest', deviceId: string): string | null {
+  try {
+    if (remote === 'host') return d.kind === 'shared-task' ? sharedTaskHostPeer(d.resourceId, deviceId) : providerShareHostPeer(d.resourceId, deviceId);
+    if (!d.scope) return null;
+    return d.kind === 'shared-task' ? sharedTaskGuestPeer(d.resourceId, d.scope.memberId, d.guestDeviceId)
+      : providerShareGuestPeer(d.resourceId, d.scope.memberId, d.guestDeviceId);
+  } catch { return null; }
+}
 export function delegatedPeerTarget(d: Delegation, peer: string, localRole: 'host' | 'guest'): ScopedPeerTarget | null {
   const p = d.kind === 'shared-task' ? parseSharedTaskPeer(peer) : parseProviderSharePeer(peer);
   const resourceId = p && ('sharedTaskId' in p ? p.sharedTaskId : p.shareId);
@@ -18,7 +26,6 @@ export function delegatedPeerTarget(d: Delegation, peer: string, localRole: 'hos
 
 const guestKinds = new Set(['link-open', 'link-close', 'invoke', 'push']);
 const hostKinds = new Set(['link-accept', 'link-close', 'invoke-result', 'push']);
-/** Same guest ACK boundary as the existing shared-task/provider-share relay. */
 function guestAck(value: unknown): boolean {
   const frame = value as { channel?: unknown; payload?: { streamId?: unknown; ackSeq?: unknown; linkRequestId?: unknown } };
   if (!frame || typeof frame !== 'object' || Array.isArray(frame) || '__cindyDeviceLinkTransport' in frame
@@ -28,8 +35,6 @@ function guestAck(value: unknown): boolean {
     && Number.isSafeInteger(ack.ackSeq) && Number(ack.ackSeq) >= 0 && (ack.linkRequestId === undefined
       || typeof ack.linkRequestId === 'string' && ack.linkRequestId.length >= 1 && ack.linkRequestId.length <= 256);
 }
-/** Every scoped application frame is bound to the host-signed resource/member.
- * Sender-supplied source roles never reach DeviceLinkClient's scoped decoder. */
 export function scopedFrame(delegation: Delegation, frame: Envelope, sender: 'host' | 'guest', endpoint = delegation.hostDeviceId): Envelope | null {
   const member = delegation.scope;
   if (!member || !delegationEndpointCertificate(delegation, endpoint) || !(sender === 'guest' ? guestKinds : hostKinds).has(frame.kind)) return null;

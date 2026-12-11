@@ -9,7 +9,6 @@ import type { Session } from '@/lib/ccAgent.types';
 import { useScheduleForm } from '../useScheduleForm';
 import { formToProjectConfig } from '../../lib/projectAutomationConfig';
 
-// Issue 8886 / unit: edit initialization, validation and clear must survive the real hook.
 it('restores the saved deadline and validates edits before saving', () => {
   const expireAt = new Date(2027, 3, 5, 10, 30, 15).getTime();
   const saved = { id: 'deadline', name: 'Deadline', prompt: 'check', cronExpr: '0 9 * * *',
@@ -32,12 +31,6 @@ it('keeps a blank reminder audible until the user opts into quiet checks', () =>
   expect(result.current.toInput().silentWhenIdle).toBe(true);
 });
 
-/**
- * 回归(codex review #966):script 模式不展示前置检查区块,buildScheduleInput
- * 只保留已有的非空检查。若用户在 agent 模式下开了前置检查、命令留空,
- * 再切到 script,validate 不该沿用那条校验——否则用户看不到该区块、点不到
- * 那个开关,却被挡在保存之外。
- */
 describe('useScheduleForm validate — script 模式跳过隐藏的前置检查校验', () => {
   it('agent 模式下 preRunHookEnabled=true 且命令为空时校验拦下(既有行为不变)', () => {
     const { result } = renderHook(() => useScheduleForm(null));
@@ -68,13 +61,29 @@ describe('useScheduleForm validate — script 模式跳过隐藏的前置检查�
 
 
 describe('saved automation model selection', () => {
+  it('serializes explicit clears when binding a fresh plugin schedule to a buddy', () => {
+    const saved = { id: 'fresh', name: 'Daily', prompt: 'check', cronExpr: '0 9 * * *',
+      timezone: 'UTC', recurring: true, agentKind: 'acp', modelAgentKind: 'acp',
+      model: 'old-model', providerId: 'acp-plugin:test:engine', effort: 'high',
+      agentDeviceId: 'old-device', modelAgentDeviceId: 'old-device', notify: {} } as Schedule;
+    const { result } = renderHook(() => useScheduleForm(saved));
+    expect(result.current.toInput().modelAgentKind).toBe('acp');
+    act(() => result.current.setRunMode('bound'));
+    const buddy = { id: 'buddy', source: 'bot', agentKind: 'acp', providerId: 'acp-plugin:buddy:engine' };
+    act(() => result.current.selectBoundSession(buddy as Session));
+    expect(result.current.validate()).toBeNull();
+    expect(result.current.toInput()).toMatchObject({
+      targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: undefined,
+      agentDeviceId: undefined, modelAgentDeviceId: undefined,
+    });
+  });
+
   const template: ScheduleTemplate = {
     id: 'model-template', name: 'Model template', description: '',
     category: 'code-quality', source: 'builtin',
   };
 
-  // Merge regression, unit/jsdom: opening and renaming a legacy persistent task
-  // must retain its fresh-run default without pinning its existing task location.
   it('keeps legacy location semantics until the user explicitly changes the selection', () => {
     const saved = { id: 'legacy', name: 'Legacy', prompt: 'run', cronExpr: '0 * * * *',
       timezone: 'UTC', recurring: true, agentKind: 'codex', model: 'remote-model',
@@ -89,8 +98,6 @@ describe('saved automation model selection', () => {
       modelAgentDeviceId: undefined, model: undefined });
   });
 
-  // PR #6830 merge review, unit/jsdom: without matching local history a provider-only
-  // template used to clear its local intent and leave the bound task on a share.
   it.each([true, false])('keeps a local template complete or blocks saving (catalog ready=%s)', (ready) => {
     const { result } = renderHook(() => useScheduleForm(null));
     act(() => {
@@ -114,8 +121,6 @@ describe('saved automation model selection', () => {
     });
   });
 
-  // PR #6830: the hook used to reset location separately from the retained route.
-  // Unit/jsdom: apply a same-Harness template to a shared choice, then serialize it.
   it('keeps the shared route when a template only repeats the current Harness', () => {
     const { result } = renderHook(() => useScheduleForm(null));
     const route = { agentKind: 'claude-code' as const, model: 'remote-model', providerId: 'remote-provider',
@@ -126,7 +131,6 @@ describe('saved automation model selection', () => {
       agentKind: route.agentKind, model: route.model, providerId: route.providerId });
   });
 
-  // A partial local template must not combine its model/provider with the old share.
   it.each([
     { override: { model: 'local-model' }, legacy: false },
     { override: { providerId: 'local-provider' }, legacy: false },
@@ -257,4 +261,25 @@ describe('saved automation model selection', () => {
     act(() => result.current.selectModelConfiguration(null));
     expect(result.current.toInput()).toMatchObject({ targetSessionId: 'new', agentKind: 'claude-code' });
   });
+});
+
+it('switches between buddy inheritance and a model group without retaining both choices', () => {
+  const { result } = renderHook(() => useScheduleForm(null));
+  act(() => {
+    result.current.setField('model', 'saved-fallback');
+    result.current.setField('providerId', 'saved-provider');
+    result.current.setField('followTeammateModel', true);
+    result.current.selectModelGroup('daily');
+  });
+  expect(formToProjectConfig(result.current.form, 'future-default-task')).toMatchObject({
+    modelGroup: 'daily', followTeammateModel: false, model: 'saved-fallback', providerId: 'saved-provider',
+  });
+  act(() => {
+    result.current.selectModelConfiguration(null);
+    result.current.setField('followTeammateModel', true);
+  });
+  const following = formToProjectConfig(result.current.form, 'future-default-task');
+  expect(following.followTeammateModel).toBe(true);
+  expect(following.modelGroup).toBeUndefined();
+  expect(following.model).toBeUndefined();
 });

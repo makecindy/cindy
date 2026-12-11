@@ -1,7 +1,8 @@
+import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Pressable, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { workspacePathsEqual } from "./workspaceSelection";
@@ -12,11 +13,13 @@ import {
   FolderPlus,
   Laptop,
   MessageCircle,
+  X,
 } from "lucide-react-native";
 import { Text } from "@/components/AppText";
 import { NewTaskSelectionRow } from "@/session/NewTaskSelectionRow";
 import { NativePullDownMenu, NativeSwitch } from "@/platform/chrome";
-import { iconSize, lineHeight, spacing, typeScale, useTheme } from "@/theme";
+import ClassicSwipeable from "@/platform/ClassicSwipeable";
+import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme } from "@/theme";
 import { SheetModal } from "./SheetModal";
 import { SheetSurface } from "./SheetSurface";
 import { ContextSheetFooterButton } from "./ContextSheet";
@@ -25,9 +28,9 @@ import {
   type ContextSheetSnap,
 } from "./contextSheetModel";
 import { newSessionText } from "./newSessionMessages";
+import { ProjectListIncompleteNotice } from "./ProjectListIncompleteNotice";
 import type { NewTaskSelectionSheetProps } from "./NewTaskSelectionSheet";
 
-/** Same remote callbacks as iOS; the UI never reads the phone's local filesystem. */
 export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -35,13 +38,11 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const insets = useSafeAreaInsets();
   const browsing = p.page === "directory";
   const nativePresentation = useRef(false);
-  // Keep the presentation kind through the closing animation, when page becomes null.
   if (p.page !== null) nativePresentation.current = p.page === "device";
   const unavailable = p.busy || p.loading;
   const workspaceUnavailable = p.busy || !!p.workspaceLoading;
   const displayError = p.error || p.actionError;
   const [surfaceEpoch, setSurfaceEpoch] = useState(0);
-  // A rejected drag-dismiss must restore the height already collapsed by SheetSurface.
   const dismiss = () => { if (p.busy) setSurfaceEpoch(value => value + 1); else p.onClose(); };
   const [snap, setSnap] = useState<ContextSheetSnap>("half");
   useEffect(() => setSnap(browsing ? "full" : "half"), [p.page, browsing]);
@@ -118,23 +119,87 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
               onPress={p.onDialogue}
               testID="newSession.workspaceDialogueOption"
             />
-            {p.workspaces.map((workspace) => (
-              <NewTaskSelectionRow
-                key={workspace.workingDir}
-                title={workspace.title}
-                subtitle={workspace.workingDir}
-                leading={icon(Folder)}
-                selected={
-                  p.workspaceKind === "project" &&
-                  workspacePathsEqual(p.workingDir, workspace.workingDir)
-                }
-                disabled={workspaceUnavailable || workspace.disabled}
-                onPress={() => p.onProject(workspace.workingDir)}
-                testID="newSession.workspaceProjectOption"
+            {p.workspaces.map((workspace) => {
+              const canRemove = Boolean(workspace.removable && p.onRemoveWorkspace);
+              const missingDir = workspace.exists === false;
+              const row = (
+                <NewTaskSelectionRow
+                  title={workspace.title}
+                  subtitle={
+                    missingDir
+                      ? `${t("session.new.recentDirMissing")} · ${workspace.workingDir}`
+                      : workspace.workingDir
+                  }
+                  subtitleNumberOfLines={1}
+                  subtitleEllipsizeMode="middle"
+                  leading={<ProjectPickerIcon deviceId={p.selectedDeviceId} workingDir={workspace.workingDir} title={workspace.title} />}
+                  selected={
+                    p.workspaceKind === "project" &&
+                    workspacePathsEqual(p.workingDir, workspace.workingDir)
+                  }
+                  disabled={workspaceUnavailable || workspace.disabled || missingDir}
+                  onPress={() => {
+                    if (!missingDir) p.onProject(workspace.workingDir);
+                  }}
+                  onLongPress={
+                    canRemove && !missingDir
+                      ? () => p.onRemoveWorkspace?.(workspace.workingDir)
+                      : undefined
+                  }
+                  testID="newSession.workspaceProjectOption"
+                />
+              );
+              if (canRemove && missingDir) {
+                return (
+                  <View
+                    key={workspace.workingDir}
+                    style={{ flexDirection: "row", alignItems: "center" }}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>{row}</View>
+                    <Pressable
+                      accessibilityLabel={t("session.new.removeRecentDir", { name: workspace.title })}
+                      accessibilityRole="button"
+                      disabled={workspaceUnavailable}
+                      hitSlop={4}
+                      onPress={() => p.onRemoveWorkspace?.(workspace.workingDir)}
+                      style={({ pressed }) => ({
+                        width: 44,
+                        height: 44,
+                        flexShrink: 0,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        opacity: workspaceUnavailable ? 0.4 : pressed ? 0.5 : 1,
+                      })}
+                      testID="newSession.workspaceProjectRemove"
+                    >
+                      <X size={iconSize.sm} color={colors.textTertiary} />
+                    </Pressable>
+                  </View>
+                );
+              }
+              if (canRemove) {
+                return (
+                  <SwipeableWorkspaceRow
+                    key={workspace.workingDir}
+                    disabled={workspaceUnavailable}
+                    removeLabel={t("session.new.removeRecentDirAction")}
+                    removeAccessibilityLabel={t("session.new.removeRecentDir", { name: workspace.title })}
+                    onRemove={() => p.onRemoveWorkspace?.(workspace.workingDir)}
+                  >
+                    {row}
+                  </SwipeableWorkspaceRow>
+                );
+              }
+              return <View key={workspace.workingDir}>{row}</View>;
+            })}
+            {p.workspaceListIncomplete && p.onRetryWorkspaceList ? (
+              <ProjectListIncompleteNotice
+                refreshing={!!p.workspaceListRefreshing}
+                onRetry={p.onRetryWorkspaceList}
               />
-            ))}
+            ) : null}
             <NewTaskSelectionRow
-              title={t("session.new.chooseOtherFolder")}
+              title={p.browseLabel ?? t("session.new.chooseOtherFolder")}
               leading={icon(FolderPlus)}
               trailing={icon(ChevronRight)}
               disabled={workspaceUnavailable}
@@ -144,6 +209,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           </>
         ) : browsing ? (
           <>
+            {p.directoryInput}
             <Text
               testID="newSession.remoteBrowseCurrentPath"
               style={{
@@ -245,5 +311,75 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
         ) : null}
       </SheetSurface>
     </SheetModal>
+  );
+}
+
+function SwipeableWorkspaceRow({
+  children,
+  disabled,
+  removeLabel,
+  removeAccessibilityLabel,
+  onRemove,
+}: {
+  children: React.ReactNode;
+  disabled?: boolean;
+  removeLabel: string;
+  removeAccessibilityLabel: string;
+  onRemove(): void;
+}) {
+  const { colors } = useTheme();
+  const swipeRef = useRef<ClassicSwipeable | null>(null);
+  return (
+    <ClassicSwipeable
+      ref={swipeRef}
+      enabled={!disabled}
+      overshootRight={false}
+      renderRightActions={() => (
+        <View
+          style={{
+            justifyContent: "center",
+            paddingLeft: spacing.sm,
+            paddingRight: spacing.xs,
+          }}
+        >
+          <Pressable
+            accessibilityLabel={removeAccessibilityLabel}
+            accessibilityRole="button"
+            disabled={disabled}
+            onPress={() => {
+              swipeRef.current?.close();
+              onRemove();
+            }}
+            style={({ pressed }) => ({
+              minHeight: 44,
+              minWidth: 68,
+              paddingHorizontal: spacing.md,
+              borderRadius: radius.container,
+              backgroundColor: colors.surfaceChip,
+              borderWidth: 1,
+              borderColor: colors.border,
+              alignItems: "center",
+              justifyContent: "center",
+              opacity: disabled ? 0.4 : pressed ? 0.7 : 1,
+            })}
+            testID="newSession.workspaceProjectRemove"
+          >
+            <Text
+              style={{
+                color: colors.destructive,
+                fontSize: typeScale.footnote,
+                lineHeight: lineHeight.caption,
+                fontWeight: fontWeight.medium,
+              }}
+              numberOfLines={1}
+            >
+              {removeLabel}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+    >
+      {children}
+    </ClassicSwipeable>
   );
 }

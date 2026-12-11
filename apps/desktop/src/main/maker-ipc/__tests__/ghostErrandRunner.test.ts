@@ -1,9 +1,3 @@
-/**
- * ghostErrandRunner.test.ts — 派活执行器单测(纯 DI,无 Electron)。
- * 覆盖:配置解析与权限档钳制、专属会话建/复用/关键配置变更重建、忙检、
- * 投递失败映射、queued 竞态如实报 BUSY、turn 收口取文、DB 兜底取文、超时。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import {
@@ -14,7 +8,6 @@ import {
 import { clampPluginTaskPermissionMode } from '../../cindy-brain/pluginTaskPrefsStore';
 import type { AgentEvent } from '@cindy/maker-core';
 
-/** 最小可观察会话替身:测试手动放事件。 */
 type FakeStatus = 'active' | 'aborting' | 'closed' | 'error';
 
 function fakeSession(id: string): {
@@ -144,6 +137,26 @@ describe('Pi 代办路由', () => {
 });
 
 describe('专属会话建/复用', () => {
+  it.each([
+    { location: undefined, expectedSession: 'sess-old' },
+    { location: null, expectedSession: 'sess-new' },
+    { location: 'another-computer', expectedSession: 'sess-new' },
+  ])('respects the saved location $location without changing legacy reuse', async ({ location, expectedSession }) => {
+    const { deps, emitters } = makeDeps({
+      readConfig: () => ({ agentKind: 'cc', providerId: 'same-provider', model: 'claude-x', agentDeviceId: location }),
+      readSessionId: () => 'sess-old',
+      getSessionRow: async () => ({ ...ACTIVE_ROW, providerId: 'same-provider', agentDeviceId: 'other-computer' }),
+      resolveExecution: async () => ({ agentKind: 'claude-code', providerId: 'same-provider', model: 'claude-x',
+        fastMode: false, ...(typeof location === 'string' ? { agentDeviceId: location } : {}) }),
+    });
+    const pending = createGhostErrandRunner(deps)(REQUEST);
+    await vi.waitFor(() => expect(emitters.size).toBe(1));
+    const actualSession = [...emitters.keys()][0];
+    emitters.get(actualSession)!.emit(doneEvent());
+    expect(await pending).toMatchObject({ ok: true, sessionId: expectedSession });
+    expect(deps.createSession).toHaveBeenCalledTimes(expectedSession === 'sess-old' ? 0 : 1);
+  });
+
   it('无映射时创建会话并写映射,onSession 尽早回报,投递成功才 onDispatched', async () => {
     const { deps, emitters, writes } = makeDeps();
     const runner = createGhostErrandRunner(deps);
@@ -235,7 +248,6 @@ describe('插件转述目录(request.workingDir)', () => {
       expect.objectContaining({ workingDir: '/proj/repo' }),
     );
 
-    // 第二单同目录:命中已有 project 间,不再新建。
     const createAgain = vi.fn(async () => 'should-not-happen');
     const second = makeDeps({
       createSession: createAgain,
@@ -429,7 +441,6 @@ describe('收口与取文', () => {
     const runner = createGhostErrandRunner(deps);
     const p = runner(REQUEST);
     await vi.waitFor(() => expect(emitters.has('sess-1')).toBe(true));
-    // isTerminal: true 是 maker-core isTerminalAgentErrorEvent 的显式终态判据。
     emitters.get('sess-1')!.emit(
       { type: 'error', data: { message: '模型炸了', isTerminal: true } } as unknown as AgentEvent,
     );

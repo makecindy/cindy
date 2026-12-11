@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/** Portable developer builds and explicitly requested supervised personal upgrades. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -44,7 +43,7 @@ export function configFrom(file) {
     c.mobile = json(source);
     c.mobile.stateDir = path.resolve(path.dirname(source), c.mobile.stateDir);
     if (c.mobile.regionConfigFile) c.mobile.regionConfigFile = path.resolve(path.dirname(source), c.mobile.regionConfigFile);
-    delete c.mobileConfig; // Freeze delivery identity alongside the PR snapshot.
+    delete c.mobileConfig;
   }
   if (c.mobile) {
     invariant(typeof c.mobile.stateDir === 'string' && c.mobile.stateDir.length > 0, 'mobile.stateDir is required');
@@ -62,8 +61,6 @@ export function configFrom(file) {
       invariant(!Object.hasOwn(c.localPlugins, id), `Duplicate local plugin source: ${id}`);
       c.localPlugins[id] = typeof source === 'string' ? path.resolve(path.dirname(c.localPluginSources), source) : source;
     }
-    // Resolved build snapshots are self-contained. Re-reading a saved config
-    // must not merge the same registry twice or adopt later source edits.
     delete c.localPluginSources;
   }
   for (const [id, source] of Object.entries(c.localPlugins)) {
@@ -76,7 +73,6 @@ export function configFrom(file) {
   return c;
 }
 
-/** REST pages are read until exhausted; drafts and fork PRs are retained. */
 export function discover(repo, author, exec = run) {
   const metadata = JSON.parse(exec('gh', ['api', `repos/${repo.repository}`], repo.checkout));
   const base = repo.base || metadata.default_branch;
@@ -90,7 +86,6 @@ export function discover(repo, author, exec = run) {
   }
   const excluded = all.filter(p => (repo.exclude || []).includes(p.number));
   const selected = all.filter(p => !(repo.exclude || []).includes(p.number));
-  // Only match a stacked base to a head from that same repository, not another fork's branch name.
   const key = (r, ref) => `${r?.full_name}:${ref}`;
   const heads = new Map(selected.map(p => [key(p.head.repo, p.head.ref), p]));
   const ordered = [], visited = new Set(), visiting = new Set();
@@ -109,7 +104,6 @@ export function discover(repo, author, exec = run) {
     excluded: excluded.map(p => p.number) };
 }
 
-/** Re-query both repositories before accepting an upgrade; never silently reuse a stale selection. */
 export function verifyFreshSelection(config, report, exec = run) {
   const author = config.author || exec('gh', ['api', 'user', '--jq', '.login'], config.app.checkout);
   invariant(report.author?.toLowerCase() === author.toLowerCase(), 'Build author changed; prepare a new build');
@@ -130,7 +124,6 @@ export function verifyFreshSelection(config, report, exec = run) {
   return { checkedAt: new Date().toISOString(), author };
 }
 
-/** Validate the immutable selection captured at upgrade start, without re-querying GitHub. */
 export function verifyUpgradeSnapshot(config, report) {
   const snapshot = report.upgradeSnapshot;
   invariant(snapshot?.version === 1 && Number.isFinite(Date.parse(snapshot.capturedAt)), 'Missing upgrade snapshot; prepare a new build');
@@ -153,7 +146,6 @@ export function verifyUpgradeSnapshot(config, report) {
   return { capturedAt: snapshot.capturedAt, author: snapshot.author };
 }
 
-/** Hash exactly the copyable package, rejecting symlinks instead of following them outside its root. */
 export function pluginFiles(dir) {
   const files = [];
   function walk(at, prefix = '') {
@@ -174,7 +166,25 @@ export function packageHash(dir) {
   }
   return hash.digest('hex');
 }
-export function copyPlugin(id, source, dest) {
+function browserNativeHost(manifest) {
+  return manifest.id === 'my-browser' && manifest.browserExtension?.nativeHost;
+}
+
+function verifyBrowserNative(dir, manifest) {
+  const native = browserNativeHost(manifest);
+  if (!native) return;
+  invariant(native.binary === 'native-host/bin', 'Unsupported Cindy Chrome native host layout');
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    for (const arch of ['arm64', 'x64']) {
+      const filename = 'cindy-browser-native' + (platform === 'win32' ? '.exe' : '');
+      const file = path.join(dir, native.binary, platform + '-' + arch, filename);
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      invariant(stat?.isFile() && stat.size > 0, 'Missing Cindy Chrome native host: ' + file);
+    }
+  }
+}
+
+export function copyPlugin(id, source, dest, { repositoryRoot } = {}) {
   const files = pluginFiles(source), manifest = json(path.join(source, 'ghost.json'));
   invariant(manifest.id === id, `Plugin manifest ID differs: ${id}`);
   invariant(!fs.existsSync(dest), `Plugin destination already exists: ${id}`);
@@ -182,10 +192,13 @@ export function copyPlugin(id, source, dest) {
   for (const [rel, src] of files) {
     const to = path.join(dest, rel); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(src, to);
   }
-  // Source versions are facts. Never make an old local tree outrank a public
-  // release by manufacturing a higher version during packaging.
+  if (browserNativeHost(manifest) && repositoryRoot) {
+    invariant(path.resolve(source) === path.resolve(repositoryRoot, id), 'Browser build must use the composed plugin checkout');
+    execFileSync(process.execPath, [path.join(repositoryRoot, 'scripts/build-browser-native.mjs'),
+      path.join(dest, 'native-host'), path.join(dest, 'native-host/bin')], { cwd: repositoryRoot, stdio: 'inherit' });
+  }
+  verifyBrowserNative(dest, manifest);
   invariant(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(manifest.version), `${id}: invalid version`);
-  // Keep the plugin's declared host requirement; do not lower compatibility requirements.
   return { id, source, sourceVersion: json(path.join(source, 'ghost.json')).version, version: manifest.version,
     sha256: packageHash(dest), minCindyVersion: manifest.minCindyVersion ?? null };
 }
@@ -195,7 +208,6 @@ export function localPluginSource(config, id, checkout) {
   return typeof source === 'string' ? source : path.join(checkout, id);
 }
 
-/** The host verifies the same content-v2 fingerprint using ghostContentTree. */
 export function pluginContentHash(dir) {
   const h = createHash('sha256').update('cindy-ghost-content-v2\0');
   for (const [rel, file] of pluginFiles(dir).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
@@ -211,8 +223,10 @@ export function prepareLocalPlugins(config, checkout, destination, provenance = 
   for (const id of Object.keys(config.localPlugins).sort()) {
     const source = localPluginSource(config, id, checkout);
     const dest = path.join(destination, id);
-    const entry = copyPlugin(id, source, dest);
-    invariant(packageHash(source) === entry.sha256, `${id}: source changed while copying`);
+    const sourceHash = packageHash(source);
+    const repositoryRoot = typeof config.localPlugins[id] === 'string' ? undefined : checkout;
+    const entry = copyPlugin(id, source, dest, { repositoryRoot });
+    invariant(packageHash(source) === sourceHash, `${id}: source changed while copying`);
     entries.push({ ...entry, namespace: 'local', contentHash: pluginContentHash(dest),
       provenance: typeof config.localPlugins[id] === 'string' ? { kind: 'directory', directory: source } : { kind: 'repository', ...provenance } });
   }
@@ -220,7 +234,6 @@ export function prepareLocalPlugins(config, checkout, destination, provenance = 
   return entries;
 }
 
-/** Read-only inventory. Same id in local/root is not automatically safe to delete or migrate. */
 export function auditPlugins(brain) {
   const rows = [];
   const roots = [['legacy-root', brain]];
@@ -247,7 +260,6 @@ export function prepare(config, out, exec = run, { resume = false } = {}) {
   try {
     const author = report.upgradeSnapshot?.author || config.author || exec('gh', ['api', 'user', '--jq', '.login'], config.app.checkout);
     report.author = author;
-    // Query BOTH repositories before composing either. Continuation reuses exactly this snapshot.
     if (!report.upgradeSnapshot) {
       invariant(!resume, 'Old preparation has no upgrade snapshot; prepare a new build');
       const repositories = {};
@@ -278,15 +290,15 @@ export function prepare(config, out, exec = run, { resume = false } = {}) {
       const ids = new Set([...changed.split('\n').map(p => p.split('/')[0]), ...Object.keys(config.localPlugins || {})]);
       for (const id of [...ids].sort()) {
         if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) continue;
-        if (Object.hasOwn(config.localPlugins, id)) continue; // Dedicated local update, never a public seed.
+        if (Object.hasOwn(config.localPlugins, id)) continue;
         const source = path.join(checkout, id);
         if (!fs.existsSync(path.join(source, 'ghost.json'))) {
           if (config.localPlugins?.[id]) throw new Error(`${id}: local source has no ghost.json`);
-          try { exec('git', ['-C', checkout, 'cat-file', '-e', `${info.baseSha}:${id}/ghost.json`], checkout); report.omittedPlugins.push({ id, reason: 'Removed by composition; existing installations are not deleted' }); } catch { /* Non-plugin directory. */ }
+          try { exec('git', ['-C', checkout, 'cat-file', '-e', `${info.baseSha}:${id}/ghost.json`], checkout); report.omittedPlugins.push({ id, reason: 'Removed by composition; existing installations are not deleted' }); } catch { }
           continue;
         }
         const dest = path.join(report.directory, 'apps/desktop/resources/builtin-ghosts/official', id);
-        report.plugins.push({ ...copyPlugin(id, source, dest), localOverride: false });
+        report.plugins.push({ ...copyPlugin(id, source, dest, { repositoryRoot: checkout }), localOverride: false });
       }
       report.localPlugins = prepareLocalPlugins(config, checkout,
         path.join(report.directory, 'apps/desktop/resources/personal-plugins'),
@@ -309,6 +321,10 @@ export function verifyReport(file) {
   for (const p of r.plugins) invariant(packageHash(path.join(r.directory, 'apps/desktop/resources/builtin-ghosts/official', p.id)) === p.sha256, `Plugin ${p.id} changed; prepare again`);
   const personal = path.join(r.directory, 'apps/desktop/resources/personal-plugins');
   invariant((r.localPluginsHash ?? null) === (fs.existsSync(personal) ? packageHash(personal) : null), 'Personal plugin inventory changed; prepare again');
+  for (const base of [path.join(r.directory, 'apps/desktop/resources/builtin-ghosts/official'), personal]) {
+    const dir = path.join(base, 'my-browser');
+    if (fs.existsSync(dir)) verifyBrowserNative(dir, json(path.join(dir, 'ghost.json')));
+  }
   const seeds = path.join(r.directory, 'apps/desktop/resources/builtin-ghosts');
   if (fs.existsSync(seeds)) {
     invariant(fs.readdirSync(seeds).every(n => n === 'official'), 'Unexpected seed root; prepare again');
@@ -318,29 +334,38 @@ export function verifyReport(file) {
   return r;
 }
 function pnpm(args, cwd) {
-  // npm_execpath is not used: this CLI may be called directly, outside pnpm.
   const command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
   execFileSync(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
 }
 export async function main(argv) {
   const [command, ...rest] = argv;
+  if (command === 'conflicts') {
+    const { conflictForwardCommand } = await import('./personal-build/conflict-forward.mjs');
+    console.log(JSON.stringify(conflictForwardCommand(rest), null, 2));
+    return;
+  }
   if (command === 'legacy-build') { const { legacyBuild } = await import('./personal-build/legacy-build.mjs'); return legacyBuild(rest); }
   const options = {};
   for (let i = 0; i < rest.length; i += 2) {
     invariant(/^--[a-z-]+$/.test(rest[i]) && rest[i + 1] && !rest[i + 1].startsWith('--'), 'Options require a value');
-    invariant(['config', 'out', 'app', 'plugins', 'report', 'brain', 'action', 'receipt', 'expected-pid'].includes(rest[i].slice(2)), `Unknown option ${rest[i]}`);
+    invariant(['config', 'out', 'app', 'plugins', 'report', 'brain', 'action', 'receipt', 'expected-pid', 'database-plan', 'approve-database-upgrade', 'approve-unmerged-migration-pr', 'apply'].includes(rest[i].slice(2)), `Unknown option ${rest[i]}`);
     options[rest[i].slice(2)] = rest[i + 1];
   }
   const need = key => { invariant(options[key], `--${key} is required`); return path.resolve(options[key]); };
   if (command === 'prune-plan') {
-    const {managedConfig} = await import('./personal-build/managed.mjs');
-    const {retentionPlan} = await import('./personal-build/retention.mjs');
-    console.log(JSON.stringify(retentionPlan(managedConfig(need('config'))),null,2)); return;
+    const { retentionConfig, retentionPlan } = await import('./personal-build/retention.mjs');
+    console.log(JSON.stringify(retentionPlan(await retentionConfig(need('config'))), null, 2)); return;
+  }
+  if (command === 'prune') {
+    invariant(options.apply === undefined || options.apply === 'yes', '--apply must be yes');
+    const { retentionConfig, prunePersonalBuilds } = await import('./personal-build/retention.mjs');
+    console.log(JSON.stringify(prunePersonalBuilds(await retentionConfig(need('config')), { apply: options.apply === 'yes' }), null, 2)); return;
   }
   if (['mobile-build', 'mobile-next', 'mobile-record', 'mobile-status'].includes(command)) {
     const {mobileCommand} = await import('./personal-build/mobile.mjs'); return mobileCommand(command, options);
   }
-  if (['auto-check', 'auto-launch', 'auto-status', 'auto-recover', 'auto-bootstrap', 'supervisor-release', 'registry-clean', 'install-recover', 'manual-check', 'manual-activate', 'manual-restart'].includes(command)) { const { automaticCommand } = await import('./personal-build/automatic.mjs'); return automaticCommand(command, options); }
+  if (command === 'reconcile-running') { const {reconcileRunning} = await import('./personal-build/reconcile-running.mjs'); return reconcileRunning(options); }
+  if (['database-plan', 'auto-check', 'auto-launch', 'auto-status', 'auto-recover', 'auto-bootstrap', 'supervisor-release', 'registry-clean', 'install-recover', 'manual-check', 'manual-activate', 'manual-restart'].includes(command)) { const { automaticCommand } = await import('./personal-build/automatic.mjs'); return automaticCommand(command, options); }
   if (['launch', 'stage', 'apply', 'rollback', 'doctor', 'sync-plugins', 'select', 'request', 'export'].includes(command)) {
     const { managedCommand } = await import('./personal-build/managed.mjs');
     return managedCommand(command, options);
@@ -384,8 +409,6 @@ export async function main(argv) {
     const file = need('report'), r = verifyReport(file);
     r.state = 'prepared'; delete r.checkedAt; delete r.checkError; write(file, r);
     try {
-      // Inspect the final composition and all side parents before installing dependencies
-      // or preparing native capabilities. A failed check cannot become a checked build.
       execFileSync(process.execPath, ['scripts/check-built-in-skills.mjs', '--base-ref', r.app.baseSha], {
         cwd: r.directory, stdio: 'inherit',
       });
@@ -402,11 +425,10 @@ export async function main(argv) {
   if (command === 'start') {
     const r = verifyReport(need('report')); invariant(r.state === 'checked', 'Run check successfully before start');
     invariant(/^[a-z0-9][a-z0-9-]{0,39}$/.test(r.name) && ['global', 'cn', 'dev'].includes(r.region), 'Invalid launch profile');
-    // Reuse the repository's platform-specific startup, compatibility and process guards.
     pnpm(['restart:desktop:remote', '--', `--region=${r.region}`, `--isolated=${r.name}`], r.directory); return;
   }
   invariant(!command || command === 'help', `Unknown command ${command}`);
-  console.log('personal-build: init --config FILE [--app CHECKOUT] [--plugins CHECKOUT]\nprepare --config FILE --out NEW_DIRECTORY\ncheck|start|status --report FILE\naudit --brain CINDY_BRAIN_DIRECTORY\ncontinue --report FILE\nexport --report FILE --out NEW_DIRECTORY\nlaunch|doctor|sync-plugins|stage|apply|rollback --config FILE\nprune-plan --config FILE (read-only retention inventory)\nselect --config FILE --report FILE\nrequest --config FILE --action stage|stage-restart|restart\nbundle-tools --out NEW_DIRECTORY\nauto-launch|auto-check|auto-status|auto-recover --config FILE\nauto-bootstrap --config FILE --report BOOTSTRAP_REPORT\nmanual-check --config FILE --report BUILD_REPORT --out NEW_MANUAL_REPORT\nmanual-activate --config FILE --report MANUAL_REPORT\nmanual-restart --config FILE --report MANUAL_REPORT --expected-pid PID --out NEW_RECEIPT\nsupervisor-release --config FILE --expected-pid PID\nregistry-clean --config FILE (explicit LaunchServices repair; no TCC changes)\ninstall-recover --config FILE --report CHECKED_BUILD_REPORT (stopped filesystem transition only)\nfreshness|snapshot --config FILE --report BUILD_REPORT\nmobile-build|mobile-next|mobile-status --report BUILD_REPORT\nmobile-record --report BUILD_REPORT --action devices|info|install --receipt PLUGIN_RECEIPT\nManaged macOS lifecycle requires explicit runtime configuration. Restart only follows a request.');
+  console.log('personal-build: reconcile-running --config FILE --app REPAIRED_CHECKOUT --expected-pid PID --out NEW_RECEIPT\ninit --config FILE [--app CHECKOUT] [--plugins CHECKOUT]\nprepare --config FILE --out NEW_DIRECTORY\ncheck|start|status --report FILE\nconflicts list|check|prepare|push (source PR follow-up)\naudit --brain CINDY_BRAIN_DIRECTORY\ncontinue --report FILE\nexport --report FILE --out NEW_DIRECTORY\nlaunch|doctor|sync-plugins|stage|apply|rollback --config FILE\nprune-plan --config FILE (read-only retention inventory)\nprune --config FILE [--apply yes] (guarded cleanup of obsolete detached build worktrees)\nselect --config FILE --report FILE\nrequest --config FILE --action stage|stage-restart|restart\nbundle-tools --out NEW_DIRECTORY\nauto-launch|auto-check|auto-status|auto-recover --config FILE\nauto-bootstrap --config FILE --report BOOTSTRAP_REPORT\ndatabase-plan --config FILE --report BUILD_REPORT --out NEW_PLAN --approve-database-upgrade yes [--approve-unmerged-migration-pr NUMBER]\nmanual-check --config FILE --report BUILD_REPORT --out NEW_MANUAL_REPORT [--database-plan PLAN]\nmanual-activate --config FILE --report MANUAL_REPORT\nmanual-restart --config FILE --report MANUAL_REPORT --expected-pid PID --out NEW_RECEIPT\nsupervisor-release --config FILE --expected-pid PID\nregistry-clean --config FILE (explicit LaunchServices repair; no TCC changes)\ninstall-recover --config FILE --report CHECKED_BUILD_REPORT (stopped filesystem transition only)\nfreshness|snapshot --config FILE --report BUILD_REPORT\nmobile-build|mobile-next|mobile-status --report BUILD_REPORT\nmobile-record --report BUILD_REPORT --action devices|info|install --receipt PLUGIN_RECEIPT\nManaged macOS lifecycle requires explicit runtime configuration. Restart only follows a request.');
 }
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });

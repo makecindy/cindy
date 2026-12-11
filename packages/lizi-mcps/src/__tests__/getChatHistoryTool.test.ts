@@ -41,8 +41,36 @@ describe('get_chat_history remote errors', () => {
 });
 
 describe('get_chat_history cursor pagination', () => {
-  // Unit, lifecycle #15: the storage row id differs from the UI/native anchor.
-  // Existing cursor cases never expose a message, so they cannot catch losing clientId.
+  const historyWithText = (text: string) => ({
+    listWorkdirs: vi.fn(), listSessions: vi.fn(), searchChatHistory: vi.fn(),
+    getMessages: vi.fn(async () => ({ ok: true as const, page: {
+      items: [{ id: 'm1', sessionId: 'task', sessionWorkingDir: null, sessionAgentKind: 'cc', sessionTitle: 'Task',
+        role: 'user', content: { text }, toolUseId: null,
+        agentMeta: null, createdAt: 1000, rewindAt: null }], nextCursor: null, hasMore: false,
+    } })),
+  }) satisfies XdtHelperHistoryDeps;
+
+  it.each([
+    ['cindy-media', 'see cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+    ['xdt-image', 'see xdt-image://task/cache-entry.png'],
+  ])('adds one image viewing hint for a %s image address', async (_scheme, text) => {
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, { history: historyWithText(text) });
+    const result = parseText(await registry.call('get_chat_history', { session_ids: ['task'] })) as Record<string, unknown>;
+    expect(result.image_view_hint).toContain('resolve_local_path');
+    expect(result.image_view_hint).toContain('重发');
+  });
+
+  it.each([
+    ['cindy-media', 'see cindy-media://blobs/' + 'd'.repeat(64) + '.pdf'],
+    ['xdt-image', 'see xdt-image://feishu-media-files/doc-token.pdf'],
+  ])('does not add an image viewing hint for a %s PDF attachment', async (_scheme, text) => {
+    const registry = new XdtHelperToolRegistry();
+    registerGetChatHistoryTool(registry, { history: historyWithText(text) });
+    const result = parseText(await registry.call('get_chat_history', { session_ids: ['task'] }));
+    expect(result).not.toHaveProperty('image_view_hint');
+  });
+
   it.each([undefined, 'native-anchor'])('preserves optional message clientId %s for history operations', async clientId => {
     const row = { id: 'storage-row', clientId, sessionId: 'task', sessionWorkingDir: null, sessionAgentKind: 'cc', sessionTitle: 'Task',
       role: 'user', content: 'question', toolUseId: null, agentMeta: null, createdAt: 1000, rewindAt: null };
@@ -235,7 +263,6 @@ describe('get_chat_history role defaults', () => {
   });
 
   it('unwraps XML-style {item:[...]} folded session_ids and roles arrays', async () => {
-    // glm 兼容层把数组参数序列化成 <item> 重复标签(同 #6369/images 病),不得报 INVALID_ARGS。
     const getMessages = vi.fn(async () => ({
       ok: true as const,
       page: { items: [], nextCursor: null, hasMore: false },

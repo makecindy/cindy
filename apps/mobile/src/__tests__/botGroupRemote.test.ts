@@ -3,6 +3,7 @@ import { groupExecutionVisualFixture } from '@/debug/groupExecutionVisualFixture
 import { getRemoteResource } from '@/device-link/remoteResources';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { botGroupComposerPlanState, botGroupPlanStepState, chatGroupMembership, openBotGroupPlan } from '@cindy/maker-shared/botGroupPresentation';
+import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import {
   botGroupChatDataFromResource,
   botGroupErrorCode,
@@ -15,6 +16,7 @@ import {
   parseBotGroupChatData,
   canManageBotGroup,
 } from '@/session/botGroupRemote';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 
 function chatData(overrides: Record<string, unknown> = {}) {
   return {
@@ -48,7 +50,35 @@ function chatData(overrides: Record<string, unknown> = {}) {
   };
 }
 
+it('preserves the exact main read sequence received from the computer', () => {
+  expect(parseBotGroupChatData(chatData({ readSequence: '9007199254740993' }))?.readSequence).toBe('9007199254740993');
+  expect(parseBotGroupChatData(chatData({ readSequence: '0' }))?.readSequence).toBe('0');
+  expect(parseBotGroupChatData(chatData({ readSequence: 'invalid' }))?.readSequence).toBeUndefined();
+});
+
 describe('parseBotGroupChatData', () => {
+  it('accepts the cloud read-only primitive and keeps the explicit no-execution marker', () => {
+    const parsed = botGroupChatDataFromResource({ blocks: [{ id: 'chat', primitive: BOT_GROUP_READ_ONLY_PRIMITIVE,
+      fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: false }) }] });
+    expect(parsed?.supportsGroupExecution).toBe(false);
+  });
+  it.each([[true, true], [false, false], [undefined, false], ['true', false]])(
+    'for the cloud execution primitive parses capability %s as %s', (wire, expected) => {
+      const parsed = botGroupChatDataFromResource({ blocks: [{ id: 'chat', primitive: BOT_GROUP_EXECUTION_PRIMITIVE,
+        fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: wire }) }] });
+      expect(parsed?.supportsGroupExecution).toBe(expected);
+    });
+  it.each([[true, true, true], [true, false, false], [undefined, true, false], ['true', true, false]])(
+    'preserves public Cindy stop ownership through remote parsing (assistant=%s, mine=%s)', (assistant, isSelfRequested, allowed) => {
+      const parsed = parseBotGroupChatData(chatData({ serverBacked: true, supportsOwnedStop: true,
+        members: [{ botId: 'public-cindy', name: 'Cindy', assistant, isOwned: false }],
+        round: { status: 'running', canStop: true, canContinue: false, speakers: [
+          { botId: 'public-cindy', sessionId: null, executionId: 'public-run', activity: 'reply', isSelfRequested },
+        ] },
+      }))!;
+      expect(canStopBotGroupSpeaker(parsed, parsed.round.speakers[0]!)).toBe(allowed);
+    });
+
   it.each([
     ['RUNTIME_TIMEOUT', 'unclaimed_timeout', 'unclaimed_timeout'],
     ['RUNTIME_TIMEOUT', 'future-reason', undefined],
@@ -60,6 +90,50 @@ describe('parseBotGroupChatData', () => {
       runtimeFailureCode: code, runtimeFailureReason: reason }] }))!;
     expect(parsed.messages[0].runtimeFailureReason).toBe(expected);
   });
+
+  it('keeps the live task card a computer sends on a teammate message, and only there', () => {
+    const liveTask = { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Lin', botName: 'Abu' };
+    const parsed = parseBotGroupChatData(chatData({ messages: [
+      { id: 'card', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Abu', content: '', createdAt: 1, liveTask },
+      { id: 'person', sequence: 2, kind: 'message', authorKind: 'user', authorName: 'Lin', content: 'x', createdAt: 2, liveTask },
+    ] }))!;
+    expect(parsed.messages[0].liveTask).toMatchObject({ title: 'Fix login', state: 'running', requesterName: 'Lin' });
+    expect(parsed.messages[1].liveTask).toBeUndefined();
+  });
+
+  it('preserves bounded executor-local runtimeFailureDiagnostic on failure notices and drops malformed ones', () => {
+    const valid = parseBotGroupChatData(chatData({ messages: [{
+      id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '', createdAt: 1,
+      runtimeFailureCode: 'RUNTIME_ERROR',
+      runtimeFailureDiagnostic: {
+        stage: 'runtime',
+        errorCode: 'context_length_exceeded',
+        httpStatus: 400,
+        summary: 'maximum context length exceeded',
+        sessionId: 'session-1',
+        recordedAt: 123,
+      },
+    }] }))!;
+    expect(valid.messages[0].runtimeFailureDiagnostic).toEqual({
+      stage: 'runtime',
+      errorCode: 'context_length_exceeded',
+      httpStatus: 400,
+      summary: 'maximum context length exceeded',
+      sessionId: 'session-1',
+      recordedAt: 123,
+    });
+    const invalid = parseBotGroupChatData(chatData({ messages: [{
+      id: 'failure-bad', sequence: 2, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '', createdAt: 2,
+      runtimeFailureCode: 'RUNTIME_ERROR',
+      runtimeFailureDiagnostic: { stage: 'bogus', summary: 'x', recordedAt: 1 },
+    }] }))!;
+    expect(invalid.messages[0].runtimeFailureDiagnostic).toBeUndefined();
+  });
+  it.each([true, undefined, 'true'])('preserves own-companion removal capability only for explicit true (%s)', flag => {
+    const parsed = parseBotGroupChatData(chatData({ supportsOwnBotRemoval: flag }));
+    expect(parsed?.supportsOwnBotRemoval).toBe(flag === true);
+  });
+
   it('preserves skip permissions, pending-skip support, execution identity and skipped rows from the computer', () => {
     const base = chatData().plans[0];
     const parsed = parseBotGroupChatData(chatData({ plans: [{ ...base, kind: 'talk', canManage: true, supportsPendingSkip: true, canSetAutoContinue: true,
@@ -75,9 +149,6 @@ describe('parseBotGroupChatData', () => {
     expect(legacy.plans[0].canManage).toBeUndefined();
     expect(legacy.plans[0].supportsPendingSkip).toBe(false);
     expect(legacy.plans[0].canSetAutoContinue).toBe(false);
-    // #9909: an explicit null says the turn published nothing; a missing field is an older
-    // projection. Only the former reads as skipped, so the null must survive the computer's
-    // projection instead of collapsing into "not reported".
     const reported = parseBotGroupChatData(chatData({ plans: [{ ...base, kind: 'talk', steps: [
       { ...base.steps[0], status: 'done', resultMessageId: null },
       { ...base.steps[1], status: 'done' },
@@ -86,7 +157,6 @@ describe('parseBotGroupChatData', () => {
     expect(botGroupPlanStepState(reported.plans[0]!, reported.plans[0]!.steps[0]!)).toBe('skipped');
     expect(botGroupPlanStepState(reported.plans[0]!, reported.plans[0]!.steps[1]!)).toBe('done');
   });
-  // The remote resource must preserve the queue semantics before choosing composer copy.
   it.each([
     ['all', 'talk', true, { kind: 'running', botName: '咪咪', talk: true }],
     ['mentioned', 'talk', true, null],
@@ -100,8 +170,6 @@ describe('parseBotGroupChatData', () => {
     expect(parsed.plans[0].canAdd).toBe(typeof canAdd === 'boolean' ? canAdd : undefined);
   });
 
-  // The new public group image field must not turn a host path, credentialed URL
-  // or malformed input into a phone image source; keep the legacy fallback (unit).
   it.each([null, 7, 'http://example.invalid/avatar.png', 'file:///avatar.png',
     'https://user:pass@example.invalid/avatar.png', 'https://', `https://example.invalid/${'x'.repeat(4_096)}`,
   ])('drops an invalid member image URL without dropping its fallback: %s', avatarUrl => {
@@ -126,8 +194,6 @@ describe('parseBotGroupChatData', () => {
     expect(parsed.messages[0].runtimeFailureCode).toBe(runtimeFailureCode === 'AUTH_REQUIRED' ? runtimeFailureCode : undefined);
     expect(JSON.stringify(parsed.messages)).not.toContain('private diagnostic');
   });
-  // Unit #8443 review: the real device-link parser must preserve the localized
-  // notice discriminator, while old/unknown input keeps its readable fallback.
   it.each([
     ['GROUP_AUTHORIZATION_REQUIRED', 'bot', false, true],
     ['GROUP_AUTHORIZATION_UNAVAILABLE', 'bot', false, true],
@@ -148,6 +214,8 @@ describe('parseBotGroupChatData', () => {
       members: [{ botId: 'human', actorId: 'actor', actorKind: 'human', isOwned: false, name: 'Person', status: 'active' }] }));
     expect(parsed).toMatchObject({ serverBacked: true, supportsMemberRemoval: true,
       members: [expect.objectContaining({ actorId: 'actor', actorKind: 'human', isOwned: false })] });
+    expect(parseBotGroupChatData(chatData())!.members[0]!.actorKind).toBe('bot');
+    expect(parseBotGroupChatData(chatData({ serverBacked: true }))!.members[0]!.actorKind).toBeUndefined();
   });
 
   it('keeps a validated 引用回复 and the tombstone it degrades to', () => {
@@ -168,7 +236,6 @@ describe('parseBotGroupChatData', () => {
     expect(byId.get('q2')?.quote).toBeUndefined();
     expect(byId.get('q3')?.quote).toBeUndefined();
     expect(byId.get('q4')?.quote).toEqual({ ...quote, originalDeleted: true });
-    // Older computers send neither field.
     expect(parseBotGroupChatData(chatData())!.messages.every(message => !message.quote && !message.deleted)).toBe(true);
   });
 
@@ -215,7 +282,6 @@ describe('parseBotGroupChatData', () => {
     const parsed = parseBotGroupChatData(chatData())!;
     expect(parsed.messages.map((message) => message.id)).toEqual(['m1', 'm2', 'm4']);
     expect(parsed.messages[0]!.mentions).toEqual({ all: true, botIds: ['mimi'] });
-    // Unknown notice codes keep the message and fall back to its text.
     expect(parsed.messages[2]).toMatchObject({ kind: 'notice', noticeCode: null, content: 'fallback', files: [] });
     expect(parsed.members[1]!.status).toBe('paused');
     expect(parsed.projectDir).toBeNull();
@@ -227,12 +293,23 @@ describe('parseBotGroupChatData', () => {
     expect(parsed.hasMoreBefore).toBe(true);
   });
 
-  // Unit/protocol: old hosts silently ignore scope, so only literal capabilities permit all.
-  it.each([true, false, undefined, 'true'])('preserves stop permission separately from scope support (%s)', supportsScopedStop => {
-    const parsed = parseBotGroupChatData(chatData({ canStopAll: true, supportsScopedStop,
+  it.each([true, false, undefined, 'true'])('retains requester permission without granting it to old or malformed hosts (%s)', isSelfRequested => {
+    const parsed = parseBotGroupChatData(chatData({ round: { status: 'running', speakers: [{
+      botId: 'mimi', sessionId: null, activity: 'reply', executionId: 'work', timelineAt: 123, sourceMessageId: 'source', requesterName: 'Ann', isSelfRequested,
+    }] } }))!;
+    expect(parsed.round.speakers[0]).toMatchObject({ timelineAt: 123, sourceMessageId: 'source', requesterName: 'Ann' });
+    expect(parsed.round.speakers[0]?.isSelfRequested === true).toBe(isSelfRequested === true);
+  });
+
+  it.each([true, false, undefined, 'true'])('ignores legacy stop-all and reads literal ownership support (%s)', supportsScopedStop => {
+    const parsed = parseBotGroupChatData(chatData({ serverBacked: true, canStopAll: true, supportsScopedStop, supportsOwnedStop: supportsScopedStop,
+      plans: [{ ...chatData().plans[0], canStop: true, steps: chatData().plans[0].steps.map(step => ({ ...step, canStop: true })) }],
       round: { status: 'running', speakers: [], othersActive: true, canStop: false },
     }))!;
-    expect(parsed.canStopAll).toBe(true);
+    expect(parsed.canStopAll).toBe(false);
+    expect(parsed.supportsOwnedStop).toBe(supportsScopedStop === true);
+    expect(parsed.plans[0]?.canStop).toBe(supportsScopedStop === true);
+    expect(parsed.plans[0]?.steps.every(step => step.canStop)).toBe(supportsScopedStop === true);
     expect(parsed.round.othersActive).toBe(true);
     expect(parsed.round.canStop).toBe(false);
     expect(parsed.supportsScopedStop).toBe(supportsScopedStop === true);
@@ -256,12 +333,10 @@ describe('parseBotGroupChatData', () => {
       { id: 'x1', name: 'shot.png', category: 'image', mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/abc.png', path: null },
       { id: 'x2', name: 'brief.pdf', category: 'pdf', mimeType: 'application/pdf', size: 30, url: null, path: null },
       { id: 'x3', name: 'odd.bin', category: 'file', mimeType: '', size: 0, url: null, path: null },
-      // The computer's loading / unavailable state survives; an unknown state is dropped.
       { id: 'x4', name: 'late.png', category: 'file', mimeType: '', size: 0, url: null, path: null, state: 'loading' },
       { id: 'x5', name: 'gone.md', category: 'file', mimeType: '', size: 0, url: null, path: null, state: 'unavailable' },
       { id: 'x6', name: 'odd-state.txt', category: 'file', mimeType: '', size: 0, url: null, path: null },
     ]);
-    // Older computers: no attachments, no flag.
     const old = parseBotGroupChatData(chatData())!;
     expect(old.supportsAttachments).toBe(false);
     expect(old.messages.every((message) => message.attachments.length === 0)).toBe(true);
@@ -394,14 +469,30 @@ describe('actions', () => {
   });
 });
 
-// Wire: a phone must retain the host's personal setting and reject unknown modes.
 it('retains notification capability and confirmed mode from a computer', () => {
   expect(parseBotGroupChatData(chatData({ supportsNotificationSettings: true, notificationMode: 'mentions' })))
     .toMatchObject({ supportsNotificationSettings: true, notificationMode: 'mentions' });
+  expect(parseBotGroupChatData(chatData({ notificationMode: 'mentions', notificationModeInherited: true })))
+    .toMatchObject({ notificationMode: 'mentions', notificationModeInherited: true });
+  expect(parseBotGroupChatData(chatData({ notificationMode: 'unknown', notificationModeInherited: true })))
+    .not.toHaveProperty('notificationModeInherited');
   expect(parseBotGroupChatData(chatData({ notificationMode: 'unknown' }))?.notificationMode).toBeUndefined();
 });
 
-// Unit / #10345: remote-host parsing must retain the stable anchor, never confuse it with elapsed work.
+it('retains the invitation setting from a computer without enabling it on old hosts', () => {
+  expect(parseBotGroupChatData(chatData({ supportsMemberInvites: true, allowMemberInvites: true })))
+    .toMatchObject({ supportsMemberInvites: true, allowMemberInvites: true });
+  expect(parseBotGroupChatData(chatData()))
+    .toMatchObject({ supportsMemberInvites: false, allowMemberInvites: false });
+});
+
+it('retains the @everyone member permission from a computer and defaults to false when omitted', () => {
+  expect(parseBotGroupChatData(chatData({ supportsMemberMentionAll: true, allowMemberMentionAll: true })))
+    .toMatchObject({ supportsMemberMentionAll: true, allowMemberMentionAll: true });
+  expect(parseBotGroupChatData(chatData()))
+    .toMatchObject({ supportsMemberMentionAll: false, allowMemberMentionAll: false });
+});
+
 it('retains a remote execution timeline anchor independently of elapsed start', () => {
   for (const startedAt of [undefined, 60_000]) {
     const parsed = parseBotGroupChatData(chatData({ round: { status: 'running', canContinue: false,
@@ -411,11 +502,37 @@ it('retains a remote execution timeline anchor independently of elapsed start', 
   }
 });
 
-// Unit/protocol: missing fallbackMarkdown discarded the new native fixture's rich block.
-// Existing fixtures bypassed getRemoteResource; validate this scene via the real resource normalizer.
 it('opens the execution acceptance scene through the actual remote resource reader', async () => {
   const ref = { collectionId: 'bot-groups', kind: 'bot-group', id: 'execution-qa' };
   const resource = await getRemoteResource(async <T,>(_device: string, channel: string, args?: unknown[]) =>
     groupExecutionVisualFixture(channel, args ?? []) as T, { deviceId: 'mock', deviceName: 'Mock' }, ref, 'zh-CN', ['bot-group-chat']);
   expect(botGroupChatDataFromResource(resource)?.round.speakers).toHaveLength(4);
+});
+
+it('preserves topic ownership and unresolved sources across the computer bridge', () => {
+  const round = { status: 'running', canContinue: false, speakers: [
+    { botId: 'abu', sessionId: 's1', activity: 'reply', sourceMessageId: 'reply', threadRootId: 'topic' },
+    { botId: 'abu', sessionId: 's2', activity: 'reply', sourceMessageId: 'main', threadRootId: null },
+    { botId: 'abu', sessionId: 's3', activity: 'reply', sourceMessageId: 'unknown' },
+  ] };
+  expect(parseBotGroupChatData({ ...chatData(), round })?.round.speakers).toEqual(round.speakers);
+});
+
+it('retains enterprise org identity and external flags through remote parsing without inventing them', () => {
+  const parsed = parseBotGroupChatData(chatData({
+    orgName: '星辰科技',
+    external: true,
+    members: [
+      { botId: 'h1', actorId: 'h1', actorKind: 'human', name: '林知行', orgName: '星辰科技', department: '客户端组', departmentPath: '研发中心 / 客户端组', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'h2', actorId: 'h2', actorKind: 'human', name: 'Alex Chen', orgName: 'BetaCorp', external: true, showOrgName: true, avatar: '', avatarColor: '', status: 'active' },
+    ],
+  }))!;
+  expect(parsed).toMatchObject({ orgName: '星辰科技', external: true });
+  expect(parsed.members[0]).toMatchObject({ orgName: '星辰科技', department: '客户端组', departmentPath: '研发中心 / 客户端组' });
+  expect(parsed.members[0]?.external).toBeUndefined();
+  expect(parsed.members[1]).toMatchObject({ orgName: 'BetaCorp', external: true, showOrgName: true });
+  expect(parsed.members[1]?.department).toBeUndefined();
+  const legacy = parseBotGroupChatData(chatData())!;
+  expect(legacy.external).toBeUndefined();
+  expect(legacy.orgName).toBeUndefined();
 });

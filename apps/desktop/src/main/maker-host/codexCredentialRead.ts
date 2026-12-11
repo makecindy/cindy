@@ -10,7 +10,6 @@ export function chatgptAccountIdFromIdToken(idToken: string): string | null {
   return typeof sub === 'string' && sub.length > 0 ? sub : null;
 }
 
-/** HTTP header identity only; workspace/recovery checks must keep the strict parser. */
 export function chatgptAccountIdFromTokens(
   tokens: { account_id?: unknown; id_token?: unknown } | undefined,
 ): string | null {
@@ -25,6 +24,40 @@ export type CodexCredentialGeneration = {
   mtimeMs: number;
   sha256: string;
 };
+
+const DECIMAL_FILE_ID_RE = /^(0|[1-9]\d*)$/;
+
+export function parseCodexCredentialGeneration(
+  value: string | null | undefined,
+): CodexCredentialGeneration | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<Record<keyof CodexCredentialGeneration, unknown>>;
+    const parseFileId = (candidate: unknown): string | null => {
+      if (typeof candidate === 'string' && DECIMAL_FILE_ID_RE.test(candidate)) return candidate;
+      if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0) {
+        return String(candidate);
+      }
+      return null;
+    };
+    const dev = parseFileId(parsed.dev);
+    const ino = parseFileId(parsed.ino);
+    if (
+      dev === null ||
+      ino === null ||
+      typeof parsed.size !== 'number' ||
+      !Number.isFinite(parsed.size) ||
+      typeof parsed.mtimeMs !== 'number' ||
+      !Number.isFinite(parsed.mtimeMs) ||
+      typeof parsed.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/i.test(parsed.sha256)
+    )
+      return null;
+    return { dev, ino, size: parsed.size, mtimeMs: parsed.mtimeMs, sha256: parsed.sha256 };
+  } catch {
+    return null;
+  }
+}
 
 
 
@@ -59,8 +92,6 @@ export function captureCodexOAuthDispatchProof(options: {
       const value = currentCodexCredentialGeneration(authPath);
       return value ? JSON.stringify(value) : null;
     };
-    // Independent accounts authorize against their existing account record;
-    // inherited OpenAI uses the native provider authorization record.
     const credentialGeneration = credential();
     const authorizationGeneration = authorization();
     if (!credentialGeneration || !authorizationGeneration || authorizationGeneration === 'null') return null;

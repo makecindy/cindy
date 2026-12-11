@@ -1,6 +1,3 @@
-/**
- * 运行期单例按账号隔离：换账号后冷却、目录缓存不沿用上一个账号的。
- */
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -9,9 +6,16 @@ import { normalizeProviderGroupConfig, providerGroupSummaryForWire, type Provide
 import { PROVIDER_GROUP_PICK_QUICK_MS } from '../router.js';
 import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, providerGroupMemberUsageState } from '../usage.js';
 import { createGroupContinuityExecutor } from '../continuityExecutor.js';
+import { handleProviderGroupRemote } from '../remoteHandler.js';
 import type { GroupContinuityGrant } from '../../../shared/providerGroupContinuity.js';
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../service.js';
 import type { ProviderGroupBinding } from '../bindings.desktop.js';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
+import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, type PluginEngineView } from '../../../shared/pluginEngines.js';
+import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { createProviderGroupRuntime, type ProviderGroupRuntimePorts } from '../runtimeCore.js';
+
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
 
 let owner = 'owner-a';
 const io = vi.hoisted(() => ({
@@ -23,33 +27,41 @@ const io = vi.hoisted(() => ({
   shares: vi.fn(() => [] as readonly ProviderShareReceived[]),
   group: vi.fn(() => null as ProviderGroupConfig | null),
   status: vi.fn(() => 'online'),
+  endpoint: vi.fn(() => 'https://device-link.invalid'),
   self: vi.fn(() => 'self'),
   closeEpoch: vi.fn(() => 0),
   offlineDirect: vi.fn(() => false),
-  localAccountPush: undefined as (() => void) | undefined,
-  accountPush: undefined as ((deviceId: string, channel: string) => void) | undefined,
+  localAccountPush: undefined as ((providerId?: 'anthropic' | 'openai', resetAccountId?: string, change?: 'usage' | 'load') => void) | undefined,
+  accountPush: undefined as ((deviceId: string, channel: string, payload?: unknown) => void) | undefined,
+  poolUsage: undefined as ((providerId: string) => Promise<unknown>) | undefined,
+  boundary: false,
 }));
 
-// Keep the real account runtime; capture only its event subscription so both
-// local and remote invalidation exercise the production directory/cache owner.
-vi.mock('../../subscription-accounts/runtime.js', async importOriginal => ({
-  ...await importOriginal<Record<string, unknown>>(),
-  onSubscriptionAccountsChanged: (listener: () => void) => { io.localAccountPush = listener; return () => {}; },
-}));
-// The account runtime now statically imports route admission. These directory/cache tests never
-// dispatch accounts; keep that permission leaf fail-closed without loading share/fast-policy assembly.
+vi.mock('../../subscription-accounts/runtime.js', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const readPool = actual.readSubscriptionPoolUsage as (providerId: string) => Promise<unknown>;
+  return {
+    ...actual,
+    onSubscriptionAccountsChanged: (listener: typeof io.localAccountPush) => { io.localAccountPush = listener; return () => {}; },
+    readSubscriptionPoolUsage: (providerId: string) => (io.poolUsage ?? readPool)(providerId),
+  };
+});
 vi.mock('../../subscription-accounts/legacyAccountAccess.js', () => ({
   legacyCodexAccountCanRun: () => false,
   openAiRouteAllowsModel: () => false,
   setLegacyCodexAccountPaused: vi.fn(),
 }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => owner, isAppSessionBoundaryPending: () => false }));
+vi.mock('../../appSessionState.js', async importOriginal => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  activeOwnerScopeKey: () => owner,
+  isAppSessionBoundaryPending: () => io.boundary,
+}));
 vi.mock('../../device-link/providerShareGuest.js', () => ({ getReceivedShares: io.shares,
   captureProviderShareGroupRecovery: () => async () => undefined }));
 vi.mock('../../device-link/ipc.js', () => ({ handleListDevices: io.devices, defaultDeps: vi.fn() }));
-vi.mock('../../device-link/index.js', () => ({ onRemotePushChannel: (listener: (deviceId: string, channel: string) => void) => { io.accountPush = listener; return () => {}; }, remoteBackgroundInvoke: io.invoke, getDeviceLinkStatus: io.status,
+vi.mock('../../device-link/index.js', () => ({ onRemotePushChannel: (listener: typeof io.accountPush) => { io.accountPush = listener; return () => {}; }, remoteBackgroundInvoke: io.invoke, getDeviceLinkStatus: io.status,
   getSelfDeviceId: io.self, getRemoteLinkCloseEpoch: io.closeEpoch, hasOfflineDirectPath: io.offlineDirect }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.invalid' }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: io.endpoint }));
 vi.mock('../../device-link/controllerPlatform.js', () => ({ isMobilePlatform: () => false }));
 vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'This computer' }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
@@ -58,10 +70,8 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({ readDeviceProviderViews: io.catalog,
   readDeviceProviderCatalog: io.catalogState }));
 vi.mock('../bindings.desktop.js', () => ({ listProviderGroupBindings: () => ({}) }));
-vi.mock('../store.js', () => ({ readProviderGroup: io.group }));
+vi.mock('../store.js', () => ({ readProviderGroup: io.group, readStoredProviderGroup: io.group }));
 vi.mock('../coolingStore.js', () => ({ readProviderGroupCooling: () => ({}), writeProviderGroupCooling: vi.fn() }));
-// Heavy leaves used only by service's failover/auto-resume paths, which these runtime
-// cases never execute. The real service/runtime/client/executor/reader stay in place.
 vi.mock('../../maker-ipc/interruptedTurnAutoResume.js', () => ({ interruptedTurnResumeDelayMs: () => 0 }));
 vi.mock('../../shared/agentInputQueue.js', () => ({ USAGE_LIMIT_RESET_AUTO_RESUME_REASON: 'usage-limit-reset' }));
 vi.mock('../failurePolicy.js', () => ({
@@ -84,6 +94,10 @@ const { captureProviderMetadataContinuityScope, invokeProviderMetadataContinuity
   typeof import('../../device-link/providerMetadataContinuity.js')>('../../device-link/providerMetadataContinuity.js');
 
 afterEach(() => {
+  io.poolUsage = undefined;
+  io.boundary = false;
+  io.closeEpoch.mockReturnValue(0);
+  io.endpoint.mockReturnValue('https://device-link.invalid');
   setProviderGroupClaudeUsageReader(null);
   setProviderGroupCodexUsageReader(null);
   io.group.mockReset();
@@ -96,8 +110,51 @@ afterEach(() => {
 });
 
 describe('provider group runtime', () => {
-  // PR #7697: local group scheduling must count app bindings without sending
-  // them through a loopback remote lease. A remote group's binding is excluded.
+  it('invalidates plugin group catalog and caps without evicting the ordinary provider directory on an engine push', async () => {
+    const providerId = 'acp-plugin:example:engine';
+    const engine: PluginEngineView = { key: 'example:engine', providerId, ghostId: 'example', harnessId: 'engine',
+      name: 'Example', availability: { state: 'available' }, models: [], defaultPermissionMode: 'ask', permissionModes: [],
+      remoteUse: { enabled: true, supported: true } };
+    let onPush: Parameters<ProviderGroupRuntimePorts['onRemotePushChannel']>[0] | undefined;
+    let offered = true;
+    const invoke = vi.fn<ProviderGroupRuntimePorts['remoteBackgroundInvoke']>(async (_device, channel) => {
+      if (channel === PLUGIN_ENGINES_INVOKE.LIST) return { ok: true, result: offered ? [engine] : [] };
+      if (channel === REMOTE_AGENT_CHANNEL) return { ok: true, result: { version: 1, agents: [], maxRuns: 8,
+        uploadChunkBytes: 1024, maxPayloadBytes: 1024, virtualWorkspace: true, pluginEngines: true, pluginEngineGroupAssigned: true } };
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'not offered' } };
+    });
+    const ordinary = [{ id: 'anthropic', connected: true } as ProviderView];
+    io.catalogState.mockClear();
+    io.catalogState.mockResolvedValueOnce({ views: ordinary, stale: false });
+    const runtime = createProviderGroupRuntime({
+      ownerKey: () => 'plugin-push-owner', isBoundaryPending: () => false,
+      onSubscriptionAccountsChanged: () => () => {},
+      onRemotePushChannel: listener => { onPush = listener; return () => {}; },
+      remoteBackgroundInvoke: invoke, getRemoteLinkCloseEpoch: () => 0,
+      readSubscriptionPoolUsage: async () => undefined,
+      readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
+      getReceivedShares: () => [], providerShareAccessEpoch: () => 0,
+      captureCatalogAccess: null,
+      listLocalProviders: async () => ordinary, localDeviceName: () => 'This computer', localAppVersion: () => '1.0.0',
+      pluginGroups: { listEngines: async () => [engine], readQuota: async () => null },
+      listDevices: async () => [{ deviceId: 'mini', name: 'Mini', platform: 'darwin', appVersion: '1.0.0',
+        lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }],
+      deviceLinkEndpoint: () => 'https://device-link.invalid', prepareGroup: async () => {},
+      readGroup: () => null, listBindings: () => ({}), readCooling: () => ({}), writeCooling: () => {},
+    });
+    const { directory } = runtime;
+    expect(await directory.readDeviceCatalog('mini')).toEqual(ordinary);
+    expect(await directory.listCandidates(providerId, null)).toMatchObject([{ agentDeviceId: 'mini', providerId }]);
+    expect(await directory.listCandidates(providerId, null)).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    offered = false;
+    onPush!('mini', PLUGIN_ENGINES_PUSH.CHANGED, undefined);
+    expect(await directory.readDeviceCatalog('mini')).toEqual(ordinary);
+    expect(io.catalogState).toHaveBeenCalledTimes(1);
+    expect(await directory.listCandidates(providerId, null)).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
   it('counts local application bindings in the owning group only', () => {
     owner = 'local-app-group-owner';
     const load = getProviderGroupApplicationLoad();
@@ -129,9 +186,6 @@ describe('provider group runtime', () => {
     expect(getProviderGroupApplicationLoad().runningProviders()).toEqual(['q']);
     setProviderGroupApplicationLoadListener(() => {});
   });
-  // Unit / provider-sharing.md §5.1 (2026-11-02): resolveMembers must reject a signed-out shared computer,
-  // where groupAssigned tasks run directly. Existing quota fixtures mock the catalog and miss guest projection.
-  // Minimal regression: connected:false + groupSize:3 on an active share; exercise the real catalog reader.
   it.each([
     [false, { state: 'unavailable', reason: 'disconnected' }],
     [true, { state: 'ok', view: { connected: true } }],
@@ -167,7 +221,7 @@ describe('provider group runtime', () => {
     const read = vi.spyOn(scope.router, 'view').mockImplementationOnce(async (providerId) => {
       owner = 'next-detail-owner';
       return {
-        providerId, config: { strategy: 'least', autoSwitch: true, members: [] },
+        providerId, config: { strategy: 'expiring', autoSwitch: true, members: [] },
         members: [{ key: 'local', kind: 'local', label: 'private', state: 'available', running: 0, limit: 4, weight: 1, paused: false }],
       };
     });
@@ -196,7 +250,6 @@ describe('provider group runtime', () => {
     expect(scope.isCurrent()).toBe(true);
     owner = 'owner-d';
     expect(scope.isCurrent()).toBe(false);
-    // 换账号之后才记上的占用落在 owner-c 那份里，owner-d 看不到。
     scope.externalLoad.recordPick('laptop', 's1', 'anthropic', 'local');
     expect(scope.externalLoad.running('anthropic', 'local')).toBe(1);
     expect(getProviderGroupOwnerScope().externalLoad.running('anthropic', 'local')).toBe(0);
@@ -208,7 +261,7 @@ describe('remote group continuity wiring', () => {
     owner = 'continuity-wiring-owner';
     io.invoke.mockReset();
     io.catalog.mockReset();
-    const config = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'executor', providerId: 'openai' }] }, 'openai')!;
     io.invoke.mockResolvedValueOnce({ ok: true, result: { kind: 'member',
       member: { key: config.members[0].key, kind: 'device', agentDeviceId: 'executor', providerId: 'openai' },
@@ -221,31 +274,18 @@ describe('remote group continuity wiring', () => {
     expect(await groups.readGroup('group-owner', 'openai', { allowSnapshot: true })).toEqual(config);
     const snapshot = groups.readSnapshotGroup!('group-owner', 'openai');
     expect(snapshot).toBeInstanceOf(Promise);
-    // Mirrors service.ts's never-run task path; a sync config would throw here.
     await expect(snapshot.catch(() => null)).resolves.toEqual(config);
     io.catalog.mockResolvedValueOnce([]);
     expect(await groups.readGroup('other-owner', 'openai')).toBeNull();
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.assignBeforeStart
-  //   -> assignFromRemoteGroup for a new task) racing a first group pick that creates the local
-  //   routing generation for the same owner/provider.
-  // - Rule: provider-groups.md short-outage section: a live directory reply is the owner's current
-  //   membership; only a replaced generation may keep it from clearing acknowledged routes.
-  // - Gap: the post-read generation guard compared "no generation yet" with the generation the
-  //   concurrent pick created, so a valid live config was discarded and the new task fell back to
-  //   running directly on the group owner instead of a member.
-  // - Minimal failing input: readGroup({allowSnapshot:true}) in flight, one concurrent pick creates
-  //   the generation, then the live directory reply carries the group summary.
-  // - Tier: unit (real runtime/client/directory wiring; transport and directory reply controlled).
   it('keeps a live group config for a new task when a concurrent pick creates the routing generation', async () => {
     owner = 'continuity-live-generation-owner';
     io.invoke.mockReset();
     io.catalog.mockReset();
     io.catalogState.mockReset();
     io.status.mockReturnValue('online');
-    const config = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'live-executor', providerId: 'openai' }] }, 'openai')!;
     const member = config.members[0]!;
     const releases: Array<(views: ProviderView[]) => void> = [];
@@ -265,8 +305,6 @@ describe('remote group continuity wiring', () => {
     });
     const groups = getProviderGroupRemoteGroups();
     const newTaskRead = groups.readGroup('live-generation-owner', 'openai', { allowSnapshot: true });
-    // An existing task's binding reconciliation stays conservative instead of
-    // acting on a reply which predates the routes a concurrent pick installed.
     const existingTaskRead = groups.readGroup('live-generation-owner', 'openai');
     const concurrentPick = groups.pick('live-generation-owner', { sessionId: 'live-generation-task',
       providerId: 'openai', agentKind: 'codex', model: 'model', exclude: [], allowOffline: true });
@@ -286,20 +324,11 @@ describe('remote group continuity wiring', () => {
     });
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().pick (used by provider-group/service.ts).
-  // - Rule: provider-groups.md short-outage section: a temporarily unavailable O must not erase a
-  //   context already acknowledged by O and M; a new task may still be admitted on M.
-  // - Coverage gap: existing wiring cases only cover directory read failures, not an O handler
-  //   that is not ready yet ([UNAVAILABLE] from dispatch).
-  // - Minimal failing input: acknowledge one pick, then make O answer [UNAVAILABLE] for the next
-  //   new-task pick while M still accepts the context.
-  // - Tier: unit (real continuity client/wiring; only transport is mocked).
   it('keeps acknowledged contexts and admits a new task when the owner is not ready yet', async () => {
     owner = 'continuity-unavailable-owner';
     io.invoke.mockReset();
     io.catalog.mockReset();
-    const config = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'executor', providerId: 'openai' }] }, 'openai')!;
     const member = config.members[0]!;
     const grant: GroupContinuityGrant = { id: 'grant-unavailable', group: 'openai', controller: 'C',
@@ -326,29 +355,18 @@ describe('remote group continuity wiring', () => {
     ownerReady = false;
     expect(await groups.pick('group-owner', { sessionId: 'new-task', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true })).toMatchObject({ kind: 'member' });
-    // Existing tasks still wait for the owner; a temporary "not ready" answer must
-    // not retire the context a later new task may still use.
     await expect(groups.pick('group-owner', { sessionId: 'existing-task', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: false })).rejects.toThrow('UNAVAILABLE');
     expect(await groups.readSnapshotGroup!('group-owner', 'openai')).toEqual(config);
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup / pick (used by service.ts).
-  // - Rule: provider-groups.md short-outage section: a live read that confirms the group is gone
-  //   retires that target's directory and routing context immediately; other targets stay.
-  // - Gap: existing wiring cases cover an unavailable read, not a successful read proving deletion
-  //   followed by an owner outage that would otherwise reuse the stale pick config.
-  // - Minimal failing input: acknowledged pick with continuity, live directory without the provider,
-  //   then an offline new-task pick for that provider.
-  // - Tier: unit (real continuity client/wiring; only transport/directory are mocked).
   it('retires only the deleted group routing contexts after a live directory read', async () => {
     owner = 'continuity-group-deleted-owner';
     io.invoke.mockReset();
     io.catalog.mockReset();
     io.status.mockReturnValue('online');
     const configFor = (providerId: string) => normalizeProviderGroupConfig({
-      strategy: 'least', autoSwitch: true, allowFast: false,
+      strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'executor', providerId }],
     }, providerId)!;
     const openai = configFor('openai');
@@ -385,15 +403,6 @@ describe('remote group continuity wiring', () => {
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true })).rejects.toThrow('owner offline');
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.ts), actual
-  //   Main invokeProviderMetadataContinuity + readDeviceProviderCatalog + directory cache.
-  // - Rule: a cached directory or a stale continuity reply is not the owner's confirmation
-  //   that a group was deleted; only a current live read may retire acknowledged routes.
-  // - Gap: readGroup treated any successful array reply without the provider as deletion.
-  // - Minimal failing input: confirm a pick, then return an empty stale reply (or reuse the
-  //   15s local directory cache) after the physical read is unavailable.
-  // - Tier: unit integration (real runtime/client/directory/reader; transport and clock only).
   it.each([
     { lane: 'stale Main reply', invalidate: true, stale: true },
     { lane: 'local directory cache', invalidate: false, stale: false },
@@ -406,7 +415,7 @@ describe('remote group continuity wiring', () => {
     invalidateProviderMetadataContinuity();
     const target = 'continuity-directory-O-' + lane.replaceAll(' ', '-');
     getProviderGroupDirectory().invalidate(target);
-    const configFor = (providerId: string) => normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true,
+    const configFor = (providerId: string) => normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true,
       allowFast: false, members: [{ kind: 'device', agentDeviceId: 'executor', providerId }] }, providerId)!;
     const openai = configFor('openai'), anthropic = configFor('anthropic');
     const oldResult = { providers: [], providerContinuity: { stale: false, remainingMs: 1_800_000 } };
@@ -415,13 +424,13 @@ describe('remote group continuity wiring', () => {
     io.catalogState.mockImplementation(async (...args: unknown[]) =>
       readDeviceProviderCatalog(args[0] as Parameters<typeof readDeviceProviderCatalog>[0],
         args[1] as string, args[2] as Parameters<typeof readDeviceProviderCatalog>[2]));
-    io.invoke.mockImplementation(async (device: string, channel: string, args: unknown[], options?: { preSend?: () => void }) => {
+    io.invoke.mockImplementation(async (device: string, channel: string, args: unknown[], options?: { preSend?: () => void; ownFreshness?: true }) => {
       options?.preSend?.();
       if (channel === 'maker:provider:list') {
         const reply = await invokeProviderMetadataContinuity(device, channel, args, async () => {
           if (directoryFails) throw Object.assign(new Error('directory timeout'), { code: 'TIMEOUT' });
           return { ok: true, result: oldResult };
-        });
+        }, undefined, options?.ownFreshness ? { ownFreshness: true } : undefined);
         if (reply.ok) lastDirectory = reply.result;
         return reply;
       }
@@ -452,23 +461,13 @@ describe('remote group continuity wiring', () => {
     expect(await groups.readSnapshotGroup!(target, 'openai')).toEqual(openai);
     expect(await groups.readSnapshotGroup!(target, 'anthropic')).toEqual(anthropic);
   });
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup/pick (used by service.ts).
-  // - Rule: provider-groups.md short-outage section: a late directory result from an old local
-  //   account/endpoint generation must not clear the new generation's acknowledged rows for the
-  //   same remote owner/provider.
-  // - Gap: readGroup awaited the directory facade and then called forgetGroup using the current
-  //   local state, so a late old-scope null could clear a newer scope's context.
-  // - Minimal failing input: A read pending, switch to B, warm B's same owner/provider rows,
-  //   then deliver A's successful missing-group result.
-  // - Tier: unit (real continuity client/wiring; only transport/directory are mocked).
   it('does not let a late old-generation readGroup clear newer routing rows', async () => {
     owner = 'continuity-scope-owner-a';
     io.invoke.mockReset();
     io.catalog.mockReset();
     io.status.mockReturnValue('online');
     const configFor = (providerId: string) => normalizeProviderGroupConfig({
-      strategy: 'least', autoSwitch: true, allowFast: false,
+      strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'executor', providerId }],
     }, providerId)!;
     const openai = configFor('openai');
@@ -512,22 +511,12 @@ describe('remote group continuity wiring', () => {
       .toMatchObject({ kind: 'member', member: { agentDeviceId: 'executor' } });
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.ts) with the
-  //   actual metadata capture/reader and only the IPC transport controlled.
-  // - Rule: a successful live directory read must not be discarded merely because an
-  //   unregistered target cannot enter the offline metadata capture at the 1024 target cap.
-  // - Gap: the unconditional post-await targetScope guard bound this online read to the
-  //   fail-closed offline capture.
-  // - Minimal failing input: fill the real target registry, then return a valid provider list
-  //   for a new owner through the actual live-only reader path.
-  // - Tier: unit/integration (real runtime factory, capture and reader; only transport mocked).
   it('keeps a live directory read when the offline metadata target table is full', async () => {
     owner = 'continuity-capacity-owner';
     io.invoke.mockReset();
     io.catalog.mockReset();
     io.status.mockReturnValue('online');
-    const config = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'capacity-executor', providerId: 'openai' }] }, 'openai')!;
     let livePicks = 0;
     io.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
@@ -548,32 +537,21 @@ describe('remote group continuity wiring', () => {
     expect(captureProviderMetadataContinuityScope('continuity-capacity-owner')()).toBe(false);
     io.catalog.mockImplementationOnce(readDeviceProviderViews);
     const groups = getProviderGroupRemoteGroups();
-    // service.assignFromRemoteGroup would fall back to this snapshot; with no
-    // prepared row it is null, so an undefined live read leaves the task on O.
     expect(await groups.readSnapshotGroup!('continuity-capacity-owner', 'openai')).toBeNull();
     expect(await groups.readGroup('continuity-capacity-owner', 'openai')).toEqual(config);
     expect(await groups.pick('continuity-capacity-owner', { sessionId: 'capacity-online', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true }))
       .toMatchObject({ kind: 'member', member: { agentDeviceId: 'capacity-executor' } });
     expect(livePicks).toBe(1);
-    // The online pick is authoritative, but a full offline capture must not retain a row.
     expect(await groups.readSnapshotGroup!('continuity-capacity-owner', 'openai')).toBeNull();
     io.status.mockReturnValue('offline');
     await expect(groups.pick('continuity-capacity-owner', { sessionId: 'capacity-offline', providerId: 'openai',
       agentKind: 'codex', model: 'model', exclude: [], allowOffline: true })).rejects.toThrow('owner offline');
   });
 
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups().readGroup (used by service.ts).
-  // - Rule: provider-groups.md short-outage section: a directory snapshot is not the owner's
-  //   current membership confirmation; a stale reply may predate a live-picked member.
-  // - Gap: readGroup used a stale fallback catalog as a live group config, so service's
-  //   binding reconciliation could release a never-run task for a member absent from the snapshot.
-  // - Minimal failing input: one stale provider-list reply which still carries the group summary.
-  // - Tier: unit (real runtime facade and directory read state; only transport mocked).
   it('does not report a stale directory snapshot as the current group membership', async () => {
     owner = 'stale-membership-owner';
-    const staleConfig = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const staleConfig = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'stale-executor', providerId: 'openai' }] }, 'openai')!;
     io.catalogState.mockResolvedValueOnce({ views: [{
       id: 'openai', name: 'OpenAI', agents: ['codex'], models: { codex: [] }, connected: true,
@@ -583,21 +561,13 @@ describe('remote group continuity wiring', () => {
 
     expect(await groups.readGroup('stale-membership-owner', 'openai')).toBeUndefined();
   });
-  // Test value
-  // - Production entry: getProviderGroupRemoteGroups + createProviderGroupService.assignBeforeStart.
-  // - Rule: a live online owner pick must assign and persist M even when the offline metadata
-  //   target registry is full; a later offline task must still fail closed.
-  // - Gap: the previous followup stopped at readGroup returning config and did not execute the
-  //   service pick/binding/persist path.
-  // - Minimal failing input: registry full, new O not in members, group has only M, O online pick returns M.
-  // - Tier: integration-style unit (real runtime/client/service; IPC and service host deps controlled).
   it('assigns and persists M through the real service when the metadata registry is full', async () => {
     owner = 'continuity-service-local';
     io.invoke.mockReset();
     io.catalog.mockReset();
     io.status.mockReturnValue('online');
     const serviceOwner = 'continuity-service-owner';
-    const config = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'service-executor', providerId: 'openai' }] }, 'openai')!;
     let livePicks = 0;
     io.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
@@ -682,15 +652,91 @@ describe('provider group runtime quota account selection', () => {
     return { read, config, localId };
   }
 
-  // #9833, unit: run the owner runtime → directory → router with a remote
-  // account-pool reply. Legacy aggregate quota cannot prove model availability.
-  it.each(['healthy', 'exhausted', 'old-peer', 'wrong-model', 'owner-change'] as const)(
+  it.each(['owner', 'endpoint'] as const)('does not retry an interrupted candidate read after the %s changes', async (changed) => {
+    const { localId } = harness();
+    io.shares.mockReturnValue([]);
+    io.catalogState.mockClear();
+    io.catalogState.mockImplementationOnce(async () => {
+      if (changed === 'owner') owner = 'new-candidate-owner';
+      else io.endpoint.mockReturnValue('https://new-device-link.invalid');
+      throw new Error('Metadata scope changed');
+    });
+    expect(await getProviderGroupDirectory().listCandidates(localId, null)).toEqual([]);
+    expect(io.catalogState).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires pending same-account picks through the owner runtime and actual remote handler', async () => {
+    const h = harness('anthropic', 'claude');
+    const model = 'claude-sonnet-5';
+    const devices = ['pooled', 'single'];
+    io.devices.mockResolvedValue({ devices: devices.map(deviceId => ({ deviceId, online: true,
+      remoteControlEnabled: true, controlEnabled: true, platform: 'darwin' })) });
+    io.catalog.mockImplementation(async (_invoke, deviceId) => [{ id: 'anthropic', connected: true,
+      subscriptionAccountPool: 'anthropic', auth: { method: 'oauth', native: 'claude' },
+      agents: ['claude-code'], models: { 'claude-code': [{ id: model }] }, routing: { 'claude-code': {} },
+      runningTurns: deviceId === 'pooled' ? 4 : 3,
+    } as unknown as ProviderView]);
+    h.config.members = normalizeProviderGroupConfig({ members: devices.map(agentDeviceId => ({
+      kind: 'device', agentDeviceId, providerId: 'anthropic',
+    })) }, h.localId)!.members;
+    io.group.mockReturnValue(h.config);
+    io.invoke.mockImplementation(async (deviceId, _channel, args) => ({ ok: true, result: args.length === 1
+      ? { providerId: 'anthropic', pooled: true, usage: null, schedulingVersion: 1 }
+      : { providerId: 'anthropic', model, scheduling: { version: 1, accounts: deviceId === 'pooled' ? 2 : 1,
+        running: deviceId === 'pooled' ? 0 : 3, totalRunning: deviceId === 'pooled' ? 4 : 3,
+        full: false, urgency: null, fiveHourTight: false } },
+    }));
+    const scope = getProviderGroupOwnerScope();
+    const results = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote({
+      scope: () => scope, readGroup: () => h.config, isRemoteAllowed: () => true,
+      now: Date.now, sessionGroup: async () => null, replaceReportedUsage() {},
+    }, i % 2 ? 'phone' : 'laptop', { action: 'pick', providerId: h.localId, sessionId: `runtime-${i}`,
+      agentKind: 'claude-code', model })));
+    expect(results.map(result => result && 'member' in result ? result.member.agentDeviceId : null))
+      .toEqual(['pooled', 'pooled', 'pooled', 'single', 'pooled']);
+  });
+
+  it.each(['current', 'old', 'wrong-model', 'malformed', 'full'] as const)(
+    'uses only negotiated, matching account scheduling facts (%s)', async reply => {
+      const h = harness('anthropic', 'claude');
+      const model = 'claude-sonnet-5';
+      io.devices.mockResolvedValue({ devices: ['pooled', 'single'].map(deviceId => ({ deviceId, online: true,
+        remoteControlEnabled: true, controlEnabled: true, platform: 'darwin' })) });
+      io.catalog.mockImplementation(async (_invoke, deviceId) => [{ id: 'anthropic', connected: true,
+        subscriptionAccountPool: 'anthropic', auth: { method: 'oauth', native: 'claude' },
+        agents: ['claude-code'], models: { 'claude-code': [{ id: model }] }, routing: { 'claude-code': {} },
+        runningTurns: deviceId === 'pooled' ? 4 : 3,
+      } as unknown as ProviderView]);
+      h.config.members = normalizeProviderGroupConfig({ members: ['pooled', 'single'].map(agentDeviceId => ({
+        kind: 'device', agentDeviceId, providerId: 'anthropic',
+      })) }, h.localId)!.members;
+      io.group.mockReturnValue(h.config);
+      io.invoke.mockImplementation(async (deviceId, channel, args) => {
+        expect(channel).toBe('maker:subscription-pool:quota');
+        if (args.length === 1) return { ok: true, result: { providerId: 'anthropic', pooled: true, usage: null,
+          ...(reply !== 'old' ? { schedulingVersion: 1 } : {}) } };
+        const pooled = deviceId === 'pooled';
+        return { ok: true, result: { providerId: 'anthropic', model: pooled && reply === 'wrong-model' ? 'other' : model,
+          scheduling: { version: 1, accounts: pooled ? reply === 'full' ? 0 : reply === 'malformed' ? -2 : 2 : 1,
+            running: pooled ? 0 : 3, totalRunning: pooled ? 4 : 3, full: pooled && reply === 'full',
+            urgency: null, fiveHourTight: false } } };
+      });
+      const result = await getProviderGroupRouter().pick({ providerId: h.localId, model, agentKind: 'claude-code' });
+      expect(result).toMatchObject({ kind: 'member', member: { agentDeviceId: reply === 'current' ? 'pooled' : 'single' } });
+      expect(io.invoke.mock.calls.filter(([, , args]) => args.length === 3)).toHaveLength(reply === 'old' ? 0 : 2);
+      expect(JSON.stringify(result)).not.toContain('totalRunning');
+    },
+  );
+
+  it.each(['healthy', 'legacy-target', 'exhausted', 'old-peer', 'wrong-model', 'owner-change'] as const)(
     'recovers remote model cooling only from a current matching pool reply (%s)', async (reply) => {
-      const h = harness('anthropic');
+      const providerId = reply === 'legacy-target' ? 'anthropic-target' : 'anthropic';
+      const healthy = reply === 'healthy' || reply === 'legacy-target';
+      const h = harness(providerId);
       const model = 'claude-sonnet-5-5';
       h.config.members = h.config.members.slice(1);
       io.group.mockReturnValue(h.config);
-      io.catalog.mockResolvedValue([{ id: 'anthropic', connected: true, agents: ['claude-code'],
+      io.catalog.mockResolvedValue([{ id: providerId, connected: true, agents: ['claude-code'], subscriptionAccountPool: 'anthropic',
         auth: { method: 'oauth', native: 'claude' },
         models: { 'claude-code': [{ id: model, name: model, efforts: [], defaultEffort: null }] },
         routing: { 'claude-code': {} },
@@ -699,11 +745,11 @@ describe('provider group runtime quota account selection', () => {
       io.invoke.mockImplementation(async (_device, channel, args, options) => {
         expect(channel).toBe('maker:subscription-pool:quota');
         if (args.length === 1 || reply === 'old-peer')
-          return { ok: true, result: { providerId: 'anthropic', pooled: true, usage: { claudeUsage: usage() } } };
+          return { ok: true, result: { providerId, pooled: true, usage: { claudeUsage: usage() } } };
         preSend = options.preSend;
         preSend();
         if (reply === 'owner-change') owner = 'changed-during-model-read';
-        return { ok: true, result: { providerId: 'anthropic', model: reply === 'wrong-model' ? 'opus' : model,
+        return { ok: true, result: { providerId, model: reply === 'wrong-model' ? 'opus' : model,
           available: reply !== 'exhausted' } };
       });
       const router = getProviderGroupOwnerScope().router;
@@ -711,20 +757,17 @@ describe('provider group runtime quota account selection', () => {
       const until = Date.now() + 1_800_000;
       router.markCooling(h.localId, member.key, until, model);
       const pick = await router.pick({ providerId: h.localId, model, agentKind: 'claude-code' });
-      expect(pick.kind).toBe(reply === 'healthy' ? 'member' : 'unavailable');
-      expect(router.coolingUntil(h.localId, member.key, model)).toBe(reply === 'healthy' ? null : until);
+      expect(pick.kind).toBe(healthy ? 'member' : 'unavailable');
+      expect(router.coolingUntil(h.localId, member.key, model)).toBe(healthy ? null : until);
       expect(io.invoke.mock.calls.filter(([, , args]) => args.length === 2)).toHaveLength(1);
       if (reply === 'owner-change') expect(() => preSend()).toThrow('provider group account changed');
-      if (reply === 'healthy') {
+      if (healthy) {
         expect((await router.pick({ providerId: h.localId, model, agentKind: 'claude-code' })).kind).toBe('member');
         expect(io.invoke.mock.calls.filter(([, , args]) => args.length === 2)).toHaveLength(1);
       }
     },
   );
 
-  // Unit: a new controller must keep the existing provider usable when an old
-  // host explicitly rejects the new pool channel; named-account echo tests do
-  // not cover that capability failure and fallback across both quota sources.
   it.each(['claude', 'codex'])('uses legacy %s quota when an old host rejects pool queries', async (native) => {
     const providerId = native === 'claude' ? 'anthropic' : 'openai';
     const h = harness(providerId, native);
@@ -743,9 +786,50 @@ describe('provider group runtime quota account selection', () => {
     expect(io.invoke.mock.calls.filter(([, channel]) => channel === 'maker:subscription-pool:quota')).toHaveLength(1);
   });
 
-  // Unit, pause report: invalidating the visible directory used to leave the
-  // separate 30-second pool cache alive. The real change event must change quota.
-  it.each(['local', 'remote'])('drops pool quota caches on %s account changes', async source => {
+  it.each(['healthy', 'new-failure', 'identity', 'revoked', 'owner'] as const)(
+    'fences a late pool recovery against %s state', async state => {
+      vi.useFakeTimers();
+      const h = harness('anthropic');
+      const model = 'claude-sonnet-5';
+      h.config.members = h.config.members.slice(1);
+      io.group.mockReturnValue(h.config);
+      io.catalog.mockResolvedValue([{ id: 'anthropic', connected: true, agents: ['claude-code'],
+        auth: { method: 'oauth', native: 'claude' }, models: { 'claude-code': [{ id: model }] },
+        routing: { 'claude-code': {} } } as unknown as ProviderView]);
+      let finish!: (value: unknown) => void;
+      let modelReads = 0;
+      io.invoke.mockImplementation(async (_device, _channel, args) => {
+        if (args.length === 1) return { ok: true, result: { providerId: 'anthropic', pooled: true,
+          usage: { claudeUsage: usage() } } };
+        modelReads++;
+        return modelReads === 1 ? new Promise(resolve => { finish = resolve; })
+          : { ok: true, result: { providerId: 'anthropic', model, available: false } };
+      });
+      const { router } = getProviderGroupOwnerScope();
+      const key = h.config.members[0].key;
+      const until = Date.now() + 1_800_000;
+      router.markCooling(h.localId, key, until, model);
+      const pick = () => router.pick({ providerId: h.localId, model, agentKind: 'claude-code' });
+      const first = pick();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await first).toMatchObject({ kind: 'unavailable' });
+      if (state === 'new-failure') router.markCooling(h.localId, key, until + 1000, model);
+      if (state === 'identity') io.accountPush!('mini', 'subscription-accounts:changed', { providerId: 'anthropic' });
+      if (state === 'revoked') io.accountPush!('mini', DEVICE_LINK_PUSH.ACCESS_REVOKED);
+      if (state === 'owner') { owner = 'owner-after-recovery'; getProviderGroupOwnerScope(); }
+      finish({ ok: true, result: { providerId: 'anthropic', model, available: true } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(router.coolingUntil(h.localId, key, model))
+        .toBe(state === 'healthy' ? null : state === 'new-failure' ? until + 1000 : until);
+      if (state === 'healthy') {
+        expect(await pick()).toMatchObject({ kind: 'member' });
+        expect(modelReads).toBe(1);
+      }
+      io.closeEpoch.mockReturnValue(0);
+    },
+  );
+
+  it.each(['local', 'remote'])('scopes pool quota invalidation to %s account changes', async source => {
     const h = harness('anthropic', 'claude');
     let percent = 100;
     io.invoke.mockImplementation(async () => ({ ok: true, result: { providerId: 'anthropic', pooled: true,
@@ -754,17 +838,122 @@ describe('provider group runtime quota account selection', () => {
     percent = 10;
     if (source === 'local') io.localAccountPush!();
     else io.accountPush!('mini', 'subscription-accounts:changed');
-    expect((await h.read())[1].claudeUsage?.fiveHour?.utilization).toBe(10);
+    expect((await h.read())[1].claudeUsage?.fiveHour?.utilization).toBe(source === 'remote' ? 10 : 100);
   });
 
-  // PR review: pooled native quota must survive both remote parsing and source merging for bridge engines.
-  it('uses remote pool buckets for Pi and Claude Code while retaining model-specific capacity', async () => {
-    const h = harness('openai', 'codex');
+  it.each([
+    ['claude', false], ['codex', false], ['claude', true], ['codex', true],
+  ] as const)('keeps %s healthy-pool allocation through notifications and late=%s reads', async (native, late) => {
+    vi.useFakeTimers();
+    const providerId = native === 'codex' ? 'openai' : 'anthropic';
+    const h = harness(providerId, native);
+    const model = native === 'codex' ? 'gpt-5.3-codex' : 'claude-sonnet-5';
+    const provider = (id: string, runningTurns = 0) => ({ id, connected: true,
+      subscriptionAccountPool: providerId, auth: { method: 'oauth', native }, runningTurns,
+      agents: [native === 'codex' ? 'codex' : 'claude-code'],
+      models: { [native === 'codex' ? 'codex' : 'claude-code']: [{ id: model }] },
+      routing: { [native === 'codex' ? 'codex' : 'claude-code']: {} },
+    }) as unknown as ProviderView;
+    const devices = ['busy', 'healthy'];
+    io.devices.mockResolvedValue({ devices: devices.map(deviceId => ({ deviceId, online: true,
+      remoteControlEnabled: true, controlEnabled: true, platform: 'darwin' })) });
+    io.catalog.mockImplementation(async (_invoke, deviceId) => [provider(providerId, deviceId === 'busy' ? 2 : 3)]);
+    h.config.members = normalizeProviderGroupConfig({ strategy: 'expiring', members: devices.map(agentDeviceId => ({
+      kind: 'device', agentDeviceId, providerId,
+    })) }, h.localId)!.members;
+    io.group.mockReturnValue(h.config);
+    const quota = (used: number) => native === 'claude' ? { claudeUsage: { ...usage(),
+      sevenDay: { utilization: used, resetsAt: Date.now() / 1000 + 604800 } } }
+      : { codexUsage: { nativeAccountPool: true, appServerBuckets: { codex: {
+        updatedAt: Date.now(), secondary: { usedPercent: used, windowMinutes: 10080,
+          resetsAt: Date.now() / 1000 + 604800 },
+      } } } };
+    let finish!: () => void;
+    let refreshSlow = false;
+    const waiting = new Promise<void>(resolve => { finish = resolve; });
+    io.invoke.mockImplementation(async (deviceId) => {
+      if (deviceId === 'healthy') {
+        if (refreshSlow) await new Promise(() => {});
+        await waiting;
+      }
+      return { ok: true, result: { providerId, pooled: true, usage: quota(deviceId === 'busy' ? 20 : 0) } };
+    });
+    const router = getProviderGroupRouter();
+    const pick = () => router.pick({ providerId: h.localId, model, agentKind: native === 'codex' ? 'codex' : 'claude-code' });
+    const first = pick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.invoke).toHaveBeenCalledTimes(2);
+    for (let index = 0; index < 20; index++) {
+      io.accountPush!('busy', 'subscription-accounts:changed', { providerId, change: 'usage' });
+      io.localAccountPush!(providerId, undefined, 'load');
+      io.accountPush!('healthy', 'subscription-accounts:changed', { providerId: native === 'codex' ? 'anthropic' : 'openai' });
+      io.accountPush!('healthy', 'subscription-accounts:changed', { providerId, change: 'load' });
+    }
+    if (late) {
+      io.accountPush!('healthy', 'subscription-accounts:changed', { providerId, change: 'usage' });
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS);
+      expect(await first).toMatchObject({ member: { agentDeviceId: 'busy' } });
+    }
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    if (!late) expect(await first).toMatchObject({ kind: 'member', member: { agentDeviceId: 'healthy' } });
+    refreshSlow = late;
+    const second = pick();
+    await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS);
+    expect(await second).toMatchObject({ member: { agentDeviceId: 'healthy' } });
+    expect(io.invoke.mock.calls.filter(([deviceId]) => deviceId === 'healthy')).toHaveLength(late ? 2 : 1);
+    expect(io.invoke.mock.calls.filter(([deviceId]) => deviceId === 'busy')).toHaveLength(2);
+    if (late) {
+      await vi.advanceTimersByTimeAsync(15_001);
+      const expired = pick();
+      await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS);
+      expect(await expired).toMatchObject({ member: { agentDeviceId: 'busy' } });
+      expect(io.invoke.mock.calls.filter(([deviceId]) => deviceId === 'healthy')).toHaveLength(2);
+    }
+  });
+
+  it.each(['usage', 'load', 'identity', 'named-identity', 'legacy', 'owner', 'link-close'] as const)(
+    'handles a %s change during a pool read without resurrecting revoked evidence', async change => {
+      vi.useFakeTimers();
+      const providerId = change === 'named-identity' ? 'anthropic-target' : 'anthropic';
+      const h = harness(providerId);
+      if (change === 'named-identity') io.catalog.mockResolvedValue([{ id: providerId, connected: true,
+        subscriptionAccountPool: 'anthropic', auth: { method: 'oauth', native: 'claude' } } as ProviderView]);
+      let finish!: (value: unknown) => void;
+      io.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      io.invoke.mockResolvedValue({ ok: true, result: { providerId, pooled: true,
+        usage: { claudeUsage: { ...usage(), fiveHour: { utilization: 100 } } } } });
+      const first = h.read();
+      await vi.advanceTimersByTimeAsync(0);
+      if (change === 'owner') {
+        const previousOwner = owner;
+        owner = 'intermediate-owner'; getProviderGroupOwnerScope();
+        owner = previousOwner; getProviderGroupOwnerScope();
+      } else if (change === 'link-close') io.closeEpoch.mockReturnValue(1);
+      else io.accountPush!('mini', 'subscription-accounts:changed', change === 'legacy' ? undefined
+        : { providerId: 'anthropic', ...(change === 'usage' || change === 'load' ? { change } : {}) });
+      const second = change === 'usage' || change === 'load' ? h.read() : null;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(io.invoke).toHaveBeenCalledTimes(1);
+      finish({ ok: true, result: { providerId, pooled: true, usage: { claudeUsage: usage() } } });
+      expect((await first)[1].claudeUsage?.fiveHour?.utilization ?? null)
+        .toBe(change === 'usage' || change === 'load' ? 25 : null);
+      if (second) expect((await second)[1].claudeUsage?.fiveHour?.utilization).toBe(25);
+      const next = (await h.read())[1].claudeUsage?.fiveHour?.utilization;
+      expect(next).toBe(change === 'load' ? 25 : 100);
+      expect(io.invoke).toHaveBeenCalledTimes(change === 'load' ? 1 : 2);
+    },
+  );
+
+  it.each(['openai', 'legacy-target'])('uses %s remote pool buckets for Pi and Claude Code while retaining model-specific capacity', async providerId => {
+    const h = harness(providerId, 'codex');
+    io.catalog.mockResolvedValue([{ id: providerId, connected: true, subscriptionAccountPool: 'openai',
+      auth: { method: 'oauth', native: 'codex' } } as ProviderView]);
     const bucket = (limitName: string, usedPercent: number) => ({ limitName, updatedAt: Date.now(),
       primary: { usedPercent, windowMinutes: 300, resetsAt: Date.now() / 1000 + 7200 } });
     io.invoke.mockImplementation(async (_device, channel) => {
       if (channel !== 'maker:subscription-pool:quota') throw new Error('Unexpected legacy quota fallback');
-      return { ok: true, result: { providerId: 'openai', pooled: true, usage: { codexUsage: {
+      return { ok: true, result: { providerId, pooled: true, usage: { codexUsage: {
         nativeAccountPool: true, webSnapshot: null,
         appServerBuckets: { codex: bucket('Codex', 100), special: bucket('special-model', 20) },
       } } } };
@@ -772,7 +961,6 @@ describe('provider group runtime quota account selection', () => {
     const resolved = await h.read();
     expect(resolved[1].codexUsage?.nativeAccountPool).toBe(true);
     for (const kind of ['pi', 'claude-code']) {
-      // The native bucket still describes the full plan window, but the pool can spend credits.
       expect(providerGroupMemberUsageState(resolved[1], 'chatgpt/gpt-6', Date.now(), kind))
         .toMatchObject({ limited: false, quota: { usedPercent: 100 } });
       expect(providerGroupMemberUsageState(resolved[1], 'chatgpt/special-model', Date.now(), kind).limited).toBe(false);
@@ -803,6 +991,32 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved[1].claudeUsage !== null).toBe(accepted);
   });
 
+  it('reads a local pooled connection through the account pool, not the single-account reader', async () => {
+    const h = harness();
+    io.local.mockResolvedValue([{ id: h.localId, connected: true, subscriptionAccountPool: 'anthropic',
+      auth: { method: 'oauth', native: 'claude' } } as unknown as ProviderView]);
+    const pool = vi.fn(async () => ({ claudeUsage: usage(), codexUsage: null }));
+    io.poolUsage = pool;
+    const single = vi.fn(async () => usage());
+    setProviderGroupClaudeUsageReader(single);
+    io.invoke.mockResolvedValue({ ok: true, result: { ...usage(), providerId: 'anthropic-second' } });
+    const resolved = await h.read();
+    expect(pool).toHaveBeenCalledWith(h.localId);
+    expect(single).not.toHaveBeenCalled();
+    expect(resolved[0].claudeUsage?.sevenDay?.utilization).toBe(45);
+  });
+
+  it('drops local connections and their quota reads while a session boundary is pending', async () => {
+    const h = harness();
+    const single = vi.fn(async () => usage());
+    setProviderGroupClaudeUsageReader(single);
+    io.invoke.mockResolvedValue({ ok: true, result: { ...usage(), providerId: 'anthropic-second' } });
+    io.boundary = true;
+    const resolved = await h.read();
+    expect(single).not.toHaveBeenCalled();
+    expect(resolved.every(member => member.claudeUsage == null)).toBe(true);
+  });
+
   it('guards the outgoing request and discards the reply when the owner account changes', async () => {
     const h = harness();
     let preSend!: () => void;
@@ -817,8 +1031,6 @@ describe('provider group runtime quota account selection', () => {
     expect(() => preSend()).toThrow('provider group account changed');
   });
 
-  // Unit: real runtime/directory reads must select each OpenAI connection, including legacy peers.
-  // Claude's channel/echo cases cannot detect wrong arguments or accidental default-account reuse here.
   it.each([
     ['openai-second', 'openai-second', true], ['openai-second', undefined, false],
     ['openai-second', 'openai', false], ['openai', undefined, true],
@@ -840,7 +1052,6 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved[0].codexUsage?.appServerBuckets?.__default__?.primary?.usedPercent).toBe(30);
     expect(resolved[1].codexUsage !== null).toBe(accepted);
     await h.read();
-    // Built-in OpenAI probes account-pool support once, shared by its two quota sources.
     expect(io.invoke).toHaveBeenCalledTimes(id === 'openai' ? 3 : 2);
     expect(local).toHaveBeenCalledTimes(1);
     expect(localLimits).toHaveBeenCalledTimes(1);
@@ -870,10 +1081,6 @@ describe('provider group runtime quota account selection', () => {
     expect(resolved[1].codexUsage?.appServerBuckets?.__default__?.primary?.usedPercent).toBe(45);
   });
 
-  // Unit: real runtime/directory quota eligibility must retain a completed source after the other times out.
-  // P1 regression: immediate unsupported-channel cases miss a fast exhausted quota plus a pending sibling read.
-  // Minimal input: native or WHAM at 100%, the other source deferred beyond 1.5s; cover local and same-account peers.
-  // Standalone runtime.test.ts: 1.51s Vitest / 3.21s command wall time (including quick-pick regressions below).
   it.each([true, false])('keeps completed OpenAI quota while the other source is pending and merges its late result (native=%s)', async (native) => {
     vi.useFakeTimers();
     const h = harness('openai-second', 'codex');
@@ -926,10 +1133,6 @@ describe('provider group runtime quota account selection', () => {
     expect(io.invoke).toHaveBeenCalledTimes(4);
   });
 
-  // Unit / PR #6562 P1: runtime → directory → router must retain quota at the outer quick-pick deadline.
-  // Existing source-timeout cases start with an immediate catalog and never cross that deadline.
-  // Minimal input: the first member's catalog takes 2s, one quota is 100%, its sibling never returns;
-  // the second member is usable with unknown quota. Both source directions must pick the second at 3s.
   it.each([true, false])('avoids an exhausted member at the quick-pick deadline after a slow catalog (native=%s)', async (native) => {
     vi.useFakeTimers();
     const h = harness('openai-second', 'codex');
@@ -966,7 +1169,7 @@ describe('provider group runtime quota account selection', () => {
     await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS);
   });
 
-  it('discards completed OpenAI quota if the owner changes while its sibling source is pending', async () => {
+  it.each(['owner', 'identity'] as const)('discards completed OpenAI quota if %s changes while its sibling source is pending', async change => {
     vi.useFakeTimers();
     const h = harness('openai-second', 'codex');
     const account = { source: 'openai-web', updatedAt: Date.now(), primary: { usedPercent: 100 } };
@@ -979,8 +1182,12 @@ describe('provider group runtime quota account selection', () => {
     } }));
     const read = h.read();
     await vi.advanceTimersByTimeAsync(0);
-    owner = 'owner-after-partial-openai-read';
+    if (change === 'owner') owner = 'owner-after-partial-openai-read';
+    else io.accountPush!('mini', 'subscription-accounts:changed', { providerId: 'openai' });
     complete({ rateLimits: { primary: { usedPercent: 25 } } });
-    for (const member of await read) expect(member.codexUsage).toBeNull();
+    const members = await read;
+    expect(members[1].codexUsage).toBeNull();
+    if (change === 'owner') expect(members[0].codexUsage).toBeNull();
+    else expect(members[0].codexUsage).not.toBeNull();
   });
 });

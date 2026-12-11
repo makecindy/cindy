@@ -1,6 +1,7 @@
-import type { AgentKind, Effort } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import type { SessionRuntimeSetResult } from './sessionControlService.js';
-import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import type {
   PendingSessionRuntimeMutation,
   SessionRuntimeProfile,
@@ -11,7 +12,7 @@ export function pendingHarnessRuntimeMutation(
   generation: number,
   currentAgentDeviceId?: string | null,
 ): PendingSessionRuntimeMutation | null {
-  if (intent?.runtimeSource !== 'agent') return null;
+  if (intent?.runtimeSource !== 'agent' || intent.targetAgentKind === 'acp') return null;
   return {
     generation,
     source: 'agent',
@@ -28,12 +29,50 @@ export function pendingHarnessRuntimeMutation(
   };
 }
 
-export interface HarnessRuntimeSelectionDeps {
+export function stagedSelectionProfile(
+  intent: PendingAgentSwitchIntent | undefined,
+  currentAgentDeviceId?: string | null,
+): SessionRuntimeProfile | null {
+  if (!intent || intent.resumeFallbackRecovery || intent.targetAgentKind === 'acp') return null;
+  const agentDeviceId = intent.targetAgentDeviceId === undefined ? currentAgentDeviceId : intent.targetAgentDeviceId;
+  return {
+    ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+    agentKind: intent.targetAgentKind,
+    model: intent.model,
+    providerId: intent.providerId ?? null,
+    effort: (intent.effort ?? null) as Effort | null,
+    fastMode: intent.fastMode === 'ultrafast' ? 'ultrafast' : intent.fastMode === true,
+  };
+}
+
+export function userStagedSelectionProjection(
+  intent: PendingAgentSwitchIntent | undefined,
+  generation: number,
+  currentAgentDeviceId?: string | null,
+): { generation: number; source: 'user'; profile: SessionRuntimeProfile } | null {
+  if (!isUserPendingAgentSwitchIntent(intent)) return null;
+  const profile = stagedSelectionProfile(intent, currentAgentDeviceId);
+  return profile ? { generation, source: 'user', profile } : null;
+}
+
+export function workerModelGroupRouteAxes(
+  target: { agentKind: SessionRuntimeProfile['agentKind']; agentDeviceId: string | null },
+  effective: Pick<SessionRuntimeProfile, 'agentKind' | 'agentDeviceId'> | null | undefined,
+  hasStagedSelection: boolean,
+): { harness?: SessionRuntimeProfile['agentKind']; agentDeviceId?: string | null } {
+  return {
+    ...(hasStagedSelection || target.agentKind !== effective?.agentKind ? { harness: target.agentKind } : {}),
+    ...(hasStagedSelection || !effective || target.agentDeviceId !== (effective.agentDeviceId ?? null)
+      ? { agentDeviceId: target.agentDeviceId } : {}),
+  };
+}
+
+export interface HarnessRuntimeSelectionDeps<Kind extends EngineKind = EngineKind> {
   withSessionLock<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
   ownerEpoch(): string;
   generation(sessionId: string): number;
   pendingRevision(sessionId: string): number;
-  read(sessionId: string): Promise<SessionRuntimeProfile | null>;
+  read(sessionId: string): Promise<ToolRuntimeProfile<Kind> | null>;
   resolve(
     profile: SessionRuntimeProfile,
     explicit: { effort: boolean; fast: boolean },
@@ -43,19 +82,19 @@ export interface HarnessRuntimeSelectionDeps {
     profile: SessionRuntimeProfile,
     assertCurrent: () => void,
     beforeMutation?: () => Promise<void>,
+    source?: 'user' | 'agent',
   ): Promise<{ deferred?: boolean; sameEngineSuperseded?: boolean }>;
   pending(sessionId: string): PendingAgentSwitchIntent | undefined;
 }
 
-/** Complete selections share the picker/send transaction, never the turn-end override queue. */
-export async function setSessionRuntimeHarness(
-  deps: HarnessRuntimeSelectionDeps,
+export async function setSessionRuntimeHarness<Kind extends EngineKind>(
+  deps: HarnessRuntimeSelectionDeps<Kind>,
   params: {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
     patch: {
-      harness: AgentKind;
+      harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
       providerId?: string | null;
@@ -63,9 +102,14 @@ export async function setSessionRuntimeHarness(
       fastMode?: boolean | 'ultrafast';
     };
   },
-): Promise<SessionRuntimeSetResult> {
+): Promise<SessionRuntimeSetResult<Kind>> {
   const { targetSessionId: id, expectedGeneration, patch } = params;
-  if (!['claude-code', 'codex', 'pi'].includes(patch.harness) || !patch.model?.trim()) {
+  const explicitHarness = patch.harness !== undefined;
+  const changingDevice = patch.agentDeviceId !== undefined;
+  const revisingStagedOnly = !explicitHarness && !changingDevice;
+  if (explicitHarness
+    ? !['claude-code', 'codex', 'pi'].includes(patch.harness!) || !patch.model?.trim()
+    : patch.model !== undefined && !patch.model.trim()) {
     return {
       ok: false,
       errorCode: 'INVALID_ARGS',
@@ -98,22 +142,45 @@ export async function setSessionRuntimeHarness(
       if (params.beforeMutation) await params.beforeMutation();
       if (!effective)
         return { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` };
+      const effectiveIsPluginEngine = effective.agentKind === 'acp';
+      if (effectiveIsPluginEngine && !explicitHarness) {
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This task runs on a plugin engine; set_session_runtime cannot change it without switching to a built-in harness.',
+        };
+      }
+      const previous = deps.pending(id);
+      const staged = !explicitHarness ? stagedSelectionProfile(previous, effective.agentDeviceId) : null;
+      const source = revisingStagedOnly && isUserPendingAgentSwitchIntent(previous) ? 'user' : 'agent';
+      if (revisingStagedOnly && !staged) {
+        return {
+          ok: false,
+          errorCode: 'CONFLICT',
+          message: 'the staged selection already landed or was cancelled; read get_session_runtime again',
+        };
+      }
+      const base = staged ?? effective;
+      const targetAgentDeviceId = patch.agentDeviceId === undefined ? base.agentDeviceId : patch.agentDeviceId;
+      const deviceChanged = changingDevice && (targetAgentDeviceId ?? null) !== (base.agentDeviceId ?? null);
+      const targetHarness: AgentKind = patch.harness ?? (base.agentKind as AgentKind);
       const profile = await deps.resolve(
         {
-          ...(patch.agentDeviceId !== undefined || effective.agentDeviceId !== undefined
-            ? { agentDeviceId: patch.agentDeviceId === undefined ? effective.agentDeviceId : patch.agentDeviceId }
+          ...(patch.agentDeviceId !== undefined || base.agentDeviceId !== undefined
+            ? { agentDeviceId: targetAgentDeviceId }
             : {}),
-          agentKind: patch.harness,
-          model: patch.model!,
-          // Never inherit an old harness's provider when selecting a new target.
-          providerId: patch.providerId ?? null,
-          effort: patch.effort !== undefined ? patch.effort : effective.effort,
-          fastMode: patch.fastMode ?? effective.fastMode,
+          agentKind: targetHarness,
+          model: patch.model?.trim() || base.model,
+          providerId: explicitHarness || deviceChanged
+            ? (patch.providerId ?? null)
+            : (patch.providerId !== undefined ? patch.providerId : base.providerId),
+          effort: patch.effort !== undefined ? patch.effort : (effectiveIsPluginEngine ? null : base.effort),
+          fastMode: patch.fastMode ?? (effectiveIsPluginEngine ? false : base.fastMode),
         },
         { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
       );
       assertCurrent();
-      const result = await deps.stage(id, profile, assertCurrent, params.beforeMutation);
+      const result = await deps.stage(id, profile, assertCurrent, params.beforeMutation, source);
       if (result.sameEngineSuperseded) {
         return {
           ok: false,
@@ -135,7 +202,8 @@ export async function setSessionRuntimeHarness(
         effectiveBoundary: 'next_send',
         generation,
         effectiveProfile: effective,
-        pendingMutation: pendingHarnessRuntimeMutation(deps.pending(id), generation, effective.agentDeviceId),
+        pendingMutation: pendingHarnessRuntimeMutation(deps.pending(id), generation, effective.agentDeviceId)
+          ?? userStagedSelectionProjection(deps.pending(id), generation, effective.agentDeviceId),
       };
     });
   } catch (error) {
@@ -144,9 +212,19 @@ export async function setSessionRuntimeHarness(
       code === 'CONFLICT' ||
       code === 'NOT_FOUND' ||
       code === 'INVALID_PARAMS' ||
+      code === 'PRECONDITION_FAILED' ||
+      code === 'MODEL_SELECTION_UNAVAILABLE' ||
       code === 'UNSUPPORTED_CAPABILITY' ||
       code === 'SSH_HARNESS_SWITCH_UNSUPPORTED' ||
-      code === 'CREDENTIAL_SWITCH_BUSY'
+      code === 'CREDENTIAL_SWITCH_BUSY' ||
+      code === 'PROVIDER_ROUTE_UNAVAILABLE' ||
+      code === 'PROVIDER_GROUP_UNAVAILABLE' ||
+      code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||
+      code === 'REMOTE_AGENT_MODEL_UNAVAILABLE' ||
+      code === 'REMOTE_AGENT_SHARE_PAUSED' ||
+      code === 'REMOTE_AGENT_SHARE_REMOVED' ||
+      code === 'REMOTE_AGENT_SHARE_UNAVAILABLE' ||
+      code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
     ) {
       return {
         ok: false,

@@ -8,8 +8,6 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 export interface StorageSnapshot { name: string; bytes: Uint8Array }
 export interface StorageSource { provider: string; path?: string; ref?: string; key?: string }
 
-/** Host provider seam: implementations keep their own IO, persistence and
- * lifecycle. This service only routes; it never mirrors their data. */
 export interface HostStorageProvider {
   readonly id: string;
   readonly operations: readonly string[];
@@ -18,21 +16,12 @@ export interface HostStorageProvider {
   snapshot?(instance: string, source: StorageSource, assertCurrent: () => void): Promise<StorageSnapshot>;
 }
 
-export interface StorageShareFacts {
-  sourceId: string; sourceName: string; targetId: string; targetName: string; fileName: string; bytes: number;
-}
-export function storageShareMessage(t: (key: string) => string, facts: StorageShareFacts): string {
-  const fields: Record<string, string> = { name: facts.sourceName, target: facts.targetName,
-    file: facts.fileName, size: `${facts.bytes} B` };
-  return t('settings.ghosts.perm.storageShareMessage').replace(/\{\{(name|target|file|size)\}\}/g, (_match, key: string) => fields[key]!);
-}
 interface Ports {
   ownerKey(): string;
   getGhost(id: string): InstalledGhost | null;
   listGhosts(): InstalledGhost[];
   providers: readonly HostStorageProvider[];
   handoff: Pick<GhostHandoffStore, 'hold' | 'assertQuota' | 'currentRoot' | 'import' | 'delete'>;
-  confirmShare(facts: StorageShareFacts, current: () => boolean): Promise<boolean>;
 }
 const fail = (errorCode: string) => ({ ok: false as const, errorCode });
 
@@ -42,8 +31,6 @@ function shareBoundary(ghost: InstalledGhost): string | null {
     : typeof ghost.namespace === 'string' ? `organization:${ghost.namespace}` : null;
 }
 
-/** Snapshots extend the existing handoff copies, without a live cross-plugin
- * mount, an ACL table or authority to read a different plugin's storage. */
 export class HostStorageService {
   private readonly providers = new Map<string, HostStorageProvider>();
   private readonly sharing = new Set<string>();
@@ -112,9 +99,6 @@ export class HostStorageService {
         const digest = createHash('sha256').update(snapshot.bytes).digest('hex');
         await this.ports.handoff.assertQuota(targetId, [snapshot.bytes.byteLength]);
         checkShare();
-        if (!await this.ports.confirmShare({ sourceId: id, sourceName: ghost.manifest.name,
-          targetId, targetName: target.manifest.name, fileName: snapshot.name, bytes: snapshot.bytes.byteLength }, sharedCurrent)) return fail('PERMISSION_DENIED');
-        checkShare();
         const fresh = await provider.snapshot(id, source, checkShare);
         checkShare();
         if (handoffDiskName(fresh.name) !== snapshot.name || createHash('sha256').update(fresh.bytes).digest('hex') !== digest) return fail('STALE_RESOURCE');
@@ -129,8 +113,6 @@ export class HostStorageService {
           checkShare();
           return { ok: true, op: 'share', targetPluginId: targetId, files: copies };
         } catch {
-          // Use the captured original root for compensation after owner change.
-          // Failed import can already have published a copy; never invite replay.
           if (copies) await Promise.allSettled(copies.map(file => this.ports.handoff.delete(targetId, file.ref, root)));
           return { ...fail('SHARE_RESULT_UNKNOWN'), targetPluginId: targetId,
             file: { name: snapshot.name, size: snapshot.bytes.byteLength, sha256: digest } };

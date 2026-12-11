@@ -5,8 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// P1-1: a failed first code request leaves codeRequested=false; its error must
-// still render inside the panel. Run the production callback in both substates.
 const source = ts.createSourceFile('login.tsx', readFileSync(resolve(process.cwd(), 'app/(auth)/login.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callback: ts.Expression | undefined;
 function visit(node: ts.Node) {

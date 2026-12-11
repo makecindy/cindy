@@ -60,7 +60,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surfac
 body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
 main { display: flex; height: 100vh; min-height: 0; flex-direction: column; padding: 28px; }
 .brand { margin: 0 0 12px; color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-h1 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
+h1 { margin: 0; font-size: 20px; font-weight: 500; line-height: 1.3; }
 .message { margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 1.55; }
 .detail { margin: 24px 0 10px; font-size: 13px; line-height: 1.5; }
 ul { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
@@ -75,7 +75,6 @@ form { margin: 0; }
 .primary:hover, .primary:focus-visible { background: var(--accent); opacity: .88; }
 `;
 
-/** Build a script-free document whose forms can only target the private decision protocol. */
 export function buildReviewArtifactConfirmDocument(
   model: ReviewArtifactConfirmDialogModel,
   isDark: boolean,
@@ -135,20 +134,10 @@ function readDecision(url: string): boolean | null {
     if (parsed.hostname === 'allow') return true;
     if (parsed.hostname === 'cancel') return false;
   } catch {
-    // Invalid or non-URL navigation is denied below.
   }
   return null;
 }
 
-/**
- * One authorization request owns one modal window. Reusing this security
- * prompt would risk carrying a stale parent, focus, or decision into another
- * grant, so it intentionally does not use the reusable auxiliary-tool window
- * lifecycle. The document has no preload, IPC, or embedded script: an XSS in
- * the main app Renderer cannot observe or answer this prompt. Main only runs a
- * fixed command that focuses the primary button; every decision still arrives
- * as a denied navigation and is settled here.
- */
 export async function showReviewArtifactConfirmWindow(
   parent: BrowserWindow,
   model: ReviewArtifactConfirmDialogModel,
@@ -224,8 +213,6 @@ export async function showReviewArtifactConfirmWindow(
     const onClosed = (): void => settle(false);
     const onReadyToShow = (): void => {
       if (win.isDestroyed()) return;
-      // This data document is already complete and has no script or async
-      // resources, so ready-to-show is also its business-content ready signal.
       win.show();
       win.focus();
       try {

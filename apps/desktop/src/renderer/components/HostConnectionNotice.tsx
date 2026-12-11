@@ -9,8 +9,6 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 
-/** Mounted outside the task router: a dropped connection never unmounts the
- * editor. Ordinary desktop mode produces no Host connection notifications. */
 export function HostConnectionNotice() {
   const { dataOwnerId, dataOwnerGeneration, canEnterApp } = useAuth();
   const [view, setView] = useState<HostRecoveryView>();
@@ -42,7 +40,7 @@ export function HostConnectionBanner({ view, onRetry, client = 'browser' }: { vi
   const needsPairing = view.status === 'authorization-required';
   const title = needsPairing ? 'pairing' : view.failed ? 'retrying' : view.restoring ? 'restoring' : 'connecting';
   return (
-    <div className="pointer-events-none fixed inset-x-3 top-14 z-50 mx-auto max-w-xl">
+    <div className="pointer-events-none fixed inset-x-3 top-14 z-float mx-auto max-w-xl">
       <ErrorNotice
         className="pointer-events-auto"
         role="status"

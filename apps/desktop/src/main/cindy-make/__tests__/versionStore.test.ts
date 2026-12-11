@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEV_ENVIRONMENT_OVERRIDES_CAPABILITY,
   listPersonalVersions,
   personalVersionId,
   hasPublishedPersonalVersionCommit,
@@ -138,7 +139,6 @@ describe('local Cindy version snapshots', () => {
     ).toBe('application A');
     expect(listPersonalVersions(h.userData, h.original).map((item) => item.id)).toEqual([second]);
     expect(selectedVersion(h.userData)).toBe('original');
-    // Clearing Make source cannot erase the runnable versions.
     await mkdir(path.join(h.userData, 'cindy-make', 'source'), { recursive: true });
     await rm(path.join(h.userData, 'cindy-make'), { recursive: true });
     expect(await verifyPersonalVersion(h.userData, first, h.original)).toMatchObject({ id: first });
@@ -226,7 +226,6 @@ describe('local Cindy version snapshots', () => {
       title: 'Another task',
       commit: secondCommit,
     }))!;
-    // Even with identical build timestamps, staging cannot replace the last good version.
     expect(personalVersionId(h.userData)).toBe(first);
     await cleanupPersonalVersions(h.userData);
     expect(fs.existsSync(path.join(versionDirectory(h.userData, second), 'runtime'))).toBe(true);
@@ -324,6 +323,50 @@ describe('local Cindy version snapshots', () => {
     });
     expect(listPersonalVersions(h.userData, h.original)[0].compatible).toBe(false);
   });
+  it('rejects retained helpers without the Dev override capability', async () => {
+    const h = await fixture();
+    h.original.development = {
+      root: h.root,
+      node: process.execPath,
+      mode: 'remote',
+      environment: {},
+      environmentOverrides: { XDT_DISABLE_GLOBAL_SHORTCUTS: '1' },
+    };
+    const id = (await h.retain())!;
+    publishPersonalVersion(h.userData, id);
+    expect(listPersonalVersions(h.userData, h.original)[0].compatible).toBe(false);
+    await expect(verifyPersonalVersion(h.userData, id, h.original)).rejects.toMatchObject({
+      code: 'incompatible',
+    });
+    const item = readPersonalVersion(h.userData, id);
+    await writeFile(
+      path.join(versionDirectory(h.userData, id), item.resources, 'cindy-version-protocol.json'),
+      JSON.stringify({
+        version: 1,
+        capabilities: { [DEV_ENVIRONMENT_OVERRIDES_CAPABILITY]: true },
+      }),
+    );
+    await expect(verifyPersonalVersion(h.userData, id, h.original)).rejects.toMatchObject({
+      code: 'incompatible',
+    });
+    h.original.development.capabilities = { [DEV_ENVIRONMENT_OVERRIDES_CAPABILITY]: true };
+    expect(await verifyPersonalVersion(h.userData, id, h.original)).toMatchObject({ id });
+  });
+  it('allows capable personal bundles from an installed original', async () => {
+    const h = await fixture();
+    h.original.development = undefined;
+    const id = (await h.retain())!;
+    publishPersonalVersion(h.userData, id);
+    const item = readPersonalVersion(h.userData, id);
+    await writeFile(
+      path.join(versionDirectory(h.userData, id), item.resources, 'cindy-version-protocol.json'),
+      JSON.stringify({
+        version: 1,
+        capabilities: { [DEV_ENVIRONMENT_OVERRIDES_CAPABILITY]: true },
+      }),
+    );
+    expect(await verifyPersonalVersion(h.userData, id, h.original)).toMatchObject({ id });
+  });
   it('verifies synchronously for the pre-ready startup path with the same outcome', async () => {
     const h = await fixture();
     const id = (await h.retain())!;
@@ -373,8 +416,6 @@ describe('local Cindy version snapshots', () => {
       link,
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    // Absolute junctions would keep pointing at the temporary source after copying, so test
-    // portable relative links on POSIX; Windows Electron outputs have no framework links.
     if (process.platform !== 'win32') expect(await h.retain()).toEqual(expect.any(String));
     await rm(link);
     const outside = path.join(h.root, 'outside');

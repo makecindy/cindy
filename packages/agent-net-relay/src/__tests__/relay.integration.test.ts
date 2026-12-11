@@ -1,32 +1,28 @@
-/**
- * 测试价值
- * - 生产入口与结果：真实 HTTP / WebSocket / UDP 上启动 startAgentNetRelay，验证自主配对、隔离、加密附件与重启。
- * - 规则依据：agent-net 产品规则「V2 自建与本机中转的完整能力」；官方服务不可成为自建模式的依赖。
- * - 覆盖缺口：旧 relay 只覆盖 V1；Rust 仿真不包含身份目录、分享授权或服务端存储。
- * - 最小失败输入：重启后下载一个附件；访客向非授权主机发一个包；重复发送同一签名请求。
- * - tier：integration，必须经真实本地 socket 与临时磁盘，禁止用 handler mock 代替。
- * - 实测耗时：2026-11-07 integration workspace 约 1.2 秒。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { once } from 'node:events';
-import type { Socket } from 'node:net';
+import { on, once } from 'node:events';
+import type { AddressInfo, Socket } from 'node:net';
+import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { createHmac } from 'node:crypto';
+import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
+import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
-import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
+import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid } from '@cindy/agent-net-protocol';
 import { startAgentNetRelay, type Bootstrap, type RelayHandle, type RelayOptions } from '../server.js';
 import { generateIdentity, issueCertificate, publicBytes, createJoinRequest, approveJoin, createDelegation, createRequestProof, signature, type Identity,
   createTenantJoinRequest, verifyTenantPairingProof, tenantVerifyCode } from '../identity.js';
 import { AppError } from '@cindy/device-link-sharing/errors';
 import { AgentNetClient, authorization, submitJoin, pollJoin, submitTenantJoin, pollTenantJoin, encryptMedia, decryptMedia, type AgentNetUplink } from '../client.js';
 import { uploadEncryptedMedia, openEncryptedMedia } from '../media.js';
+import { UDP_RELAY_PROBE_BYTES, UDP_RELAY_PROBE_FEATURE, encodeUdpProbe, encodeUdpRegister, encodeUdpUp, udpRelayPeerHash,
+  verifyUdpDown, verifyUdpProbeAck, verifyUdpRegisterAck, type UdpRelayCredentials } from '../udpRelay.js';
 import { createHash } from 'node:crypto';
 
-// Integration: HTTPS and UDP can sit behind different load balancers. /info must
-// name the UDP host only when configured, and a malformed host must stop startup.
 it('advertises a configured STUN host next to the bound UDP port', async () => {
   const plain = await fixture();
   const plainInfo = await (await fetch(plain.relay.url + API + '/info')).json() as Record<string, unknown>;
@@ -37,8 +33,45 @@ it('advertises a configured STUN host next to the bound UDP port', async () => {
   await expect(startAgentNetRelay({ dataDir: split.dataDir, udpPort: 0, stunHost: 'agent-net-stun.example.test:3479' })).rejects.toThrow('INVALID_STUN_HOST');
 });
 
-// Bug: opaque media storage alone did not protect App attachments or authenticated video seeks.
-// Minimal input crosses an AEAD block boundary; this uses the real production HTTP and disk path.
+it('limits sharing per verified device and per forwarded client, answers with Retry-After and logs redacted', async () => {
+  let networkId = '';
+  const warnings: Record<string, unknown>[] = [];
+  const f = await fixture({ logger: { info() {}, error() {}, warn: fields => { warnings.push(fields); } }, sharing: {
+    async authenticate(req) {
+      const device = req.headers['x-unit-device'];
+      if (typeof device !== 'string') throw new AppError('UNAUTHORIZED', 401, 'No scoped card');
+      return { accountId: 'owner-account', deviceId: device, networkId };
+    },
+    providers: { hostCapability: 'provider-share-v1', identityCards: {
+      async verify() { throw new Error('Unused'); }, async inspect() { throw new Error('Unused'); },
+    } },
+  } });
+  networkId = f.bootstrap.networkId;
+  const request = (client: string, device?: string) => fetch(f.relay.url + API + '/sharing/shared-tasks', {
+    headers: { 'x-forwarded-for': '198.51.100.9, ' + client, ...(device ? { 'x-unit-device': device } : {}) },
+  });
+  const burst = async (count: number, client: string, device?: string) => {
+    const statuses: number[] = [];
+    for (let sent = 0; sent < count; sent += 100) statuses.push(...await Promise.all(
+      Array.from({ length: Math.min(100, count - sent) }, () => request(client, device).then(r => r.status))));
+    return statuses;
+  };
+  expect(await burst(180, '192.0.2.1', 'device-a')).not.toContain(429);
+  const refused = await request('192.0.2.3', 'device-a');
+  expect(refused.status).toBe(429);
+  expect(Number(refused.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  expect(Number(refused.headers.get('retry-after'))).toBeLessThanOrEqual(60);
+  expect((await request('192.0.2.1', 'device-b')).status).not.toBe(429);
+  expect(await burst(1019, '192.0.2.1')).toEqual(Array(1019).fill(401));
+  expect((await request('192.0.2.1')).status).toBe(429);
+  expect((await request('192.0.2.2')).status).toBe(401);
+  expect(warnings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ limit: 'sharing-device', maximum: 180 }),
+    expect.objectContaining({ limit: 'sharing', subject: '192.0.2.0/24', maximum: 1200 }),
+  ]));
+  expect(JSON.stringify(warnings)).not.toMatch(/device-a|owner-account|192\.0\.2\.1\b/);
+});
+
 it('streams authenticated attachments to both endpoints, supports seeks and rejects relay substitutions', async () => {
   const f = await fixture(), member = await f.join();
   const plain = randomBytes(1024 * 1024 + 5311);
@@ -64,6 +97,53 @@ it('streams authenticated attachments to both endpoints, supports seeks and reje
   await expect(corrupted.arrayBuffer()).rejects.toThrow();
 });
 
+it('rejects truncated or trailing ciphertext and preserves the cause when cancelling a single read', async () => {
+  const f = await fixture(), member = await f.join();
+  const uploaded = await uploadEncryptedMedia(f.client, 'member', member.identity.transportKey, 1, async () => Buffer.from('x'));
+  const stored = await readFile(path.join(f.dataDir, 'media', uploaded.id));
+  const headers = { 'content-length': String(stored.length) };
+  const serve = vi.spyOn(member.client, 'mediaResponse');
+  const open = (options?: Parameters<typeof openEncryptedMedia>[5]) =>
+    openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'text/plain', options);
+  for (const [chunks, error] of [
+    [[stored.subarray(0, -1)], 'MEDIA_INCOMPLETE'],
+    [[stored, Uint8Array.of(0)], 'MEDIA_STREAM_OVERFLOW'],
+  ] as const) {
+    serve.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    }), { headers }));
+    await expect((await open()).arrayBuffer()).rejects.toThrow(error);
+  }
+  const reason = new Error('progress observer failed');
+  const cancel = vi.fn().mockRejectedValue(new Error('cleanup failed'));
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(stored.subarray(0, MEDIA_ENCRYPTED_HEADER_BYTES));
+      controller.enqueue(stored.subarray(MEDIA_ENCRYPTED_HEADER_BYTES));
+    },
+    cancel,
+  });
+  serve.mockResolvedValueOnce(new Response(stream, { headers }));
+  const response = await open({ onByteProgress(bytes) { if (bytes !== MEDIA_ENCRYPTED_HEADER_BYTES) throw reason; } });
+  await expect(response.arrayBuffer()).rejects.toBe(reason);
+  expect(cancel).toHaveBeenCalledWith(reason);
+  expect(stream.locked).toBe(false);
+
+  const caller = new AbortController();
+  const stalled = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(stored.subarray(0, MEDIA_ENCRYPTED_HEADER_BYTES)); },
+    cancel,
+  });
+  serve.mockResolvedValueOnce(new Response(stalled, { headers }));
+  const waiting = await open({ signal: caller.signal });
+  caller.abort();
+  await expect(waiting.arrayBuffer()).rejects.toBe(caller.signal.reason);
+  expect(cancel).toHaveBeenCalledWith(caller.signal.reason);
+});
+
 it('authenticates binary uploads before accepting bytes and cleans up a changing source', async () => {
   const f = await fixture(), member = await f.join();
   const created = await f.client.request<{ id: string }>('POST', '/media', { recipient: 'member', size: 5, chunkFormat: 'binary-v1' });
@@ -80,10 +160,236 @@ it('authenticates binary uploads before accepting bytes and cleans up a changing
   expect(Object.keys(state.networks['private-net'].media)).toEqual([created.id]);
 });
 
+describe('direct media transfer', () => {
+  it('moves ciphertext between clients and storage without the relay, and still serves clients that cannot', async () => {
+    const direct = await directStorage();
+    const f = await fixture({ mediaStorage: direct.storage }), member = await f.join();
+    expect((await (await fetch(f.relay.url + API + '/info')).json() as { features: string[] }).features).toContain('media-direct-v1');
+    const plain = randomBytes(1024 * 1024 + 5311);
+    const uploaded = await uploadEncryptedMedia(f.client, 'member', member.identity.transportKey, plain.length,
+      async (offset, size) => plain.subarray(offset, offset + size));
+    expect(direct.counts).toMatchObject({ relayAppends: 0 });
+    expect(direct.counts.storageAppends).toBeGreaterThan(0);
+    expect(direct.objects.get(uploaded.id)!.includes(plain.subarray(100, 200))).toBe(false);
+    let received = 0;
+    const whole = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4', {
+      onByteProgress(bytes) { received += bytes; },
+    });
+    expect(Buffer.from(await whole.arrayBuffer())).toEqual(plain);
+    expect(direct.counts.storageReads).toBe(1);
+    expect(received).toBe(direct.objects.get(uploaded.id)!.length);
+    direct.flags.chunkedFullRead = true;
+    const chunked = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4');
+    expect(Buffer.from(await chunked.arrayBuffer()).equals(plain)).toBe(true);
+    expect(direct.counts.storageReads).toBe(4);
+    const start = 1024 * 1024 - 13, end = start + 35;
+    const seek = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, `bytes=${start}-${end}`, 'video/mp4');
+    expect(seek.status).toBe(206);
+    expect(Buffer.from(await seek.arrayBuffer())).toEqual(plain.subarray(start, end + 1));
+    expect(direct.counts.relayReads).toBe(0);
+    const resource = member.client.path('/media/' + uploaded.id);
+    const legacy = await fetch(f.relay.url + resource, { headers: { authorization: member.client.header('GET', resource), range: 'bytes=0-9' } });
+    expect(legacy.status).toBe(206); expect(legacy.headers.get(MEDIA_TRANSFER_HEADER)).toBeNull();
+    expect(Buffer.from(await legacy.arrayBuffer())).toEqual(direct.objects.get(uploaded.id)!.subarray(0, 10));
+    expect(direct.counts.relayReads).toBe(1);
+    const created = await f.client.request<{ id: string; transfer?: string }>('POST', '/media', { recipient: 'member', size: 3, chunkFormat: 'binary-v1' });
+    expect(created.transfer).toBeUndefined();
+    await expect(f.client.putMediaChunk(created.id, 0, Buffer.from('abc'))).resolves.toEqual({ received: 3, complete: true });
+    expect(direct.counts.relayAppends).toBe(1);
+    expect(Buffer.from(await (await member.client.mediaResponse(created.id)).arrayBuffer()).toString()).toBe('abc');
+    expect(direct.counts.relayReads).toBe(1);
+    await f.client.request('DELETE', '/media/' + uploaded.id);
+    expect(direct.objects.has(uploaded.id)).toBe(false);
+  });
+
+  it('authorizes every direct request and confirms progress from the storage, not from the client', async () => {
+    const direct = await directStorage();
+    const f = await fixture({ mediaStorage: direct.storage }), member = await f.join();
+    const created = await f.client.createMedia('member', 10);
+    const resource = '/media/' + created.id;
+    const md5 = (bytes: Buffer) => createHash('md5').update(bytes).digest('base64');
+    await expect(member.client.request('POST', resource + '/upload', { offset: 0, size: 5, md5: md5(Buffer.from('hello')) })).rejects.toThrow('FORBIDDEN');
+    await expect(f.client.request('POST', resource + '/upload', { offset: 5, size: 5, md5: md5(Buffer.from('hello')) })).rejects.toThrow('MEDIA_OFFSET_MISMATCH');
+    await expect(f.client.request('POST', resource + '/upload', { offset: 0, size: 5, md5: 'not-md5' })).rejects.toThrow('MEDIA_CHUNK_INVALID');
+    await expect(f.client.request('POST', resource + '/commit')).resolves.toEqual({ received: 0, complete: false });
+    let dropReply = true;
+    const lossy = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.rootPublicKey, undefined, { fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      if (String(input).startsWith(direct.base) && init?.method === 'POST' && dropReply) { dropReply = false; throw new TypeError('fetch failed'); }
+      return response;
+    } });
+    const recreated = await lossy.createMedia('member', 10);
+    await expect(lossy.putMediaChunk(recreated.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: false });
+    await expect(lossy.putMediaChunk(recreated.id, 5, Buffer.from('world'))).resolves.toEqual({ received: 10, complete: true });
+    await expect(member.client.downloadMedia(recreated.id)).resolves.toEqual(new Uint8Array(Buffer.from('helloworld')));
+    direct.flags.broken = true;
+    await expect(f.client.request('POST', resource + '/commit')).rejects.toMatchObject({ status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' });
+    const relayed = member.client.path('/media/' + recreated.id);
+    const failed = await fetch(f.relay.url + relayed, { headers: { authorization: member.client.header('GET', relayed) } });
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({ error: { code: 'MEDIA_STORAGE_UNAVAILABLE' } });
+    direct.flags.broken = false;
+    direct.objects.set(created.id, Buffer.alloc(11));
+    await expect(f.client.request('POST', resource + '/commit')).rejects.toThrow('MEDIA_SIZE_MISMATCH');
+    expect(direct.objects.has(created.id)).toBe(false);
+    await expect(f.client.request('POST', resource + '/commit')).rejects.toThrow('NOT_FOUND');
+  });
+
+  it('asks the relay again when a cached storage read is refused, and rejects unsafe storage requests', async () => {
+    const direct = await directStorage();
+    const f = await fixture({ mediaStorage: direct.storage }), member = await f.join();
+    const plain = randomBytes(4096);
+    const uploaded = await uploadEncryptedMedia(f.client, 'member', member.identity.transportKey, plain.length, async (offset, size) => plain.subarray(offset, offset + size));
+    const read = async () => Buffer.from(await (await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'image/png')).arrayBuffer());
+    expect(await read()).toEqual(plain);
+    direct.rotate();
+    expect(await read()).toEqual(plain);
+    const resource = member.client.path('/media/' + uploaded.id);
+    const granted = await fetch(f.relay.url + resource, { headers: { authorization: member.client.header('GET', resource), [MEDIA_TRANSFER_HEADER]: MEDIA_TRANSFER_DIRECT } });
+    expect(granted.headers.get(MEDIA_TRANSFER_HEADER)).toBe(MEDIA_TRANSFER_DIRECT);
+    expect(await granted.json()).toMatchObject({ transfer: MEDIA_TRANSFER_DIRECT, size: direct.objects.get(uploaded.id)!.length });
+    direct.flags.refuseReads = true;
+    const refused = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey);
+    await expect(refused.mediaResponse(uploaded.id)).rejects.toMatchObject({ status: 403, code: 'MEDIA_STORAGE_READ_FAILED' });
+    direct.flags.refuseReads = false;
+    direct.flags.unsafeReads = true;
+    const fresh = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey);
+    await expect(fresh.mediaResponse(uploaded.id)).rejects.toThrow('INVALID_DIRECT_MEDIA_REQUEST');
+  });
+
+  it('removes an object again when a write granted before its deletion lands afterwards', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let at = Date.now();
+      const direct = await directStorage();
+      const f = await fixture({ mediaStorage: direct.storage, now: () => at }), member = await f.join();
+      const body = Buffer.from('hello'), created = await f.client.createMedia('member', body.length);
+      const { request } = await f.client.request<{ request: { method: string; url: string; headers: Record<string, string> } }>('POST',
+        '/media/' + created.id + '/upload', { offset: 0, size: body.length, md5: createHash('md5').update(body).digest('base64') });
+      await f.client.request('DELETE', '/media/' + created.id);
+      expect(direct.objects.has(created.id)).toBe(false);
+      expect((await fetch(request.url, { method: request.method, headers: request.headers, body: new Uint8Array(body) })).status).toBe(200);
+      expect(direct.objects.has(created.id)).toBe(true);
+      await expect(member.client.downloadMedia(created.id)).rejects.toThrow('NOT_FOUND');
+      await expect(f.client.request('POST', '/media/' + created.id + '/upload', { offset: 5, size: 1, md5: request.headers['content-md5'] })).rejects.toThrow('NOT_FOUND');
+      at += DIRECT_GRANT_MAX_MS - 60_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(direct.objects.has(created.id)).toBe(true);
+      at += 2 * 60_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(direct.objects.has(created.id)).toBe(false));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps a network that reaches the relay but not the storage working through the relay', async () => {
+    const direct = await directStorage();
+    const f = await fixture({ mediaStorage: direct.storage }), member = await f.join();
+    let blocked = 0;
+    const transport = { fetch: (async (input, init) => {
+      if (String(input).startsWith(direct.base)) {
+        blocked++;
+        if (init?.method === 'GET') {
+          vi.advanceTimersByTime(6_000);
+          return fetch(input, init);
+        }
+        throw new TypeError('fetch failed');
+      }
+      return fetch(input, init);
+    }) as typeof fetch };
+    const owner = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.rootPublicKey, undefined, transport);
+    const plain = randomBytes(1024 * 1024 + 99);
+    const uploaded = await uploadEncryptedMedia(owner, 'member', member.identity.transportKey, plain.length, async (offset, size) => plain.subarray(offset, offset + size));
+    expect(blocked).toBe(1);
+    expect(direct.counts.storageAppends).toBe(0); expect(direct.counts.relayAppends).toBe(1);
+    await uploadEncryptedMedia(owner, 'member', member.identity.transportKey, 3, async (offset, size) => Buffer.from('abc').subarray(offset, offset + size));
+    expect(blocked).toBe(1);
+    const reader = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, transport);
+    const read = async () => Buffer.from(await (await openEncryptedMedia(reader, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4')).arrayBuffer());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await read()).toEqual(plain);
+      expect(await read()).toEqual(plain);
+    } finally { vi.useRealTimers(); }
+    expect(blocked).toBe(2);
+    expect(direct.counts.storageReads).toBe(0); expect(direct.counts.relayReads).toBeGreaterThan(0);
+  });
+});
+
+async function directStorage() {
+  const objects = new Map<string, Buffer>();
+  const secret = randomBytes(16); let generation = 0;
+  const counts = { relayAppends: 0, relayReads: 0, storageAppends: 0, storageReads: 0 };
+  const sign = (parts: string[]) => createHmac('sha256', secret).update([generation, ...parts].join('\0')).digest('base64url');
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://storage'), id = url.pathname.slice('/objects/'.length);
+    const expires = url.searchParams.get('expires') ?? '';
+    const done = (status: number, headers: Record<string, string | number> = {}, body?: Buffer) => { res.writeHead(status, headers); res.end(body); };
+    if (!(Number(expires) > Date.now())) return done(403);
+    if (req.method === 'POST') {
+      const position = url.searchParams.get('position') ?? '', md5 = String(req.headers['content-md5'] ?? '');
+      const length = url.searchParams.get('length') ?? '';
+      if (url.searchParams.get('sig') !== sign(['append', id, position, length, md5, expires])) return done(403);
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks), current = objects.get(id) ?? Buffer.alloc(0);
+        if (body.length !== Number(length)) return done(403);
+        if (createHash('md5').update(body).digest('base64') !== md5) return done(400);
+        if (current.length !== Number(position)) return done(409);
+        objects.set(id, Buffer.concat([current, body])); counts.storageAppends++; done(200);
+      });
+      return;
+    }
+    if (req.method !== 'GET') return done(405);
+    if (url.searchParams.get('sig') !== sign(['read', id, expires]) || flags.refuseReads) return done(403);
+    const object = objects.get(id);
+    if (!object) return done(404);
+    counts.storageReads++;
+    const match = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    if (!match && flags.chunkedFullRead) return done(200, { 'transfer-encoding': 'chunked' }, object);
+    if (!match) return done(200, { 'content-length': object.length }, object);
+    const start = Number(match[1]), end = Math.min(object.length - 1, match[2] ? Number(match[2]) : object.length - 1);
+    if (start >= object.length) return done(416);
+    done(206, { 'content-range': `bytes ${start}-${end}/${object.length}`, 'content-length': end - start + 1 }, object.subarray(start, end + 1));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  cleanups.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/objects/`;
+  const flags = { unsafeReads: false, broken: false, refuseReads: false, chunkedFullRead: false };
+  return {
+    objects, counts, base, flags,
+    rotate() { generation++; },
+    storage: {
+      async length(id) { if (flags.broken) throw new Error('storage unreachable'); return objects.get(id)?.length ?? 0; },
+      async append(id, offset, data) {
+        counts.relayAppends++;
+        const current = objects.get(id) ?? Buffer.alloc(0);
+        if (current.length === offset + data.length) return current.length;
+        if (current.length !== offset) throw new RelayMediaStorageError('MEDIA_OFFSET_MISMATCH');
+        objects.set(id, Buffer.concat([current, Buffer.from(data)])); return offset + data.length;
+      },
+      async read(id, start, end) {
+        if (flags.broken) throw new Error('storage unreachable');
+        counts.relayReads++; return Readable.from([objects.get(id)!.subarray(start, end + 1)]);
+      },
+      async remove(id) { objects.delete(id); },
+      direct: {
+        async append(id, offset, size, contentMd5) {
+          const expiresAt = Date.now() + 60_000;
+          return { method: 'POST' as const, url: `${base}${id}?position=${offset}&length=${size}&expires=${expiresAt}&sig=${sign(['append', id, String(offset), String(size), contentMd5, String(expiresAt)])}`,
+            headers: { 'content-md5': contentMd5, 'content-type': 'application/octet-stream' }, expiresAt };
+        },
+        async read(id) {
+          const expiresAt = Date.now() + 60_000;
+          return { method: 'GET' as const, url: `${base}${id}?expires=${expiresAt}&sig=${sign(['read', id, String(expiresAt)])}`,
+            headers: (flags.unsafeReads ? { authorization: 'Bearer stolen' } : {}) as Record<string, string>, expiresAt };
+        },
+      },
+    } satisfies RelayMediaStorage,
+  };
+}
+
 const cleanups: Array<() => Promise<unknown> | void> = [];
-// A second same-account device must recover public sharing origins without an
-// official service. A relay cannot forge the endpoint/root document; revoked
-// devices lose publication and their old documents disappear. Integration.
 it('persists signed public sharing origins for paired devices and fences substituted or revoked publishers', async () => {
   const f = await fixture(), member = await f.join();
   const plain = { v: 2 as const, networkId: f.certificate.networkId, certificate: member.certificate, issuedAt: Date.now(),
@@ -145,9 +451,25 @@ function nextPacket(uplink: AgentNetUplink): Promise<[string, Uint8Array]> {
 }
 
 describe('independent V2 relay', () => {
-  // Executor endorsements carry certificates. The old fixed grant-count limit
-  // could publish a >1 MiB directory and disconnect every existing Host peer.
-  // Real admission/storage/HTTP integration; unit signature tests lack this budget.
+  it('validates self-reported App labels without restricting unknown Apps or old clients', async () => {
+    const f = await fixture();
+    for (const app of [null, 42, {}, '', '-bad', 'bad app', 'a'.repeat(65)]) {
+      const uplink = await f.client.connect(); f.uplinks.push(uplink);
+      const closed = once(uplink, 'close');
+      uplink.presence(false, [], { app: app as string });
+      expect((await closed)[0]).toBe(1008);
+      expect((await f.client.directory())[0].app).toBeUndefined();
+    }
+    const app = 'A'.repeat(55) + '._:@/-001';
+    const uplink = await f.client.connect(); f.uplinks.push(uplink);
+    uplink.presence(false, [], { platform: 'darwin', app });
+    await vi.waitFor(async () => expect((await f.client.directory())[0].app).toBe(app));
+    await f.restart();
+    expect((await f.client.directory())[0]).toMatchObject({ online: false, app });
+    const legacy = await f.client.connect(); f.uplinks.push(legacy);
+    legacy.presence(false, [], { platform: 'darwin' });
+    await vi.waitFor(async () => expect((await f.client.directory())[0]).toMatchObject({ online: true, platform: 'darwin', app }));
+  });
   it('rejects an oversized executor directory before persisting it and preserves existing grants', async () => {
     const f = await fixture(), executors = [];
     for (let i = 0; i < 32; i++) executors.push((await f.join('executor-' + i)).certificate);
@@ -163,18 +485,19 @@ describe('independent V2 relay', () => {
     expect(limited).toBe(true); expect(accepted).toBeGreaterThan(0);
     const directory = await f.client.request<{ delegations: unknown[] }>('GET', '/directory');
     expect(directory.delegations).toHaveLength(accepted);
+    const snapshot = await f.client.directorySnapshot();
+    expect(snapshot.delegations).toHaveLength(accepted);
+    expect(snapshot.devices.length).toBeGreaterThan(0);
     expect(Buffer.byteLength(JSON.stringify(directory))).toBeLessThan(MAX_CONTROL_BYTES);
     await f.restart();
     expect((await f.client.request<{ delegations: unknown[] }>('GET', '/directory')).delegations).toHaveLength(accepted);
   });
-  // Integration: the transport-only guest fixture did not exercise the real
-  // invitation/approval authority. A persisted pause/removal must invalidate
-  // an existing guest socket and reject the old signed lease after restart.
   it.each(['shared-task', 'provider-share'] as const)('persists %s membership and immediately fences revoked transport credentials', async kind => {
+    let at = Date.now();
     const actors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
       'Bearer unit-guest': { accountId: 'guest-account', deviceId: 'external-visitor' } };
     let identityNetwork = '';
-    const f = await fixture({ sharing: {
+    const f = await fixture({ now: () => at++, sharing: {
       async authenticate(req) { const actor = actors[req.headers.authorization as keyof typeof actors];
         if (!actor) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected'); return { ...actor, networkId: identityNetwork }; },
       providers: { hostCapability: 'provider-share-v1', identityCards: {
@@ -232,7 +555,7 @@ describe('independent V2 relay', () => {
     const closed = once(uplink, 'close');
     const revoked = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId + '/members/' + memberId + '/remove', 'POST', {}, true)
       : await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, true);
-    expect(revoked.status).toBe(200); expect(await closed).toEqual([4410]);
+    expect(revoked.status).toBe(200); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     expect((await f.client.directory()).some(view => view.certificate.deviceId === 'owner')).toBe(true);
     await f.restart();
@@ -242,6 +565,212 @@ describe('independent V2 relay', () => {
     if (kind === 'shared-task') expect(rows.body.guests).toHaveLength(0);
     else expect(rows.body.shares[0].status).toBe('paused');
     await expect(f.client.request('POST', '/grants', { delegation })).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+  });
+  it('lets another computer of the guest account find and connect a provider share without any network identity', async () => {
+    const networkActors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
+      'Bearer accepting-computer': { accountId: 'guest-account', deviceId: 'accepting-computer' },
+      'Bearer second-computer': { accountId: 'guest-account', deviceId: 'second-computer' } };
+    const accountActors = { 'AgentNetAccount second-computer': { accountId: 'guest-account', deviceId: 'second-computer' },
+      'AgentNetAccount stranger': { accountId: 'stranger-account', deviceId: 'stranger-computer' } };
+    let identityNetwork = '';
+    const f = await fixture({ sharing: {
+      async authenticate(req) { const actor = networkActors[req.headers.authorization as keyof typeof networkActors];
+        if (!actor) throw new AppError('AUTH_REQUIRED', 401, 'Unit network auth rejected'); return { ...actor, networkId: identityNetwork }; },
+      async authenticateAccount(req) { const actor = accountActors[req.headers.authorization as keyof typeof accountActors];
+        if (!actor) throw new AppError('AUTH_REQUIRED', 401, 'Unit account auth rejected'); return actor; },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify(card) { if (card !== 'unit-verified-card') throw new AppError('PROVIDER_SHARE_IDENTITY_INVALID', 400, 'Invalid fixture card');
+          return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    identityNetwork = f.certificate.networkId;
+    const second = generateIdentity('second-computer');
+    const call = async (path: string, method: string, input: unknown, authorization: string, proof = false, applicant?: Identity) => {
+      const target = API + '/sharing' + path, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(f.relay.url + target, { method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(proof ? { 'x-agent-net-authorization': f.client.header(method, target, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, target, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const memberships = (authorization = 'AgentNetAccount second-computer') => call('/provider-shares/memberships', 'GET', undefined, authorization);
+    const info = await fetch(f.relay.url + API + '/info').then(response => response.json()) as { features: string[] };
+    expect(info.features).toContain(PROVIDER_SHARE_MEMBERSHIPS_FEATURE);
+    expect(await memberships()).toEqual({ status: 200, body: { memberships: [] } });
+    const link = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
+      deviceName: 'Host', identityCard: 'unit-verified-card' }, 'Bearer unit-owner', true);
+    const request = await call('/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' }, 'Bearer accepting-computer');
+    const approved = await call('/provider-shares/requests/' + request.body.requestId + '/approve', 'POST', {}, 'Bearer unit-owner', true);
+    expect(approved.status).toBe(200);
+    const shareId: string = link.body.shareId, memberId: string = approved.body.memberId;
+
+    const found = await memberships();
+    expect(found).toEqual({ status: 200, body: { memberships: [{ shareId, networkId: f.certificate.networkId, rootPublicKey: f.rootPublicKey }] } });
+    expect(providerShareMembershipsValid(found.body)).toBe(true);
+    expect((await memberships('AgentNetAccount stranger')).body).toEqual({ memberships: [] });
+    expect((await memberships('Bearer second-computer')).status).toBe(401);
+    expect((await call('/provider-shares/received', 'GET', undefined, 'AgentNetAccount second-computer')).status).toBe(401);
+    expect((await call('/provider-shares/memberships', 'POST', {}, 'AgentNetAccount second-computer')).status).toBe(404);
+
+    identityNetwork = found.body.memberships[0].networkId;
+    const received = await call('/provider-shares/received', 'GET', undefined, 'Bearer second-computer');
+    expect(received.body.shares).toMatchObject([{ shareId, memberId, status: 'active' }]);
+    const transport = await call('/transport', 'POST', { kind: 'provider-share', resourceId: shareId, memberId,
+      signingKey: second.signingKey, transportKey: second.transportKey }, 'Bearer second-computer', false, second);
+    expect(transport.body).toMatchObject({ status: 'pending', networkId: f.certificate.networkId });
+    const directory = await f.client.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(directory.delegationRequests).toMatchObject([{ resourceId: shareId, guestDeviceId: 'second-computer', scope: { memberId, guestSubject: 'guest-account' } }]);
+
+    expect((await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
+    expect((await memberships()).body.memberships).toHaveLength(1);
+    expect((await call('/provider-shares/members/' + memberId + '/remove', 'POST', {}, 'Bearer unit-owner', true)).status).toBe(200);
+    expect((await memberships()).body).toEqual({ memberships: [] });
+  });
+  it('fences linked Device Link provider shares: native IDs, other accounts, the private book, restarts and waiting guests', async () => {
+    const actor = (token: string) => token === 'Bearer unit-owner' ? { accountId: 'owner-account', deviceId: 'owner' }
+      : token === 'Bearer other-owner' ? { accountId: 'other-account', deviceId: 'owner' }
+      : token === 'Bearer impostor' ? { accountId: 'impostor-account', deviceId: 'guest-device-0' }
+      : token === 'Bearer second-host' ? { accountId: 'owner-account', deviceId: 'second' }
+      : /^Bearer guest-\d+$/.test(token) ? { accountId: 'guest-account', deviceId: 'guest-device-' + token.slice(13) } : null;
+    const clock = Date.now();
+    const f = await fixture({ now: () => clock, sharing: {
+      async authenticate(req) { const found = actor(String(req.headers.authorization));
+        if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected'); return { ...found, networkId: f.certificate.networkId }; },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    const guests = new Map<string, Identity>();
+    const call = async (target: string, method: string, input: unknown, token = 'Bearer unit-owner',
+      proof: boolean | AgentNetClient = token === 'Bearer unit-owner', applicant?: Identity) => {
+      const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
+      const signer = proof === true ? f.client : proof || null;
+      const response = await fetch(f.relay.url + resource, { method, headers: { authorization: token, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(signer ? { 'x-agent-net-authorization': signer.header(method, resource, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, resource, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const ask = (n: number, resourceId = 'v1-share', fresh = false) => {
+      const identity = !fresh && guests.get(String(n)) || generateIdentity('guest-device-' + n); guests.set(String(n), identity);
+      return call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId, memberId: 'v1-member-' + n,
+        signingKey: identity.signingKey, transportKey: identity.transportKey }, 'Bearer guest-' + n, false, identity);
+    };
+    expect((await call('/info', 'GET', undefined)).body.features).toContain('linked-provider-shares-v1');
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer unit-owner', false)).status).toBe(401);
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' })).body).toEqual({ shareId: 'v1-share', linked: true });
+    const native = await call('/sharing/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
+      deviceName: 'Host', identityCard: 'unit-verified-card' });
+    expect(native.status).toBe(200);
+    expect(await call('/sharing/provider-shares/linked', 'POST', { shareId: native.body.shareId }))
+      .toMatchObject({ status: 409, body: { error: { code: 'PROVIDER_SHARE_LINK_CONFLICT' } } });
+    expect([403, 409]).toContain((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer other-owner', true)).status);
+    const foreignRemove = await call('/sharing/provider-shares/linked/v1-share/remove', 'POST', {}, 'Bearer other-owner', true);
+    expect(foreignRemove.status === 403 || foreignRemove.body.removed === false).toBe(true);
+    const privateTarget = API + '/private-sharing/provider-shares/linked', privateBody = JSON.stringify({ shareId: 'v1-share' });
+    expect((await fetch(f.relay.url + privateTarget, { method: 'POST', headers: { 'content-type': 'application/json',
+      'x-agent-net-authorization': f.client.header('POST', privateTarget, privateBody) }, body: privateBody })).status).toBe(404);
+    await f.restart();
+    const first = await ask(0);
+    expect(first.body).toMatchObject({ status: 'pending' });
+    const directory = await f.client.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(directory.delegationRequests).toEqual([expect.objectContaining({ kind: 'provider-share', resourceId: 'v1-share', hostDeviceId: 'owner',
+      guestDeviceId: 'guest-device-0', scope: { memberId: 'v1-member-0', guestSubject: 'guest-account', memberVersion: expect.any(Number) } })]);
+    expect((await ask(0)).body.id).toBe(first.body.id);
+    const delegation = await f.client.acceptDelegationRequest(directory.delegationRequests[0], () => undefined);
+    const signed = new AgentNetClient(f.relay.url, guests.get('0')!, f.certificate, f.rootPublicKey, delegation);
+    await expect(signed.directory()).resolves.toBeDefined();
+    const impostor = generateIdentity('guest-device-0');
+    expect((await call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-share', memberId: 'v1-member-0',
+      signingKey: impostor.signingKey, transportKey: impostor.transportKey }, 'Bearer impostor', false, impostor)).body).toMatchObject({ status: 'pending' });
+    await expect(signed.directory()).resolves.toBeDefined();
+    expect((await ask(1)).status).toBe(200);
+    expect((await ask(0)).status).toBe(200);
+    expect((await ask(1)).status).toBe(200);
+    expect((await call('/sharing/provider-shares/linked/v1-share/remove', 'POST', {})).body).toEqual({ removed: true });
+    await expect(signed.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+    expect((await ask(0)).status).toBe(404);
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' })).status).toBe(200);
+    await expect(signed.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+    const again = await ask(0);
+    expect(again.body.id).not.toBe(first.body.id);
+    expect((await ask(70)).status).toBe(200);
+    const second = await f.join('second');
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer second-host', second.client)).status).toBe(200);
+    const moved = await ask(0);
+    expect(moved.body.id).not.toBe(again.body.id);
+    const handed = (await second.client.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory'))
+      .delegationRequests.find(request => request.id === moved.body.id)!;
+    expect(handed).toMatchObject({ hostDeviceId: 'second', guestDeviceId: 'guest-device-0' });
+    await expect(second.client.acceptDelegationRequest(handed, () => undefined)).resolves.toMatchObject({ hostDeviceId: 'second' });
+  });
+  it('isolates linked Device Link provider shares per network so a guest squatting a share ID cannot block the real host', async () => {
+    const root = generateKeyPairSync('ed25519').privateKey, rootPublicKey = publicBytes(root);
+    const guestHostId = generateIdentity('guest-pc'), realHostId = generateIdentity('host-pc');
+    const guestCert = issueCertificate(root, { networkId: 'account:guest', subject: 'guest-account', identity: guestHostId, role: 'owner' });
+    const hostCert = issueCertificate(root, { networkId: 'account:host', subject: 'host-account', identity: realHostId, role: 'owner' });
+    const actors: Record<string, { accountId: string; deviceId: string; networkId: string }> = {
+      'Bearer squatter': { accountId: 'guest-account', deviceId: 'guest-pc', networkId: 'account:guest' },
+      'Bearer squatter-on-host': { accountId: 'guest-account', deviceId: 'guest-pc', networkId: 'account:host' },
+      'Bearer real-host': { accountId: 'host-account', deviceId: 'host-pc', networkId: 'account:host' },
+      'Bearer approved-guest': { accountId: 'guest-account', deviceId: 'guest-laptop', networkId: 'account:host' },
+    };
+    const f = await fixture({ mode: 'official', bootstrap: undefined, enroll: async (req) => {
+      const c = req.headers['x-test-device'] === 'host-pc' ? hostCert : guestCert;
+      return { certificate: c, rootPublicKey, networkId: c.networkId, name: 'Account network', deviceName: c.deviceId };
+    }, sharing: {
+      async authenticate(req) {
+        const found = actors[String(req.headers.authorization)];
+        if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected');
+        return found;
+      },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    for (const device of ['guest-pc', 'host-pc']) {
+      expect((await fetch(f.relay.url + API + '/enroll', { method: 'POST', headers: { 'x-test-device': device }, body: '{}' })).status).toBe(200);
+    }
+    const squatterClient = new AgentNetClient(f.relay.url, guestHostId, guestCert, rootPublicKey);
+    const hostClient = new AgentNetClient(f.relay.url, realHostId, hostCert, rootPublicKey);
+    const call = async (target: string, method: string, input: unknown, token: string, signer?: AgentNetClient, applicant?: Identity) => {
+      const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(f.relay.url + resource, { method, headers: {
+        authorization: token, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(signer ? { 'x-agent-net-authorization': signer.header(method, resource, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, resource, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    expect(await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-shared' }, 'Bearer squatter', squatterClient))
+      .toEqual({ status: 200, body: { shareId: 'v1-shared', linked: true } });
+    expect(await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-shared' }, 'Bearer real-host', hostClient))
+      .toEqual({ status: 200, body: { shareId: 'v1-shared', linked: true } });
+    const visitor = generateIdentity('guest-laptop');
+    expect((await call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-shared', memberId: 'v1-member-1',
+      signingKey: visitor.signingKey, transportKey: visitor.transportKey }, 'Bearer approved-guest', undefined, visitor)).body)
+      .toMatchObject({ status: 'pending', networkId: 'account:host' });
+    const squatterDir = await squatterClient.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(squatterDir.delegationRequests).toEqual([]);
+    const hostDir = await hostClient.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(hostDir.delegationRequests).toEqual([expect.objectContaining({ resourceId: 'v1-shared', networkId: 'account:host', hostDeviceId: 'host-pc' })]);
+    const delegation = await hostClient.acceptDelegationRequest(hostDir.delegationRequests[0], () => undefined);
+    const signed = new AgentNetClient(f.relay.url, visitor, hostCert, rootPublicKey, delegation);
+    await expect(signed.directory()).resolves.toBeDefined();
+    await f.restart();
+    const signedAfterRestart = new AgentNetClient(f.relay.url, visitor, hostCert, rootPublicKey, delegation);
+    await expect(signedAfterRestart.directory()).resolves.toBeDefined();
+    expect((await call('/sharing/provider-shares/linked/v1-shared/remove', 'POST', {}, 'Bearer squatter', squatterClient)).body)
+      .toEqual({ removed: true });
+    expect((await call('/sharing/provider-shares/linked/v1-shared/remove', 'POST', {}, 'Bearer squatter-on-host', squatterClient)).status)
+      .toBe(403);
+    await expect(signedAfterRestart.directory()).resolves.toBeDefined();
+    expect((await call('/sharing/provider-shares/linked/v1-shared/remove', 'POST', {}, 'Bearer real-host', hostClient)).body)
+      .toEqual({ removed: true });
+    await expect(signedAfterRestart.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
   it('drops in-flight datagrams for a removed member without disconnecting healthy peers on the same uplink', async () => {
     const f = await fixture(), removed = await f.join('removed'), healthy = await f.join('healthy');
@@ -297,8 +826,43 @@ describe('independent V2 relay', () => {
     await a.request('DELETE', '/devices/second');
     await expect(a.request('DELETE', '/devices/first')).rejects.toMatchObject({ code: 'OWNER_CANNOT_BE_REMOVED' });
   });
-  // §5.5: another account gets its own network on a shared relay. Only the relay owner admits or revokes it,
-  // and neither side reaches the other's devices. Minimal input: one invite, one approval, one revocation.
+  it('lets a removed device rejoin only when it asks to and keeps its certificate from before the removal void', async () => {
+    const root = generateKeyPairSync('ed25519').privateKey, rootPublicKey = publicBytes(root);
+    const identities: Record<string, Identity> = { first: generateIdentity('first'), phone: generateIdentity('phone') };
+    let signedAt: number | undefined;
+    const f = await fixture({ mode: 'official', bootstrap: undefined, enroll: async (req) => {
+      const identity = identities[String(req.headers['x-test-device'])];
+      const issueWithSerial = (serial?: string) => issueCertificate(root, { networkId: 'account:one', subject: 'account:one', identity, role: 'owner', now: signedAt, serial });
+      const certificate = issueWithSerial();
+      return { certificate, rootPublicKey, networkId: certificate.networkId, name: 'Account network', deviceName: identity.deviceId, issueWithSerial };
+    } });
+    const enroll = async (device: string, body: Record<string, unknown> = {}) => {
+      const response = await fetch(f.relay.url + API + '/enroll', { method: 'POST', headers: { 'x-test-device': device }, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() as { certificate: ReturnType<typeof issueCertificate>; error?: { code: string } } };
+    };
+    const first = new AgentNetClient(f.relay.url, identities.first, (await enroll('first')).body.certificate, rootPublicKey);
+    const beforeCertificate = (await enroll('phone')).body.certificate;
+    const before = new AgentNetClient(f.relay.url, identities.phone, beforeCertificate, rootPublicKey);
+    await first.request('PATCH', '/devices/phone', { name: 'My phone' });
+    await first.request('DELETE', '/devices/phone');
+    await expect(before.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    expect(await enroll('phone')).toMatchObject({ status: 403, body: { error: { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' } } });
+    expect((await first.directory()).map((d) => d.certificate.deviceId)).toEqual(['first']);
+    signedAt = beforeCertificate.issuedAt - 1;
+    expect(await enroll('phone', { rejoin: true })).toMatchObject({ status: 409, body: { error: { code: 'CERTIFICATE_NOT_NEWER' } } });
+    await expect(before.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    signedAt = undefined;
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const rejoined = await enroll('phone', { rejoin: true });
+    expect(rejoined.status).toBe(200);
+    const after = new AgentNetClient(f.relay.url, identities.phone, rejoined.body.certificate, rootPublicKey);
+    expect((await after.directory()).map((d) => d.certificate.deviceId).sort()).toEqual(['first', 'phone']);
+    expect((await first.directory()).find((d) => d.certificate.deviceId === 'phone')?.name).toBe('My phone');
+    await expect(before.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    identities.first = generateIdentity('first');
+    expect(await enroll('first', { rejoin: true })).toMatchObject({ status: 403, body: { error: { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' } } });
+  });
   it('admits another account into an isolated network only after relay-owner approval and revokes it', async () => {
     const f = await fixture(), m = await f.join();
     expect((await (await fetch(f.relay.url + API + '/info')).json()).features).toContain('tenants-v1');
@@ -315,7 +879,6 @@ describe('independent V2 relay', () => {
     await f.client.request('POST', '/tenant-requests/' + rejected.request.requestId + '/reject');
     expect(await pollTenantJoin(f.relay.url, rejected.request.requestId, rejected.submitted.pollToken)).toEqual({ status: 'rejected' });
     const { request, submitted } = await ask();
-    // An invite admits one request; the relay cannot check the pairing proof, the relay owner's computer does.
     await expect(submitTenantJoin(f.relay.url, { ...request, requestId: randomUUID() })).rejects.toMatchObject({ code: 'TENANT_INVITE_INVALID' });
     expect(await pollTenantJoin(f.relay.url, request.requestId, submitted.pollToken)).toEqual({ status: 'pending' });
     const pending = (await f.client.request<{ requests: { request: typeof request }[] }>('GET', '/tenant-requests')).requests;
@@ -328,7 +891,6 @@ describe('independent V2 relay', () => {
     await expect(m.client.request('POST', '/tenant-requests/' + request.requestId + '/approve')).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await f.client.request('POST', '/tenant-requests/' + request.requestId + '/approve');
     expect(await pollTenantJoin(f.relay.url, request.requestId, submitted.pollToken)).toEqual({ status: 'approved' });
-    // The guest administers its own network (its phone joins) but nothing relay-wide.
     const phone = generateIdentity('guest-phone'), phoneSecret = randomBytes(32).toString('base64url');
     const { joinCode } = await guestClient.request<{ joinCode: string }>('POST', '/join-codes');
     const phoneRequest = createJoinRequest(phone, networkId, joinCode, 'guest-phone', phoneSecret);
@@ -342,18 +904,36 @@ describe('independent V2 relay', () => {
     expect((await f.client.directory()).map(d => d.certificate.deviceId)).toEqual(['owner', 'member']);
     await expect(guestClient.request('POST', '/media', { recipient: 'member', size: 1 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(f.client.request('POST', '/media', { recipient: 'guest-pc', size: 1 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    // Tenants survive a restart; state written before tenants existed infers the owner's network.
     const file = path.join(f.dataDir, 'agent-net-state.json');
     await f.relay.close();
-    const saved = JSON.parse(await readFile(file, 'utf8')); delete saved.primaryNetworkId; await writeFile(file, JSON.stringify(saved));
+    const saved = JSON.parse(await readFile(file, 'utf8')); delete saved.primaryNetworkId;
+    const linkedRow = (shareId: string, network: string) => ({ shareId, networkId: network, hostDeviceId: 'host', ownerAccountId: 'account', linkedAt: 1, generation: 1 });
+    saved.sharing = { version: 1, tasks: [], invitations: [], shares: [], links: [], requests: [], credentials: [], bindings: [],
+      ...saved.sharing, linkedShares: [linkedRow('tenant-share', networkId), linkedRow('owner-share', f.certificate.networkId)] };
+    await writeFile(file, JSON.stringify(saved));
     await f.restart();
     expect((await f.client.request<{ tenants: unknown[] }>('GET', '/tenants')).tenants).toEqual([
       expect.objectContaining({ networkId, accountName: 'Bob', devices: 2 })]);
     const revived = new AgentNetClient(f.relay.url, guest, request.bootstrap.ownerCertificate, guestRootKey);
+    const createPrivateTask = async (client: AgentNetClient) => {
+      const target = API + '/private-sharing/shared-tasks';
+      const body = JSON.stringify({ sessionId: 'tenant-task', title: 'Tenant task' });
+      const response = await fetch(f.relay.url + target, { method: 'POST', headers: {
+        'content-type': 'application/json', 'x-agent-net-authorization': client.header('POST', target, body),
+      }, body });
+      expect(response.status).toBe(200);
+      return (await response.json() as { sharedTaskId: string }).sharedTaskId;
+    };
+    const retainedTask = await createPrivateTask(f.client);
+    await createPrivateTask(revived);
     const uplink = await revived.connect(); f.uplinks.push(uplink);
     const closed = once(uplink, 'close');
     await f.client.request('DELETE', '/tenants/' + encodeURIComponent(networkId));
-    expect(await closed).toEqual([4410]);
+    expect(await closed).toEqual([4410, expect.any(String), undefined]);
+    expect(JSON.parse(await readFile(file, 'utf8')).privateSharing).toMatchObject({
+      tasks: [{ sharedTaskId: retainedTask }], bindings: [{ networkId: f.certificate.networkId }],
+    });
+    expect(JSON.parse(await readFile(file, 'utf8')).sharing.linkedShares).toEqual([expect.objectContaining({ shareId: 'owner-share' })]);
     await expect(revived.directory()).rejects.toMatchObject({ code: 'NETWORK_UNKNOWN' });
     expect((await f.client.request<{ tenants: unknown[] }>('GET', '/tenants')).tenants).toEqual([]);
     await expect(f.client.request('DELETE', '/tenants/' + encodeURIComponent(f.certificate.networkId))).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -398,10 +978,12 @@ describe('independent V2 relay', () => {
     a.send('member', opaque);
     expect(await received).toEqual(['owner', opaque]);
     a.presence(false, [], { platform: 'win32', deviceName: 'My workstation' });
-    b.presence(true, ['remote-control', 'files', 'tasks'], { platform: 'ios', appVersion: 'unit', busy: true, deviceName: 'My phone' });
+    b.presence(true, ['remote-control', 'files', 'tasks'], { platform: 'ios', app: 'cindy-friend', appVersion: 'unit', busy: true, deviceName: 'My phone' });
     await vi.waitFor(async () => expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
-      online: true, remoteControlEnabled: true, platform: 'ios', appVersion: 'unit', busy: true }));
-    // V1 lets a paired member edit aliases, while removal remains owner-only.
+      online: true, remoteControlEnabled: true, platform: 'ios', app: 'cindy-friend', appVersion: 'unit', busy: true }));
+    b.close();
+    await vi.waitFor(async () => expect((await f.client.directory()).find(d => d.certificate.deviceId === 'member'))
+      .toMatchObject({ online: false, app: 'cindy-friend', capabilities: [] }));
     await m.client.request('PATCH', '/devices/owner', { name: 'Work desk' });
     expect((await f.client.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({ name: 'Work desk', selfName: 'My workstation' });
     await expect(m.client.request('DELETE', '/devices/owner')).rejects.toThrow('OWNER_REQUIRED');
@@ -409,7 +991,7 @@ describe('independent V2 relay', () => {
     await f.restart();
     const client = new AgentNetClient(f.relay.url, m.identity, m.certificate, f.rootPublicKey);
     expect((await client.directory()).map((d) => d.online)).toEqual([false, false]);
-    expect((await client.directory()).find(d => d.certificate.deviceId === 'member')).toMatchObject({ platform: 'ios', appVersion: 'unit', busy: false });
+    expect((await client.directory()).find(d => d.certificate.deviceId === 'member')).toMatchObject({ platform: 'ios', app: 'cindy-friend', appVersion: 'unit', busy: false });
     expect((await client.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({ name: 'Work desk', selfName: 'My workstation' });
     expect(await client.request('PATCH', '/devices/owner', { name: null })).toMatchObject({ name: 'My workstation' });
     const recoveredOwner = await f.client.connect(); const recoveredMember = await client.connect(); f.uplinks.push(recoveredOwner, recoveredMember);
@@ -417,10 +999,72 @@ describe('independent V2 relay', () => {
     expect(await after).toEqual(['member', opaque]);
   });
 
-  // 2026-11-13: TCP toward a slow device only queues, so forwarded datagrams arrived minutes late.
-  // Real relay sockets: the member stops reading; once the relay's oldest write to it is older than the
-  // limit, newer datagrams are dropped (never delivered after it resumes) and its session stays open.
-  // Previously only a 1 MiB byte cap applied; each round below stays under it. Tier: integration.
+  it('withholds online status until the first valid presence frame while still forwarding datagrams and handling replacement close', async () => {
+    const f = await fixture();
+    const m = await f.join();
+    const nextDirectory = (uplink: AgentNetUplink, match: (devices: typeof uplink.devices) => boolean): Promise<void> =>
+      new Promise((resolve) => {
+        const onDirectory = () => {
+          if (!match(uplink.devices)) return;
+          uplink.off('directory', onDirectory);
+          resolve();
+        };
+        uplink.on('directory', onDirectory);
+      });
+    const owner = await f.client.connect(); f.uplinks.push(owner);
+    const ownerOnline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'owner' && d.online));
+    owner.presence(true, ['remote-control'], { platform: 'darwin' });
+    await ownerOnline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'owner')).toMatchObject({ online: true, remoteControlEnabled: true });
+
+    const observedMemberBroadcasts: Array<{ online: boolean; remoteControlEnabled: boolean; capabilities: string[] }> = [];
+    owner.on('directory', () => {
+      const view = owner.devices.find((d) => d.certificate.deviceId === 'member');
+      if (view) observedMemberBroadcasts.push({ online: view.online, remoteControlEnabled: view.remoteControlEnabled, capabilities: [...view.capabilities] });
+    });
+
+    const first = await m.client.connect(); f.uplinks.push(first);
+    const received = nextPacket(first);
+    const payload = randomBytes(256);
+    owner.send('member', payload);
+    expect(await received).toEqual(['owner', payload]);
+    expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+
+    const invalidClosed = once(first, 'close');
+    first.presence(true, ['remote-control'], { app: 'invalid app with spaces' });
+    expect(await invalidClosed).toEqual([1008, 'invalid control', undefined]);
+    expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+
+    const second = await m.client.connect(); f.uplinks.push(second);
+    const memberOnline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'member' && d.online));
+    second.presence(true, ['remote-control', 'tasks'], { platform: 'win32' });
+    await memberOnline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: true, remoteControlEnabled: true, capabilities: ['remote-control', 'tasks'], platform: 'win32',
+    });
+    expect(observedMemberBroadcasts).toEqual([
+      { online: true, remoteControlEnabled: true, capabilities: ['remote-control', 'tasks'] },
+    ]);
+
+    const replacedClosed = once(second, 'close');
+    const replacement = await m.client.connect(); f.uplinks.push(replacement);
+    expect(await replacedClosed).toEqual([4409, 'replaced', undefined]);
+    expect((await f.client.directory()).find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+    const memberOffline = nextDirectory(owner, (devices) => devices.some((d) => d.certificate.deviceId === 'member' && !d.online));
+    replacement.close();
+    await memberOffline;
+    expect(owner.devices.find((d) => d.certificate.deviceId === 'member')).toMatchObject({
+      online: false, remoteControlEnabled: false, capabilities: [],
+    });
+    expect(observedMemberBroadcasts.some((entry) => entry.online && !entry.remoteControlEnabled)).toBe(false);
+  });
+
   it('drops datagrams toward a device whose connection stopped moving, without disconnecting it', async () => {
     const warnings: string[] = [];
     let movedAgain!: () => void;
@@ -455,6 +1099,161 @@ describe('independent V2 relay', () => {
     expect(tags.has(2)).toBe(false);
   });
 
+  it('forwards over UDP only to devices that proved their address and confirmed receiving it, and keeps the WebSocket otherwise', async () => {
+    const f = await fixture(); const m = await f.join();
+    const a = await f.client.connect(); const b = await m.client.connect(); f.uplinks.push(a, b);
+    expect(a.udp?.key).toHaveLength(32); expect(b.udp?.session).toHaveLength(8);
+    const udp = async (credentials: UdpRelayCredentials) => {
+      const socket = createSocket('udp4'); cleanups.push(() => { socket.close(); });
+      await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
+      const received: Buffer[] = []; socket.on('message', (packet) => received.push(packet));
+      const send = (packet: Uint8Array) => socket.send(packet, f.relay.udpAddress!.port, '127.0.0.1');
+      const acks = () => received.map((packet) => verifyUdpRegisterAck(packet, credentials)).filter((ack) => ack !== null);
+      const downs = () => received.map((packet) => verifyUdpDown(packet, credentials.key)).filter((down) => down !== null);
+      return { received, send, acks, downs };
+    };
+    const tagged = (tag: number, size = 1200) => { const packet = randomBytes(size); packet[0] = tag; return packet; };
+    const wsTags: number[] = []; b.onDatagram((_source, packet) => wsTags.push(packet[0]));
+    const memberHash = udpRelayPeerHash('member');
+
+    a.send('member', tagged(1));
+    const member = await udp(b.udp!), owner = await udp(a.udp!), elsewhere = await udp(b.udp!);
+    member.send(encodeUdpRegister(b.udp!, 5n, true));
+    await vi.waitFor(() => expect(member.acks().map((ack) => [ack.counter, ack.proven])).toEqual([[5n, false]]));
+    const cookie = member.acks()[0].cookie;
+    a.send('member', tagged(2));
+    await vi.waitFor(() => expect(wsTags).toEqual([1, 2]));
+    elsewhere.send(encodeUdpRegister(b.udp!, 6n, true, cookie));
+    await vi.waitFor(() => expect(elsewhere.acks().map((ack) => [ack.counter, ack.proven])).toEqual([[6n, false]]));
+    a.send('member', tagged(3));
+    await vi.waitFor(() => expect(wsTags).toEqual([1, 2, 3]));
+
+    member.send(encodeUdpRegister(b.udp!, 7n, false, cookie));
+    await vi.waitFor(() => expect(member.acks().at(-1)).toMatchObject({ counter: 7n, proven: true }));
+    a.send('member', tagged(4));
+    await vi.waitFor(() => expect(wsTags).toEqual([1, 2, 3, 4]));
+
+    member.send(encodeUdpRegister(b.udp!, 8n, true, cookie)); owner.send(encodeUdpRegister(a.udp!, 1n, true));
+    await vi.waitFor(() => { expect(member.acks().at(-1)).toMatchObject({ counter: 8n, proven: true }); expect(owner.acks()).toHaveLength(1); });
+    owner.send(encodeUdpRegister(a.udp!, 2n, true, owner.acks()[0].cookie));
+    await vi.waitFor(() => expect(owner.acks().at(-1)).toMatchObject({ counter: 2n, proven: true }));
+    member.send(encodeUdpRegister(b.udp!, 8n, false, cookie));
+    a.send('member', tagged(5));
+    const forged = encodeUdpUp(a.udp!, 1n, memberHash, tagged(9)); forged[forged.length - 1] ^= 1;
+    owner.send(forged);
+    owner.send(encodeUdpUp({ session: a.udp!.session, key: b.udp!.key }, 2n, memberHash, tagged(8)));
+    const uplink = encodeUdpUp(a.udp!, 10n, memberHash, tagged(6));
+    owner.send(uplink);
+    await vi.waitFor(() => expect(member.downs().map((down) => down.datagram[0]).sort()).toEqual([5, 6]));
+    expect(member.downs().every((down) => down.srcHash.equals(udpRelayPeerHash('owner')))).toBe(true);
+    expect(member.acks().map((ack) => ack.counter)).toEqual([5n, 7n, 8n]);
+    owner.send(uplink); owner.send(encodeUdpUp(a.udp!, 9n, memberHash, tagged(7)));
+    await vi.waitFor(() => expect(member.downs().map((down) => down.datagram[0]).sort()).toEqual([5, 6, 7]));
+    a.send('member', tagged(10, 10)); a.send('member', tagged(11, 1400));
+    await vi.waitFor(() => expect(wsTags).toEqual([1, 2, 3, 4, 10, 11]));
+    b.send('owner', tagged(12));
+    await vi.waitFor(() => expect(owner.downs().map((down) => down.datagram[0])).toEqual([12]));
+
+    member.send(encodeUdpRegister(b.udp!, 9n, false, cookie));
+    await vi.waitFor(() => expect(member.acks().map((ack) => ack.counter)).toEqual([5n, 7n, 8n, 9n]));
+    a.send('member', tagged(13));
+    await vi.waitFor(() => expect(wsTags).toEqual([1, 2, 3, 4, 10, 11, 13]));
+    expect(member.downs().map((down) => down.datagram[0]).sort()).toEqual([5, 6, 7]);
+    expect(elsewhere.downs()).toEqual([]);
+  });
+
+  it('answers full-size UDP probes only for proven addresses with non-amplifying acks and rejects replays or tampering', async () => {
+    const f = await fixture();
+    const info = await (await fetch(f.relay.url + API + '/info')).json() as { features: string[] };
+    expect(info.features).toContain(UDP_RELAY_PROBE_FEATURE);
+    const a = await f.client.connect(); f.uplinks.push(a);
+    expect(a.udp?.probe).toBe(true);
+
+    const openUdp = async (credentials: UdpRelayCredentials) => {
+      const socket = createSocket('udp4'); cleanups.push(() => { socket.close(); });
+      await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
+      const received: Buffer[] = []; socket.on('message', (packet) => received.push(packet));
+      const send = (packet: Uint8Array) => socket.send(packet, f.relay.udpAddress!.port, '127.0.0.1');
+      const regAcks = () => received.map((p) => verifyUdpRegisterAck(p, credentials)).filter((v) => v !== null);
+      const probeAcks = () => received.map((p) => verifyUdpProbeAck(p, credentials)).filter((v) => v !== null);
+      return { received, send, regAcks, probeAcks };
+    };
+    const owner = await openUdp(a.udp!);
+    const elsewhere = await openUdp(a.udp!);
+
+    owner.send(encodeUdpProbe(a.udp!, 1n));
+    owner.send(encodeUdpRegister(a.udp!, 1n, false));
+    await vi.waitFor(() => expect(owner.regAcks()).toHaveLength(1));
+    expect(owner.probeAcks()).toEqual([]);
+
+    owner.send(encodeUdpRegister(a.udp!, 2n, false, owner.regAcks()[0].cookie));
+    await vi.waitFor(() => expect(owner.regAcks().at(-1)).toMatchObject({ counter: 2n, proven: true }));
+
+    elsewhere.send(encodeUdpProbe(a.udp!, 2n));
+    const tampered = encodeUdpProbe(a.udp!, 3n); tampered[tampered.length - 1] ^= 1;
+    owner.send(tampered);
+    owner.send(encodeUdpProbe({ session: a.udp!.session, key: Buffer.alloc(32, 9) }, 4n));
+    const valid = encodeUdpProbe(a.udp!, 5n, UDP_RELAY_PROBE_BYTES);
+    owner.send(valid);
+    await vi.waitFor(() => expect(owner.probeAcks()).toHaveLength(1));
+    expect(owner.probeAcks()[0]).toEqual({ counter: 5n, size: UDP_RELAY_PROBE_BYTES - 8 });
+    expect(owner.probeAcks()[0].size).toBeLessThan(valid.length);
+
+    owner.send(valid);
+    owner.send(encodeUdpProbe(a.udp!, 4n));
+    owner.send(encodeUdpProbe(a.udp!, 6n));
+    await vi.waitFor(() => expect(owner.probeAcks().map((ack) => ack.counter)).toEqual([5n, 6n]));
+    expect(elsewhere.received).toEqual([]);
+  });
+
+  it('answers the mobile relay probe on the authenticated socket', async () => {
+    const f = await fixture();
+    const ws = new WebSocket(f.relay.url.replace(/^http/, 'ws') + API + '/ws', {
+      headers: { authorization: authorization(f.owner, f.certificate, 'GET', API + '/ws') },
+    });
+    cleanups.push(() => { ws.terminate(); });
+    const messages = on(ws, 'message', { signal: AbortSignal.timeout(3_000) });
+    try {
+      const { value: [hello] } = await messages.next();
+      expect(JSON.parse(hello.toString())).toMatchObject({ type: 'hello', relayProbe: true });
+      ws.send('{"type":"relay-probe"}');
+      for await (const [data] of messages) {
+        const frame = JSON.parse(data.toString());
+        if (frame.type === 'directory') continue;
+        expect(frame).toEqual({ type: 'relay-pong' });
+        return;
+      }
+      throw new Error('Relay message stream ended before relay-pong');
+    } finally {
+      await messages.return?.();
+    }
+  });
+
+  it('hands out UDP credentials only over an encrypted or local connection', async () => {
+    const f = await fixture();
+    const hello = async (headers: Record<string, string>) => {
+      const ws = new WebSocket(f.relay.url.replace(/^http/, 'ws') + API + '/ws',
+        { headers: { authorization: authorization(f.owner, f.certificate, 'GET', API + '/ws'), ...headers } });
+      cleanups.push(() => { ws.terminate(); });
+      const [raw] = await once(ws, 'message') as [Buffer];
+      ws.close();
+      return JSON.parse(raw.toString('utf8')) as { type: string; udp?: unknown };
+    };
+    expect(await hello({ 'x-agent-net-udp': '2' })).toHaveProperty('udp');
+    expect(await hello({ 'x-agent-net-udp': '2', 'x-forwarded-proto': 'https' })).toHaveProperty('udp');
+    expect(await hello({ 'x-agent-net-udp': '2', 'x-forwarded-proto': 'http' })).not.toHaveProperty('udp');
+    expect(await hello({ 'x-agent-net-udp': '1' })).not.toHaveProperty('udp');
+    const asked: unknown[] = [];
+    const lan = new AgentNetClient('http://192.0.2.10:8080', f.owner, f.certificate, f.rootPublicKey, undefined, { ownerPinnedHttp: true,
+      createWebSocket: (url, options) => {
+        asked.push(options.headers);
+        return new WebSocket(url.replace('ws://192.0.2.10:8080', f.relay.url.replace(/^http/, 'ws')), options);
+      } });
+    const uplink = await lan.connect(); f.uplinks.push(uplink);
+    expect(asked).toEqual([expect.not.objectContaining({ 'x-agent-net-udp': expect.anything() })]);
+    expect(uplink.udp).toBeNull();
+  });
+
   it.each(['provider-share', 'shared-task'] as const)('keeps %s independent and prevents a guest from accessing other devices', async (kind) => {
     const f = await fixture(); const m = await f.join();
     const guest = generateIdentity('external-person');
@@ -473,13 +1272,11 @@ describe('independent V2 relay', () => {
     const mediaId = await f.client.uploadMedia(registered.guestRelayId, ciphertext);
     expect(Buffer.from(decryptMedia(guest.transportPrivateKey, await guestClient.downloadMedia(mediaId))).toString()).toBe('private shared attachment');
     const closed = once(g, 'close');
-    await f.client.request('DELETE', '/grants/' + delegation.id); expect(await closed).toEqual([4410]);
+    await f.client.request('DELETE', '/grants/' + delegation.id); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guestClient.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     await expect(guestClient.downloadMedia(mediaId)).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
 
-  // A delayed, already signed renewal must not revive a revoked resource after
-  // the original lease expired or after a process restart. Real storage/API tier.
   it('renews only the same scoped lease and retains revocation against delayed renewal after restart', async () => {
     let at = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => at);
@@ -518,7 +1315,6 @@ describe('independent V2 relay', () => {
     const results = await Promise.allSettled([f.client.request('PUT', '/media/' + created.id, chunk), f.client.request('PUT', '/media/' + created.id, chunk)]);
     expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
     expect(results.find((x) => x.status === 'rejected')).toMatchObject({ reason: { code: 'MEDIA_OFFSET_MISMATCH' } });
-    // Simulate a crash after bytes reached disk but before the committed offset advanced.
     await writeFile(path.join(f.dataDir, 'media', created.id), Buffer.concat([ciphertext.subarray(0, 32768), Buffer.from('uncommitted')]));
     await m.client.request('PUT', '/push-token', { provider: 'bridge', token: 'test-token', appVariant: 'global', apnsEnv: null });
     await f.restart();
@@ -536,13 +1332,13 @@ describe('independent V2 relay', () => {
     await f.client.request('POST', '/notify', { to: 'member', ciphertext: 'encrypted-notification' });
     expect(delivered).toEqual([expect.objectContaining({ to: 'member', registration: expect.objectContaining({ token: 'test-token' }), ciphertext: 'encrypted-notification' })]);
     const uplink = await member.connect(); f.uplinks.push(uplink);
-    const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410]);
+    const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(member.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
     await f.restart(); await expect(new AgentNetClient(f.relay.url, m.identity, m.certificate, f.rootPublicKey).directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
   });
 
-  it('rejects malformed datagrams before forwarding and limits guests on the WebSocket as well', async () => {
-    const f = await fixture(); await f.join();
+  it('rejects malformed datagrams before forwarding and limits guests on the WebSocket and the UDP port as well', async () => {
+    const f = await fixture(); const m = await f.join();
     const ws = new WebSocket(f.relay.url.replace(/^http/, 'ws') + API + '/ws', { headers: { authorization: authorization(f.owner, f.certificate, 'GET', API + '/ws') } });
     await once(ws, 'open'); const closed = once(ws, 'close');
     const valid = Buffer.from(encodeDatagrams('member', [Buffer.from([1, 2, 3])]));
@@ -551,7 +1347,17 @@ describe('independent V2 relay', () => {
     const delegation = createDelegation(f.owner, f.certificate, { kind: 'shared-task', resourceId: 'task', guest });
     await f.client.request('POST', '/grants', { delegation });
     const g = await new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, delegation).connect(); f.uplinks.push(g);
-    const guestClosed = once(g, 'close'); g.send('member', Buffer.from([1])); expect(await guestClosed).toEqual([1008]);
+    const guestClosed = once(g, 'close'); g.send('member', Buffer.from([1])); expect(await guestClosed).toEqual([1008, expect.any(String), undefined]);
+    const member = await m.client.connect(); f.uplinks.push(member);
+    const g2 = await new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, delegation).connect(); f.uplinks.push(g2);
+    const socket = createSocket('udp4'); cleanups.push(() => { socket.close(); });
+    await new Promise<void>((resolve) => socket.bind(0, '127.0.0.1', resolve));
+    const acked = once(socket, 'message');
+    socket.send(encodeUdpRegister(g2.udp!, 1n, true), f.relay.udpAddress!.port, '127.0.0.1');
+    await acked;
+    const udpClosed = once(g2, 'close');
+    socket.send(encodeUdpUp(g2.udp!, 1n, udpRelayPeerHash('member'), Buffer.from([1])), f.relay.udpAddress!.port, '127.0.0.1');
+    expect(await udpClosed).toEqual([1008, expect.any(String), undefined]);
   });
 
   it('serves STUN from its own UDP listener without an official traversal server', async () => {
@@ -575,5 +1381,32 @@ describe('independent V2 relay', () => {
     expect(bytes[25]).toBe(2); expect(bytes.readUInt16BE(26) ^ 0x2112).toBe((socket.address() as { port: number }).port);
     const mask = Buffer.concat([request.subarray(4, 8), request.subarray(8, 20)]);
     expect([...bytes.subarray(28)].map((x, i) => x ^ mask[i])).toEqual([...Buffer.alloc(15), 1]);
+  });
+
+  it('forwards optional remoteDesktopEnabled in presence and roster while keeping legacy omission and rejecting non-booleans', async () => {
+    const f = await fixture();
+    const a = await f.client.connect(); f.uplinks.push(a);
+    const b = await f.join();
+    const bUp = await b.client.connect(); f.uplinks.push(bUp);
+
+    bUp.presence(true, [], { platform: 'win32', app: 'cindy', appVersion: '0.1.150', remoteDesktopEnabled: false });
+    await vi.waitFor(async () => {
+      const dir = await f.client.directory();
+      expect(dir.find((d) => d.certificate.deviceId === b.identity.deviceId)?.remoteDesktopEnabled).toBe(false);
+    });
+    const dirFalse = await f.client.directory();
+    expect(dirFalse.find((d) => d.certificate.deviceId === f.certificate.deviceId)).not.toHaveProperty('remoteDesktopEnabled');
+
+    bUp.presence(true, [], { platform: 'win32', app: 'cindy', appVersion: '0.1.150', remoteDesktopEnabled: true });
+    await vi.waitFor(async () => {
+      const dir = await f.client.directory();
+      expect(dir.find((d) => d.certificate.deviceId === b.identity.deviceId)?.remoteDesktopEnabled).toBe(true);
+    });
+
+    const badClosed = once(bUp, 'close');
+    (bUp as unknown as { ws: { send(data: string): void } }).ws.send(
+      JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
+    );
+    expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
   });
 });

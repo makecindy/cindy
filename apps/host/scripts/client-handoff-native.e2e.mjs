@@ -1,7 +1,4 @@
 import { createPlatformClientBridge } from '../src/platform/client-bridge.ts';
-// Real native Agent process + production Host assembly + real HTTP proxy.
-// Defaults to Codex; CINDY_TEST_AGENT=claude-code|pi selects the other native engines.
-// The upstream is a local fixture, not a model or an OAuth provider.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -14,6 +11,10 @@ import { fileURLToPath } from "node:url";
 import { createHostServer } from "../src/server.mjs";
 import { createEventHub } from "../src/events.mjs";
 import { browserContinuity } from "./fixtures/browser-continuity.mjs";
+import { assertHandoffBrowserAllowed, assertHandoffGuiAllowed } from "../../../scripts/shared/desktop-handoff-test.mjs";
+
+if (process.env.CINDY_TEST_DESKTOP === "1") assertHandoffGuiAllowed();
+if (process.env.CINDY_TEST_BROWSER === "1") assertHandoffBrowserAllowed();
 
 const kind = process.env.CINDY_TEST_AGENT ?? "codex";
 assert.ok(["codex", "claude-code", "pi"].includes(kind));
@@ -23,16 +24,12 @@ if (!binary || !path.isAbsolute(binary))
   throw new Error(
     "Set CINDY_TEST_AGENT_BINARY to the selected native engine binary",
   );
-// The production logger installs an uncaught-exception listener. An assertion
-// in this executable must still make CI fail, rather than merely log a fatal.
 process.on("uncaughtExceptionMonitor", () => {
   process.exitCode = 1;
 });
 const root = await fs.realpath(
   await fs.mkdtemp(path.join(os.tmpdir(), "cindy-host-codex-e2e-")),
 );
-// Reuse package-manager binaries, never account/configuration state. An isolated
-// HOME otherwise prompts interactively before the full desktop even starts.
 process.env.COREPACK_HOME ??= path.join(
   os.homedir(),
   ".cache",
@@ -40,7 +37,7 @@ process.env.COREPACK_HOME ??= path.join(
   "corepack",
 );
 process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
-process.env.HOME = path.join(root, "home"); // Isolated process, never the user's CLI home.
+process.env.HOME = path.join(root, "home");
 process.env.USERPROFILE = process.env.HOME;
 process.env.CLAUDE_CONFIG_DIR = path.join(process.env.HOME, ".claude");
 await fs.mkdir(process.env.HOME);
@@ -56,6 +53,12 @@ for (const key of [
 ])
   delete process.env[key];
 const requests = [];
+let memoryRequests = 0;
+const credentialsBySource = {
+  "original-gateway": "synthetic-gateway-key",
+  "rotated-gateway": "synthetic-refreshed-gateway-key",
+  custom: "synthetic-custom-key",
+};
 let onNextResponse;
 let rejectHandoff;
 const handoffFailure = new Promise((_, reject) => {
@@ -111,81 +114,16 @@ function anthropicEvents(tool = false) {
     .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
     .join("");
 }
-const upstream = createServer(async (req, res) => {
-  let raw = "";
-  for await (const chunk of req) raw += chunk;
-  if (req.url?.includes("count_tokens")) {
-    res
-      .writeHead(200, { "content-type": "application/json" })
-      .end('{"input_tokens":100}');
-    return;
-  }
-  if (
-    !req.url?.endsWith("/responses") &&
-    !req.url?.split("?")[0].endsWith("/messages")
-  ) {
-    res
-      .writeHead(404, { "content-type": "application/json" })
-      .end('{"error":{"message":"No optional endpoint in fixture"}}');
-    return;
-  }
-  const body = JSON.parse(raw);
-  if (
-    kind !== "codex" &&
-    !(body.tools ?? []).some(
-      (tool) => tool.name === (kind === "pi" ? "bash" : "Bash"),
-    )
-  ) {
-    res
-      .writeHead(200, { "content-type": "text/event-stream" })
-      .end(anthropicEvents());
-    return;
-  }
-  requests.push({
-    url: req.url,
-    authorization:
-      req.headers.authorization ?? `Bearer ${req.headers["x-api-key"]}`,
-    body,
-  });
-  const hook = onNextResponse;
-  onNextResponse = null;
-  try {
-    await hook?.();
-  } catch (error) {
-    rejectHandoff(error);
-    res.destroy(error);
-    return;
-  }
-  if (kind !== "codex") {
-    res
-      .writeHead(200, {
-        "content-type": "text/event-stream",
-        connection: "close",
-      })
-      .end(anthropicEvents(requests.length === 1));
-    return;
-  }
-  const id = `fixture-${requests.length}`;
-  const item =
-    requests.length === 1
-      ? {
-          type: "function_call",
-          id: "effect-1",
-          call_id: "effect-once",
-          name: "exec_command",
-          status: "completed",
-          arguments: JSON.stringify({
-            cmd: "printf 'once\\n' >> handoff-effect.txt",
-            workdir: root,
-          }),
-        }
-      : {
-          type: "message",
-          role: "assistant",
-          id: `msg-${id}`,
-          status: "completed",
-          content: [{ type: "output_text", text: "synthetic complete" }],
-        };
+function codexText(id, text) {
+  return {
+    type: "message",
+    role: "assistant",
+    id: `msg-${id}`,
+    status: "completed",
+    content: [{ type: "output_text", text }],
+  };
+}
+function sendCodexResponse(res, id, item) {
   const events = [
     {
       type: "response.created",
@@ -213,23 +151,107 @@ const upstream = createServer(async (req, res) => {
       )
       .join(""),
   );
+}
+const upstream = createServer(async (req, res) => {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  if (req.url?.includes("count_tokens")) {
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end('{"input_tokens":100}');
+    return;
+  }
+  if (
+    !req.url?.endsWith("/responses") &&
+    !req.url?.split("?")[0].endsWith("/messages")
+  ) {
+    res
+      .writeHead(404, { "content-type": "application/json" })
+      .end('{"error":{"message":"No optional endpoint in fixture"}}');
+    return;
+  }
+  const body = JSON.parse(raw);
+  if (
+    kind === "codex" &&
+    req.method === "POST" &&
+    req.url === "/v1/responses" &&
+    req.headers["x-openai-subagent"] === "memory_consolidation"
+  ) {
+    const id = `memory-${++memoryRequests}`;
+    console.log("NATIVE_BACKGROUND_REQUEST " + JSON.stringify({
+      kind: "memory_consolidation", path: req.url, model: body.model, id,
+    }));
+    sendCodexResponse(res, id, codexText(id, "Synthetic memory response"));
+    return;
+  }
+  if (
+    kind !== "codex" &&
+    !(body.tools ?? []).some(
+      (tool) => tool.name === (kind === "pi" ? "bash" : "Bash"),
+    )
+  ) {
+    res
+      .writeHead(200, { "content-type": "text/event-stream" })
+      .end(anthropicEvents());
+    return;
+  }
+  const requestNumber = requests.push({
+    url: req.url,
+    authorization:
+      req.headers.authorization ?? `Bearer ${req.headers["x-api-key"]}`,
+    body,
+  });
+  const hook = onNextResponse;
+  onNextResponse = null;
+  try {
+    await hook?.();
+  } catch (error) {
+    rejectHandoff(error);
+    res.destroy(error);
+    return;
+  }
+  if (kind !== "codex") {
+    res
+      .writeHead(200, {
+        "content-type": "text/event-stream",
+        connection: "close",
+      })
+      .end(anthropicEvents(requestNumber === 1));
+    return;
+  }
+  const id = `fixture-${requestNumber}`;
+  const item =
+    requestNumber === 1
+      ? {
+          type: "function_call",
+          id: "effect-1",
+          call_id: "effect-once",
+          name: "exec_command",
+          status: "completed",
+          arguments: JSON.stringify({
+            cmd: "printf 'once\\n' >> handoff-effect.txt",
+            workdir: root,
+          }),
+        }
+      : codexText(id, "synthetic complete");
+  sendCodexResponse(res, id, item);
 });
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const endpoint = `http://127.0.0.1:${upstream.address().port}`;
-// Any optional native network probe is kept within the fixture too.
 process.env.HTTP_PROXY =
   process.env.HTTPS_PROXY =
   process.env.ALL_PROXY =
     endpoint;
 process.env.NO_PROXY = "127.0.0.1,localhost";
 const { configureHostOwner } = await import("../src/agent/claude-auth.mjs");
+const { configureAppDataDir } = await import("../../desktop/src/main/userDataPath.ts");
 const { createHostProviderConfig } =
   await import("../src/agent/provider-config.ts");
 const { createHostModelAccess } = await import("../src/agent/model-access.ts");
 const { createHostCodexRuntime } =
   await import("../src/agent/codex-runtime.ts");
 const { createHostMcpRuntime } = await import("../src/agent/mcp-runtime.ts");
-const { createHostAgentGraph } = await import("../src/agent/runtime.mjs");
+const { createHostAgentGraph } = await import("../src/agent/runtime.ts");
 const { createCredentialStore } = await import("../src/credentials/store.mjs");
 const { hostRuntimeLayout } = await import("../src/runtime-layout.mjs");
 const { openOwnerDatabase } =
@@ -267,6 +289,38 @@ const handles = [];
 const hub = createEventHub();
 const interactions = createInteractionBroker({ hub });
 const { createInputQueue } = await import("../src/agent/input-queue.mjs");
+const { createLocalRouteAdmission } =
+  await import("../../desktop/src/main/maker-ipc/localRouteAdmission.ts");
+const { assertModelRouteUsableWith } =
+  await import("../../desktop/src/main/maker-ipc/modelRouteAdmission.ts");
+const { pinExclusiveSessionProviderWithProviders, verdictForModelRouteWithProviders } =
+  await import("../../desktop/src/main/maker-host/model-route-guard-catalog.ts");
+const { hostManagedLocalModelNotReady } = await import("../src/agent/pi-native-providers.ts");
+const listProviders = async () => {
+  const providers = await config.publicViews(Boolean(modelAccess.gateway.credential));
+  const model = providers.find((provider) => provider.id === "cprov-fixture")
+    ?.models[kind]?.find((entry) => entry.id === "fixture-model");
+  assert.ok(model, "Missing the synthetic model in the fixture catalog");
+  return providers.map((provider) => provider.id === "xd" ? {
+    ...provider,
+    models: { ...provider.models, [kind]: [...(provider.models[kind] ?? []), model] },
+  } : provider);
+};
+const admitLocalRoute = createLocalRouteAdmission({
+  ensureManagedOllamaReadyForSession: ({ providerId, remoteHostId }) =>
+    hostManagedLocalModelNotReady({ providerId: providerId ?? "", remoteHostId: remoteHostId ?? null }),
+  getUserDataDir: () => profile,
+  assertModelRouteUsable: (agent, model, providerId, remoteHostId) =>
+    assertModelRouteUsableWith({
+      listSshCodexProviders: async () => {
+        throw new Error("Unexpected remote route in local handoff fixture");
+      },
+      verdictForModelRoute: (kind, modelId, source) =>
+        verdictForModelRouteWithProviders(listProviders, kind, modelId, source),
+    }, agent, model, providerId, remoteHostId),
+  pinExclusiveSessionProvider: (agent, model, providerId) =>
+    pinExclusiveSessionProviderWithProviders(listProviders, agent, model, providerId),
+});
 const { createHostMessageStore } = await import("../src/message-store.ts");
 const { readHostSession } = await import("../src/session-reads.ts");
 const {
@@ -281,6 +335,7 @@ const persistMessage = createHostMessageStore({
 const queue = createInputQueue({
   getOwner: getCurrentDbClientSnapshot,
   getMaker: () => graph.maker,
+  admitLocalRoute,
   hub,
   interactions,
   readSession: (id) => readHostSession(database.drizzle, id),
@@ -323,7 +378,6 @@ const clientConfig = {
 async function attachClient() {
   if (desktop) {
     const client = await desktop.attachDesktop(clientConfig);
-    // Exercise the signed Electron executor after every actual window replacement.
     const deadline = Date.now() + 15_000;
     while (!platformClient.status().attached && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(platformClient.status().attached, true, 'New signed client must attach its platform executor');
@@ -455,9 +509,23 @@ async function attachClient() {
 }
 let client;
 let browserFixture;
+function assertQueueSurvived(before, after) {
+  const { sequence: beforeSequence, ...beforeSnapshot } = before.queueSnapshot;
+  const { sequence: afterSequence, ...afterSnapshot } = after.queueSnapshot;
+  assert.ok(
+    afterSequence >= beforeSequence,
+    `Queue projection must not go backwards (${beforeSequence} → ${afterSequence})`,
+  );
+  assert.deepEqual(
+    { ...after, queueSnapshot: afterSnapshot },
+    { ...before, queueSnapshot: beforeSnapshot },
+    "Pending queue survives client replacement",
+  );
+}
 try {
   await fs.mkdir(profile, { recursive: true });
   configureHostOwner({ userDataDir: profile, ownerId });
+  configureAppDataDir(path.join(root, "app-data"));
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({
     userDataDir: profile,
@@ -487,7 +555,7 @@ try {
       throw new Error("Unexpected browser request");
     },
   });
-  let gatewayKey = "synthetic-gateway-key";
+  let gatewayKey = credentialsBySource["original-gateway"];
   modelAccess = createHostModelAccess({
     ownerId,
     region: "global",
@@ -520,7 +588,7 @@ try {
   });
   credentials.write(
     `owner_${dataOwnerStorageKey(ownerId)}_${customProviderSecretStorageKey("cprov-fixture", kind)}`,
-    "synthetic-custom-key",
+    credentialsBySource.custom,
   );
   await config.list();
   mcp = createHostMcpRuntime({
@@ -590,8 +658,10 @@ try {
     });
   }
   client = await attachClient();
-  const snapshot = queued ? await client.snapshot() : null;
+  let previousQueue;
   if (queued) {
+    const snapshot = await client.snapshot();
+    previousQueue = snapshot.queue;
     assert.equal(snapshot.queue.pendingQueue[0].clientId, "queued-once");
     assert.ok(
       JSON.stringify(snapshot.history).includes("History before replacement"),
@@ -602,15 +672,16 @@ try {
     : [kind === "pi" ? "cprov-fixture" : "xd"]
   ).entries()) {
     const sessionId = `native-${providerId}-${index}`;
-    const expectedKey =
-      providerId === "xd" ? gatewayKey : "synthetic-custom-key";
+    const credentialSource = providerId === "xd"
+      ? (index === 0 ? "original-gateway" : "rotated-gateway")
+      : "custom";
+    const expectedKey = credentialsBySource[credentialSource];
+    const requestStart = requests.length;
     if (index === 0)
       onNextResponse = async () => {
         onNextResponse = async () => {
-          gatewayKey = "synthetic-refreshed-gateway-key";
+          gatewayKey = credentialsBySource["rotated-gateway"];
           await modelAccess.sync.sync();
-          // Native Codex is waiting on this response. Terminate the entire client,
-          // keep the backend and native turn alive, then attach a fresh client.
           await browserFixture?.begin();
           const oldPid = client.child.pid;
           client.child.kill("SIGTERM");
@@ -624,9 +695,6 @@ try {
           client = await attachClient();
           assert.notEqual(client.child.pid, oldPid);
           if (process.env.CINDY_TEST_DESKTOP_APP) {
-            // Also exercise loss of the replacement packaged window while the
-            // native task is still awaiting its response. Recovery reattaches a
-            // third real window; the Host/queue/approval are not reconstructed.
             const replacementPid = client.child.pid;
             client.child.kill("SIGTERM");
             await client.exited;
@@ -637,11 +705,8 @@ try {
           await browserFixture?.finish();
           if (queued) {
             const next = await client.snapshot();
-            assert.deepEqual(
-              next.queue,
-              snapshot.queue,
-              "pending queue survives full desktop replacement",
-            );
+            assertQueueSurvived(previousQueue, next.queue);
+            previousQueue = next.queue;
             assert.ok(
               JSON.stringify(next.history).includes(
                 "History before replacement",
@@ -708,7 +773,7 @@ try {
           }
           throw new Error("Native event stream ended without completion");
         })();
-    void completed.catch(() => {}); // Observe early failures while send() is still settling.
+    void completed.catch(() => {});
     let timer;
     try {
       await Promise.race([
@@ -748,9 +813,15 @@ try {
         message.payload.sessionId === sessionId &&
         message.payload.type === "done",
     );
-    const last = requests.at(-1);
-    assert.equal(last.authorization, `Bearer ${expectedKey}`);
-    assert.equal(last.body.model, "fixture-model");
+    const turnRequests = requests.slice(requestStart);
+    assert.equal(turnRequests.length, index === 0 ? 2 : 1, `${sessionId}: task request count`);
+    for (const request of turnRequests) {
+      assert.equal(request.authorization, `Bearer ${expectedKey}`, `${sessionId}: task request credential`);
+      assert.equal(request.body.model, "fixture-model", `${sessionId}: task request model`);
+    }
+    console.log("NATIVE_TASK_TURN " + JSON.stringify({
+      sessionId, providerId, credentialSource, model: "fixture-model", count: turnRequests.length,
+    }));
     if (queued) {
       for (let i = 0; queue.isTurnRunning(sessionId) && i < 250; i++)
         await delay(10);
@@ -764,7 +835,8 @@ try {
         JSON.stringify(after.history).includes("synthetic complete"),
         "completed native output must remain readable through the new window",
       );
-      assert.deepEqual(after.queue, snapshot.queue);
+      assertQueueSurvived(previousQueue, after.queue);
+      previousQueue = after.queue;
       await client.captureCompleted?.();
       console.log(
         `PASS ${desktop ? "full Electron windows" : "client processes"} + real input queue/history: old history retained, pending queue retained, native output persisted`,
@@ -820,7 +892,6 @@ try {
   configureHostOwner({ userDataDir: profile, ownerId: null });
   upstream.closeAllConnections();
   await new Promise((resolve) => upstream.close(resolve));
-  // Preserve evidence/profile when an actual desktop could still be using it.
   if (desktopCleanupError) throw desktopCleanupError;
   if (process.env.CINDY_TEST_ARTIFACT_DIR) {
     await fs.mkdir(process.env.CINDY_TEST_ARTIFACT_DIR, { recursive: true });

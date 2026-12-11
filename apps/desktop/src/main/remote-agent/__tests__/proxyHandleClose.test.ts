@@ -1,19 +1,22 @@
-/** Real transport -> proxy -> Session regression; only peer IO is in memory. */
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { Session, type AgentEvent } from '@cindy/maker-core';
+import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
+import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
-import { createRemoteAgentHandle, type RemoteAgentHandleController } from '../controller/proxyHandle';
-import { RemoteAgentRunClient } from '../controller/runClient';
+import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
+import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
+import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
+import { snapshotHandleState } from '../host/runHost';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 
-function fixture(agentKind: 'codex' | 'claude-code' = 'codex') {
-  let controller!: RemoteAgentHandleController;
+function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
+  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
-  const invoke = vi.fn(async (args: unknown[]) => {
+  const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+    options?.beforeDispatch?.();
     const request = args[0] as { op: string; callId: string };
     if (request.op === 'call') deliver({ t: 'result', callId: request.callId, ok: true });
     if (request.op === 'close') deliver({ t: 'closed', reason: 'closed' });
@@ -24,16 +27,20 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex') {
   } as unknown as RemoteAgentPoller, {
     onEvent: event => controller.onEvent(event), onState: state => controller.onState(state),
     onClosed: (reason, error) => {
-      if (reason === 'provider-restarting') controller.onInterrupted(restartRecovery);
+      if (reason === 'provider-restarting') controller.onInterrupted({ reason, runId: client.runId }, restartRecovery);
       else controller.onClosed(reason, error?.message, client.runId);
     },
     onRequest: async () => ({ type: 'callback' }), onWs() {},
   }, randomUUID);
   const dispose = vi.fn(async () => undefined);
-  controller = createRemoteAgentHandle({ client,
-    started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: [], state: {} },
+  const link: RemoteAgentLink | undefined = startupError ? {
+    live: async () => client, begin: () => () => {}, ensure: async () => { throw startupError; },
+    close: (mode, reason) => client.close(mode, reason),
+  } : undefined;
+  const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
+    started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose,
+    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence,
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -48,6 +55,36 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex') {
 }
 
 describe('remote stream close settles the product turn', () => {
+  it.each([
+    new RemoteAgentRemoteError({ code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
+      name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
+    new AgentNotAuthenticatedError('codex'),
+    new Error('[REMOTE_AGENT_PEER_TOO_OLD] upgrade required'),
+  ])('preserves semantic preparation rejection identity ($message)', async error => {
+    const f = fixture('codex', error);
+    try {
+      await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('keeps an in-flight send timeout ambiguous instead of reporting an undispatched input', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    try {
+      const timeout = Object.assign(new Error('[INVOKE_TIMEOUT] send result unknown'),
+        { code: 'INVOKE_TIMEOUT', inFlight: true });
+      f.invoke.mockRejectedValueOnce(timeout);
+      const outcome = expect(f.session.send('possibly accepted')).rejects.toBe(timeout);
+      await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+      await outcome;
+      expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await f.session.close();
+    }
+  });
+
   it('reuses Session after an explicit remote preflight refusal without a stale tail fence', async () => {
     const f = fixture();
     try {
@@ -64,6 +101,33 @@ describe('remote stream close settles the product turn', () => {
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done', generation: 1 }));
       expect(f.controller.isQuiet()).toBe(true);
       expect(f.seen.filter(e => e.type === 'error')).toEqual([]);
+      f.deliver({ t: 'closed', reason: 'ended' });
+      await f.finish();
+    } finally { await f.session.close(); }
+  });
+
+  it.each([
+    ['previous shared turn is still running', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
+    ['previous shared turn is still being admitted', 'shared-turn-busy', '[SHARED_TURN_BUSY] '],
+    ['shared turn was stopped before dispatch', 'shared-turn-stopped', '[SHARED_TURN_STOPPED] '],
+    ['unsupported turn options', undefined, 'Provider rejected the Session send before dispatch: '],
+  ] as const)('keeps the shared host refusal "%s" as a bounded cause', async (remoteMessage, diagnostic, prefix) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const request = args[0] as { callId: string };
+        f.deliver({ t: 'result', callId: request.callId, ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: remoteMessage } });
+        return {};
+      });
+      const refused = await f.session.send('refused');
+      expect(refused).toEqual({
+        accepted: false,
+        reason: 'provider-rejected-before-dispatch',
+        ...(diagnostic ? { diagnostic } : {}),
+      });
+      const outcome = toSessionDispatchOutcome(refused, 'SEND/session/send');
+      expect(outcome.dispatched === false && outcome.message.startsWith(prefix)).toBe(true);
       f.deliver({ t: 'closed', reason: 'ended' });
       await f.finish();
     } finally { await f.session.close(); }
@@ -224,7 +288,6 @@ describe('remote stream close settles the product turn', () => {
       f.deliver({ t: 'state', state: { turnRunning: false } });
       expect(await f.session.send('second')).toMatchObject({ accepted: true });
       f.deliver({ t: 'event', event: { type: 'status', source: 'codex', data: { isRunning: false } } });
-      // Session consumes this as N's idle tail without fanning it out to N+1.
       await new Promise<void>(resolve => setImmediate(resolve));
       f.deliver({ t: 'event', event: { type: 'error', source: 'codex', data: { isTerminal: true, message: 'second failed' } } });
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'error', generation: 2 }));
@@ -293,8 +356,6 @@ describe('remote stream close settles the product turn', () => {
       await f.session.send('first');
       f.deliver({ t: 'event', event: { type: 'error', source: 'codex', data: { isTerminal: true, message: 'prompt is too long' } } });
       await vi.waitFor(() => expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'error', generation: 1 }));
-      // Codex idle releases Session's terminal-error drain without supplying
-      // the missing paired done; keep the real send admission gate intact.
       f.deliver({ t: 'event', event: { type: 'status', source: 'codex', data: { isRunning: false } } });
       await vi.waitFor(() => expect(f.seen.some(e => e.type === 'status')).toBe(true));
       expect(await f.session.send('second')).toMatchObject({ accepted: true });
@@ -333,7 +394,7 @@ describe('remote stream close settles the product turn', () => {
     const f = fixture();
     try {
       await f.session.send('work');
-      f.controller.onInterrupted(f.restartRecovery);
+      f.controller.onInterrupted({ reason: 'provider-restarting', runId: f.client.runId }, f.restartRecovery);
       f.controller.onClosed('ended', undefined, f.client.runId);
       await f.finish();
       expect(f.seen.filter(e => e.type === 'error')).toEqual([
@@ -352,7 +413,6 @@ describe('remote stream close settles the product turn', () => {
         ? { type: 'done', source: 'codex', data: { status: 'completed' } }
         : { type: 'error', source: 'codex', data: { message: 'original provider detail', reason: terminal,
           isTerminal: true, ...(terminal === 'quota-error' ? { resetAt: 1234567890 } : {}) } };
-      // One poll payload: no iterator turn between the terminal and restart.
       f.client.onData(Buffer.from([JSON.stringify({ t: 'event', event }),
         JSON.stringify({ t: 'closed', reason: 'provider-restarting' }), ''].join('\n')), false);
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -388,7 +448,6 @@ describe('remote stream close settles the product turn', () => {
     const f = fixture();
     try {
       expect(await f.session.send('work')).toMatchObject({ accepted: true });
-      // The provider may report idle before its terminal event arrives.
       f.deliver({ t: 'state', state: { turnRunning: false } });
       expect(f.controller.hasActiveTurn()).toBe(true);
       if (reason === 'ended') f.client.onData(Buffer.alloc(0), true);
@@ -412,7 +471,6 @@ describe('remote stream close settles the product turn', () => {
         f.deliver({ t: 'closed', reason });
         return {};
       });
-      // EOF before the RPC acknowledgement cannot prove provider acceptance.
       await expect(f.session.send('work')).rejects.toThrow('terminated before provider acceptance could be reconciled');
       await f.finish();
       expect(f.seen.filter(e => e.type === 'error')).toEqual(reason === 'superseded' ? [] : [
@@ -440,7 +498,6 @@ describe('remote stream close settles the product turn', () => {
       else f.deliver({ t: 'closed', reason: mode === 'superseded' ? 'superseded' : 'ended' });
       await f.finish();
       const errors = f.seen.filter(e => e.type === 'error');
-      // Session owns explicit mid-turn close and its existing fallback receipt.
       expect(errors).toHaveLength(mode === 'terminal-error' || mode === 'close' ? 1 : 0);
       expect(errors.some(event => (event.data as { reason?: string }).reason === 'remote_agent_closed')).toBe(false);
       if (mode === 'terminal-error') expect(errors[0].data).toMatchObject({ reason: 'provider-error', message: 'provider failure' });
@@ -503,7 +560,6 @@ describe('remote stream close settles the product turn', () => {
       f.deliver({ t: 'state', state: { turnRunning: false } });
       expect(await f.session.send('second')).toMatchObject({ accepted: true });
       if (mode === 'unsettled-prior') {
-        // The first running may release next() that was already waiting on N.
         f.deliver({ t: 'event', event: { type: 'status', source: 'codex', data: { isRunning: true } } });
         await vi.waitFor(() => expect(f.seen.some(e => e.type === 'status')).toBe(true));
       }
@@ -566,5 +622,371 @@ describe('remote stream close settles the product turn', () => {
         expect.objectContaining({ data: expect.objectContaining({ reason: 'remote_agent_closed' }) }),
       ]);
     } finally { await f.session.close(); }
+  });
+});
+
+describe('live shared Claude subscription refusal', () => {
+  const paused = { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts' };
+  const removed = { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected' };
+  const frame = (failure = paused) => ({ t: 'event', event: { type: 'error', source: 'claude-code',
+    data: { ...failure, isTerminal: true } } });
+  const beginSend = async (f: ReturnType<typeof fixture>) => {
+    const written = Promise.withResolvers<string>();
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      written.resolve((args[0] as { callId: string }).callId);
+      return {};
+    });
+    const result = f.controller.handle.send({ type: 'user', content: 'once' }).catch(error => error);
+    return { callId: await written.promise, result };
+  };
+
+  it.each(['text', 'error'] as const)('delivers background %s without settling the foreground refusal', async type => {
+    const login = { code: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+      message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' };
+    const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+    const f = fixture('claude-code', undefined, () => evidence);
+    try {
+      const pending = await beginSend(f);
+      const foreground = frame(login);
+      const background = { type, source: 'claude-code', turnScope: 'background',
+        data: type === 'text' ? { text: 'background progress' } : { ...foreground.event.data, isTerminal: true } };
+      f.deliver(foreground);
+      f.deliver({ t: 'event', event: background });
+      f.deliver(foreground);
+      f.deliver({ t: 'result', callId: pending.callId, ok: false, error: login });
+      await pending.result;
+      await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining(background)));
+      expect(evidence.liveQuotaRejection).toMatchObject({ callId: pending.callId });
+      expect(f.seen.filter(event => event.type === 'error' && event.turnScope !== 'background')).toEqual([]);
+    } finally { await f.session.close(); }
+  });
+
+  it.each(['same-batch', 'lost-result', 'provider-start', 'stop', 'late-other-error', 'new-send'] as const)(
+    'tracks pre-dispatch refusal with %s', async scenario => {
+      const attempts: SharedReconnectSendEvidence[] = [];
+      const f = fixture('claude-code', undefined, () => {
+        const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+        attempts.push(evidence);
+        return evidence;
+      });
+      try {
+        const first = await beginSend(f);
+        const current = scenario === 'new-send' ? await beginSend(f) : first;
+        if (scenario === 'new-send') {
+          f.deliver({ t: 'result', callId: first.callId, ok: false, error: paused });
+          await first.result;
+        }
+        if (scenario === 'stop') {
+          await f.controller.handle.abort();
+          f.deliver({ t: 'event', event: { type: 'done', data: { silentStop: true }, source: 'claude-code' } });
+        }
+        if (scenario === 'provider-start' || scenario === 'new-send') {
+          f.deliver({ t: 'event', event: { type: 'status', source: 'claude-code',
+            data: { isRunning: true, providerInitiatedTurn: true } } });
+        }
+        const frames = [frame(), frame()];
+        const settlement = scenario === 'lost-result' ? { t: 'closed', reason: 'unreachable',
+          error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'transport lost the result' } }
+          : { t: 'result', callId: current.callId, ok: false, error: scenario === 'late-other-error' ? removed : paused };
+        f.client.onData(Buffer.from([...frames, settlement].map(value => JSON.stringify(value) + '\n').join('')), false);
+        await current.result;
+        expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send'))
+          .toHaveLength(scenario === 'new-send' ? 2 : 1);
+        if (scenario === 'same-batch') {
+          expect(attempts[0].liveQuotaRejection).toMatchObject({ callId: first.callId });
+          expect(f.seen.filter(event => event.type === 'error')).toEqual([]);
+        } else {
+          expect(attempts.every(evidence => !evidence.liveQuotaRejection)).toBe(true);
+          if (scenario === 'lost-result') {
+            expect(attempts[0].failure?.kind).toBe('unconfirmed');
+            await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining({
+              type: 'error', data: expect.objectContaining({ message: paused.message }),
+            })));
+          }
+        }
+      } finally { await f.session.close(); }
+    },
+  );
+});
+
+it('resends extraDirs after an unconfirmed write finishes behind its rollback', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const f = fixture();
+  try {
+    const setExtraDirs = f.controller.handle.setExtraDirs!;
+    const previousRoot = os.tmpdir();
+    let remoteRoot: string | null = previousRoot;
+    const timeout = Object.assign(new Error('[INVOKE_TIMEOUT] directory result unknown'), { code: 'INVOKE_TIMEOUT' });
+    const invoke = f.invoke.getMockImplementation()!;
+    f.invoke.mockImplementation(async (args, options) => {
+      const request = args[0] as { method?: string; payload: { json: [string[], string | null] } };
+      if (request.method === 'setExtraDirs') remoteRoot = request.payload.json[1];
+      return invoke(args, options);
+    });
+    const lateWrite = Promise.withResolvers<() => Promise<unknown>>();
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      lateWrite.resolve(() => f.invoke(args));
+      throw timeout;
+    });
+
+    const outcome = expect(setExtraDirs([], null)).rejects.toBe(timeout);
+    const finishOldWrite = await lateWrite.promise;
+    await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+    await outcome;
+
+    await setExtraDirs([], previousRoot, undefined, { rollback: true });
+    expect(remoteRoot).toBe(previousRoot);
+    await finishOldWrite();
+    expect(remoteRoot).toBeNull();
+
+    await setExtraDirs([], previousRoot);
+    expect(remoteRoot).toBe(previousRoot);
+  } finally {
+    vi.useRealTimers();
+    await f.session.close();
+  }
+});
+
+describe('remote Plan execution state across proxyHandle and runHost', () => {
+  const planSupportedCaps = {
+    permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }, { id: 'plan' }],
+    planMode: { supported: true },
+  } as unknown as Capabilities;
+
+  function remotePlanSession(
+    state: Record<string, unknown>,
+    opts?: { methods?: string[]; standby?: boolean },
+  ) {
+    const client = new RemoteAgentRunClient(randomUUID(), {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const link: RemoteAgentLink | undefined = opts?.standby ? {
+      live: async () => null,
+      begin: () => () => {},
+      ensure: async () => client,
+      close: async () => undefined,
+    } : undefined;
+    const controller = createRemoteAgentHandle({
+      client,
+      link,
+      started: {
+        id: 'sdk-acp',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        shadowDir: '',
+        methods: opts?.methods ?? [],
+        state: { ...state, negotiatedCapabilities: planSupportedCaps },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      dispose: async () => undefined,
+    });
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({
+      id: randomUUID(),
+      agentKind: 'acp',
+      workDir: os.tmpdir(),
+      permissionMode: 'bypassPermissions',
+      handle: controller.handle,
+      capabilities: planSupportedCaps,
+      logger,
+      turnStallMs: 0,
+    });
+    return { controller, session };
+  }
+
+  it.each([
+    { label: 'omitted executionPlanMode falls back to planMode=false (remote ACP on older host)',
+      state: { planMode: false }, expectedPlan: false, matchesSavedOff: true },
+    { label: 'omitted executionPlanMode falls back to planMode=true',
+      state: { planMode: true }, expectedPlan: true, matchesSavedOff: false },
+    { label: 'explicit executionPlanMode=true overrides planMode=false (one-shot Plan turn)',
+      state: { planMode: false, executionPlanMode: true }, expectedPlan: true, matchesSavedOff: false },
+    { label: 'explicit executionPlanMode=null stays fail-closed instead of falling back to planMode',
+      state: { planMode: false, executionPlanMode: null }, expectedPlan: null, matchesSavedOff: false },
+    { label: 'missing both planMode and executionPlanMode stays fail-closed',
+      state: {}, expectedPlan: null, matchesSavedOff: false },
+  ])('$label', async ({ state, expectedPlan, matchesSavedOff }) => {
+    const { session } = remotePlanSession(state);
+    try {
+      expect(session.stablePlanModeState?.enabled ?? null).toBe(expectedPlan);
+      expect(routinePermissionSnapshot(session, { permissionMode: 'bypassPermissions', planModeEnabled: false }))
+        .toEqual(matchesSavedOff ? { permissionMode: 'bypassPermissions', planMode: false } : null);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('updates executionPlanMode alongside planMode when setPlanMode runs in standby', async () => {
+    const { session } = remotePlanSession(
+      { planMode: false, executionPlanMode: false },
+      { methods: ['setPlanMode'], standby: true },
+    );
+    try {
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      await session.setPlanMode(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    { label: 'handle without getExecutionPlanMode mirrors getPlanMode into executionPlanMode',
+      handle: { id: 'acp-1', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false },
+      expected: { planMode: false, executionPlanMode: false } },
+    { label: 'handle with getExecutionPlanMode=true preserves execution authority over planMode=false',
+      handle: { id: 'cc-1', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false, getExecutionPlanMode: () => true },
+      expected: { planMode: false, executionPlanMode: true } },
+    { label: 'handle with getExecutionPlanMode=null preserves explicit unknown state (fail-closed)',
+      handle: { id: 'cc-2', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false, getExecutionPlanMode: () => null },
+      expected: { planMode: false, executionPlanMode: null } },
+    { label: 'handle whose getExecutionPlanMode throws fails closed to null instead of falling back',
+      handle: { id: 'cc-3', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false, getExecutionPlanMode: () => { throw new Error('boom'); } },
+      expected: { planMode: false, executionPlanMode: null } },
+  ])('snapshotHandleState: $label', ({ handle, expected }) => {
+    const snap = snapshotHandleState(handle as unknown as AgentSessionHandle);
+    expect({ planMode: snap.planMode, executionPlanMode: snap.executionPlanMode }).toEqual(expected);
+  });
+});
+
+describe('controller-local cindy_exec background tasks on proxyHandle', () => {
+  it('merges local tasks into listBackgroundTasks without blocking isQuiet(), stops local tasks directly, and attaches one-shot reconnect note only once', async () => {
+    const sentPayloads: Array<{ content: unknown }> = [];
+    let pendingNote: string | undefined = '[Note: local bash_11112222 (running)]';
+    let localTasks = [
+      { taskId: 'bash_11112222', taskType: 'local_bash', backgroundCommandKind: 'work' as const, title: 'pnpm test' },
+      { taskId: 'remote-dup', taskType: 'local_bash', backgroundCommandKind: 'work' as const, title: 'dup' },
+    ];
+    const stoppedLocal: string[] = [];
+
+    const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
+    const invoke = vi.fn(async (args: unknown[]) => {
+      const req = args[0] as { op: string; callId: string; method?: string; payload?: { json?: Array<{ content?: unknown }> } };
+      if (req.op === 'call') {
+        if (req.method === 'send' && req.payload?.json?.[0]) {
+          sentPayloads.push({ content: req.payload.json[0].content });
+        }
+        deliver({ t: 'result', callId: req.callId, ok: true });
+      }
+      if (req.op === 'close') deliver({ t: 'closed', reason: 'closed' });
+      return {};
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), {
+      invoke,
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent: (event) => controller.onEvent(event),
+      onState: (state) => controller.onState(state),
+      onClosed: (reason, error) => controller.onClosed(reason, error?.message, client.runId),
+      onRequest: async () => ({ type: 'callback' }),
+      onWs() {},
+    }, randomUUID);
+
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'acp-sdk',
+        agentKind: 'acp',
+        model: 'agy',
+        shadowDir: '',
+        methods: [],
+        state: { backgroundTasks: [{ taskId: 'remote-dup', taskType: 'local_agent' }] },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      dispose: async () => undefined,
+      listLocalBackgroundTasks: () => localTasks,
+      stopLocalBackgroundTask: (taskId) => {
+        const before = localTasks.length;
+        localTasks = localTasks.filter((t) => t.taskId !== taskId);
+        if (localTasks.length < before) {
+          stoppedLocal.push(taskId);
+          return true;
+        }
+        return false;
+      },
+      peekReconnectLocalBackgroundJobsNote: () => (pendingNote
+        ? {
+            note: pendingNote,
+            consume: () => {
+              pendingNote = undefined;
+            },
+          }
+        : undefined),
+    });
+
+    try {
+      expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['remote-dup', 'bash_11112222']);
+      controller.onState({ backgroundTasks: [] });
+      expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['bash_11112222', 'remote-dup']);
+      expect(controller.isQuiet()).toBe(true);
+
+      await controller.handle.stopBackgroundTask?.('bash_11112222');
+      expect(stoppedLocal).toEqual(['bash_11112222']);
+      expect(invoke).not.toHaveBeenCalled();
+      await expect(controller.handle.stopBackgroundTask?.('unknown-remote')).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+
+      const iterator = controller.handle.events()[Symbol.asyncIterator]();
+      controller.emitLocalEvent({
+        type: 'agent_task_update',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+      const nextEvent = await iterator.next();
+      expect(nextEvent.value).toEqual({
+        type: 'agent_task_update',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+
+      invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const req = args[0] as { callId: string };
+        deliver({
+          t: 'result',
+          callId: req.callId,
+          ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: 'busy' },
+        });
+        return {};
+      });
+      await expect(controller.handle.send({ type: 'user', content: 'rejected first' })).rejects.toThrow('busy');
+      expect(pendingNote).toBe('[Note: local bash_11112222 (running)]');
+
+      await controller.handle.send({ type: 'user', content: 'continue task' });
+      expect(pendingNote).toBeUndefined();
+      controller.onEvent({ type: 'done', source: 'acp', data: {} });
+      await controller.handle.send({ type: 'user', content: 'second turn' });
+
+      pendingNote = '[Note: local bash_33334444 (completed, exit code 0)]';
+      controller.onEvent({ type: 'done', source: 'acp', data: {} });
+      await controller.handle.send({ type: 'user', content: [{ type: 'text', text: 'check output' }] });
+
+      expect(sentPayloads).toEqual([
+        { content: 'continue task\n\n[Note: local bash_11112222 (running)]' },
+        { content: 'second turn' },
+        {
+          content: [
+            { type: 'text', text: 'check output' },
+            { type: 'text', text: '[Note: local bash_33334444 (completed, exit code 0)]' },
+          ],
+        },
+      ]);
+    } finally {
+      await controller.handle.close();
+    }
   });
 });

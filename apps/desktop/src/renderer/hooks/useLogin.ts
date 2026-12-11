@@ -3,40 +3,33 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import type { DesktopLoginAction } from '@/lib/authService';
 
-interface UseLoginReturn {
+export interface UseLoginReturn {
   isLoading: boolean;
   errorCode: string | null;
   retryAt: number | undefined;
   loginState: ReturnType<typeof useAuth>['loginState'];
   credentialStoreUnavailable: ReturnType<typeof useAuth>['credentialStoreUnavailable'];
+  recoveringSession: ReturnType<typeof useAuth>['recoveringSession'];
+  hostUnavailableReason: ReturnType<typeof useAuth>['hostUnavailableReason'];
   hasAccountDeletionReceipt: boolean;
   getAccountDeletionStatus: ReturnType<typeof useAuth>['getAccountDeletionStatus'];
   clearAccountDeletionReceipt: ReturnType<typeof useAuth>['clearAccountDeletionReceipt'];
   listAccounts: ReturnType<typeof useAuth>['listAccounts'];
   dispatch: (action: DesktopLoginAction) => Promise<boolean>;
-  /**
-   * 与 dispatch 同一条链路,但把失败码返回给调用方——captcha 兜底重试需要在
-   * 调用点区分 CAPTCHA_REQUIRED/CAPTCHA_INVALID 与其他失败(errorCode state
-   * 在同一 tick 内读不到新值)。busy 短路时 code 为 null(与 dispatch 静默
-   * 返回 false 同口径,不产生可展示错误)。
-   */
   dispatchWithResult: (
     action: DesktopLoginAction,
   ) => Promise<{ success: boolean; code: string | null }>;
+  openManualLogin: () => Promise<void>;
   clearError: () => void;
-  /**
-   * 「跳过登录」必须走这里,不能直接调 `authEnterLocal` IPC。
-   * AuthContext 会用返回值立刻改 `mode` / `canEnterApp`;绕过它只改主进程会话,
-   * 界面仍停在登录页,再点一次也不会重播状态。
-   */
   enterLocalMode: ReturnType<typeof useAuth>['enterLocalMode'];
 }
 
-/** Coordinates presentation state while all credentials and tickets stay in main. */
 export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseLoginReturn {
   const {
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
+    hostUnavailableReason,
     loadLoginState,
     dispatchLoginAction,
     hasAccountDeletionReceipt,
@@ -49,9 +42,10 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const loadingRef = useRef(false);
   const operationRef = useRef(0);
+  const manualLoginOpRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!autoLoad || loginState || loadingRef.current) return;
+    if (!autoLoad || recoveringSession || loginState || loadingRef.current) return;
     const operation = ++operationRef.current;
     loadingRef.current = true;
     setIsLoading(true);
@@ -70,7 +64,37 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
         loadingRef.current = false;
         setIsLoading(false);
       });
-  }, [autoLoad, loadLoginState, loginState]);
+  }, [autoLoad, loadLoginState, loginState, recoveringSession]);
+
+  const openManualLogin = useCallback(async () => {
+    if (loadingRef.current && manualLoginOpRef.current === operationRef.current) return;
+    const operation = ++operationRef.current;
+    manualLoginOpRef.current = operation;
+    loadingRef.current = true;
+    setIsLoading(true);
+    setErrorCode(null);
+    try {
+      const backResult = await dispatchLoginAction({ type: 'back' });
+      if (operation !== operationRef.current) return;
+      if (!backResult.success) {
+        setErrorCode(backResult.code);
+        return;
+      }
+      if (backResult.state?.step === 'entry') {
+        const loadResult = await loadLoginState();
+        if (operation !== operationRef.current) return;
+        if (!loadResult.success) setErrorCode(loadResult.code);
+      }
+    } catch {
+      if (operation === operationRef.current) setErrorCode('AUTH_REQUEST_FAILED');
+    } finally {
+      if (manualLoginOpRef.current === operation) manualLoginOpRef.current = null;
+      if (operation === operationRef.current) {
+        loadingRef.current = false;
+        setIsLoading(false);
+      }
+    }
+  }, [dispatchLoginAction, loadLoginState]);
 
   const dispatchWithResult = useCallback(
     async (action: DesktopLoginAction): Promise<{ success: boolean; code: string | null }> => {
@@ -110,6 +134,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
   );
 
   const enterLocalMode = useCallback(async () => {
+    if (!enterLocalModeFromAuth) return;
     const operation = ++operationRef.current;
     loadingRef.current = true;
     setIsLoading(true);
@@ -133,15 +158,18 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
         : undefined,
     loginState,
     credentialStoreUnavailable,
+    recoveringSession,
+    hostUnavailableReason,
     hasAccountDeletionReceipt,
     getAccountDeletionStatus,
     clearAccountDeletionReceipt,
     listAccounts,
     dispatch,
     dispatchWithResult,
+    openManualLogin,
     clearError: () => {
       setErrorCode(null);
     },
-    enterLocalMode,
+    enterLocalMode: enterLocalModeFromAuth === null ? null : enterLocalMode,
   };
 }

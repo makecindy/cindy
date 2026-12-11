@@ -1,20 +1,3 @@
-/**
- * 用户 Stop 确定性全停后台任务的回归测试(2026-07-16 Lizi 拍板的产品语义:
- * 点 Stop = 本会话所有模型调用停止,不允许残留)。
- *
- * 背景:q.interrupt() 只中断当前 turn;跨 turn 存活的后台 wake 任务(Agent tool
- * run_in_background 的 subagent / workflow)会继续调模型烧用量(2026-07-13 事故),
- * 且完成后经 task_notification 自动续跑新 turn("诈尸")。abort() 现在会在
- * interrupt 之前对 running 的 wake 型任务逐个 q.stopTask()。
- *
- * 覆盖:
- *  - running 的 local_agent 任务 → abort 时 stopTask + interrupt 都被调用
- *  - 已到终态(completed)的任务 → 不再 stopTask
- *  - local_bash(不调模型,可能是 dev server)→ 不 stopTask
- *  - task_updated 补丁(无 task_type)不丢 wake 锁存
- *  - stopTask 单个失败 → 不阻塞 interrupt,abort 正常返回
- *  - 老 SDK / 老远端 daemon 没有 stopTask 方法 → 降级 interrupt-only 不抛错
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -140,7 +123,6 @@ function createDeps(overrides: Partial<AgentDeps> = {}): AgentDeps {
   };
 }
 
-/** 可控 SDK 消息流(与 auto-continued-turn-in-flight.test.ts 同款 harness)。 */
 function createControlledStream() {
   const items: unknown[] = [];
   let waiter: { resolve: (r: IteratorResult<unknown>) => void; reject: (e: unknown) => void } | null = null;
@@ -251,7 +233,7 @@ async function startSessionWithStream(
           for await (const ignored of prompt) {
             void ignored;
           }
-        } catch { /* end / abort 都算正常收尾 */ }
+        } catch { }
       })();
     }
     return fakeQuery;
@@ -399,7 +381,6 @@ function assistantText(text: string, parentToolUseId?: string): Record<string, u
   };
 }
 
-/** 等待条件成立(事件经 AsyncQueue 异步 fan-out,不能同步断言)。 */
 async function waitFor(cond: () => boolean, label: string): Promise<void> {
   const deadline = Date.now() + 2000;
   while (!cond()) {
@@ -460,6 +441,40 @@ function wrapInSession(handle: AgentSessionHandle): Session {
   });
 }
 
+describe('background work survives automatic idle teardown', () => {
+  it.each(['local_bash', 'local_agent'] as const)('keeps %s alive until its result is delivered', async (taskType) => {
+    const { handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = wrapInSession(handle);
+    const controller = sdkMock.query.mock.calls.at(-1)?.[0].options.abortController as AbortController;
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      await session.send('run background work');
+      stream.emit(taskStarted('job', taskType));
+      stream.emit(turnResult('started'));
+      await waitFor(() => seen.some(event => event.type === 'done'), 'foreground result');
+      await expect(session.closeIfIdle()).resolves.toBe(false);
+      expect(fakeQuery.close).not.toHaveBeenCalled();
+      expect(controller.signal.aborted).toBe(false);
+      stream.emit(taskNotification('job', 'completed'));
+      await waitFor(() => session.listBackgroundTasks().length === 0, 'background completion');
+      if (taskType === 'local_agent') {
+        await expect(session.closeIfIdle()).resolves.toBe(false);
+        expect(session.countPendingWakeContinuations()).toBeGreaterThan(0);
+      }
+      stream.emit(assistantText('background result delivered'));
+      stream.emit(turnResult('complete'));
+      await waitFor(() => seen.filter(event => event.type === 'done').length === 2, 'result delivered');
+      await expect(session.closeIfIdle()).resolves.toBe(true);
+      expect(controller.signal.aborted).toBe(true);
+      expect(session.getStatus()).toBe('closed');
+    } finally {
+      stream.end();
+      await session.close();
+    }
+  });
+});
+
 afterEach(async () => {
   asyncQueueMock.rejectNextDone = false;
   sdkMock.forkSession.mockReset();
@@ -478,6 +493,52 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent abort stops background wake tasks', () => {
+  it.each(['assistant', 'stream_event', 'singular', 'batch', 'sidechain', 'unrelated', 'untagged-new-turn', 'request-receipt', 'request-reused-id', 'request-old-frame', 'request-only', 'request-sidechain', 'request-result', 'request-missing'] as const)('reclaims only unacknowledged steers after a %s consumption receipt', async (mode) => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'start' });
+      stream.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'request-1' } } });
+      stream.emit(assistantText('initial response ready'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('initial response ready')), 'initial response');
+      await handle.steer!({ type: 'user', content: 'consumed' }, { messageUuid: 'steer-a' });
+      if (mode !== 'request-reused-id') await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
+      const frame = mode !== 'stream_event' && mode !== 'request-reused-id'
+        ? assistantText('acknowledged')
+        : { type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'request-2' } } };
+      if (mode.startsWith('request-')) {
+        stream.emit({ type: 'system', subtype: 'status', status: 'requesting', ...(mode === 'request-missing' ? {} : { user_message_uuids: ['steer-a'] }),
+          ...(mode === 'request-sidechain' ? { parent_tool_use_id: 'child-tool' } : {}),
+        });
+        if (mode !== 'request-only' && mode !== 'request-reused-id') frame.message = { ...(frame.message as Record<string, unknown>), id: mode === 'request-old-frame' ? 'request-1' : 'request-2' };
+        if (mode === 'request-reused-id') {
+          await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer-b' });
+          frame.event = { type: 'message_start', message: { id: 'request-1' } };
+        }
+      }
+      if (mode === 'untagged-new-turn' || mode === 'request-result') stream.emit(turnResult());
+      const receipt = mode === 'untagged-new-turn' || mode.startsWith('request-') ? {}
+        : mode === 'singular' ? { user_message_uuid: 'steer-a' }
+        : mode === 'batch' ? { user_message_uuids: ['steer-a', 'steer-b'] }
+        : mode === 'assistant' ? { user_message_uuid: 'unknown-input', user_message_uuids: ['steer-a'] }
+        : { user_message_uuid: mode === 'unrelated' ? 'unknown-input' : 'steer-a' };
+      stream.emit({ ...frame, ...receipt,
+        ...(mode === 'sidechain' ? { parent_tool_use_id: 'child-tool' } : {}),
+      });
+      stream.emit(assistantText('receipt drained'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('receipt drained')), 'receipt forwarded');
+      const terminalsBeforeStop = events.filter(e => e.type === 'done').length;
+      await handle.abort();
+      await waitFor(() => events.filter(e => e.type === 'done').length > terminalsBeforeStop, 'stop terminal');
+      const discarded = events.flatMap(e => (e.data as { discardedSteerMessageUuids?: string[] })?.discardedSteerMessageUuids ?? []);
+      expect(discarded).toEqual(mode === 'batch' ? []
+        : ['sidechain', 'unrelated', 'untagged-new-turn', 'request-old-frame', 'request-only', 'request-sidechain', 'request-result', 'request-missing'].includes(mode) ? ['steer-a', 'steer-b'] : ['steer-b']);
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
   it('graceful stop cancels a Session send while Claude is still converting attachments', async () => {
     const { handle, stream, fakeQuery } = await startSessionWithStream();
     const session = wrapInSession(handle);
@@ -509,9 +570,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await session.close().catch(() => undefined);
   });
 
-  // 2026-10-24: Session.steer 在前台 result 后被 adapter 拒绝，手机消息永久排队。
-  // unit: 现有 Stop/continuation 用例未覆盖这个输入窗口；捕获真实 adapter 输入队列，
-  // 验证插话只提交一次、后台任务保留、最终只产生一个产品终态。
   it.each(['completed', 'stopped'] as const)('accepts a steer while awaiting a background task that later %s', async (status) => {
     const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, {
       autoCollect: false, capturePrompts: true,
@@ -532,7 +590,9 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => seen.some((event) => event.turnContinuationId !== undefined), 'awaiting background');
       await session.steer('reload the save without restarting');
       await waitFor(() => submitted.length === 2, 'steer accepted once');
-      expect(submitted[1]).toMatchObject({ message: { content: 'reload the save without restarting' } });
+      expect(submitted[1]).toMatchObject({ message: {
+        content: expect.stringMatching(/^reload the save without restarting\n\n---\n\(Steer note: This message arrived during the current turn\.[\s\S]*Do not silently omit either\.\)$/),
+      } });
       expect(handle.listBackgroundTasks?.().map((task) => task.taskId)).toEqual(['worker']);
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();
@@ -705,6 +765,8 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     try {
       const { handle, stream, events, fakeQuery } = await startSessionWithStream();
 
+      const cancelled = vi.fn();
+      handle.onTurnContinuationChange?.(cancelled);
       await handle.send({ type: 'user', content: 'spawn background work' });
       stream.emit(taskStarted('task-agent', 'local_agent'));
       await vi.advanceTimersByTimeAsync(0);
@@ -716,11 +778,9 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(taskEvents(events).length).toBeGreaterThanOrEqual(2);
 
-      // 宽限期内:claim 仍在按 task_notification 续跑契约等待,不得提前收口。
       expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('awaiting');
       expect(events.filter(isProductTerminal)).toHaveLength(0);
 
-      // 快进越过宽限窗口且无任何续跑活动:契约失守 → 取消 claim 并补合成终态。
       await vi.advanceTimersByTimeAsync(WAKE_CONTRACT_GRACE_MS + 1_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(events.filter(isProductTerminal).length).toBe(1);
@@ -729,12 +789,45 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
           (event) => event.type === 'done' && event.turnContinuationId === undefined,
         )?.data,
       ).toMatchObject({ reason: 'turn_continuation_cancelled' });
+      expect(cancelled).toHaveBeenCalledWith(continuationId, 'cancelled', 'wake_contract_unfulfilled');
       expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
       expect(handle.isTurnRunning?.()).toBe(false);
-      // 对账不是用户 Stop:不得触碰 stopTask / interrupt。
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
 
+      stream.end();
+      await handle.close().catch(() => undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains the cancellation cause until the queued parent boundary is acknowledged (#10547)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+      const changed = vi.fn();
+      handle.onTurnContinuationChange?.(changed);
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-agent', 'local_agent'));
+      stream.emit(turnResult('waiting'));
+      stream.emit(taskNotification('task-agent', 'completed'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(WAKE_CONTRACT_GRACE_MS);
+      const id = changed.mock.calls[0]?.[0] as number;
+      expect(id).toBeTypeOf('number');
+      expect(handle.beginTurnContinuationWait?.(id)).toBe('cancelled');
+      expect(handle.getTurnContinuationCancellationReason?.(id)).toBe('wake_contract_unfulfilled');
+      expect(handle.getTurnContinuationCancellationReason?.(id + 1)).toBeUndefined();
+      const iterator = handle.events()[Symbol.asyncIterator]();
+      for (;;) {
+        const item = await iterator.next();
+        if (item.done) throw new Error('missing parent boundary');
+        if (item.value.type === 'done' && item.value.turnContinuationId === id) break;
+      }
+      expect(handle.getTurnContinuationCancellationReason?.(id)).toBe('wake_contract_unfulfilled');
+      await iterator.next();
+      expect(handle.getTurnContinuationCancellationReason?.(id)).toBeUndefined();
       stream.end();
       await handle.close().catch(() => undefined);
     } finally {
@@ -758,7 +851,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('awaiting');
 
-      // 健康路径:续跑段在宽限期内激活,对账定时器随之解除。
       stream.emit(assistantText('automatic continuation started'));
       await vi.advanceTimersByTimeAsync(0);
       expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('active');
@@ -946,7 +1038,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     stream.emit(taskStarted('task-agent', 'local_agent'));
     await waitFor(() => taskEvents(events).length >= 2, 'agent task observed');
 
-    // 后续无 task_type 的补丁不能把已锁存的 wake 属性降级。
     stream.emit({
       type: 'system',
       subtype: 'task_updated',
@@ -1064,7 +1155,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     const continuationId = done?.turnContinuationId;
     expect(continuationId).toBeTypeOf('number');
 
-    // Host 尚未消费 done 时，provider 已经处理紧随其后的 completion。
     stream.emit(taskNotification('task-agent', 'completed'));
     await waitFor(() => taskEvents(events).length >= 2, 'task completion observed');
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('awaiting');
@@ -1134,8 +1224,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     await handle.abort();
     expect(fakeQuery.close).toHaveBeenCalledTimes(1);
-    // 下一条 send 的 rebuildCancelledContinuationQuery 会对已关闭 stale Query
-    // 再做一次幂等 close；这里锁定的是 send 之前立即发生的第一次 close。
     const closeCallsBeforeSend = fakeQuery.close.mock.calls.length;
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
     await waitFor(() => handle.isTurnRunning?.() === false, 'synthetic terminal acknowledged');
@@ -1251,9 +1339,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       const abortPromise = handle.abort();
       await waitFor(() => fakeQuery.interrupt.mock.calls.length === 1, 'interrupt dispatched');
 
-      // Provider confirmation is authoritative even while the idle interrupt
-      // control request is unresolved: all tracked wake tasks are stopped, so
-      // no automatic continuation or second provider done can still arrive.
       stream.emit(taskNotification('task-agent', 'stopped'));
       await waitFor(() => taskEvents(events).length >= 2, 'stopped notification observed');
       await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
@@ -1261,9 +1346,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
       expect(handle.listBackgroundTasks?.()).toEqual([]);
 
-      // The synthetic terminal installs the cancelled-query fence immediately,
-      // before interrupt settles. Buffered provider tail must not add content
-      // or a second product terminal.
       const eventCountBeforeOldTail = events.length;
       streams[0]?.emit(assistantText('late old-query assistant'));
       streams[0]?.emit(turnResult('late old-query result'));
@@ -1587,9 +1669,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(firstClaimId).toBeTypeOf('number');
     expect(handle.beginTurnContinuationWait?.(firstClaimId)).toBe('awaiting');
 
-    // 真实 SDK 顺序:父 result 后，后台 Agent 自己的 Bash/tool activity 会以
-    // parent_tool_use_id 非空的 sidechain assistant 先进入同一 Query。它不是
-    // task_notification 触发的顶层 continuation，不能把 claim 提前转 active。
     stream.emit({
       type: 'stream_event',
       parent_tool_use_id: 'toolu-background-agent',
@@ -1733,7 +1812,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     stream.emit(taskNotification('task-agent', 'completed'));
     await waitFor(() => taskEvents(events).length >= 2, 'task completion observed');
-    // No assistant/stream_event: the automatic wake turn ends immediately.
     stream.emit(turnResult(''));
     await waitFor(
       () => events.filter((event) => event.type === 'done').length >= 2,
@@ -1790,8 +1868,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     );
     const continuationId = pairedStatus.turnContinuationId;
     expect(continuationId).toBeTypeOf('number');
-    // The rejected done ledger was rolled back, while the yielded paired
-    // status still owns exactly one claim boundary until the next iterator ACK.
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('awaiting');
     expect(handle.isTurnRunning?.()).toBe(false);
 
@@ -1920,8 +1996,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.abort();
     expect(fakeQuery.stopTask).toHaveBeenCalledWith('task-agent');
     expect(fakeQuery.interrupt).toHaveBeenCalledTimes(1);
-    // The provider does not echo task_notification(stopped); the successful
-    // interrupt ACK still retires the locally tracked wake task.
     expect(handle.listBackgroundTasks?.()).toEqual([]);
 
     stream.emit(interruptedTurnResult());
@@ -1961,8 +2035,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.send({ type: 'user', content: 'ordinary foreground turn' });
     await handle.abort();
 
-    // Retiring a Query is only needed once Stop touched a wake task. Normal
-    // foreground cancellation stays on the provider's interrupt path.
     expect(fakeQuery.interrupt).toHaveBeenCalledTimes(1);
     expect(fakeQuery.close).not.toHaveBeenCalled();
     expect(fakeQueries).toHaveLength(1);
@@ -1980,7 +2052,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     await handle.send({ type: 'user', content: 'spawn background work' });
     stream.emit(taskStarted('task-1', 'local_agent'));
-    // tasks-panel 补丁:无 task_type,status pending → running,不得把 wake 降级。
     stream.emit({
       type: 'system',
       subtype: 'task_updated',
@@ -2008,9 +2079,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     fakeQuery.stopTask!.mockRejectedValueOnce(new Error('remote stop rejected'));
     await handle.abort();
 
-    // The interrupt ACK succeeds, so the old provider process is retired even
-    // though its stopTask RPC was rejected. A synthetic foreground terminal
-    // replaces the interrupted result that close() intentionally prevents.
     expect(fakeQuery.close).toHaveBeenCalledTimes(1);
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic foreground terminal observed');
     expect(events.filter(isProductTerminal)).toHaveLength(1);
@@ -2043,8 +2111,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     await handle.abort();
 
-    // A successful stopTask can still race an already queued SDK auto-continuation,
-    // so the provider Query must be replaced before another explicit user turn.
     expect(fakeQuery.stopTask).toHaveBeenCalledWith('task-stopped');
     expect(fakeQuery.close).toHaveBeenCalledTimes(1);
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic foreground terminal observed');
@@ -2085,8 +2151,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.send({ type: 'user', content: 'rebuild after mixed Stop' });
     expect(fakeQueries).toHaveLength(2);
 
-    // A late tail from the stopped generation must not become the replacement
-    // turn's terminal or leak the local_bash row into the rebuilt Query.
     streams[0]?.emit(interruptedTurnResult());
     streams[0]?.emit(taskNotification('task-bash', 'completed'));
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -2238,8 +2302,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     const abortPromise = handle.abort();
     await waitFor(() => fakeQuery.interrupt.mock.calls.length === 1, 'interrupt dispatched');
 
-    // The provider's natural success result wins before interrupt ACK. The
-    // later close must not synthesize a second product terminal.
     stream.emit(turnResult('natural completion'));
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'natural terminal observed');
     interrupt.resolve(undefined);
@@ -2262,7 +2324,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       output_file: '/tmp/claude-501/project/session/tasks/bash-1.output',
     });
     await waitFor(() => taskEvents(events).length >= 1, 'task_started observed');
-    // task_updated 补丁不带 output_file,不得冲掉已登记的路径。
     stream.emit(taskUpdatedRunning('bash-1'));
     await waitFor(() => taskEvents(events).length >= 2, 'task_updated observed');
     expect(handle.listBackgroundTasks?.()).toEqual([
@@ -2280,9 +2341,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.close().catch(() => undefined);
   });
 
-  // 规则:后台命令按启动它的命令写法分成「工作」与「长驻服务」,任务列表只把前者显示为运行中
-  // (docs/dev-rules/maker-core-and-agent-behavior.md「后台命令：工作与服务」)。task_started 只带
-  // 描述不带命令,种类必须从同一 tool_use 的 Bash 输入取,并随事件与快照一起下发。
   it('labels a background command as work or service from the Bash call that launched it', async () => {
     const { handle, stream, events } = await startSessionWithStream();
     const bashToolUse = (taskId: string, command: string): Record<string, unknown> => ({
@@ -2301,7 +2359,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     stream.emit(taskStarted('bash-tests', 'local_bash'));
     stream.emit(bashToolUse('bash-server', 'cd apps/web && pnpm dev'));
     stream.emit(taskStarted('bash-server', 'local_bash'));
-    // 没见过对应 Bash 调用的后台命令不标种类,下游按「工作」处理。
     stream.emit(taskStarted('bash-unknown', 'local_bash'));
     await waitFor(() => taskEvents(events).length >= 3, 'task_started observed');
 
@@ -2317,8 +2374,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await handle.close().catch(() => undefined);
   });
 
-  // 回退提交会关闭旧 Query,CLI 子进程连同它的后台命令一起终止。快照必须立刻反映这一点:宿主据此
-  // 刷新任务列表,否则已不存在的命令会让任务一直显示运行中,直到下一次发送才换 Query 清表。
   it('rewind commit closes the Query and drops its background commands from the snapshot', async () => {
     const { handle, stream, events, fakeQueries } = await startSessionWithStream();
 
@@ -2351,7 +2406,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     fakeQuery.stopTask!.mockRejectedValueOnce(new Error('task already finished'));
     await expect(handle.abort()).resolves.toBeUndefined();
     expect(fakeQuery.interrupt).toHaveBeenCalledTimes(1);
-    // fire-and-forget 的 rejection 被 catch 消化 —— 给微任务一拍确认无 unhandled。
     await new Promise((r) => setTimeout(r, 20));
     await waitFor(
       () =>
@@ -2366,8 +2420,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBeNull();
     expect(handle.isTurnRunning?.()).toBe(false);
 
-    // q.interrupt can resolve before the provider's cancelled tail drains.
-    // Neither an unknown late task nor model output may restart the turn.
     const eventCountAfterCancellation = events.length;
     stream.emit(taskStarted('task-late', 'local_agent'));
     stream.emit({
@@ -2387,8 +2439,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(handle.listBackgroundTasks?.()).toEqual([]);
     expect(handle.isTurnRunning?.()).toBe(false);
 
-    // The tombstone is scoped to the cancelled provider tail. A newly
-    // accepted user input clears it and runs normally.
     await handle.send({ type: 'user', content: 'start a new turn' });
     expect(handle.isTurnRunning?.()).toBe(true);
     stream.emit(turnResult('new turn finished'));
@@ -2426,10 +2476,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     failedStop.reject(new Error('task still running remotely'));
     await abortPromise;
 
-    // Stop now closes the Query as well as installing the cancellation fence.
-    // A rejected stopTask cannot continue in a closed provider process, so its
-    // local row is cleared instead of waiting for a notification that close()
-    // guarantees will never arrive.
     expect(handle.listBackgroundTasks?.()).toEqual([]);
 
     stream.emit(interruptedTurnResult());
@@ -2465,15 +2511,10 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     fakeQuery.stopTask!.mockRejectedValueOnce(new Error('remote stop rejected'));
     await handle.abort();
-    // Stop ACK retires this Query immediately; the synthetic terminal settles
-    // the foreground turn while the old provider tail is discarded.
     stream.emit(turnResult('natural completion raced with stop'));
     await waitFor(() => events.filter(isProductTerminal).length === 1, 'foreground stop terminal observed');
     await waitFor(() => handle.isTurnRunning?.() === false, 'foreground stop settled');
 
-    // Terminal task notifications still pass through the retired-query path
-    // and clear local task accounting; only the automatic continuation tail is
-    // discarded.
     stream.emit(taskNotification('task-unconfirmed', 'completed'));
     await waitFor(
       () => taskEvents(events).some((event) =>
@@ -2590,7 +2631,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     await handle.stopBackgroundTask!('task-bash');
 
-    // 精确停单个任务:只停被点名的 bash,不碰其他任务、不 interrupt 当前 turn。
     expect(fakeQuery.stopTask!.mock.calls.map((c) => c[0])).toEqual(['task-bash']);
     expect(fakeQuery.interrupt).not.toHaveBeenCalled();
 
@@ -2623,7 +2663,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     );
     expect(handle.isTurnRunning?.()).toBe(false);
 
-    // A late provider echo is idempotent and must not append another terminal.
     stream.emit(taskNotification('task-agent', 'stopped'));
     await waitFor(() => taskEvents(events).length >= 2, 'late stopped notification observed');
     expect(
@@ -2679,7 +2718,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(cancellationDone.turnContinuationId).toBeUndefined();
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // Asking for the next item acknowledges the yielded terminal boundary.
     const drain = iterator.next();
     await waitFor(() => handle.isTurnRunning?.() === false, 'cancellation done consumed');
     stream.end();
@@ -2719,8 +2757,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(fakeQuery.interrupt).toHaveBeenCalledTimes(1);
     expect(handle.isTurnRunning?.()).toBe(true);
 
-    // interrupt ACK 已返回、synthetic terminal 已排队但尚未被消费；provider
-    // 的迟到尾巴不能越过 tombstone 再追加一个真实终态。
     stream.emit(assistantText('late provider assistant after interrupt ACK'));
     stream.emit(turnResult('late provider result after interrupt ACK'));
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -2735,7 +2771,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     expect(handle.isTurnRunning?.()).toBe(true);
     expect(seen.filter(isProductTerminal)).toHaveLength(1);
 
-    // Asking for the next item acknowledges the yielded terminal boundary.
     const drain = iterator.next();
     await waitFor(() => handle.isTurnRunning?.() === false, 'cancellation done consumed');
     expect(handle.beginTurnContinuationWait?.(foregroundDone.turnContinuationId)).toBeNull();
@@ -2797,9 +2832,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-1');
     await handle.send({ type: 'user', content: 'send after rewind' });
-    // Cancellation Stop closed query 0. Direct commit first installs query 1
-    // solely to access rewindFiles, then closes it and the normal rewind send
-    // installs query 2 at the checkpoint; three Query objects are intentional.
     expect(fakeQueries).toHaveLength(3);
     expect(fakeQueries[1]?.close).toHaveBeenCalledTimes(1);
     expect(fakeQueries[2]?.close).not.toHaveBeenCalled();
@@ -3115,8 +3147,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     streams[2]?.emit(turnResult('retry compact complete'));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // 初始 Stop synthetic + bridge Stop synthetic 已各自产生一个产品终态；
-    // retry 的 compact result 仍被 bridge 语义 suppress。
     expect(events.filter(isProductTerminal)).toHaveLength(2);
     streams[2]?.emit(turnResult('retry user complete'));
     await waitFor(() => events.filter(isProductTerminal).length === 3, 'retry terminal observed');
@@ -3285,7 +3315,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     stream.emit(taskNotification('task-1', 'completed'));
     await waitFor(() => taskEvents(events).length >= 2, 'task terminal event observed');
 
-    // 已终态与从未存在的任务都静默成功(UI 点击与 task_notification 天然竞态)。
     await expect(handle.stopBackgroundTask!('task-1')).resolves.toBeUndefined();
     await expect(handle.stopBackgroundTask!('task-unknown')).resolves.toBeUndefined();
     expect(fakeQuery.stopTask).not.toHaveBeenCalled();
@@ -3301,7 +3330,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     stream.emit(taskStarted('task-1', 'local_bash'));
     await waitFor(() => taskEvents(events).length >= 1, 'task_started observed');
 
-    // 不支持时明确失败,按钮不能假装成功(与 abort 的降级容忍语义不同)。
     await expect(handle.stopBackgroundTask!('task-1')).rejects.toThrow(/not supported/);
 
     stream.end();
@@ -3325,7 +3353,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
   it('keeps turnInFlight true during interrupt, clears after (P1-A fix)', async () => {
     const { handle, stream, fakeQuery } = await startSessionWithStream();
 
-    // 模拟 SDK 在 retry backoff 中不立即响应 interrupt(如全池冷却 503)。
     let interruptResolved = false;
     fakeQuery.interrupt.mockImplementation(async () => {
       // real-wait: keep interrupt pending to assert the in-flight guard.
@@ -3339,16 +3366,12 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     const abortPromise = handle.abort();
 
-    // P1-A 修复：turnInFlight 在 interrupt 返回前保持 true，
-    // 防止并发 send 漏进旧 q 的 inputQueue 后被 clear() 抹掉。
     await new Promise((r) => setTimeout(r, 10));
     expect(handle.isTurnRunning?.()).toBe(true);
     expect(interruptResolved).toBe(false);
 
     await abortPromise;
-    // interrupt 已 await(带 5s 超时)，200ms 延迟应已过。
     expect(interruptResolved).toBe(true);
-    // interrupt 成功且无后台任务需清理时，turnInFlight 已被显式清除。
     expect(handle.isTurnRunning?.()).toBe(false);
     expect(fakeQuery.interrupt).toHaveBeenCalled();
 
@@ -3361,7 +3384,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     try {
       const { handle, stream, fakeQuery } = await startSessionWithStream();
 
-      // interrupt 永远不响应(simulate hung SDK in retry backoff)。
       fakeQuery.interrupt.mockImplementation(() => new Promise(() => {}));
 
       await handle.send({ type: 'user', content: 'test' });
@@ -3370,11 +3392,9 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
       const abortPromise = handle.abort();
 
-      // P1-A 修复：turnInFlight 在 interrupt 返回前保持 true。
       await vi.advanceTimersByTimeAsync(10);
       expect(handle.isTurnRunning?.()).toBe(true);
 
-      // 快进到 5s 超时。超时后 query 被标记为 cancelled + turnInFlight 清除。
       await vi.advanceTimersByTimeAsync(6_000);
       expect(handle.isTurnRunning?.()).toBe(false);
 
@@ -3399,4 +3419,352 @@ it('applies an explicit model window to Claude runtime and compression accountin
   expect(JSON.parse(query.options.env.XDT_MAKER_MODEL_CONTEXT_WINDOWS)).toMatchObject({ 'claude-opus-4-6[1m]': 600_000 });
   expect(query.options.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('600000');
   await handle.close();
+});
+
+describe('completed Bash runtime retention', () => {
+  it('bounds Bash retention if rejected Stop leaves no provider terminal', async () => {
+    const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream();
+    const interrupt = createDeferred<void>();
+    let now = 100;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      await handle.send({ type: 'user', content: 'background command' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 1, 'Bash started');
+      fakeQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
+      const stop = handle.abort();
+      await waitFor(() => fakeQuery.interrupt.mock.calls.length === 1, 'Stop requested');
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'Bash completed');
+      interrupt.reject(new Error('control rejected'));
+      await stop;
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      now += WAKE_CONTRACT_GRACE_MS;
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      await handle.send({ type: 'user', content: 'new user turn after expired retention' });
+      stream.emit(assistantText('new user answer'));
+      stream.emit(turnResult('done'));
+      await waitFor(() => events.some((e) => e.type === 'done'), 'new user turn completed');
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+    } finally { vi.restoreAllMocks(); stream.end(); await handle.close(); await collected; }
+  });
+
+  it.each(['foreground', 'native follow-up', 'user send'] as const)('starts Bash startup grace after a long %s settles', async (segment) => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    let now = 100;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      await handle.send({ type: 'user', content: 'two background commands' });
+      if (segment === 'native follow-up') stream.emit(taskStarted('a', 'local_bash'));
+      stream.emit(taskStarted('b', 'local_bash'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === (segment === 'native follow-up' ? 2 : 1), 'tasks started');
+      if (segment !== 'foreground') {
+        stream.emit(turnResult('waiting'));
+        await waitFor(() => events.some((e) => e.type === 'done'), 'foreground done');
+      }
+      if (segment === 'native follow-up') {
+        stream.emit(taskNotification('a', 'completed'));
+        stream.emit(assistantText('first native follow-up'));
+        await waitFor(() => handle.isTurnRunning?.() === true, 'native segment started');
+      }
+      stream.emit(taskNotification('b', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'all Bash tasks completed');
+      if (segment === 'user send') await handle.send({ type: 'user', content: 'new input before native follow-up' });
+      now += WAKE_CONTRACT_GRACE_MS + 1;
+      const doneCount = events.filter((e) => e.type === 'done').length;
+      stream.emit(turnResult('long segment done'));
+      await waitFor(() => events.filter((e) => e.type === 'done').length === doneCount + 1, 'long segment settled');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      now += WAKE_CONTRACT_GRACE_MS - 1;
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      if (segment !== 'native follow-up') {
+        now += 1;
+        expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      } else {
+        stream.emit(assistantText('queued Bash follow-up'));
+        stream.emit(turnResult('queued follow-up done'));
+        await waitFor(() => events.filter((e) => e.type === 'done').length === doneCount + 2, 'queued follow-up delivered');
+        expect(events.some((e) => e.type === 'text' && JSON.stringify(e.data).includes('queued Bash follow-up'))).toBe(true);
+        expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      }
+    } finally { vi.restoreAllMocks(); stream.end(); await handle.close(); await collected; }
+  });
+
+  it.each(['hard', 'graceful'] as const)('retains a Bash completion arriving before rejected %s Stop', async (mode) => {
+    const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream();
+    const interrupt = createDeferred<void>();
+    try {
+      await handle.send({ type: 'user', content: 'background command' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 1, 'Bash started');
+      fakeQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
+      const stop = mode === 'hard' ? handle.abort() : handle.requestGracefulStop!();
+      await waitFor(() => fakeQuery.interrupt.mock.calls.length === 1, 'Stop requested');
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'Bash completed before control response');
+      interrupt.reject(new Error('control rejected'));
+      if (mode === 'hard') await stop;
+      else await expect(stop).rejects.toThrow('control rejected');
+      stream.emit(turnResult('foreground settled after rejected Stop'));
+      await waitFor(() => events.some((e) => e.type === 'done'), 'foreground terminal');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      stream.emit(assistantText('follow-up after rejected Stop'));
+      stream.emit(turnResult('done'));
+      await waitFor(() => events.filter((e) => e.type === 'done').length === 2, 'follow-up delivered');
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+    } finally { stream.end(); await handle.close(); await collected; }
+  });
+
+  it.each(['completed', 'failed'] as const)('keeps the runtime through %s notification until native follow-up', async (status) => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'bash-retention', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const seen: AgentEvent[] = [];
+    session.onEvent(e => { seen.push(e); });
+    try {
+      await session.send('background work');
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => seen.some(e => e.type === 'done'), 'foreground completed');
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.countPendingWakeContinuations()).toBe(0);
+      stream.emit(taskNotification('bash', status));
+      await waitFor(() => session.listBackgroundTasks().length === 0, 'Bash finished');
+      expect(session.countPendingWakeContinuations()).toBeGreaterThan(0);
+      expect(await session.closeIfIdle()).toBe(false);
+      stream.emit(assistantText('native follow-up'));
+      stream.emit(turnResult('checked'));
+      await waitFor(() => seen.filter(e => e.type === 'done').length === 2, 'follow-up completed');
+      expect(seen.some(e => e.type === 'text' && JSON.stringify(e.data).includes('native follow-up'))).toBe(true);
+      expect(session.countPendingWakeContinuations()).toBe(0);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('retains a burst follow-up until its queued terminal reaches the consumer', async () => {
+    const { handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const reader = handle.events()[Symbol.asyncIterator]();
+    try {
+      await handle.send({ type: 'user', content: 'background work' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      while ((await reader.next()).value?.type !== 'done') { }
+      stream.emit(taskNotification('bash', 'completed'));
+      stream.emit(assistantText('burst follow-up'));
+      stream.emit(turnResult('checked'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      const seen: AgentEvent[] = [];
+      for (;;) {
+        const next = await reader.next();
+        if (next.done) throw new Error('native stream ended before follow-up');
+        seen.push(next.value);
+        if (next.value.type === 'done') break;
+      }
+      expect(seen.some(e => e.type === 'text' && JSON.stringify(e.data).includes('burst follow-up'))).toBe(true);
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+    } finally { stream.end(); await handle.close(); await reader.return?.(); }
+  });
+
+  it('retains a later Bash notification across an active follow-up and ignores sidechain activity', async () => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'two background commands' });
+      stream.emit(taskStarted('a', 'local_bash'));
+      stream.emit(taskStarted('b', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some(e => e.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('b', 'completed'));
+      stream.emit(assistantText('child activity', 'unrelated-child'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 1, 'first completion');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      stream.emit(assistantText('first native follow-up'));
+      await waitFor(() => handle.isTurnRunning?.() === true, 'native segment started');
+      stream.emit(taskNotification('a', 'failed'));
+      stream.emit(turnResult('first check'));
+      await waitFor(() => events.filter(e => e.type === 'done').length === 2, 'first check done');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      stream.emit(turnResult('result-only second follow-up'));
+      await waitFor(() => events.filter(e => e.type === 'done').length === 3, 'second check done');
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+    } finally { stream.end(); await handle.close(); await collected; }
+  });
+
+  it('allows a new send in the completion gap and releases retention on Stop and the next turn', async () => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'background command' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some(e => e.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'Bash finished');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      await handle.send({ type: 'user', content: 'new user input' });
+      expect(handle.isTurnRunning?.()).toBe(true);
+      stream.emit(assistantText('user reply'));
+      stream.emit(turnResult('user reply done'));
+      await waitFor(() => events.filter(e => e.type === 'done').length === 2, 'user send succeeded');
+      await handle.abort();
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      await handle.send({ type: 'user', content: 'continue after Stop' });
+      stream.emit(assistantText('new turn after Stop'));
+      stream.emit(turnResult('done'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('new turn after Stop')), 'next send succeeded');
+    } finally { stream.end(); await handle.close(); await collected; }
+  });
+
+  it('bounds missing follow-up without extending the deadline on duplicate notifications', async () => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    let now = 100;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      await handle.send({ type: 'user', content: 'background work' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some(e => e.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'Bash finished');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      now += WAKE_CONTRACT_GRACE_MS - 1;
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => events.filter(e => e.type === 'agent_task_update' && (e.data as { status?: string }).status === 'completed').length === 2, 'duplicate consumed');
+      now += 1;
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(handle.isTurnRunning?.()).toBe(false);
+    } finally { vi.restoreAllMocks(); stream.end(); await handle.close(); await collected; }
+  });
+
+  it('releases active Bash retention after a confirmed Stop even without a provider terminal', async () => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    let now = 100;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      await handle.send({ type: 'user', content: 'background work' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some(e => e.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('bash', 'completed'));
+      stream.emit(assistantText('native follow-up'));
+      await waitFor(() => handle.isTurnRunning?.() === true, 'native follow-up started');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      await handle.abort();
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      now += WAKE_CONTRACT_GRACE_MS + 1;
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      await handle.send({ type: 'user', content: 'new request after Stop' });
+      stream.emit(assistantText('new answer'));
+      stream.emit(turnResult('done'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('new answer')), 'next send delivered');
+    } finally { vi.restoreAllMocks(); stream.end(); await handle.close(); await collected; }
+  });
+
+  it.each(['native continuation', 'new user send'] as const)('settles only pre-Stop Bash retention when ACK races %s', async (race) => {
+    const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream();
+    const interrupt = createDeferred<void>();
+    try {
+      await handle.send({ type: 'user', content: 'background work' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some((event) => event.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'Bash completed');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+
+      fakeQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
+      const stop = handle.abort();
+      await waitFor(() => fakeQuery.interrupt.mock.calls.length === 1, 'Stop interrupt dispatched');
+
+      if (race === 'new user send') {
+        await handle.send({ type: 'user', content: 'new request before Stop ACK' });
+      }
+      stream.emit(assistantText('late provider activity before Stop ACK'));
+      await waitFor(() => events.some((event) => event.type === 'text' && JSON.stringify(event.data).includes('late provider activity before Stop ACK')), 'provider activity processed during Stop');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+
+      interrupt.resolve(undefined);
+      await stop;
+      if (race === 'native continuation') expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      else expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await handle.send({ type: 'user', content: 'new request after raced Stop' });
+      stream.emit(assistantText('fresh answer after raced Stop'));
+      stream.emit(turnResult('done'));
+      await waitFor(() => events.some((event) => event.type === 'text' && JSON.stringify(event.data).includes('fresh answer after raced Stop')), 'next send delivered');
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it.each(['no-active-turn', 'interrupt-rejected', 'hard-stop-rejected'] as const)('keeps unconfirmed Bash follow-up when Stop is %s', async (failure) => {
+    const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'background work' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some(e => e.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('bash', 'completed'));
+      await waitFor(() => handle.listBackgroundTasks?.().length === 0, 'Bash completed');
+      if (failure === 'interrupt-rejected') {
+        await handle.send({ type: 'user', content: 'ordinary next request' });
+        fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'));
+      }
+      if (failure === 'hard-stop-rejected') {
+        fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'));
+        await handle.abort();
+      } else {
+        await expect(handle.requestGracefulStop?.()).rejects.toThrow(failure === 'no-active-turn' ? 'No active Claude turn' : 'control rejected');
+      }
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      stream.emit(assistantText('native follow-up remains'));
+      stream.emit(turnResult('done'));
+      await waitFor(() => events.some(e => e.type === 'text' && JSON.stringify(e.data).includes('native follow-up remains')), 'follow-up delivered');
+    } finally { stream.end(); await handle.close(); await collected; }
+  });
+
+
+  it('releases active Bash retention when the native follow-up ends with empty-response error', async () => {
+    const { handle, stream, events, collected } = await startSessionWithStream();
+    try {
+      await handle.send({ type: 'user', content: 'background work' });
+      stream.emit(taskStarted('bash', 'local_bash'));
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => events.some(e => e.type === 'done'), 'foreground done');
+      stream.emit(taskNotification('bash', 'completed'));
+      stream.emit(assistantText('native follow-up'));
+      await waitFor(() => handle.isTurnRunning?.() === true, 'native follow-up started');
+      expect(handle.countPendingWakeContinuations?.()).toBeGreaterThan(0);
+      stream.emit({
+        type: 'result', subtype: 'error', is_error: true, result: '',
+        total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 },
+      });
+      await waitFor(() => events.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal === true), 'empty-response error');
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(handle.isTurnRunning?.()).toBe(false);
+    } finally { stream.end(); await handle.close(); await collected; }
+  });
+
+  it('keeps the output file of an ended background command readable until the session closes', async () => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'bash-ended-output', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    session.onEvent(() => {});
+    try {
+      await session.send('background work');
+      stream.emit({ ...taskStarted('bash', 'local_bash'), output_file: '/tmp/claude/tasks/bash.output' });
+      await waitFor(() => session.listBackgroundTasks().length === 1, 'Bash started');
+      expect(session.findBackgroundTaskOutputFile('bash')).toBe('/tmp/claude/tasks/bash.output');
+      stream.emit(taskNotification('bash', 'failed'));
+      await waitFor(() => session.listBackgroundTasks().length === 0, 'Bash finished');
+      expect(session.findBackgroundTaskOutputFile('bash')).toBe('/tmp/claude/tasks/bash.output');
+      expect(session.findBackgroundTaskOutputFile('unknown')).toBeUndefined();
+    } finally { stream.end(); await session.close(); }
+    expect(session.findBackgroundTaskOutputFile('bash')).toBeUndefined();
+  });
+
 });

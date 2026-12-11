@@ -1,17 +1,3 @@
-/**
- * agentDeviceModelMemory.test.ts
- * ---------------------------------------------------------------------------
- * 回归 state/agentDeviceModelMemory.ts(远程 Agent 的每模型档位记忆)的核心约定:
- *   1. set/get 往返 + localStorage 持久化(模拟 app 重启后恢复)
- *   2. 按电脑 / Agent / 供应商 / 模型隔离,不串到别处
- *   3. 删键 = 跟随默认;空槽不留在存储里
- *   4. 按 dataOwnerId 分区,账号之间不继承
- *   5. 读写器引用稳定;快照深拷贝
- *   6. 损坏的 localStorage 静默回退空表
- *
- * 项目 vitest env=node,无 window。沿用 providerModelMemory.test.ts 的最小 localStorage stub。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 class MemLocalStorage {
@@ -56,7 +42,7 @@ describe('agentDeviceModelMemory', () => {
     before.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'xhigh');
     before.setAgentDeviceModelFast('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', true);
 
-    vi.resetModules(); // 模拟重启:进程内缓存清空,只剩 localStorage
+    vi.resetModules();
     const after = await loadModule();
     expect(after.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBe(
       'xhigh',
@@ -149,5 +135,73 @@ describe('agentDeviceModelMemory', () => {
     expect(m.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBeUndefined();
     m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
     expect(m.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBe('high');
+  });
+
+  it('delivers the newly written effort to synchronous subscribers immediately', async () => {
+    const m = await loadModule();
+    m.setAgentDeviceModelMemoryOwner('owner-1');
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'medium');
+
+    const seenInCallback: Array<string | undefined> = [];
+    const off = m.subscribeAgentDeviceModelMemory(() => {
+      const snap = m.snapshotAllAgentDeviceModelMemoryForOwner('owner-1');
+      seenInCallback.push(snap?.['dev-a']?.['claude-code:anthropic']?.effortByModel['claude-opus-5']);
+    });
+
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
+    expect(seenInCallback).toEqual(['high']);
+
+    const spy = vi.spyOn(memStorage, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'max');
+    expect(seenInCallback).toEqual(['high', 'max']);
+    spy.mockRestore();
+    off();
+  });
+
+  it('replays an unpersisted effort delete when a subsequent Fast write succeeds', async () => {
+    const m = await loadModule();
+    m.setAgentDeviceModelMemoryOwner('owner-1');
+    m.setAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', 'high');
+
+    const snapshots: Array<{ effort: string | undefined; fast: boolean | 'ultrafast' | undefined }> = [];
+    const off = m.subscribeAgentDeviceModelMemory(() => {
+      const slot = m.snapshotAllAgentDeviceModelMemoryForOwner('owner-1')?.['dev-a']?.['claude-code:anthropic'];
+      snapshots.push({
+        effort: slot?.effortByModel['claude-opus-5'],
+        fast: slot?.fastByModel['claude-opus-5'],
+      });
+    });
+
+    const spy = vi.spyOn(memStorage, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota exceeded');
+    });
+    m.clearAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5');
+    expect(snapshots).toEqual([{ effort: undefined, fast: undefined }]);
+
+    spy.mockRestore();
+    m.setAgentDeviceModelFast('dev-a', 'claude-code', 'anthropic', 'claude-opus-5', true);
+    expect(snapshots).toEqual([
+      { effort: undefined, fast: undefined },
+      { effort: undefined, fast: true },
+    ]);
+    expect(JSON.parse(memStorage.getItem(`${m.__STORAGE_KEY}:owner-1`) ?? '{}')).toEqual({
+      'dev-a': {
+        'claude-code:anthropic': {
+          effortByModel: {},
+          fastByModel: { 'claude-opus-5': true },
+          thinkingByModel: {},
+        },
+      },
+    });
+
+    // reset-modules: 模拟重启清空内存缓存与待重放队列，验证合并后的最终落盘状态。
+    vi.resetModules();
+    const reloaded = await loadModule();
+    reloaded.setAgentDeviceModelMemoryOwner('owner-1');
+    expect(reloaded.getAgentDeviceModelEffort('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBeUndefined();
+    expect(reloaded.getAgentDeviceModelFast('dev-a', 'claude-code', 'anthropic', 'claude-opus-5')).toBe(true);
+    off();
   });
 });

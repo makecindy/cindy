@@ -4,10 +4,15 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', async (importOriginal) => ({
-  ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', async (importOriginal) => {
+  const { default: locale } = await import('@/i18n/locales/en/common.json');
+  return {
+    ...await importOriginal<typeof import('react-i18next')>(),
+    useTranslation: () => ({ t: (key: string) => key === 'settings.devices.apps.cindy'
+      ? locale.settings.devices.apps.cindy : key === 'settings.devices.apps.cindyFriend'
+        ? locale.settings.devices.apps.cindyFriend : key }),
+  };
+});
 
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
@@ -15,8 +20,12 @@ import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
 describe('MyDevicesPanel rename guards', () => {
   afterEach(cleanup);
 
-  it('does not write a manual name when rename is confirmed without changes', () => {
+  it.each([
+    device('self', 'Studio Mac', true),
+    { ...device('self', 'self', true), selfName: 'Studio Mac' },
+  ])('does not write a manual name when confirming the displayed name for $name', (self) => {
     const s = settings();
+    s.devices = [self];
     render(createElement(MyDevicesPanel, { s, variant: 'self' }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.devices.rename' }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.devices.renameConfirm' }));
@@ -26,6 +35,23 @@ describe('MyDevicesPanel rename guards', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Renamed Mac' } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.devices.renameConfirm' }));
     expect(s.rename).toHaveBeenCalledExactlyOnceWith('self', 'Renamed Mac');
+  });
+});
+
+describe('MyDevicesPanel removed device', () => {
+  afterEach(cleanup);
+
+  it('offers Rejoin only for a rejoinable removal and disables it while rejoining', () => {
+    const s = { ...settings(), linkStatus: 'stopped', connectionIssue: { kind: 'device-removed', at: 1, rejoinable: true } } as DeviceLinkSettings;
+    const { rerender } = render(createElement(MyDevicesPanel, { s, variant: 'self' }));
+    expect(screen.getByText('settings.devices.rejoin.hint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.devices.rejoin.action' }));
+    expect(s.rejoin).toHaveBeenCalledOnce();
+    rerender(createElement(MyDevicesPanel, { s: { ...s, rejoining: true }, variant: 'self' }));
+    expect((screen.getByRole('button', { name: 'settings.devices.rejoin.action' }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(createElement(MyDevicesPanel, { s: { ...s, connectionIssue: { kind: 'device-removed', at: 1 } }, variant: 'self' }));
+    expect(screen.getByText('settings.devices.connectionIssue.device-removed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.devices.rejoin.action' })).toBeNull();
   });
 });
 
@@ -54,6 +80,8 @@ describe('MyDevicesPanel device identity', () => {
       { ...device('release-device', 'Mac Studio'), appVersion: '0.1.75' },
       { ...device('dev-dev-0123456789abcdef0123456789abcdef', 'Mac Studio'), appVersion: '0.1.76-beta.2' },
       { ...device('legacy', 'iPhone'), appVersion: null },
+      { ...device('foreign-0001', 'Friend Mac'), platform: 'darwin', app: 'cindy-friend' },
+      { ...device('foreign-0002', 'Other Mac'), platform: 'darwin', app: 'future-app' },
     ];
     render(createElement(MyDevicesPanel, { s }));
 
@@ -61,17 +89,19 @@ describe('MyDevicesPanel device identity', () => {
       const row = document.querySelector(`[data-device-id="${d.deviceId}"]`);
       expect(row?.textContent).not.toContain(d.deviceId);
       if (!d.isSelf && d.name === 'Mac Studio') expect(row?.textContent).toMatch(/Mac Studio \(\d\)/);
-      if (d.appVersion) expect(row?.textContent).toContain(`Cindy ${d.appVersion}`);
+      const appName = d.app === 'cindy-friend' ? 'Cindy Friend' : d.app ?? 'Cindy';
+      if (d.appVersion) expect(row?.textContent).toContain(`${appName} ${d.appVersion}`);
       else {
         expect(row?.textContent).not.toContain('Cindy null');
         expect(row?.textContent).not.toContain('Cindy undefined');
       }
+      if (d.app) expect(row?.textContent).not.toContain('settings.remoteControl.myDevices.iCan');
     }
+    expect(document.querySelector('[data-device-id="foreign-0001"]')?.textContent).toContain('Cindy Friend · Friend Mac');
+    expect(document.querySelector('[data-device-id="foreign-0002"]')?.textContent).toContain('future-app · Other Mac');
   });
 });
 
-// 统一授权 B 方案把两个 Switch 换成「我可以 / 它可以」胶囊;点击必须仍走原来的
-// setDeviceControlEnabled / revoke / restore,禁用与隐藏条件不变。
 describe('MyDevicesPanel access pills', () => {
   afterEach(cleanup);
 
@@ -85,7 +115,6 @@ describe('MyDevicesPanel access pills', () => {
       device('phone-1', 'iPhone'),
     ];
     s.revokedControllers = ['phone-1'];
-    // settings() 里各操作共用一个 noop,这里拆开才能分辨调用的是哪个。
     s.setDeviceControlEnabled = vi.fn(async () => undefined);
     s.revoke = vi.fn(async () => undefined);
     s.restore = vi.fn(async () => undefined);
@@ -107,10 +136,8 @@ describe('MyDevicesPanel access pills', () => {
     fireEvent.click(phoneInbound);
     expect(s.restore).toHaveBeenCalledExactlyOnceWith('phone-1');
 
-    // 手机不可被控:只有「它可以」行。
     expect(phoneRow.queryByText('settings.remoteControl.myDevices.iCan')).toBeNull();
 
-    // 本机总开关关:「控制本机」置灰并说明原因。
     rerender(createElement(MyDevicesPanel, { s: { ...s, enabled: false }, variant: 'others' }));
     for (const b of screen.getAllByRole('button', { name: 'settings.remoteControl.myDevices.allowInboundAria' })) {
       expect((b as HTMLButtonElement).disabled).toBe(true);
@@ -140,6 +167,8 @@ function settings(): DeviceLinkSettings {
     revoke: noop,
     restore: noop,
     setDeviceControlEnabled: noop,
+    rejoining: false,
+    rejoin: vi.fn(async () => undefined),
   } as unknown as DeviceLinkSettings;
 }
 
@@ -162,15 +191,12 @@ describe('MyDevicesPanel device focus deep link', () => {
 
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-device-id="${id}"]`);
   const flushFrames = async () => {
-    // 两帧:排在设置页 section 深链滚动之后。
     await act(async () => {
       vi.advanceTimersToNextFrame();
       vi.advanceTimersToNextFrame();
     });
   };
 
-  // 用户反馈 2026-11-12:设备定位保留滚动,移除借用搜索样式的黄色高亮。
-  // 生产入口 MyDevicesPanel;最小输入为一条设备深链。沿用 unit 的目标行与重复定位覆盖。
   it('scrolls the focused device into view', async () => {
     render(
       createElement(MyDevicesPanel, {

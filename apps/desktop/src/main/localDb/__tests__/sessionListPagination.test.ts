@@ -2,19 +2,17 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import { expect, it } from 'vitest';
-import { sessions, messages, taskTags, sessionTaskTags, botSessionLinks, botProfiles } from '../schema';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
 import { selectSessionListRows, selectOrdinarySessionListRows, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
 import type { DbClient } from '../client/DbClient';
 
-// Unit: actual list SQL and mapper; imported tasks end with an empty, display-only marker row.
 it.each([
   { stored: null, storedRole: null, role: 'assistant', content: JSON.stringify('last real reply'), preview: 'last real reply' },
-  // An earlier backfill stored '' with the marker's role; the task may really end on a user message.
   { stored: '', storedRole: 'assistant', role: 'user', content: JSON.stringify({ text: 'last question' }), preview: 'last question' },
 ])('previews the last real message of an imported task (stored=$stored)', async ({ stored, storedRole, role, content, preview }) => {
   const sqlite = new Database(':memory:');
   try {
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, botSessionLinks]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, pluginTaskRequests]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -35,8 +33,7 @@ it.each([
 it('pages the actual list query across tied timestamps without skipping or repeating rows', async () => {
   const sqlite = new Database(':memory:');
   try {
-    // Derive columns from production schema; no account DB or migrations are touched.
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, botSessionLinks, botProfiles]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(
         `CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
           .map((column) => `"${column.name}" ${column.getSQLType()}`)
@@ -52,6 +49,24 @@ it('pages the actual list query across tied timestamps without skipping or repea
     insert.run('active', 'active', 200, 'active');
     insert.run('deleted', 'deleted', 200, 'deleted');
     sqlite.prepare('UPDATE sessions SET last_activity_at=? WHERE id=?').run(900, 's0506');
+    sqlite.exec(`UPDATE sessions SET orca_role='worker' WHERE id='active';
+      INSERT INTO orca_teams(id,lead_session_id,status) VALUES ('team','lead','active');
+      INSERT INTO orca_workers(session_id,team_id) VALUES ('active','team');`);
+    for (const table of [schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec(`UPDATE sessions SET source='scheduler' WHERE id IN ('s0506','s0505');
+      INSERT INTO schedules(id,name,source) VALUES ('weekly','Weekly','user'),('private','Weekly','bot');
+      INSERT INTO schedule_runs(id,schedule_id,session_id) VALUES ('latest','weekly','s0506'),('hidden','private','s0505');
+      INSERT INTO schedule_session_latest_runs(session_id,run_id) VALUES ('s0506','latest'),('s0505','hidden');`);
+    const page = await selectOrdinarySessionListRows(db, { cap: 2, statusFilter: 'archived' });
+    expect(page.map(row => projectSessionReadResult(flattenSessionReadRow(row)))).toMatchObject([
+      { id: 's0506', archivedSchedule: { id: 'weekly', name: 'Weekly' } },
+      { id: 's0505', archivedSchedule: null },
+    ]);
+    const [workerRow] = await selectOrdinarySessionListRows(db, { cap: 1, statusFilter: 'active' });
+    expect(projectSessionReadResult(flattenSessionReadRow(workerRow)).orcaLeadSessionId).toBe('lead');
     const first = await selectSessionListRows(db, eq(sessions.status, 'archived'), 1);
     expect(first[0].session.lastActivityAt).toBe(900);
     const ids: string[] = [];
@@ -76,11 +91,10 @@ it('pages the actual list query across tied timestamps without skipping or repea
   }
 });
 
-// Unit: actual list SQL and attribution projection, including previously hidden existing lanes.
-it('lists linked teammate routine/channel tasks, keeping private lanes and hidden owners out', async () => {
+it('lists existing group lanes in their companion project including private digests without moving execution', async () => {
   const sqlite = new Database(':memory:');
   try {
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, botSessionLinks, botProfiles]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -90,9 +104,14 @@ it('lists linked teammate routine/channel tasks, keeping private lanes and hidde
     for (const role of ['routine', 'channel', 'canonical', 'group', 'thread']) {
       insert.run(role, 'bot', role === 'routine' ? 'archived' : 'active');
       link.run('owner', role, role, role === 'channel' ? 'im:feishu:chat'
-        // 「每次新建任务」的例行任务专线在规则 id 后追加 `:<uuid>`。
         : role === 'routine' ? 'routine:daily-1:3f2b8c1e-9a4d-4e7f-8b6a-1c2d3e4f5a6b' : null);
     }
+    sqlite.exec("UPDATE sessions SET working_dir='/buddy/workspace', workspace_kind='project' WHERE id='canonical'; UPDATE sessions SET working_dir='/group/repository', project_dir='/group/repository', workspace_kind='project' WHERE id='group'");
+    for (const [id, route] of [['group-thread', 'group:g:thread:root'], ['group-plan', 'group:g:plan:p'], ['group-digest', 'group:g:personal-digest']]) {
+      insert.run(id, 'bot', id === 'group-plan' ? 'archived' : 'active');
+      link.run('owner', id, 'group', route);
+    }
+    sqlite.exec("UPDATE sessions SET working_dir='/temporary/plan', workspace_kind='dialogue' WHERE id='group-plan'");
     insert.run('routine-persistent', 'bot', 'active');
     link.run('owner', 'routine-persistent', 'routine', 'routine:daily-1');
     for (const id of ['unlinked', 'removed', 'hidden']) insert.run(id, 'bot', 'active');
@@ -102,10 +121,14 @@ it('lists linked teammate routine/channel tasks, keeping private lanes and hidde
     insert.run('ordinary', 'desktop', 'active');
     const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
     const rows = await selectOrdinarySessionListRows(db, { cap: 100, statusFilter: null });
-    expect(rows.map(row => row.session.id).sort()).toEqual(['channel', 'ordinary', 'routine', 'routine-persistent']);
+    expect(rows.map(row => row.session.id).sort()).toEqual(['channel', 'group', 'group-digest', 'group-plan', 'group-thread', 'ordinary', 'routine', 'routine-persistent']);
     expect(flattenSessionReadRow(rows.find(row => row.session.id === 'channel')!).companion)
       .toEqual({ id: 'owner', role: 'channel', channel: 'feishu' });
-    // 两种运行方式都投影出同一条规则 id，侧栏据此把同规则的运行收进一个文件夹。
+    expect(flattenSessionReadRow(rows.find(row => row.session.id === 'group-plan')!).companion?.taskProjectDir).toBeUndefined();
+    const group = flattenSessionReadRow(rows.find(row => row.session.id === 'group')!);
+    expect(group.companion).toMatchObject({ id: 'owner', role: 'group', taskProjectDir: '/group/repository' });
+    expect(group.workingDir).toBe('/group/repository');
+    expect(group.projectDir).toBe('/group/repository');
     for (const id of ['routine', 'routine-persistent']) {
       expect(flattenSessionReadRow(rows.find(row => row.session.id === id)!).companion)
         .toEqual({ id: 'owner', role: 'routine', routineId: 'daily-1' });

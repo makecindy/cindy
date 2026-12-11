@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDeviceListPresentation,
+  cloudComputerEntry,
   deviceAccessState,
   deviceDisplayName,
   isControllableDevice,
@@ -26,6 +27,13 @@ function device(patch: Partial<DeviceListDeviceLike> = {}): DeviceListDeviceLike
 }
 
 describe('shared device list presentation model', () => {
+  it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('routes app=%s without offering other Apps as controllable computers', (app) => {
+    const peer = device({ app });
+    const cindy = app === undefined || app === 'cindy';
+    expect(isControllableDevice(peer)).toBe(cindy);
+    expect(toDeviceListItems([peer])).toHaveLength(cindy ? 1 : 0);
+  });
+
   it('requires online, remoteControlEnabled and not self', () => {
     expect(isControllableDevice(device())).toBe(true);
     expect(isControllableDevice(device({ busy: true }))).toBe(true);
@@ -55,8 +63,6 @@ describe('shared device list presentation model', () => {
     expect(deviceAccessState(device({ isSelf: true }))).toBe('self');
   });
 
-  // Regression: the singular projection must reuse controllability so ready mobile clients cannot be opened.
-  // Minimal unit inputs: online, remote-enabled iOS/Android; desktop ready/busy retain their existing projection.
   it('keeps ready mobile clients closed while preserving desktop ready and busy projections', () => {
     expect(toDeviceListItem(device({ platform: 'ios' }))).toMatchObject({ state: 'ready', canOpen: false });
     expect(toDeviceListItem(device({ platform: 'android' }))).toMatchObject({ state: 'ready', canOpen: false });
@@ -209,7 +215,6 @@ describe('shared device list presentation model', () => {
   });
 });
 
-// Regression: full device fingerprints crowded teammate/project labels, including cached ID-as-name values.
 describe('device display names', () => {
   it('recovers missing or cached ID names from the roster, otherwise uses localized copy', () => {
     const id = 'eb2ad08b24c63a9e818609e29057ca8d1a4';
@@ -224,4 +229,20 @@ describe('device display names', () => {
     expect(deviceDisplayName('b', 'Studio', 'Computer', [devices[0], devices[0]])).toBe('Studio');
     expect(devices.map((device) => device.deviceId)).toEqual(['b', 'a']);
   });
+});
+
+it('shows the cloud computer action only for the authorized owner and a current provisioning state', () => {
+  const url = 'https://auth.example.test/console/orgs/org-a/personal/cloud';
+  const allowed = {enabled:true, membershipId:'member-a', organizationId:'org-a', url, computer:null};
+  const action = (row:unknown) => cloudComputerEntry(row,'member-a','org-a')?.action;
+  expect(action(allowed)).toBe('addCloud');
+  expect(cloudComputerEntry({...allowed,computer:{status:'linked'},canAdd:true},'member-a','org-a')).toMatchObject({action:'manageCloud',canAdd:true});
+  expect(action({...allowed,computer:{status:'awaiting_device'}})).toBe('preparingCloud');
+  for (const status of ['linked', 'deleting', 'reinstalling']) {
+    expect(action({...allowed,computer:{status}})).toBe('manageCloud');
+  }
+  for (const patch of [{enabled:false},{membershipId:'member-b'},{organizationId:'org-b'},
+    {url:url+'?token=demo'},{url:'file:///console/orgs/org-a/personal/cloud'},{computer:{status:'unknown'}}]) {
+    expect(action({...allowed,...patch})).toBeUndefined();
+  }
 });

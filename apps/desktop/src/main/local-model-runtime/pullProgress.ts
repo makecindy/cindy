@@ -1,7 +1,9 @@
 import {
   classifyOllamaPullStatus,
+  downloadPhaseOfPull,
   type LocalModelPullProgress,
 } from '../../shared/localModelRuntime.js';
+import { createDownloadProgressReporter } from '../downloader/index.js';
 import type { OllamaPullEvent } from './ollamaClient.js';
 
 export interface PullLayer {
@@ -11,7 +13,6 @@ export interface PullLayer {
 
 const SPEED_WINDOW_MS = 3_000;
 const SPEED_HOLD_MS = 1_500;
-/** 单层一次跳这么多，当成续传入账，不计入下载速度。 */
 const SPEED_RESUME_SPIKE_BYTES = 64 * 1024 * 1024;
 
 export function createPullSpeedTracker(now: () => number = Date.now) {
@@ -147,5 +148,27 @@ export function createThrottledEmitter(
       }
       if (pending) send(pending);
     },
+  };
+}
+
+export function createPullDownloadTracker(now: () => number = Date.now) {
+  const reporter = createDownloadProgressReporter({
+    emit: () => undefined,
+    throttleMs: 0,
+    now,
+    holdCompleteUntilDone: true,
+  });
+  return (progress: LocalModelPullProgress): LocalModelPullProgress => {
+    const phase = downloadPhaseOfPull(progress.phase);
+    if (progress.completed !== undefined) {
+      const total = progress.total && progress.total > 0 ? progress.total : null;
+      reporter.setBytes(
+        progress.completed,
+        total,
+        phase === 'downloading' ? (progress.bytesPerSecond ?? 0) : 0,
+      );
+    }
+    reporter.setPhase(phase);
+    return { ...progress, download: reporter.snapshot() };
   };
 }

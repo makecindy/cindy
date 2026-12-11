@@ -86,7 +86,6 @@ describe('ClaudeCodeAgent.refreshLocalModels(主动读取订阅模型清单)', (
     ];
     expect(options.pathToClaudeCodeExecutable).toBe(process.execPath);
     expect((options.env as Record<string, string>).DISABLE_TELEMETRY).toBeUndefined();
-    // 输入队列在探测结束时关闭且从未写入:没有任何用户消息发往模型。
     const received: unknown[] = [];
     for await (const item of prompt) received.push(item);
     expect(received).toEqual([]);
@@ -141,14 +140,15 @@ describe('ClaudeCodeAgent.refreshLocalModels(主动读取订阅模型清单)', (
   it('读取失败返回 false 并仍关闭 Query', async () => {
     const listener = vi.fn();
     setClaudeSupportedModelsListener(listener);
-    const q = fakeQuery(async () => {
-      throw new Error('cli exited');
-    });
+    const failure = new Error('Connection error');
+    const q = fakeQuery(async () => { throw failure; });
     sdkMock.query.mockReturnValue(q);
     const { agent } = createAgent(true);
 
     await expect(agent.refreshLocalModels()).resolves.toBe(false);
     expect(listener).not.toHaveBeenCalled();
     expect(q.close).toHaveBeenCalledTimes(1);
+    await expect(agent.refreshLocalModels({ throwOnError: true })).rejects.toBe(failure);
+    expect(q.close).toHaveBeenCalledTimes(2);
   });
 });

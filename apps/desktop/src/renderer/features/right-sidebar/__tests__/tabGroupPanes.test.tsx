@@ -1,17 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:useTabGroupPanes(主窗口挂载的边组在场维护);可观察的是
- *   某组第一次有可见页签时 `tab-group:<边>` 进入面板注册表且布局树经 layout.set 多出
- *   它的 pane;页签移走后 kind 注销(树不动);窗口不能承载边组(enabled=false)时全部注销;
- *   路由离开聊天视图(onChatRoute=false)时在聊天页出现过的组「停放」而不注销(#8081),
- *   从未出现过的组不挂载,且停放不改变组空了 / 页签弹出 / 整栏分离时的注销。
- * - Bug / 规则依据:页签组模型——组的 pane 只在有页签时在场,树数据保留
- *   (architecture-invariants §3「未注册的面板允许保留在存档中但不渲染」)。
- * - 现有覆盖缺口:新 hook。
- * - 最小失败输入:一个全局页签 setTabGroup('left') + renderHook。
- * - tier:unit(jsdom,localStorage 全局页签 + stub layout 桥)。
- */
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,7 +23,7 @@ import {
   hasPanelKind,
   isPanelKindParked,
 } from '@/panels/registry';
-import { __resetGlobalTabsForTest, addGlobalPluginTab } from '../globalTabs';
+import { __resetGlobalTabsForTest, addGlobalPluginTab, removeGlobalTab } from '../globalTabs';
 import { _resetStore } from '../store';
 import { useTabGroupPanes } from '../tabGroupPanes';
 import { __resetTabGroupsForTest, setTabGroup } from '../tabGroups';
@@ -81,6 +68,56 @@ afterEach(() => {
 });
 
 describe('useTabGroupPanes', () => {
+  it.each(['right', 'left', 'top', 'bottom'] as const)(
+    'shows an explicitly opened global resource on a non-task route in the %s group', group => {
+      installedGhostsMock.list = [{ enabled: true, approval: { state: 'approved', revision: 'one' },
+        manifest: { id: 'alpha', name: 'Alpha', mcpApps: {
+          ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
+        } } }];
+      const { result } = renderHook(() => useTabGroupPanes({
+        sessionId: null, enabled: true, onChatRoute: false, remoteHostId: null,
+      }));
+      const layoutBefore = currentLayout;
+      let tabId = '';
+      act(() => { tabId = addGlobalPluginTab('alpha', { resourceViewId: 'board', groupId: group })!.id; });
+      if (group === 'right') {
+        expect(result.current).toBe(true);
+        expect(currentLayout).toBe(layoutBefore);
+      } else {
+        expect(hasPanelKind(`tab-group:${group}`)).toBe(true);
+        expect(isPanelKindParked(`tab-group:${group}`)).toBe(false);
+      }
+      act(() => removeGlobalTab(tabId));
+      expect(result.current).toBe(false);
+      if (group !== 'right') expect(hasPanelKind(`tab-group:${group}`)).toBe(false);
+    },
+  );
+
+  it('does not keep a non-task global page present after disabling, detaching or popping it out', () => {
+    const ghost = { enabled: true, approval: { state: 'approved', revision: 'one' },
+      manifest: { id: 'alpha', mcpApps: {
+        ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+        host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
+      } } };
+    installedGhostsMock.list = [ghost];
+    const tab = addGlobalPluginTab('alpha', { resourceViewId: 'board' })!;
+    const { result, rerender } = renderHook(({ enabled }) => useTabGroupPanes({
+      sessionId: null, enabled, onChatRoute: false, remoteHostId: null,
+    }), { initialProps: { enabled: true } });
+    expect(result.current).toBe(true);
+    installedGhostsMock.list = [{ ...ghost, enabled: false }];
+    rerender({ enabled: true });
+    expect(result.current).toBe(false);
+    installedGhostsMock.list = [ghost];
+    rerender({ enabled: false });
+    expect(result.current).toBe(false);
+    rerender({ enabled: true });
+    expect(result.current).toBe(true);
+    act(() => __setSidebarTabWindowsStateForTest({ [tab.id]: { windowId: 'w1', sessionId: null, open: true } }));
+    expect(result.current).toBe(false);
+  });
+
   it('registers an edge group and inserts its pane when a visible tab lands there; unregisters when it leaves', () => {
     const tab = addGlobalPluginTab('alpha')!;
     const { rerender } = renderHook(
@@ -98,17 +135,14 @@ describe('useTabGroupPanes', () => {
     ).children.map((c) => c.node.panelKind);
     expect(kinds).toEqual(['tab-group:left', 'chat-main', 'right-tabs']);
 
-    // 移回右侧组:kind 注销,树不动(位置记忆保留)。
     act(() => setTabGroup(tab.id, 'right'));
     expect(hasPanelKind('tab-group:left')).toBe(false);
     expect(setLayout).toHaveBeenCalledTimes(1);
 
-    // 再移到左侧:pane 已在树里,不再写树。
     act(() => setTabGroup(tab.id, 'left'));
     expect(hasPanelKind('tab-group:left')).toBe(true);
     expect(setLayout).toHaveBeenCalledTimes(1);
 
-    // 离开聊天视图:全部注销。
     rerender({ enabled: false });
     expect(hasPanelKind('tab-group:left')).toBe(false);
   });

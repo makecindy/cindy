@@ -3,9 +3,28 @@ import {
   controlOwnedSessionExecution,
   isSameSessionExecution,
   withdrawOwnedSessionInputs,
+  stopOwnedSessionInput,
 } from '../sessionExecutionOwnership.js';
 
 describe('ordinary Session execution ownership', () => {
+  it.each(['owned', 'other', 'replaced'] as const)('cancels only the requested input with %s active', async state => {
+    let active = state === 'other' ? 'user-next' : 'group-input';
+    const remove = vi.fn(), stopTurn = vi.fn(async () => {}), flush = vi.fn(async () => {});
+    await stopOwnedSessionInput({ sessionId: 's', owns: id => id === 'group-input', flush,
+      queue: {
+        ensureQueueRestored: async () => {},
+        getQueueControlSnapshot: () => ({ pendingQueue: [{ clientId: 'retry', retrySourceClientId: 'group-input' }, { clientId: 'user-queued' }] }),
+        remove,
+      },
+      activeInput: () => ({ clientId: active }),
+      withSessionLock: async (_, action) => { if (state === 'replaced') active = 'user-next'; await action(); },
+      stopTurn,
+    });
+    expect(remove.mock.calls).toEqual([['s', 'retry']]);
+    expect(stopTurn).toHaveBeenCalledTimes(state === 'owned' ? 1 : 0);
+    expect(flush).toHaveBeenCalledWith('s');
+  });
+
   it('requires both instance and generation', () => {
     expect(
       isSameSessionExecution(

@@ -1,18 +1,9 @@
-/**
- * 伙伴记忆页的读写服务:把设置页的「看 / 改 / 删」落到伙伴自己的 MakerMemoryStore。
- *
- * - 存储、MEMORY.md 索引与 FTS 由 maker-core 的 store 维护;这里不另建一份。
- * - 摘要(description)是模型读目录用的钩子,界面不展示。用户改正文时按正文首句
- *   确定性刷新,不调用模型;只改标题时保留原摘要。
- * - 保存 / 删除在共享 storage 互斥内比对 updatedAt，与伙伴工具写入串行；
- *   不一致就拒绝(BOT_MEMORY_CHANGED)，交给用户看最新内容。
- * - 运行中的伙伴在会话启动时冻结了记忆目录。改动后合并请求一次运行时刷新,
- *   让下一轮拿到新目录;刷新失败不影响已经落盘的改动。
- */
-
 import {
   buildBotMemoryScopeKey,
+  isSafeMemoryMarkdownFilename,
   MemoryError,
+  parseFilename,
+  PROJECT_MEMORY_HARD_BYTES,
   type MakerMemoryStore,
   type MemoryRecord,
 } from '@cindy/maker-core';
@@ -33,13 +24,10 @@ import matter from 'gray-matter';
 
 const PREVIEW_CHARS = 240;
 const DESCRIPTION_MAX = 200;
-/** FTS 单次命中上限与 maker-core 一致;界面上的搜索只需要最相关的这些。 */
 const SEARCH_LIMIT = 50;
-/** 连续编辑会产生多次保存,合并成一次运行时刷新。 */
 const REFRESH_COALESCE_MS = 3_000;
 const FILENAME_RE = /^(user|feedback|project|reference)_[a-z0-9_-]{1,64}\.md$/;
 
-/** Shared with import progress so counts use the storage service's exact boundaries. */
 export function splitImportedMemoryText(text: string): string[] {
   const chunks: string[] = [];
   let chunk = '', bytes = 0;
@@ -55,13 +43,11 @@ export function splitImportedMemoryText(text: string): string[] {
 interface BotMemoryOwner {
   canonicalSessionId: string | null;
   assertCurrent?: () => void;
-  /** A project-mode teammate keeps its memory in its project, like an ordinary task there. */
   scopeKey?: string;
 }
 
 export interface BotMemoryServiceDeps {
   getStore(scopeKey: string): Promise<MakerMemoryStore>;
-  /** 当前账号下的伙伴;不存在或正在删除时返回 null。 */
   readBot(botId: string): Promise<BotMemoryOwner | null>;
   requestRefresh(sessionId: string): Promise<unknown>;
   setTimer?: (callback: () => void, ms: number) => unknown;
@@ -71,7 +57,6 @@ export interface BotMemoryServiceDeps {
 const isBotMemoryType = (value: string): value is BotMemoryType =>
   (BOT_MEMORY_TYPES as readonly string[]).includes(value);
 
-/** 正文里去掉 Markdown 列表符号与换行后的纯文本。 */
 function plainText(body: string): string {
   return body
     .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
@@ -80,7 +65,6 @@ function plainText(body: string): string {
     .trim();
 }
 
-/** 模型目录用的一句话摘要:正文首句,单行、不超过 store 的 200 字上限。 */
 export function botMemoryDescriptionFromBody(body: string): string {
   const text = plainText(body);
   const sentence = /^.+?[。！？!?；;](?=\s|$|[^。！？!?；;])/u.exec(text)?.[0] ?? text;
@@ -131,11 +115,29 @@ function translateStoreError(error: unknown): never {
   throw error;
 }
 
-function readFilename(value: unknown): string {
-  if (typeof value !== 'string' || !FILENAME_RE.test(value)) {
-    throwIpcError('INVALID_PARAMS', 'Invalid memory');
+function readFilename(value: unknown, allowFreeform = false): string {
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'Invalid memory');
+  if (FILENAME_RE.test(value)) return value;
+  if (
+    allowFreeform
+    && isSafeMemoryMarkdownFilename(value, { allowIndex: true })
+    && parseFilename(value)?.type !== 'digest'
+  ) {
+    return value;
   }
-  return value;
+  throwIpcError('INVALID_PARAMS', 'Invalid memory');
+}
+
+function readRawFilename(value: unknown, allowFreeform = false) {
+  if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'Invalid memory');
+  const parsed = parseFilename(value);
+  if (parsed && parsed.slug.length <= 64 && !/[^a-z0-9_-]/.test(parsed.slug)) {
+    return { filename: value, parsed, freeform: false };
+  }
+  if (allowFreeform && isSafeMemoryMarkdownFilename(value, { allowIndex: true })) {
+    return { filename: value, parsed: null, freeform: true };
+  }
+  throwIpcError('INVALID_PARAMS', 'Invalid memory');
 }
 
 function readExpected(value: unknown): string {
@@ -152,11 +154,17 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   const clearTimer =
     deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 
-  async function storeOf(
-    botId: string,
-  ): Promise<{ store: MakerMemoryStore; owner: BotMemoryOwner }> {
+  async function ownerOf(botId: string): Promise<BotMemoryOwner> {
     const owner = await deps.readBot(botId);
     if (!owner) throwIpcError('NOT_FOUND', 'Buddy not found');
+    owner.assertCurrent?.();
+    return owner;
+  }
+
+  async function storeForOwner(
+    botId: string,
+    owner: BotMemoryOwner,
+  ): Promise<{ store: MakerMemoryStore; owner: BotMemoryOwner }> {
     try {
       owner.assertCurrent?.();
       const store = await deps.getStore(owner.scopeKey ?? buildBotMemoryScopeKey(botId));
@@ -167,7 +175,15 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
     }
   }
 
-  function scheduleRefresh(owner: BotMemoryOwner): void {
+  async function storeOf(
+    botId: string,
+  ): Promise<{ store: MakerMemoryStore; owner: BotMemoryOwner }> {
+    const owner = await ownerOf(botId);
+    return storeForOwner(botId, owner);
+  }
+
+  function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
+    if (owner.scopeKey && changedFilename && changedFilename !== 'MEMORY.md') return;
     const sessionId = owner.canonicalSessionId;
     if (!sessionId) return;
     const previous = pendingRefresh.get(sessionId);
@@ -180,7 +196,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           owner.assertCurrent?.();
           void deps.requestRefresh(sessionId).catch(() => {});
         } catch {
-          // The initiating account has left; never refresh another account's runtime.
         }
       }, REFRESH_COALESCE_MS),
     );
@@ -206,13 +221,11 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   }
 
   return {
-    /** Deterministic source-document import; uses the same index, FTS and owner fence as settings. */
     async importDocument(botId: string, id: string, title: string, text: string, type: 'user' | 'reference' = 'reference'): Promise<void> {
       if (!/^[a-z0-9_-]{1,40}$/.test(id) || !text.trim()) throwIpcError('INVALID_PARAMS', 'Invalid imported memory');
       const { store, owner } = await storeOf(botId);
       const chunks = splitImportedMemoryText(text);
       for (const [index, body] of chunks.entries()) {
-        // Whitespace inside a source document is content too.
         if (!body) continue;
         const name = `import_${id}_${index}`;
         try { await serialized(`${botId}/${type}_${name}.md`, async () => {
@@ -222,8 +235,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
             throw error;
           });
           if (existing) {
-            // Exact-body imports include whitespace in their identity. Only old
-            // shards whose storage format discarded it use the legacy comparison.
             const unchanged = existing.frontmatter.bodyLength === undefined
               ? existing.body.trim() === body.trim() : existing.body === body;
             if (!unchanged) throw new MemoryError('version-conflict', '[PRECONDITION_FAILED] Imported memory was edited');
@@ -241,18 +252,21 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       }
       scheduleRefresh(owner);
     },
-    async list(botId: string, rawQuery?: unknown): Promise<BotMemorySummary[]> {
-      const { store } = await storeOf(botId);
+    async list(botId: string, rawQuery?: unknown, options?: { includeCoreMemory: boolean }): Promise<BotMemorySummary[]> {
+      const { store, owner } = await storeOf(botId);
       const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
       try {
         if (!query) {
-          return (await store.list()).flatMap((record) => toSummary(record) ?? []).sort(byNewest);
+          const entries = (await store.list()).flatMap((record) => toSummary(record) ?? []);
+          const core = options?.includeCoreMemory && owner.scopeKey ? await store.readCoreMemory() : null;
+          const coreSummary = core ? toSummary(core) : null;
+          if (coreSummary) entries.push(coreSummary);
+          return entries.sort(byNewest);
         }
-        const hits = await store.search(query, { limit: SEARCH_LIMIT });
+        const hits = await store.search(query, { limit: SEARCH_LIMIT, excludeTypes: ['digest'] });
         const entries: BotMemorySummary[] = [];
         for (const hit of hits) {
           if (!isBotMemoryType(hit.type)) continue;
-          // 命中与读取之间可能被伙伴删掉,跳过即可。
           const record = await store.read(hit.filename).catch((error: unknown) => {
             if (error instanceof MemoryError && error.code === 'not-found') return null;
             throw error;
@@ -267,13 +281,13 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
     },
 
     async read(botId: string, rawFilename: unknown): Promise<BotMemoryDetail> {
-      const filename = readFilename(rawFilename);
-      const { store } = await storeOf(botId);
+      const owner = await ownerOf(botId);
+      const filename = readFilename(rawFilename, !!owner.scopeKey);
+      const { store } = await storeForOwner(botId, owner);
       return toDetail(await store.read(filename).catch(translateStoreError));
     },
 
     async update(input: BotMemoryUpdateInput): Promise<BotMemoryDetail> {
-      const filename = readFilename(input.filename);
       const expected = readExpected(input.expectedUpdatedAt);
       if (typeof input.title !== 'string' || typeof input.body !== 'string') {
         throwIpcError('INVALID_PARAMS', 'Invalid memory');
@@ -283,10 +297,13 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       if (!title || Array.from(title).length > BOT_MEMORY_TITLE_MAX) {
         throwIpcError('INVALID_PARAMS', 'Invalid memory title');
       }
-      if (!body || Buffer.byteLength(body, 'utf8') > BOT_MEMORY_BODY_MAX_BYTES) {
+      const owner = await ownerOf(input.botId);
+      const filename = readFilename(input.filename, !!owner.scopeKey);
+      const maxBodyBytes = owner.scopeKey ? PROJECT_MEMORY_HARD_BYTES : BOT_MEMORY_BODY_MAX_BYTES;
+      if (!body || Buffer.byteLength(body, 'utf8') > maxBodyBytes) {
         throwIpcError('INVALID_PARAMS', 'Invalid memory content');
       }
-      const { store, owner } = await storeOf(input.botId);
+      const { store } = await storeForOwner(input.botId, owner);
       return serialized(`${input.botId}/${filename}`, async () => {
         const current = await readCurrent(store, filename, expected);
         const type = current.frontmatter.type;
@@ -299,62 +316,74 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
         const saved = toDetail(await store
           .update(filename, expected, { title, description, body })
           .catch(translateStoreError));
-        scheduleRefresh(owner);
+        scheduleRefresh(owner, filename);
         return saved;
       });
     },
 
-    /**
-     * Restore one memory file exactly as another computer stored it (cloud companions).
-     * Goes through the store so MEMORY.md, FTS and the runtime refresh stay consistent.
-     */
     async restoreRaw(botId: string, rawFilename: unknown, raw: string): Promise<void> {
-      const filename = readFilename(rawFilename);
-      const [, type, name] = /^([a-z]+)_(.+)\.md$/.exec(filename)!;
+      const owner = await ownerOf(botId);
+      const allowFreeform = !!owner.scopeKey;
+      const target = readRawFilename(rawFilename, allowFreeform);
+      const { filename } = target;
+      if (allowFreeform && (target.freeform || filename === 'MEMORY.md' || Buffer.byteLength(raw, 'utf8') > BOT_MEMORY_BODY_MAX_BYTES)) {
+        if (!raw.trim()) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
+        const { store } = await storeForOwner(botId, owner);
+        await serialized(`${botId}/${filename}`, async () => {
+          owner.assertCurrent?.();
+          await store.writeRaw(filename, raw).catch(translateStoreError);
+          owner.assertCurrent?.();
+        });
+        scheduleRefresh(owner, filename);
+        return;
+      }
+      if (!target.parsed) throwIpcError('INVALID_PARAMS', 'Invalid memory');
+      const { type, slug: name } = target.parsed;
       const parsed = matter(raw);
       const data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
-      const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, BOT_MEMORY_TITLE_MAX) : name!;
+      const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, BOT_MEMORY_TITLE_MAX) : name;
       const exact = Number.isSafeInteger(data.bodyLength) && parsed.content.length === (data.bodyLength as number) + 1 && parsed.content.endsWith('\n');
       const body = exact ? parsed.content.slice(0, -1) : parsed.content.trim();
       if (!body) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
       const description = typeof data.description === 'string' && data.description.trim()
         ? data.description.trim().slice(0, DESCRIPTION_MAX) : botMemoryDescriptionFromBody(body) || title;
-      const { store, owner } = await storeOf(botId);
+      const { store } = await storeForOwner(botId, owner);
       await serialized(`${botId}/${filename}`, async () => {
         owner.assertCurrent?.();
         const existing = await store.read(filename).catch((error: unknown) => {
           if (error instanceof MemoryError && error.code === 'not-found') return null;
           throw error;
         });
-        await store.write({ type: type as BotMemoryType, name: name!, title, description, body,
+        await store.write({ type, name: filename, title, description, body,
           mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError);
         owner.assertCurrent?.();
       });
-      scheduleRefresh(owner);
+      scheduleRefresh(owner, filename);
     },
 
-    /** Remove a memory regardless of its version (cloud tombstone). Missing is fine. */
     async removeRaw(botId: string, rawFilename: unknown): Promise<void> {
-      const filename = readFilename(rawFilename);
-      const { store, owner } = await storeOf(botId);
+      const owner = await ownerOf(botId);
+      const { filename } = readRawFilename(rawFilename, !!owner.scopeKey);
+      const { store } = await storeForOwner(botId, owner);
       await serialized(`${botId}/${filename}`, async () => {
         await store.delete(filename).catch((error: unknown) => {
           if (error instanceof MemoryError && error.code === 'not-found') return;
           translateStoreError(error);
         });
       });
-      scheduleRefresh(owner);
+      scheduleRefresh(owner, filename);
     },
 
     async delete(input: BotMemoryDeleteInput): Promise<void> {
-      const filename = readFilename(input.filename);
       const expected = readExpected(input.expectedUpdatedAt);
-      const { store, owner } = await storeOf(input.botId);
+      const owner = await ownerOf(input.botId);
+      const filename = readFilename(input.filename, !!owner.scopeKey);
+      const { store } = await storeForOwner(input.botId, owner);
       await serialized(`${input.botId}/${filename}`, async () => {
         await readCurrent(store, filename, expected);
         await store.delete(filename, expected).catch(translateStoreError);
       });
-      scheduleRefresh(owner);
+      scheduleRefresh(owner, filename);
     },
   };
 }

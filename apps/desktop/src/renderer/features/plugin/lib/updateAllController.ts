@@ -1,11 +1,3 @@
-/**
- * Window-level controller for the "update all plugins" batch flow.
- *
- * The controller owns only batch progress and serial execution. Main validates
- * every downloaded package against its market manifest before atomic placement.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { i18n } from '@/i18n';
 import { toast } from '@/lib/toast';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
@@ -16,15 +8,24 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import { ghostInstallApprovalToken } from '../../../../shared/ghost';
+import type { GithubPluginReleaseResult } from '../../../../shared/githubPluginRelease';
 import { extractIpcError } from '@/utils/ipcError';
-import { deliveryNamespaceFields } from '../../../../shared/pluginIdentity';
+import { deliveryNamespaceFields, findInstalledGhostByInstanceId } from '../../../../shared/pluginIdentity';
+import { githubReleaseTarget, runGithubReleaseUpdate } from './githubReleaseUpdates';
 import { pluginMarketErrorKey } from './pluginMarketErrorKey';
 import { findInstalledGhostForMarketItem } from './pluginMarketPresentation';
+import {
+  beginPluginInstallProgress,
+  endPluginInstallProgress,
+  failPluginInstallProgress,
+  succeedPluginInstallProgress,
+} from './pluginInstallProgress';
 import {
   batchSummary,
   buildUpdateAllRows,
   isBatchFinished,
   updateRow,
+  type NamedGithubReleaseUpdate,
   type UpdateAllRow,
 } from './updateAllModel';
 
@@ -34,7 +35,6 @@ export interface UpdateAllBatchState {
 }
 
 interface UpdateAllBatchHooks {
-  /** 页面存在时刷新市场；页面卸载期间缺席，重新进入会全量刷新。 */
   refreshMarket?: () => Promise<void>;
 }
 
@@ -97,7 +97,6 @@ async function refreshMarketIfMounted(): Promise<void> {
   try {
     await hooks.refreshMarket?.();
   } catch {
-    // 批次结果不依赖刷新成功；重新进入页面会再取完整快照。
   }
 }
 
@@ -114,7 +113,10 @@ function maybeFinishToast(): void {
   );
 }
 
-export function startUpdateAllBatch(marketUpdates: readonly PluginMarketItem[]): void {
+export function startUpdateAllBatch(
+  marketUpdates: readonly PluginMarketItem[],
+  githubUpdates: readonly NamedGithubReleaseUpdate[] = [],
+): void {
   if (state.running) return;
   const installed = readInstalledGhostsSnapshot();
   const installedVersionByPluginId = new Map(
@@ -126,11 +128,31 @@ export function startUpdateAllBatch(marketUpdates: readonly PluginMarketItem[]):
   finishToastShown = false;
   batchOwner = getDataOwnerGeneration();
   const generation = beginGeneration();
-  emit({ rows: buildUpdateAllRows(marketUpdates, installedVersionByPluginId), running: false });
+  emit({
+    rows: buildUpdateAllRows(marketUpdates, installedVersionByPluginId, githubUpdates),
+    running: false,
+  });
   void runQueue(generation);
 }
 
-/** 串行执行，每个 install() 自己在 Main 中下载、校验并提交同一真实包。 */
+export function githubRowOutcome(
+  reply: GithubPluginReleaseResult,
+): { status: 'done'; updated: boolean; version?: string } | { status: 'failed'; errorText: string } {
+  if (reply.status === 'updated') return { status: 'done', updated: true, version: reply.version };
+  if (reply.status === 'current') return { status: 'done', updated: false };
+  const copy = reply.status === 'available' ? 'unavailable' : reply.status;
+  return { status: 'failed', errorText: i18n.t(`settings.ghosts.detail.githubRelease.${copy}`) };
+}
+
+async function installGithubRow(row: UpdateAllRow): Promise<GithubPluginReleaseResult | 'gone'> {
+  const installed = row.instanceId
+    ? findInstalledGhostByInstanceId(readInstalledGhostsSnapshot(), row.instanceId)
+    : undefined;
+  const target = installed ? githubReleaseTarget(installed) : null;
+  if (!target || row.assetId === undefined) return 'gone';
+  return runGithubReleaseUpdate({ target, assetId: row.assetId, progressKey: row.pluginId });
+}
+
 async function runQueue(generation: number): Promise<void> {
   if (state.running || !isGenerationCurrent(generation)) return;
   emit({ ...state, running: true });
@@ -144,7 +166,32 @@ async function runQueue(generation: number): Promise<void> {
       const next = state.rows?.find((row) => row.status === 'pending');
       if (!next) break;
       patchRow(generation, next.pluginId, { status: 'installing' });
+      beginPluginInstallProgress(next.pluginId);
       try {
+        if (next.source === 'github') {
+          const reply = await installGithubRow(next);
+          if (generation !== batchGeneration) return;
+          if (!batchOwnerCurrent()) {
+            voidStaleBatch();
+            return;
+          }
+          if (reply === 'gone') {
+            patchRow(generation, next.pluginId, { status: 'skipped' });
+            continue;
+          }
+          const outcome = githubRowOutcome(reply);
+          if (outcome.status === 'failed') {
+            failPluginInstallProgress(next.pluginId, outcome.errorText);
+            patchRow(generation, next.pluginId, outcome);
+            continue;
+          }
+          patchRow(generation, next.pluginId, {
+            status: 'done',
+            ...(outcome.version ? { toVersion: outcome.version } : {}),
+          });
+          if (outcome.updated) succeedPluginInstallProgress(next.pluginId);
+          continue;
+        }
         const detail = await window.electronAPI.pluginMarket.detail(next.pluginId);
         if (generation !== batchGeneration) return;
         if (!batchOwnerCurrent()) {
@@ -171,7 +218,7 @@ async function runQueue(generation: number): Promise<void> {
           fromVersion: installed.manifest.version,
           toVersion: detail.version,
         });
-        await window.electronAPI.pluginMarket.install(next.pluginId, {
+        const installResult = await window.electronAPI.pluginMarket.install(next.pluginId, {
           expectedReleaseId: detail.releaseId,
           expectedManifest: detail.manifest,
           expectedInstalledApproval: ghostInstallApprovalToken(installed.approval),
@@ -182,22 +229,23 @@ async function runQueue(generation: number): Promise<void> {
           voidStaleBatch();
           return;
         }
-        patchRow(generation, next.pluginId, { status: 'done' });
+        patchRow(generation, next.pluginId, { status: installResult?.deferred ? 'skipped' : 'done' });
+        succeedPluginInstallProgress(next.pluginId);
       } catch (error) {
         if (generation !== batchGeneration) return;
         if (!batchOwnerCurrent()) {
           voidStaleBatch();
           return;
         }
-        // 新版本权限变多时 Main 会逐个弹确认；用户取消只跳过这一个插件。
         if (extractIpcError(error)?.code === 'MUTATION_CANCELLED') {
           patchRow(generation, next.pluginId, { status: 'skipped' });
           continue;
         }
-        patchRow(generation, next.pluginId, {
-          status: 'failed',
-          errorText: i18n.t(pluginMarketErrorKey(error)),
-        });
+        const errorText = i18n.t(pluginMarketErrorKey(error));
+        failPluginInstallProgress(next.pluginId, errorText);
+        patchRow(generation, next.pluginId, { status: 'failed', errorText });
+      } finally {
+        endPluginInstallProgress(next.pluginId);
       }
     }
   } finally {
@@ -217,7 +265,6 @@ async function settleBatchTail(generation: number): Promise<void> {
   maybeFinishToast();
 }
 
-/** 页面外的已装/市场事实变化只用于收束尚未开始的行。 */
 export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[] = []): void {
   if (state.rows === null) return;
   if (!batchOwnerCurrent()) {
@@ -233,6 +280,23 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
   let changed = false;
   for (const row of state.rows) {
     if (row.status !== 'pending') continue;
+    if (row.source === 'github') {
+      const ghost = row.instanceId
+        ? findInstalledGhostByInstanceId(installedGhosts, row.instanceId)
+        : undefined;
+      const target = ghost ? githubReleaseTarget(ghost) : null;
+      if (!target) {
+        rows = updateRow(rows, row.pluginId, { status: 'skipped' });
+        changed = true;
+      } else if (target.installedVersion === row.toVersion) {
+        rows = updateRow(rows, row.pluginId, { status: 'done' });
+        changed = true;
+      } else if (target.installedVersion !== row.fromVersion) {
+        rows = updateRow(rows, row.pluginId, { fromVersion: target.installedVersion });
+        changed = true;
+      }
+      continue;
+    }
     const installed = findInstalledGhostForMarketItem(
       installedGhosts,
       marketByPluginId.get(row.pluginId) ?? {
@@ -260,7 +324,6 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
   if (changed) emit({ ...state, rows });
 }
 
-/** 仅测试用：清空模块级批次状态。 */
 export function __resetUpdateAllBatchForTest(): void {
   state = { rows: null, running: false };
   finishToastShown = false;

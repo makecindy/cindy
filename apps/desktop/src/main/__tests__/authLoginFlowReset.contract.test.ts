@@ -1,18 +1,22 @@
 import { AUTH_ACCOUNT_VAULT_KEY, LEGACY_ACCOUNT_REFRESH_TOKEN_KEY, AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY } from '../authCredentialKeys';
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. No new input or assertion is introduced here.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { ColdStartAuthFallbackRegistry, commitColdStartRefreshIfCurrent } from '../authStartupGate';
+import { AUTH_ACCOUNT_VAULT_VERSION } from '../authRefreshCommit';
 
-/** Regression guard for login progress that is intentionally owned by Electron main. */
 describe('auth login-flow reset', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8').replace(
     /\r\n/g,
     '\n',
+  );
+  const refreshCommitSource = readFileSync(
+    resolve(process.cwd(), 'src/main/authRefreshCommit.ts'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  const refreshCommitRule = refreshCommitSource.slice(
+    refreshCommitSource.indexOf('export function applyRefreshedCredentialsToVault('),
   );
   const logoutPolicySource = readFileSync(
     resolve(process.cwd(), 'src/main/authAccountLogoutPolicy.ts'),
@@ -40,7 +44,7 @@ describe('auth login-flow reset', () => {
     expect(resetBody).toContain('pendingSsoVerificationTicket = null;');
 
     const clearStart = source.indexOf('function clearAuth(');
-    const clearEnd = source.indexOf('\n}\n\n// ── Public API', clearStart);
+    const clearEnd = source.indexOf('\n}\n\nexport function getAccessToken(): string | null {', clearStart);
     const clearBody = source.slice(clearStart, clearEnd);
     expect(clearBody).toContain('resetLoginFlowState();');
     expect(clearBody).toContain('canaryFlagStore.clear();');
@@ -56,7 +60,7 @@ describe('auth login-flow reset', () => {
     expect(finish).toContain('pendingPersonalLogin = { outcome, realm: personalRealm }');
     expect(finish).toContain('personalLoginAvailable: true');
     expect(finish).not.toContain('pendingAuthRealm = discovery.region');
-    expect(finish).toContain('return completeLogin(outcome, expectedLoginFlowEpoch)');
+    expect(finish).toContain('return completeLogin(outcome, expectedLoginFlowEpoch, { recoverInvalidForExplicitLogin: true })');
     const lookupStart = source.indexOf('async function lookupOrganizationRealm(');
     const lookup = source.slice(
       lookupStart,
@@ -69,7 +73,7 @@ describe('auth login-flow reset', () => {
       source.indexOf('if (!providerConfig)', continueStart),
     );
     expect(continueBody).toContain('pendingAuthRealm = personal.realm');
-    expect(continueBody).toContain('await completeLogin(personal.outcome, actionLoginFlowEpoch)');
+    expect(continueBody).toContain('await completeLogin(personal.outcome, actionLoginFlowEpoch, { recoverInvalidForExplicitLogin: true })');
     expect(continueBody).not.toContain('finishFreshLogin(');
     const confirmStart = source.indexOf("if (action.type === 'confirm-sso-realm')");
     const confirmBody = source.slice(confirmStart, continueStart);
@@ -99,9 +103,6 @@ describe('auth login-flow reset', () => {
       'if (authStateEpoch !== loginEpoch || loginFlowEpoch !== expectedLoginFlowEpoch)',
     );
     expect(completeBody).toContain('notifyRenderer();');
-    // 防复活:主机飞书 token 链已随 refresh-feishu 退役(2026-07-17),
-    // authManager 不得再接 FeishuTokenManager(飞书授权归 xd-feishu 意识
-    // 的 OAuth broker 通道)。
     expect(source).not.toContain('getFeishuService');
     expect(source).not.toContain('setJwt(');
   });
@@ -118,13 +119,9 @@ describe('auth login-flow reset', () => {
     expect(body).toContain("type: 'realm-switch-required'");
     expect(body).toContain("type: 'discovery-loaded'");
     expect(body).toContain("email: ''");
-    // 唯一 SSO 不在 main 里套 start-browser：否则 renderer 要等整段浏览器
-    // 授权结束才拿得到下一步，确认框会卡住。waiting 投影归 renderer。
     expect(body).not.toContain('soleAutoStartSsoMethod');
     expect(body).not.toContain("type: 'start-browser'");
 
-    // 跨区连接只有 confirm action 才写入 start-browser 白名单；弹窗阶段不能
-    // 通过伪造 connectionId 直接跳过确认。
     const confirmStart = source.indexOf("if (action.type === 'confirm-sso-realm') {");
     const confirmBody = source.slice(
       confirmStart,
@@ -134,6 +131,31 @@ describe('auth login-flow reset', () => {
     expect(confirmBody).toContain("type: 'discovery-loaded'");
     expect(confirmBody).not.toContain('soleAutoStartSsoMethod');
     expect(confirmBody).not.toContain("type: 'start-browser'");
+
+    const cancelStart = source.indexOf("if (action.type === 'cancel-sso-realm') {");
+    const cancel = source.slice(cancelStart, source.indexOf('if (!providerConfig)', cancelStart));
+    expect(cancel).toContain('pendingAuthRealm = null;');
+    expect(cancel).toContain('discoveredMethods = [];');
+    expect(cancel).toContain("type: 'providers-loaded'");
+    expect(cancel).toContain('providers: confirmation.providers');
+    expect(cancel).not.toContain('activateClientEndpointRealm');
+  });
+
+  it('opts only the explicit organization entry into partial realm discovery', () => {
+    const orgStart = source.indexOf("if (action.type === 'discover-sso-org') {");
+    const org = source.slice(orgStart, source.indexOf("if (action.type === 'request-code')", orgStart));
+    expect(org).toContain('{ allowPartialSuccess: true }');
+    expect(source.match(/allowPartialSuccess: true/g)).toHaveLength(1);
+    const lookupStart = source.indexOf('async function lookupOrganizationRealm(');
+    const lookup = source.slice(lookupStart, source.indexOf('export async function getLoginState(', lookupStart));
+    expect(lookup).toContain('options: { allowPartialSuccess?: boolean } = {}');
+    expect(lookup).toContain('}, options);');
+    const wrapperStart = source.indexOf('async function discoverOrganizationRealm(');
+    const wrapper = source.slice(wrapperStart, lookupStart);
+    expect(wrapper).toContain('options: { allowPartialSuccess?: boolean } = {}');
+    expect(wrapper).toContain('lookupOrganizationRealm(org, expectedLoginFlowEpoch, options)');
+    expect(source).toContain('discoverOrganizationRealm(domain, actionLoginFlowEpoch)');
+    expect(source).toContain('lookupOrganizationRealm(domain, expectedLoginFlowEpoch)');
   });
 
   it('pins personal login to the build realm and clears stale realm before organization discovery', () => {
@@ -213,7 +235,7 @@ describe('auth login-flow reset', () => {
     expect(source.slice(completeStart, completeEnd)).toContain('pendingAccountToken = null;');
 
     const logoutStart = source.indexOf('export async function logout()');
-    const logoutEnd = source.indexOf('\n}\n\n/**\n * Called on system resume', logoutStart);
+    const logoutEnd = source.indexOf('\n}\n\nexport function handleResume(): void {', logoutStart);
     const logoutBody = source.slice(logoutStart, logoutEnd);
     expect(logoutBody).toContain('accessToken: currentAccessToken');
     expect(logoutBody).not.toContain('pendingAccountToken');
@@ -230,7 +252,7 @@ describe('auth login-flow reset', () => {
   });
 
   it('keeps saved account metadata fresh after profile edits and Passport sync', () => {
-    expect(source).toContain('const AUTH_ACCOUNT_VAULT_VERSION = 2 as const;');
+    expect(AUTH_ACCOUNT_VAULT_VERSION).toBe(2);
     expect(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY).toBe('cindy_auth_account_logout_tombstones_v1');
     expect(source).toContain('const AUTH_ACCOUNT_LOGOUT_TOMBSTONES_VERSION = 1 as const;');
     expect(source).toContain('const logoutAuthEpoch = authStateEpoch;');
@@ -239,7 +261,7 @@ describe('auth login-flow reset', () => {
     expect(source).toContain('shouldClearOnFailure: isLogoutStillCurrent');
     const writePassportStart = source.indexOf('function writePassportSessionToVault(');
     const writePassportEnd = source.indexOf(
-      '\n}\n\n/** Persist a rotated Passport',
+      "\n}\n\ntype PassportSessionReplacementResult = 'stored' | 'stale' | 'write-failed';",
       writePassportStart,
     );
     const writePassportBody = source.slice(writePassportStart, writePassportEnd);
@@ -257,10 +279,12 @@ describe('auth login-flow reset', () => {
     const writeEnd = source.indexOf('\n}\n\nfunction writeAuthAccountVaultOrThrow', writeStart);
     const writeBody = source.slice(writeStart, writeEnd);
     expect(writeBody).toContain('JSON.stringify({ ...vault, version: 1 })');
-    expect(writeBody).toContain('older client can');
+    expect(writeBody).not.toContain('AUTH_ACCOUNT_VAULT_VERSION');
+    expect(readBody).toContain('persistedVersion !== AUTH_ACCOUNT_VAULT_VERSION');
+    expect(writeBody).toContain('removeAtomicSafeOrThrow(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)');
     expect(writeBody).toContain('writeAuthAccountLogoutTombstones(vault)');
     expect(writeBody.indexOf('writeAuthAccountLogoutTombstones(vault)')).toBeLessThan(
-      writeBody.indexOf('writeAtomicSafe(AUTH_ACCOUNT_VAULT_KEY'),
+      writeBody.search(/writeAtomicSafe\(\s*AUTH_ACCOUNT_VAULT_KEY/),
     );
 
     const logoutTombstoneReadStart = source.indexOf('function readAuthAccountLogoutTombstones(');
@@ -366,15 +390,16 @@ describe('auth login-flow reset', () => {
     );
   });
 
-  it('recovers invalid Desktop vault content only for a completed explicit login', () => {
+  it('recovers invalid or permanently undecryptable Desktop vault content only for a completed explicit login', () => {
     const readStart = source.indexOf('function readAuthAccountVault(');
     const readEnd = source.indexOf('\n}\n\nfunction writeAuthAccountVault', readStart);
     const readBody = source.slice(readStart, readEnd);
-    const unreadableBranch = readBody.slice(
-      readBody.indexOf('if (raw === null)'),
-      readBody.indexOf('try {'),
+    const rawNullStart = readBody.indexOf('if (raw === null)');
+    const parseTryStart = readBody.indexOf('try {', rawNullStart);
+    const unreadableBranch = readBody.slice(rawNullStart, parseTryStart);
+    expect(unreadableBranch).toContain(
+      'if (options.recoverInvalid && options.allowUndecryptableReplacement)',
     );
-    expect(unreadableBranch).not.toContain('recoverInvalid');
     expect(readBody).toContain('options.allowUnreadable || options.recoverInvalid');
 
     const transactionStart = source.indexOf('async function transactAuthAccountVault');
@@ -385,18 +410,26 @@ describe('auth login-flow reset', () => {
     const transactionBody = source.slice(transactionStart, transactionEnd);
     expect(transactionBody).toContain('recoverInvalidForExplicitLogin?: boolean');
     expect(transactionBody).toContain('recoverInvalid: options.recoverInvalidForExplicitLogin');
+    expect(transactionBody).toContain("previousVaultRead.status === 'decrypt-failed'");
+    expect(transactionBody).toContain('evaluateExplicitLoginVaultRecovery(');
+    expect(transactionBody).toContain(
+      'allowUndecryptableReplacement: undecryptableVaultRecovery?.recover === true',
+    );
+    expect(transactionBody).toContain(
+      'writeAtomicSafeCiphertext(AUTH_ACCOUNT_VAULT_KEY, previousVaultCiphertext)',
+    );
 
     const loginStart = source.indexOf('async function commitDesktopLoginSessions(');
-    const loginEnd = source.indexOf('\n}\n\n/** Persist a rotated Passport', loginStart);
+    const loginEnd = source.indexOf("\n}\n\ntype PassportSessionReplacementResult = 'stored' | 'stale' | 'write-failed';", loginStart);
     const loginBody = source.slice(loginStart, loginEnd);
-    expect(loginBody).toContain('recoverInvalidForExplicitLogin: true');
+    expect(loginBody).toContain('recoverInvalidForExplicitLogin: input.recoverInvalidForExplicitLogin');
     expect(loginBody).toContain('waitWhileBusyAfterRotation: true');
     const transitionCommit = loginBody.indexOf('await transition.commit();');
     const transitionRollback = loginBody.indexOf('await transition.rollback();');
     expect(transitionCommit).toBeGreaterThan(loginBody.indexOf('await transactAuthAccountVault('));
     expect(transitionRollback).toBeGreaterThan(transitionCommit);
     expect(transitionRollback).toBeLessThan(
-      loginBody.indexOf('recoverInvalidForExplicitLogin: true'),
+      loginBody.indexOf('recoverInvalidForExplicitLogin: input.recoverInvalidForExplicitLogin'),
     );
   });
 
@@ -426,9 +459,9 @@ describe('auth login-flow reset', () => {
     expect(writeBody).toContain('atomicWriteFileSync(');
     expect(writeBody).toContain("safeStorage.encryptString(value).toString('base64')");
 
-    const readStart = source.indexOf('function readAtomicSafe(');
+    const readStart = source.indexOf('function readAtomicSafeDetailed(');
     const readEnd = source.indexOf('\n}\n\nfunction isAtomicPersistedSecretAbsent', readStart);
-    expect(source.slice(readStart, readEnd)).toContain('fs.readFileSync(`${filepath}.bak`');
+    expect(source.slice(readStart, readEnd)).toContain('readAtomicSafeRecord(');
 
     const clearStart = source.indexOf('function removeAtomicSafeOrThrow(');
     const clearEnd = source.indexOf('\n}\n\nfunction removeSafe(', clearStart);
@@ -443,8 +476,8 @@ describe('auth login-flow reset', () => {
         'async function replaceResourceSessionIfCurrent(',
         '\n}\n\ntype RejectedResourceSessionRemovalResult',
       ],
-      ['async function replacePassportSessionIfCurrent(', '\n}\n\n/** Delete a rejected Passport'],
-      ['async function commitDesktopRefreshCredentials(', '\n}\n\n/**\n * Account refresh tokens'],
+      ['async function replacePassportSessionIfCurrent(', '\n}\n\nasync function removePassportSessionIfCurrent('],
+      ['async function commitDesktopRefreshCredentials(', '\n}\n\nasync function refreshPassportSessionSingleFlight('],
     ] as const;
 
     for (const [startMarker, endMarker] of rotatedCredentialHelpers) {
@@ -511,7 +544,7 @@ describe('auth login-flow reset', () => {
     );
   });
 
-  it('single-flights Passport refresh and rejects cross-realm personal account switching', () => {
+  it('single-flights Passport refresh and checks the realm policy before switching accounts', () => {
     const helperStart = source.indexOf('async function refreshPassportSessionSingleFlight(');
     const helperEnd = source.indexOf(
       '\n}\n\nasync function rememberUpdatedMembershipMetadata',
@@ -586,7 +619,7 @@ describe('auth login-flow reset', () => {
 
   it('keeps account refresh out of resource-token cold-start initialization', () => {
     const initializeStart = source.indexOf('export async function initialize(');
-    const initializeEnd = source.indexOf('\n}\n\n/**\n * 冷启动 refresh 流程本体', initializeStart);
+    const initializeEnd = source.indexOf('\n}\n\nasync function runColdStartRefreshFlow(', initializeStart);
     const initializeBody = source.slice(initializeStart, initializeEnd);
     const authenticatedFastPath = initializeBody.indexOf('if (accessToken && currentUser)');
 
@@ -598,7 +631,7 @@ describe('auth login-flow reset', () => {
 
   it('returns a committed local session before reading or refreshing cloud credentials', () => {
     const initializeStart = source.indexOf('export async function initialize(');
-    const initializeEnd = source.indexOf('\n}\n\n/**\n * 冷启动 refresh 流程本体', initializeStart);
+    const initializeEnd = source.indexOf('\n}\n\nasync function runColdStartRefreshFlow(', initializeStart);
     const initializeBody = source.slice(initializeStart, initializeEnd);
     const localGuard = initializeBody.indexOf("getActiveAppSession().mode === 'local'");
     const refreshTokenRead = initializeBody.indexOf('await reconcileDesktopActiveAuthSession()');
@@ -633,14 +666,15 @@ describe('auth login-flow reset', () => {
 
     const commitStart = source.indexOf('async function commitDesktopRefreshCredentials');
     const commitEnd = source.indexOf(
-      '\n}\n\n/**\n * Account refresh tokens have no replay grace.',
+      '\n}\n\nasync function refreshPassportSessionSingleFlight(',
       commitStart,
     );
     const commitBody = source.slice(commitStart, commitEnd);
-    expect(commitBody).toContain('vault.resources[key]?.refreshToken === requestedRefreshToken');
+    expect(commitBody).toContain('applyRefreshedCredentialsToVault(vault');
+    expect(refreshCommitRule).toContain('vault.resources[key]?.refreshToken === requestedRefreshToken');
 
     const deadStart = source.indexOf('async function clearConfirmedDeadRefreshTokens');
-    const deadEnd = source.indexOf('\n}\n\n/**\n * replacement-retry', deadStart);
+    const deadEnd = source.indexOf('\n}\n\nfunction readStoredRefreshTokenCandidates(', deadStart);
     const deadBody = source.slice(deadStart, deadEnd);
     expect(deadBody).toContain('await mutateAuthAccountVault((vault) => {');
     expect(deadBody).toContain('deadTokens.includes(activeResource.refreshToken)');
@@ -655,7 +689,7 @@ describe('auth login-flow reset', () => {
     );
 
     const initializeStart = source.indexOf('export async function initialize(');
-    const initializeEnd = source.indexOf('\n}\n\n/**\n * 冷启动 refresh 流程本体', initializeStart);
+    const initializeEnd = source.indexOf('\n}\n\nasync function runColdStartRefreshFlow(', initializeStart);
     const initializeBody = source.slice(initializeStart, initializeEnd);
     const reconcileAt = initializeBody.indexOf('await reconcileDesktopActiveAuthSession()');
     const refreshAt = initializeBody.indexOf(
@@ -666,7 +700,7 @@ describe('auth login-flow reset', () => {
   });
 
   it('keeps a durable signed-out owner across a crash between vault and session cleanup', () => {
-    expect(source).toContain('signedOutAt?: number;');
+    expect(refreshCommitSource).toContain('signedOutAt?: number;');
 
     const clearStart = source.indexOf('async function clearAuthAccountVault(');
     const clearEnd = source.indexOf('\n}\n\nfunction persistLogoutTombstoneOnly', clearStart);
@@ -706,22 +740,23 @@ describe('auth login-flow reset', () => {
 
     const refreshCommitStart = source.indexOf('async function commitDesktopRefreshCredentials(');
     const refreshCommitEnd = source.indexOf(
-      '\n}\n\n/**\n * Account refresh tokens',
+      '\n}\n\nasync function refreshPassportSessionSingleFlight(',
       refreshCommitStart,
     );
     const refreshCommitBody = source.slice(refreshCommitStart, refreshCommitEnd);
-    expect(refreshCommitBody).toContain("typeof vault.signedOutAt !== 'number'");
-    expect(refreshCommitBody).toContain('!loggedOutAccountKeySet(vault).has(key)');
-    expect(refreshCommitBody.indexOf('!loggedOutAccountKeySet(vault).has(key)')).toBeGreaterThan(
-      refreshCommitBody.indexOf('options.allowUnclaimedVault === true'),
+    expect(refreshCommitBody).toContain('allowUnclaimedVault: options.allowUnclaimedVault');
+    expect(refreshCommitRule).toContain("typeof vault.signedOutAt !== 'number'");
+    expect(refreshCommitRule).toContain('!loggedOutAccountKeySet(vault).has(key)');
+    expect(refreshCommitRule.indexOf('!loggedOutAccountKeySet(vault).has(key)')).toBeGreaterThan(
+      refreshCommitRule.indexOf('input.allowUnclaimedVault === true'),
     );
 
-    const resourceWriteStart = source.indexOf('function writeResourceSessionToVault(');
-    const resourceWriteEnd = source.indexOf(
-      '\n}\n\nasync function rememberPassportSession',
+    const resourceWriteStart = refreshCommitSource.indexOf('export function writeResourceSessionToVault(');
+    const resourceWriteEnd = refreshCommitSource.indexOf(
+      '\n}\n\nexport function applyRefreshedCredentialsToVault(',
       resourceWriteStart,
     );
-    const resourceWriteBody = source.slice(resourceWriteStart, resourceWriteEnd);
+    const resourceWriteBody = refreshCommitSource.slice(resourceWriteStart, resourceWriteEnd);
     expect(resourceWriteBody).toContain('if (options.markActive !== false) {');
     expect(resourceWriteBody).toContain('delete vault.signedOutAt;');
     expect(resourceWriteBody).toContain(
@@ -730,7 +765,7 @@ describe('auth login-flow reset', () => {
 
     const loginCommitStart = source.indexOf('async function commitDesktopLoginSessions(');
     const loginCommitEnd = source.indexOf(
-      '\n}\n\n/** Persist a rotated Passport',
+      "\n}\n\ntype PassportSessionReplacementResult = 'stored' | 'stale' | 'write-failed';",
       loginCommitStart,
     );
     const loginCommitBody = source.slice(loginCommitStart, loginCommitEnd);
@@ -739,7 +774,7 @@ describe('auth login-flow reset', () => {
     expect(loginCommitBody).toContain('removeLoggedOutVaultAccount(vault, input.accountToLogOut)');
 
     const logoutStart = source.indexOf('export async function logout(): Promise<void> {');
-    const logoutEnd = source.indexOf('\n}\n\n/**\n * Called on system resume', logoutStart);
+    const logoutEnd = source.indexOf('\n}\n\nexport function handleResume(): void {', logoutStart);
     const logoutBody = source.slice(logoutStart, logoutEnd);
     const tombstoneCommit = logoutBody.indexOf('await mutateAuthAccountVault(');
     const ownerTeardown = logoutBody.indexOf('await withAccountFreeOwnerCommit({');
@@ -762,7 +797,7 @@ describe('auth login-flow reset', () => {
   });
 
   it('logs out only the current saved account and advances to the next restorable account', () => {
-    expect(source).toContain('loggedOutAccountKeys?: string[];');
+    expect(refreshCommitSource).toContain('loggedOutAccountKeys?: string[];');
 
     const removalStart = logoutPolicySource.indexOf('export function removeLoggedOutVaultAccount<');
     const removalBody = logoutPolicySource.slice(removalStart);
@@ -782,7 +817,7 @@ describe('auth login-flow reset', () => {
     expect(summariesBody).toContain('return rightUsed - leftUsed');
 
     const logoutStart = source.indexOf('export async function logout(): Promise<void> {');
-    const logoutEnd = source.indexOf('\n}\n\n/**\n * Called on system resume', logoutStart);
+    const logoutEnd = source.indexOf('\n}\n\nexport function handleResume(): void {', logoutStart);
     const logoutBody = source.slice(logoutStart, logoutEnd);
     const candidateLoop = logoutBody.indexOf(
       'for (const candidateAccountKey of candidateAccountKeys)',
@@ -813,15 +848,13 @@ describe('auth login-flow reset', () => {
 
   it('activates a restored realm only after the refreshed membership passes build policy', () => {
     const initializeStart = source.indexOf('export async function initialize(');
-    const initializeEnd = source.indexOf('\n}\n\n/**\n * 冷启动 refresh 流程本体', initializeStart);
+    const initializeEnd = source.indexOf('\n}\n\nasync function runColdStartRefreshFlow(', initializeStart);
     const initializeBody = source.slice(initializeStart, initializeEnd);
     expect(initializeBody).not.toContain('activateClientEndpointRealm(persistedSession.realm);');
 
     const coldStart = source.indexOf('async function runColdStartRefreshFlow(');
     const coldEnd = source.indexOf('\n}\n\nasync function loadLoginProviders()', coldStart);
     const coldBody = source.slice(coldStart, coldEnd);
-    // Endpoint discovery now runs inside the recoverable flow, still before any
-    // credential request or realm activation (cross-realm credential boundary).
     expect(coldBody.indexOf('await loadClientEndpointsForRealm(storedRealm);')).toBeLessThan(
       coldBody.indexOf('await runAuthRefreshWithReplacementRetry(storedToken,'),
     );
@@ -834,8 +867,6 @@ describe('auth login-flow reset', () => {
     expect(coldRealmActivation).toBeGreaterThan(coldPolicyGuard);
     expect(coldBody).toContain('requestedToken,');
     expect(coldBody).toContain('allowUnclaimedVault: true');
-    // Token rotation is durable before publication checks; stopping the UI must
-    // not lose the consumed credential. Ownership remains checked in the vault.
     expect(coldBody.indexOf("epochChanged('after-cold-start-credential-commit')")).toBeGreaterThan(
       coldCredentialCommit,
     );
@@ -874,7 +905,7 @@ describe('auth login-flow reset', () => {
 
   it('retries the vault active account after a stale compatibility token fails on cold start', () => {
     const coldStart = source.indexOf('async function runColdStartRefreshFlow(');
-    const coldStartEnd = source.indexOf('\n}\n\n/**\n * Called on system resume', coldStart);
+    const coldStartEnd = source.indexOf('\n}\n\nexport function handleResume(): void {', coldStart);
     const coldStartBody = source.slice(coldStart, coldStartEnd);
     expect(coldStartBody).toContain(
       'const nextActiveCandidate = readActiveVaultRefreshCandidate();',
@@ -905,7 +936,6 @@ describe('auth login-flow reset', () => {
     const loadBody = source.slice(loadStart, loadEnd);
     expect(loadBody).toContain('await awaitLoginProvidersWithPreparingGate(');
     expect(loadBody).toContain('createAuthClient(AUTH_REGION).getProviders()');
-    // 闸只限时等待,不 abort 在途 getProviders(与 splash 冷启动闸同一语义)。
     expect(loadBody).not.toContain('.abort(');
 
     const getLoginStart = source.indexOf('export async function getLoginState(');
@@ -924,15 +954,12 @@ describe('auth login-flow reset', () => {
 
   it('does not wait on an unbounded owner transition before signed-out recovery', () => {
     const initializeStart = source.indexOf('export async function initialize(');
-    const initializeEnd = source.indexOf('\n}\n\n/**\n * 冷启动 refresh 流程本体', initializeStart);
+    const initializeEnd = source.indexOf('\n}\n\nasync function runColdStartRefreshFlow(', initializeStart);
     const initializeBody = source.slice(initializeStart, initializeEnd);
     const timeoutRecovery = initializeBody.indexOf(
       "recoverAccountFreeOwnerAtStartup('signed-out', 'cold-start-timeout-recovery'",
     );
     expect(timeoutRecovery).toBeGreaterThan(-1);
-    // The timeout boundary must go through the guarded helper so a still-pending
-    // owner transition is not awaited (its teardown awaits are unbounded) and no
-    // competing signed-out cleanup starts underneath it.
     const guardedRecovery = initializeBody.lastIndexOf(
       'resolveColdStartTimeoutRecovery({',
       timeoutRecovery,
@@ -946,17 +973,12 @@ describe('auth login-flow reset', () => {
     expect(initializeBody).not.toContain(
       'await ownerChangeShellGate.waitForSettled();\n        return snapshotAuthState();',
     );
-    // The fallback must tell the recovery it is the startup-gate fallback, so the
-    // epoch it raises is recorded at the moment it is raised (see below).
     expect(
       initializeBody.indexOf('coldStartTimeoutRecovery: true', timeoutRecovery),
     ).toBeGreaterThan(timeoutRecovery);
   });
 
   it('accepts a late refresh when the fallback edge was recorded at bump time', () => {
-    // Behavior equivalent of "record where the epoch is bumped": an edge that is
-    // recorded before the refresh settles lets the late success commit; a chain
-    // with a missing edge (bump recorded too late / by a real auth action) does not.
     const registry = new ColdStartAuthFallbackRegistry();
     registry.record(3, 4);
     const committed = commitColdStartRefreshIfCurrent({
@@ -984,8 +1006,6 @@ describe('auth login-flow reset', () => {
     const refreshBody = source.slice(refreshStart, refreshEnd);
     expect(refreshBody).toContain('const refreshEpoch = authStateEpoch;');
     expect(refreshBody).toContain("refreshWasSuperseded('after-refresh')");
-    // 'after-product-me' 守卫点已随产品 /api/user/me 退役(2026-07):refresh
-    // 与提交之间不再有产品资料网络往返,该迟到窗口不存在了。
     expect(refreshBody).not.toContain('/api/user/me');
     expect(refreshBody).toContain("refreshWasSuperseded('after-account-switch-teardown')");
     expect(refreshBody).toContain("refreshWasSuperseded('after-integration-reload')");
@@ -994,14 +1014,18 @@ describe('auth login-flow reset', () => {
     expect(refreshBody).toContain("credentialCommit !== 'active'");
 
     const helperStart = source.indexOf('async function commitDesktopRefreshCredentials(');
-    const helperEnd = source.indexOf('\n}\n\n/** Persist a rotated Passport', helperStart);
+    const helperEnd = source.indexOf(
+      '\n}\n\nasync function refreshPassportSessionSingleFlight(',
+      helperStart,
+    );
+    expect(helperEnd).toBeGreaterThan(helperStart);
     const helperBody = source.slice(helperStart, helperEnd);
-    expect(helperBody).toContain('vault.activeAccountKey === key');
+    expect(refreshCommitRule).toContain('vault.activeAccountKey === key');
     expect(helperBody).toContain('options.validateBeforeWrite?.()');
-    expect(helperBody).toContain('canClaimUninitializedVault');
-    expect(helperBody).toContain('Object.keys(vault.resources).length === 0');
+    expect(refreshCommitRule).toContain('canClaimUninitializedVault');
+    expect(refreshCommitRule).toContain('Object.keys(vault.resources).length === 0');
     expect(helperBody).toContain('readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY)');
-    expect(helperBody).toContain('markActive: stillOwnsActiveSession');
+    expect(refreshCommitRule).toContain('markActive: stillOwnsActiveSession');
     expect(helperBody).toContain("if (commit === 'active') {");
     expect(helperBody).toContain('writePersistedAuthSessionOrThrow(pair.refreshToken, realm);');
   });
@@ -1057,7 +1081,7 @@ describe('auth login-flow reset', () => {
 
   it('tears down the owner boundary before notifying runtime auth expiry', () => {
     const helperStart = source.indexOf('async function expireRuntimeAuth(');
-    const helperEnd = source.indexOf('\n}\n\n// ── Public API', helperStart);
+    const helperEnd = source.indexOf('\n}\n\nexport function getAccessToken(): string | null {', helperStart);
     const helperBody = source.slice(helperStart, helperEnd);
     expect(helperBody).toContain('clearAuth({ notify: false,');
     expect(helperBody).toContain('await withAccountFreeOwnerCommit({');
@@ -1092,7 +1116,7 @@ describe('auth login-flow reset', () => {
     const prepareBody = source.slice(prepareStart, prepareEnd);
 
     expect(prepareBody).toContain(
-      'rollbackReservation = reserveCloudOwnerData(opts.nextOwnerId, opts.previousOwnerId);',
+      'rollbackReservation = reserveCloudOwnerData(opts.nextOwnerId, opts.previousOwnerId, opts.explicitLogin);',
     );
     expect(prepareBody.indexOf('reserveCloudOwnerData')).toBeLessThan(
       prepareBody.indexOf('await opts.prepareCommit?.();'),
@@ -1126,10 +1150,10 @@ describe('auth login-flow reset', () => {
     const repairBody = source.slice(repairStart, repairEnd);
     expect(repairBody).toContain('reserveCommittedLocalProfileDataOwnerDetailed(');
     expect(repairBody).toContain(
-      'const profileReservationOwnerId = resolveProfileReservationOwnerId(ownerId);',
+      'const profileOwner = resolveProfileReservationOwnerId(ownerId);',
     );
     expect(repairBody).toContain(
-      'reserveCommittedLocalProfileDataOwnerDetailed(\n      profileReservationOwnerId,',
+      'reserveCommittedLocalProfileDataOwnerDetailed(\n      profileOwner.id,',
     );
     expect(repairBody).toContain(
       'reserveCommittedLegacyNativeProviderAuthOwner(authoritativeOwnerId)',
@@ -1158,13 +1182,13 @@ describe('auth login-flow reset', () => {
     );
     const reserveBody = source.slice(reserveStart, reserveEnd);
     expect(reserveBody).toContain(
-      'const profileReservationOwnerId = resolveProfileReservationOwnerId(ownerId);',
+      'const profileOwner = resolveProfileReservationOwnerId(ownerId);',
     );
     expect(reserveBody).toContain(
-      'reserveLocalProfileDataOwnerDetailed(\n      profileReservationOwnerId,',
+      'reserveLocalProfileDataOwnerDetailed(\n      profileOwner.id,',
     );
     expect(reserveBody).toContain(
-      'releaseLocalProfileDataOwner(\n          profileReservationOwnerId,',
+      'releaseLocalProfileDataOwner(\n          profileOwner.id,',
     );
     expect(reserveBody).toContain(
       "if (nativeReservation.status === 'claimed' && nativeReservation.claimToken)",
@@ -1177,10 +1201,13 @@ describe('auth login-flow reset', () => {
       'reserveLegacyNativeProviderAuthOwnerDetailed(authoritativeOwnerId)',
     );
     expect(reserveBody).toContain(
-      "throw new Error('local profile and native provider ownership reservations disagree')",
+      "if (nativeOwner.status !== 'owned')",
     );
     expect(reserveBody).toContain(
-      'finalize: () => recoverCloudOwnerDataReservations(authoritativeOwnerId)',
+      'nativeOwnerId = nativeOwner.ownerId;',
+    );
+    expect(reserveBody).toContain(
+      'finalize: () => recoverCloudOwnerDataReservations(authoritativeOwnerId, nativeOwnerId)',
     );
 
     const migrationStart = source.indexOf(
@@ -1209,7 +1236,7 @@ describe('auth login-flow reset', () => {
 
     const syncStart = source.indexOf('function scheduleCanaryFlagSync(');
     const syncEnd = source.indexOf(
-      '\n}\n\n/**\n * 登录态落地后为 xd 组织补一次设备级 beta 默认值',
+      '\n}\n\nfunction scheduleXdOrgBetaDefault(',
       syncStart,
     );
     expect(syncEnd).toBeGreaterThan(syncStart);
@@ -1240,7 +1267,7 @@ describe('auth login-flow reset', () => {
     expect(betaBody).toContain('decodeAccessTokenOrgSlug(accessToken)');
     expect(betaBody).not.toContain('shouldAttemptOrgBetaDefault');
     const nonXdStart = source.indexOf('function scheduleNonXdOrgBetaDefault(');
-    const nonXdEnd = source.indexOf('\n}\n\n/**\n * 冷启动流程的进程内去重', nonXdStart);
+    const nonXdEnd = source.indexOf('\n}\n\nlet coldStartAuthInFlight: Promise<AuthState> | null = null;', nonXdStart);
     const nonXdBody = source.slice(nonXdStart, nonXdEnd);
     expect(nonXdBody).toContain('shouldAttemptOrgBetaDefault');
     expect(betaBody).toContain('enableUncustomizedBetaChannel');

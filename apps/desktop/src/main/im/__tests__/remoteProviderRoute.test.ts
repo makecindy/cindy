@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const invoke = vi.hoisted(() => vi.fn());
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }) }));
 vi.mock('../../device-link', () => ({ remoteBackgroundInvoke: invoke }));
 import { readImRemoteAutomaticDefaults, readImRemotePermissionModes, readImRemoteProviderRoute } from '../remoteProviderRoute';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
@@ -12,8 +13,6 @@ const provider = {
   models: { codex: [{ id: 'shared-model', name: 'Shared model', efforts: ['high'], defaultEffort: 'high' }] },
 };
 beforeEach(() => invoke.mockReset());
-// PR #7291 unit: remote workspace with no model used to resolve an empty ID locally.
-// Exercise its real authorized catalog read, including visibility and unavailable sharing.
 it('resolves automatic defaults only from visible, authorized remote models', async () => {
   invoke.mockResolvedValue({ ok: true, result: { providers: [
     { ...provider, id: 'private', remoteInvocationEnabled: false },

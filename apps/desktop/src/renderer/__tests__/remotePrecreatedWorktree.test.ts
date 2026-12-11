@@ -1,30 +1,49 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __testing,
+  classifyRemoteWorktreeDiscardFailure,
   createRemoteSessionWithPrecreatedWorktree,
+  getRemoteWorktreeCleanupPendingMessage,
   isRemotePrecreatedWorktreeCleanupPendingError,
   isRemotePrecreatedWorktreeOwnerChangedError,
   listPendingRemotePrecreatedWorktrees,
   parseRemoteDiscardPrecreatedAck,
   parseRemoteWorktreeCreateResult,
+  precreateRemoteDraftWorktree,
   recoverPendingRemotePrecreatedWorktrees,
+  recoverSinglePendingRemotePrecreatedWorktree,
   registerPendingRemotePrecreatedWorktree,
 } from '../features/cc-agent/remotePrecreatedWorktree';
 import {
+  formatPrecreatedWorktreePreservedMessage,
   normalizePendingRemotePrecreatedWorktrees,
   remotePrecreatedWorktreeRecordKey,
   type PendingRemotePrecreatedWorktree,
   type PendingRemotePrecreatedWorktreeTarget,
 } from '../../shared/remotePrecreatedWorktreeLedger';
+import { parseReleasedRemoteWorktreeCreateResult } from '../features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser';
 
 const DEVICE_ID = 'device-1';
 const SESSION_ID = 'session-1';
 const WORKTREE_PATH = '/repo/.cindy-worktrees/session-1';
 const RECOVERY_KEY = 'recovery-key-123456';
 const CREATE_ARGS = { id: SESSION_ID, workingDir: WORKTREE_PATH };
+const KEPT_RECEIPT = {
+  sessionId: SESSION_ID, name: 'quiet-otter', path: WORKTREE_PATH, baseRepo: '/repo', branch: 'cindy/quiet-otter',
+  sourceBranch: 'HEAD', createdAt: '2026-11-25T00:00:00.000Z', generation: 'kept-generation', recoveryKey: RECOVERY_KEY,
+  backgroundCheckoutPending: true, ownerStamp: { dataOwnerId: 'owner-1' },
+};
+const RECOVERABLE_HOST_REPLIES = [
+  ['a failed checkout', { ok: false, error: { kind: 'unknown', message: 'checkout failed' }, recoverable: true, meta: KEPT_RECEIPT }],
+  ['a repeated delivery', { ok: false, error: { kind: 'unknown', message: 'Worktree creation already has a receipt for this task' },
+    recoverable: true, meta: KEPT_RECEIPT }],
+  ['a replay whose source branch was removed', { ok: false,
+    error: { kind: 'unknown', message: '源分支 "topic" 不存在', hint: '请刷新分支列表或选择其他源分支' },
+    recoverable: true, meta: KEPT_RECEIPT }],
+] as const;
 let ledgerRecords: PendingRemotePrecreatedWorktree[] = [];
 let ledgerReadable = true;
 let ledgerWritable = true;
@@ -91,6 +110,17 @@ describe('remote precreated worktree response parsers', () => {
       error: { kind: 'unknown', message: 'failed' },
     });
 
+    expect(parseRemoteWorktreeCreateResult({
+      ok: false,
+      error: { kind: 'unknown', message: 'failed' },
+      recoverable: true,
+      meta: KEPT_RECEIPT,
+    }, request)).toEqual({
+      ok: false,
+      error: { kind: 'unknown', message: 'failed' },
+      recoverable: true,
+    });
+
     for (const value of [
       null,
       {},
@@ -98,9 +128,22 @@ describe('remote precreated worktree response parsers', () => {
       { ok: false },
       { ok: true, meta, error: { kind: 'unknown', message: 'also failed' } },
       { ok: false, meta, error: { kind: 'unknown', message: 'failed' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: true },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: true, meta: { ...KEPT_RECEIPT, sessionId: 'other' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: true,
+        meta: { ...KEPT_RECEIPT, recoveryKey: 'other-recovery-key-123456' } },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: false, meta: KEPT_RECEIPT },
+      { ok: false, error: { kind: 'unknown', message: 'failed' }, recoverable: 'yes', meta: KEPT_RECEIPT },
     ]) {
       expect(parseRemoteWorktreeCreateResult(value, request)).toBeNull();
     }
+  });
+
+  it.each(RECOVERABLE_HOST_REPLIES)('lets a released Desktop read %s that kept a receipt as an unknown result', (_case, reply) => {
+    expect(parseReleasedRemoteWorktreeCreateResult(reply, request)).toBeNull();
+    expect(parseRemoteWorktreeCreateResult(reply, request)).toEqual({ ok: false, error: reply.error, recoverable: true });
+    const { recoverable: _recoverable, meta: _meta, ...terminal } = reply;
+    expect(parseReleasedRemoteWorktreeCreateResult(terminal, request)).toEqual(parseRemoteWorktreeCreateResult(terminal, request));
   });
 
   it.each([
@@ -150,6 +193,7 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
     ledgerRecords = [];
     ledgerReadable = true;
     ledgerWritable = true;
+    __testing.resetAbandonedSessionCreates();
     __testing.setLedgerApi({
       list: async () => ({
         records: ledgerRecords,
@@ -171,6 +215,75 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
         ledgerRecords = ledgerRecords.filter((item) => !targetMatches(item, target));
         return { persisted: true };
       },
+    });
+  });
+
+  describe('precreateRemoteDraftWorktree', () => {
+    const precreate = (invoke: ReturnType<typeof vi.fn>, sourceBranch = '') => precreateRemoteDraftWorktree({
+      deviceId: DEVICE_ID, sessionId: SESSION_ID, dataOwnerId: 'owner-1', baseRepo: '/repo', name: '',
+      sourceBranch, resolveName: async () => 'quiet-otter', makeRecoveryKey: () => RECOVERY_KEY,
+      invoke, isCurrent: () => true, progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+    });
+
+    it('records the obligation first and checks out the current checkout when no source was chosen', async () => {
+      const invoke = vi.fn(async (_channel: string, [request]: unknown[]) => {
+        expect(ledgerRecords).toEqual([expect.objectContaining({ sessionId: SESSION_ID, phase: 'reserved' })]);
+        return { ok: true, meta: { ...(request as object), path: WORKTREE_PATH, branch: 'cindy/quiet-otter',
+          createdAt: '2026-11-25T00:00:00.000Z' } };
+      });
+      await expect(precreate(invoke)).resolves.toMatchObject({ ok: true, path: WORKTREE_PATH, recoveryKey: RECOVERY_KEY });
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('worktree:create', [{
+        sessionId: SESSION_ID, baseRepo: '/repo', name: 'quiet-otter', sourceBranch: 'HEAD', recoveryKey: RECOVERY_KEY,
+      }]);
+      expect(ledgerRecords).toEqual([expect.objectContaining({ path: WORKTREE_PATH, phase: 'precreated' })]);
+    });
+
+    it('drops the obligation and reports the error when the computer refuses the checkout', async () => {
+      const invoke = vi.fn(async () => ({ ok: false, error: { kind: 'not-a-git-repo', message: 'not a repo' } }));
+      await expect(precreate(invoke, 'feature/x')).resolves.toEqual({
+        ok: false, error: { kind: 'not-a-git-repo', message: 'not a repo' },
+      });
+      expect(ledgerRecords).toEqual([]);
+    });
+
+    afterEach(() => __testing.setCreateResultParser(null));
+
+    describe.each([
+      ['a released Desktop', parseReleasedRemoteWorktreeCreateResult, 'unknown'],
+      ['this Desktop', parseRemoteWorktreeCreateResult, 'preserved'],
+    ] as const)('%s', (_client, parse, lastFailureKind) => {
+      it.each(RECOVERABLE_HOST_REPLIES)('keeps the reservation after %s that kept a receipt', async (_case, reply) => {
+        __testing.setCreateResultParser(parse);
+        const outcome = precreate(vi.fn(async () => reply));
+        if (lastFailureKind === 'unknown') await expect(outcome).rejects.toMatchObject({ failureKind: 'unknown' });
+        else await expect(outcome).resolves.toEqual({ ok: false, error: reply.error });
+        expect(ledgerRecords).toEqual([expect.objectContaining({
+          sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY, phase: 'reserved', lastFailureKind,
+        })]);
+      });
+    });
+
+    it('keeps the obligation for a cancel by recovery key when the computer kept a recoverable receipt', async () => {
+      const failed = vi.fn(async () => RECOVERABLE_HOST_REPLIES[0][1]);
+      await expect(precreate(failed)).resolves.toEqual({
+        ok: false, error: { kind: 'unknown', message: 'checkout failed' },
+      });
+      expect(ledgerRecords).toEqual([expect.objectContaining({
+        sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY, phase: 'reserved', lastFailureKind: 'preserved',
+      })]);
+
+      const retried = vi.fn(async (channel: string, [request]: unknown[]) => {
+        if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] Session 不存在');
+        if (channel === 'worktree:discard-precreated') return { discarded: true, branchDeleted: true };
+        if (channel === 'worktree:create') {
+          return { ok: true, meta: { ...(request as object), path: WORKTREE_PATH, branch: 'cindy/quiet-otter',
+            createdAt: '2026-11-25T00:00:00.000Z' } };
+        }
+        throw new Error(`unexpected ${channel}`);
+      });
+      await expect(precreate(retried)).resolves.toMatchObject({ ok: true, path: WORKTREE_PATH });
+      expect(retried).toHaveBeenCalledWith('worktree:discard-precreated', [{ sessionId: SESSION_ID, recoveryKey: RECOVERY_KEY }]);
+      expect(ledgerRecords).toEqual([expect.objectContaining({ path: WORKTREE_PATH, phase: 'precreated' })]);
     });
   });
 
@@ -318,6 +431,52 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
         path: WORKTREE_PATH,
       }),
     ]);
+  });
+
+  it.each([
+    { label: 'deletes an untouched late session', messages: 0, deleted: true, missing: '', unsupported: false },
+    ...['userSendAt', 'activeTurnStartedAt', 'pinnedAt'].map(missing => ({ label: `keeps a session missing ${missing}`, messages: 0, deleted: false, missing, unsupported: false })),
+    { label: 'keeps a session on an old host', messages: 0, deleted: true, missing: '', unsupported: true },
+    { label: 'keeps a late session that already has messages', messages: 1, deleted: false, missing: '', unsupported: false },
+  ])('$label when a timed-out create arrives later', async ({ messages, deleted, missing, unsupported }) => {
+    let created = false;
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'maker:create-session') {
+        created = true;
+        throw new Error('[DEVICE_LINK_TIMEOUT] timed out');
+      }
+      if (channel === 'local-db:sessions:get') {
+        if (invoke.mock.calls.filter(([c]) => c === channel).length === 1) {
+          throw new Error('[NOT_FOUND] Session 不存在');
+        }
+        return {
+          id: SESSION_ID,
+          status: 'active',
+          ...(missing === 'userSendAt' ? {} : { userSendAt: null }),
+          ...(missing === 'activeTurnStartedAt' ? {} : { activeTurnStartedAt: null }),
+          ...(missing === 'pinnedAt' ? {} : { pinnedAt: null }),
+          _count: { messages },
+        };
+      }
+      if (channel === 'local-db:sessions:discard-unused') {
+        if (unsupported) throw new Error('[NOT_FOUND] Unknown channel');
+        return { id: SESSION_ID, status: 'deleted' };
+      }
+      throw new Error(`unexpected ${channel}`);
+    });
+
+    const failure = await callWith(invoke).catch((error: unknown) => error);
+    expect(created).toBe(true);
+    expect(isRemotePrecreatedWorktreeCleanupPendingError(failure)).toBe(true);
+
+    await expect(
+      recoverPendingRemotePrecreatedWorktrees({ deviceId: DEVICE_ID, invoke }),
+    ).resolves.toEqual({ attempted: 1, recovered: 1, retained: 0, storageReadable: true });
+    const deleteCalls = invoke.mock.calls.filter(([c]) => c === 'local-db:sessions:discard-unused');
+    expect(deleteCalls).toEqual(
+      deleted ? [['local-db:sessions:discard-unused', [SESSION_ID]]] : [],
+    );
+    await expect(listPendingRemotePrecreatedWorktrees()).resolves.toEqual([]);
   });
 
   it('recovers a retained obligation before another worktree is created', async () => {
@@ -542,6 +701,7 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
       recovered: 0,
       retained: 1,
       storageReadable: true,
+      failureKind: 'offline',
     });
     await expect(listPendingRemotePrecreatedWorktrees()).resolves.toHaveLength(1);
   });
@@ -574,6 +734,7 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
       recovered: 0,
       retained: 1,
       storageReadable: true,
+      failureKind: 'unsupported',
     });
     await expect(listPendingRemotePrecreatedWorktrees()).resolves.toHaveLength(1);
   });
@@ -868,6 +1029,89 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
       }),
     ).resolves.toBe(false);
     expect(localStorage.getItem(__testing.storageKey)).toBe('{{{');
+    await expect(listPendingRemotePrecreatedWorktrees()).resolves.toEqual([]);
+  });
+
+  it('classifies deterministic remote refusals, persists diagnostics on retained records, and selects specific messages', async () => {
+    await registerPendingRemotePrecreatedWorktree({
+      dataOwnerId: 'owner-1',
+      deviceId: DEVICE_ID,
+      deviceName: 'MacBook Pro',
+      sessionId: SESSION_ID,
+      recoveryKey: RECOVERY_KEY,
+      createdAt: Date.now(),
+      phase: 'reserved',
+    });
+
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'local-db:sessions:get') {
+        throw new Error('[NOT_FOUND] Session 不存在');
+      }
+      if (channel === 'worktree:discard-precreated') {
+        throw new Error(`[PRECONDITION_FAILED] ${formatPrecreatedWorktreePreservedMessage('dirty')}`);
+      }
+      throw new Error(`unexpected ${channel}`);
+    });
+
+    const failure = await precreateRemoteDraftWorktree({
+      deviceId: DEVICE_ID,
+      deviceName: 'MacBook Pro',
+      sessionId: 'session-next',
+      dataOwnerId: 'owner-1',
+      baseRepo: '/repo',
+      name: '',
+      sourceBranch: '',
+      resolveName: async () => 'quiet-otter',
+      makeRecoveryKey: () => 'next-recovery-key-123456',
+      invoke,
+      isCurrent: () => true,
+      progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+    }).catch((err: unknown) => err);
+
+    expect(isRemotePrecreatedWorktreeCleanupPendingError(failure)).toBe(true);
+    if (!isRemotePrecreatedWorktreeCleanupPendingError(failure)) throw new Error('expected cleanup pending error');
+    expect(failure.failureKind).toBe('preserved');
+    expect(failure.preserveReason).toBe('dirty');
+    expect(getRemoteWorktreeCleanupPendingMessage(failure, (key) => key)).toBe(
+      'ccAgent.draft.remoteWorktreeCleanup.preservedDirty',
+    );
+    expect(ledgerRecords[0]).toMatchObject({
+      deviceName: 'MacBook Pro',
+      lastFailureKind: 'preserved',
+      lastFailureReason: 'dirty',
+    });
+
+    expect(classifyRemoteWorktreeDiscardFailure(new Error('[PRECONDITION_FAILED] worktree 已有改动、保留标记或仍被使用'))).toEqual({
+      kind: 'preserved',
+    });
+    expect(classifyRemoteWorktreeDiscardFailure(new Error(`[PRECONDITION_FAILED] ${formatPrecreatedWorktreePreservedMessage('in-progress')}`))).toEqual({
+      kind: 'in-progress',
+      preserveReason: 'in-progress',
+    });
+    expect(classifyRemoteWorktreeDiscardFailure(new Error('[PERMISSION_DENIED] mismatch'))).toEqual({
+      kind: 'mismatch',
+    });
+    expect(getRemoteWorktreeCleanupPendingMessage({ failureKind: 'preserved' }, (key) => key)).toBe(
+      'ccAgent.draft.remoteWorktreeCleanup.preserved',
+    );
+    expect(getRemoteWorktreeCleanupPendingMessage({ failureKind: 'in-progress', preserveReason: 'in-progress' }, (key) => key)).toBe(
+      'ccAgent.draft.remoteWorktreeCleanup.inProgress',
+    );
+    expect(getRemoteWorktreeCleanupPendingMessage({ failureKind: 'mismatch' }, (key) => key)).toBe(
+      'ccAgent.draft.remoteWorktreeCleanup.mismatch',
+    );
+
+    const retryInvoke = vi.fn(async (channel: string) => {
+      if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] Session 不存在');
+      if (channel === 'worktree:discard-precreated') return { discarded: true };
+      throw new Error(`unexpected ${channel}`);
+    });
+    await expect(
+      recoverSinglePendingRemotePrecreatedWorktree({
+        record: ledgerRecords[0],
+        invoke: retryInvoke,
+      }),
+    ).resolves.toEqual({ recovered: true });
     await expect(listPendingRemotePrecreatedWorktrees()).resolves.toEqual([]);
   });
 });

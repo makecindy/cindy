@@ -1,5 +1,6 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { latexToUnicodeApproximation, normalizeMathDelimiters } from '../mathMarkdown.js';
+import { latexToUnicodeApproximation, normalizeMathDelimiters, tokenizeInlineMath } from '../mathMarkdown.js';
 
 describe('normalizeMathDelimiters', () => {
   it('无定界符时返回原引用(快速通路,保住下游缓存)', () => {
@@ -111,6 +112,61 @@ describe('normalizeMathDelimiters — link destination 保护', () => {
   });
 });
 
+describe('normalizeMathDelimiters — link label / GFM table / 正文转义方括号保护', () => {
+  it.each([
+    [
+      'inline link label 里的 \\[Schedule\\](含 cindy:// 深链)',
+      '[\\[Schedule\\] torchlight2 PR 审查与合并](cindy://session/b379a11d-3b48-4eb3-8f6f-2a6be2d284b7?device=dev1)',
+    ],
+    [
+      'inline link label 内混排 inline code 与 \\[...\\]',
+      '[\\[Schedule\\] `torchlight2` 巡检](cindy://session/abc)',
+    ],
+    [
+      'inline link label 含数学形态的转义方括号也不拆成 display 块',
+      '[\\[E=mc^2\\] 推导笔记](https://example.com/math)',
+    ],
+    [
+      'reference link label 里的 \\[...\\]',
+      '[\\[Schedule\\] 每日汇总][ref-1]',
+    ],
+    [
+      'GFM 表格行(含同行 inline code + 多个转义方括号链接)不插入换行',
+      [
+        '| 类别 | 数量 | 说明与代表项 |',
+        '| --- | ---: | --- |',
+        '| 过期定时任务 | 10 | `torchlight2` 巡检，如 [\\[Schedule\\] A](cindy://session/1)、[\\[Schedule\\] B](cindy://session/2) 与 \\[E=mc^2\\] |',
+      ].join('\n'),
+    ],
+    [
+      '列表项与正文行中的 CommonMark 转义方括号标签',
+      '4. \\[飞书·Cindy·CRT鸣谢添加感谢zkyo创意\\] 805a77\n请填写 \\[姓名\\] 和 \\[日期\\]，访问 a\\[i\\] 与 b\\[0\\]。',
+    ],
+    [
+      '未闭合的游离 \\[ 不与后续链接标签内的 \\] 跨界配对',
+      '未闭合 \\[foo 见 [\\[Schedule\\] 巡检](cindy://session/1)',
+    ],
+  ])('原样保留 %s', (_label, src) => {
+    expect(normalizeMathDelimiters(src)).toBe(src);
+  });
+
+  it('链接标签与表格单元格内的行内 \\(...\\) 仍正常转成 $...$', () => {
+    expect(normalizeMathDelimiters('[公式 \\(E=mc^2\\) \\[注\\]](https://example.com)')).toBe(
+      '[公式 $E=mc^2$ \\[注\\]](https://example.com)',
+    );
+    expect(
+      normalizeMathDelimiters('| 名称 | 公式 |\n| --- | --- |\n| 质能 | \\(E=mc^2\\) \\[注\\] |'),
+    ).toBe('| 名称 | 公式 |\n| --- | --- |\n| 质能 | $E=mc^2$ \\[注\\] |');
+  });
+
+  it('独占一行(含引用块 / CRLF)与含明确数学信号的行中 \\[...\\] 仍转为 display 块', () => {
+    expect(normalizeMathDelimiters('> \\[x\\]')).toBe('> \n\n$$\nx\n$$\n\n');
+    expect(normalizeMathDelimiters('\\[x\\]\r\n下段')).toBe('\n\n$$\nx\n$$\n\n\r\n下段');
+    expect(normalizeMathDelimiters('即 \\[\\frac{1}{2}\\] 如下')).toBe('即 \n\n$$\n\\frac{1}{2}\n$$\n\n 如下');
+    expect(normalizeMathDelimiters('有 \\[a + b = c\\] 成立')).toBe('有 \n\n$$\na + b = c\n$$\n\n 成立');
+  });
+});
+
 describe('normalizeMathDelimiters — preserveLineCount(行锚点模式)', () => {
   it('单行 inline 照常转换,行数不变', () => {
     const src = '第一行 \\(E=mc^2\\) 结尾\n第二行';
@@ -137,7 +193,7 @@ describe('normalizeMathDelimiters — 对抗性输入(ReDoS 回归,CodeQL js/pol
     const started = Date.now();
     const out = normalizeMathDelimiters(adversarial);
     expect(Date.now() - started).toBeLessThan(2000);
-    expect(out).toBe(adversarial); // 全部未闭合,原样返回
+    expect(out).toBe(adversarial);
   });
 
   it('大量反引号运行线性完成', () => {
@@ -152,6 +208,20 @@ describe('normalizeMathDelimiters — 对抗性输入(ReDoS 回归,CodeQL js/pol
       'a \\alpha b $x$ c \\beta d',
     );
     expect(normalizeMathDelimiters('尾部未闭合 \\alpha \\(x')).toBe('尾部未闭合 \\alpha \\(x');
+  });
+
+  it('大量未闭合方括号、表格管道符与单长行重复 \\[...\\] 均线性完成', () => {
+    const adversarial = '['.repeat(30000) + '\\[Schedule\\]' + '](x) ' + '|'.repeat(30000);
+    const sameLineRepeatedMath = '\\[x=1\\] '.repeat(20000);
+    const sameLineRepeatedTag = '\\[tag\\] '.repeat(20000);
+    const started = Date.now();
+    const out = normalizeMathDelimiters(adversarial);
+    const outMath = normalizeMathDelimiters(sameLineRepeatedMath);
+    const outTag = normalizeMathDelimiters(sameLineRepeatedTag);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(out).toBe(adversarial);
+    expect(outMath).toContain('$$\nx=1\n$$');
+    expect(outTag).toBe(sameLineRepeatedTag);
   });
 });
 
@@ -186,9 +256,6 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('\\sqrt{a+b}')).toBe('√(a+b)');
   });
 
-  // Production fallback used by mobile RN Text (MessageRenderer.renderInline).
-  // Screenshot regression: nested radicals bypassed FRAC_RE; accents leaked
-  // command names. Existing coverage only exercised flat braced arguments.
   it.each([
     ['\\frac{2\\sqrt{3}}{3}\\pi = 3.63', '((2√3)/3)π = 3.63'],
     ['\\frac{1}{\\frac{a}{b}}', '1/(a/b)'],
@@ -227,9 +294,6 @@ describe('latexToUnicodeApproximation', () => {
     }
   });
 
-  // PR #7560 / Greptile 4391615793: the numerator must not be rendered
-  // speculatively when a denominator is absent. This exact input previously
-  // exceeded a 3s isolated reproduction budget (exponential repeated work).
   it('returns readable text for nested fractions with missing denominators', () => {
     const source = '\\frac{'.repeat(30) + 'x' + '}'.repeat(30);
     expect(latexToUnicodeApproximation(source)).toBe('frac'.repeat(30) + 'x');
@@ -240,11 +304,6 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('\\mathbf{A} \\sin x')).toBe('A sin x');
   });
 
-  // #9422: the mobile Text/share fallback must preserve symbols and argument
-  // scope. Existing style coverage only tested an isolated, braced wrapper;
-  // stripping it before command mapping merged \in + E into unknown \inE.
-  // Unit: exercise the production converter's visible text, including single
-  // tokens, nested wrappers and wrappers used as structural/script arguments.
   it.each([
     [String.raw`e\in\mathcal E`, 'e∈E'],
     [String.raw`e\in\mathcal{E}`, 'e∈E'],
@@ -271,5 +330,207 @@ describe('latexToUnicodeApproximation', () => {
 
   it('未知命令去反斜杠保留名字,永不抛错', () => {
     expect(latexToUnicodeApproximation('\\unknowncmd x')).toBe('unknowncmd x');
+  });
+});
+
+describe('tokenizeInlineMath', () => {
+  it('renders all subscript letters cleanly without falling back to raw underscores', () => {
+    expect(tokenizeInlineMath("f'_x(0,0)=f'_y(0,0)=0")).toEqual([
+      { kind: 'var', text: 'f' },
+      { kind: 'text', text: "'" },
+      { kind: 'sub', text: 'x', italic: true },
+      { kind: 'text', text: '(0,0)=' },
+      { kind: 'var', text: 'f' },
+      { kind: 'text', text: "'" },
+      { kind: 'sub', text: 'y', italic: true },
+      { kind: 'text', text: '(0,0)=0' },
+    ]);
+  });
+
+  it('keeps functions, numbers, operators and sqrt delimiters upright and avoids double parens', () => {
+    expect(tokenizeInlineMath('(\\sqrt{|x|}+\\sqrt{|y|})^2 = \\rho(\\sqrt{|\\cos\\theta|}+\\sqrt{|\\sin\\theta|})^2')).toEqual([
+      { kind: 'text', text: '(√|' },
+      { kind: 'var', text: 'x' },
+      { kind: 'text', text: '|+√|' },
+      { kind: 'var', text: 'y' },
+      { kind: 'text', text: '|)' },
+      { kind: 'sup', text: '²', italic: false },
+      { kind: 'text', text: ' = ' },
+      { kind: 'var', text: 'ρ' },
+      { kind: 'text', text: '(√|cos ' },
+      { kind: 'var', text: 'θ' },
+      { kind: 'text', text: '|+√|sin ' },
+      { kind: 'var', text: 'θ' },
+      { kind: 'text', text: '|)' },
+      { kind: 'sup', text: '²', italic: false },
+    ]);
+  });
+
+  it('separates variables from upright digits/operators and supports extended letter superscripts', () => {
+    expect(tokenizeInlineMath('x^4+y^4 \\le (x^2+y^2)^2 = \\rho^4')).toEqual([
+      { kind: 'var', text: 'x' },
+      { kind: 'sup', text: '⁴', italic: false },
+      { kind: 'text', text: '+' },
+      { kind: 'var', text: 'y' },
+      { kind: 'sup', text: '⁴', italic: false },
+      { kind: 'text', text: ' ≤ (' },
+      { kind: 'var', text: 'x' },
+      { kind: 'sup', text: '²', italic: false },
+      { kind: 'text', text: '+' },
+      { kind: 'var', text: 'y' },
+      { kind: 'sup', text: '²', italic: false },
+      { kind: 'text', text: ')' },
+      { kind: 'sup', text: '²', italic: false },
+      { kind: 'text', text: ' = ' },
+      { kind: 'var', text: 'ρ' },
+      { kind: 'sup', text: '⁴', italic: false },
+    ]);
+    expect(tokenizeInlineMath('e^z + \\|x\\|_{a,1}')).toEqual([
+      { kind: 'var', text: 'e' },
+      { kind: 'sup', text: 'ᶻ', italic: false },
+      { kind: 'text', text: ' + ‖' },
+      { kind: 'var', text: 'x' },
+      { kind: 'text', text: '‖' },
+      { kind: 'sub', text: 'a', italic: true },
+      { kind: 'sub', text: ',1', italic: false },
+    ]);
+  });
+
+  it('handles \\text / \\mathrm upright, \\frac, and deeply nested streaming inputs safely', () => {
+    expect(tokenizeInlineMath('\\text{速度} v + \\mathrm{d}x')).toEqual([
+      { kind: 'text', text: '速度 ' },
+      { kind: 'var', text: 'v' },
+      { kind: 'text', text: ' + d' },
+      { kind: 'var', text: 'x' },
+    ]);
+    expect(() => tokenizeInlineMath('\\sqrt{'.repeat(2000) + 'x')).not.toThrow();
+  });
+
+  it('ignores Object.prototype keys like \\toString and \\constructor instead of throwing', () => {
+    expect(tokenizeInlineMath('\\toString + \\constructor + \\valueOf')).toEqual([
+      { kind: 'text', text: 'toString + constructor + valueOf' },
+    ]);
+    expect(latexToUnicodeApproximation('\\toString + \\constructor')).toBe('toString + constructor');
+  });
+
+  it('keeps outer parentheses unless a single delimiter pair wraps the whole operand', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\frac{(a)+(b)}{c}')).toBe('((a)+(b))/c');
+    expect(plain('\\frac{a}{(b)+(c)}')).toBe('a/((b)+(c))');
+    expect(plain('\\sqrt{(a)+(b)}')).toBe('√((a)+(b))');
+    expect(plain('\\sqrt{|x|+|y|}')).toBe('√(|x|+|y|)');
+    expect(plain('\\sqrt{(a+b)}')).toBe('√(a+b)');
+    expect(plain('\\sqrt{|x|}')).toBe('√|x|');
+  });
+
+  it('preserves nested subscript boundaries inside superscripts', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('x^{a_b}')).toBe('x^(a_b)');
+    expect(plain('2^{n_1+n_2}')).toBe('2^(n₁+n₂)');
+  });
+});
+
+describe('properties from fix history', () => {
+  const B = '\\';
+  const atom = fc.constantFrom(
+    `${B}(`, `${B})`, `${B}[`, `${B}]`, '$', '`', '```', '[', ']', '(', ')', '|', '\n', ' ', '> ',
+    'x', 'E=mc^2', '中文', '-', '*', '1. ', '| --- |', '](https://e.com)',
+  );
+  const markdown = fc.array(atom, { maxLength: 40 }).map((parts) => parts.join(''));
+  const strip = (text: string) =>
+    text
+      .split(`${B}(`).join('')
+      .split(`${B})`).join('')
+      .split(`${B}[`).join('')
+      .split(`${B}]`).join('')
+      .replace(/[$\s]/g, '');
+
+  it('only delimiters and whitespace change; every other character survives in order', () => {
+    fc.assert(
+      fc.property(markdown, (src) => {
+        expect(strip(normalizeMathDelimiters(src))).toBe(strip(src));
+      }),
+      { seed: 20261210, numRuns: 600 },
+    );
+  });
+
+  it('preserveLineCount keeps the exact line count', () => {
+    fc.assert(
+      fc.property(markdown, (src) => {
+        const kept = normalizeMathDelimiters(src, { preserveLineCount: true });
+        expect(kept.split('\n').length).toBe(src.split('\n').length);
+      }),
+      { seed: 20261211, numRuns: 600 },
+    );
+  });
+
+  it('escaped delimiters are literal text and never open or close math', () => {
+    const literal = fc.constantFrom(`${B}${B}(`, `${B}${B})`, `${B}${B}[`, `${B}${B}]`, 'x', ' ', '中文', '\n', '$');
+    fc.assert(
+      fc.property(fc.array(literal, { maxLength: 30 }), (parts) => {
+        const src = parts.join('');
+        expect(normalizeMathDelimiters(src)).toBe(src);
+      }),
+      { seed: 20261214, numRuns: 400 },
+    );
+  });
+
+  it('escaped brackets inside link labels, table rows and inline code stay verbatim', () => {
+    const word = fc.constantFrom('Schedule', 'E=mc^2', '姓名', 'x', 'a + b = c');
+    const protectedSnippet = fc.oneof(
+      fc.tuple(word, word).map(([a, b]) => `[${B}[${a}${B}] ${b}](cindy://session/1)`),
+      fc.tuple(word, word).map(([a, b]) => `[${B}[${a}${B}] ${b}][ref-1]`),
+      fc.tuple(word, word).map(([a, b]) => `\n| 名称 | 说明 |\n| --- | ---: |\n| ${a} | ${B}[${b}${B}] |\n`),
+      word.map((a) => `\`${B}(${a}${B})\``),
+      word.map((a) => `\`\`${B}[${a}${B}]\`\``),
+    );
+    const prose = fc.constantFrom('', '见 ', '请填写 ', 'see ');
+    fc.assert(
+      fc.property(prose, protectedSnippet, prose, (before, snippet, after) => {
+        const src = `${before}${snippet}${after}`;
+        expect(normalizeMathDelimiters(src)).toBe(src);
+      }),
+      { seed: 20261212, numRuns: 300 },
+    );
+  });
+
+  const shallowTex = fc
+    .array(
+      fc.constantFrom(
+        `${B}frac`, `${B}sqrt`, `${B}text`, `${B}mathrm`, `${B}left`, `${B}right`, `${B}toString`,
+        `${B}constructor`, `${B}__proto__`, `${B}hasOwnProperty`, `${B}alpha`, `${B}theta`, `${B},`,
+        '{', '}', '^', '_', '(', ')', '|', 'x', '2', '+', '=', ' ', "'", `${B}`,
+      ),
+      { maxLength: 30 },
+    )
+    .map((parts) => parts.join(''));
+  const deepTex = fc
+    .tuple(
+      fc.constantFrom(`${B}sqrt{`, `${B}frac{`, `${B}text{`, `${B}mathrm{`, '^{', '_{', '{'),
+      fc.integer({ min: 1, max: 2500 }),
+      fc.boolean(),
+    )
+    .map(([open, depth, closed]) => open.repeat(depth) + 'x' + (closed ? '}'.repeat(depth) : ''));
+  const tex = fc.oneof({ arbitrary: shallowTex, weight: 9 }, { arbitrary: deepTex, weight: 1 });
+  const streamingPrefix = fc
+    .tuple(tex, fc.nat())
+    .map(([source, cut]) => source.slice(0, cut % (source.length + 1)));
+
+  it('latexToUnicodeApproximation never throws on any streaming prefix, including prototype keys', () => {
+    fc.assert(
+      fc.property(streamingPrefix, (prefix) => {
+        expect(typeof latexToUnicodeApproximation(prefix)).toBe('string');
+      }),
+      { seed: 20261213, numRuns: 600 },
+    );
+  });
+
+  it('tokenizeInlineMath never throws and never emits empty segments on any streaming prefix', () => {
+    fc.assert(
+      fc.property(streamingPrefix, (prefix) => {
+        for (const seg of tokenizeInlineMath(prefix)) expect(seg.text.length).toBeGreaterThan(0);
+      }),
+      { seed: 20261215, numRuns: 600 },
+    );
   });
 });

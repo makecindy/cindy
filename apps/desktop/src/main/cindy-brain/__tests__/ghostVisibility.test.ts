@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { InstalledGhost } from '../../../shared/ghost.js';
-import { classifyGhostVisibility, classifyInstalledGhostVisibility } from '../ghostVisibility.desktop.js';
+import {
+  classifyGhostTargetVisibility,
+  classifyGhostVisibility,
+  classifyInstalledGhostVisibility,
+} from '../ghostVisibility.desktop.js';
 
 function ghost(id: string, namespace?: string | null, enabled = true): InstalledGhost {
   return {
@@ -22,20 +26,41 @@ describe('classifyGhostVisibility namespace', () => {
     isDisabledForWorkdir: () => false,
   };
 
-  // BWG3 unit regression: repeated pre-dispatch checks use only the selected
-  // physical installation, but removal/replacement/disable still take effect.
-  it('rechecks an exact installation without scanning unrelated plugins', () => {
+  it('rechecks an exact installation without scanning when the cache answers', () => {
     let current: InstalledGhost | undefined = enterprise;
-    const listGhosts = vi.fn(() => { throw new Error('full scan'); });
+    const listGhosts = vi.fn(() => [enterprise]);
     const exactDeps = { ...deps, listGhosts, findInstalledInstance: () => current };
     expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: true });
     current = { ...enterprise, enabled: false };
     expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: false, errorCode: 'GHOST_ASLEEP' });
     current = { ...enterprise, approval: { state: 'approved', revision: 'replacement' } };
     expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
-    current = undefined;
-    expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
     expect(listGhosts).not.toHaveBeenCalled();
+  });
+
+  it('falls back to one exact list scan when the instance cache is empty', () => {
+    const listGhosts = vi.fn(() => [enterprise]);
+    const exactDeps = { ...deps, listGhosts, findInstalledInstance: () => undefined };
+    expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: true, ghost: enterprise });
+    expect(listGhosts).toHaveBeenCalledOnce();
+  });
+
+  it('reports not found after one fallback scan when the instance is absent', () => {
+    const listGhosts = vi.fn(() => []);
+    const exactDeps = { ...deps, listGhosts, findInstalledInstance: () => undefined };
+    expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    expect(listGhosts).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['wrong instance key', { ...enterprise, namespace: 'other' }],
+    ['wrong directory', { ...enterprise, dir: '/tmp/replaced/helper' }],
+    ['wrong approval', { ...enterprise, approval: { state: 'approved', revision: 'replacement' } }],
+  ])('does not accept a same-name replacement after fallback (%s)', (_reason, replacement) => {
+    const listGhosts = vi.fn(() => [replacement as InstalledGhost]);
+    const exactDeps = { ...deps, listGhosts, findInstalledInstance: () => undefined };
+    expect(classifyInstalledGhostVisibility(enterprise, null, exactDeps)).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    expect(listGhosts).toHaveBeenCalledOnce();
   });
 
   it('returns GHOST_AMBIGUOUS when the same ghostId has two instances and namespace is omitted', () => {
@@ -60,9 +85,6 @@ describe('classifyGhostVisibility namespace', () => {
     });
   });
 
-  // Daily version selection must respect availability without merging identities.
-  // Unit entry: classifyGhostVisibility; minimal input is one public/local pair.
-  // Existing coverage only exercised root/organization ambiguity.
   it.each(['disabled', 'workdir', 'unavailable', 'retired'] as const)(
     'does not let a newer %s local copy hide the public copy', (reason) => {
       const local = ghost('helper', 'local');
@@ -76,8 +98,6 @@ describe('classifyGhostVisibility namespace', () => {
     },
   );
 
-  // ghost_list shows only discoverable copies; a bare name must pick among the same set,
-  // or a newer panel-only local copy hides the listed public one from ghost_info.
   it('does not let a newer undiscoverable local copy win a bare name', () => {
     const local = ghost('helper', 'local');
     local.manifest.version = '2.0.0';
@@ -119,8 +139,6 @@ describe('classifyGhostVisibility namespace', () => {
     expect(result.message).toContain('JSON null');
   });
 
-  // PR #6434: an explicit wrong address must not disclose an unavailable owner's
-  // identities. Existing namespace cases only exercised available installations.
   it.each([null, 'null'])('hides unavailable identities for namespace %s', (namespace) => {
     const unavailableDeps = {
       ...deps,
@@ -238,4 +256,48 @@ describe('classifyGhostVisibility namespace', () => {
         .toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
     },
   );
+
+  it('revalidates exact storage-key setup targets without listGhosts() while keeping error parity and bare-name fallback', () => {
+    const rootCanonical = { ...ghost('helper', null), dir: '/tmp/_ns/_root/helper' };
+    const listGhosts = vi.fn(() => [rootCanonical, enterprise]);
+    const findInstalledInstance = vi.fn((key: string) =>
+      key === '_ns__acme__helper' ? enterprise : key === '_root__helper' ? rootCanonical : undefined,
+    );
+    const targetDeps = {
+      listGhosts,
+      findInstalledInstance,
+      isAvailableForActiveSession: () => true,
+      isDisabledForWorkdir: () => false,
+    };
+
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', enterprise, null, targetDeps))
+      .toMatchObject({ ok: true, ghost: enterprise });
+    expect(classifyGhostTargetVisibility('_root__helper', rootCanonical, null, targetDeps))
+      .toMatchObject({ ok: true, ghost: rootCanonical });
+    expect(listGhosts).not.toHaveBeenCalled();
+
+    const asleep = ghost('helper', 'acme', false);
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', asleep, null, {
+      ...targetDeps,
+      findInstalledInstance: () => asleep,
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_ASLEEP' });
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', enterprise, '/proj', {
+      ...targetDeps,
+      isDisabledForWorkdir: (id, wd) => id === '_ns__acme__helper' && wd === '/proj',
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
+    const retired = { ...enterprise, retirement: { id: 'r1', eligible: true, unread: false } };
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', retired, null, {
+      ...targetDeps,
+      findInstalledInstance: () => retired,
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_RETIRED' });
+    expect(classifyGhostTargetVisibility('_ns__acme__helper', enterprise, null, {
+      ...targetDeps,
+      isAvailableForActiveSession: () => false,
+    })).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    expect(listGhosts).not.toHaveBeenCalled();
+
+    expect(classifyGhostTargetVisibility('helper', null, null, targetDeps))
+      .toMatchObject({ ok: false, errorCode: 'GHOST_AMBIGUOUS' });
+    expect(listGhosts).toHaveBeenCalledTimes(1);
+  });
 });

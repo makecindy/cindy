@@ -26,11 +26,11 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('Session close lifecycle', () => {
-  function liveTurn(hostContinuation = true, terminalGate?: Promise<void>) {
+  function liveTurn(hostContinuation = true, terminalGate?: Promise<void>, agentKind: 'pi' | 'acp' = 'pi') {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;
     const handle = {
-      id: 'pi-runtime', agentKind: 'pi', model: 'm',
+      id: 'test-runtime', agentKind, model: 'm',
       send: vi.fn(async () => { running = true; }),
       events: () => terminalGate ? (async function* () {
         for await (const event of queue) {
@@ -43,7 +43,7 @@ describe('Session close lifecycle', () => {
       abort: vi.fn(async () => { running = false; }),
       setInteractionResolver() {},
     } as unknown as AgentSessionHandle;
-    const session = new Session({ id: 'pi-task', agentKind: 'pi', workDir: '/repo',
+    const session = new Session({ id: 'test-task', agentKind, workDir: '/repo',
       handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
     const seen: AgentEvent[] = [];
     if (hostContinuation) session.setTurnLifecycleObserver({
@@ -57,6 +57,16 @@ describe('Session close lifecycle', () => {
     session.onEvent((event) => seen.push(event));
     return { session, handle, queue, seen, idle: () => { running = false; } };
   }
+
+  it('retains ACP plan ownership on a host-generated terminal error', async () => {
+    const { session, queue, seen } = liveTurn(false, undefined, 'acp');
+    await session.send('work');
+    queue.push({ type: 'tool_use', data: { toolName: 'update_plan', toolUseId: 'plan:owned',
+      runtimeActivity: 'snapshot', input: { plan: [{ step: 'Check', status: 'pending' }] } } });
+    await vi.waitFor(() => expect(seen.some(event => event.type === 'tool_use')).toBe(true));
+    await session.close();
+    expect(seen.find(event => event.type === 'error')?.data).toMatchObject({ isTerminal: true, acpPlanTurnId: 'owned' });
+  });
 
   it('recycles unclaimed silent-stop terminals instead of inventing a Host owner', async () => {
     const { session, handle, queue, seen, idle } = liveTurn(false);
@@ -122,7 +132,7 @@ describe('Session close lifecycle', () => {
     queue.push({ type: 'tool_result', data: { toolUseId: 'update', isError: true }, source: 'pi' });
     expect(await session.closeAfterCurrentTurn()).toBe('deferred');
     expect(handle.close).not.toHaveBeenCalled();
-    idle(); // Pi can become idle before Session consumes its queued tail.
+    idle();
     expect(await session.closeIfIdle()).toBe(false);
     queue.push({ type: 'text', data: { text: 'The command failed; the task can continue.' }, source: 'pi' });
     queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
@@ -142,7 +152,14 @@ describe('Session close lifecycle', () => {
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ type: 'error', turnAttemptToken: 8,
-      data: { isTerminal: true, reason: 'session_event_loop_crashed' } });
+      data: {
+        isTerminal: true,
+        reason: cause === 'requested-close' ? 'session_closed_mid_turn' : 'session_event_loop_crashed',
+        message: cause === 'requested-close'
+          ? 'Session closed before the current turn delivered a terminal event'
+          : 'Session event loop stopped unexpectedly without a terminal event',
+      },
+    });
     expect(handle.send).toHaveBeenCalledOnce();
   });
 
@@ -190,7 +207,7 @@ describe('Session close lifecycle', () => {
     expect(await session.closeAfterCurrentTurn()).toBe('deferred');
     expect(await session.closeIfIdle()).toBe(false);
     expect(handle.close).not.toHaveBeenCalled();
-    await session.sendHostTurnContinuation('continue'); // Host owns the existing bounded budget.
+    await session.sendHostTurnContinuation('continue');
     idle();
     queue.push({ type: 'done', source: 'pi', data: { status: 'completed', result: 'delivered' } });
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
@@ -211,14 +228,37 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
+  it.each(['task', 'continuation', 'unavailable'] as const)(
+    'keeps an idle runtime alive while background %s remains', async (kind) => {
+      const { session, handle } = liveTurn(false);
+      let busy = true;
+      handle.hasProjectResourceDrift = () => true;
+      handle.listBackgroundTasks = () => {
+        if (busy && kind === 'unavailable') throw new Error('snapshot unavailable');
+        return busy && kind === 'task' ? [{ taskId: 'bash', taskType: 'local_bash' }] : [];
+      };
+      handle.countPendingWakeContinuations = () => busy && kind === 'continuation' ? 1 : 0;
+      try {
+        expect(session.hasRecyclableProjectResourceDrift()).toBe(false);
+        await expect(session.closeIfIdle()).resolves.toBe(false);
+        expect(session.getStatus()).toBe('active');
+        expect(handle.close).not.toHaveBeenCalled();
+        busy = false;
+        expect(session.hasRecyclableProjectResourceDrift()).toBe(true);
+        await expect(session.closeIfIdle()).resolves.toBe(true);
+        expect(handle.close).toHaveBeenCalledOnce();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   it('resource recycling shares the closeIfIdle idle predicate and never breaks manual compaction', async () => {
     const { session, handle } = liveTurn();
     let hostOperationInFlight = true;
     handle.hasPendingHostOperation = () => hostOperationInFlight;
     handle.hasProjectResourceDrift = () => true;
 
-    // 手动压缩等宿主排他操作进行中:即使资源已漂移也判定不可回收(否则会关掉
-    // 正在等待结果的压缩请求),与 closeIfIdle 同一口径。
     expect(session.hasRecyclableProjectResourceDrift()).toBe(false);
 
     hostOperationInFlight = false;
@@ -248,6 +288,26 @@ describe('Session close lifecycle', () => {
     queue.push({ type: 'done', source: 'pi', data: { status: 'completed', result: 'delivered' } });
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
     expect(handle.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards continuation diagnostics and preserves handles without a reason API (#10547)', async () => {
+    const { session, handle } = liveTurn(false);
+    expect(session.getTurnContinuationCancellationReason(7)).toBeUndefined();
+    expect(session.onTurnContinuationChange(() => undefined)).toBeTypeOf('function');
+    let notify!: Parameters<NonNullable<AgentSessionHandle['onTurnContinuationChange']>>[0];
+    const unsubscribe = vi.fn();
+    handle.onTurnContinuationChange = listener => { notify = listener; return unsubscribe; };
+    handle.getTurnContinuationCancellationReason = id => id === 7 ? 'user_stop' : undefined;
+    const seen = vi.fn();
+    const off = session.onTurnContinuationChange(seen);
+    notify(7, 'cancelled', 'user_stop');
+    expect(seen).toHaveBeenCalledExactlyOnceWith(7, 'cancelled', 'user_stop');
+    expect(session.getTurnContinuationCancellationReason(7)).toBe('user_stop');
+    expect(session.getTurnContinuationCancellationReason(8)).toBeUndefined();
+    off();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    await session.close();
+    expect(session.getTurnContinuationCancellationReason(7)).toBeUndefined();
   });
 
   it('does not retire at a provider boundary with an outstanding continuation claim', async () => {
@@ -362,8 +422,6 @@ describe('Session close lifecycle', () => {
     const abortController = new AbortController();
     const close = vi.fn(async () => {
       eventLoop.resolve();
-      // Give the event iterator a chance to publish its queued terminal event
-      // while Session.close() is still awaiting the handle.
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -528,6 +586,79 @@ describe('Session close lifecycle', () => {
 
     expect(session.getStatus()).toBe('closed');
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('codes a refused send so hosts can tell "busy" from "runtime no longer usable"', async () => {
+    const transportClose = createDeferred();
+    const close = vi.fn(() => transportClose.promise);
+    const send = vi.fn(async () => undefined);
+    const handle = {
+      id: 'thread-closing-send',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      send,
+      events: () => createAsyncQueue<AgentEvent>(),
+      close,
+      setInteractionResolver() {},
+    } as unknown as AgentSessionHandle;
+    const session = new Session({
+      id: 'session-closing-send',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      permissionMode: 'bypassPermissions',
+    });
+
+    const closing = session.close();
+    await expect(session.send('after close')).rejects.toMatchObject({
+      code: 'SESSION_CLOSING',
+      message: 'Session session-closing-send is closing',
+    });
+
+    transportClose.resolve();
+    await closing;
+
+    await expect(session.send('after closed')).rejects.toMatchObject({
+      code: 'SESSION_CLOSED',
+      message: 'Session session-closing-send is closed',
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('codes a send on a runtime left in the error state by a failed close', async () => {
+    const close = vi.fn(async () => {
+      throw new Error('transport close failed');
+    });
+    const send = vi.fn(async () => undefined);
+    const handle = {
+      id: 'thread-close-failed-send',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      send,
+      events: () => createAsyncQueue<AgentEvent>(),
+      close,
+      setInteractionResolver() {},
+    } as unknown as AgentSessionHandle;
+    const session = new Session({
+      id: 'session-close-failed-send',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      permissionMode: 'bypassPermissions',
+    });
+
+    await expect(session.close()).rejects.toThrow('transport close failed');
+    expect(session.getStatus()).toBe('error');
+    await expect(session.send('after failed close')).rejects.toMatchObject({
+      code: 'SESSION_ERROR',
+      message: 'Session session-close-failed-send is in error state',
+    });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('rejects permission changes once transport shutdown has started', async () => {
@@ -840,7 +971,6 @@ describe('Host automatic review lifecycle', () => {
     await changing;
     if (outcome !== 'enabled') await session.setPlanMode(false);
     if (outcome === 'failed') {
-      // Even a provider transport failure invalidates the previous authority.
       handle.setPlanMode = async () => { throw new Error('transport failed'); };
       await expect(session.setPlanMode(true)).rejects.toThrow('transport failed');
     }
@@ -932,11 +1062,6 @@ describe('Host automatic review lifecycle', () => {
   });
 });
 
-/**
- * #8831 退出期守卫: 宿主整机拆除(Maker.shutdown)开始后, 空闲会话的 provider
- * 死亡终态错误不属于任何轮次 — 照常派发会落伪造的 role:'error' 记录,
- * 重启被误读成「上一轮未完成」。只抑制终态错误; 有在跑轮次时仍照常派发。
- */
 describe('Session shutdown-scoped terminal-error suppression', () => {
   function idleSession(isHostShuttingDown: () => boolean, handleRunning = false) {
     const queue = createAsyncQueue<AgentEvent>();
@@ -985,5 +1110,150 @@ describe('Session shutdown-scoped terminal-error suppression', () => {
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     queue.end();
     await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+  });
+});
+
+describe.each(['claude-code', 'pi'] as const)('Session %s explicit host shutdown reservation', (agentKind) => {
+  const usage = { inputTokens: 120, outputTokens: 8, cacheReadTokens: 60, cacheCreationTokens: 0 };
+  function fixture() {
+    const queue = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const handle = {
+      id: 'shutdown-runtime', agentKind, model: 'm',
+      send: vi.fn(async () => { running = true; }), isTurnRunning: () => running,
+      events: () => queue, abort: vi.fn(async () => {}),
+      close: vi.fn(async () => { queue.end(); }), setInteractionResolver() {},
+      getPendingTurnUsage: () => usage,
+    } as unknown as AgentSessionHandle;
+    const session = new Session({ id: 'shutdown-task', agentKind, workDir: '/repo',
+      handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    return { queue, handle, session, seen };
+  }
+
+  it('settles active cleanup once as cancelled without aborting before the process sweep', async () => {
+    const { queue, handle, session, seen } = fixture();
+    await session.send('work');
+    session.prepareForHostShutdown();
+    session.prepareForHostShutdown();
+    expect(handle.close).not.toHaveBeenCalled();
+    expect(handle.abort).not.toHaveBeenCalled();
+    expect(seen).toEqual([]);
+    await expect(session.send('late work')).rejects.toThrow();
+    queue.push({ type: 'error', source: agentKind,
+      data: { message: 'SIGKILL', isTerminal: true, reason: 'sdk_stream_crashed' } });
+    queue.end();
+    await session.detach({ reason: 'app-quit' });
+    expect(handle.close).toHaveBeenCalledOnce();
+    expect(seen.map(event => [event.type, event.data])).toEqual([['done', { status: 'cancelled', usage }]]);
+    expect(session.getStatus()).toBe('closed');
+  });
+
+  it('fences pending preparation without aborting the send signal before the sweep', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const gate = createDeferred();
+    let signal: AbortSignal | undefined;
+    const handle = {
+      id: 'preparing', agentKind, model: 'm',
+      send: vi.fn(async () => {}), isTurnRunning: () => false,
+      events: () => queue, abort: vi.fn(async () => {}),
+      close: vi.fn(async () => { queue.end(); }), setInteractionResolver() {},
+    } as unknown as AgentSessionHandle;
+    const session = new Session({ id: 'preparing-task', agentKind, workDir: '/repo',
+      handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
+    const accepted = vi.fn(async (value?: AbortSignal) => { signal = value; await gate.promise; });
+    const sending = session.send('not yet dispatched', { onAccepted: accepted });
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    session.prepareForHostShutdown();
+    expect(signal?.aborted).toBe(false);
+    expect(handle.close).not.toHaveBeenCalled();
+    await session.detach({ reason: 'app-quit' });
+    expect(signal?.aborted).toBe(true);
+    gate.resolve();
+    await expect(sending).rejects.toThrow();
+    expect(handle.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real crash observed before quit and does not replace it with cancellation', async () => {
+    const { queue, session, seen } = fixture();
+    await session.send('work');
+    queue.push({ type: 'error', source: agentKind,
+      data: { message: 'natural crash', isTerminal: true, reason: 'sdk_stream_crashed' } });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    session.prepareForHostShutdown();
+    await session.detach({ reason: 'app-quit' });
+    expect(seen.map(event => event.type)).toEqual(['error']);
+  });
+
+  it('does not add cancellation to a completed turn', async () => {
+    const { queue, session, seen } = fixture();
+    await session.send('work');
+    queue.push({ type: 'done', source: agentKind, data: { status: 'completed' } });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    session.prepareForHostShutdown();
+    await session.detach({ reason: 'app-quit' });
+    expect(seen.map(event => [event.type, event.data])).toEqual([['done', { status: 'completed' }]]);
+  });
+
+  it('logs structured redacted warn diagnostics with handle close diagnostics when event loop exits mid-turn', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const warn = vi.fn();
+    const logger = { ...createLogger(), warn, child() { return logger; } };
+    const handle = {
+      id: 'remote-proxy',
+      agentKind,
+      model: 'm',
+      send: vi.fn(async () => { running = true; }),
+      isTurnRunning: () => running,
+      events: () => queue,
+      abort: vi.fn(async () => { running = false; }),
+      close: vi.fn(async () => { running = false; queue.end(); }),
+      setInteractionResolver() {},
+      getCloseDiagnostics: () => ({
+        closeReason: 'read-failed',
+        errorCode: 'LINK_TIMEOUT',
+        eventCount: 1,
+        closed: true,
+        nestedSecret: { raw: 'should-be-dropped' } as unknown as string,
+      }),
+    } as unknown as AgentSessionHandle;
+
+    const session = new Session({
+      id: 'diag-session',
+      agentKind,
+      workDir: '/repo',
+      handle,
+      capabilities: {} as never,
+      logger,
+      turnStallMs: 0,
+    });
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => seen.push(event));
+
+    await session.send('hello');
+    queue.push({ type: 'text', source: agentKind, data: { text: 'partial' } });
+    queue.end();
+
+    await vi.waitFor(() => expect(seen.some((e) => e.type === 'error')).toBe(true));
+    expect(seen.find((e) => e.type === 'error')?.data).toMatchObject({
+      reason: 'session_event_loop_crashed',
+      isTerminal: true,
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'event loop ended unexpectedly mid-turn without a terminal event',
+      expect.objectContaining({
+        unfinishedTurn: true,
+        lastEventType: 'text',
+        lastProductActivityAgoMs: expect.any(Number),
+        handle: {
+          closeReason: 'read-failed',
+          errorCode: 'LINK_TIMEOUT',
+          eventCount: 1,
+          closed: true,
+        },
+      }),
+    );
   });
 });

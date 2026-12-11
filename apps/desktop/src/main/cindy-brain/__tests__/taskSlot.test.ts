@@ -5,11 +5,60 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 import { buildPluginMessage } from '../../../shared/pluginMessage.js';
 import { parseUserContent } from '../../../renderer/lib/imageRef.js';
 import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
+import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
+import { ensurePluginTaskApproval } from '../taskCapability.js';
 
 describe('plugin task pipe', () => {
-  // User regression: the Host picker returned a valid remote selection that tasks.create/setModel
-  // rejected. Exercise the actual pipe, including its capability discovery; existing cases only
-  // passed local routes. Minimum input: the same route on a paired computer or share. Tier: unit.
+  it.each(['allow', 'deny', 'owner-change'] as const)('requests first-use project consent and handles %s', async decision => {
+    const pending = { ...ghost, manifest: { ...ghost.manifest, agent: { tasks: true, targets: true } }, targetCapabilityApproved: undefined } as InstalledGhost;
+    let active = true;
+    const handler = vi.fn(async () => ({ projects: [{ id: 'chat', label: 'Chat' }] }));
+    const confirm = vi.fn(async () => { if (decision === 'owner-change') active = false; return decision !== 'deny'; });
+    const approve = vi.fn(async () => { pending.targetCapabilityApproved = true; return true; });
+    const result = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'imProjects' }, {
+      getGhost: () => pending, handler, isCurrent: () => active,
+      ensureTargetsAuthorized: () => ensurePluginTaskApproval('p', {
+        getGhost: () => pending, isCurrent: () => active, confirm, approve,
+      }, 'targets'),
+    });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(result).toMatchObject(decision === 'allow' ? { ok: true } : { ok: false, error: { code: 'PERMISSION_DENIED' } });
+    expect(handler).toHaveBeenCalledTimes(decision === 'allow' ? 1 : 0);
+    expect(approve).toHaveBeenCalledTimes(decision === 'allow' ? 1 : 0);
+  });
+  it('gates shared IM projects on existing target consent and rejects competing overrides', async () => {
+    const handler = vi.fn(async () => ({ accepted: true }));
+    const approved = { ...ghost, manifest: { ...ghost.manifest, agent: { tasks: true, targets: true } }, targetCapabilityApproved: true } as InstalledGhost;
+    let current = ghost;
+    const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => current, handler, isCurrent: () => true }) });
+    const requests = [
+      { type: 'tasks-request', kind: 'imProjects' },
+      { type: 'tasks-request', kind: 'create', requestKey: 'project', title: 'Group', imProject: 'chat' },
+      { type: 'tasks-request', kind: 'followImProject', taskId: 'owned', expectedRevision: 1, imProject: '/project' },
+      { type: 'tasks-request', kind: 'imProjectConfig', imProject: 'chat' },
+      { type: 'tasks-request', kind: 'confirmImPermission', imProject: 'chat', permissionMode: 'bypassPermissions',
+        conversation: { label: 'Group', kind: 'group' } },
+      { type: 'tasks-request', kind: 'followImProject', taskId: 'owned', expectedRevision: 1, imProject: 'chat',
+        imOverride: { permissionMode: 'ask', permissionGrant: 'grant-1' } },
+    ];
+    for (const request of requests) {
+      const { type: _type, kind, ...args } = request;
+      current = ghost;
+      await expect(page.api.tasks[kind]!(args)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      current = approved;
+      await expect(page.api.tasks[kind]!(args)).resolves.toEqual({ accepted: true });
+    }
+    expect(handler).toHaveBeenCalledTimes(6);
+    for (const imOverride of [{ permissionMode: 'plan' }, { workingDir: '/elsewhere' }, { permissionGrant: '../grant' },
+      { route: { ...requests[0], model: 'x' } }])
+      expect(validPluginTaskRequest({ ...requests[5], imOverride })).toBe(false);
+    expect(validPluginTaskRequest({ ...requests[1], imProject: undefined, imOverride: { permissionMode: 'ask' } })).toBe(false);
+    for (const conversation of [{ label: 'Group', kind: 'channel' }, { label: 'Gro\nup', kind: 'group' }, { label: 'Group' }])
+      expect(validPluginTaskRequest({ ...requests[4], conversation })).toBe(false);
+    for (const field of [{ permissionMode: 'bypassPermissions' }, { isolatedWorkspace: true }, { callId: 'call' }])
+      expect(validPluginTaskRequest({ ...requests[1], ...field })).toBe(false);
+  });
   it.each(['other-computer', 'share:provider'])('preserves the execution source %s in create and setModel', async agentDeviceId => {
     const handler = vi.fn(async () => ({ accepted: true }));
     const deps = { getGhost: () => ghost, handler, isCurrent: () => true };
@@ -25,7 +74,8 @@ describe('plugin task pipe', () => {
       }
     }
     expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
-      .toMatchObject({ ok: true, data: { remoteRoutes: true } });
+      .toMatchObject({ ok: true, data: { remoteRoutes: true, runPreview: true, imProjectRestore: true,
+        teamWorkerPermissions: true, fullAccessWriteRequest: true } });
   });
   it('round-trips collapsed context with screenshots while model history retains the full material', () => {
     const message = buildPluginMessage('Look here', 'Window text and pointer coordinates', 'Attached context');
@@ -40,8 +90,6 @@ describe('plugin task pipe', () => {
     expect(projectPersistedAgentFacingUserText(persisted)).toBe(message.text);
     expect(buildPluginMessage('Legacy text', undefined, 'Attached context')).toEqual({ text: 'Legacy text' });
   });
-  // unit: Ping exposed capture diagnostics as prose and pinned every new task to
-  // an emote label. Existing cases never exercised independent context/title mode.
   it('accepts bounded separate context and explicit automatic naming without weakening legacy requests', () => {
     const create = { type: 'tasks-request', kind: 'create', requestKey: 'new' };
     expect(validPluginTaskRequest({ ...create, autoTitle: true })).toBe(true);
@@ -52,6 +100,39 @@ describe('plugin task pipe', () => {
     expect(validPluginTaskRequest({ ...send, context: 'Window contents' })).toBe(true);
     expect(validPluginTaskRequest({ ...send, context: { system: 'not allowed' } })).toBe(false);
     expect(validPluginTaskRequest({ ...send, context: 'x'.repeat(32769) })).toBe(false);
+  });
+  it('accepts a bounded tasks.send relay, advertises it, and rejects every other shape', async () => {
+    const send = { type: 'tasks-request', kind: 'send', taskId: 'task', requestKey: 'send', expectedRevision: 1, text: '发布时间定了吗？' };
+    const relay = { platform: 'wechat', chatType: 'group', chatName: '产品群', sender: { id: 'wxid_a', name: 'Chris', isOwner: false } };
+    const handler = vi.fn(async () => ({ runId: 'r' }));
+    const deps = { getGhost: () => ghost, handler, isCurrent: () => true };
+    expect(await handlePluginTaskRequest('p', { ...send, relay }, deps)).toEqual({ ok: true, data: { runId: 'r' } });
+    expect(handler).toHaveBeenLastCalledWith('p', { ...send, relay });
+    expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
+      .toMatchObject({ ok: true, data: { messageRelay: true, messageContext: true } });
+    const { chatName: _omitted, ...withoutChatName } = relay;
+    expect(validPluginTaskRequest({ ...send, relay: { ...withoutChatName, chatType: 'direct' } })).toBe(true);
+    expect(validPluginTaskRequest({ ...send, relay: { ...relay, platform: ` ${'w'.repeat(32)} ` } })).toBe(true);
+    for (const invalid of [
+      null, 'wechat', { ...relay, extra: 1 }, { ...relay, sender: { ...relay.sender, extra: 1 } },
+      { ...relay, platform: '' }, { ...relay, platform: '  ' }, { ...relay, platform: 'w'.repeat(33) }, { ...relay, platform: 'we\nchat' },
+      { ...relay, chatType: 'channel' }, { ...relay, chatName: 'x'.repeat(101) }, { ...relay, chatName: 1 },
+      { ...relay, sender: { ...relay.sender, id: '' } }, { ...relay, sender: { ...relay.sender, id: 'x'.repeat(129) } },
+      { ...relay, sender: { ...relay.sender, name: ' ' } }, { ...relay, sender: { ...relay.sender, name: 'x'.repeat(65) } },
+      { ...relay, sender: { id: 'wxid_a', name: 'Chris' } }, { ...relay, sender: { ...relay.sender, isOwner: 'true' } },
+    ]) {
+      expect(validPluginTaskRequest({ ...send, relay: invalid })).toBe(false);
+    }
+    expect(await handlePluginTaskRequest('p', { ...send, relay: { ...relay, extra: 1 } }, deps))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_REQUEST' } });
+    expect(handler).toHaveBeenCalledOnce();
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'create', requestKey: 'new', title: 'T', relay })).toBe(false);
+    expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
+      .toMatchObject({ ok: true, data: { followUps: true } });
+    expect(validPluginTaskRequest({ ...send, relay, followUps: true })).toBe(true);
+    for (const followUps of [false, 'true', 1, {}])
+      expect(validPluginTaskRequest({ ...send, followUps })).toBe(false);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'create', requestKey: 'new', title: 'T', followUps: true })).toBe(false);
   });
   it('bounds the complete JSON plan without truncating scope or breaking representative 200-item batches', () => {
     const item = {label:'sample',workingDir:'/answer',route:{agentKind:'pi',providerId:'p',model:'m',effort:'high',fastMode:false},task:'测'.repeat(2600)};
@@ -64,8 +145,6 @@ describe('plugin task pipe', () => {
     expect(isPluginTeamPlanWithinBudget({task:'\n'.repeat(room)})).toBe(false);
   });
   const ghost = { enabled: true, taskCapabilityApproved: true, approval: {state:'approved', revision:'r'}, manifest: { agent: { tasks: true } } } as InstalledGhost;
-  // unit: the creation API must accept a permission choice, without accepting a
-  // grant or a permission change on existing tasks. Legacy tests only omitted it.
   it('advertises and forwards supported creation permissions without granting authority', async () => {
     const handler = vi.fn(async () => ({ taskId: 'created' }));
     const deps = { getGhost: () => ghost, handler, isCurrent: () => true };
@@ -152,16 +231,22 @@ it('write access can only ask the host for a task, never supply a permission gra
  }
 });
 
-it('collaboration methods accept only an owned task identifier, not permission overrides',()=>{
- for(const kind of ['startTeam','getTeam']){
+it('collaboration accepts only a team Worker permission on startTeam',()=>{
+ for(const kind of ['startTeam','getTeam'])
   expect(validPluginTaskRequest({type:'tasks-request',kind,taskId:'own'})).toBe(true);
-  expect(validPluginTaskRequest({type:'tasks-request',kind,taskId:'own',workerPermissionMode:'auto'})).toBe(false);
- }
+ for(const mode of ['auto','bypassPermissions'])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(true);
+ for(const mode of ['ask','plan','acceptEdits',true,''])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(false);
+ expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',workerPermissionMode:'auto'})).toBe(false);
+ expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',permissionMode:'bypassPermissions'})).toBe(false);
 });
 
-it('allows an Auto request but never Full access', () => {
+it('allows Auto and Full access requests, never plan or ask', () => {
  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'auto'})).toBe(true);
- expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'bypassPermissions'})).toBe(false);
+ expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'bypassPermissions'})).toBe(true);
+ for(const mode of ['plan','ask','default',null,['acceptEdits'],['auto'],['bypassPermissions']])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode})).toBe(false);
 });
 
  it('accepts opt-in call context only for creation, never a claimed source session', () => {
@@ -210,8 +295,27 @@ describe('background tasks (agent.hiddenTasks)', () => {
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'get', taskId: 'own', hidden: true })).toBe(false);
   });
 
+  it('validates the open operation shape, exposes it on the bridge, and advertises it to every tasks plugin', async () => {
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own' })).toBe(true);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own', mobilePageId: '00000000-0000-0000-0000-000000000001' })).toBe(true);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open' })).toBe(false);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own', hidden: false })).toBe(false);
+    const handler = vi.fn(async () => ({ opened: true, taskId: 'own' }));
+    const deps = { getGhost: () => undeclared, handler, isCurrent: () => true };
+    expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'open', taskId: 'own' }, deps))
+      .toEqual({ ok: true, data: { opened: true, taskId: 'own' } });
+    const caps = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps);
+    expect((caps as { data: { operations: string[] } }).data.operations).toContain('open');
+    const sent: unknown[] = [];
+    const page = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'p' }),
+      send: async (msg) => { sent.push(msg); return { ok: true, data: { opened: true, taskId: 'own' } }; },
+    });
+    expect(await page.api.tasks.open!({ taskId: 'own' })).toEqual({ opened: true, taskId: 'own' });
+    expect(sent).toEqual([{ type: 'tasks-request', kind: 'open', taskId: 'own' }]);
+  });
+
   it('validates the archive operation shape and advertises it to every tasks plugin', async () => {
-    // Rule: archive is reversible housekeeping for a plugin's own tasks; no hiddenTasks declaration needed. tier: unit.
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'archive', taskId: 'own' })).toBe(true);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'archive' })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'archive', taskId: 'own', hidden: true })).toBe(false);
@@ -234,7 +338,6 @@ describe('background tasks (agent.hiddenTasks)', () => {
       expect(await handlePluginTaskRequest('p', payload, deps)).toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
     }
     expect(handler).not.toHaveBeenCalled();
-    // hidden:false is the default and remains available to every tasks plugin.
     expect(await handlePluginTaskRequest('p', { ...create, hidden: false }, deps)).toMatchObject({ ok: true });
     expect(handler).toHaveBeenCalledTimes(1);
   });

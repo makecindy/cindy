@@ -36,6 +36,12 @@ const render = (markdown: string) =>
   );
 
 describe('rehypeHighlightShared', () => {
+  it.each(['solidity', 'sol'])('highlights Solidity fence %s', lang => {
+    const html = render('```' + lang + '\ncontract Example { string public message = "hello"; /* note */ }\n```');
+    expect(html).toContain('hljs-keyword');
+    expect(html).toContain('hljs-string');
+    expect(html).toContain('hljs-comment');
+  });
   it('reuses one transformer (one lowlight registry) for every processor', () => {
     expect(rehypeHighlightShared()).toBe(rehypeHighlightShared());
   });
@@ -48,7 +54,6 @@ describe('rehypeHighlightShared', () => {
     );
   });
 
-  // #10143: mapped non-common languages must also highlight fenced previews.
   it.each([
     ['protobuf', 'syntax = "proto3"; message Item { string name = 1; }'],
     ['powershell', 'function Get-Item { return $true }'],
@@ -58,8 +63,6 @@ describe('rehypeHighlightShared', () => {
     expect(render(`\`\`\`${lang}\n${code}\n\`\`\``)).toContain('<span class="hljs-');
   });
 
-  // Unit: full-document streaming reparses stable code; the upstream highlighter
-  // must not repeat that work, and downstream AST mutations must remain isolated.
   it('reuses stable code while keeping downstream mutations out of future documents', () => {
     const code = '```ts\nconst cachedValue = 123;\n```';
     const before = calls.highlighted;

@@ -1,0 +1,14 @@
+"Start a voice task in ${applicationName}" = "${applicationName} で音声タスクを開始";
+"Voice task in ${applicationName}" = "${applicationName} 音声タスク";
+"Dictate a task in ${applicationName}" = "${applicationName} に音声でタスクを送る";
+"Talk to ${applicationName}" = "${applicationName} と話す";
+"Start a voice call in ${applicationName}" = "${applicationName} で音声通話を開始";
+"Call my Buddy in ${applicationName}" = "${applicationName} の仲間と通話";
+"Send a task to ${applicationName}" = "${applicationName} にタスクを送信";
+"Ask ${applicationName} to work on something" = "${applicationName} に作業を依頼";
+"Check task status in ${applicationName}" = "${applicationName} のタスク状況を確認";
+"What is ${applicationName} working on" = "${applicationName} の作業状況";
+"Check subscription quota in ${applicationName}" = "${applicationName} のサブスク残りを確認";
+"How much quota is left in ${applicationName}" = "${applicationName} の残りを確認";
+"Open pending tasks in ${applicationName}" = "${applicationName} の未処理タスクを開く";
+"Show ${destination} in ${applicationName}" = "${applicationName} で ${destination} を表示";

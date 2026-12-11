@@ -1,18 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * ShareSelectionBar — 分享选择模式的底部操作条。
- *
- * 选择模式下**替换 ChatInput** 占据输入区(CCAgentSessionView):正在挑消息时不该
- * 还能发消息,两者互斥比并存更清楚。
- *
- * 与页面同底、只用 1px hairline 与上方内容分隔(§2 layer rule:分隔靠边框不靠背景
- * 色差)。三个出口按钮走§4 的 pill 档:取消 / 下载到本地是 button/primary(灰 pill),
- * 复制为图片是 button/cta —— **不照抄参考图的品牌绿**,CTA 一律走 Cindy 自己的
- * --accent-cta-bg-pure。
- *
- * 键盘监听挂在 window 上而不是某个容器:用户此刻的焦点可能在消息流任意位置,
- * Esc / ⌘A 都应生效。本组件只在选择模式挂载,所以无需额外的 active 判断。
- */
 
 import {
   useCallback,
@@ -22,11 +8,10 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
-import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { blobToDataUrl } from '@/lib/annotationBurnIn';
-import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
+import { editableTargetConsumesKey } from '@/lib/editableKeyboardTarget';
 import { createLogger } from '@/lib/logger';
 import { copyPngBlobToClipboard } from '@/lib/rasterizeToImage';
 import {
@@ -41,14 +26,13 @@ import { cn } from '@/lib/utils';
 import { useBrandLogo } from '@/hooks/useBrandLogo';
 import shareCharacterSrc from '@/assets/cindy-share-character.jpg';
 import { shareSelectionStore, useShareSelectionCount } from './shareSelectionStore';
+import { CheckCircleMark } from '@/components/ui/checkbox';
 
 const log = createLogger('ShareSelectionBar');
 
 interface ShareSelectionBarProps {
   sessionId: string;
-  /** 按下导出时读取最新聊天内容宽度，保证光栅化换行与流里一致。 */
   getContentWidth: () => number;
-  /** 操作条自身宽度，与 ChatInput 对齐。 */
   barWidth: CSSProperties['width'];
 }
 
@@ -66,10 +50,7 @@ export function ShareSelectionBar({
   const barRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const selectionBeforeSelectAllRef = useRef<string[] | null>(null);
-  // 页脚使用产品指定的 Cindy 主视觉；wordmark 仍跟随当前主题。
   const logoSrc = useBrandLogo();
-  // 不缓存:render-window 会随滚动变化,缓存会让按钮状态与当前可选消息错位;
-  // 导出 / 全选动作仍会当场复查 DOM,这里仅派生当前复选框显示状态。
   const shareableMessageIds = queryShareableMessageIds(sessionId);
   const selectedVisibleCount =
     shareSelectionStore.getSelectedIdsInOrder(shareableMessageIds).length;
@@ -90,9 +71,6 @@ export function ShareSelectionBar({
     return () => observer.disconnect();
   }, []);
 
-  // 全选与产物顺序都以「已渲染的消息」为准(见 queryShareableMessageIds 注释:
-  // render-window 外的消息克隆不到,按 messages 全集全选会静默丢内容)。
-  // 每次动作时当场查 DOM —— 唯一事实源,不维护第二份可能过期的列表。
   const toggleAll = useCallback(() => {
     const messageIds = queryShareableMessageIds(sessionId);
     const selectedCount = shareSelectionStore.getSelectedIdsInOrder(messageIds).length;
@@ -141,7 +119,6 @@ export function ShareSelectionBar({
           const res = await window.electronAPI.saveMediaAs({
             url,
           });
-          // 用户在原生对话框里取消:不是失败,不 toast、不退出选择模式。
           if (res.canceled) return;
           toast.success(t('chat.shareImage.saved'));
         }
@@ -176,7 +153,7 @@ export function ShareSelectionBar({
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.defaultPrevented) return;
-      if (isEditableKeyboardTarget(e.target)) return;
+      if (editableTargetConsumesKey(e.target, e.key)) return;
       if (busy) return;
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -206,8 +183,6 @@ export function ShareSelectionBar({
           : 'flex items-center gap-3',
       )}
     >
-      {/* 部分勾选不等于全选:按钮仍显示未选中,点击后临时补齐全部；只有当前
-          可选项全部勾上时才显示选中态,再次点击恢复全选前的用户选择。 */}
       <button
         type="button"
         role="checkbox"
@@ -216,22 +191,13 @@ export function ShareSelectionBar({
         onClick={toggleAll}
         disabled={busy !== null || shareableMessageIds.length === 0}
         className={cn(
-          'inline-flex h-8 shrink-0 items-center gap-2 rounded-full border px-3 text-13 font-medium transition-colors',
+          'inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 text-13 font-medium transition-colors',
           'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
           'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-primary)]',
           'hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-50',
         )}
       >
-        <span
-          className={cn(
-            'flex h-4 w-4 items-center justify-center rounded-full border transition-colors',
-            allSelected
-              ? 'border-[var(--accent-cta-bg-pure)] bg-[var(--accent-cta-bg-pure)] text-[var(--accent-pure-cta-fg)]'
-              : 'border-[var(--text-tertiary)] bg-transparent',
-          )}
-        >
-          {allSelected ? <Check size={11} strokeWidth={2.5} aria-hidden /> : null}
-        </span>
+        <CheckCircleMark checked={allSelected} size={16} />
         <span>{t('chat.shareImage.selectAll')}</span>
       </button>
 

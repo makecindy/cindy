@@ -4,7 +4,6 @@ const plist = require('@expo/plist');
 const { withXcodeProject } = require('@expo/config-plugins');
 
 const TARGET = 'CindyNotificationContent';
-/** Alerts under this category open the custom view; see docs/product-rules/notification-actions.md. */
 const CATEGORY = 'cindy.question.card';
 
 function extensionInfo() {
@@ -19,7 +18,6 @@ function extensionInfo() {
     NSExtension: {
       NSExtensionAttributes: {
         UNNotificationExtensionCategory: [CATEGORY],
-        // The view draws the task and the whole question itself.
         UNNotificationExtensionDefaultContentHidden: true,
         UNNotificationExtensionInitialContentSizeRatio: 0.4,
         UNNotificationExtensionUserInteractionEnabled: false,
@@ -60,9 +58,6 @@ function configureProject(project, config, platformRoot) {
       CURRENT_PROJECT_VERSION: `"${config.ios.buildNumber ?? '1'}"`,
       MARKETING_VERSION: `"${config.version ?? '1.0'}"`,
       GENERATE_INFOPLIST_FILE: 'NO',
-      // The extension context class lives in UserNotificationsUI. The Swift source only adopts
-      // its protocol, which references no symbol, so the framework must be linked explicitly
-      // or the extension stops at launch ("Unable to find NSExtensionContextClass").
       OTHER_LDFLAGS: '"-framework UserNotificationsUI -framework UserNotifications"',
       ...(config.ios.appleTeamId ? { DEVELOPMENT_TEAM: config.ios.appleTeamId } : {}),
     });
@@ -70,9 +65,7 @@ function configureProject(project, config, platformRoot) {
   return project;
 }
 
-/** Generates the notification content extension that shows a question with its options. */
 module.exports = function withNotificationContent(config) {
-  // EAS needs extension credentials before prebuild creates the native target.
   const experimental = config.extra?.eas?.build?.experimental ?? {};
   config.extra = { ...config.extra, eas: { ...config.extra?.eas, build: {
     ...config.extra?.eas?.build,

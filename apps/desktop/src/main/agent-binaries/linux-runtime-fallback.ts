@@ -1,11 +1,3 @@
-/**
- * Packaged Linux runtime fallback for Claude Code / Codex binaries.
- *
- * Linux manifests intentionally do not publish agent assets. The packaged app
- * first reuses a compatible system CLI, then migrates the legacy Cindy-managed
- * cache, and finally downloads the pinned official binary with SHA-256
- * verification. No system Node/npm/curl installation is required.
- */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +7,11 @@ import { app } from 'electron';
 
 import claudeLatest from '../../../../../tools/claude/latest.json';
 import codexLatest from '../../../../../tools/codex/latest.json';
-import { download, type ProgressEvent } from '../downloader/index.js';
+import { download, type DownloadOptions } from '../downloader/index.js';
+
+export type FallbackDownloadCallbacks = Partial<
+  Pick<DownloadOptions, 'onProgress' | 'onRetry' | 'onVerifying'>
+>;
 import { parseBinaryVersionOutput, readBinaryVersionOutput } from './binary-version-probe.js';
 
 export type LinuxRuntimeFallbackKind = 'claude-code' | 'codex';
@@ -46,21 +42,10 @@ const STARTUP_INSTALL_TIMEOUT_MS = 5 * 60_000;
 const VERIFY_TIMEOUT_MS = 15_000;
 const LOOKUP_TIMEOUT_MS = 5_000;
 
-/**
- * pin 文件(`tools/{claude,codex}/latest.json`)里 `runtimeAssets` 的键,同时也是
- * Claude 官方下载 URL 的平台段。必须跟随宿主 arch:aarch64 机器上写死 linux-x64
- * 会下到一个根本执行不了的二进制,而下载本身(SHA-256 匹配 x64 资产)是"成功"的,
- * 故障只会推迟到 readExecutableVersion 才暴露。
- */
 function linuxPlatformKey(arch: string = process.arch): string {
   return `linux-${arch}`;
 }
 
-/**
- * Codex 官方 release 的资产名——只发 musl 静态包,按 Rust target triple 命名。
- * 未知 arch 原样拼进 URL,与 pin 里的 url 必然不等,由
- * pinnedOfficialAssetDescriptor 抛错拦下(fail closed,绝不下错架构的包)。
- */
 function codexLinuxAsset(arch: string = process.arch): string {
   const rustArch = arch === 'arm64' ? 'aarch64' : arch === 'x64' ? 'x86_64' : arch;
   return `codex-${rustArch}-unknown-linux-musl.tar.gz`;
@@ -104,7 +89,6 @@ function runtimeVersionMarkerPath(
   return path.join(runtimeInstallRoot(userDataPath, kind), '.version');
 }
 
-/** Path used by the previous CDN-backed BinaryProvisioner. */
 export function legacyManagedBinaryPath(
   userDataPath: string,
   kind: LinuxRuntimeFallbackKind,
@@ -112,7 +96,6 @@ export function legacyManagedBinaryPath(
   return path.join(userDataPath, kind, CONFIG[kind].version, CONFIG[kind].commandName);
 }
 
-/** Keep a user-managed npm Claude shim runnable from a desktop-file launch. */
 export function claudeLauncherScript(packageBinaryPath: string, nodeBinDir: string): string {
   return `#!/bin/sh
 NODE_BIN_DIR=${shellQuote(nodeBinDir)}
@@ -133,7 +116,7 @@ function materializeSystemClaudeLauncher(candidate: string, nodeBinDir: string):
     fs.renameSync(tempPath, destination);
     return destination;
   } finally {
-    try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tempPath, { force: true }); } catch { }
   }
 }
 
@@ -167,7 +150,6 @@ function parseVersionOutput(versionOutput: string): string | null {
   return match?.[1] ?? null;
 }
 
-/** Cindy-managed binaries must match the repository pin exactly. */
 export function runtimeVersionMatchesPin(
   kind: LinuxRuntimeFallbackKind,
   versionOutput: string,
@@ -175,7 +157,6 @@ export function runtimeVersionMatchesPin(
   return parseVersionOutput(versionOutput) === CONFIG[kind].version;
 }
 
-/** User-managed runtimes may be newer than the pin, but not older or prerelease-equivalent. */
 export function systemRuntimeVersionSupportsPin(
   kind: LinuxRuntimeFallbackKind,
   versionOutput: string,
@@ -198,7 +179,6 @@ function probeCancelledError(command: string): Error {
   return new Error(`${path.basename(command)} install cancelled`);
 }
 
-/** Run a short CLI probe without blocking Electron's main thread. */
 function execProbe(
   command: string,
   args: string[],
@@ -268,9 +248,6 @@ async function findSystemBinaryAsync(
   if (!candidate) return null;
   const versionOutput = await readExecutableVersion(candidate, signal);
   if (!versionOutput) return null;
-  // Preserve compatible newer user-managed Claude CLIs. Older binaries can
-  // reject newly visible models, while Codex's app-server protocol requires
-  // an exact repository-pin match.
   if (kind === 'claude-code') {
     if (!systemRuntimeVersionSupportsPin(kind, versionOutput)) return null;
     const nodePath = await findCommandAsync('node', signal);
@@ -293,7 +270,6 @@ function privateBinaryCandidates(
 ): string[] {
   const canonical = privateBinaryPath(userDataPath, kind);
   if (kind !== 'codex') return [canonical];
-  // Compatibility with the first private installer implementation.
   return [
     canonical,
     path.join(
@@ -319,7 +295,7 @@ async function findPrivateBinaryAsync(
       return candidate;
     }
   }
-  try { fs.rmSync(runtimeVersionMarkerPath(userDataPath, kind), { force: true }); } catch { /* ignore */ }
+  try { fs.rmSync(runtimeVersionMarkerPath(userDataPath, kind), { force: true }); } catch { }
   return null;
 }
 
@@ -343,14 +319,10 @@ async function migrateLegacyManagedBinary(
     writeRuntimeVersionMarker(userDataPath, kind);
     return destination;
   } finally {
-    try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tempPath, { force: true }); } catch { }
   }
 }
 
-/**
- * Synchronous status query: only inspect known paths and version markers. CLI
- * execution and PATH lookup stay on the async startup path.
- */
 export function findCachedLinuxRuntimeFallbackBinary(
   kind: LinuxRuntimeFallbackKind,
   checkForUpdates = true,
@@ -364,7 +336,6 @@ export function findCachedLinuxRuntimeFallbackBinary(
         fs.accessSync(candidate, fs.constants.X_OK);
         return candidate;
       } catch {
-        // Try the next compatible private layout.
       }
     }
   }
@@ -379,10 +350,6 @@ export function findCachedLinuxRuntimeFallbackBinary(
   }
 }
 
-/**
- * Read an official asset URL and checksum committed alongside the version pin.
- * `arch` 只为测试可注入而暴露,生产调用一律走宿主 arch。
- */
 export function pinnedOfficialAssetDescriptor(
   kind: LinuxRuntimeFallbackKind,
   version: string,
@@ -414,7 +381,6 @@ function parseTarString(buffer: Buffer, start: number, length: number): string {
   return buffer.subarray(start, sliceEnd).toString('utf8').trim();
 }
 
-/** Extract the single Codex binary from an already SHA-verified tar.gz. */
 export async function extractCodexBinaryFromTarGz(
   archivePath: string,
   destinationPath: string,
@@ -422,8 +388,6 @@ export async function extractCodexBinaryFromTarGz(
 ): Promise<void> {
   const tarPath = `${archivePath}.tar-${process.pid}`;
   const tempDestination = `${destinationPath}.extract-${process.pid}`;
-  // 归档内的二进制与资产同名(去掉 .tar.gz),故同样按 arch 派生。精确匹配是
-  // 安全属性:只认这一个名字,tar 里夹带的其它条目一概不落盘。
   const expectedBinaryName = codexLinuxAsset(arch).replace(/\.tar\.gz$/, '');
   try {
     await pipeline(
@@ -469,14 +433,14 @@ export async function extractCodexBinaryFromTarGz(
     }
     throw new Error(`Codex binary not found in ${archivePath}`);
   } finally {
-    try { fs.rmSync(tarPath, { force: true }); } catch { /* ignore */ }
-    try { fs.rmSync(tempDestination, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(tarPath, { force: true }); } catch { }
+    try { fs.rmSync(tempDestination, { force: true }); } catch { }
   }
 }
 
 async function installClaudeFromOfficialAsset(
   signal?: AbortSignal,
-  onProgress?: (event: ProgressEvent) => void,
+  callbacks: FallbackDownloadCallbacks = {},
 ): Promise<string> {
   const version = CONFIG['claude-code'].version;
   const descriptor = pinnedOfficialAssetDescriptor('claude-code', version, claudeLatest);
@@ -488,7 +452,7 @@ async function installClaudeFromOfficialAsset(
     sha256: descriptor.sha256,
     expectedSize: descriptor.size,
     signal,
-    onProgress,
+    ...callbacks,
   });
   fs.chmodSync(binaryPath, 0o755);
   const versionOutput = await readExecutableVersion(binaryPath, signal);
@@ -501,7 +465,7 @@ async function installClaudeFromOfficialAsset(
 
 async function installCodexFromOfficialAsset(
   signal?: AbortSignal,
-  onProgress?: (event: ProgressEvent) => void,
+  callbacks: FallbackDownloadCallbacks = {},
 ): Promise<string> {
   const version = CONFIG.codex.version;
   const descriptor = pinnedOfficialAssetDescriptor('codex', version, codexLatest);
@@ -516,11 +480,11 @@ async function installCodexFromOfficialAsset(
       sha256: descriptor.sha256,
       expectedSize: descriptor.size,
       signal,
-      onProgress,
+      ...callbacks,
     });
     await extractCodexBinaryFromTarGz(archivePath, binaryPath);
   } finally {
-    try { fs.rmSync(archivePath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(archivePath, { force: true }); } catch { }
   }
   const versionOutput = await readExecutableVersion(binaryPath, signal);
   if (!versionOutput || !runtimeVersionMatchesPin('codex', versionOutput)) {
@@ -545,7 +509,7 @@ export async function findUsableLinuxRuntimeFallbackBinary(
 
 export async function prepareLinuxRuntimeFallback(
   kind: LinuxRuntimeFallbackKind,
-  options: { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void } = {},
+  options: { signal?: AbortSignal } & FallbackDownloadCallbacks = {},
 ): Promise<{
   ready: boolean;
   binaryPath: string;
@@ -572,8 +536,13 @@ export async function prepareLinuxRuntimeFallback(
   if (systemPath) return { ready: true, binaryPath: systemPath, installed: false, source: 'system' };
 
   if (signal.aborted) throw new Error(`${kind} install cancelled`);
+  const callbacks: FallbackDownloadCallbacks = {
+    onProgress: options.onProgress,
+    onRetry: options.onRetry,
+    onVerifying: options.onVerifying,
+  };
   const binaryPath = kind === 'codex'
-    ? await installCodexFromOfficialAsset(signal, options.onProgress)
-    : await installClaudeFromOfficialAsset(signal, options.onProgress);
+    ? await installCodexFromOfficialAsset(signal, callbacks)
+    : await installClaudeFromOfficialAsset(signal, callbacks);
   return { ready: true, binaryPath, installed: true, source: 'installed' };
 }

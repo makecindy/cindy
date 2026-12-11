@@ -1,4 +1,4 @@
-export type MobileMessageWebViewKind = 'mermaid' | 'math' | 'media' | 'composer';
+export type MobileMessageWebViewKind = 'mermaid' | 'math' | 'media' | 'composer' | 'table-body';
 
 export interface MobileMessageWebViewMetrics {
   mounted: number;
@@ -13,16 +13,17 @@ const mountCounts: Record<MobileMessageWebViewKind, number> = {
   math: 0,
   media: 0,
   composer: 0,
+  'table-body': 0,
 };
 const unmountCounts: Record<MobileMessageWebViewKind, number> = {
   mermaid: 0,
   math: 0,
   media: 0,
   composer: 0,
+  'table-body': 0,
 };
 let sequence = 0;
 
-/** Register one native WebView while it is mounted and return its idempotent cleanup. */
 export function registerMobileMessageWebView(kind: MobileMessageWebViewKind): () => void {
   const id = `${kind}:${++sequence}`;
   mounted.set(id, kind);
@@ -41,6 +42,7 @@ export function getMobileMessageWebViewMetrics(): MobileMessageWebViewMetrics {
     math: 0,
     media: 0,
     composer: 0,
+    'table-body': 0,
   };
   for (const kind of mounted.values()) mountedByKind[kind] += 1;
   return {
@@ -51,7 +53,6 @@ export function getMobileMessageWebViewMetrics(): MobileMessageWebViewMetrics {
   };
 }
 
-/** Test-only reset; production callers should only read the snapshot. */
 export function resetMobileMessageWebViewMetrics(): void {
   mounted.clear();
   for (const kind of Object.keys(mountCounts) as MobileMessageWebViewKind[]) {

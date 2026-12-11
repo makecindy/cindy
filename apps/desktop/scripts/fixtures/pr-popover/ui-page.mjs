@@ -16,7 +16,7 @@ export default {
       `export const useSessionGitContext=()=>({head:null,branchSource:null,prRefs:[{id:'ref',sessionId:'pr-task',owner:'makecindy',repo:'cindy',prNumber:9261}],prStatuses:statuses});`,
     'src/renderer/contexts/PrRefsContext':
       state +
-      `export const usePrStatuses=()=>({statuses}); export const useTaskPrArchiveEligibility=()=>({eligible:false}); export const usePrActions=()=>({});`,
+      `export const usePrRefsForSession=()=>[]; export const usePrStatuses=()=>({statuses}); export const useTaskPrArchiveEligibility=()=>({eligible:false}); export const usePrActions=()=>({});`,
   },
   cases: {
     click: { about: 'Click and keyboard open a persistent summary; only its link navigates' },
@@ -96,13 +96,13 @@ export default {
     await ui.capture('not-following');
     await act('pr:follow').click();
     await frame.locator('[data-ghost-live-label]').waitFor();
+    assert.equal(await frame.locator('[data-ghost-live-label]').innerText(), await ui.t('ccAgent.gitContext.pr.following'));
     const waitForStopOpacity = (opacity) =>
       page.waitForFunction((value) => {
         const doc = document.querySelector('iframe')?.contentDocument;
         const button = doc?.querySelector('[data-ghost-action="pr:stop"]');
         return button && window.getComputedStyle(button).opacity === String(value);
       }, opacity);
-    // Moving onto the title keeps the popover open but leaves the follow row.
     await page.getByText(await ui.t('ccAgent.gitContext.pr.checks'), { exact: true }).hover();
     await waitForStopOpacity(0);
     const row = page.locator('iframe');
@@ -116,7 +116,6 @@ export default {
     if (ui.data.stopAfter === 'following') return;
     await page.getByText(await ui.t('ccAgent.gitContext.pr.checks'), { exact: true }).hover();
     await waitForStopOpacity(0);
-    // Tab into the iframe from the existing gear: hiding must not remove the action from keyboard navigation.
     await page.locator('[data-pr-manage]').focus();
     await page.keyboard.press('Tab');
     await waitForStopOpacity(1);

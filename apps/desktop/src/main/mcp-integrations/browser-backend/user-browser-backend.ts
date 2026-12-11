@@ -1,25 +1,5 @@
-/**
- * UserBrowserBackend — 把用户正在使用的浏览器(经随包浏览器扩展)接成 Browser Use
- * 的第三个控制目标。
- *
- * 与另外两个后端的差别:
- * - 页面活在用户自己的 Chrome / Edge 里,带着用户本人的登录态;Cindy 按需启动但不关闭它;
- * - 用哪个浏览器是用户的选择,所以能力与专用浏览器对齐(扩展 0.4.42 起):截图、
- *   上传、页面脚本、控制台、网络、弹窗、坐标与拖拽都可用。底线是不打扰用户自己的
- *   使用:新页面开在 Cindy 自己的后台窗口,不抢焦点,不切换用户正在看的标签页;
- * - 只有 debugger 才能做的(导出 PDF、整页/元素/后台标签截图、配方适配器的原始协议命令)做不了:
- *   Chrome 不允许把它声明成可选权限,发布版扩展没有它。能力表如实报告,截图退回可视区域,
- *   其余明确告诉模型改用专用浏览器需由用户决定,绝不悄悄换目标。旧版扩展只有基础读取与交互,
- *   同样明确拒绝并提示更新;
- * - 每个作业都经桥接校验地址,结果脱敏后才回到这里;不设站点名单(2026-10-30 决定)。
- *
- * 寻址:这里维护 targetId ↔ {连接, tabId, url} 的映射。新版扩展按 tabId 寻址;
- * 旧版扩展按精确 URL 寻址,页面在两次调用之间跳转时报 PAGE_CHANGED,不猜新页。
- */
-
 import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RecipeBrowserSessions } from '@cindy/browser-control-runtime';
 import { buildDomReadSource } from '@cindy/browser-control-runtime/dom-read';
@@ -28,33 +8,35 @@ import type {
   BrowserExtensionClientInfo,
   BrowserExtensionJobResult,
 } from '../../browser-extension/bridge.js';
-import { openRecipeInputFileSync, readRecipeInputFileSync, resolveUploadFiles } from './rsb-webview-upload-policy.js';
+import { openRecipeInputFileSync, readRecipeInputFileSync, resolveUploadBatchSync, UploadSizeError } from './rsb-webview-upload-policy.js';
 import type { BackendRequest, BackendResult, BrowserBackend } from './types.js';
 
 export interface UserBrowserPageControl {
   bridge: BrowserExtensionBridge;
   ghostId: string;
-  /** 已装实例标识(同一插件 ID 可有根实例与组织实例);用来精确匹配被取代工具所属的实例。 */
   instanceId: string;
   pluginName: string;
 }
 
-export interface UserBrowserBackendOptions {
-  /** 声明 browserExtension.pageControl 的插件桥接;null = 没有这样的插件(或未启用)。 */
+export interface UserBrowserLauncher {
+  startBrowser?(): Promise<void>;
+  isBrowserRunning?(): Promise<boolean>;
+  inspectBrowserState?(): Promise<{ running: boolean; hasWindow?: boolean }>;
+}
+
+export interface UserBrowserBackendOptions extends UserBrowserLauncher {
+  getLauncher?(control: UserBrowserPageControl): UserBrowserLauncher;
   getPageControl(): UserBrowserPageControl | null;
   getUnavailableReason?(): 'plugin-missing' | 'plugin-updating' | 'plugin-selection-required';
-  /** 上传可读取的本地目录(按会话);没有则上传不可用。 */
   resolveUploadRoots?(sessionId: string): Promise<string[]>;
   logger: {
     info(message: string, meta?: unknown): void;
     warn(message: string, meta?: unknown): void;
   };
   now?(): number;
-  /** status 时扩展未连接,先等它重连这么久(扩展刷新或更新后会断开几秒);默认 8 秒。 */
   reconnectWaitMs?: number;
-  /** Only called for actual browser use, never passive status/doctor/settings reads. */
-  startBrowser?(): Promise<void>;
   startupWaitMs?: number;
+  launchCooldownMs?: number;
 }
 
 interface TargetRecord {
@@ -70,7 +52,6 @@ interface TargetRecord {
 export const USER_BROWSER_UNSUPPORTED_HINT =
   '用户浏览器执行端不支持此操作;需要时请明确告知用户并改用 Cindy 专用浏览器(external),不要自行切换。';
 
-/** 旧版扩展的能力表(供 MCP 层在调用前拒绝,与 status 一并告知模型)。 */
 export const USER_BROWSER_CAPABILITIES = Object.freeze({
   evaluate: false,
   screenshot: false,
@@ -86,10 +67,6 @@ export const USER_BROWSER_CAPABILITIES = Object.freeze({
   rawProtocol: false,
 });
 
-/**
- * 扩展从这个版本起与专用浏览器对齐。pdf 与原始协议除外:它们要 Chrome 的 debugger,而 Chrome 不允许
- * 把它声明成可选权限,发布版扩展没有这项能力(2026-11-01 实测 permissions.request 直接拒绝)。
- */
 export const USER_BROWSER_PARITY_VERSION = '0.4.43';
 export const USER_BROWSER_PARITY_CAPABILITIES = Object.freeze({
   evaluate: true,
@@ -110,11 +87,8 @@ export function extensionSupportsParity(version: string | null | undefined): boo
   return extensionAtLeast(version, USER_BROWSER_PARITY_VERSION);
 }
 
-/** Extensions from this version take files too large for one job in pieces, without the ~30 MB transfer bound. */
 export const USER_BROWSER_CHUNKED_UPLOAD_VERSION = '0.4.61';
-/** Extensions from this version list every iframe in a snapshot and route refs to the frame that holds them. */
 const USER_BROWSER_FRAMES_VERSION = '0.4.61';
-/** Extensions from this version read and fill password, payment and one-time-code fields like any field. */
 export const USER_BROWSER_SENSITIVE_FIELDS_VERSION = '0.4.57';
 
 function extensionAtLeast(version: string | null | undefined, wanted: string): boolean {
@@ -128,12 +102,6 @@ function extensionAtLeast(version: string | null | undefined, wanted: string): b
   return true;
 }
 
-/**
- * 任一已连接的扩展是新版就给完整能力;具体作业落到旧版连接时再逐个拒绝。
- * 没有连接(断开、重连中、扩展刚刷新)时也按完整能力报:能力未知不等于不支持,
- * 否则截图、evaluate 等会在工具层被直接拒绝,还错误地建议换专用浏览器;
- * 真正的断开由后端按作业报告(并享有重连等待)。只有全部连接都是旧版时才收窄。
- */
 export function userBrowserCapabilities(
   control: UserBrowserPageControl | null,
 ): Readonly<Record<keyof typeof USER_BROWSER_CAPABILITIES, boolean>> {
@@ -143,7 +111,6 @@ export function userBrowserCapabilities(
     : USER_BROWSER_CAPABILITIES;
 }
 
-/** Connections a profile names: the exact id if there is one, else every id it is a prefix of. */
 function matchProfile<T extends { id: string }>(clients: T[], profile: string): T[] {
   const exact = clients.filter((c) => c.id === profile);
   return exact.length ? exact : clients.filter((c) => c.id.startsWith(profile));
@@ -177,19 +144,15 @@ function outdated(action: BackendRequest['action'], what: string): BackendResult
   );
 }
 
-/** Bytes per upload that fit one job (the extension's job validation caps base64 at 40 million characters). */
 const UPLOAD_BATCH_BYTES_MAX = 30_000_000;
-/** One piece of a larger upload. All pieces wait in the page's memory, which bounds the whole batch. */
 const UPLOAD_CHUNK_BYTES = 4_000_000;
 const UPLOAD_CHUNKED_BYTES_MAX = 1024 * 1024 * 1024;
-function uploadTooLarge(action: BackendRequest['action'], chunked: boolean): BackendResult {
-  return actionFailed(
-    action,
-    chunked
-      ? '上传文件总大小超过 1 GB,文件要先放进页面内存,扩展处理不了这么大。请告知用户在页面上手动选择文件,或分批上传'
-      : `上传文件总大小超过约 30 MB:这个版本的 Cindy 浏览器扩展只能直接传这么多。请告知用户把扩展更新到 ${USER_BROWSER_CHUNKED_UPLOAD_VERSION} 或更新版本(之后分块传输,最大 1 GB),或分批上传`,
-    'BROWSER_RUNTIME_INVALID_REQUEST',
-  );
+function uploadTooLarge(action: BackendRequest['action'], scope: 'file' | 'batch'): BackendResult {
+  const manual = '请告知用户在原浏览器的当前页面手动选择文件，选好后 Cindy 可以继续操作。';
+  const message = scope === 'file'
+    ? `单个文件超过 1 GiB，扩展无法把它安全地放入页面内存。${manual}`
+    : `这些文件合计超过 1 GiB。如果每个文件都能单独上传，可以按当前扩展支持的大小分批上传。${manual}`;
+  return actionFailed(action, message, 'BROWSER_RUNTIME_INVALID_REQUEST');
 }
 
 const UPLOAD_MIME: Record<string, string> = {
@@ -229,9 +192,26 @@ const NOT_CONFIGURED_MESSAGE =
   '没有已启用的浏览器扩展插件提供页面控制(安装并启用 Cindy Chrome 插件后再选择「我的浏览器」)。';
 const DISCONNECTED_MESSAGE =
   '浏览器扩展尚未连接；start 会尝试启动浏览器并等待连接。自动启动后仍未连接时检查扩展是否启用或需要配对；未连接不代表未安装。';
+const BROWSER_RUNNING_DISCONNECTED_MESSAGE =
+  '检测到用户浏览器已在运行，但 Cindy 扩展尚未连接（可能是扩展休眠、未启用或需要配对）；已跳过重复启动浏览器。请切换到浏览器唤醒或检查 Cindy 扩展状态后再试，不要反复重试，也不要自行切换浏览器模式或通过 shell 启动 Playwright / Chrome。';
+const LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE =
+  '刚刚已尝试启动用户浏览器但 Cindy 扩展仍未连接；请检查浏览器中的 Cindy 扩展是否已启用或需要配对，避免反复重试启动。';
 
 const UNPAIRED_MESSAGE =
   '浏览器扩展已连到 Cindy,但还没完成配对或授权:请让用户在 Cindy Chrome 插件页确认这个浏览器,或重新启用插件后再查询 status。';
+const AUTHENTICATION_TIMEOUT_MESSAGE =
+  '浏览器扩展已连到 Cindy，但等待扩展完成认证超时。请检查 Cindy Chrome 扩展状态后再试。';
+
+function clientConnectionState(clients: BrowserExtensionClientInfo[]):
+  'connected' | 'authenticating' | 'pairing-required' | 'disconnected' {
+  if (clients.some(client => client.connected)) return 'connected';
+  if (clients.some(client => client.authenticationPending)) return 'authenticating';
+  if (clients.some(client => client.trusted === false)) return 'pairing-required';
+  return 'disconnected';
+}
+
+const DEFAULT_RECONNECT_WAIT_MS = 8_000;
+const DEFAULT_LAUNCH_COOLDOWN_MS = 60_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -239,16 +219,14 @@ export class UserBrowserBackend implements BrowserBackend {
   readonly kind = 'user-browser' as const;
   private readonly targets = new Map<string, TargetRecord>();
   private readonly recipeSessions = new RecipeBrowserSessions();
-  /** 任务(会话)→ 它操作过的标签页;任务停下时清掉这些页面上的「Cindy 正在操作」标记。 */
   private readonly sessionTabs = new Map<string, Map<string, { clientId: string; tabId: number }>>();
   private readonly clientBoots = new Map<string, string>();
-  /** Clients that have been fully connected before: only these are worth a reconnect wait. */
   private readonly everReady = new Set<string>();
-  /** 配方会话 id → 取回扩展缓存的网络事件(事件随每条命令回传,读取抓包前再取一次)。 */
   private readonly recipePumps = new Map<string, () => Promise<void>>();
   private nextAlias = 1;
   private disposed = false;
-  private preparing: { wantsLaunch: boolean; promise: Promise<void> } | null = null;
+  private lastFailedLaunchAt: number | null = null;
+  private preparing: { wantsLaunch: boolean; promise: Promise<string | undefined> } | null = null;
 
   constructor(private readonly opts: UserBrowserBackendOptions) {}
 
@@ -260,15 +238,19 @@ export class UserBrowserBackend implements BrowserBackend {
         'BROWSER_RUNTIME_UNAVAILABLE',
       );
     try {
+      let disconnectedMessage: string | undefined;
       if (!['status', 'doctor', 'profiles', 'stop'].includes(request.action) &&
           request.proxyServer === undefined && request.proxyAllowedHostnames === undefined) {
-        await this.ensureConnected(request);
+        disconnectedMessage = await this.ensureConnected(request);
       }
       if (this.disposed) return actionFailed(request.action, 'user browser backend disposed', 'BROWSER_RUNTIME_UNAVAILABLE');
-      const result = await this.dispatch(request);
-      this.noteSessionTab(request, result);
+      const result = await this.dispatch(request, disconnectedMessage);
+      if (!this.disposed) this.noteSessionTab(request, result);
       return result;
     } catch (err) {
+      if (request.action === 'upload' && err instanceof UploadSizeError && err.limit === UPLOAD_CHUNKED_BYTES_MAX) {
+        return uploadTooLarge(request.action, err.scope);
+      }
       this.opts.logger.warn('user-browser backend call threw', {
         action: request.action,
         err: err instanceof Error ? err.message : String(err),
@@ -277,55 +259,184 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  private async ensureConnected(req: BackendRequest): Promise<void> {
+  private async checkBrowserState(launcher: UserBrowserLauncher): Promise<{ running: boolean; hasWindow?: boolean }> {
+    if (launcher.inspectBrowserState) {
+      try {
+        const state = await launcher.inspectBrowserState();
+        return { running: Boolean(state?.running), hasWindow: state?.hasWindow };
+      } catch {
+        return { running: false };
+      }
+    }
+    if (!launcher.isBrowserRunning) return { running: false };
+    try {
+      return { running: Boolean(await launcher.isBrowserRunning()) };
+    } catch {
+      return { running: false };
+    }
+  }
+
+  private async ensureConnected(req: BackendRequest): Promise<string | undefined> {
     const control = this.opts.getPageControl();
-    if (!control || !this.opts.startBrowser || this.connectedClients(control).length > 0) return;
-    // A named connection may belong to a different browser/profile. Never substitute the OS
-    // default for it. Requests without a profile may still join a wait that began earlier and
-    // ask it to launch the default browser, so the first caller's profile does not decide for all.
+    if (!control || this.connectedClients(control).length > 0) return undefined;
     if (!req.profile && this.preparing) this.preparing.wantsLaunch = true;
     if (!this.preparing) {
-      const state: { wantsLaunch: boolean; promise: Promise<void> } = {
+      const state: { wantsLaunch: boolean; promise: Promise<string | undefined> } = {
         wantsLaunch: !req.profile,
-        promise: Promise.resolve(),
+        promise: Promise.resolve(undefined),
       };
+      const now = this.opts.now ?? Date.now;
       const stillCurrent = () => !this.disposed && this.opts.getPageControl()?.bridge === control.bridge;
-      const prepare = async () => {
-        let status = await control.bridge.status();
-        // Pairing is a separate boundary; opening more browsers cannot resolve it.
-        if (!stillCurrent() || !status.ok || status.clients.some(c => c.connected || c.trusted === false)) return;
+      const isRunningWithWindow = (s: { running: boolean; hasWindow?: boolean }) =>
+        s.running && s.hasWindow !== false;
+      const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) =>
+        s.running && s.hasWindow === false;
+      const prepare = async (): Promise<string | undefined> => {
+        const startupWaitMs = this.opts.startupWaitMs ?? 35_000;
+        const readConnection = async () => {
+          const status = await control.bridge.status();
+          if (!stillCurrent() || !status.ok) return { state: 'unavailable' } as const;
+          for (const client of status.clients) {
+            if (client.connected) {
+              this.everReady.add(client.id);
+              this.lastFailedLaunchAt = null;
+            }
+          }
+          return { state: clientConnectionState(status.clients), hadConnected: status.hadConnectedClient };
+        };
+        const readAfterAuthentication = async () => {
+          let connection = await readConnection();
+          if (connection.state !== 'authenticating') return connection;
+          const deadline = now() + startupWaitMs;
+          while (stillCurrent() && connection.state === 'authenticating' && now() < deadline) {
+            await sleep(Math.min(250, deadline - now()));
+            if (!stillCurrent()) return { state: 'unavailable' } as const;
+            connection = await readConnection();
+          }
+          return connection;
+        };
+        const connectionMessage = {
+          'pairing-required': UNPAIRED_MESSAGE,
+          authenticating: AUTHENTICATION_TIMEOUT_MESSAGE,
+          connected: undefined,
+          disconnected: undefined,
+          unavailable: undefined,
+        };
+        let connection = await readAfterAuthentication();
+        if (!stillCurrent() || connection.state !== 'disconnected') return connectionMessage[connection.state];
+
+        const hadConnected = connection.hadConnected === true || this.everReady.size > 0;
+        const launcher = this.opts.getLauncher?.(control) ?? this.opts;
+        let browserState = await this.checkBrowserState(launcher);
+        if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
+          const reconnectWaitMs = this.opts.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS;
+          const reconnectDeadline = now() + reconnectWaitMs;
+          while (
+            stillCurrent() &&
+            this.connectedClients(control).length === 0 &&
+            now() < reconnectDeadline
+          ) {
+            await sleep(500);
+            if (!stillCurrent()) return undefined;
+            connection = await readAfterAuthentication();
+            if (connection.state !== 'disconnected') return connectionMessage[connection.state];
+          }
+          if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
+          browserState = await this.checkBrowserState(launcher);
+        }
+
+        if (isRunningWithWindow(browserState)) {
+          this.opts.logger.info('user-browser already running while extension disconnected; skipping launch');
+          return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+        }
+        if (!launcher.startBrowser) return undefined;
+
+        const cooldownMs = this.opts.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
+        if (
+          state.wantsLaunch &&
+          this.lastFailedLaunchAt !== null &&
+          cooldownMs > 0 &&
+          now() - this.lastFailedLaunchAt < cooldownMs
+        ) {
+          this.opts.logger.info('user-browser launch skipped during post-timeout cooldown');
+          return LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE;
+        }
+
         let launched = false;
+        let skippedBecauseRunning = false;
         const launchIfWanted = async () => {
-          if (!state.wantsLaunch || launched) return;
+          if (!state.wantsLaunch || launched || skippedBecauseRunning) return;
+          const currentState = await this.checkBrowserState(launcher);
+          if (!stillCurrent() || this.connectedClients(control).length > 0) return;
+          if (isRunningWithWindow(currentState)) {
+            skippedBecauseRunning = true;
+            this.opts.logger.info('user-browser detected running before delayed launch; skipping launch');
+            return;
+          }
+          if (isRunningWithoutWindow(currentState)) {
+            this.opts.logger.info('user-browser running with 0 windows; waking browser profile');
+          }
           launched = true;
-          await this.opts.startBrowser!();
+          await launcher.startBrowser!();
         };
         await launchIfWanted();
-        const deadline = (this.opts.now ?? Date.now)() + (this.opts.startupWaitMs ?? 35_000);
-        while (stillCurrent() && this.connectedClients(control).length === 0 && (this.opts.now ?? Date.now)() < deadline) {
+        if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+
+        const deadline = now() + startupWaitMs;
+        while (stillCurrent() && this.connectedClients(control).length === 0 && now() < deadline) {
           await sleep(500);
-          await launchIfWanted();
-          status = await control.bridge.status();
-          // The extension came online but still needs the user's approval: waiting cannot fix that.
-          if (status.ok && status.clients.some(c => c.trusted === false)) return;
+          if (!stillCurrent()) return undefined;
+          connection = await readConnection();
+          if (connection.state === 'authenticating') continue;
+          if (connection.state !== 'disconnected') return connectionMessage[connection.state];
+          if (now() < deadline) {
+            await launchIfWanted();
+            if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+          }
         }
+        if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
+        connection = await readConnection();
+        if (launched && connection.state === 'disconnected') this.lastFailedLaunchAt = now();
+        return connectionMessage[connection.state];
       };
       state.promise = prepare().finally(() => { this.preparing = null; });
       this.preparing = state;
     }
-    await this.preparing.promise;
+    return this.preparing.promise;
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
     this.recipeSessions.dispose();
     this.targets.clear();
+    this.sessionTabs.clear();
+    this.clientBoots.clear();
+    this.everReady.clear();
+    this.recipePumps.clear();
+    this.lastFailedLaunchAt = null;
+    this.preparing = null;
+  }
+
+  private requestTaskId(req: BackendRequest): string | undefined {
+    const sessionId = (req as { __mcpSessionId?: unknown }).__mcpSessionId;
+    return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
+  }
+
+  private actWithTask(
+    control: UserBrowserPageControl,
+    kind: string,
+    payload: Record<string, unknown>,
+    taskId?: string,
+  ): Promise<BrowserExtensionJobResult> {
+    return taskId
+      ? control.bridge.act(kind, payload, { taskId })
+      : control.bridge.act(kind, payload);
   }
 
   private noteSessionTab(request: BackendRequest, result: BackendResult): void {
-    const sessionId = (request as { __mcpSessionId?: unknown }).__mcpSessionId;
+    const sessionId = this.requestTaskId(request);
     const targetId = (result.data as { targetId?: unknown } | undefined)?.targetId;
-    if (!result.ok || typeof sessionId !== 'string' || !sessionId || typeof targetId !== 'string') return;
+    if (!result.ok || !sessionId || typeof targetId !== 'string') return;
     const record = this.targets.get(targetId);
     if (!record) return;
     let tabs = this.sessionTabs.get(sessionId);
@@ -333,7 +444,6 @@ export class UserBrowserBackend implements BrowserBackend {
     tabs.set(record.targetId, { clientId: record.clientId, tabId: record.tabId });
   }
 
-  /** 任务停下:清掉它在用户浏览器里留下的操作标记(不等标记自然淡出)。尽力而为,失败不影响任何事。 */
   async clearSessionMarks(sessionId: string): Promise<void> {
     const tabs = this.sessionTabs.get(sessionId);
     this.sessionTabs.delete(sessionId);
@@ -341,20 +451,21 @@ export class UserBrowserBackend implements BrowserBackend {
     if (!tabs || !control) return;
     for (const { clientId, tabId } of tabs.values()) {
       if (!this.parity(control, clientId)) continue;
-      await control.bridge.act('unmark', { browser: clientId, tabId }).catch(() => undefined);
+      await this.actWithTask(control, 'unmark', { browser: clientId, tabId }, sessionId).catch(() => undefined);
     }
   }
 
-  // ── 分发 ────────────────────────────────────────────────────────────────
-
-  private async dispatch(req: BackendRequest): Promise<BackendResult> {
+  private async dispatch(
+    req: BackendRequest,
+    disconnectedMessage?: string,
+  ): Promise<BackendResult> {
     switch (req.action) {
       case 'status':
         return this.handleStatus(req);
       case 'doctor':
         return this.handleStatus(req, true);
       case 'start':
-        return this.handleStart(req);
+        return this.handleStart(req, disconnectedMessage);
       case 'stop':
         return actionOk(req.action, {
           ready: true,
@@ -364,10 +475,10 @@ export class UserBrowserBackend implements BrowserBackend {
       case 'profiles':
         return this.handleProfiles(req);
       case 'tabs':
-        return this.handleTabs(req);
+        return this.handleTabs(req, disconnectedMessage);
       case 'open':
       case 'navigate':
-        return this.handleOpen(req);
+        return this.handleOpen(req, disconnectedMessage);
       case 'snapshot':
         return this.handleSnapshot(req);
       case 'act':
@@ -393,8 +504,6 @@ export class UserBrowserBackend implements BrowserBackend {
         );
     }
   }
-
-  // ── 连接解析 ────────────────────────────────────────────────────────────
 
   private unavailable() {
     const reason = this.opts.getUnavailableReason?.() ?? 'plugin-missing';
@@ -423,15 +532,15 @@ export class UserBrowserBackend implements BrowserBackend {
   private connectedClients(control: UserBrowserPageControl): BrowserExtensionClientInfo[] {
     const clients = control.bridge.connectedClients();
     this.forgetRestartedBrowsers(clients);
-    for (const client of clients) if (client.connected) this.everReady.add(client.id);
+    for (const client of clients) {
+      if (client.connected) {
+        this.everReady.add(client.id);
+        this.lastFailedLaunchAt = null;
+      }
+    }
     return clients;
   }
 
-  /**
-   * Tab ids start over when the browser restarts while the client id stays the same, so a
-   * remembered handle could reach a tab the user restored. Forget a browser's handles once its
-   * launch id changes. Older extensions send no launch id and keep the previous behaviour.
-   */
   private forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
     for (const client of clients) {
       if (!client.boot) continue;
@@ -445,26 +554,30 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  /** 这条连接的扩展是否已与专用浏览器对齐(按 tabId 寻址、提供完整动作)。 */
   private parity(control: UserBrowserPageControl, clientId: string): boolean {
     return extensionSupportsParity(
       this.connectedClients(control).find((c) => c.id === clientId)?.version,
     );
   }
 
-  /** 对一个已登记的标签页发作业:新版扩展按 tabId 寻址;结果里的地址回写映射。 */
   private async pageJob(
     control: UserBrowserPageControl,
     record: TargetRecord,
     kind: string,
     extra: Record<string, unknown> = {},
+    taskId?: string,
   ): Promise<BrowserExtensionJobResult> {
-    const job = await control.bridge.act(kind, {
-      url: record.url,
-      browser: record.clientId,
-      ...(this.parity(control, record.clientId) ? { tabId: record.tabId } : {}),
-      ...extra,
-    });
+    const job = await this.actWithTask(
+      control,
+      kind,
+      {
+        url: record.url,
+        browser: record.clientId,
+        ...(this.parity(control, record.clientId) ? { tabId: record.tabId } : {}),
+        ...extra,
+      },
+      taskId,
+    );
     if (job.ok) {
       if (typeof job.url === 'string') record.url = job.url;
       if (typeof job.title === 'string') record.title = job.title;
@@ -474,19 +587,15 @@ export class UserBrowserBackend implements BrowserBackend {
     return job;
   }
 
-  /**
-   * 页面文字读取的作业:最多等 `budgetMs`(调用方给的剩余时间),到点按失败返回。桥接对一个作业的默认期限是
-   * 45 秒,不理会 payload 里的 timeoutMs;页面无响应时,调用方的 5 秒探测循环不能被它拖长。作业本身仍可能
-   * 在扩展里跑完,它的结果会被丢弃(只读,没有副作用)。
-   */
   private async pageJobWithin(
     budgetMs: number | undefined,
     control: UserBrowserPageControl,
     record: TargetRecord,
     kind: string,
     extra: Record<string, unknown> = {},
+    taskId?: string,
   ): Promise<BrowserExtensionJobResult> {
-    const job = this.pageJob(control, record, kind, extra);
+    const job = this.pageJob(control, record, kind, extra, taskId);
     if (budgetMs === undefined) return job;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<BrowserExtensionJobResult>((resolve) => {
@@ -505,26 +614,23 @@ export class UserBrowserBackend implements BrowserBackend {
       return await Promise.race([job, expired]);
     } finally {
       clearTimeout(timer);
-      // The abandoned job may still reject later; nobody is waiting for it.
       job.catch(() => undefined);
     }
   }
 
-  /** 选连接:显式 profile(连接 id)优先;只有一条连接时直接用;多条且未指定时拒绝,不猜账号。 */
   private pickClient(
     action: BackendRequest['action'],
     control: UserBrowserPageControl,
     profile: string | undefined,
+    disconnectedMessage: string = DISCONNECTED_MESSAGE,
   ): { ok: true; clientId: string } | { ok: false; result: BackendResult } {
     const clients = this.connectedClients(control);
     if (clients.length === 0)
       return {
         ok: false,
-        result: actionFailed(action, DISCONNECTED_MESSAGE, 'BROWSER_RUNTIME_UNAVAILABLE'),
+        result: actionFailed(action, disconnectedMessage, 'BROWSER_RUNTIME_UNAVAILABLE'),
       };
     if (profile) {
-      // An exact id wins; an abbreviation must match exactly one connection, or the action could land in
-      // another signed-in browser.
       const matches = matchProfile(clients, profile);
       if (matches.length > 1)
         return {
@@ -585,15 +691,9 @@ export class UserBrowserBackend implements BrowserBackend {
     };
   }
 
-  // ── 目标表 ──────────────────────────────────────────────────────────────
-
   private targetKey(clientId: string, tabId: number): string {
-    // The browser launch is part of the handle: after a restart the same tab number is a different
-    // tab, and an old handle the agent still holds must not resolve to it.
     const boot = this.clientBoots.get(clientId);
     const suffix = `${boot ? '.' + boot.slice(0, 8) : ''}:${tabId}`;
-    // Shown abbreviated, but never shared between connections: if another connection already holds the
-    // key, the connection part grows until it is unique.
     for (let n = 8; n < clientId.length; n++) {
       const key = clientId.slice(0, n) + suffix;
       const holder = this.targets.get(key);
@@ -656,7 +756,6 @@ export class UserBrowserBackend implements BrowserBackend {
     };
   }
 
-  /** 扩展按精确 URL 寻址:作业前先核对标签页仍在原 URL,不在就刷新映射并如实报告。 */
   private async locate(
     action: BackendRequest['action'],
     control: UserBrowserPageControl,
@@ -676,8 +775,6 @@ export class UserBrowserBackend implements BrowserBackend {
         ),
       };
     }
-    // The tab belongs to one connection. A profile that names a different one is a conflict, never a
-    // reason to act in another signed-in browser (or to ignore what the caller asked for).
     if (profile) {
       const named = matchProfile(this.connectedClients(control), profile);
       if (named.length !== 1 || named[0].id !== record.clientId)
@@ -690,7 +787,6 @@ export class UserBrowserBackend implements BrowserBackend {
           ),
         };
     }
-    // 新版扩展按 tabId 寻址并自己核对标签页,不必为每个作业列一遍所有标签页。
     if (this.parity(control, record.clientId)) return { ok: true, record };
     const listed = await control.bridge.act('tabs', { browser: record.clientId, limit: 100 });
     if (listed.ok && Array.isArray(listed.tabs)) {
@@ -738,8 +834,6 @@ export class UserBrowserBackend implements BrowserBackend {
     return { ok: true, record };
   }
 
-  // ── 各 action ───────────────────────────────────────────────────────────
-
   private async handleStatus(req: BackendRequest, doctor = false): Promise<BackendResult> {
     const control = this.opts.getPageControl();
     if (!control) {
@@ -753,22 +847,15 @@ export class UserBrowserBackend implements BrowserBackend {
       });
     }
     let status = await control.bridge.status();
-    // Right after an extension reload or update it reconnects within seconds: wait briefly before
-    // reporting "not connected", so the agent does not give up on a browser that is coming back.
-    const deadline = (this.opts.now ?? Date.now)() + (this.opts.reconnectWaitMs ?? 8000);
-    // Expired clients are omitted from status.clients. Remember a successful connection independently
-    // so the reconnect grace still applies, including on the first status read after expiry.
-    // An install that has never connected (including an unpaired install) does not wait.
-    if (status.ok) for (const c of status.clients) if (c.connected) this.everReady.add(c.id);
-    while (
-      status.ok &&
-      (status.hadConnectedClient === true || this.everReady.size > 0) &&
-      !status.clients.some((c) => c.connected || c.trusted === false) &&
-      (this.opts.now ?? Date.now)() < deadline
-    ) {
-      await sleep(500);
+    const now = this.opts.now ?? Date.now;
+    const deadline = now() + Math.min(this.opts.reconnectWaitMs ?? 2_000, 2_000);
+    while (status.ok && !this.disposed && now() < deadline) {
+      const connection = clientConnectionState(status.clients);
+      if (connection !== 'authenticating' && !(connection === 'disconnected' && this.preparing)) break;
+      await sleep(Math.min(250, deadline - now()));
       status = await control.bridge.status();
     }
+    if (status.ok) for (const c of status.clients) if (c.connected) this.everReady.add(c.id);
     if (!status.ok) {
       return actionOk(req.action, {
         ready: false,
@@ -791,8 +878,7 @@ export class UserBrowserBackend implements BrowserBackend {
         fullFeatures: extensionSupportsParity(c.version),
       }));
     const outdatedClients = clients.filter((c) => !c.fullFeatures);
-    // Installed and reaching Cindy, but not allowed in yet: say so instead of "install the extension".
-    const unpaired = clients.length === 0 && status.clients.some((c) => !c.trusted);
+    const unpaired = clientConnectionState(status.clients) === 'pairing-required';
     return actionOk(req.action, {
       ready: clients.length > 0,
       running: clients.length > 0,
@@ -822,7 +908,10 @@ export class UserBrowserBackend implements BrowserBackend {
     });
   }
 
-  private async handleStart(req: BackendRequest): Promise<BackendResult> {
+  private async handleStart(
+    req: BackendRequest,
+    disconnectedMessage: string = DISCONNECTED_MESSAGE,
+  ): Promise<BackendResult> {
     if (req.proxyServer !== undefined || req.proxyAllowedHostnames !== undefined) {
       return actionFailed(
         req.action,
@@ -834,7 +923,7 @@ export class UserBrowserBackend implements BrowserBackend {
     if (!gate.ok) return gate.result;
     const clients = this.connectedClients(gate.control);
     if (clients.length === 0)
-      return actionFailed(req.action, DISCONNECTED_MESSAGE, 'BROWSER_RUNTIME_UNAVAILABLE');
+      return actionFailed(req.action, disconnectedMessage, 'BROWSER_RUNTIME_UNAVAILABLE');
     return actionOk(req.action, { ready: true, backend: this.kind, connected: true });
   }
 
@@ -855,11 +944,13 @@ export class UserBrowserBackend implements BrowserBackend {
     });
   }
 
-  private async handleTabs(req: BackendRequest): Promise<BackendResult> {
+  private async handleTabs(
+    req: BackendRequest,
+    disconnectedMessage: string = DISCONNECTED_MESSAGE,
+  ): Promise<BackendResult> {
     const gate = this.control(req.action);
     if (!gate.ok) return gate.result;
     const connected = this.connectedClients(gate.control);
-    // Same matching as every other action: an exact id wins, an abbreviation must be unique.
     const clients = req.profile ? matchProfile(connected, req.profile) : connected;
     if (req.profile && clients.length > 1)
       return actionFailed(
@@ -874,27 +965,30 @@ export class UserBrowserBackend implements BrowserBackend {
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
     if (clients.length === 0)
-      return actionFailed(req.action, DISCONNECTED_MESSAGE, 'BROWSER_RUNTIME_UNAVAILABLE');
+      return actionFailed(req.action, disconnectedMessage, 'BROWSER_RUNTIME_UNAVAILABLE');
     const tabs: Array<Record<string, unknown>> = [];
     const seen = new Set<string>();
-    // Only a complete listing proves a remembered tab is gone; a truncated one (many tabs, size
-    // budget) would otherwise turn a tab the agent just opened into an unknown targetId.
     const complete = new Set<string>();
     for (const client of clients) {
-      // 新版扩展标出 Cindy 自己窗口里的页签,其余都是用户的;旧版不标,就不猜归属。
-      const knowsOwner = this.parity(gate.control, client.id);
+      const supportsParity = this.parity(gate.control, client.id);
       const listed = await gate.control.bridge.act('tabs', {
         browser: client.id,
         limit: Math.min(100, Math.max(1, req.limit ?? 50)),
       });
-      if (!listed.ok) return this.failureResult(req.action, listed);
+      if (!listed.ok) {
+        const failure = this.failureResult(req.action, listed);
+        if (listed.error !== 'EXTENSION_TIMEOUT' && listed.error !== 'BROWSER_TIMEOUT') return failure;
+        const recovery = supportsParity
+          ? '已知网页地址时，无需先调用 tabs。直接用 read（传 url）读取，或用 open（传 url）打开，再用返回的 targetId 操作。若有多个浏览器连接，先用 profiles 查看连接 id，再传 profile。'
+          : '请在浏览器的扩展管理页更新 Cindy 扩展，再重试 tabs。';
+        return { ...failure, message: `${failure.message} ${recovery}` };
+      }
       if (listed.truncated !== true) complete.add(client.id);
       for (const tab of (Array.isArray(listed.tabs) ? listed.tabs : []) as Array<
         Record<string, unknown>
       >) {
         if (typeof tab.id !== 'number') continue;
         if (tab.redacted || typeof tab.url !== 'string') {
-          // Still open, only its details are withheld: keep any remembered handle.
           seen.add(this.targetKey(client.id, tab.id));
           tabs.push({
             targetId: this.targetKey(client.id, tab.id),
@@ -913,13 +1007,12 @@ export class UserBrowserBackend implements BrowserBackend {
         seen.add(record.targetId);
         tabs.push({
           ...this.describe(record),
-          ...(knowsOwner ? { owner: tab.cindyWindow === true ? 'cindy' : 'user' } : {}),
+          ...(supportsParity ? { owner: tab.cindyWindow === true ? 'cindy' : 'user' } : {}),
           active: tab.active === true,
           ...(tab.status ? { status: tab.status } : {}),
         });
       }
     }
-    // 已关闭的标签页从映射里清掉,别名不复用。
     for (const [targetId, record] of this.targets) {
       if (complete.has(record.clientId) && !seen.has(targetId)) this.targets.delete(targetId);
     }
@@ -930,8 +1023,10 @@ export class UserBrowserBackend implements BrowserBackend {
     });
   }
 
-  /** open / navigate:扩展按 URL 复用或新开后台标签页并等待加载;结果映射为 targetId。 */
-  private async handleOpen(req: BackendRequest): Promise<BackendResult> {
+  private async handleOpen(
+    req: BackendRequest,
+    disconnectedMessage?: string,
+  ): Promise<BackendResult> {
     const gate = this.control(req.action);
     if (!gate.ok) return gate.result;
     const url =
@@ -942,18 +1037,19 @@ export class UserBrowserBackend implements BrowserBackend {
           : undefined;
     if (!url) return actionFailed(req.action, 'url required', 'BROWSER_RUNTIME_INVALID_REQUEST');
     const existing = req.action === 'navigate' ? this.resolveTarget(req.targetId) : null;
-    // An explicit target that no longer resolves (closed, mistyped, or gone after a browser restart) is
-    // an error: navigating nothing and opening a new tab would let the agent think the old one moved.
     if (req.action === 'navigate' && req.targetId && !existing)
       return actionFailed(
         req.action,
         `标签页 ${req.targetId} 已不存在或已失效;用 tabs 重新选择 targetId`,
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
-    const picked = this.pickClient(req.action, gate.control, req.profile ?? existing?.clientId);
+    const picked = this.pickClient(
+      req.action,
+      gate.control,
+      req.profile ?? existing?.clientId,
+      disconnectedMessage,
+    );
     if (!picked.ok) return picked.result;
-    // The target tab belongs to one connection; a profile naming another would open the page there
-    // while the tab the agent meant never moves.
     if (existing && existing.clientId !== picked.clientId)
       return actionFailed(
         req.action,
@@ -961,12 +1057,12 @@ export class UserBrowserBackend implements BrowserBackend {
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
     const label = typeof req.label === 'string' ? req.label : undefined;
+    const taskId = this.requestTaskId(req);
     if (this.parity(gate.control, picked.clientId)) {
-      // navigate 带 targetId:在原标签页跳转;否则新页开在 Cindy 自己的后台窗口,不碰用户的窗口。
       const job =
         existing && existing.clientId === picked.clientId
-          ? await this.pageJob(gate.control, existing, 'navigate', { url })
-          : await gate.control.bridge.act('open', { url, browser: picked.clientId });
+          ? await this.pageJob(gate.control, existing, 'navigate', { url }, taskId)
+          : await this.actWithTask(gate.control, 'open', { url, browser: picked.clientId }, taskId);
       if (!job.ok) return this.failureResult(req.action, job);
       if (typeof job.tabId !== 'number')
         return actionFailed(req.action, '扩展没有返回标签页;用 tabs 重新选择 targetId');
@@ -981,7 +1077,12 @@ export class UserBrowserBackend implements BrowserBackend {
       );
       return actionOk(req.action, { backend: this.kind, ...this.describe(record) });
     }
-    const navigated = await gate.control.bridge.act('navigate', { url, browser: picked.clientId });
+    const navigated = await this.actWithTask(
+      gate.control,
+      'navigate',
+      { url, browser: picked.clientId },
+      taskId,
+    );
     if (!navigated.ok) return this.failureResult(req.action, navigated);
     const actualUrl = typeof navigated.url === 'string' ? navigated.url : url;
     const listed = await gate.control.bridge.act('tabs', { browser: picked.clientId, limit: 100 });
@@ -1030,18 +1131,23 @@ export class UserBrowserBackend implements BrowserBackend {
     if (!gate.ok) return gate.result;
     const located = await this.locate(req.action, gate.control, req.targetId, req.profile);
     if (!located.ok) return located.result;
-    // From this version a snapshot already includes what every iframe shows, and refs work across them.
     const framesIncluded = extensionAtLeast(
       this.connectedClients(gate.control).find((c) => c.id === located.record.clientId)?.version,
       USER_BROWSER_FRAMES_VERSION,
     );
     if (req.frame && !framesIncluded) return unsupported(req.action, '按 frame 快照');
     const maxChars = Math.min(30000, Math.max(256, req.maxChars ?? 6000));
-    const job = await this.pageJob(gate.control, located.record, 'snapshot', {
-      maxChars,
-      ...(framesIncluded && typeof req.limit === 'number' ? { limit: Math.min(req.limit, 500) } : {}),
-      ...(typeof req.selector === 'string' ? { selector: req.selector } : {}),
-    });
+    const job = await this.pageJob(
+      gate.control,
+      located.record,
+      'snapshot',
+      {
+        maxChars,
+        ...(framesIncluded && typeof req.limit === 'number' ? { limit: Math.min(req.limit, 500) } : {}),
+        ...(typeof req.selector === 'string' ? { selector: req.selector } : {}),
+      },
+      this.requestTaskId(req),
+    );
     if (!job.ok) return this.failureResult(req.action, job);
     const record = located.record;
     const elementLines: string[] = [];
@@ -1051,8 +1157,6 @@ export class UserBrowserBackend implements BrowserBackend {
       const [, ref, role, name] = match;
       elementLines.push(`- ${role}${name ? ` "${name}"` : ''} [ref=${ref}]`);
     }
-    // maxChars bounds the whole observation: action refs come first, page text gets what is left, and
-    // interactive:true returns refs only. Refs live in the snapshot lines alone (no duplicate map).
     const head = record.title ? `# ${record.title}` : '';
     let elementsBlock = elementLines.length ? ['', '## interactive', ...elementLines].join('\n') : '';
     let cut = job.truncated === true;
@@ -1061,7 +1165,6 @@ export class UserBrowserBackend implements BrowserBackend {
       cut = true;
     }
     let text = req.interactive === true ? '' : typeof job.text === 'string' ? job.text : '';
-    // Two newlines join title, text and refs.
     const textBudget = Math.max(0, maxChars - head.length - elementsBlock.length - 2);
     if (text.length > textBudget) {
       text = text.slice(0, textBudget);
@@ -1116,6 +1219,7 @@ export class UserBrowserBackend implements BrowserBackend {
     const record = located.record;
     const control = gate.control;
     const parity = this.parity(control, record.clientId);
+    const taskId = this.requestTaskId(req);
     const done = (job: BrowserExtensionJobResult, extra: Record<string, unknown> = {}) =>
       job.ok
         ? actionOk(req.action, {
@@ -1148,14 +1252,19 @@ export class UserBrowserBackend implements BrowserBackend {
             request.modifiers?.length ||
             request.x !== undefined)
         ) {
-          // 双击、右键、修饰键与坐标点击都走合成指针事件;元素点在它的中心。
           if (!parity) return outdated(req.action, '双击、右键、修饰键或坐标点击');
-          const job = await this.pageJob(control, record, 'clickCoords', {
-            ...(request.ref ? { ref: request.ref } : {}),
-            ...(request.selector ? { selector: request.selector } : {}),
-            ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
-            ...pointerExtra,
-          });
+          const job = await this.pageJob(
+            control,
+            record,
+            'clickCoords',
+            {
+              ...(request.ref ? { ref: request.ref } : {}),
+              ...(request.selector ? { selector: request.selector } : {}),
+              ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
+              ...pointerExtra,
+            },
+            taskId,
+          );
           return done(job);
         }
         if (
@@ -1169,26 +1278,32 @@ export class UserBrowserBackend implements BrowserBackend {
           );
         }
         const kind = request.kind === 'fill' ? 'type' : request.kind;
-        const job = await this.pageJob(control, record, kind, {
-          ...(request.ref ? { ref: request.ref } : {}),
-          ...(request.selector ? { selector: request.selector } : {}),
-          ...(typeof request.text === 'string' ? { text: request.text } : {}),
-          ...(request.submit ? { submit: true } : {}),
-          ...(request.key ? { key: request.key } : {}),
-          ...(request.values ? { values: request.values } : {}),
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          kind,
+          {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            ...(typeof request.text === 'string' ? { text: request.text } : {}),
+            ...(request.submit ? { submit: true } : {}),
+            ...(request.key ? { key: request.key } : {}),
+            ...(request.values ? { values: request.values } : {}),
+          },
+          taskId,
+        );
         return done(job);
       }
       case 'wait':
         return parity
           ? this.handleWaitInPage(req, record, control)
-          : this.handleWait(req, record, control.bridge);
+          : this.handleWait(req, record, control);
       case 'evaluate': {
         const domRead = (req.request as { domRead?: unknown }).domRead;
         if (domRead || !parity) return this.handleDomRead(req, record, control);
         if (typeof request.fn !== 'string' || !request.fn.trim())
           return actionFailed(req.action, 'evaluate.fn required', 'BROWSER_RUNTIME_INVALID_REQUEST');
-        const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn });
+        const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn }, taskId);
         const as = (request as { as?: unknown }).as;
         return done(job, {
           ...(typeof as === 'string' ? { as } : {}),
@@ -1198,36 +1313,53 @@ export class UserBrowserBackend implements BrowserBackend {
       }
       case 'clickCoords': {
         if (!parity) return outdated(req.action, '坐标点击');
-        // ref / selector 点元素中心,比按截图估算的坐标可靠(截图像素不等于 CSS 像素)。
-        const job = await this.pageJob(control, record, 'clickCoords', {
-          ...(request.ref ? { ref: request.ref } : {}),
-          ...(request.selector ? { selector: request.selector } : {}),
-          ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
-          ...pointerExtra,
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'clickCoords',
+          {
+            ...(request.ref ? { ref: request.ref } : {}),
+            ...(request.selector ? { selector: request.selector } : {}),
+            ...(request.x !== undefined ? { x: request.x, y: request.y } : {}),
+            ...pointerExtra,
+          },
+          taskId,
+        );
         return done(job);
       }
       case 'drag': {
         if (!parity) return outdated(req.action, '拖拽');
         if (!request.startRef || !request.endRef)
           return actionFailed(req.action, 'drag requires startRef and endRef', 'BROWSER_RUNTIME_INVALID_REQUEST');
-        const job = await this.pageJob(control, record, 'drag', {
-          startRef: request.startRef,
-          endRef: request.endRef,
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'drag',
+          {
+            startRef: request.startRef,
+            endRef: request.endRef,
+          },
+          taskId,
+        );
         return done(job);
       }
       case 'resize': {
         if (!parity) return outdated(req.action, '调整窗口大小');
-        const job = await this.pageJob(control, record, 'resize', {
-          width: request.width,
-          height: request.height,
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'resize',
+          {
+            width: request.width,
+            height: request.height,
+          },
+          taskId,
+        );
         return done(job, { width: job.width, height: job.height });
       }
       case 'close': {
         if (!parity) return outdated(req.action, '关闭标签页');
-        const job = await this.pageJob(control, record, 'close');
+        const job = await this.pageJob(control, record, 'close', {}, taskId);
         if (job.ok) this.targets.delete(record.targetId);
         return done(job);
       }
@@ -1242,7 +1374,6 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  /** 新版扩展在页面里轮询等待条件;wait.fn 由这里轮询页面脚本。 */
   private async handleWaitInPage(
     req: BackendRequest,
     record: TargetRecord,
@@ -1275,21 +1406,27 @@ export class UserBrowserBackend implements BrowserBackend {
         'wait requires selector、text、textGone、url、loadState、fn 或 timeMs',
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
+    const taskId = this.requestTaskId(req);
     if (hasConditions || typeof request.timeMs === 'number') {
-      const job = await this.pageJob(control, record, 'wait', {
-        ...conditions,
-        ...(typeof request.timeMs === 'number'
-          ? { timeMs: Math.min(120000, Math.max(0, request.timeMs)) }
-          : {}),
-        timeoutMs,
-      });
+      const job = await this.pageJob(
+        control,
+        record,
+        'wait',
+        {
+          ...conditions,
+          ...(typeof request.timeMs === 'number'
+            ? { timeMs: Math.min(120000, Math.max(0, request.timeMs)) }
+            : {}),
+          timeoutMs,
+        },
+        taskId,
+      );
       if (!job.ok) return this.failureResult(req.action, job);
     }
     if (!request.fn) return result();
-    // fn gets its own full wait after the other conditions, as in Cindy's dedicated browser.
     const deadline = now() + timeoutMs;
     for (;;) {
-      const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn });
+      const job = await this.pageJob(control, record, 'evaluate', { fn: request.fn }, taskId);
       if (!job.ok) return this.failureResult(req.action, job);
       if (job.result) return result({ result: job.result });
       if (now() >= deadline)
@@ -1298,7 +1435,6 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  /** 标签页级动作:截图、切换、关闭、控制台、网络与弹窗。 */
   private async handleTabAction(req: BackendRequest): Promise<BackendResult> {
     const gate = this.control(req.action);
     if (!gate.ok) return gate.result;
@@ -1310,7 +1446,6 @@ export class UserBrowserBackend implements BrowserBackend {
     let extra: Record<string, unknown> = {};
     switch (req.action) {
       case 'screenshot':
-        // 整页、元素与用户窗口里的后台标签由扩展按需借用调试完成;未授权时扩展退回可视区域并说明。
         extra = {
           type: req.type === 'jpeg' ? 'jpeg' : 'png',
           ...(req.fullPage ? { fullPage: true } : {}),
@@ -1338,7 +1473,7 @@ export class UserBrowserBackend implements BrowserBackend {
         };
         break;
     }
-    const job = await this.pageJob(gate.control, record, req.action, extra);
+    const job = await this.pageJob(gate.control, record, req.action, extra, this.requestTaskId(req));
     if (!job.ok) return this.failureResult(req.action, job);
     const base = { backend: this.kind, targetId: record.targetId };
     switch (req.action) {
@@ -1387,10 +1522,6 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  /**
-   * 配方适配器的原始协议命令:扩展按需接上调试(需用户授权一次),会话结束或闲置即断开。
-   * 网络事件缓存在扩展里,随每条命令的结果回传;读取抓包前再主动取一次。
-   */
   private async handleRecipeCommand(req: BackendRequest): Promise<BackendResult> {
     const command = req.recipeCommand;
     if (!command || !req.targetId)
@@ -1420,8 +1551,13 @@ export class UserBrowserBackend implements BrowserBackend {
         await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params),
       );
     }
-    const begun = await this.pageJob(control, record, 'cdp', { op: 'begin' });
+    const taskId = this.requestTaskId(req);
+    const begun = await this.pageJob(control, record, 'cdp', { op: 'begin' }, taskId);
     if (!begun.ok) return this.failureResult(req.action, begun);
+    if (this.disposed) {
+      void this.pageJob(control, record, 'cdp', { op: 'end' }, taskId).catch(() => {});
+      return actionFailed(req.action, 'user browser backend disposed', 'BROWSER_RUNTIME_UNAVAILABLE');
+    }
     const listeners = new Set<(method: string, params: Record<string, unknown>) => void>();
     const closers = new Set<() => void>();
     const deliver = (job: BrowserExtensionJobResult) => {
@@ -1433,11 +1569,17 @@ export class UserBrowserBackend implements BrowserBackend {
     let sessionId = '';
     sessionId = this.recipeSessions.begin(scope, {
       send: async (method, params) => {
-        const job = await this.pageJob(control, record, 'cdp', {
-          op: 'command',
-          method,
-          params: params ?? {},
-        });
+        const job = await this.pageJob(
+          control,
+          record,
+          'cdp',
+          {
+            op: 'command',
+            method,
+            params: params ?? {},
+          },
+          taskId,
+        );
         deliver(job);
         if (!job.ok) throw new Error(`${String(job.error)}:${String(job.message ?? '')}`);
         return job.result;
@@ -1452,14 +1594,15 @@ export class UserBrowserBackend implements BrowserBackend {
       },
       dispose: () => {
         this.recipePumps.delete(sessionId);
-        void this.pageJob(control, record, 'cdp', { op: 'end' }).catch(() => {});
+        void this.pageJob(control, record, 'cdp', { op: 'end' }, taskId).catch(() => {});
       },
     });
-    this.recipePumps.set(sessionId, async () => deliver(await this.pageJob(control, record, 'cdp', { op: 'events' })));
+    this.recipePumps.set(sessionId, async () =>
+      deliver(await this.pageJob(control, record, 'cdp', { op: 'events' }, taskId)),
+    );
     return actionOk(req.action, { sessionId });
   }
 
-  /** 上传:按会话允许的目录解析本地文件,读成字节交给扩展放进页面的文件输入框。 */
   private async handleUpload(req: BackendRequest): Promise<BackendResult> {
     const gate = this.control(req.action);
     if (!gate.ok) return gate.result;
@@ -1472,9 +1615,9 @@ export class UserBrowserBackend implements BrowserBackend {
       typeof sessionId === 'string' && sessionId && this.opts.resolveUploadRoots
         ? await this.opts.resolveUploadRoots(sessionId)
         : [];
-    const paths = await resolveUploadFiles(req.paths, roots, UPLOAD_CHUNKED_BYTES_MAX, UPLOAD_CHUNKED_BYTES_MAX);
-    let total = 0;
-    for (const file of paths) total += (await fs.stat(file)).size;
+    const { files: paths, totalBytes: total } = resolveUploadBatchSync(
+      req.paths, roots, UPLOAD_CHUNKED_BYTES_MAX, UPLOAD_CHUNKED_BYTES_MAX,
+    );
     const chunked = extensionAtLeast(
       this.connectedClients(gate.control).find((c) => c.id === record.clientId)?.version,
       USER_BROWSER_CHUNKED_UPLOAD_VERSION,
@@ -1482,24 +1625,40 @@ export class UserBrowserBackend implements BrowserBackend {
     const ref = req.inputRef ?? req.ref;
     const inputTarget = ref ? { ref } : req.selector ? { selector: req.selector } : { selector: 'input[type=file]' };
     if (total > UPLOAD_BATCH_BYTES_MAX) {
-      if (!chunked || total > UPLOAD_CHUNKED_BYTES_MAX) return uploadTooLarge(req.action, chunked);
+      if (!chunked) {
+        return actionFailed(
+          req.action,
+          `上传文件总大小超过约 30 MB。请告知用户把 Cindy 浏览器扩展更新到 ${USER_BROWSER_CHUNKED_UPLOAD_VERSION} 或更新版本，或在原浏览器的当前页面手动选择文件。`,
+          'BROWSER_RUNTIME_INVALID_REQUEST',
+        );
+      }
       return this.uploadInChunks(req, gate.control, record, inputTarget, paths, roots);
     }
     const files: Array<{ name: string; data: string; mimeType: string }> = [];
     let read = 0;
     for (const file of paths) {
-      // Read from the descriptor that was checked, so a file swapped for a link after the check
-      // cannot pull bytes from outside the allowed roots. One file at a time bounds memory.
       const bytes = readRecipeInputFileSync(file, roots);
       read += bytes.length;
-      if (read > UPLOAD_BATCH_BYTES_MAX) return uploadTooLarge(req.action, chunked);
+      if (read > UPLOAD_BATCH_BYTES_MAX) {
+        return actionFailed(
+          req.action,
+          '读取时文件大小发生变化，请重新上传，或在原浏览器的当前页面手动选择文件。',
+          'BROWSER_RUNTIME_INVALID_REQUEST',
+        );
+      }
       files.push({
         name: path.basename(file),
         data: bytes.toString('base64'),
         mimeType: UPLOAD_MIME[path.extname(file).toLowerCase()] ?? '',
       });
     }
-    const job = await this.pageJob(gate.control, record, 'upload', { ...inputTarget, files });
+    const job = await this.pageJob(
+      gate.control,
+      record,
+      'upload',
+      { ...inputTarget, files },
+      this.requestTaskId(req),
+    );
     if (!job.ok) return this.failureResult(req.action, job);
     return actionOk(req.action, {
       backend: this.kind,
@@ -1508,7 +1667,6 @@ export class UserBrowserBackend implements BrowserBackend {
     });
   }
 
-  /** 超过一个作业放得下的文件分块交给扩展,全部到齐后才放进页面的文件输入框。 */
   private async uploadInChunks(
     req: BackendRequest,
     control: UserBrowserPageControl,
@@ -1518,8 +1676,9 @@ export class UserBrowserBackend implements BrowserBackend {
     roots: string[],
   ): Promise<BackendResult> {
     const transfer = randomUUID();
+    const taskId = this.requestTaskId(req);
     const step = (extra: Record<string, unknown>) =>
-      this.pageJob(control, record, 'upload', { ...inputTarget, transfer, ...extra });
+      this.pageJob(control, record, 'upload', { ...inputTarget, transfer, ...extra }, taskId);
     const begun = await step({
       op: 'begin',
       chunkFiles: paths.map((file) => ({
@@ -1532,7 +1691,6 @@ export class UserBrowserBackend implements BrowserBackend {
     let total = 0;
     try {
       for (const [index, file] of paths.entries()) {
-        // Every piece comes from the descriptor that was checked, as with the whole-file route.
         const descriptor = openRecipeInputFileSync(file, roots, UPLOAD_CHUNKED_BYTES_MAX);
         try {
           for (let offset = 0; ; ) {
@@ -1542,7 +1700,7 @@ export class UserBrowserBackend implements BrowserBackend {
             total += count;
             if (total > UPLOAD_CHUNKED_BYTES_MAX) {
               void step({ op: 'abort' }).catch(() => {});
-              return uploadTooLarge(req.action, true);
+              return uploadTooLarge(req.action, offset > UPLOAD_CHUNKED_BYTES_MAX ? 'file' : 'batch');
             }
             const sent = await step({
               op: 'chunk',
@@ -1574,25 +1732,30 @@ export class UserBrowserBackend implements BrowserBackend {
   private async handleWait(
     req: BackendRequest,
     record: TargetRecord,
-    bridge: BrowserExtensionBridge,
+    control: UserBrowserPageControl,
   ): Promise<BackendResult> {
+    const bridge = control.bridge;
+    const taskId = this.requestTaskId(req);
     const request = req.request!;
     if (request.fn || request.textGone || request.text) return unsupported(req.action, 'wait.fn / wait.text / wait.textGone');
-    // Older extensions run one wait condition per call; a combination would silently drop all but the
-    // first, so it is refused instead.
     const conditions = [request.selector, typeof request.timeMs === 'number', request.url, request.loadState].filter(Boolean);
     if (conditions.length > 1) return unsupported(req.action, '同时组合多个 wait 条件(selector / timeMs / url / loadState)');
     const timeoutMs = Math.min(30000, Math.max(100, request.timeoutMs ?? 15000));
     const started = (this.opts.now ?? Date.now)();
     if (request.selector) {
-      const job = await bridge.act('text', {
-        url: record.url,
-        browser: record.clientId,
-        selector: request.selector,
-        waitFor: request.selector,
-        waitMs: Math.min(15000, timeoutMs),
-        maxChars: 256,
-      });
+      const job = await this.actWithTask(
+        control,
+        'text',
+        {
+          url: record.url,
+          browser: record.clientId,
+          selector: request.selector,
+          waitFor: request.selector,
+          waitMs: Math.min(15000, timeoutMs),
+          maxChars: 256,
+        },
+        taskId,
+      );
       if (!job.ok) return this.failureResult(req.action, job);
       return actionOk(req.action, {
         backend: this.kind,
@@ -1605,8 +1768,6 @@ export class UserBrowserBackend implements BrowserBackend {
     if (request.loadState === 'networkidle')
       return unsupported(req.action, 'wait.loadState=networkidle(旧版扩展只能确认页面 load 完成)');
     if (request.loadState) {
-      // Older extensions cannot wait inside the page: poll the tab's own load state. (Navigating to
-      // the recorded address here would reload a page that was just submitted.)
       const deadline = started + timeoutMs;
       for (;;) {
         const listed = await bridge.act('tabs', { browser: record.clientId, limit: 100 });
@@ -1674,7 +1835,6 @@ export class UserBrowserBackend implements BrowserBackend {
     );
   }
 
-  /** 声明式读取(extract / login-wall);旧版扩展只支持这一种 evaluate。 */
   private async handleDomRead(
     req: BackendRequest,
     record: TargetRecord,
@@ -1684,16 +1844,22 @@ export class UserBrowserBackend implements BrowserBackend {
       req.request as { domRead?: { kind?: string; extract?: Record<string, unknown> } }
     ).domRead;
     if (!domRead) return outdated(req.action, '任意页面脚本(evaluate.fn)');
+    const taskId = this.requestTaskId(req);
     if (domRead.kind === 'text') {
-      // The rendered text of the page, as `{ok, url, title, readyState, found, length, text}`.
       const spec = (domRead as { text?: { selector?: string; offset?: number; maxChars?: number } }).text ?? {};
-      // The caller's time budget covers both paths below: the page script and, after it is refused, the extract.
       const now = this.opts.now ?? Date.now;
       const timeoutMs = (req.request as { timeoutMs?: unknown }).timeoutMs;
       const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? now() + timeoutMs : undefined;
       const remaining = (): number | undefined => (deadline === undefined ? undefined : Math.max(100, deadline - now()));
       if (this.parity(control, record.clientId)) {
-        const job = await this.pageJobWithin(remaining(), control, record, 'evaluate', { fn: buildDomReadSource(domRead) });
+        const job = await this.pageJobWithin(
+          remaining(),
+          control,
+          record,
+          'evaluate',
+          { fn: buildDomReadSource(domRead) },
+          taskId,
+        );
         if (job.ok)
           return actionOk(req.action, {
             backend: this.kind,
@@ -1704,17 +1870,18 @@ export class UserBrowserBackend implements BrowserBackend {
           });
         if (job.error !== 'EVAL_BLOCKED_BY_PAGE') return this.failureResult(req.action, job);
       }
-      // No page script here: an older extension, or a page whose Content Security Policy refuses them
-      // (seen on github.com). The extension's own extract reads the same rendered text, but the bridge
-      // hands the model at most 4,000 characters of one field (`FIELD_VALUE_MAX`, whatever `maxChars` says) and
-      // flags the cut with `truncated`. Nothing past that prefix can be fetched, so the result says so
-      // (`capped`) instead of presenting the prefix as the whole page; a `selector` reads a narrower part.
-      // The load state is not reported, and `open` has already waited for it.
-      const job = await this.pageJobWithin(remaining(), control, record, 'extract', {
-        fields: { text: { selector: ':self' } },
-        ...(spec.selector ? { selector: spec.selector } : {}),
-        maxChars: 30000,
-      });
+      const job = await this.pageJobWithin(
+        remaining(),
+        control,
+        record,
+        'extract',
+        {
+          fields: { text: { selector: ':self' } },
+          ...(spec.selector ? { selector: spec.selector } : {}),
+          maxChars: 30000,
+        },
+        taskId,
+      );
       if (!job.ok && String(job.error ?? '') !== 'INVALID_ARGS') return this.failureResult(req.action, job);
       const raw = job.ok ? (job.record as { text?: unknown } | undefined)?.text : undefined;
       const text =
@@ -1749,10 +1916,13 @@ export class UserBrowserBackend implements BrowserBackend {
         >,
       ).some((f) => typeof f === 'object' && f !== null && (f as { type?: unknown }).type === 'html');
     if ((domRead.kind === 'login-wall' || html) && this.parity(control, record.clientId)) {
-      // 页面脚本能读出扩展固定读取看不到的(密码框是否存在、html 字段);页面 CSP 禁止时再退回。
-      const job = await this.pageJob(control, record, 'evaluate', {
-        fn: buildDomReadSource(domRead),
-      });
+      const job = await this.pageJob(
+        control,
+        record,
+        'evaluate',
+        { fn: buildDomReadSource(domRead) },
+        taskId,
+      );
       if (job.ok)
         return actionOk(req.action, {
           backend: this.kind,
@@ -1770,14 +1940,18 @@ export class UserBrowserBackend implements BrowserBackend {
         USER_BROWSER_SENSITIVE_FIELDS_VERSION,
       )
     ) {
-      // The page forbids scripts: probe the same two fields with the extension's declarative extract
-      // (password and one-time-code fields are readable like any field from this version on).
-      const probe = await this.pageJob(control, record, 'extract', {
-        fields: {
-          password: { selector: 'input[type=password]', attr: 'type' },
-          code: { selector: 'input[autocomplete="one-time-code"]', attr: 'autocomplete' },
+      const probe = await this.pageJob(
+        control,
+        record,
+        'extract',
+        {
+          fields: {
+            password: { selector: 'input[type=password]', attr: 'type' },
+            code: { selector: 'input[autocomplete="one-time-code"]', attr: 'autocomplete' },
+          },
         },
-      });
+        taskId,
+      );
       if (!probe.ok) return this.failureResult(req.action, probe);
       const found = (probe.record ?? {}) as { password?: unknown; code?: unknown };
       return actionOk(req.action, {
@@ -1787,8 +1961,6 @@ export class UserBrowserBackend implements BrowserBackend {
       });
     }
     if (domRead.kind === 'login-wall') {
-      // Older extensions refuse to read password / one-time-code fields, so a declarative probe cannot
-      // tell "absent" from "present but withheld". Report the check as unavailable, not a false negative.
       return actionOk(req.action, {
         backend: this.kind,
         targetId: record.targetId,
@@ -1804,11 +1976,6 @@ export class UserBrowserBackend implements BrowserBackend {
       limit?: number;
       fields: Record<string, string | { selector?: string; attr?: string; type?: string }>;
     };
-    // The MCP contract resolves field selectors against `document` (or the `from`
-    // container) and lets a field omit its selector to read the container itself.
-    // The extension resolves them against document.body (or the row) and spells the
-    // container as ':self'. Translate the document-level spellings so a whole-page
-    // read (`body`, `:scope`) is not silently null.
     const mapSelector = (selector: string | undefined): string => {
       const trimmed = selector?.trim();
       if (!trimmed || trimmed === ':scope' || trimmed === ':self') return ':self';
@@ -1827,19 +1994,23 @@ export class UserBrowserBackend implements BrowserBackend {
       else if (field.attr) fields[name] = { selector, attr: field.attr };
       else fields[name] = { selector };
     }
-    // Single record: `from` is the extension's root (`selector`); it only reads
-    // `from` as a row selector in multiple mode.
     const scope = spec.multiple
       ? { multiple: true as const, ...(spec.from ? { from: spec.from } : {}) }
       : spec.from
         ? { selector: spec.from }
         : {};
-    const job = await this.pageJob(control, record, 'extract', {
-      fields,
-      ...scope,
-      ...(spec.limit ? { limit: Math.min(100, Math.max(1, spec.limit)) } : {}),
-      maxChars: Math.min(30000, Math.max(256, req.maxChars ?? 6000)),
-    });
+    const job = await this.pageJob(
+      control,
+      record,
+      'extract',
+      {
+        fields,
+        ...scope,
+        ...(spec.limit ? { limit: Math.min(100, Math.max(1, spec.limit)) } : {}),
+        maxChars: Math.min(30000, Math.max(256, req.maxChars ?? 6000)),
+      },
+      taskId,
+    );
     if (!job.ok) {
       const error = String(job.error ?? '');
       if (error === 'INVALID_ARGS') {

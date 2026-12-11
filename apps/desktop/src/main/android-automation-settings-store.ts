@@ -1,11 +1,7 @@
-/**
- * Stores Android automation choices that affect new agent sessions globally.
- *
- * File: <userData>/android-automation-settings.json
- * Defaults keep Android on the automatic path: no pinned device and no custom
- * ADB binary. Persisted values are user overrides only.
- */
+import { validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
+import { inspectSettingsJson } from './maker-host/inspect-settings-json.js';
 
+import { ANDROID_DEFAULTS as DEFAULTS, normalizeAndroidSettings as normalize, normalizeNullableString, type AndroidAutomationSettings } from './savedSettingsProjections.js';
 import { app } from 'electron';
 import path from 'node:path';
 
@@ -17,31 +13,10 @@ import {
 
 const log = desktopMakerLogger.child('android-automation-settings-store');
 
-export interface AndroidAutomationSettings {
-  defaultDeviceSerial: string | null;
-  adbPathOverride: string | null;
-}
-
-const DEFAULTS: AndroidAutomationSettings = {
-  defaultDeviceSerial: null,
-  adbPathOverride: null,
-};
+export type { AndroidAutomationSettings } from './savedSettingsProjections.js';
 
 function settingsFilePath(): string {
   return path.join(app.getPath('userData'), 'android-automation-settings.json');
-}
-
-function normalizeNullableString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function normalize(raw: unknown): AndroidAutomationSettings {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
-  const r = raw as Record<string, unknown>;
-  return {
-    defaultDeviceSerial: normalizeNullableString(r.defaultDeviceSerial),
-    adbPathOverride: normalizeNullableString(r.adbPathOverride),
-  };
 }
 
 const store = createOverrideSettingsFile<AndroidAutomationSettings>({
@@ -51,6 +26,14 @@ const store = createOverrideSettingsFile<AndroidAutomationSettings>({
   log,
   label: 'android-automation',
 });
+
+export function inspectAndroidAutomationSettings(root: string) {
+  return inspectSettingsJson(path.join(root, 'android-automation-settings.json'), raw => {
+    const nullableString = (value: unknown) => value === null || typeof value === 'string';
+    validateOptionalSettingsFields(raw, { defaultDeviceSerial: nullableString, adbPathOverride: nullableString });
+    return normalize(raw);
+  });
+}
 
 export function readAndroidAutomationSettings(): AndroidAutomationSettings {
   return store.read();

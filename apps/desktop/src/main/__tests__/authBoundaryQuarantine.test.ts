@@ -20,10 +20,6 @@ vi.mock('node:os', async () => {
   };
 });
 
-vi.mock('electron', () => ({
-  app: { getPath: () => pathMock.userDataDir },
-}));
-
 vi.mock('../logger.js', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
 }));
@@ -44,6 +40,8 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
 
 import {
   __testing,
+  configureProjectionBoundaryOwnerCommit,
+  configureProjectionBoundaryPassive,
   isGhostSkillProjectionBoundaryStableForOwner,
   readGhostSkillProjectionBoundaryState,
   withGhostSkillProjectionOwnerCommit,
@@ -55,6 +53,14 @@ import {
 } from '../authBoundaryQuarantine.js';
 
 import { removeGhostSkillLinksForRoots } from '../cindy-brain/skillSlot.js';
+import { configureUserDataDir } from '../userDataPath.js';
+
+configureProjectionBoundaryPassive(() => process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+
+function useUserDataDir(dir: string): void {
+  pathMock.userDataDir = dir;
+  configureUserDataDir(dir);
+}
 
 function readPersistedState(): unknown {
   return JSON.parse(
@@ -76,7 +82,7 @@ async function commitOwner(ownerId: string | null): Promise<void> {
 
 beforeEach(() => {
   pathMock.homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-auth-boundary-'));
-  pathMock.userDataDir = path.join(pathMock.homeDir, 'profile-user-data');
+  useUserDataDir(path.join(pathMock.homeDir, 'profile-user-data'));
   lockMock.held = true;
   lockMock.busyPaths.clear();
   lockMock.acquired.length = 0;
@@ -92,6 +98,25 @@ afterEach(() => {
 });
 
 describe('Ghost skill projection boundary state', () => {
+  it('an injected refusal blocks sign-in and logout commits before anything is written', async () => {
+    configureProjectionBoundaryOwnerCommit(() => false);
+    try {
+      const prepareTransition = vi.fn(async () => {});
+      for (const nextOwnerId of ['owner-a', null]) {
+        await expect(withGhostSkillProjectionOwnerCommit({
+          previousOwnerId: null, nextOwnerId, prepareTransition, commit: () => undefined,
+        })).rejects.toThrow('This process cannot publish the Ghost projection owner');
+      }
+      expect(prepareTransition).not.toHaveBeenCalled();
+      expect(fs.existsSync(__testing.filePath())).toBe(false);
+      expect(fs.existsSync(__testing.quarantinePath())).toBe(false);
+    } finally {
+      configureProjectionBoundaryOwnerCommit(() => true);
+    }
+    await commitOwner('owner-a');
+    expect(isGhostSkillProjectionBoundaryStableForOwner('owner-a')).toBe(true);
+  });
+
   it('stores owner state per instance and keeps only the shared-roots lock machine-wide', () => {
     expect(__testing.filePath()).toBe(
       path.join(pathMock.userDataDir, 'ghost-skill-projection-boundary.json'),
@@ -100,8 +125,6 @@ describe('Ghost skill projection boundary state', () => {
       path.join(pathMock.userDataDir, 'ghost-skill-projection-boundary.quarantine.json'),
     );
     expect(__testing.lockPath()).toBe(`${__testing.filePath()}.lock`);
-    // Same path as the former machine-wide marker lock, so older builds still
-    // serialize their shared-root writes with this one.
     expect(__testing.sharedSkillRootsLockPath()).toBe(
       path.join(pathMock.homeDir, '.cindy', 'ghost-skill-projection-boundary.json.lock'),
     );
@@ -112,11 +135,11 @@ describe('Ghost skill projection boundary state', () => {
     const instanceB = path.join(pathMock.homeDir, 'isolated-dev-user-data');
     await commitOwner('cloud-user');
 
-    pathMock.userDataDir = instanceB;
+    useUserDataDir(instanceB);
     await commitOwner('local-v1');
     expect(isGhostSkillProjectionBoundaryStableForOwner('local-v1')).toBe(true);
 
-    pathMock.userDataDir = instanceA;
+    useUserDataDir(instanceA);
     expect(isGhostSkillProjectionBoundaryStableForOwner('cloud-user')).toBe(true);
     await expect(
       withSharedGlobalSkillProjectionMutation('cloud-user', async () => 'codex-home'),

@@ -472,8 +472,6 @@ describe('SplitGroup', () => {
     });
     const view = renderSplitGroup('session-b');
 
-    // `/cc-agent/new` 没有 activeSessionId，SplitGroupActive 会暂时卸载，但外层
-    // layout 仍在；新任务创建后路由会直接变成 session-c。
     act(() => {
       view.rerender(
         <MemoryRouter>
@@ -1198,7 +1196,6 @@ describe('SplitGroup', () => {
     expect(separator.getAttribute('aria-valuenow')).toBe('55');
 
     act(() => {
-      // 行方向分割线忽略纵向按键，比例保持不变。
       fireEvent.keyDown(separator, { key: 'ArrowUp' });
     });
     root = splitGroupStore.getSnapshot().root;
@@ -1422,5 +1419,117 @@ describe('SplitGroup', () => {
 
     expect(view.container.querySelectorAll('[data-split-pane-key]')).toHaveLength(8);
     expect(resolveSessionRouteMock).not.toHaveBeenCalled();
+  });
+
+  it('亚像素取整、经典滚动条级联与回宽解耦均保持确定性整像素布局', () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const originalResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      act(() => {
+        splitGroupStore.addSession('session-b', 'session-a', 'right');
+      });
+      const view = renderSplitGroup('session-a');
+      const canvas = view.container.querySelector('[data-split-canvas]') as HTMLElement;
+      const viewport = canvas?.parentElement as HTMLElement;
+      expect(viewport).toBeTruthy();
+
+      const getPaneWrappers = () =>
+        Array.from(canvas.children).filter(
+          (node): node is HTMLElement =>
+            node instanceof HTMLElement && !node.hasAttribute('data-split-branch'),
+        );
+      const getSeparator = () => view.container.querySelector('[role="separator"]') as HTMLElement;
+
+      Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1040 });
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 728 });
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 1039.4,
+        bottom: 727.4,
+        width: 1039.4,
+        height: 727.4,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+
+      expect(viewport.className).toContain('overflow-x-hidden');
+      expect(viewport.className).toContain('overflow-y-hidden');
+      expect(canvas.style.width).toBe('100%');
+      expect(canvas.style.height).toBe('100%');
+      const panes1 = getPaneWrappers();
+      expect(panes1).toHaveLength(2);
+      expect(panes1[0]?.style.width).toBe('517px');
+      expect(getSeparator().style.left).toBe('517px');
+      expect(panes1[1]?.style.left).toBe('523px');
+      expect(panes1[1]?.style.width).toBe('516px');
+
+      Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 560 });
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 200 });
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 575,
+        bottom: 215,
+        width: 575,
+        height: 215,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+
+      expect(viewport.className).toContain('overflow-x-auto');
+      expect(viewport.className).toContain('overflow-y-auto');
+      expect(canvas.style.width).toBe('566px');
+      expect(canvas.style.height).toBe('220px');
+
+      Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 560 });
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 210 });
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 575,
+        bottom: 225,
+        width: 575,
+        height: 225,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+
+      expect(viewport.className).toContain('overflow-x-hidden');
+      expect(viewport.className).toContain('overflow-y-hidden');
+      expect(canvas.style.width).toBe('100%');
+      expect(canvas.style.height).toBe('100%');
+      const panes3 = getPaneWrappers();
+      expect(panes3[0]?.style.width).toBe('285px');
+      expect(getSeparator().style.left).toBe('285px');
+      expect(panes3[1]?.style.left).toBe('291px');
+      expect(panes3[1]?.style.width).toBe('284px');
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
   });
 });

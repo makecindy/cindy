@@ -1,12 +1,3 @@
-/**
- * Executes shadow savepoint file-restore plans.
- *
- * Unlike the legacy revert executor, this path never commits to the user's
- * branch and never requires a clean worktree: affected files are rewritten in
- * place to the target turn-start tree, a pre-rollback savepoint on the hidden
- * chain provides the compensation anchor, and the user's index stays intact.
- */
-
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -33,15 +24,10 @@ const log = createLogger('git-snapshot');
 export interface CodexFileRestoreExecutionResult {
   repoRoot: string;
   rollbackId: string;
-  /** Full worktree savepoint taken right before the restore, on the chain. */
   preRollbackCommit: string;
-  /** Chain marker recording the rollback, or null when nothing changed. */
   rollbackCommit: string | null;
-  /** Paths rewritten to the baseline tree content. */
   restoredFiles: string[];
-  /** Paths deleted because the baseline tree does not contain them. */
   deletedFiles: string[];
-  /** Union of paths touched by the undone turns; compensation scope. */
   affectedPaths: string[];
 }
 
@@ -138,8 +124,6 @@ async function executeCodexFileRestorePlanLocked(
 
   let preRollback: ShadowSavepointResult;
   try {
-    // Full worktree snapshot first: every byte the restore may overwrite is
-    // reachable from the chain before any file changes.
     preRollback = await d.createShadowSavepoint(plan.repoRoot, {
       sessionId: plan.sessionId,
       label: '回退前的工作区快照',
@@ -174,13 +158,6 @@ async function executeCodexFileRestorePlanLocked(
     return base;
   }
 
-  // Affected files whose *current* content the safety filter kept out of the
-  // pre-rollback snapshot (sensitive, oversized, nested repo …) would be
-  // overwritten or deleted with no way to compensate — the snapshot simply
-  // does not hold their bytes. Abort before touching anything. Only paths
-  // that still exist as regular files carry bytes at risk: a skipped entry
-  // for an already-deleted path (e.g. the file side of a D/F conversion) has
-  // nothing to protect.
   const unprotectedSkips = new Set(preRollback.skippedFiles.map((file) => file.path));
   const unprotected: string[] = [];
   for (const p of affectedPaths) {
@@ -201,8 +178,6 @@ async function executeCodexFileRestorePlanLocked(
   try {
     applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d);
   } catch (err) {
-    // Best-effort self-heal: put the affected files back to the pre-rollback
-    // state so a partial apply never leaves a half-restored worktree.
     await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
       (healErr) => {
         log.warn('[file-restore] self-heal after failed restore also failed', {
@@ -219,8 +194,6 @@ async function executeCodexFileRestorePlanLocked(
     return base;
   }
 
-  // The marker is bookkeeping only; its failure must not undo a successful
-  // restore. Compensation is keyed on restored/deleted files, not on it.
   const rollbackCommit = await d
     .createShadowMarker(plan.repoRoot, {
       sessionId: plan.sessionId,
@@ -288,7 +261,6 @@ async function compensateCodexFileRestoreExecutionLocked(
     });
 }
 
-/** Union of files each undone turn touched (turn-start → after-edit diff). */
 async function collectAffectedPaths(
   plan: CodexFileRestorePlan,
   deps: CodexFileRestoreExecutorDeps,
@@ -319,12 +291,6 @@ interface WorktreeApplyResult {
   deleted: string[];
 }
 
-/**
- * Rewrites the worktree so the given paths match the target commit's tree:
- * differing/missing files are checked out from the target, files absent from
- * the target are removed. The user's index is never touched (`git restore
- * --worktree` + direct fs deletion), so `git status` keeps telling the truth.
- */
 async function makeWorktreeMatchCommit(
   repoRoot: string,
   targetCommit: string,
@@ -355,17 +321,11 @@ async function makeWorktreeMatchCommit(
       const status = tokens[i];
       const filePath = tokens[i + 1];
       if (!status || !filePath) continue;
-      // Direction is current worktree → target: D means the target tree does
-      // not have the file, everything else means it must match the target.
       if (status.startsWith('D')) toDelete.push(filePath);
       else toRestore.push(filePath);
     }
   }
 
-  // ── 阶段一:全量校验,零改动 ──
-  // 不变量:回退报成功 ⇒ 受影响文件全部回到目标状态。任何围栏命中都必须
-  // 在动第一个文件之前中止(REWIND_GIT_FAILED),而不是跳过后报成功——
-  // 否则对话被裁掉、文件却没回去,形成静默的不一致。
   const repoReal = await fs.realpath(repoRoot);
   const affectedSet = new Set(paths);
 
@@ -374,16 +334,13 @@ async function makeWorktreeMatchCommit(
     const abs = resolveSnapshotGitPath(repoRoot, filePath);
     if (!abs) continue;
     const resolved = await resolveRealPathInsideRepo(repoReal, abs);
-    if (resolved.kind === 'missing') continue; // 目标本就不存在,删除是 no-op
+    if (resolved.kind === 'missing') continue;
     if (resolved.kind === 'escaped') {
       throw fenceAbort(filePath, '待删除路径的真实父目录已在仓库外(符号链接)');
     }
     deletions.push({ filePath, realAbs: resolved.realAbs });
   }
 
-  // git restore 会写穿指向仓库外的符号链接父目录(创建前导目录时 stat 跟随
-  // 链接):最近存在祖先的真实路径必须仍在仓库内;缺失祖先向上追溯,保住
-  // 「恢复进尚不存在的目录」的合法场景。
   const collisionsToClear: Array<{ filePath: string; realAbs: string }> = [];
   for (const filePath of toRestore) {
     const abs = resolveSnapshotGitPath(repoRoot, filePath);
@@ -397,9 +354,6 @@ async function makeWorktreeMatchCommit(
     if (resolved.kind !== 'ok') {
       throw fenceAbort(filePath, '碰撞目录的真实路径已离开仓库');
     }
-    // 碰撞目录里可能有用户在保存点之后手工放入、未被任何 turn 记录的文件:
-    // 它们不在受影响集合里,成功路径不会恢复、补偿也不覆盖。发现即中止,
-    // 交用户先处理该目录。
     const outOfScope = await listDescendantsOutsideScope(resolved.realAbs, filePath, affectedSet);
     if (outOfScope.length > 0) {
       throw new CodexFileRewindExecutionError(
@@ -410,15 +364,7 @@ async function makeWorktreeMatchCommit(
     collisionsToClear.push({ filePath, realAbs: resolved.realAbs });
   }
 
-  // ── 阶段二:执行 ──
-  // Deletions first: a turn that converted a directory into a file makes the
-  // reverse diff delete the file (`swap`) and restore its former descendants
-  // (`swap/child.txt`); deleting after the restore would wipe what was just
-  // recreated.
   for (const { realAbs } of deletions) {
-    // recursive: the path may be a directory in the worktree (e.g. a file →
-    // directory conversion the target tree does not have). ENOTDIR means a
-    // parent segment is a file again, so the old nested path is already gone.
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
       if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return;
       throw err;
@@ -427,10 +373,6 @@ async function makeWorktreeMatchCommit(
   }
 
   if (toRestore.length > 0) {
-    // A turn may have replaced a file with a directory; git restore cannot
-    // write a blob over an existing directory, so clear such (validated)
-    // collisions first — contents are recoverable from the pre-rollback
-    // savepoint.
     for (const { realAbs } of collisionsToClear) {
       await fs.rm(realAbs, { recursive: true, force: true });
     }
@@ -461,12 +403,6 @@ function fenceAbort(filePath: string, reason: string): CodexFileRewindExecutionE
   );
 }
 
-/**
- * True when the closest existing ancestor of the (lexically in-repo) path
- * resolves outside the repository — i.e. a parent segment is currently a
- * symlink escaping the repo. Missing ancestors are walked upward so that
- * restoring into not-yet-existing directories stays allowed.
- */
 async function nearestExistingAncestorEscapes(
   repoReal: string,
   absPath: string,
@@ -483,10 +419,6 @@ async function nearestExistingAncestorEscapes(
   }
 }
 
-/**
- * Lists files under a collision directory whose repo paths are NOT part of
- * the restore scope. Symlink entries are treated as files (never followed).
- */
 async function listDescendantsOutsideScope(
   realDirPath: string,
   gitDirPath: string,
@@ -516,13 +448,6 @@ type RealPathResolution =
   | { kind: 'missing' }
   | { kind: 'escaped' };
 
-/**
- * Resolves the mutation target with intermediate symlinks flattened. The
- * final component itself is never followed (fs.rm removes a symlink, not
- * its target), so only the parent needs the realpath check. `missing` means
- * the parent (hence the target) does not exist; `escaped` means the real
- * parent directory left the repository — callers must abort, not skip.
- */
 async function resolveRealPathInsideRepo(
   repoReal: string,
   absPath: string,
@@ -535,7 +460,6 @@ async function resolveRealPathInsideRepo(
   return { kind: 'ok', realAbs: path.join(parentReal, path.basename(absPath)) };
 }
 
-/** Removes now-empty real parent directories left behind by file deletion. */
 async function pruneEmptyParents(repoReal: string, realFilePath: string): Promise<void> {
   let dir = path.dirname(realFilePath);
   while (dir !== repoReal && dir.startsWith(repoReal + path.sep)) {

@@ -4,6 +4,7 @@ import type { ChatMessage as Message } from '@/lib/makerChatStore';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 
 const STATUS_KEYS = new Map<string, string>([
+  ['waiting for remote response', 'ccAgent.agentStatus.waitingRemoteResponse'],
   ['thinking', 'ccAgent.agentStatus.thinking'],
   ['generating', 'ccAgent.agentStatus.generating'],
   ['editing files', 'ccAgent.agentStatus.editingFiles'],
@@ -31,6 +32,7 @@ const TURN_START_NAME_PATTERNS = [
   /^(.+), leave it to me$/i,
   /^Working on it, (.+)$/i,
 ];
+const ISSUE_TIP_PATTERN = /^(.+),试试 \/issue 给我们提反馈或建议$/;
 
 function normalizeStaticStatus(status: string): string {
   return status
@@ -40,10 +42,47 @@ function normalizeStaticStatus(status: string): string {
     .toLowerCase();
 }
 
-/** Plain composer copy uses the same runtime status as the task status bar.
- * Pi reports Working for both text and reasoning, so prefer its live blocks.
- * Completed text is never evidence that the product turn has finished.
- */
+export function statusAgentLocation(
+  current: string | null | undefined,
+  pending: string | null | undefined,
+  isRunning: boolean,
+): string | null {
+  return !isRunning && pending !== undefined ? pending : current ?? null;
+}
+
+export function remoteResponsePendingStatus(
+  status: string,
+  agentDeviceId: string | null | undefined,
+  isRunning: boolean,
+  messages: readonly Message[],
+): string {
+  if (!agentDeviceId || !isRunning) return status;
+  const normalized = normalizeStaticStatus(status);
+  if (!['thinking', 'working', 'running', 'generating', 'just wait', ''].includes(normalized)
+    && !ISSUE_TIP_PATTERN.test(status.trim())
+    && !TURN_START_NAME_PATTERNS.some(pattern => pattern.test(status.trim()))) return status;
+  return hasTurnResponse(messages) ? status : 'Waiting for remote response';
+}
+
+export function hasTurnResponse(messages: readonly Message[], inputClientId?: string): boolean {
+  let inputSeen = !inputClientId;
+  let response = false;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.parentToolUseId && isSubagentParentToolUseId(message.parentToolUseId)) continue;
+    if (message.role === 'user' && message.clientId === inputClientId) inputSeen = true;
+    if (message.role === 'user' && message.delivery !== 'steer' && !message.isSyntheticTrigger) break;
+    if (message.systemCardType) continue;
+    if (message.role === 'tool_use' || message.role === 'tool_result'
+      || message.role === 'thinking'
+      || (message.role === 'assistant' && message.content.trim())) {
+      response = true;
+      if (inputSeen) return true;
+    }
+  }
+  return inputSeen && response;
+}
+
 export function resolvePlainAgentPhase(
   status: string,
   messages: readonly Message[],
@@ -53,7 +92,6 @@ export function resolvePlainAgentPhase(
   if (normalized === 'waiting on approval' || normalized === 'waiting on input') {
     return normalized === 'waiting on approval' ? 'waiting-approval' : 'waiting-input';
   }
-  // Runtime compaction takes priority over the preceding live text/tool block.
   if (isCompactingWorkingStatus(status)) return 'compacting';
   let thinking = false;
   let resultToolId: string | undefined;
@@ -72,7 +110,6 @@ export function resolvePlainAgentPhase(
     if (!thinking && message.role === 'assistant' && message.isStreaming && message.content.trim()) {
       return 'replying';
     }
-    // A tool boundary seals prior text; don't rediscover that text behind it.
     if (message.role === 'tool_result') {
       if (!sawResult) resultToolId = message.toolUseId;
       sawResult = true;
@@ -87,8 +124,6 @@ export function resolvePlainAgentPhase(
     if (message.role === 'assistant') break;
   }
   if (thinking || normalized === 'thinking') return 'thinking';
-  // Generating can also be a translator's between-items fallback. Only a live
-  // text block above justifies claiming a reply is currently being written.
   return 'processing';
 }
 
@@ -100,17 +135,12 @@ export function localizePlainAgentStatus(
   return t(WORKING_PHASE_KEYS[phase]);
 }
 
-/**
- * Localizes Cindy-owned Agent status chrome while preserving vendor/tool names
- * and arbitrary status text verbatim. Raw terminal stdout/stderr never passes
- * through this helper.
- */
 export function localizeAgentStatus(status: string, t: TFunction): string {
   const staticKey = STATUS_KEYS.get(normalizeStaticStatus(status));
   if (staticKey) return t(staticKey);
 
   const trimmedStatus = status.trim();
-  const issueTip = trimmedStatus.match(/^(.+),试试 \/issue 给我们提反馈或建议$/);
+  const issueTip = trimmedStatus.match(ISSUE_TIP_PATTERN);
   if (issueTip) {
     return t('ccAgent.agentStatus.issueTip', { name: issueTip[1] });
   }

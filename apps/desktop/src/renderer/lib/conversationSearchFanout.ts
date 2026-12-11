@@ -1,11 +1,8 @@
-/**
- * conversationSearchFanout —— 侧栏任务搜索的本机 / device-link fan-out。
- *
- * 被控端任务不进控制端 SQLite。本机 IPC 与 `local-db:conversations:search` 隧道
- * 共用同一份 request,控制端按机器切换栏 / 项目锁定拆 origin 后再合并。
- * 纯函数 + 注入依赖,方便单测,不直接碰 store / Electron。
- */
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 
+import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
+import { matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import { isTeammateTaskSession } from '../../shared/sessionSource';
 import { conversationSearchTitle } from '../../shared/conversationSearch';
 import type {
   ConversationSearchLastActivityFilter,
@@ -17,17 +14,20 @@ import type {
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
 } from '../../shared/conversationSearch';
+import type { RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import type { Session } from '@/lib/ccAgent.types';
 import { fuzzyMatch } from '@/features/cc-agent/lib/fuzzyMatch';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isSearchableSession } from '@/lib/orcaSessionIdentity';
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
   type MachineSelection,
 } from '@/features/device-link/selectedMachineStore';
 import {
+  deviceLinkProjectKey,
   normalizeProjectKey,
   projectKeyComparisonKey,
+  type ProjectKeyComparisonScope,
 } from '../../shared/projectKeys';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -51,7 +51,6 @@ export function searchDevicesFromSwitcher(
 }
 
 export interface ConversationSearchProjectTarget {
-  /** device-link 设备。本机 / SSH 项目不走这条路径，避免丢掉 remoteHostId。 */
   deviceId: string;
   workingDir: string;
 }
@@ -59,11 +58,13 @@ export interface ConversationSearchProjectTarget {
 export type ConversationSearchOrigin =
   | {
       kind: 'local';
+      pinnedProjectKeys?: string[];
       sessionIds: string[] | null;
       workingDirs?: string[] | null;
     }
   | {
       kind: 'remote';
+      projectTasksOnly?: boolean;
       deviceId: string;
       deviceName: string | null;
       connected: boolean;
@@ -232,6 +233,7 @@ export function stampRemoteSearchResponse(
 ): ConversationSearchResponse {
   const results = Array.isArray(response?.results) ? response.results : [];
   return {
+    ...(response?.querySyntaxVersion != null ? { querySyntaxVersion: response.querySyntaxVersion } : {}),
     query: response?.query ?? '',
     vectorUsed: response?.vectorUsed === true,
     vectorSkipReason: response?.vectorSkipReason ?? null,
@@ -251,7 +253,6 @@ export function conversationSearchResultKey(item: ConversationSearchResultItem):
   return `${item.session.deviceLinkDeviceId ?? 'local'}:${item.session.id}`;
 }
 
-/** Remote hits from origin pages, before the merged display page is truncated. */
 export function remoteResultsFromFanoutPages(
   pages: readonly ConversationSearchResponse[],
 ): ConversationSearchResultItem[] {
@@ -303,10 +304,12 @@ export function mergeConversationSearchFanout(
 export function searchCachedSessionsByTitle(
   sessions: readonly Session[],
   request: ConversationSearchRequest,
+  projectTasksOnly = false,
 ): ConversationSearchResponse {
   const query = request.query.trim();
   if (!query) return emptyConversationSearchResponse('');
 
+  const parsed = parseConversationSearchQuery(query);
   const filters = request.filters ?? {};
   const sessionIds = normalizeSessionIds(filters.sessionIds);
   if (sessionIds && sessionIds.length === 0) {
@@ -323,26 +326,30 @@ export function searchCachedSessionsByTitle(
   }> = [];
 
   sessions.forEach((session, index) => {
-    // The mirror includes companion chat metadata; ordinary search must not expose it.
-    if (session.source === 'bot' || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || isOrcaWorkerSession(session)) return;
+    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isSearchableSession(session)) return;
+    if (projectTasksOnly && session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return;
     if (allowed && !allowed.has(session.id)) return;
-    if (!matchesWorkingDirSet(session.projectDir ?? session.workingDir, workingDirs)) return;
+    if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
+    if (!matchesWorkingDirSet(sessionTaskProjectDirectory(session), workingDirs)) return;
     if (!matchesStatus(session.status, filters.status ?? 'all')) return;
     if (
       filters.agentKind &&
       filters.agentKind !== 'all' &&
-      session.agentKind !== filters.agentKind
+      (session.source === 'plugin-page' || session.agentKind !== filters.agentKind)
     ) {
       return;
     }
     if (activityCutoff !== null && sessionActivityMs(session) < activityCutoff) return;
-    const title = conversationSearchTitle(session.title, request.unnamedLabel);
-    const match = fuzzyMatch(title, query);
-    if (!match) return;
+    const title = session.source === 'plugin-page' ? session.title : conversationSearchTitle(session.title, request.unnamedLabel);
+    const match = parsed.explicit ? matchExplicitConversationSearchText(title, parsed) : fuzzyMatch(title, query);
+    const source = session.pluginSession?.name;
+    const sourceMatch = !match && source && (parsed.explicit
+      ? matchExplicitConversationSearchText(source, parsed) : fuzzyMatch(source, query));
+    if (!match && !sourceMatch) return;
     titleMatches.push({
       session: sessionToSearchSummary(session),
-      score: match.score,
-      indices: match.indices,
+      score: match?.score ?? (sourceMatch ? sourceMatch.score : 0),
+      indices: match?.indices ?? [],
       index,
     });
   });
@@ -372,7 +379,7 @@ export function searchCachedSessionsByTitle(
     results: sortByRequest(results, request.sortBy),
     vectorUsed: false,
     vectorSkipReason: null,
-    poolCapped: false,
+    poolCapped: parsed.explicit,
   };
 }
 
@@ -385,6 +392,10 @@ export function requestForOrigin(
     semanticMode: origin.kind === 'remote' ? 'keyword' : request.semanticMode,
     filters: {
       ...request.filters,
+      ...(origin.kind === 'remote' && origin.projectTasksOnly && { projectTasksOnly: true }),
+      ...(origin.kind === 'local' && origin.pinnedProjectKeys && {
+        pinnedProjectKeys: origin.pinnedProjectKeys,
+      }),
       sessionIds: origin.sessionIds,
       workingDirs: origin.workingDirs ?? null,
     },
@@ -398,7 +409,7 @@ export function remoteIndexedSearchIgnoredWorkingDirs(
   const allowed = normalizeWorkingDirSet(workingDirs);
   if (allowed == null) return false;
   const results = Array.isArray(response?.results) ? response.results : [];
-  return results.some((item) => !matchesWorkingDirSet(item.session.projectDir ?? item.session.workingDir, allowed));
+  return results.some((item) => !matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowed));
 }
 
 export function filterResultsByWorkingDirs(
@@ -408,22 +419,26 @@ export function filterResultsByWorkingDirs(
   return filterResultsByRequestFilters(response, { filters: { workingDirs } });
 }
 
-/** Drop remote hits that ignore status / agent / activity / project filters. */
 export function filterResultsByRequestFilters(
   response: ConversationSearchResponse,
   request: Pick<ConversationSearchRequest, 'filters'>,
+  projectTasksOnly = false,
 ): ConversationSearchResponse {
   const filters = request.filters ?? {};
   const allowedDirs = normalizeWorkingDirSet(filters.workingDirs);
+  const allowedIds = filters.sessionIds && new Set(filters.sessionIds);
   const activityCutoff = cutoffForLastActivity(filters.lastActivity ?? 'all');
   const status = filters.status ?? 'all';
   const agentKind = filters.agentKind ?? 'all';
   return {
     ...response,
     results: response.results.filter((item) => {
+      if (projectTasksOnly && item.session.workspaceKind === 'dialogue' && !item.session.taskProjectDir) return false;
+      if (allowedIds && !allowedIds.has(item.session.id)) return false;
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
-      if (!matchesWorkingDirSet(item.session.projectDir ?? item.session.workingDir, allowedDirs)) return false;
-      if (isOrcaWorkerSession(item.session)) return false;
+      if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
+      if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
+      if (!isSearchableSession(item.session)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
       if (agentKind !== 'all' && item.session.agentKind !== agentKind) return false;
       if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {
@@ -437,8 +452,9 @@ export function filterResultsByRequestFilters(
 export function shouldReleaseConversationSearchLock(args: {
   lockedProjectKey: string | null;
   visibleProjects: readonly { projectKey: string }[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   machineSelection?: MachineSelection;
+  authoritativeRemoteCatalogs?: RemoteProjectCatalogs;
 }): boolean {
   if (!args.lockedProjectKey) return false;
   if (
@@ -447,13 +463,18 @@ export function shouldReleaseConversationSearchLock(args: {
   ) {
     return true;
   }
-  // Catalogue still empty (first paint / index not loaded): keep the lock so
-  // the project-menu fallback session ids / workingDir can apply.
-  if (args.visibleProjects.length === 0) return false;
   const lockedComparison = projectKeyComparisonKey(
     args.lockedProjectKey,
     args.localPlatform,
   );
+  if (args.visibleProjects.length === 0) {
+    const deviceId = deviceIdFromProjectKey(args.lockedProjectKey);
+    const rows = deviceId === null ? undefined : args.authoritativeRemoteCatalogs?.get(deviceId);
+    return deviceId !== null && rows !== undefined && !rows.some(row =>
+      row.hidden !== true && row.exists !== false &&
+      projectKeyComparisonKey(deviceLinkProjectKey(deviceId, row.path), args.localPlatform) === lockedComparison,
+    );
+  }
   if (lockedComparison == null) return true;
   return !args.visibleProjects.some((project) => {
     const comparison = projectKeyComparisonKey(project.projectKey, args.localPlatform);
@@ -489,10 +510,12 @@ export const LEGACY_REMOTE_SESSION_LIST_LIMIT = LEGACY_REMOTE_LIST_LIMIT;
 export function sessionToSearchSummary(session: Session): ConversationSearchSessionSummary {
   return {
     id: session.id,
+    ...(session.pluginSession ? { pluginSession: session.pluginSession } : {}),
     title: session.title,
     tags: session.tags,
     workingDir: session.workingDir,
     projectDir: session.projectDir,
+    ...(session.companion?.taskProjectDir ? { taskProjectDir: session.companion.taskProjectDir } : {}),
     workspaceKind: session.workspaceKind,
     agentKind: session.agentKind,
     status: session.status,

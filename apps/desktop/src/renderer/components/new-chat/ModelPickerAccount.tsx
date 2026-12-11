@@ -13,6 +13,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import type {
   SubscriptionAccountUsage,
+  SubscriptionAccountView,
   SubscriptionProvider,
   SubscriptionPoolView,
 } from '../../../shared/subscriptionAccounts';
@@ -24,22 +25,38 @@ import {
 
 export interface ModelPickerAccountInfo {
   identity?: string;
+  accountKey?: string;
   plan?: string | null;
+  planTier?: string;
+  planDisplayName?: string;
+  planType?: string;
   usage: SubscriptionAccountUsage | null;
+  capacity?: SubscriptionAccountView['capacity'];
 }
 interface ModelPickerAccount extends ModelPickerAccountInfo {
-  /** Available quota snapshots, without claiming any account was allocated. */
+  kind?: SubscriptionProvider;
   members?: ModelPickerAccountInfo[];
 }
 
-// Unknown/ambiguous selection must not fall back to the CLI default account.
 const UNASSIGNED: ModelPickerAccount = { usage: null };
-type Accounts = Partial<Record<SubscriptionProvider, ModelPickerAccount | null>>;
-// A remote favorite and its rail can mount together. Share only the in-flight
-// read, scoped by owner/device/task; completed reads are never cached here.
+
+function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccountInfo {
+  return {
+    identity: account.identity?.trim() || undefined,
+    accountKey: account.accountKey,
+    plan: account.plan,
+    planTier: account.planTier,
+    planDisplayName: account.planDisplayName,
+    planType: account.planType,
+    usage: account.usage ?? null,
+    ...(account.capacity?.length ? { capacity: account.capacity } : {}),
+  };
+}
+
+type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
 const accountFlights = new Map<
   string,
-  Promise<readonly [SubscriptionProvider, ModelPickerAccount | null]>
+  Promise<readonly [string, ModelPickerAccount | null]>
 >();
 const Context = createContext<{ deviceId: string | null; accounts: Accounts; enabled: boolean }>({
   deviceId: null,
@@ -47,7 +64,6 @@ const Context = createContext<{ deviceId: string | null; accounts: Accounts; ena
   enabled: false,
 });
 
-/** Shared account presentation for every picker entry; never changes execution bindings. */
 export function ModelPickerAccountProvider({
   enabled,
   deviceId,
@@ -57,7 +73,7 @@ export function ModelPickerAccountProvider({
 }: {
   enabled: boolean;
   deviceId: string | null;
-  providerIds: SubscriptionProvider[];
+  providerIds: string[];
   taskId?: string;
   children: ReactNode;
 }) {
@@ -77,7 +93,7 @@ function ScopedModelPickerAccount({
   deviceId,
 }: {
   children: ReactNode;
-  providerIds: SubscriptionProvider[];
+  providerIds: string[];
   taskId?: string;
   deviceId: string | null;
 }) {
@@ -87,12 +103,9 @@ function ScopedModelPickerAccount({
   const [result, setResult] = useState<{
     owner: DataOwnerGeneration;
     key: string;
-    preview: Partial<Record<SubscriptionProvider, ModelPickerAccount | null>>;
+    preview: Accounts;
   } | null>(null);
   useEffect(() => {
-    // Clear only when the owner/directory/task scope changes. Background refreshes
-    // keep the last complete view until the next snapshot is ready; the render
-    // guard below prevents a previous scope from being displayed in the meantime.
     setResult(null);
     let epoch = 0;
     let pending = false;
@@ -114,13 +127,12 @@ function ScopedModelPickerAccount({
             if (existing) return existing;
             const flight = (async () => {
               try {
+                const builtin = isBuiltinSubscription(providerId);
                 const command = (action: 'preview' | 'read'): Promise<SubscriptionPoolView> =>
                   deviceId === null
-                    ? window.electronAPI.subscriptionAccounts.command({
-                        action,
-                        providerId,
-                        ...(action === 'read' && taskId ? { taskId } : {}),
-                      })
+                    ? window.electronAPI.subscriptionAccounts.command(action === 'preview'
+                        ? { action, providerId: providerId as SubscriptionProvider }
+                        : { action, providerId, ...(taskId ? { taskId } : {}) })
                     : window.electronAPI.deviceLink
                         .invoke(deviceId, 'maker:subscription-accounts', [
                           {
@@ -130,30 +142,27 @@ function ScopedModelPickerAccount({
                           },
                         ])
                         .then((value) => value as SubscriptionPoolView);
-                const preview = await command('preview');
-                if (preview.providerId !== providerId) return [providerId, UNASSIGNED] as const;
-                if (!preview.configured) return [providerId, null] as const;
+                if (builtin) {
+                  const preview = await command('preview');
+                  if (preview.providerId !== providerId) return [providerId, UNASSIGNED] as const;
+                  if (!preview.configured) return [providerId, null] as const;
+                }
                 const pool = await command('read');
                 if (pool.providerId !== providerId) return [providerId, UNASSIGNED] as const;
+                if (!builtin && !pool.configured) return [providerId, null] as const;
                 const account = selectableSubscriptionAccount(pool, !!taskId);
                 const members = subscriptionQuotaAccounts(pool);
+                const kind = pool.kind ?? (builtin ? providerId : undefined);
                 return [
                   providerId,
                   account === undefined
                     ? null
                     : account && (pool.boundAccountId || members.length <= 1)
-                      ? {
-                          identity: account.identity?.trim() || undefined,
-                          plan: account.plan,
-                          usage: account.usage ?? null,
-                        }
+                      ? { kind, ...pickerAccountInfo(account) }
                       : {
                           ...UNASSIGNED,
-                          members: members.map((member) => ({
-                            identity: member.identity?.trim() || undefined,
-                            plan: member.plan,
-                            usage: member.usage ?? null,
-                          })),
+                          kind,
+                          members: members.map(pickerAccountInfo),
                         },
                 ] as const;
               } catch (error) {
@@ -183,7 +192,8 @@ function ScopedModelPickerAccount({
     const unsubscribe =
       deviceId === null
         ? window.electronAPI?.subscriptionAccounts?.onChanged?.((event) => {
-            if (providerIds.includes(event.providerId)) void refresh();
+            if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id)))
+              void refresh();
           })
         : window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
             if (
@@ -221,33 +231,40 @@ export function useModelPickerAccount(providerId: string, deviceId?: string | nu
   const selfDeviceId = useOptionalAuthDeviceId();
   const { t } = useTranslation();
   const target = deviceId === selfDeviceId ? null : deviceId;
-  // The task's executing computer knows its native-session binding. Its answer
-  // takes precedence over picker previews, including a group's next pool pick.
   const session = useSessionSubscriptionAccount(
     providerId,
     target === undefined ? preview.deviceId : target,
   );
-  const display = preview.enabled ? sessionAccountDisplay(session, t) : null;
+  const display =
+    preview.enabled && session?.state !== 'unassigned' ? sessionAccountDisplay(session, t) : null;
   if (display) {
     return {
+      kind: session?.providerId ?? preview.accounts[providerId]?.kind,
       ...(display.identity ? { identity: display.identity } : {}),
       plan: display.plan,
+      planTier: display.planTier,
+      planDisplayName: display.planDisplayName,
+      planType: display.planType,
       usage: session?.state === 'bound' ? session.account.usage ?? null : display.usage,
+      ...(preview.accounts[providerId]?.capacity?.length
+        ? { capacity: preview.accounts[providerId]?.capacity }
+        : {}),
     };
   }
-  return (providerId === 'anthropic' || providerId === 'openai') &&
+  return providerId in preview.accounts &&
     (target === undefined || target === preview.deviceId)
     ? (preview.accounts[providerId] ?? null)
     : null;
 }
 
-/** A rail can show several computers while the main list shows only one directory. */
 export function ModelPickerAccountBoundary({
   providerId,
+  subscriptionPool = false,
   deviceId,
   children,
 }: {
   providerId: string;
+  subscriptionPool?: boolean;
   deviceId: string | null;
   children: ReactNode;
 }) {
@@ -256,7 +273,7 @@ export function ModelPickerAccountBoundary({
   const target = deviceId === selfDeviceId ? null : deviceId;
   if (
     !parent.enabled ||
-    (providerId !== 'anthropic' && providerId !== 'openai') ||
+    (!subscriptionPool && !isBuiltinSubscription(providerId)) ||
     (parent.deviceId === target && providerId in parent.accounts)
   )
     return children;
@@ -265,4 +282,8 @@ export function ModelPickerAccountBoundary({
       {children}
     </ModelPickerAccountProvider>
   );
+}
+
+function isBuiltinSubscription(providerId: string): providerId is SubscriptionProvider {
+  return providerId === 'anthropic' || providerId === 'openai';
 }

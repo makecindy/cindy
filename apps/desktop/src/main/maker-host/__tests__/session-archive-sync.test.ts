@@ -53,7 +53,6 @@ describe('task archive projection', () => {
     await f.coordinator.request();
     expect(f.sync).not.toHaveBeenCalled();
     expect(live.closeIfIdle).not.toHaveBeenCalled();
-    // Turn completion writes no status, so the backed-off tick must pick it up.
     live.isTurnRunning.mockReturnValue(false);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(live.closeIfIdle).toHaveBeenCalledTimes(1);
@@ -69,9 +68,7 @@ describe('task archive projection', () => {
     await f.coordinator.request();
     expect(nativeArchived).toBe(status === 'archived');
 
-    // Another native client changes the thread; Cindy's row is unchanged.
     nativeArchived = !nativeArchived;
-    // Unchanged rows must not spawn a native control process on every tick.
     await vi.advanceTimersByTimeAsync(59 * 60_000);
     expect(f.sync).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -106,7 +103,6 @@ describe('task archive projection', () => {
     await f.coordinator.request();
     expect(f.warn).toHaveBeenCalledWith(1);
     expect(f.sync).toHaveBeenCalledTimes(1);
-    // Unrelated requests before the backoff expires must not retry native work.
     await f.coordinator.request();
     expect(f.sync).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);

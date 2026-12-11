@@ -22,6 +22,16 @@ describe('private video task download disk budget', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['/../../admin/{taskId}', '/%2e%2e/%2E%2E/admin/{taskId}', '/../v10/{taskId}', '/%2e%2e%2f%2e%2e%2fadmin/{taskId}'])(
+    'rejects an escaping content path before fetching: %s', async contentPath => {
+      fetch.mockResolvedValue(new Response(new Uint8Array(8), { headers: { 'content-type': 'video/mp4' } }));
+      await expect(fetchVideoTaskContent(connection, 'paid-task', undefined, contentPath))
+        .rejects.toMatchObject({ code: 'MEDIA_RESULT_INVALID' });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(directories).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([undefined, '1'])('counts actual streamed bytes with content-length=%s and cancels, cleans up, and does not retry overflow', async contentLength => {
     const cancel = vi.fn();
     const chunks = [new Uint8Array(4), new Uint8Array(5)];
@@ -55,7 +65,6 @@ describe('private video task download disk budget', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  // Guide 路径与旧默认路径都必须只匹配原任务，沿用凭证读取、磁盘预算和清理（unit）。
   it.each([undefined, '/renders/{taskId}/output'])('allows a complete stream at %s within the budget and disposes the private file', async contentPath => {
     const content = new Uint8Array(8).fill(7);
     fetch.mockResolvedValue(new Response(content, { headers: { 'content-type': 'video/mp4' } }));

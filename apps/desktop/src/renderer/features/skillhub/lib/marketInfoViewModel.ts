@@ -1,6 +1,5 @@
 import { deriveLocalInstall, type MarketSkill } from '../hooks/useMarketList';
 
-/** Share detail/install presentation across local and selected-computer routes. */
 export function marketInfoViewModel(
   info: SkillhubInfoResult,
   local: SkillhubSkill | null,

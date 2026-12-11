@@ -1,5 +1,12 @@
 {
   "picker": {
+    "windowUnverified": "Kontextfenster unbestätigt",
+    "nativePermissions": "Lokale App · Vollzugriff",
+    "clientPermissions": "Lokale App · Nur App-Werkzeuge",
+    "adjust": "Anpassen",
+    "chooseToAdjust": "Modell zum Anpassen wählen",
+    "useModel": "Modell verwenden",
+    "otherModels": "Weitere Modelle ({{count}})",
     "title": "Modell",
     "permissionTitle": "Berechtigungen",
     "searchAccessibility": "Modelle suchen",
@@ -22,7 +29,8 @@
     "priceAmounts": "Eingabe {{input}} · Ausgabe {{output}}",
     "discountedVsStandard": "Reduziert · {{percent}} % unter Standardpreis",
     "contextSuffix": "{{size}} Kontext",
-    "fastTag": "Schnell"
+    "fastTag": "Schnell",
+    "hiddenModels": "Ausgeblendet ({{count}})"
   },
   "options": {
     "speed": {
@@ -46,35 +54,22 @@
     }
   },
   "contextWindowSwitch": {
-    "title": "Diese Unterhaltung passt nicht in dieses Modell",
+    "condensedToast": "Ältere Teile des Gesprächs werden für das neue Modell gekürzt. Der vollständige Verlauf bleibt verfügbar.",
     "remoteTitle": "Dieser Modellwechsel auf dem entfernten Gerät wird nicht unterstützt",
-    "description": "Diese Unterhaltung nutzt bereits {{used}}, mehr als das neue Modell aufnehmen kann ({{total}}, etwa {{pct}} %). Wenn du wechselst, erstellt Cindy eine kurze Zusammenfassung und fährt fort. Dein Chatverlauf bleibt erhalten, wird aber nicht vollständig wortgetreu übergeben.",
     "remoteDescription": "Diese entfernte Aufgabe nutzt bereits {{used}} / {{total}} des Kontexts des kleineren Modells (etwa {{pct}} %). Deshalb kann Cindy nicht sicher wechseln. Behalte das aktuelle Modell oder starte eine neue Aufgabe, bevor du dieses Modell auswählst.",
-    "cancel": "Dieses Modell behalten",
-    "confirm": "Wechseln und fortfahren"
+    "cancel": "Dieses Modell behalten"
   },
   "switchOutcome": {
     "applied": "Der Wechsel des Modellanbieters ist jetzt wirksam.",
-    "failed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut."
+    "failed": "Wechsel des Modellanbieters fehlgeschlagen. Wähle das Modell erneut.",
+    "previousSettingsRetained": "Dieser Wechsel konnte nicht abgeschlossen werden. Die Aufgabe verwendet weiterhin die bisherigen Einstellungen."
   },
   "agentSwitch": {
-    "browseAccessibility": "Modelle für {{agent}} durchsuchen",
-    "confirmTitle": "Zu {{agent}} wechseln?",
-    "confirmMessage": "Wenn du die nächste Nachricht sendest, übergibt {{appName}} die aktuelle Sitzung an {{agent}}. Die beiden Agents können Kontext und Tools unterschiedlich interpretieren. Bestätige daher den Wechsel, bevor du das Zielmodell auswählst.",
-    "cancel": "Abbrechen",
-    "confirm": "Weiter"
-  },
-  "agentRelocation": {
-    "titleOther": "Agent auf „{{device}}“ ausführen?",
-    "titleHost": "Den Agent wieder auf „{{host}}“ ausführen?",
-    "titleHostUnnamed": "Den Agent wieder auf dem Computer der Sitzung ausführen?",
-    "message": "Der Unterhaltungsverlauf auf dem anderen Computer kann nicht übertragen werden. Die Fortsetzung erfolgt daher anhand einer Übergabezusammenfassung. Denkprozesse und ähnliche Details werden möglicherweise nicht vollständig übernommen. Wird beim Senden der nächsten Nachricht wirksam.",
-    "messageNativeHistory": "Der vollständige Unterhaltungsverlauf wird mitkopiert und nahtlos fortgesetzt. Kann er nicht wiederhergestellt werden, erfolgt die Fortsetzung anhand einer Übergabezusammenfassung; Denkprozesse und ähnliche Details werden dann möglicherweise nicht vollständig übernommen. Wird beim Senden der nächsten Nachricht wirksam.",
-    "confirm": "Computer wechseln",
-    "cancel": "So beibehalten"
+    "browseAccessibility": "Modelle für {{agent}} durchsuchen"
   },
   "unified": {
-    "accountUnassigned": "Konto nicht zugewiesen",
+    "remoteCopyUnavailableOn": "„{{device}}“ kann {{provider}} derzeit nicht verwenden.",
+    "remoteCopyUnavailableOnTaskComputer": "Der Computer der Aufgabe kann {{provider}} derzeit nicht verwenden.",
     "accountCount_one": "{{count}} Konto",
     "accountCount_other": "{{count}} Konten",
     "accountFallback": "Konto {{index}}",
@@ -99,14 +94,15 @@
     "favoriteChanged": "Dieser Favorit wurde geändert oder entfernt. Brich die Bearbeitung ab und öffne ihn erneut, um es noch einmal zu versuchen.",
     "favoriteExists": "Diese Konfiguration ist bereits in den Favoriten. Brich die Bearbeitung ab, um sie zu verwenden.",
     "favorites": "Favoriten",
+    "favoritesEmpty": "Noch keine Favoriten. Öffne bei einem Modell „Weitere Einstellungen“ und speichere die Konfiguration, die du am häufigsten nutzt. Sie erscheint dann hier.",
     "all": "Alle Modelle",
     "recommended": "Empfohlen",
     "source": "Quelle",
     "remoteProvider": "{{provider}} · {{device}}",
     "remoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
     "providerGroup": "{{provider}} · {{group}}",
-    "groupBadge_one": "Anbietergruppe · {{count}} Computer",
-    "groupBadge_other": "Anbietergruppe · {{count}} Computer",
+    "groupBadge_one": "Computergruppe · {{count}} Computer",
+    "groupBadge_other": "Computergruppe · {{count}} Computer",
     "harness": "Harness",
     "restoreRecommended": "Empfohlene wiederherstellen",
     "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
@@ -122,7 +118,124 @@
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
     "quotaResetIn": "Zurücksetzung in {{duration}}",
-    "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden."
+    "quotaAverageHint": "Wochenkontingent · Nach Tarifgröße gewichtet",
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen Kontingent übrig – jetzt frei nutzen.",
+    "mixed": {
+      "current": "In Verwendung",
+      "sources": "Alle Quellen",
+      "expiringShort": "Frei nutzbar",
+      "expiringTitle_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
+      "expiringTitle_other": "{{count}} Kontingente füllen sich bald wieder auf – jetzt frei nutzen",
+      "expiringMore_one": "{{count}} weitere",
+      "expiringMore_other": "{{count}} weitere",
+      "memberNote": "{{name}}: {{note}}",
+      "off": "Nicht in Verwendung",
+      "unreadable": "Kontingent nicht lesbar",
+      "cycleRemaining": "Zyklus {{percent}}%",
+      "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
+      "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
+      "recoveryTitle": "Nächste Erholung",
+      "recoveryKindUnlock": "entsperrt",
+      "recoveryKindRefill": "zurückgesetzt",
+      "recoveryWaveTokens": "ca. {{tokens}} Tokens",
+      "memberShare": "{{percent}}% Anteil",
+      "expiringTotal": "{{percent}}% insgesamt",
+      "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
+    },
+    "brandTabs": "Nach Hersteller filtern",
+    "addFavorite": "Zu Favoriten hinzufügen",
+    "removeFavorite": "Aus Favoriten entfernen",
+    "hostRoutedHarness": "Über Plugin-Harness ausführen",
+    "catalogDevice": "Katalog von {{device}}",
+    "followDefault": "Standard folgen",
+    "followTask": "Aufgabe folgen",
+    "currentlyUsing": "Aktuell {{model}}",
+    "draftSourceUnavailable": "Die ausgewählte Quelle ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
+    "draftModelUnavailable": "Das ausgewählte Modell ist nicht verfügbar. Wähle ein Modell für diese Aufgabe.",
+    "moreSettings": "Weitere Einstellungen …",
+    "subTabAll": "Alle"
+  },
+  "modelGroups": {
+    "title": "Smarte Modelle",
+    "routing": "Smartes Routing",
+    "sourceCount_one": "{{count}} Quelle",
+    "sourceCount_other": "{{count}} Quellen",
+    "strategy": {
+      "expiring": "Automatisch",
+      "order": "Der Reihe nach",
+      "rotate": "Abwechselnd",
+      "cheapest": "Am günstigsten",
+      "drain": "Eine aufbrauchen, dann weiter",
+      "headroom": "Meistes Restkontingent",
+      "weighted": "Nach Verhältnis aufteilen"
+    },
+    "sourceOnDevice": "{{provider}} · {{device}}",
+    "why": {
+      "off": "In dieser Route deaktiviert",
+      "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
+      "limited": "Kontingent aufgebraucht",
+      "tight": "Das 5-Stunden-Kontingent ist fast voll und wird vorerst übersprungen",
+      "noVision": "Die Nachricht enthält Bilder, und diese Quelle kann keine Bilder sehen",
+      "expiringQuota": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – daher zuerst",
+      "expiring": "Nach Kontingent an erster Stelle",
+      "order": "Die erste verfügbare Quelle",
+      "rotate": "Diesmal an der Reihe",
+      "only": "Derzeit als einzige verfügbar",
+      "soonest": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst",
+      "soonestUntil": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst ({{reset}})",
+      "creditsFallback": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit Credits weiter",
+      "creditsFallbackSource": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit den Credits von {{source}} weiter",
+      "cheapest": "Niedrigster Listenpreis",
+      "cheapestFree": "Abo-Kontingent übrig, keine Zusatzkosten",
+      "drain": "Wird weiter genutzt, bis ihr Kontingent aufgebraucht ist",
+      "drainNext": "Die vorige Quelle war aufgebraucht oder nicht verfügbar, daher diese",
+      "headroom": "Meistes Restkontingent",
+      "headroomQuota": "Noch {{left}} % Kontingent, mehr als jede andere Quelle",
+      "weighted": "Laut Verhältnis an der Reihe",
+      "exceptionImage": "Die Nachricht enthält Bilder, daher wurden nur Quellen berücksichtigt, die Bilder sehen können",
+      "exceptionImageFallback": "Die Nachricht enthält Bilder, aber keine Quelle kann Bilder sehen – daher wie üblich gewählt",
+      "exceptionHours": "In diesem Zeitraum wird „{{name}}“ verwendet",
+      "separator": "; ",
+      "usageHabit": "Basierend auf deiner üblichen Nutzung bevorzugt gewählt",
+      "usageHabitQuota": "Basierend auf deiner üblichen Nutzung bevorzugt gewählt (noch {{left}} % Kontingent)",
+      "autoBalance": "Übernimmt Last, da andere Quellen knapp oder ausgelastet sind",
+      "autoBalanceQuota": "Nach Kontingent und Auslastung bevorzugt gewählt (noch {{left}} % Kontingent)",
+      "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
+      "paygFallback": "Primär- und Reservequellen sind nicht verfügbar. Die nutzungsbasierte Notfallquelle übernimmt.",
+      "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
+      "tierFallback": "Primäre und Reservequellen nicht verfügbar – Ausweichen auf Notfallquelle"
+    },
+    "picker": {
+      "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
+      "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "switchUnavailableWhy": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Wechsel zu „{{name}}“ nicht möglich: {{reason}}",
+      "taskGone": "Diese Aufgabe wurde nicht gefunden. Sie wurde möglicherweise gelöscht oder archiviert.",
+      "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
+      "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
+      "managedBy": "Verwaltet von „{{name}}“",
+      "detach": "Lösen",
+      "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
+      "autoTab": "Smarte Modelle",
+      "routeDefault": "Routenstandard",
+      "followRoute": "Route folgen",
+      "taskEffortHint": "Nur diese Aufgabe",
+      "draftEffortHint": "Nur diese Aufgabe",
+      "allRoutes": "Alle",
+      "customRoutes": "Smarte Modelle"
+    },
+    "anotherDevice": "Anderer Computer",
+    "sourceRouteTitle_one": "{{name}} · Smarte Route ({{count}} Quelle)",
+    "sourceRouteTitle_other": "{{name}} · Smarte Route ({{count}} Quellen)",
+    "switchOffer": {
+      "button": "Zu {{model}} wechseln & fortfahren"
+    }
+  },
+  "pluginEngines": {
+    "genericName": "Plugin-Engine",
+    "defaultModel": "Standardmodell",
+    "unavailable": "{{engine}} ist nicht verfügbar",
+    "unavailableWithHint": "{{engine}} ist nicht verfügbar: {{hint}}"
   }
 }

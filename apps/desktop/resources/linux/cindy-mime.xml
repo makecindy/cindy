@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-xd-cindy">
+    <comment>Cindy Plugin Package</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.cindy"/>
+  </mime-type>
+  <mime-type type="application/x-xd-cshare">
+    <comment>Cindy Session Share</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.cshare"/>
+    <glob pattern="*.xdtshare"/>
+  </mime-type>
+</mime-info>

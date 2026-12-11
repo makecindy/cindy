@@ -4,31 +4,87 @@ import { getDeviceId } from '../authManager';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 import { githubObservations } from '../localDb/schema';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
-import { getSharedGhCliTokenSource } from './ghCliTokenSource';
+import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { GithubReadService, type Journal } from './githubReadService';
 import { GithubReadTransport } from './githubReadTransport';
+import { createSharedGithubRateLimitStore } from './sharedGithubRateLimit';
 import { readGithubDetails, readGithubFirstPages, type Connection } from './githubPrDetails';
 import type { PrStatusService } from './prStatusService';
 
-export const githubTransport = new GithubReadTransport(outboundFetch);
+export const githubTransport = new GithubReadTransport(outboundFetch, Date.now, undefined, undefined, {
+  sharedRateLimit: createSharedGithubRateLimitStore(),
+});
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+export function githubReadScopeForToken(token: string): string {
+  const account = getCurrentDbClientSnapshot();
+  return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${digest(token)}`;
+}
+
+export async function githubGraphqlRaw(
+  token: string,
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<unknown> {
+  const scope = githubReadScopeForToken(token);
+  return githubTransport.read(scope, token, '/graphql', {
+    body: { query, variables },
+    ttl: 0,
+  });
+}
+
+export async function shouldPreferGithubRest(token: string): Promise<boolean> {
+  const scope = githubReadScopeForToken(token);
+  await githubTransport.refreshSharedRateLimit();
+  const gql = githubTransport.getRateLimitPressure(scope, 'graphql').level;
+  if (gql !== 'critical' && gql !== 'exhausted') return false;
+  const rest = githubTransport.getRateLimitPressure(scope, 'rest').level;
+  return rest !== 'exhausted';
+}
 
 export async function githubReadScope(): Promise<string> {
   const account = getCurrentDbClientSnapshot();
-  const read = await getSharedGhCliTokenSource().readTokenDetailed();
+  const read = await readGithubTokenDetailed();
   if (account !== getCurrentDbClientSnapshot()) throw new Error('ACCOUNT_CHANGED');
   return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${read.ok ? digest(read.token) : 'no-token'}`;
 }
 
-/** Give GithubClient the same conditional transport and identity-wide rate-limit budget. */
+export type GithubItemResolution =
+  | { ok: true; kind: 'pr' | 'issue'; title: string; state: 'open' | 'closed' }
+  | { ok: false; reason: 'not-connected' | 'not-found' | 'unavailable' };
+
+export async function resolveGithubItem(repository: string, number: number): Promise<GithubItemResolution> {
+  if (!/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repository) || !Number.isSafeInteger(number) || number < 1) {
+    return { ok: false, reason: 'not-found' };
+  }
+  const read = await readGithubTokenDetailed();
+  if (!read.ok) return { ok: false, reason: 'not-connected' };
+  try {
+    const scope = await githubReadScope();
+    const data = await githubTransport.read(scope, read.token, `/repos/${repository.toLowerCase()}/issues/${number}`, { ttl: 60_000 }) as {
+      title?: unknown; state?: unknown; pull_request?: unknown;
+    };
+    return {
+      ok: true,
+      kind: data.pull_request ? 'pr' : 'issue',
+      title: typeof data.title === 'string' ? data.title.slice(0, 300) : '',
+      state: data.state === 'closed' ? 'closed' : 'open',
+    };
+  } catch (error) {
+    const status = (error as { status?: unknown }).status;
+    if (status === 404 || status === 410) return { ok: false, reason: 'not-found' };
+    if (status === 401) return { ok: false, reason: 'not-connected' };
+    return { ok: false, reason: 'unavailable' };
+  }
+}
+
 export function githubStatusFetch(token: string): typeof fetch {
   return async (input, init) => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
     );
     if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
-    const account = getCurrentDbClientSnapshot();
-    const scope = `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${digest(token)}`;
+    const scope = githubReadScopeForToken(token);
     const data = await githubTransport.read(scope, token, url.pathname + url.search, {
       ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
       ttl: 0,
@@ -45,7 +101,7 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
   return new GithubReadService(async () => {
     const account = getCurrentDbClientSnapshot();
     if (!account) throw new Error('HOST_NOT_READY');
-    const read = await getSharedGhCliTokenSource().readTokenDetailed();
+    const read = await readGithubTokenDetailed();
     if (!read.ok) throw new Error(read.reason);
     const scope = digest(`${account.userId}:${read.token}`);
     const transportScope = await githubReadScope();
@@ -55,7 +111,6 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
     };
     await assertCurrent();
     const db = account.client.drizzle;
-    // Only first pages prepared by this read may bypass an explicit refresh below.
     let prepared: { key: string; at: number; pages: Record<string, Connection> } | undefined;
     return {
       scope,
@@ -78,11 +133,11 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
         prepared = { key, at: observedAt, pages };
         seeds.set(key, prepared);
       },
-      details: (pr, kind, head, base, refresh) => {
+      details: (pr, kind, head, base, refresh, view) => {
         const key = `${transportScope}:${pr.owner}/${pr.repo}#${pr.prNumber}:${head}`;
         const cached = prepared?.key === key ? prepared : !refresh ? seeds.get(key) : undefined;
         const seed =
-          cached && cached.at + 60_000 > Date.now()
+          !view && cached && cached.at + 60_000 > Date.now()
             ? structuredClone(cached.pages[kind])
             : undefined;
         return readGithubDetails({
@@ -94,6 +149,7 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
           head,
           base,
           refresh,
+          view,
           seed,
           seedObservedAt: seed ? cached?.at : undefined,
         });

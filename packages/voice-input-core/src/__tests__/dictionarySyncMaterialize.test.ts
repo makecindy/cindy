@@ -1,11 +1,3 @@
-/**
- * 物化的确定性与上限行为。
- *
- * 上限裁决收在物化里而不是交给下游 normalize,是为了两件事:全网算出同一份结果,
- * 以及**被挤出上限的词条绝不生成墓碑**。后者是一个真实的自伤风险:截断产生的
- * 「词条消失」如果被回收逻辑当成用户删除,就会广播墓碑批量误删全网词条。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -45,7 +37,6 @@ describe('dictionary sync — 物化上限', () => {
   it('超出上限的词条只是不物化,不产生墓碑,状态里仍然保留', () => {
     const a = device('a');
     for (let index = 0; index < 6; index += 1) {
-      // 频次递减,确保裁决顺序确定。
       for (let times = 0; times <= index; times += 1) learn(a, `term-${index}`, 1_000 + index * 10 + times);
     }
 
@@ -53,13 +44,11 @@ describe('dictionary sync — 物化上限', () => {
     const materialized = materializeDictionary(a.state, limits);
     expect(materialized.entries.map((entry) => entry.text)).toEqual(['term-5', 'term-4', 'term-3']);
 
-    // 状态里 6 条都在,而且一个墓碑都没有。
     expect(Object.keys(a.state.records)).toHaveLength(6);
     for (const record of Object.values(a.state.records)) {
       expect(Object.keys(record.tombstones)).toEqual([]);
     }
 
-    // 频次涨回来就重新出现,不需要任何恢复逻辑。
     for (let times = 0; times < 5; times += 1) learn(a, 'term-0', 2_000 + times);
     expect(materializeDictionary(a.state, limits).entries.map((entry) => entry.text)).toContain('term-0');
   });
@@ -83,7 +72,6 @@ describe('dictionary sync — 物化上限', () => {
 
   it('频次并列时按主键做确定性兜底排序', () => {
     const a = device('a');
-    // 同一毫秒、同一频次:排序只能靠主键兜底,否则两台设备可能截出不同结果。
     learn(a, 'zulu', 1_000);
     learn(a, 'alpha', 1_000);
     const limits = { ...DEFAULT_MATERIALIZE_LIMITS, maxEntries: 1 };
@@ -93,7 +81,6 @@ describe('dictionary sync — 物化上限', () => {
   it('别名超过上限时按计数截断,并保持跨设备一致', () => {
     const a = device('a');
     const aliases = Array.from({ length: 12 }, (_, index) => `alias-${index}`);
-    // 让 alias-0 出现次数最多,其余递减。
     aliases.forEach((alias, index) => {
       for (let times = 0; times < aliases.length - index; times += 1) {
         learn(a, 'Cindy', 1_000 + index * 20 + times, [alias]);
@@ -116,7 +103,6 @@ describe('dictionary sync — 物化语义', () => {
     a.clock = deleted.clock;
     expect(materializeDictionary(a.state).suppressedTexts).toEqual(['Orca']);
 
-    // 抑制仍在,但用户手动把它加了回来 —— 手动词条不受抑制影响。
     const added = addManualEntry(a.state, a.clock, { text: 'Orca', nowMs: 3_000 });
     a.state = added.state;
     const materialized = materializeDictionary(a.state);
@@ -154,7 +140,6 @@ describe('dictionary sync — 物化语义', () => {
     const added = addManualEntry(b.state, b.clock, { text: 'Cindy', nowMs: 5_000 });
     b.state = added.state;
 
-    // 之后 A 继续自动学习,也不会把来源退回 automatic。
     learn(a, 'Cindy', 6_000);
     const merged = mergeSyncStates(a.state, b.state);
     expect(materializeDictionary(merged).entries[0].source).toBe('manual');

@@ -1,19 +1,3 @@
-/**
- * DS-4 Button 状态梯守卫。
- *
- * 起因是一个真实缺陷：`--button-primary-hover` 曾 alias 到 `--surface-hover`，而
- * 暗色下 `--surface-hover` 与 `--surface-chip`（primary 的 rest 底色）本就同值，
- * default-dark / cindy-dark / one-dark-pro / monokai-pro 四个主题的悬停完全没有反馈；
- * `--button-secondary-pressed` 同理与 hover 撞色。DESIGN.md §10 双模式交付门槛把
- * 「状态不可区分」定为真实缺陷，必须交付前修。
- *
- * 本守卫对**每个内置主题**逐档解析 rest → hover → pressed，要求相邻两档
- * 至少差 MIN_DELTA（单通道 8/255）。它是 Level 1 静态守卫，改任一状态 token
- * 或改任一主题的 chip / elevated / accent 值都会被它复核。
- *
- * 2026-10-22 起 CINDY 的标签底与文字是半透明墨水：按 CSS 规则（color-mix 预乘
- * alpha）解析后，再叠到按钮实际所在的页面与卡片上比较，两处都要可区分。
- */
 import { describe, expect, it } from 'vitest';
 
 import { colorRegistry } from '../color-registry';
@@ -23,7 +7,6 @@ import { builtinThemes } from '../registry';
 import { resolveThemeValue } from '../theme-service';
 import type { Theme } from '../types';
 
-/** 单通道最小可见差；低于它人眼在实机上看不出状态变化。 */
 const MIN_DELTA = 8;
 
 interface Rgb {
@@ -56,7 +39,6 @@ const MIX_RE = /^color-mix\(in srgb,\s*(.+?)\s+(\d+)%,\s*(.+?)\)$/;
 const VAR_RE = /^var\(--([a-z0-9-]+)\)$/;
 const RGBA_RE = /^rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\s*\)$/;
 const HSL_VAR_RE = /^hsl\(var\(--([a-z0-9-]+)\)\)$/;
-// themes/filledButtonStates.ts 的产物；形态变化时这里 fail closed，守卫会红。
 const FILLED_STATE_RE =
   /^oklch\(from (.+?) calc\(sign\(max\(0, l - 0\.25\)\) \* \(l - ([\d.]+)\) \+ \(1 - sign\(max\(0, l - 0\.25\)\)\) \* ([\d.]+)\) c h\)$/;
 const HSL_TRIPLET_RE = /^([\d.]+)\s+([\d.]+)%\s+([\d.]+)%(?:\s*\/\s*([\d.]+))?$/;
@@ -65,13 +47,11 @@ const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055
 const toGamma = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 const clampByte = (c: number) => Math.min(255, Math.max(0, c * 255));
 
-/** 逐项对应 filledButtonStates.ts 的 calc；表达式形态变化时 FILLED_STATE_RE 先红。 */
 function filledStateLightness(L: number, step: number, liftTo: number): number {
   const isLight = Math.sign(Math.max(0, L - 0.25));
   return isLight * (L - step) + (1 - isLight) * liftTo;
 }
 
-/** 在 OKLab 里改亮度（色度与色相不变，等价于 OKLCH 只动 L）。 */
 function applyFilledState(color: Rgba, step: number, liftTo: number): Rgba {
   const [r, g, b] = [color.r, color.g, color.b].map((c) => toLinear(c / 255));
   const lms = [
@@ -94,11 +74,6 @@ function applyFilledState(color: Rgba, step: number, liftTo: number): Rgba {
   };
 }
 
-/**
- * 把一个 token 解析成带 alpha 的颜色。支持：hex 字面量、`rgb()/rgba()`、HSL 三元组
- * （可带 `/ alpha`）、`var(--x)` 转发、`color-mix(in srgb, A p%, B)`（DS-4 状态梯用的
- * 形态，允许嵌套；按 CSS Color 5 预乘 alpha 插值）。其余形态 fail closed —— 守卫宁可红，也不猜。
- */
 function resolveRgba(theme: Theme, expr: string, depth = 0): Rgba {
   if (depth > 8) throw new Error(`token 解析层数过深: ${expr}`);
   const text = expr.trim();
@@ -147,7 +122,6 @@ function resolveRgba(theme: Theme, expr: string, depth = 0): Rgba {
   throw new Error(`守卫不认识的颜色形态: ${text}`);
 }
 
-/** 把 token 叠到按钮所在的不透明底色上，得到屏幕上实际看到的颜色。 */
 function tokenRgb(theme: Theme, id: string, base: Rgb): Rgb {
   const value = resolveThemeValue(theme, id);
   if (value == null) throw new Error(`主题 ${theme.id} 解析不到 --${id}`);
@@ -159,7 +133,6 @@ function tokenRgb(theme: Theme, id: string, base: Rgb): Rgb {
   };
 }
 
-/** 按钮实际所在的底：页面与卡片，必须不透明。 */
 const BASES = ['surface', 'surface-elevated'] as const;
 
 function baseRgb(theme: Theme, id: (typeof BASES)[number]): Rgb {
@@ -174,7 +147,6 @@ function delta(a: Rgb, b: Rgb): number {
   return Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b));
 }
 
-/** 与 components/ui/button.tsx 的 VARIANT_STYLES 一一对应。 */
 const LADDERS = [
   { variant: 'primary', rest: 'surface-chip', hover: 'button-primary-hover', pressed: 'button-primary-pressed' },
   { variant: 'secondary', rest: 'surface-elevated', hover: 'button-secondary-hover', pressed: 'button-secondary-pressed' },
@@ -190,7 +162,6 @@ const relativeLuminance = ({ r, g, b }: Rgb) =>
   0.2126 * toLinear(r / 255) + 0.7152 * toLinear(g / 255) + 0.0722 * toLinear(b / 255);
 
 describe('填充按钮的按下与悬停同向（DESIGN.md §4 Filled button states）', () => {
-  // 守的是一个真实缺陷：cta 曾朝文字色混合，白字按钮悬停变深、按下反而变亮。
   for (const theme of Object.values(builtinThemes)) {
     for (const ladder of LADDERS.filter((item) => FILLED_VARIANTS.has(item.variant))) {
       it(`${theme.id} · ${ladder.variant}`, () => {
@@ -203,7 +174,6 @@ describe('填充按钮的按下与悬停同向（DESIGN.md §4 Filled button sta
     }
   }
 
-  // 自定义主题的底色可以落在任何亮度，阈值附近不能混合出反向的中间值。
   it('亮度阈值两侧都同向', () => {
     const lightnessOf = (expression: string, L: number) => {
       const parts = FILLED_STATE_RE.exec(expression);
@@ -252,7 +222,6 @@ describe('DS-4 · Button 状态梯在每个内置主题都可区分', () => {
   it('自证伪：把 hover 换回撞色的 --surface-hover，暗色主题必然红', () => {
     const darkTheme = builtinThemes['default-dark'];
     expect(darkTheme).toBeTruthy();
-    // 复刻修复前的绑定：primary hover alias 到 --surface-hover。
     const base = baseRgb(darkTheme!, 'surface');
     const rest = tokenRgb(darkTheme!, 'surface-chip', base);
     const brokenHover = tokenRgb(darkTheme!, 'surface-hover', base);
@@ -261,7 +230,6 @@ describe('DS-4 · Button 状态梯在每个内置主题都可区分', () => {
 
   it('自证伪：半透明标签底若不叠到底色上比较，CINDY 悬停差会被算错', () => {
     const theme = builtinThemes['cindy-light']!;
-    // 黑 5% 与黑 ~11.6% 的 RGB 分量都是 0：只比 RGB 会误判为同色，叠色后才是真实差距。
     const rest = resolveRgba(theme, 'var(--surface-chip)');
     const hover = resolveRgba(theme, 'var(--button-primary-hover)');
     expect(delta(rest, hover)).toBe(0);

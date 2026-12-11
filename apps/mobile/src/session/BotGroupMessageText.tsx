@@ -1,28 +1,32 @@
 import { useWindowWidth } from '@/platform/windowDimension';
 import type { ViewInstance } from 'react-native';
-/**
- * 群正文按需启用富文本和 HTTP(S) 链接；其它回看入口保持轻量，本人消息保留原文。
- */
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
+import { ActionSheetIOS, Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { latexToUnicodeApproximation } from '@cindy/maker-shared/math-markdown';
+import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
+import { groupExternalLinkDisplay, groupExternalLinkText } from './groupExternalLinkDisplay';
+import { playHaptic } from '@/platform/haptics';
+import { copyMessageText } from './messageActions';
+import { BotGroupLinkLongPressContext, useSuppressMessageLongPress } from './botGroupMessageGestureContext';
 import { HighlightedCodeText } from './HighlightedCodeText';
-import { MarkdownCodeCopyButton } from './MarkdownCodeCopyButton';
+import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { splitBotGroupMentionSegments, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
+import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
-import { fontWeight, monoFont, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, monoFont, useTheme, type ThemeColors } from '@/theme';
+import { useWallpaper, wallpaperTableSurface } from '@/theme/wallpaper';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
-import { mobileMarkdownListMarkerText, parseMobileMarkdown, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
+import { createReadingStyles } from '@/theme/useReadingStyles';
+import { mobileMarkdownListMarkerText, mobileMarkdownTableToTsv, parseMobileMarkdown, parseMobileMarkdownDocument, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
 import { buildMessageContentLayout } from './messageContentLayout';
 import { buildMobileMarkdownTableColumnWidths } from './messageTableLayout';
-import { botGroupMentionMember, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
+import { botGroupMentionMember, splitMobileBotGroupMentionSegments, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
 import { MarkdownBody, MessagePayloadModal, MessageHeavyContentVisibilityContext } from './MessageRenderer';
 import { ImageLightbox } from './ImageLightbox';
 import type { MessagePayload } from './messagePayload';
@@ -32,15 +36,16 @@ import { MessageListVisibilityContext, useMessageListItemVisible } from './messa
 
 type Styles = ReturnType<typeof makeStyles>;
 type BodyOptions = {
-  /** 仅完整群正文启用，其它回看入口维持原行为。 */
   richContent?: boolean;
   active?: boolean;
   interactive?: boolean;
+  selectable?: boolean;
   onOpenDiagram?: (source: string) => void;
+  onChildLongPress?: () => void;
+  onLinkLongPress?: (url: string) => void;
 };
 
 
-/** Observe touches without claiming the responder or changing the native text tree. */
 function useMentionTouchContext(context?: BotGroupMentionContext) {
   const touch = useRef<BotGroupMentionPoint | undefined>(undefined);
   const body = useRef<ViewInstance>(null);
@@ -54,8 +59,6 @@ function useMentionTouchContext(context?: BotGroupMentionContext) {
       touch.current = undefined;
       if (point) onPress?.(member, point);
       else {
-        // Accessibility activation has no finger position. Anchor to the
-        // measured sent-text bounds instead of dropping the link activation.
         const target = body.current;
         target?.measureInWindow((x, y, width, height) => {
           if (body.current === target && width > 0 && height > 0) {
@@ -71,56 +74,94 @@ function useMentionTouchContext(context?: BotGroupMentionContext) {
   return { ref: body, onTouchStart, context: anchored };
 }
 
-function renderMentionSegments(segments: readonly (BotGroupTextSegment & { label?: string })[], styles: Styles, context?: BotGroupMentionContext, textStyle?: StyleProp<TextStyle>): ReactNode {
-  const Span = Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
+function renderMentionSegments(segments: readonly (BotGroupTextSegment & { label?: string })[], styles: Styles, context?: BotGroupMentionContext, textStyle?: StyleProp<TextStyle>, selectable = true, onChildLongPress?: () => void): ReactNode {
+  const Span = selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
   return segments.map((segment, index) => {
     const member = segment.mention && context ? botGroupMentionMember(segment.label ?? segment.text, context) : undefined;
     return <Span key={index} style={[textStyle, segment.mention && styles.mention]}
       accessibilityRole={member ? 'link' : undefined}
-      onPress={member ? event => { event.stopPropagation(); context?.onPress(member); } : undefined}>{segment.text}</Span>;
+      onPress={member ? event => { event.stopPropagation(); context?.onPress(member); } : undefined}
+      onLongPress={member ? event => {
+        event.stopPropagation();
+        onChildLongPress?.();
+        playHaptic('selection');
+        context?.onPress(member);
+      } : undefined}>{segment.text}</Span>;
   });
 }
 
-function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles, options: BodyOptions, context?: BotGroupMentionContext): ReactNode[] {
-  const Span = Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
+function inlineMathSubFontSize(baseFontSize: number): number {
+  if (baseFontSize <= typeScale.bodySmall) return typeScale.micro;
+  if (baseFontSize <= typeScale.subtitle) return typeScale.caption;
+  return typeScale.footnote;
+}
+
+function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles, options: BodyOptions, context?: BotGroupMentionContext, baseFontSize: number = typeScale.bodyLarge): ReactNode[] {
+  const selectable = options.selectable !== false;
+  const Span = selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
   const markStyles = { strong: styles.strong, emphasis: styles.emphasis, strikethrough: styles.strike };
   let offset = 0;
   const runs = inlines.map(inline => {
+    const mathSegments = inline.type === 'math' && options.richContent ? tokenizeInlineMath(inline.text) : null;
+    const linkDisplay = inline.type === 'link' && options.richContent ? groupExternalLinkDisplay(inline) : null;
     const text = inline.type === 'image' ? inline.alt ? `[${inline.alt}]` : ''
-      : inline.type === 'math' && options.richContent ? latexToUnicodeApproximation(inline.text) : inline.text;
+      : mathSegments ? mathSegments.map(segment => segment.text).join('') : linkDisplay?.text ?? inline.text;
     const start = offset;
     offset += text.length;
-    return { inline, text, start, end: offset, excluded: ['code', 'link', 'image'].includes(inline.type) };
+    return { inline, mathSegments, linkDisplay, text, start, end: offset, excluded: ['code', 'link', 'image', 'math'].includes(inline.type) };
   });
   offset = 0;
-  // Match the whole visible word before mapping back to styled native runs:
-  // **@Ann**a is @Anna, and mail**@Ann**.test is still an email address.
   const visibleText = runs.map(run => run.text).join('');
-  // Most group text has no mention. Keep its native styled run directly:
-  // scanning labels and nesting another selectable span adds work per cell/run.
-  const segments = context && visibleText.includes('@') ? splitBotGroupMentionSegments(visibleText, context.labels).map(segment => {
+  const segments = context && visibleText.includes('@') ? splitMobileBotGroupMentionSegments(visibleText, context.labels, context).map(segment => {
     const start = offset;
     offset += segment.text.length;
     return { ...segment, start, end: offset, label: segment.text,
       mention: segment.mention && !runs.some(run => run.excluded && run.start < offset && run.end > start) };
   }) : null;
-  return runs.map(({ inline, text, start, end, excluded }, index) => {
+  return runs.map(({ inline, mathSegments, linkDisplay, text, start, end, excluded }, index) => {
     const textStyle = [...(inline.marks?.map(mark => markStyles[mark]) ?? []),
       inline.type === 'strong' ? styles.strong : inline.type === 'emphasis' ? styles.emphasis
         : inline.type === 'strikethrough' ? styles.strike : inline.type === 'code' ? styles.inlineCode : undefined];
+    if (mathSegments) {
+      const subFontSize = inlineMathSubFontSize(baseFontSize) * (styles.text.fontSize / typeScale.bodyLarge);
+      return (
+        <Span key={index} style={textStyle}>
+          {mathSegments.map((segment, segIndex) => (
+            <Span
+              key={`${index}:${segIndex}`}
+              style={[
+                ...textStyle,
+                segment.kind === 'var'
+                  ? styles.mathVar
+                  : segment.kind === 'sup'
+                    ? styles.mathSup
+                    : segment.kind === 'sub'
+                      ? [segment.italic ? styles.mathVar : styles.mathText, { fontSize: subFontSize }]
+                      : styles.mathText,
+              ]}
+            >
+              {segment.text}
+            </Span>
+          ))}
+        </Span>
+      );
+    }
     if (inline.type === 'link') {
       const clickable = options.richContent && options.interactive !== false && /^https?:\/\//i.test(inline.url);
-      return <Span key={index} style={[textStyle, clickable && styles.link]}
-        onPress={clickable ? () => { void Linking.openURL(inline.url).catch(() => undefined); } : undefined}>{text}</Span>;
+      return <Span key={index} style={[textStyle, clickable && styles.link, linkDisplay?.github && styles.githubChip]}
+        onPress={clickable ? event => { event.stopPropagation(); void Linking.openURL(inline.url).catch(() => undefined); } : undefined}
+        onLongPress={clickable ? event => {
+          event.stopPropagation();
+          options.onChildLongPress?.();
+          playHaptic('selection');
+          options.onLinkLongPress?.(inline.url);
+        } : undefined}>{text}</Span>;
     }
-    // UITextView children inherit the root's style, not an enclosing span's.
-    // Keep formatting on each actual text run when splitting it around a mention.
-    // Code and existing links retain their original hierarchy and are never identity targets.
     return <Span key={index} style={textStyle}>{excluded || !segments ? text : renderMentionSegments(segments.flatMap(segment => {
       const from = Math.max(start, segment.start);
       const to = Math.min(end, segment.end);
       return from < to ? [{ text: segment.text.slice(from - segment.start, to - segment.start), mention: segment.mention, label: segment.label }] : [];
-    }), styles, context, textStyle)}</Span>;
+    }), styles, context, textStyle, selectable, options.onChildLongPress)}</Span>;
   });
 }
 
@@ -131,11 +172,16 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
   context?: BotGroupMentionContext;
 }) {
   const screenWidth = useWindowWidth();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const tableSurface = useMemo(
+    () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
+    [wallpaper, colors, mode, paperAppearance],
+  );
   const [availableWidth, setAvailableWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     setAvailableWidth(event.nativeEvent.layout.width);
   }, []);
-  // This read-only renderer shows image alt text, so measure that same text, not a preview.
   const measured = useMemo(() => {
     const measureCells = (cells: readonly MobileMarkdownInline[][]) => cells.map(cell => cell.map(
       (inline): MobileMarkdownInline => inline.type === 'image'
@@ -145,88 +191,150 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
     return { header: measureCells(block.header), rows: block.rows.map(row => ({ ...row, cells: measureCells(row.cells) })) };
   }, [block]);
   const minWidth = buildMessageContentLayout({ screenWidth }).markdownTableCellMinWidth;
-  const widths = useMemo(() => buildMobileMarkdownTableColumnWidths({ ...measured, availableWidth, minWidth }),
-    [measured, availableWidth, minWidth]);
+  const linkText = options.richContent ? groupExternalLinkText : undefined;
+  const widths = useMemo(() => buildMobileMarkdownTableColumnWidths({ ...measured, availableWidth, minWidth, linkText }),
+    [measured, availableWidth, minWidth, linkText]);
+  const tableSelectable = options.selectable !== false;
   const renderRow = (cells: readonly MobileMarkdownInline[][], key: string, header = false) => (
-    <View key={key} style={[styles.tableRow, header && styles.tableHeaderRow]}>
+    <View key={key} style={[styles.tableRow, header && styles.tableHeaderRow, header && tableSurface && { backgroundColor: tableSurface.headerFill }]}>
       {widths.map((width, index) => (
         <View key={index} style={[styles.tableCell, { width }]}>
-          <MarkdownSelectableText selectable style={[styles.tableText, header && styles.tableHeaderText]}>
-            {renderInlines(cells[index] ?? [], styles, options, context)}
+          <MarkdownSelectableText selectable={tableSelectable} allowIosUITextView={tableSelectable} style={[styles.tableText, header && styles.tableHeaderText]}>
+            {renderInlines(cells[index] ?? [], styles, options, context, typeScale.bodySmall)}
           </MarkdownSelectableText>
         </View>
       ))}
     </View>
   );
-  return <ScrollView horizontal style={styles.tableScroll} onLayout={onLayout}>
-    <View style={styles.table}>
-      {renderRow(block.header, `${block.key}:header`, true)}
-      {block.rows.map(row => renderRow(row.cells, row.key))}
-    </View>
-  </ScrollView>;
+  return <View style={styles.tableScroll}>
+    <ScrollView horizontal style={styles.tableScroll} onLayout={onLayout}>
+      <View style={[styles.table, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
+        {renderRow(block.header, `${block.key}:header`, true)}
+        {block.rows.map(row => renderRow(row.cells, row.key))}
+      </View>
+    </ScrollView>
+    {options.richContent && options.interactive !== false ? (
+      <MarkdownBlockCopyButton kind="table" text={mobileMarkdownTableToTsv(block)} />
+    ) : null}
+  </View>;
 }
 
 function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOptions, diagramLabel: string, context?: BotGroupMentionContext): ReactNode {
+  const selectable = options.selectable !== false;
   switch (block.type) {
     case 'heading':
-      return <MarkdownSelectableText key={block.key} selectable style={[styles.text, styles.heading]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
+      return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.heading]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
     case 'blockquote':
       return <View key={block.key} style={styles.quote}>
-        <MarkdownSelectableText selectable style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
+        <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
       </View>;
     case 'list_item':
-      return <View key={block.key} style={[styles.listItem, { paddingLeft: (block.depth ?? 0) * typeScale.bodyLarge }]}>
+      return <View key={block.key} style={[styles.listItem, { paddingLeft: (block.depth ?? 0) * styles.text.fontSize }]}>
         <Text style={styles.text}>{mobileMarkdownListMarkerText(block).trim()}</Text>
-        <MarkdownSelectableText selectable style={[styles.text, styles.listText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
+        <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.listText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
       </View>;
     case 'code':
       if (options.richContent) {
         const copyable = options.interactive !== false && block.text.trim().length > 0;
         return <View key={block.key} style={[styles.codeBlock, copyable && styles.codeWithCopy]}>
-          <HighlightedCodeText text={block.text} language={block.language} styles={styles} selectable allowIosUITextView
-            SpanComponent={Platform.OS === 'ios' ? MarkdownSelectableSpan : Text} />
-          {copyable ? <MarkdownCodeCopyButton text={block.text} /> : null}
+          <HighlightedCodeText text={block.text} language={block.language} styles={styles} selectable={selectable} allowIosUITextView={selectable}
+            SpanComponent={selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text} />
+          {copyable ? <MarkdownBlockCopyButton text={block.text} /> : null}
         </View>;
       }
-      return renderSourceBlock(block, styles);
+      return renderSourceBlock(block, styles, selectable);
     case 'mermaid':
       if (options.richContent) return <View key={block.key}>
         <MermaidDiagramWebView active={options.active} source={block.text} cachePreview testID="botGroup.mermaidDiagram" />
         {options.onOpenDiagram && options.interactive !== false ? <Pressable
           accessibilityLabel={diagramLabel} accessibilityRole="button" style={StyleSheet.absoluteFill}
-          onPress={() => options.onOpenDiagram?.(block.text)} testID="botGroup.openDiagram" /> : null}
+          onPress={event => { event?.stopPropagation?.(); options.onOpenDiagram?.(block.text); }} testID="botGroup.openDiagram" /> : null}
       </View>;
-      return renderSourceBlock(block, styles);
+      return renderSourceBlock(block, styles, selectable);
+    case 'svg': {
+      const sourceBlock = { type: 'code', key: block.key, language: 'svg', text: block.text } as const;
+      if (!options.richContent) return renderBlock(sourceBlock, styles, options, diagramLabel, context);
+      return <SvgFenceBlock key={block.key} text={block.text} interactive={options.interactive !== false}
+        source={renderBlock({ ...sourceBlock, key: `${block.key}:source` }, styles, options, diagramLabel, context)} />;
+    }
     case 'math':
       if (options.richContent) return <MathFormulaWebView active={options.active} key={block.key} source={block.text} testID="botGroup.mathFormula" />;
-      return renderSourceBlock(block, styles);
+      return renderSourceBlock(block, styles, selectable);
     case 'table':
       return <BotGroupMarkdownTable key={block.key} block={block} styles={styles} options={options} context={context} />;
+    case 'carousel':
+      return (
+        <View key={block.key} style={styles.codeBlock}>
+          {block.slides.flatMap((slide, slideIndex) =>
+            slide.map((child) => renderBlock({ ...child, key: `${block.key}:${slideIndex}:${child.key}` }, styles, options, diagramLabel, context)),
+          )}
+        </View>
+      );
     default:
-      return <MarkdownSelectableText key={block.key} selectable style={styles.text}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
+      return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={styles.text}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
   }
 }
 
-function renderSourceBlock(block: { key: string; text: string }, styles: Styles) {
+function renderSourceBlock(block: { key: string; text: string }, styles: Styles, selectable = true) {
   return <View key={block.key} style={styles.codeBlock}>
-    <MarkdownSelectableText selectable style={styles.markdownCodeText}>{block.text}</MarkdownSelectableText>
+    <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={styles.markdownCodeText}>{block.text}</MarkdownSelectableText>
   </View>;
 }
 
-/** Static text does not depend on route visibility. Only embedded renderers
- * receive active changes; native selection/code/table subtrees stay mounted. */
 const BotGroupMarkdownBlock = memo(function BotGroupMarkdownBlock({ block, styles, diagramLabel, context, ...options }: {
   block: MobileMarkdownBlock; styles: Styles; diagramLabel: string; context?: BotGroupMentionContext;
 } & BodyOptions) {
   return renderBlock(block, styles, options, diagramLabel, context);
 });
 
-export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, onOpenDiagram, messageKey, messageId, readOnly = false }: {
+function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
+  const { blocks, ranges } = parseMobileMarkdownDocument(content);
+  const body: MobileMarkdownBlock[] = [];
+  for (const [index, block] of blocks.entries()) {
+    const previous = body[body.length - 1];
+    if (block.type === 'paragraph' && previous?.type === 'paragraph') {
+      const lineBreaks = ranges[index].startLine - ranges[index - 1].endLineExclusive + 1;
+      previous.inlines.push({ type: 'text', text: '\n'.repeat(lineBreaks) }, ...block.inlines);
+    } else {
+      body.push(block.type === 'paragraph' ? { ...block, inlines: [...block.inlines] } : block);
+    }
+  }
+  return body;
+}
+
+export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, onOpenDiagram, messageKey, messageId, readOnly = false }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
 } & BodyOptions) {
   const { t } = useTranslation();
-  const styles = useThemedStyles(makeStyles);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const styles = useGroupReadingStyles();
+  const suppressMessageLongPress = useSuppressMessageLongPress();
+  const openLinkActionSheet = useCallback((url: string) => {
+    const tr = tRef.current;
+    let host = '';
+    try { host = new URL(url).host; } catch { }
+    const openLabel = host ? tr('plugins.openLinkHost', { host }) : tr('interaction.inputHandoff.deviceCode.open');
+    const copyLabel = tr('interaction.inputHandoff.qr.copyLink');
+    const cancelLabel = tr('session.common.cancel');
+    const previewTitle = url.length > 96 ? `${url.slice(0, 95)}…` : url;
+    if (Platform.OS === 'ios' && ActionSheetIOS?.showActionSheetWithOptions) {
+      ActionSheetIOS.showActionSheetWithOptions(
+        { title: previewTitle, options: [openLabel, copyLabel, cancelLabel], cancelButtonIndex: 2 },
+        (buttonIndex) => {
+          if (buttonIndex === 0) void Linking.openURL(url).catch(() => undefined);
+          else if (buttonIndex === 1) void copyMessageText(url);
+        },
+      );
+      return;
+    }
+    Alert.alert(previewTitle, undefined, [
+      { text: openLabel, onPress: () => { void Linking.openURL(url).catch(() => undefined); } },
+      { text: copyLabel, onPress: () => { void copyMessageText(url); } },
+      { text: cancelLabel, style: 'cancel' },
+    ]);
+  }, []);
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
   const width = useWindowWidth();
   const instanceKey = useId();
@@ -236,56 +344,78 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   const [payload, setPayload] = useState<MessagePayload | null>(null);
   const layout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const rich = authorKind === 'bot' && hasRichAnswer(content);
-  const blocks = useMemo(() => rich ? [] : botGroupBodyParts(content, authorKind).flatMap((part, index): MobileMarkdownBlock[] => part.kind === 'markdown'
+  const blocks = useMemo(() => rich ? [] : authorKind === 'user' ? parseHumanGroupBody(content) : botGroupBodyParts(content, authorKind).flatMap((part, index): MobileMarkdownBlock[] => part.kind === 'markdown'
     ? parseMobileMarkdown(part.content).map(block => ({ ...block, key: `${index}:${block.key}` }))
     : [{ type: 'paragraph', key: String(index), inlines: [{ type: 'text', text: part.content }] }]), [content, authorKind, rich]);
+  const handleRichLinkLongPress = useCallback((url: string) => {
+    suppressMessageLongPress();
+    playHaptic('selection');
+    openLinkActionSheet(url);
+  }, [suppressMessageLongPress, openLinkActionSheet]);
   if (rich) return (
-    <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
-      <MessageHeavyContentVisibilityContext.Provider value={active && (!visibility || visible)}>
-        <ChatFilePathContext.Provider value={null}>
-          <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
-            markdownImageCacheKey={messageKey ?? instanceKey} layout={layout} text={content} selectable
-            onOpenPayload={next => {
-              // Shared answers may open public media and diagrams, never task-local files.
-              if (next.kind === 'mermaid' || (next.kind === 'media' && /^https?:\/\//i.test(next.media.url))) setPayload(next);
-            }} />
-          {payload?.kind === 'media' && payload.media.kind === 'image'
-            ? <ImageLightbox images={[{ key: messageKey ?? instanceKey, title: payload.title, url: payload.media.url, payload }]}
-                initialUrl={payload.media.url} onClose={() => setPayload(null)} />
-            : payload ? <MessagePayloadModal payload={payload} onClose={() => setPayload(null)} /> : null}
-        </ChatFilePathContext.Provider>
-      </MessageHeavyContentVisibilityContext.Provider>
-    </SessionQuickSendProvider>
+    <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
+      <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
+        <MessageHeavyContentVisibilityContext.Provider value={active && (!visibility || visible)}>
+          <ChatFilePathContext.Provider value={null}>
+            <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
+              groupExternalLinks={richContent ? (interactive ? 'interactive' : 'static') : undefined}
+              codeCopyEnabled={interactive}
+              markdownImageCacheKey={messageKey ?? instanceKey} layout={layout} text={content} selectable={selectable} allowIosUITextView={selectable}
+              onOpenPayload={next => {
+                if (next.kind === 'mermaid' || (next.kind === 'media' && /^https?:\/\//i.test(next.media.url))) setPayload(next);
+              }} />
+            {payload?.kind === 'media' && payload.media.kind === 'image'
+              ? <ImageLightbox images={[{ key: messageKey ?? instanceKey, title: payload.title, url: payload.media.url, payload }]}
+                  initialUrl={payload.media.url} onClose={() => setPayload(null)} />
+              : payload ? <MessagePayloadModal payload={payload} onClose={() => setPayload(null)} /> : null}
+          </ChatFilePathContext.Provider>
+        </MessageHeavyContentVisibilityContext.Provider>
+      </SessionQuickSendProvider>
+    </BotGroupLinkLongPressContext.Provider>
   );
   const diagramLabel = t('message.renderer.openDiagramDetail');
   return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}>{blocks.map(block =>
     <BotGroupMarkdownBlock key={block.key} block={block} styles={styles} diagramLabel={diagramLabel}
-      context={touch.context} richContent={richContent} interactive={interactive}
+      context={touch.context} richContent={richContent} interactive={interactive} selectable={selectable}
+      onChildLongPress={suppressMessageLongPress}
+      onLinkLongPress={openLinkActionSheet}
       active={block.type === 'mermaid' || block.type === 'math' ? active : undefined}
       onOpenDiagram={block.type === 'mermaid' ? onOpenDiagram : undefined} />)}</View>;
 }
 
-/** The user's own words: plain text with `@name` shown as a mention mark. */
-export function BotGroupUserText({ content, mentionLabels, mentionContext }: { content: string; mentionLabels: readonly string[]; mentionContext?: BotGroupMentionContext }) {
-  const styles = useThemedStyles(makeStyles);
+export function BotGroupUserText({ content, mentionLabels, mentionContext, selectable = true }: { content: string; mentionLabels: readonly string[]; mentionContext?: BotGroupMentionContext; selectable?: boolean }) {
+  const styles = useGroupReadingStyles();
+  const suppressMessageLongPress = useSuppressMessageLongPress();
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
-  const text = useMemo(() => renderMentionSegments(splitBotGroupMentionSegments(content, mentionLabels), styles, touch.context),
-    [content, mentionLabels, styles, touch.context]);
-  return <View ref={touch.ref} collapsable={false} onTouchStart={touch.onTouchStart}><MarkdownSelectableText selectable style={styles.text}>
+  const text = useMemo(() => renderMentionSegments(splitMobileBotGroupMentionSegments(content, mentionLabels, touch.context), styles, touch.context, undefined, selectable, suppressMessageLongPress),
+    [content, mentionLabels, styles, touch.context, selectable, suppressMessageLongPress]);
+  return <View ref={touch.ref} collapsable={false} onTouchStart={touch.onTouchStart}><MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={styles.text}>
     {text}
   </MarkdownSelectableText></View>;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   body: { gap: spacing.sm, minWidth: 0 },
-  // Conversation message body (mobile guide §3): 17 / 26 regular.
   text: { color: colors.textPrimary, fontSize: typeScale.bodyLarge, lineHeight: lineHeight.bodyLarge },
   heading: { fontWeight: fontWeight.semibold },
   strong: { fontWeight: fontWeight.semibold },
   emphasis: { fontStyle: 'italic' },
   strike: { textDecorationLine: 'line-through' },
+  mathVar: {
+    fontFamily: Platform.select({ ios: 'Times New Roman', android: 'serif', default: 'serif' }),
+    fontStyle: 'italic',
+  },
+  mathText: {
+    fontFamily: Platform.select({ ios: 'Times New Roman', android: 'serif', default: 'serif' }),
+    fontStyle: 'normal',
+  },
+  mathSup: {
+    fontFamily: Platform.select({ ios: 'Helvetica Neue', android: 'sans-serif', default: undefined }),
+    fontStyle: 'normal',
+  },
   link: { textDecorationLine: 'underline' },
-  inlineCode: { fontFamily: monoFont, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodyLarge, backgroundColor: colors.surfaceChip },
+  githubChip: { backgroundColor: colors.surfaceChip },
+  inlineCode: { fontFamily: monoFont, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodyLarge, color: colors.chatInlineCodeText },
   quote: { borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: spacing.md },
   quoteText: { color: colors.textSecondary },
   listItem: { flexDirection: 'row', gap: spacing.sm },
@@ -310,6 +440,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
   tableText: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
   tableHeaderText: { color: colors.textSecondary, fontWeight: fontWeight.medium },
-  // Same as PC @ ranges: link color only; preserve authored weight and decorations.
   mention: { color: colors.groupMentionText },
 });
+
+const useGroupReadingStyles = createReadingStyles(makeStyles, ['text', 'inlineCode', 'markdownCodeText', 'tableText']);

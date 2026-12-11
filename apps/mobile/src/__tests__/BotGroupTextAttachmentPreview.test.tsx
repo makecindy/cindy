@@ -1,3 +1,4 @@
+vi.mock("@/session/usePreviewChromeFrame", () => ({ usePreviewChromeFrame: () => ({ documentContentTop: 64, documentHeaderHeight: 64, top: 0, bottom: 0, left: 12, right: 12, sharedStatusRow: false }) }));
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +15,6 @@ import {
 const downloadState = vi.hoisted(() => ({ text: '', tooLargeCount: 0, failedCount: 0 }));
 const nativeList = vi.hoisted(() => ({ scrollToIndex: vi.fn() }));
 
-// 预览外壳的液态玻璃与系统菜单:测试环境没有原生模块,走实色底与底部面板回退。
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 vi.mock('@/platform/chrome', () => ({
@@ -239,9 +239,6 @@ describe('BotGroupTextAttachmentPreview', () => {
     expect(container.textContent).toContain('groupChat.server.attachmentPreviewTruncated');
   });
 
-  // The 10,001-line device fixture found the match but RN FlatList clamped
-  // jumps to its measured tail. Exercise the source reader's search-to-list
-  // boundary; actual LegendList positioning is verified on iOS and Android.
   it('finds the distant visible line and asks the virtual list to position it', async () => {
     const body = Array.from({ length: 10_001 }, (_, index) => String(index)).join('\n');
     const { container } = await renderPreview('json', 'large.json', body);

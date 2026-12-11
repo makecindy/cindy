@@ -1,15 +1,13 @@
 import { Button } from '@/components/ui/button';
-/**
- * Telegram 个人 bot「回应与引用」设置节(设计 v3 §五点四/五点五)。
- *
- * 三组分段选择: emoji 回应等级 / 群回复引用 / DM 回复引用。
- * 改动即写 main 侧 store(transport 每次使用现读), 无需重启 bot。
- */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
+import { useSettingsTarget, type SettingsTargetApi } from './settingsTarget';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { imBotSettings } from './ImBotSection.settings-search';
 import { cn } from '@/lib/utils';
 import type {
   TelegramHookBehavior,
@@ -29,32 +27,8 @@ const EMOJI_OPTIONS: Behavior['emojiReactions'][] = ['off', 'minimal', 'expressi
 const GROUP_QUOTE_OPTIONS: Behavior['replyQuoteGroup'][] = ['off', 'first', 'all'];
 const DM_QUOTE_OPTIONS: Behavior['replyQuoteDm'][] = ['off', 'first'];
 
-function mergeOfficialGroupActivation(
-  groups: readonly TelegramHookKnownGroup[],
-  groupActivation: TelegramHookBehaviorState['groupActivation'],
-): TelegramHookKnownGroup[] {
-  const merged = new Map(
-    groups.map((group) => [
-      group.chatId,
-      {
-        ...group,
-        activation:
-          groupActivation[group.chatId] === 'always' ? ('always' as const) : ('mention' as const),
-      },
-    ]),
-  );
-  for (const [chatId, activation] of Object.entries(groupActivation)) {
-    if (merged.has(chatId)) continue;
-    merged.set(chatId, {
-      chatId,
-      chatName: chatId,
-      activation: activation === 'always' ? 'always' : 'mention',
-    });
-  }
-  return [...merged.values()];
-}
-
 function SegmentedRow<T extends string>(props: {
+  source: SettingsSource;
   label: string;
   hint: string;
   options: readonly T[];
@@ -62,6 +36,7 @@ function SegmentedRow<T extends string>(props: {
   optionLabel: (option: T) => string;
   onChange: (option: T) => void;
 }) {
+  const setting = props.source === 'official' ? imBotSettings.cindyTelegram : imBotSettings.telegram;
   return (
     <div className="flex flex-col gap-1.5">
       <div
@@ -71,12 +46,11 @@ function SegmentedRow<T extends string>(props: {
         {props.label}
       </div>
       <SegmentedControl
+        data-setting-id={setting.id}
         aria-label={props.label}
         value={props.value}
         onValueChange={props.onChange}
         fullWidth
-        height={36}
-        optionHeight={30}
         options={props.options.map((option) => ({
           value: option,
           label: props.optionLabel(option),
@@ -93,7 +67,7 @@ function SettingsRequestError(props: { message: string; retryLabel: string; onRe
   return (
     <div className="flex items-center justify-between gap-3 text-11 text-[var(--settings-section-desc)]">
       <span>{props.message}</span>
-      <Button variant="secondary" size="sm" compact type="button" onClick={props.onRetry}>
+      <Button data-settings-search-action="Retry loading or saving Telegram bot settings after a failed request" variant="secondary" size="sm" compact type="button" onClick={props.onRetry}>
         {props.retryLabel}
       </Button>
     </div>
@@ -103,11 +77,14 @@ function SettingsRequestError(props: { message: string; retryLabel: string; onRe
 export function TelegramBehaviorSettings({
   source = 'personal',
   bindingId,
+  hideTitle = false,
 }: {
   source?: SettingsSource;
   bindingId?: string;
+  hideTitle?: boolean;
 }) {
   const { t } = useTranslation();
+  const { api } = useSettingsTarget();
   const [behavior, setBehavior] = useState<Behavior | null>(null);
   const [error, setError] = useState<'load' | 'save' | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -149,7 +126,7 @@ export function TelegramBehaviorSettings({
     setError(null);
     const unsubscribe =
       source === 'official'
-        ? window.electronAPI.hookControl.onTelegramBehaviorChanged((value) => {
+        ? api.hookControl.onTelegramBehaviorChanged((value) => {
             if (cancelled || value.bindingId !== bindingId) return;
             if (!loadSettled) {
               pushedDuringLoad = value;
@@ -164,10 +141,10 @@ export function TelegramBehaviorSettings({
         : undefined;
     const load =
       source === 'official'
-        ? window.electronAPI.hookControl
+        ? api.hookControl
             .getTelegramBehavior(bindingId as string)
             .then((value) => value.behavior)
-        : window.electronAPI.telegramBot.getBehavior();
+        : api.telegramBot.getBehavior();
     void load
       .then((value) => {
         loadSettled = true;
@@ -186,7 +163,7 @@ export function TelegramBehaviorSettings({
       cancelled = true;
       unsubscribe?.();
     };
-  }, [bindingId, reloadToken, source]);
+  }, [api, bindingId, reloadToken, source]);
 
   if (!behavior) {
     return error === 'load' ? (
@@ -212,10 +189,10 @@ export function TelegramBehaviorSettings({
       try {
         const saved =
           writeSource === 'official'
-            ? await window.electronAPI.hookControl
+            ? await api.hookControl
                 .setTelegramBehavior(writeBindingId as string, partial)
                 .then((value) => value.behavior)
-            : await window.electronAPI.telegramBot.setBehavior(partial);
+            : await api.telegramBot.setBehavior(partial);
         if (activeBindingKey.current !== writeBindingKey) return;
         confirmedRef.current = saved;
         if (mounted.current && revision === latestRevision.current) {
@@ -234,13 +211,12 @@ export function TelegramBehaviorSettings({
           try {
             authoritative =
               writeSource === 'official'
-                ? await window.electronAPI.hookControl
+                ? await api.hookControl
                     .getTelegramBehavior(writeBindingId as string)
                     .then((value) => value.behavior)
-                : await window.electronAPI.telegramBot.getBehavior();
+                : await api.telegramBot.getBehavior();
             confirmedRef.current = authoritative;
           } catch {
-            // Keep the last confirmed snapshot; the inline retry remains available.
           }
           if (
             mounted.current &&
@@ -260,18 +236,48 @@ export function TelegramBehaviorSettings({
   };
 
   return (
+    <TelegramBehaviorSettingsView
+      source={source}
+      behavior={behavior}
+      patch={patch}
+      hideTitle={hideTitle}
+      notice={
+        error !== null && (
+          <SettingsRequestError
+            message={t(`${root}.behavior.error.${error}`)}
+            retryLabel={t(`${root}.behavior.error.retry`)}
+            onRetry={() => setReloadToken((value) => value + 1)}
+          />
+        )
+      }
+    />
+  );
+}
+export function TelegramBehaviorSettingsView({
+  source = 'personal',
+  behavior,
+  patch,
+  notice,
+  hideTitle = false,
+}: {
+  source?: SettingsSource;
+  behavior: Behavior;
+  patch(change: Partial<Behavior>): void;
+  notice?: ReactNode;
+  hideTitle?: boolean;
+}) {
+  const { t } = useTranslation();
+  const root = i18nRoot(source);
+  return (
     <div className="flex flex-col gap-4">
-      <div className="text-13 font-medium text-[var(--settings-section-title)]">
-        {t(`${root}.behavior.title`)}
-      </div>
-      {error !== null && (
-        <SettingsRequestError
-          message={t(`${root}.behavior.error.${error}`)}
-          retryLabel={t(`${root}.behavior.error.retry`)}
-          onRetry={() => setReloadToken((value) => value + 1)}
-        />
+      {hideTitle ? null : (
+        <div className="text-13 font-medium text-[var(--settings-section-title)]">
+          {t(`${root}.behavior.title`)}
+        </div>
       )}
+      {notice}
       <SegmentedRow
+        source={source}
         label={t(`${root}.behavior.emojiLabel`)}
         hint={t(`${root}.behavior.emojiHint.${behavior.emojiReactions}`)}
         options={EMOJI_OPTIONS}
@@ -280,6 +286,7 @@ export function TelegramBehaviorSettings({
         onChange={(emojiReactions) => patch({ emojiReactions })}
       />
       <SegmentedRow
+        source={source}
         label={t(`${root}.behavior.groupQuoteLabel`)}
         hint={t(`${root}.behavior.groupQuoteHint.${behavior.replyQuoteGroup}`)}
         options={GROUP_QUOTE_OPTIONS}
@@ -288,6 +295,7 @@ export function TelegramBehaviorSettings({
         onChange={(replyQuoteGroup) => patch({ replyQuoteGroup })}
       />
       <SegmentedRow
+        source={source}
         label={t(`${root}.behavior.dmQuoteLabel`)}
         hint={t(`${root}.behavior.dmQuoteHint.${behavior.replyQuoteDm}`)}
         options={DM_QUOTE_OPTIONS}
@@ -299,63 +307,94 @@ export function TelegramBehaviorSettings({
   );
 }
 
-/** 「人格」节: bot 名字 + soul 文本(soul.md 语义), 可一键同步名字到 Telegram 资料页。 */
-export function TelegramPersonaSettings() {
+async function persistTelegramPersona(
+  api: SettingsTargetApi,
+  next: { botName: string; soul: string },
+  t: (key: string) => string,
+): Promise<boolean> {
+  try {
+    await api.telegramBot.setPersona(next);
+    return true;
+  } catch (error) {
+    toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' })));
+    return false;
+  }
+}
+
+export function TelegramPersonaSettings({ hideTitle = false }: { hideTitle?: boolean } = {}) {
   const { t } = useTranslation();
+  const { api } = useSettingsTarget();
+  const translate = useRef(t);
+  translate.current = t;
   const [persona, setPersona] = useState<{ botName: string; soul: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'done' | 'failed'>('idle');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 去抖窗口内未落盘的最新编辑 — 卸载时 flush, 600ms 内关面板不丢内容。
   const pendingSave = useRef<{ botName: string; soul: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void window.electronAPI.telegramBot.getPersona().then((value) => {
-      if (!cancelled) setPersona(value);
-    });
+    setPersona(null);
+    setLoadError(null);
+    void api.telegramBot
+      .getPersona()
+      .then((value) => {
+        if (!cancelled) setPersona(value);
+      })
+      .catch(error => {
+        if (cancelled) return;
+        if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY') {
+          setLoadError('logic.errors.remoteCapabilityUnavailable');
+        }
+      });
     return () => {
       cancelled = true;
       if (saveTimer.current) clearTimeout(saveTimer.current);
       if (pendingSave.current) {
         const flush = pendingSave.current;
         pendingSave.current = null;
-        void window.electronAPI.telegramBot.setPersona(flush);
+        void persistTelegramPersona(api, flush, translate.current);
       }
     };
-  }, []);
+  }, [api]);
 
-  if (!persona) return null;
+  if (!persona) return loadError
+    ? <p role="status" className="text-12 text-[var(--settings-section-desc)]">{t(loadError)}</p>
+    : null;
 
   const save = (next: { botName: string; soul: string }) => {
     setPersona(next);
     pendingSave.current = { botName: next.botName, soul: next.soul };
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    // 600ms 去抖自动保存 — 无显式保存按钮(设置卡即改即存的通用手感)。
     saveTimer.current = setTimeout(() => {
       pendingSave.current = null;
-      void window.electronAPI.telegramBot.setPersona({ botName: next.botName, soul: next.soul });
+      void persistTelegramPersona(api, next, t).then(async saved => {
+        if (saved) return;
+        try {
+          const stored = await api.telegramBot.getPersona();
+          setPersona(current => current === next ? stored : current);
+        } catch { }
+      });
     }, 600);
   };
 
   const syncProfile = async () => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    // 本次调用带的就是最新值, 去抖窗口的待存内容随之落盘。
     pendingSave.current = null;
     setSyncState('syncing');
-    const result = await window.electronAPI.telegramBot.setPersona({
-      botName: persona.botName,
-      soul: persona.soul,
-      syncProfile: true,
-    });
-    setSyncState(result.profileSynced ? 'done' : 'failed');
+    const synced = await api.telegramBot
+      .setPersona({ botName: persona.botName, soul: persona.soul, syncProfile: true })
+      .then((result) => result.profileSynced === true)
+      .catch(() => false);
+    setSyncState(synced ? 'done' : 'failed');
     setTimeout(() => setSyncState('idle'), 2500);
   };
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="text-13 font-medium text-[var(--settings-section-title)]">
+      {hideTitle ? null : <div className="text-13 font-medium text-[var(--settings-section-title)]">
         {t('settings.telegramBot.persona.title')}
-      </div>
+      </div>}
       <label
         className="text-12 font-medium text-[var(--settings-section-desc)]"
         style={{ letterSpacing: '0.12px' }}
@@ -363,6 +402,7 @@ export function TelegramPersonaSettings() {
         {t('settings.telegramBot.persona.nameLabel')}
       </label>
       <input
+        data-setting-id={imBotSettings.telegram.id}
         type="text"
         value={persona.botName}
         maxLength={64}
@@ -370,7 +410,7 @@ export function TelegramPersonaSettings() {
         placeholder={t('settings.telegramBot.persona.namePlaceholder')}
         spellCheck={false}
         className={cn(
-          'h-[42px] w-full rounded-full pl-[14px] pr-[14px]',
+          'h-[42px] w-full rounded-full pl-3.5 pr-3.5',
           'bg-[var(--settings-input-bg)] border border-[var(--settings-input-border)]',
           'text-13 text-[var(--settings-input-text)] placeholder:text-[var(--settings-input-placeholder)]',
           'outline-none transition-colors focus:border-[var(--settings-input-border-focus)]',
@@ -384,6 +424,7 @@ export function TelegramPersonaSettings() {
         {t('settings.telegramBot.persona.soulLabel')}
       </label>
       <textarea
+        data-setting-id={imBotSettings.telegram.id}
         value={persona.soul}
         maxLength={4000}
         rows={5}
@@ -391,7 +432,7 @@ export function TelegramPersonaSettings() {
         placeholder={t('settings.telegramBot.persona.soulPlaceholder')}
         spellCheck={false}
         className={cn(
-          'w-full resize-y rounded-2xl px-[14px] py-[10px]',
+          'w-full resize-y rounded-lg px-[14px] py-[10px]',
           'bg-[var(--settings-input-bg)] border border-[var(--settings-input-border)]',
           'text-13 leading-[1.6] text-[var(--settings-input-text)] placeholder:text-[var(--settings-input-placeholder)]',
           'outline-none transition-colors focus:border-[var(--settings-input-border-focus)]',
@@ -403,6 +444,7 @@ export function TelegramPersonaSettings() {
           variant="secondary"
           size="md"
           compact
+          data-settings-search-action="Push the saved bot name to the Telegram profile page"
           loading={syncState === 'syncing'}
           type="button"
           onClick={() => void syncProfile()}
@@ -418,15 +460,13 @@ export function TelegramPersonaSettings() {
   );
 }
 
-/** 「群聊」节: bot 进过的群逐行切换参与模式(仅@ / 全响应·自主判断)。 */
 export function TelegramGroupActivationSettings({
-  source = 'personal',
-  bindingId,
+  hideTitle = false,
 }: {
-  source?: SettingsSource;
-  bindingId?: string;
-}) {
+  hideTitle?: boolean;
+} = {}) {
   const { t } = useTranslation();
+  const { api } = useSettingsTarget();
   const [groups, setGroups] = useState<TelegramHookKnownGroup[] | null>(null);
   const [error, setError] = useState<'load' | 'save' | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -437,9 +477,8 @@ export function TelegramGroupActivationSettings({
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const latestRevision = useRef(0);
   const mounted = useRef(true);
-  const root = i18nRoot(source);
-  const bindingKey = `${source}:${bindingId ?? ''}`;
-  const activeBindingKey = useRef(bindingKey);
+  const root = i18nRoot('personal');
+  const activeApi = useRef(api);
 
   useEffect(() => {
     mounted.current = true;
@@ -449,7 +488,7 @@ export function TelegramGroupActivationSettings({
   }, []);
 
   useLayoutEffect(() => {
-    activeBindingKey.current = bindingKey;
+    activeApi.current = api;
     groupsRef.current = null;
     confirmedRef.current = null;
     pendingWrites.current = 0;
@@ -458,58 +497,26 @@ export function TelegramGroupActivationSettings({
     latestRevision.current += 1;
     setGroups(null);
     setError(null);
-  }, [bindingKey]);
+  }, [api]);
 
   useEffect(() => {
     let cancelled = false;
-    let loadSettled = false;
-    let pushedDuringLoad: TelegramHookBehaviorState | null = null;
     saveFailed.current = false;
     setError(null);
-    const unsubscribe =
-      source === 'official'
-        ? window.electronAPI.hookControl.onTelegramBehaviorChanged((behavior) => {
-            if (cancelled || behavior.bindingId !== bindingId) return;
-            if (!loadSettled) {
-              pushedDuringLoad = behavior;
-              return;
-            }
-            if (pendingWrites.current > 0) return;
-            const next =
-              groupsRef.current === null
-                ? null
-                : mergeOfficialGroupActivation(groupsRef.current, behavior.groupActivation);
-            groupsRef.current = next;
-            confirmedRef.current = next;
-            setGroups(next);
-            setError(null);
-          })
-        : undefined;
-    const load =
-      source === 'official'
-        ? window.electronAPI.hookControl.listTelegramGroups(bindingId as string)
-        : window.electronAPI.telegramBot.listGroups();
-    void load
-      .then((result) => {
-        loadSettled = true;
+    void api.telegramBot.listGroups()
+      .then(({ groups: next }) => {
         if (cancelled) return;
-        const next =
-          pushedDuringLoad === null
-            ? result.groups
-            : mergeOfficialGroupActivation(result.groups, pushedDuringLoad.groupActivation);
         groupsRef.current = next;
         confirmedRef.current = next;
         setGroups(next);
       })
       .catch(() => {
-        loadSettled = true;
         if (!cancelled) setError('load');
       });
     return () => {
       cancelled = true;
-      unsubscribe?.();
     };
-  }, [bindingId, reloadToken, source]);
+  }, [api, reloadToken]);
 
   if (!groups) {
     return error === 'load' ? (
@@ -522,9 +529,6 @@ export function TelegramGroupActivationSettings({
   }
 
   const setMode = (chatId: string, mode: TelegramHookGroupActivationMode) => {
-    const writeBindingKey = bindingKey;
-    const writeBindingId = bindingId;
-    const writeSource = source;
     const optimistic = (groupsRef.current ?? groups).map((group) =>
       group.chatId === chatId ? { ...group, activation: mode } : group,
     );
@@ -535,51 +539,29 @@ export function TelegramGroupActivationSettings({
     pendingWrites.current += 1;
     saveQueue.current = saveQueue.current.then(async () => {
       try {
-        if (writeSource === 'official') {
-          const result = await window.electronAPI.hookControl.setTelegramGroupActivation(
-            writeBindingId as string,
-            chatId,
-            mode,
-          );
-          if (activeBindingKey.current !== writeBindingKey) return;
-          const authoritative = mergeOfficialGroupActivation(
-            groupsRef.current ?? optimistic,
-            result.behavior.groupActivation,
-          );
-          confirmedRef.current = authoritative;
-          if (mounted.current && revision === latestRevision.current) {
-            groupsRef.current = authoritative;
-            setGroups(authoritative);
-          }
-        } else {
-          await window.electronAPI.telegramBot.setGroupActivation({ chatId, mode });
-          if (activeBindingKey.current !== writeBindingKey) return;
-          confirmedRef.current = (confirmedRef.current ?? groups).map((group) =>
-            group.chatId === chatId ? { ...group, activation: mode } : group,
-          );
-        }
+        await api.telegramBot.setGroupActivation({ chatId, mode });
+        if (activeApi.current !== api) return;
+        confirmedRef.current = (confirmedRef.current ?? groups).map((group) =>
+          group.chatId === chatId ? { ...group, activation: mode } : group,
+        );
         if (mounted.current && revision === latestRevision.current) setError(null);
       } catch {
-        if (activeBindingKey.current === writeBindingKey) saveFailed.current = true;
+        if (activeApi.current === api) saveFailed.current = true;
       } finally {
-        if (activeBindingKey.current !== writeBindingKey) return;
+        if (activeApi.current !== api) return;
         pendingWrites.current -= 1;
         if (pendingWrites.current === 0 && saveFailed.current) {
           const reconcileRevision = latestRevision.current;
           let authoritative = confirmedRef.current;
           try {
-            authoritative = (
-              writeSource === 'official'
-                ? await window.electronAPI.hookControl.listTelegramGroups(writeBindingId as string)
-                : await window.electronAPI.telegramBot.listGroups()
-            ).groups;
+            authoritative = (await api.telegramBot.listGroups()).groups;
+            if (activeApi.current !== api) return;
             confirmedRef.current = authoritative;
           } catch {
-            // Keep the last confirmed snapshot; the inline retry remains available.
           }
           if (
             mounted.current &&
-            activeBindingKey.current === writeBindingKey &&
+            activeApi.current === api &&
             pendingWrites.current === 0 &&
             reconcileRevision === latestRevision.current &&
             authoritative !== null
@@ -595,20 +577,47 @@ export function TelegramGroupActivationSettings({
   };
 
   return (
+    <TelegramGroupActivationSettingsView
+      groups={groups}
+      setMode={setMode}
+      hideTitle={hideTitle}
+      notice={
+        error !== null && (
+          <SettingsRequestError
+            message={t(`${root}.groups.error.${error}`)}
+            retryLabel={t(`${root}.groups.error.retry`)}
+            onRetry={() => setReloadToken((value) => value + 1)}
+          />
+        )
+      }
+    />
+  );
+}
+export function TelegramGroupActivationSettingsView({
+  groups,
+  setMode,
+  notice,
+  contactsHint,
+  hideTitle = false,
+}: {
+  groups: readonly TelegramHookKnownGroup[];
+  setMode(id: string, mode: TelegramHookGroupActivationMode): void;
+  notice?: ReactNode;
+  contactsHint?: ReactNode;
+  hideTitle?: boolean;
+}) {
+  const { t } = useTranslation();
+  const root = i18nRoot('personal');
+  return (
     <div className="flex flex-col gap-3">
-      <div className="text-13 font-medium text-[var(--settings-section-title)]">
+      {hideTitle ? null : <div className="text-13 font-medium text-[var(--settings-section-title)]">
         {t(`${root}.groups.title`)}
-      </div>
+      </div>}
       <div className="text-11 leading-[1.5] text-[var(--text-secondary)]">
         {t(`${root}.groups.hint`)}
       </div>
-      {error !== null && (
-        <SettingsRequestError
-          message={t(`${root}.groups.error.${error}`)}
-          retryLabel={t(`${root}.groups.error.retry`)}
-          onRetry={() => setReloadToken((value) => value + 1)}
-        />
-      )}
+      {notice}
+      {contactsHint}
       {groups.length === 0 ? (
         <div className="text-12 text-[var(--settings-section-desc)]">
           {t(`${root}.groups.empty`)}
@@ -625,11 +634,10 @@ export function TelegramGroupActivationSettings({
               </div>
             </div>
             <SegmentedControl
+              data-setting-id={imBotSettings.telegram.id}
               aria-label={`${group.chatName || group.chatId} · ${t(`${root}.groups.title`)}`}
               value={group.activation}
               onValueChange={(mode) => setMode(group.chatId, mode)}
-              height={34}
-              optionHeight={28}
               optionClassName="text-11"
               options={(['mention', 'always'] as const).map((mode) => ({
                 value: mode,

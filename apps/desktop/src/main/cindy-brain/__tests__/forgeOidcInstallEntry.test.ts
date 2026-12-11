@@ -8,7 +8,7 @@ const source = fs
 
 function forgeInstallBody(): string {
   const start = source.indexOf('export async function installOrUpdateLocalGhostPackageFromForge');
-  const end = source.indexOf('/**\n * Plugin 市场专用装入入口', start);
+  const end = source.indexOf('export interface MarketGhostPackageCommitEvidence', start);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   return source.slice(start, end);
@@ -25,7 +25,7 @@ describe('Forge OIDC install entry wiring', () => {
     expect(mutation).toBeGreaterThan(confirm);
     expect(body).toContain("throwIpcError('MUTATION_CANCELLED'");
     const beforeMutation = body.slice(0, mutation);
-    expect(beforeMutation).not.toContain('installAndDockLocked(');
+    expect(beforeMutation).not.toContain('installAndDock(');
     expect(beforeMutation).not.toContain('updateLocalGhostPackageLocked(');
   });
 
@@ -70,7 +70,7 @@ describe('Forge OIDC install entry wiring', () => {
 
   it('wires OIDC confirmation to the registered main App window instead of focused auxiliaries', () => {
     const start = source.indexOf('function ensureForgeOidcInstallConfirmBridge()');
-    const end = source.indexOf('/**\n * 确认弹窗槽单例', start);
+    const end = source.indexOf('export function getGhostConfirmSlot()', start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const wiring = source.slice(start, end);

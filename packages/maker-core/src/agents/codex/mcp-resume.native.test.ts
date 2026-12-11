@@ -1,4 +1,3 @@
-/** Opt-in native MCP recovery check. No credentials or external requests. */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';

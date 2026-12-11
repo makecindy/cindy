@@ -1,0 +1,386 @@
+import { and, eq, gt, inArray, isNull, type SQL } from 'drizzle-orm';
+import type { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { messages, sessions } from '../localDb/schema.js';
+import { messageToCamel } from '../localDb/mapper.js';
+import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import {
+  MAX_SESSION_REFERENCES,
+  selectSessionRefsForHydration,
+  serializeSessionReferencePayload,
+  type AgentInputSessionRef,
+  type AgentInputSessionReferenceContext,
+  type AgentInputSessionReferenceMessage,
+} from '../../shared/agentInputQueue.js';
+
+export interface SessionReferenceRemotePorts {
+  getSelfDeviceId: typeof getSelfDeviceId;
+  invokeRemote: typeof remoteInvoke;
+}
+
+export { MAX_SESSION_REFERENCES };
+export const MAX_REFERENCE_MESSAGES = 20;
+export const MAX_REFERENCE_TOKENS = 8_000;
+const FINAL_REFERENCE_PAYLOAD_TOKENS = MAX_REFERENCE_TOKENS - 128;
+const MAX_REFERENCE_ID_LENGTH = 256;
+const MAX_REFERENCE_TITLE_LENGTH = 128;
+
+const ALLOWED_ROLES = ['user', 'assistant'] as const;
+
+export class SessionReferenceError extends Error {
+  constructor(
+    readonly code:
+      | 'SESSION_REFERENCE_INVALID'
+      | 'SESSION_REFERENCE_NOT_FOUND'
+      | 'SESSION_REFERENCE_OFFLINE'
+      | 'SESSION_REFERENCE_ACCESS_DENIED'
+      | 'SESSION_REFERENCE_UNSUPPORTED',
+    message: string,
+  ) {
+    super(`[${code}] ${message}`);
+    this.name = 'SessionReferenceError';
+  }
+}
+
+function contentToText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (!part || typeof part !== 'object') return '';
+        const record = part as Record<string, unknown>;
+        return typeof record.text === 'string'
+          ? record.text
+          : typeof record.content === 'string'
+            ? record.content
+            : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (content && typeof content === 'object') {
+    const record = content as Record<string, unknown>;
+    if (typeof record.text === 'string') return record.text;
+    if (typeof record.content === 'string') return record.content;
+  }
+  return '';
+}
+
+function timestampToMs(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+export function estimateReferenceTokens(text: string): number {
+  let wide = 0;
+  let ascii = 0;
+  for (const ch of text) {
+    if (ch.charCodeAt(0) <= 0x7f) ascii += 1;
+    else wide += 1;
+  }
+  return wide + Math.ceil(ascii / 4);
+}
+
+function sliceTailToTokenBudget(text: string, budget: number): string {
+  if (budget <= 0) return '';
+  if (estimateReferenceTokens(text) <= budget) return text;
+  if (budget === 1) return '…';
+  const payloadBudget = budget - 1;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateReferenceTokens(text.slice(text.length - mid)) <= payloadBudget) low = mid;
+    else high = mid - 1;
+  }
+  return `…${text.slice(text.length - low)}`;
+}
+
+function fitAnchorToTokenBudget(
+  anchor: AgentInputSessionReferenceMessage,
+  tokenBudget: number,
+): {
+  messages: AgentInputSessionReferenceMessage[];
+  usedTokens: number;
+  truncated: boolean;
+} {
+  const anchorTokens = estimateReferenceTokens(anchor.content);
+  if (anchorTokens <= tokenBudget) {
+    return {
+      messages: [anchor],
+      usedTokens: anchorTokens,
+      truncated: false,
+    };
+  }
+  const content = sliceTailToTokenBudget(anchor.content, tokenBudget);
+  return {
+    messages: content ? [{ ...anchor, content }] : [],
+    usedTokens: tokenBudget,
+    truncated: true,
+  };
+}
+
+function fitSerializedPayloadBudget(
+  input: readonly AgentInputSessionReferenceContext[],
+): AgentInputSessionReferenceContext[] {
+  const contexts = input.map((context) => ({
+    ...context,
+    messages: context.messages.map((message) => ({ ...message })),
+  }));
+  let tokens = estimateReferenceTokens(serializeSessionReferencePayload(contexts));
+  while (tokens > FINAL_REFERENCE_PAYLOAD_TOKENS) {
+    let targetContext: AgentInputSessionReferenceContext | undefined;
+    let targetMessage: AgentInputSessionReferenceMessage | undefined;
+    for (const context of contexts) {
+      for (const message of context.messages) {
+        if (message.content.length <= 1) continue;
+        if (!targetMessage || message.content.length > targetMessage.content.length) {
+          targetContext = context;
+          targetMessage = message;
+        }
+      }
+    }
+    if (targetMessage) {
+      const excess = tokens - FINAL_REFERENCE_PAYLOAD_TOKENS;
+      const drop = Math.min(targetMessage.content.length - 1, Math.max(1, excess));
+      targetMessage.content = `…${targetMessage.content.slice(drop + 1)}`;
+      if (targetContext) targetContext.truncated = true;
+    } else {
+      const titled = contexts.find((context) => context.title);
+      if (titled) delete titled.title;
+      else {
+        throw new SessionReferenceError(
+          'SESSION_REFERENCE_INVALID',
+          '任务引用元数据超过整次请求预算',
+        );
+      }
+    }
+    tokens = estimateReferenceTokens(serializeSessionReferencePayload(contexts));
+  }
+  return contexts;
+}
+
+function toReferenceMessage(row: Record<string, unknown>): AgentInputSessionReferenceMessage | null {
+  if (!ALLOWED_ROLES.includes(String(row.role) as typeof ALLOWED_ROLES[number])) return null;
+  const content = contentToText(row.content);
+  if (!content.trim()) return null;
+  if (
+    row.role === 'user' &&
+    ((row.agentMeta && typeof row.agentMeta === 'object' && !Array.isArray(row.agentMeta) &&
+      (row.agentMeta as Record<string, unknown>).autoResume === true) ||
+      isSyntheticTriggerText(content))
+  ) {
+    return null;
+  }
+  const createdAt = timestampToMs(row.createdAt);
+  return {
+    role: String(row.role) as 'user' | 'assistant',
+    content,
+    ...(Number.isFinite(createdAt) ? { createdAt } : {}),
+  };
+}
+
+async function resolveLocalAnchor(
+  ref: AgentInputSessionRef & { messageClientId: string },
+  tokenBudget: number,
+): Promise<{ context: AgentInputSessionReferenceContext; usedTokens: number }> {
+  const db = getDbClient().drizzle;
+  const [session] = await db
+    .select({
+      id: sessions.id,
+      title: sessions.title,
+      clearedAt: sessions.clearedAt,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, ref.sessionId))
+    .limit(1);
+  if (!session) {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到本机任务 ${ref.sessionId}`);
+  }
+  const clearedAt = session.clearedAt ?? null;
+  const visible: SQL<unknown>[] = [
+    eq(messages.sessionId, ref.sessionId),
+    eq(messages.clientId, ref.messageClientId),
+    isNull(messages.rewindAt),
+    inArray(messages.role, [...ALLOWED_ROLES]),
+  ];
+  if (clearedAt !== null) visible.push(gt(messages.createdAt, clearedAt));
+
+  const [anchorRow] = await db
+    .select()
+    .from(messages)
+    .where(and(...visible))
+    .limit(1);
+  const anchorMessage = anchorRow
+    ? toReferenceMessage(messageToCamel(anchorRow) as unknown as Record<string, unknown>)
+    : null;
+  if (!anchorMessage) {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到消息锚点 ${ref.messageClientId}`);
+  }
+
+  const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
+  return {
+    context: {
+      sessionId: ref.sessionId,
+      ...(session.title?.trim() ? { title: session.title.trim().slice(0, MAX_REFERENCE_TITLE_LENGTH) } : {}),
+      source: 'local',
+      messageClientId: ref.messageClientId,
+      messages: fitted.messages,
+      range: 'around-anchor',
+      messageCount: fitted.messages.length,
+      truncated: fitted.truncated,
+    },
+    usedTokens: fitted.usedTokens,
+  };
+}
+
+function remoteFailure(ref: AgentInputSessionRef, response: Awaited<ReturnType<typeof remoteInvoke>>): never {
+  const code = response.ok === false ? response.error.code : 'UNKNOWN';
+  const message = response.ok === false ? response.error.message : '未知错误';
+  if (code === 'ACCESS_REVOKED' || code === 'REMOTE_DISABLED') {
+    throw new SessionReferenceError('SESSION_REFERENCE_ACCESS_DENIED', `来源设备拒绝访问：${message}`);
+  }
+  if (code === 'CHANNEL_NOT_ALLOWED') {
+    throw new SessionReferenceError('SESSION_REFERENCE_UNSUPPORTED', `来源设备版本不支持任务引用：${message}`);
+  }
+  if (
+    code === 'DEVICE_OFFLINE' ||
+    code === 'LINK_NOT_OPEN' ||
+    code === 'INVOKE_TIMEOUT' ||
+    code === 'NOT_CONNECTED' ||
+    code === 'BACKPRESSURE'
+  ) {
+    throw new SessionReferenceError('SESSION_REFERENCE_OFFLINE', `来源设备 ${ref.deviceId} 当前不可用：${message}`);
+  }
+  if (code === 'PAYLOAD_TOO_LARGE') {
+    throw new SessionReferenceError(
+      'SESSION_REFERENCE_UNSUPPORTED',
+      `任务 ${ref.sessionId} 的远程历史响应过大，无法安全引用：${message}`,
+    );
+  }
+  throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `无法读取任务 ${ref.sessionId}：${message}`);
+}
+
+function remoteRowsWereTrimmed(rows: readonly Record<string, unknown>[]): boolean {
+  return rows.some((row) => {
+    const agentMeta = row.agentMeta;
+    return !!agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta) && (
+      (agentMeta as Record<string, unknown>).remoteRowsTrimmed === true ||
+      (agentMeta as Record<string, unknown>).remoteContentTruncated === true
+    );
+  });
+}
+
+async function resolveRemoteAnchor(
+  remote: SessionReferenceRemotePorts,
+  ref: AgentInputSessionRef & { messageClientId: string },
+  tokenBudget: number,
+): Promise<{ context: AgentInputSessionReferenceContext; usedTokens: number }> {
+  if (!ref.deviceId) {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `任务 ${ref.sessionId} 没有在线来源设备`);
+  }
+  let sessionResponse: Awaited<ReturnType<typeof remoteInvoke>>;
+  try {
+    sessionResponse = await remote.invokeRemote(ref.deviceId, 'local-db:sessions:get', [ref.sessionId]);
+  } catch (error) {
+    throw new SessionReferenceError(
+      'SESSION_REFERENCE_OFFLINE',
+      `来源设备 ${ref.deviceId} 离线或连接不可用：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (sessionResponse.ok !== true) remoteFailure(ref, sessionResponse);
+  if (!sessionResponse.result || typeof sessionResponse.result !== 'object') {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `来源设备上不存在任务 ${ref.sessionId}`);
+  }
+  const remoteSession = sessionResponse.result as Record<string, unknown>;
+  const remoteClearedAt = timestampToMs(remoteSession.clearedAt);
+
+  let anchorRows: Record<string, unknown>[];
+  try {
+    const anchorResponse = await remote.invokeRemote(ref.deviceId, 'local-db:messages:around-client-id', [
+      ref.sessionId,
+      ref.messageClientId,
+      { radius: 0, contentCharLimit: 8_000 },
+    ]);
+    if (anchorResponse.ok !== true) remoteFailure(ref, anchorResponse);
+    anchorRows = Array.isArray(anchorResponse.result)
+      ? anchorResponse.result.filter((row): row is Record<string, unknown> =>
+          !!row && typeof row === 'object' && !Array.isArray(row) && row.sessionId === ref.sessionId)
+      : [];
+  } catch (error) {
+    if (error instanceof SessionReferenceError) throw error;
+    throw new SessionReferenceError(
+      'SESSION_REFERENCE_OFFLINE',
+      `来源设备 ${ref.deviceId} 离线或连接不可用：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  const anchorRow = anchorRows.find((row) => row.clientId === ref.messageClientId);
+  const anchorMessage = anchorRow ? toReferenceMessage(anchorRow) : null;
+  const anchorCreatedAt = timestampToMs(anchorRow?.createdAt);
+  if (
+    !anchorMessage ||
+    (remoteClearedAt !== undefined && (anchorCreatedAt === undefined || anchorCreatedAt <= remoteClearedAt))
+  ) {
+    throw new SessionReferenceError('SESSION_REFERENCE_NOT_FOUND', `找不到消息锚点 ${ref.messageClientId}`);
+  }
+
+  const sourceTruncated = remoteRowsWereTrimmed(anchorRows);
+  const fitted = fitAnchorToTokenBudget(anchorMessage, tokenBudget);
+  return {
+    context: {
+      sessionId: ref.sessionId,
+      ...(typeof remoteSession.title === 'string' && remoteSession.title.trim()
+        ? { title: remoteSession.title.trim().slice(0, MAX_REFERENCE_TITLE_LENGTH) }
+        : {}),
+      source: 'device-link',
+      deviceId: ref.deviceId,
+      messageClientId: ref.messageClientId,
+      messages: fitted.messages,
+      range: 'around-anchor',
+      messageCount: fitted.messages.length,
+      truncated: sourceTruncated || fitted.truncated,
+    },
+    usedTokens: fitted.usedTokens,
+  };
+}
+
+export async function resolveSessionReferencesWithPorts(
+  remote: SessionReferenceRemotePorts,
+  refs: readonly AgentInputSessionRef[] | undefined,
+  options?: { inlineMessageKeys?: ReadonlySet<string> },
+): Promise<AgentInputSessionReferenceContext[]> {
+  const selectedRefs = selectSessionRefsForHydration(refs, options?.inlineMessageKeys);
+  if (selectedRefs.length === 0) return [];
+  const contexts: AgentInputSessionReferenceContext[] = [];
+  let remainingTokens = MAX_REFERENCE_TOKENS;
+  for (let index = 0; index < selectedRefs.length; index++) {
+    const ref = selectedRefs[index] as AgentInputSessionRef & { messageClientId: string };
+    if (!ref.sessionId.trim()) {
+      throw new SessionReferenceError('SESSION_REFERENCE_INVALID', '任务引用缺少 sessionId');
+    }
+    if (
+      ref.sessionId.length > MAX_REFERENCE_ID_LENGTH ||
+      (ref.deviceId?.length ?? 0) > MAX_REFERENCE_ID_LENGTH ||
+      ref.messageClientId.length > MAX_REFERENCE_ID_LENGTH
+    ) {
+      throw new SessionReferenceError('SESSION_REFERENCE_INVALID', '任务引用标识过长');
+    }
+    const refsLeft = selectedRefs.length - index;
+    const tokenBudget = Math.max(1, Math.floor(remainingTokens / refsLeft));
+    const remoteDeviceId = ref.deviceId && ref.deviceId !== remote.getSelfDeviceId()
+      ? ref.deviceId
+      : undefined;
+    const resolved = remoteDeviceId
+      ? await resolveRemoteAnchor(remote, { ...ref, deviceId: remoteDeviceId }, tokenBudget)
+      : await resolveLocalAnchor(ref, tokenBudget);
+    contexts.push(resolved.context);
+    remainingTokens -= resolved.usedTokens;
+  }
+  return fitSerializedPayloadBudget(contexts);
+}

@@ -39,23 +39,109 @@ function makeSession() {
   return {
     session: { id: 'session-1', setInteractionListener },
     setInteractionListener,
-    dispatch: (request: InteractionRequest) => {
+    dispatch: (request: InteractionRequest, signal?: AbortSignal) => {
       if (!listener) throw new Error('listener not installed');
-      return listener(request);
+      return listener(request, signal);
     },
   };
 }
 
 describe('session interaction router', () => {
-  it('resolves questions and plan reviews for an unattended scheduled turn instead of opening a card', async () => {
+  it.each(['delivered', 'failed'] as const)('keeps an async question answerable after Telegram ends (%s notice)', async (delivery) => {
     const host = makeSession();
-    const desktop = vi.fn<InteractionHandler>(async (): Promise<InteractionDecision> => ({
-      kind: 'permission', behavior: 'allow',
-    }));
+    let answer!: (decision: InteractionDecision) => void;
+    const desktop = vi.fn<InteractionHandler>(() => new Promise(resolve => { answer = resolve; }));
+    const channel = vi.fn<InteractionHandler>();
+    const onCancel = vi.fn();
+    const onStateChange = vi.fn();
+    const messages: InteractionRequest[] = [];
     installDesktopInteractionHandler(host.session, desktop);
-    const release = beginUnattendedTurn(host.session.id);
+    const lease = beginInteractionRoute(host.session, {
+      route: { sessionId: host.session.id, turnId: 'telegram-turn', origin: { kind: 'hook', source: 'telegram' },
+        interactionSurface: 'channel-card', timeoutMs: 1, onStateChange,
+        presentQuestion: async request => {
+          messages.push(request);
+          if (delivery === 'failed') throw new Error('offline');
+        },
+      }, handle: channel, onCancel,
+    });
+    const question: InteractionRequest = { kind: 'ask_user_question', requestId: 'async-1', delivery: 'async',
+      questions: [{ header: '格式', question: '输出哪种格式？', options: [{ label: '表格', description: '方便对照' }, { label: '文字' }] }] };
+    let settled = false;
+    const result = host.dispatch(question).then(value => { settled = true; return value; });
+    expect(messages).toEqual([question]);
+    expect(channel).not.toHaveBeenCalled();
+    expect(desktop).toHaveBeenCalledWith(question);
+    lease.release('hook_turn_terminal');
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onStateChange).not.toHaveBeenCalled();
+    answer({ kind: 'ask_user_question', answers: { '输出哪种格式？': '文字' } });
+    await expect(result).resolves.toMatchObject({ answers: { '输出哪种格式？': '文字' } });
+  });
+
+  it.each(['answer', 'release', 'timeout', 'abort'] as const)('keeps blocking question lifetime and App cleanup on %s', async ending => {
+    vi.useFakeTimers();
     try {
-      await expect(requestHostInteraction(host.session, ask('ask-1'), new AbortController().signal))
+      const host = makeSession();
+      let resolve!: (decision: InteractionDecision) => void;
+      let controls!: import('../interactionRouter').QuestionControls;
+      let deferred!: InteractionDecision;
+      const desktop = vi.fn<InteractionHandler>(() => new Promise(r => { resolve = r; }));
+      const cancel = vi.fn((_id: string, decision: InteractionDecision) => resolve(decision));
+      const decide = vi.fn((_id: string, decision: InteractionDecision) => { deferred = decision; });
+      const channel = vi.fn<InteractionHandler>();
+      const state = vi.fn();
+      installDesktopInteractionHandler(host.session, desktop, cancel, decide);
+      const lease = beginInteractionRoute(host.session, {
+        route: { sessionId: host.session.id, turnId: 'blocking', origin: { kind: 'hook', source: 'telegram' },
+          interactionSurface: 'channel-card', questionTimeoutMs: 50, onStateChange: state,
+          presentQuestion: async (_question, next) => { controls = next; },
+        }, handle: channel,
+      });
+      const abort = new AbortController();
+      const pending = host.dispatch(ask('blocking-1'), abort.signal);
+      let settled = false;
+      void pending.then(() => { settled = true; });
+      expect(channel).not.toHaveBeenCalled();
+      expect(state).toHaveBeenCalledWith('waiting');
+      expect(settled).toBe(false);
+      if (ending === 'answer') {
+        controls.answer({ kind: 'ask_user_question', answers: { Which: 'PDF' } });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        expect(decide).toHaveBeenCalledOnce();
+        resolve(deferred);
+        await expect(pending).resolves.toMatchObject({ answers: { Which: 'PDF' } });
+        expect(state).toHaveBeenLastCalledWith('resolved');
+      } else {
+        if (ending === 'release') lease.release();
+        if (ending === 'abort') abort.abort();
+        if (ending === 'timeout') await vi.advanceTimersByTimeAsync(51);
+        await expect(pending).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
+        expect(cancel).toHaveBeenCalledOnce();
+        controls.answer({ kind: 'ask_user_question', answers: { Which: 'late' } });
+        expect(decide).not.toHaveBeenCalled();
+        expect(state).toHaveBeenLastCalledWith('cancelled');
+      }
+      lease.release();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('dismisses blocking questions and plan reviews for an unattended scheduled turn while allowing async questions', async () => {
+    const host = makeSession();
+    const onAsyncQuestion = vi.fn();
+    const desktop = vi.fn<InteractionHandler>(async (request): Promise<InteractionDecision> => {
+      if (request.kind === 'ask_user_question') {
+        return { kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } };
+      }
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    installDesktopInteractionHandler(host.session, desktop);
+    const release = beginUnattendedTurn(host.session.id, { onAsyncQuestion });
+    try {
+      await expect(requestHostInteraction(host.session, ask('ask-blocking'), new AbortController().signal))
         .resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
       await expect(requestHostInteraction(
         host.session,
@@ -64,14 +150,26 @@ describe('session interaction router', () => {
       )).resolves.toEqual({
         kind: 'plan_review', behavior: 'deny', dismissed: true, reason: 'unattended_scheduled_run',
       });
-      // 拒绝要能被 run 结果引用，否则 plan 模式的定时任务看起来就像“什么也没做”。
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(1);
       expect(takeUnattendedPlanReviewDeclines(host.session.id)).toBe(0);
       expect(desktop).not.toHaveBeenCalled();
-      // Permissions keep their own card and timeout semantics.
+      expect(onAsyncQuestion).not.toHaveBeenCalled();
+
+      const asyncQuestion: InteractionRequest = {
+        kind: 'ask_user_question',
+        requestId: 'ask-async-1',
+        delivery: 'async',
+        questions: [{ question: 'Keep slim bundle?' }],
+      };
+      await expect(requestHostInteraction(host.session, asyncQuestion, new AbortController().signal))
+        .resolves.toEqual({ kind: 'ask_user_question', answers: { 'Keep slim bundle?': 'Yes' } });
+      expect(desktop).toHaveBeenCalledTimes(1);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
+
       await expect(requestHostInteraction(host.session, permission('perm-1'), new AbortController().signal))
         .resolves.toMatchObject({ kind: 'permission', behavior: 'allow' });
-      expect(desktop).toHaveBeenCalledOnce();
+      expect(desktop).toHaveBeenCalledTimes(2);
+      expect(onAsyncQuestion).toHaveBeenCalledTimes(1);
     } finally {
       release();
     }
@@ -125,7 +223,6 @@ describe('session interaction router', () => {
       handle: vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' })),
     });
     try {
-      // A steer before this route began does not touch it.
       expect(getActiveInteractionRoute(host.session)?.requesterAuthority).toBe('owner');
       noteInteractionRouteSteer(host.session);
       expect(getActiveInteractionRoute(host.session)).toMatchObject({
@@ -165,7 +262,6 @@ describe('session interaction router', () => {
       const request = { ...permission('app-update-1'), toolName: 'cindy.app.update', input: { from: '1', to: '2' } } as InteractionRequest;
       const pending = requestHostInteraction(host.session, request, new AbortController().signal);
       await vi.waitFor(() => { expect(channel).toHaveBeenCalledOnce(); });
-      // Same-account phone answers through the Desktop pending entry; a late IM click cannot override it.
       desktopShared!.decide({ kind: 'permission', behavior: 'allow' });
       const [, channelShared] = channel.mock.calls[0]!;
       expect(channelShared!.decide({ kind: 'permission', behavior: 'deny' })).toBe(false);
@@ -330,13 +426,35 @@ describe('session interaction router', () => {
     await expect(decision).resolves.toEqual({
       kind: 'ask_user_question',
       answers: {},
+      dismissed: true,
     });
     expect(onCancel).toHaveBeenCalledWith('ask-1', {
       kind: 'ask_user_question',
       answers: {},
+      dismissed: true,
     });
     expect(states).toEqual(['waiting', 'cancelled']);
     keepPending();
+  });
+
+  it('marks ask_user_question safe fallbacks as dismissed when no route is attached or aborted', async () => {
+    const harness = makeSession();
+    await expect(
+      requestHostInteraction(harness.session, ask('no-route'), new AbortController().signal),
+    ).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: {},
+      dismissed: true,
+    });
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      requestHostInteraction(harness.session, ask('pre-aborted'), aborted.signal),
+    ).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: {},
+      dismissed: true,
+    });
   });
 
   it('notifies lifecycle observer on resolve, timeout, release, and handler throw', async () => {
@@ -425,8 +543,6 @@ describe('session interaction router', () => {
   });
 });
 
-// unit: a committed mode change must answer the existing page request, not cancel
-// and start a second request. Minimum input: one model request and one page request.
 it('Full Access answers only the page request through the existing Desktop resolver', async () => {
   const host = makeSession();
   const resolvers = new Map<string, (decision: InteractionDecision) => void>();

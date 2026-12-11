@@ -4,16 +4,19 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { brandUserDataDirName } from '@cindy/maker-shared/brand-identity';
+import { codexHomeDir } from '../../shared/codexHome.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
 import { codexWorkspaceIdFromTokens } from './codex-auth-identity.js';
 
-/** 本机 Codex CLI 默认维护的 OpenAI 登录态。 */
-export function getCodexCliAuthPath(): string {
-  return path.join(os.homedir(), '.codex', 'auth.json');
+function resolveCodexCliHome(): string {
+  return codexHomeDir(process.env, os.homedir());
 }
 
-/** 当前区域 Release 维护的 OpenAI 登录态。 */
+export function getCodexCliAuthPath(): string {
+  return path.join(resolveCodexCliHome(), 'auth.json');
+}
+
 export function getReleaseCodexAuthPath(): string {
   return path.join(
     app.getPath('appData'),
@@ -64,14 +67,11 @@ function readCodexOAuthCandidate(pathname: string): CodexOAuthCandidate | null {
     if (typeof token !== 'string' || token.length === 0) return null;
     let expiresAtMs: number | null = null;
     try {
-      // Expiry is only a source-selection hint. Opaque tokens keep their existing behavior;
-      // the account RPC remains authoritative about whether a credential actually works.
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
       if (typeof claims.exp === 'number' && Number.isFinite(claims.exp)) {
         expiresAtMs = claims.exp * 1000;
       }
     } catch {
-      // Unknown expiry must not discard an otherwise supported login format.
     }
     return {
       accountId: codexWorkspaceIdFromTokens(parsed.tokens),
@@ -82,19 +82,10 @@ function readCodexOAuthCandidate(pathname: string): CodexOAuthCandidate | null {
   }
 }
 
-/**
- * 普通 Dev 只读复用同 owner、同区域 Release 的登录态；Release 不可用时沿用
- * 原有的本机 Codex 共享来源。Release 已过期且本机有同账号的有效授权时优先本机，
- * 避免旧快照挡住已经恢复的本机登录。Packaged 仍只与本机 Codex 协调。
- */
 export function getPreferredSharedCodexAuthPath(activeOwnerId: string | null): string {
   if (!app.isPackaged) {
     const releaseAuth = getReleaseCodexAuthPath();
     const releaseUserData = path.dirname(path.dirname(releaseAuth));
-    // Shared Dev runs directly against the Release profile. Never fall back to
-    // ~/.codex here: reconcile would otherwise replace Release auth.json and
-    // claim its binding, violating the read-only Dev boundary. An unbound or
-    // mismatched Release credential stays in place and fails closed later.
     if (path.resolve(app.getPath('userData')) === path.resolve(releaseUserData)) {
       return releaseAuth;
     }
@@ -110,8 +101,6 @@ export function getPreferredSharedCodexAuthPath(activeOwnerId: string | null): s
       if (release.expiresAtMs !== null && release.expiresAtMs <= now) {
         const cliAuth = getCodexCliAuthPath();
         const cli = readCodexOAuthCandidate(cliAuth);
-        // Do not switch accounts/workspaces or replace a refreshable Release credential
-        // with another expired/unknown token. Both source files remain untouched.
         if (
           release.accountId &&
           cli?.accountId === release.accountId &&

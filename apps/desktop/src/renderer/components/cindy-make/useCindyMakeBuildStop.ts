@@ -7,7 +7,6 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import type { CindyMakeHistoryState } from '../../../shared/cindyMakeHistory';
 
-/** One confirmation for the exact build, dismissed on owner/build change or unmount. */
 export function useCindyMakeBuildStop(buildId: string | undefined) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -34,7 +33,6 @@ export function useCindyMakeBuildStop(buildId: string | undefined) {
     try {
       const accepted = await confirm(
         {
-          presentation: 'standard',
           title: t('cindyMake.history.stopConfirm.title'),
           description: t('cindyMake.history.stopConfirm.description'),
           confirmText: t('cindyMake.history.stop'),

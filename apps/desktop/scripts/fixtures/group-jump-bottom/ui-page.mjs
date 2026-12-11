@@ -7,12 +7,15 @@ export default {
   entry: '../group-control/group-control-fixture.tsx',
   stubs: {
     ...group.stubs,
-    // Unrelated ?url asset imports are unsupported by the single-page builder.
     'src/renderer/features/cc-agent/workdir-browse/DrawioPreview': 'export const DrawioPreview = () => null;',
     'src/renderer/features/cc-agent/workdir-browse/PdfPreview': 'export const PdfPreview = () => null;',
   },
   notCovered: 'PDF/Drawio previews and real network; actual group layout and native input use synthetic host data. Short-main read checks supply a focused-host signal to the hidden Electron window.',
   cases: {
+    'unread-backlog': { about: 'Open at message 201 of 1200, continue reading, then skip directly to the latest',
+      data: { ...group.cases['long-thread'].data, sidebar: false, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'unread-entry': { about: 'Open a multi-screen group directly at its first unread message',
+      data: { ...group.cases['long-thread'].data, sidebar: false, messages: 64, entryReadSequence: '16' } },
     'short-main-follow': { about: 'Upward input in a fitting main chat preserves follow when content grows',
       data: { ...group.cases['process-history'].data, processDisclosure: true, shortUpGrowth: true } },
     'short-topic-follow': { about: 'Upward input in a fitting topic preserves follow when content grows',
@@ -49,6 +52,33 @@ export default {
     const bubbles = page.locator('[data-group-bottom-bubbles]');
     const hint = page.locator('[data-thread-hint]');
     const banner = page.locator('[data-controlled-banner-chip]');
+    if (ui.data.unreadBacklog) {
+      const divider = page.getByTestId('bot-group-new-messages');
+      await divider.waitFor();
+      const top = await divider.evaluate(el => el.getBoundingClientRect().top - el.closest('[data-testid="bot-group-timeline"]').getBoundingClientRect().top);
+      assert.ok(Math.abs(top) < 2);
+      await page.locator('[data-bot-group-message-id="m200"]').waitFor();
+      assert.equal(await page.locator('[data-bot-group-message-id="m1199"]').count(), 0);
+      await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('[data-bot-group-message-id="m299"]').waitFor({ state: 'attached' });
+      await page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true }).click();
+      await page.locator('[data-bot-group-message-id="m1199"]').waitFor();
+      assert.ok(await timeline.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2));
+      await ui.capture('unread-backlog-returned');
+      return;
+    }
+    if (ui.data.entryReadSequence) {
+      const divider = page.getByTestId('bot-group-new-messages');
+      const position = await divider.evaluate(el => {
+        const scroller = el.closest('[data-testid="bot-group-timeline"]');
+        return { top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+          at: scroller.scrollTop, remaining: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight };
+      });
+      assert.ok(position.at > 0 && position.remaining > 800, 'unread position should be between pages of older and newer messages');
+      assert.ok(Math.abs(position.top) <= 2, 'NEW should be at the top of the first viewport');
+      await ui.capture('unread-entry');
+      return;
+    }
     if (ui.data.shortGrowth) {
       await page.evaluate(async () => {
         const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
@@ -132,8 +162,6 @@ export default {
   },
 };
 
-// Regression: the actual group timeline used to pin to bottom on every disclosure
-// resize (109px live / 156px history). Sample animation frames, not just endpoints.
 async function checkProcessDisclosure(page, ui) {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   let surface = page;
@@ -166,6 +194,9 @@ async function checkProcessDisclosure(page, ui) {
     }, preview);
     await page.locator('[data-thread-preview]').first().click();
     surface = page.locator('aside.thread-panel');
+    await surface.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+    });
   }
   const heading = surface.locator('[data-teammate-process] > button').last();
   await heading.waitFor();
@@ -185,6 +216,13 @@ async function checkProcessDisclosure(page, ui) {
     }, preview);
     await page.locator('[data-bot-group-message-id="history-29"]').waitFor();
   } else if (!ui.data.processRecord) {
+    await page.evaluate(async () => {
+      const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');
+      const at = group.round.speakers[0].timelineAt;
+      group.messages = group.messages.map((message, i) => ({ ...message,
+        createdAt: at - (group.messages.length - i) * 1000 }));
+      window.__uiPage.emit('botGroupChanged', { groupId: group.id, change: 'messages' });
+    });
     assert.equal(await page.locator('[data-teammate-process]').last().locator('.animate-spinner').count(), 1,
       'the header already communicates working; no extra loading row after notes');
   }
@@ -198,8 +236,6 @@ async function checkProcessDisclosure(page, ui) {
   if (ui.data.processRecord || ui.data.threadPanel) {
     const image = surface.getByRole('button', { name: 'wheel-preview.png', exact: true });
     const diagram = surface.getByRole('button', { name: await ui.t('chat.mermaid.clickToZoom'), exact: true });
-    // Keep fixture thumbnails compact so real pointer input can open them next to
-    // the inspected heading without scrolling the underlying list first.
     await image.evaluate(el => { el.style.height = '32px'; el.style.width = '32px'; });
     await diagram.evaluate(el => { el.style.maxHeight = '32px'; el.style.overflow = 'hidden'; });
   }
@@ -222,7 +258,9 @@ async function checkProcessDisclosure(page, ui) {
     const positions = await page.evaluate(() => window.disclosureFrames);
     const drift = Math.max(...positions) - Math.min(...positions);
     assert.ok(drift <= 1, `process heading moved ${drift}px during toggle ${cycle}`);
-    assert.deepEqual(await composerElement.boundingBox(), composer);
+    const currentComposer = await composerElement.boundingBox();
+    for (const axis of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(currentComposer[axis] - composer[axis]) < 1,
+      `Composer ${axis} must stay fixed during disclosure: ${JSON.stringify({ composer, currentComposer })}`);
     await ui.capture(`process-toggle-${cycle}`);
   }
   if (ui.data.processRecord || ui.data.threadPanel) {
@@ -260,11 +298,8 @@ async function checkProcessDisclosure(page, ui) {
     const el = document.querySelector('[data-process-scroll-check]');
     return el.scrollHeight - el.scrollTop - el.clientHeight < 2 && !el.firstElementChild.style.minHeight;
   });
-  // A subsequent real layout change must follow the tail again.
   await timeline.evaluate(el => {
     el.querySelector('article:last-of-type').style.minHeight = '500px';
-    // Deliver the previous scroll notification before ResizeObserver, as can
-    // happen when sending while the process is still animating open.
     el.dispatchEvent(new Event('scroll', { bubbles: true }));
   });
   await page.waitForFunction(() => {
@@ -296,8 +331,6 @@ async function checkProcessDisclosure(page, ui) {
     });
     await ui.capture('thread-send-restores-follow');
   }
-  // Real pointer press on root padding may end inside the list or over the
-  // sibling composer; either stationary gesture only pauses follow temporarily.
   for (const release of ['inside', 'composer']) {
     await page.mouse.move(box.x + (ui.data.threadPanel ? 12 : 2), box.y + box.height / 2);
     await page.mouse.down();
@@ -319,21 +352,14 @@ async function checkProcessDisclosure(page, ui) {
   }
   if (ui.data.processRecord || ui.data.threadPanel) {
     const table = surface.locator('table').last();
-    // Position the actual table next to the inspected process without changing
-    // its normal overflowing table wrapper or dispatching a synthetic wheel.
     await table.evaluate(el => { el.style.minWidth = '1400px'; el.parentElement.style.height = '50px'; el.parentElement.style.overflowY = 'hidden'; });
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await heading.click();
     await page.waitForFunction(() => !!document.querySelector('[data-process-scroll-check]').firstElementChild.style.minHeight);
     const before = await timeline.evaluate(el => ({ top: el.scrollTop, reserve: el.firstElementChild.style.minHeight }));
-    // Send actual Chromium wheel input with zoom modifiers through the real
-    // main/topic handlers; zoom must not release the reserved reading position.
     for (const modifier of ['Control', 'Meta']) {
       await page.evaluate(() => {
         window.__uiPage.zoomWheelReceived = false;
-        // React's root handler runs before this document bubble listener. Only
-        // the fixture cancels the browser's default scroll/zoom afterwards, so
-        // the position assertion measures the product handler's own mutations.
         document.addEventListener('wheel', event => {
           window.__uiPage.zoomWheelReceived = event.ctrlKey || event.metaKey;
           event.preventDefault();
@@ -359,9 +385,6 @@ async function checkProcessDisclosure(page, ui) {
     await timeline.evaluate(el => { el.tabIndex = -1; el.focus({ preventScroll: true }); });
     await timeline.press('End');
   }
-  // Deliver the native scroll input boundary in the problematic order: layout
-  // already moved the real range by 10px, click enters inspection, then the old
-  // notification arrives. jsdom alone cannot run the actual resize/animation.
   const inspected = await timeline.evaluate(el => {
     el.dispatchEvent(new Event('scroll', { bubbles: true }));
     const last = el.querySelector('article:last-of-type');
@@ -383,8 +406,6 @@ async function checkProcessDisclosure(page, ui) {
     const el = document.querySelector('[data-process-scroll-check]');
     return el.scrollHeight - el.scrollTop - el.clientHeight < 2 && !el.firstElementChild.style.minHeight;
   });
-  // Native keys act while the content changes in the same input turn. A later
-  // ResizeObserver must respect the reader; wheel navigation then returns to the tail.
   for (const key of ['PageUp', 'Home']) {
     await timeline.evaluate(el => {
       el.tabIndex = -1; el.focus({ preventScroll: true });
@@ -418,8 +439,6 @@ async function checkProcessDisclosure(page, ui) {
       throw new Error(`${key} wheel reset failed: ${JSON.stringify(state)}; ${error.message}`);
     });
   }
-  // Drive the scrollbar input boundary against the real native scroll range;
-  // jsdom cannot execute the observer that used to pull this move back down.
   await timeline.evaluate(el => {
     el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
     const last = el.querySelector('article:last-of-type');
@@ -440,8 +459,6 @@ async function assertBrowsingSurvivesResize(timeline) {
   assert.ok(away > 200, `content resize overrode manual browsing (${away}px from tail)`);
 }
 
-// PR #9249 r4500734691: real production handlers and native zero-range input.
-// The UI runner is hidden; focus and server receipts are explicit host fixtures.
 async function checkShortMainRead(page, ui) {
   const timeline = page.getByTestId('bot-group-timeline');
   const heading = page.locator('[data-teammate-process] > button').last();
@@ -496,8 +513,6 @@ async function checkShortMainRead(page, ui) {
   }
 }
 
-// PR #9249 r4500848903: real range and ResizeObserver, without a scroll event
-// for the original upward input. Existing growth cases begin with a long list.
 async function checkShortUpGrowth(page, ui, timeline, heading) {
   await timeline.evaluate(el => { el.dataset.shortFollowCheck = ''; });
   const resetShort = async () => {

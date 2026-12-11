@@ -1,11 +1,6 @@
 import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-/**
- * forge.test.ts — 意识锻造打包(packGhostDir)单测。
- * 纯 Node 直测(规则 14):tmpdir 造源码目录 → 打包 → 用 GhostManager
- * 的 inspect 反向验证产物能被装入侧认可(两侧同一契约不漂移)。
- * 规则 23:全部路径在 os.tmpdir 下,收尾清理。
- */
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -29,8 +24,6 @@ import {
 import {
   FORGE_GUIDE,
   FORGE_PAGE_MANUAL,
-  // 本测试文件用同名本地包装器(注入 sessionWorkdir / writeScaffold 门参)遮蔽,
-  // 故 raw 函数以别名导入;main 的 packGhostDirToFile 无包装器,直接导入。
   packGhostDir as packGhostDirRaw,
   packGhostDirToFile,
   scaffoldGhostDir as scaffoldGhostDirRaw,
@@ -161,7 +154,6 @@ const GOOD_MANIFEST = {
   tools: [{ name: 'do_thing', description: '做点事' }],
 };
 
-/** 造一个源码目录;files 为相对路径 → 内容。 */
 async function makeSrcDir(files: Record<string, string | Buffer>): Promise<string> {
   const dir = path.join(workDir, 'src');
   for (const [rel, content] of Object.entries(files)) {
@@ -173,8 +165,6 @@ async function makeSrcDir(files: Record<string, string | Buffer>): Promise<strin
 }
 
 describe('packGhostDir', () => {
-  // FORGE_GUIDE §2「详细介绍」:打包期拦下缺图与超限图片,作者得到明确原因;运行时读取侧只会静默跳过。
-  // Tier: unit.
   it('checks readme files and the package images they reference', async () => {
     const manifest = { ...GOOD_MANIFEST, readme: { en: 'README.md' } };
     const dir = await makeSrcDir({
@@ -197,6 +187,35 @@ describe('packGhostDir', () => {
       const zip = await JSZip.loadAsync(packed.buf);
       expect(zip.file('README.md')).not.toBeNull();
       expect(zip.file('assets/search.png')).not.toBeNull();
+    }
+  });
+  it('rejects a quoted initialHeight at packaging and import but preserves an approved historical release', async () => {
+    const manifest = { ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined, minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION,
+      mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'form.html', initialHeight: '240' }],
+        tools: { do_thing: { resourceUri: 'ui://form' } } } } };
+    const files = { 'ghost.json': JSON.stringify(manifest), 'form.html': '<p>Form</p>', 'main.js': '' };
+    const dir = await makeSrcDir(files);
+    expect(await packGhostDir(dir)).toMatchObject({ ok: false, errorCode: 'MANIFEST_INVALID',
+      message: expect.stringContaining('resources[0].initialHeight') });
+
+    const archive = new JSZip();
+    for (const [name, contents] of Object.entries(files)) archive.file(name, contents);
+    const file = path.join(workDir, 'historical.cindy');
+    await fs.promises.writeFile(file, await archive.generateAsync({ type: 'nodebuffer' }));
+    const options = { getRootDir: () => path.join(workDir, 'ghosts') };
+    const manager = new GhostManager(options);
+    const reopened = new GhostManager(options);
+    try {
+      expect(await manager.install(file)).toMatchObject({ rejection: { code: 'file-invalid' } });
+      const historic = await manager.install(file, { manifestSource: 'stored-release', uiCapabilityApproved: true, initiallyEnabled: true });
+      if ('rejection' in historic) throw new Error(historic.rejection.reason);
+      expect(historic.ghost.approval.state).toBe('approved');
+      const [ghost] = reopened.list();
+      expect(ghost).toMatchObject({ enabled: true, approval: historic.ghost.approval, uiCapabilityApproved: true });
+      expect(getPluginToolUi(ghost.manifest)?.resources).toEqual([{ uri: 'ui://form', file: 'form.html' }]);
+    } finally {
+      manager.disposeNotificationIndex();
+      reopened.disposeNotificationIndex();
     }
   });
   it.each([null, 'xd'])('rejects author-declared namespace %s before v2 normalization', async (namespace) => {
@@ -313,8 +332,6 @@ describe('packGhostDir', () => {
     const lstatSpy = vi
       .spyOn(fs.promises, 'lstat')
       .mockImplementation(async (file: fs.PathLike, options?: fs.StatOptions) => {
-        // 忠实转发 options:readBoundedFileNoFollow 在 Windows 走 lstat(path,{bigint:true}),
-        // 丢掉 options 会返回非 bigint stat、令 sameInode 误判,破坏无关的 ghost.json 读取。
         const result = await (
           originalLstat as (
             p: fs.PathLike,
@@ -358,8 +375,6 @@ describe('packGhostDir', () => {
     const lstatSpy = vi
       .spyOn(fs.promises, 'lstat')
       .mockImplementation(async (file: fs.PathLike, options?: fs.StatOptions) => {
-        // 忠实转发 options:readBoundedFileNoFollow 在 Windows 走 lstat(path,{bigint:true}),
-        // 丢掉 options 会返回非 bigint stat、令 sameInode 误判,破坏无关的 ghost.json 读取。
         const result = await (
           originalLstat as (
             p: fs.PathLike,
@@ -578,9 +593,6 @@ describe('packGhostDir', () => {
   });
 
   it('rejects a source directory that contains a Host-managed root', async () => {
-    // 源目录是受管根的**祖先**:单向判定放行时,递归打包会走进 cindy-brain /
-    // ghost-install-state,把已安装插件字节、批准 receipt 与技能快照一并打进 .cindy。
-    // 只要在 owner 数据目录里放一个 ghost.json 就能触发,所以判定必须双向。
     const ownerData = path.join(workDir, 'owner-data');
     const managedRoot = path.join(ownerData, 'cindy-brain');
     await fs.promises.mkdir(managedRoot, { recursive: true });
@@ -600,10 +612,6 @@ describe('packGhostDir', () => {
   });
 
   it('does not follow a link inside the source dir into a Host-managed root', async () => {
-    // **契约用例,不是回归用例**:改动前 Dirent 的类型位也把 junction 报成 link,
-    // 所以这条在旧实现下同样是绿的。钉住的是契约本身 —— 双向包含判定挡的是"源目录是
-    // 受管根的祖先",这条挡的是另一半(源目录里放一条指向受管根的链接);判类型一律
-    // lstat、不信 Dirent 类型位之后,这一半不再依赖 libuv 的实现细节。
     const managedRoot = path.join(workDir, 'managed');
     await fs.promises.mkdir(managedRoot, { recursive: true });
     await fs.promises.writeFile(
@@ -621,7 +629,7 @@ describe('packGhostDir', () => {
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     } catch {
-      return; // 该环境建不了链接(无权限),跳过;判定逻辑与其他平台同源。
+      return;
     }
 
     const result = await packGhostDir(dir, { forbiddenRootDirs: [managedRoot] });
@@ -633,21 +641,43 @@ describe('packGhostDir', () => {
   });
 
   it('rejects a declared file that is a link instead of packing a package without it', async () => {
-    // `stat` 会穿透链接让声明检查过关,而收集步按类型跳过链接 —— 包里就少了 main.js,
-    // 错误延迟到用户装入时才现形。打包期直接拒,报清楚。
     const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(GOOD_MANIFEST) });
     const realEntry = path.join(workDir, 'real-main.js');
     await fs.promises.writeFile(realEntry, '// outside');
     try {
       await fs.promises.symlink(realEntry, path.join(dir, 'main.js'), 'file');
     } catch {
-      return; // 该环境建不了链接(无权限),跳过;判定逻辑与其他平台同源。
+      return;
     }
 
     await expect(packGhostDir(dir)).resolves.toMatchObject({
       ok: false,
       errorCode: 'ENTRY_MISSING',
     });
+  });
+
+  it('packs the clean navigation icon and reports changes without rewriting the source', async () => {
+    const manifest = { ...GOOD_MANIFEST, slots: ['tool', 'main-view'], minCindyVersion: '0.1.92',
+      mainView: { html: 'view.html', navIcon: 'nav.svg' } };
+    const svg = '<svg width="8" height="8"><metadata>export</metadata><circle r="4" fill="#181818"/></svg>';
+    const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(manifest), 'main.js': '', 'view.html': '', 'nav.svg': svg });
+    const packed = await packGhostDir(dir);
+    if (!packed.ok) throw new Error(packed.message);
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('nav.svg')!.async('text')).toContain('viewBox="0 0 8 8"');
+    expect(packed.navIcon?.changes).toContain('已移除 metadata');
+    expect(packed.navIcon?.warnings.map(w => w.message).join(' ')).toContain('1.00:1');
+    expect(await fs.promises.readFile(path.join(dir, 'nav.svg'), 'utf8')).toBe(svg);
+    await fs.promises.writeFile(path.join(dir, 'nav.svg'), '<svg/>');
+    expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('nav.svg') });
+    for (const minCindyVersion of [undefined, '0.1.91']) {
+      await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, minCindyVersion }));
+      expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('minCindyVersion 为 0.1.92') });
+    }
+    for (const navIcon of [1, '../x.svg', 'photo.png']) {
+      await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, mainView: { ...manifest.mainView, navIcon } }));
+      expect(await packGhostDir(dir)).toMatchObject({ ok: false, message: expect.stringContaining('mainView.navIcon') });
+    }
   });
 
   it('requires and packs the declared main-view HTML entry', async () => {
@@ -791,7 +821,6 @@ describe('packGhostDir', () => {
     await expectSameExistingRealPath(r.cindyPath, path.join(dir, 'demo-1.0.0.cindy'));
     expect(r.manifest.id).toBe('demo');
 
-    // 装入侧同一契约验证:inspect 直接吃打包产物。
     const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
     const inspected = await manager.inspect(r.cindyPath);
     expect('manifest' in inspected, JSON.stringify(inspected)).toBe(true);
@@ -872,18 +901,48 @@ describe('packGhostDir', () => {
     expect('manifest' in inspected, JSON.stringify(inspected)).toBe(true);
   });
 
-  it('iconPng 超过安装器 512 KiB 上限时在打包期拒绝', async () => {
+  it('iconPng 超过跨端 180 KiB 上限时在打包期拒绝', async () => {
     const dir = await makeSrcDir({
       'ghost.json': JSON.stringify(GOOD_MANIFEST),
       'main.js': '// brain',
     });
 
     await expect(
-      packGhostDir(dir, { iconPng: Buffer.alloc(512 * 1024 + 1) }),
+      packGhostDir(dir, { iconPng: Buffer.alloc(180 * 1024 + 1) }),
     ).resolves.toMatchObject({
       ok: false,
       errorCode: 'TOO_LARGE',
     });
+  });
+
+  it('源码声明的 manifest.icon 超过 180 KiB 或为空时在打包期拒绝，<= 180 KiB 放行', async () => {
+    const manifestWithIcon = { ...GOOD_MANIFEST, icon: 'assets/icon.png' };
+    const oversizeDir = await makeSrcDir({
+      'ghost.json': JSON.stringify(manifestWithIcon),
+      'main.js': '// brain',
+    });
+    await fs.promises.mkdir(path.join(oversizeDir, 'assets'), { recursive: true });
+    await fs.promises.writeFile(
+      path.join(oversizeDir, 'assets/icon.png'),
+      Buffer.alloc(180 * 1024 + 1, 0x89),
+    );
+    await expect(packGhostDir(oversizeDir)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'TOO_LARGE',
+      message: expect.stringContaining('180 KiB'),
+    });
+
+    await fs.promises.writeFile(path.join(oversizeDir, 'assets/icon.png'), Buffer.alloc(0));
+    await expect(packGhostDir(oversizeDir)).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'MANIFEST_INVALID',
+    });
+
+    await fs.promises.writeFile(
+      path.join(oversizeDir, 'assets/icon.png'),
+      Buffer.alloc(180 * 1024, 0x89),
+    );
+    await expect(packGhostDir(oversizeDir)).resolves.toMatchObject({ ok: true });
   });
 
   it('已签名源码使用 iconPng 时拒绝 overlay，避免生成验签必失败的包', async () => {
@@ -935,6 +994,31 @@ describe('packGhostDir', () => {
     });
   });
 
+  it('已签名源码保留 navIcon 原字节，打出的包仍能通过验签', async () => {
+    const manifest = { ...GOOD_MANIFEST, slots: ['tool', 'main-view'], minCindyVersion: '0.1.92',
+      mainView: { html: 'view.html', navIcon: 'nav.svg' } };
+    const svg = '<svg width="8" height="8"><metadata>export</metadata><circle r="4" fill="#808080"/></svg>';
+    const files = { 'ghost.json': JSON.stringify(manifest), 'main.js': '', 'view.html': '', 'nav.svg': svg };
+    const dir = await makeSrcDir(files);
+    const sourceZip = new JSZip();
+    for (const [rel, body] of Object.entries(files)) sourceZip.file(rel, body);
+    const { privateKey } = crypto.generateKeyPairSync('ed25519');
+    const signed = await signGhostPackage(await sourceZip.generateAsync({ type: 'nodebuffer' }), {
+      publisherName: 'Forge Test Publisher',
+      privateKey,
+    });
+    const signatureBytes = await (await JSZip.loadAsync(signed)).file(GHOST_SIGNATURE_FILE)!.async('nodebuffer');
+    await fs.promises.writeFile(path.join(dir, GHOST_SIGNATURE_FILE), signatureBytes);
+
+    const packed = await packGhostDir(dir);
+    if (!packed.ok) throw new Error(packed.message);
+    expect(packed.navIcon?.changes).toEqual(expect.arrayContaining(['已移除 metadata', '插件已签名，包里保留原文件，安装后会自动清洗再显示']));
+    const zip = await JSZip.loadAsync(packed.buf);
+    expect(await zip.file('nav.svg')!.async('text')).toBe(svg);
+    const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
+    expect(await manager.inspect(packed.cindyPath)).toMatchObject({ trust: { publisherSigned: true } });
+  });
+
   it('无效清单传 iconPng 仍返回 MANIFEST_INVALID，不被 overlay 改造成其它形状', async () => {
     const dir = await makeSrcDir({
       'ghost.json': 'null',
@@ -948,8 +1032,6 @@ describe('packGhostDir', () => {
   });
 
   it('icon overlay 后清单超过安装器上限时在打包期拒绝', async () => {
-    // 用未知字段填充到上限附近:validator 会忽略它,但安装器仍必须按实际
-    // ghost.json 字节数限流。overlay 只能写紧凑 JSON,并且写入 zip 前再复核。
     const emptyExtraBytes = Buffer.byteLength(
       `${JSON.stringify({ ...GOOD_MANIFEST, extra: '' })}\n`,
       'utf8',
@@ -1005,8 +1087,6 @@ describe('packGhostDir', () => {
       'ghost.json': JSON.stringify(GOOD_MANIFEST),
       'main.js': '// brain',
     });
-    // 模拟"校验通过后、写入 zip 前"目录被并发改写:保 id/version,偷加权限声明。
-    // 若打包时重读磁盘,包里的 manifest 会与返回值(安装侧审阅比对的依据)分叉。
     const tampered = JSON.stringify({
       ...GOOD_MANIFEST,
       slots: ['tool', 'network'],
@@ -1030,7 +1110,6 @@ describe('packGhostDir', () => {
       if (!r.ok) return;
       const zip = await JSZip.loadAsync(await realRead(r.cindyPath));
       const packedManifest = JSON.parse(await zip.file('ghost.json')!.async('string'));
-      // 包里的 manifest 必须与返回值一致(校验时的快照),不能是改写后的版本。
       expect(packedManifest.slots).toEqual(GOOD_MANIFEST.slots);
       expect(packedManifest).not.toHaveProperty('network');
       await fs.promises.rm(r.cindyPath, { force: true });
@@ -1042,8 +1121,6 @@ describe('packGhostDir', () => {
   it.skipIf(!canSymlink)(
     'ghost.json 为符号链接 → MANIFEST_INVALID(与市场发现/安装同一把闸)',
     async () => {
-      // 符号链接:目标是合法清单也不放行——“符号链接一律不穿透”覆盖身份卡本身,
-      // 否则打包输入目录里一根链接就能把目录外的文件读进打包管道。
       const outside = path.join(workDir, 'outside-ghost.json');
       await fs.promises.writeFile(outside, JSON.stringify(GOOD_MANIFEST));
       const linked = path.join(workDir, 'src-linked');
@@ -1058,8 +1135,6 @@ describe('packGhostDir', () => {
   );
 
   it('ghost.json 超限 → MANIFEST_INVALID(与市场发现/安装同一把闸)', async () => {
-    // 超限:JSON 本身合法(合法清单 + 尾随空白撑体积),必须在读取层按大小拒,
-    // 不能等到 JSON.parse/validate——那时数 GB 的文件已经进内存了。
     const big = path.join(workDir, 'src-big');
     await fs.promises.mkdir(big, { recursive: true });
     await fs.promises.writeFile(
@@ -1077,11 +1152,7 @@ describe('packGhostDir', () => {
       'ghost.json': JSON.stringify(GOOD_MANIFEST),
       'main.js': '// brain',
     });
-    // 33MiB 零填充:超总预算(32MiB),但压缩后极小——旧实现无界 readFile 后
-    // 整包压缩体积检查照样通过,超大字节已经进过内存。
     await fs.promises.writeFile(path.join(dir, 'blob.bin'), Buffer.alloc(33 * 1024 * 1024));
-    // 模拟"walk 预算预估时文件还小,zip 读取时已被并发撑大":walk 的 stat 看
-    // 到 10 字节。句柄侧 handle.stat 不受此 spy 影响,读到真实大小。
     const realStat = fs.promises.stat;
     const spy = vi.spyOn(fs.promises, 'stat').mockImplementation((async (
       target: Parameters<typeof fs.promises.stat>[0],
@@ -1103,9 +1174,6 @@ describe('packGhostDir', () => {
   });
 
   it('打包器不自我参照:realpath 与调用方给定的规范根不一致 → 拒绝', async () => {
-    // 只靠"自己 realpath 一次、再拿它当 containWithin 锚点"是自我参照:目录在
-    // 调用方校验之后、这里解析之前被换成指向外部的链接时,锚点就是那个外部目录,
-    // 包含性判定全部通过,外部 payload 会被打包。锚点必须由上游给。
     const outside = await makeSrcDir({
       'ghost.json': JSON.stringify(GOOD_MANIFEST),
       'main.js': '// outside payload',
@@ -1117,9 +1185,7 @@ describe('packGhostDir', () => {
     await fs.promises.mkdir(pluginDir, { recursive: true });
     await fs.promises.writeFile(path.join(pluginDir, 'ghost.json'), JSON.stringify(GOOD_MANIFEST));
     await fs.promises.writeFile(path.join(pluginDir, 'main.js'), '// brain');
-    // 调用方(安装管道)校验时拿到的规范根。
     const expectedRealDir = await fs.promises.realpath(pluginDir);
-    // 校验之后被换成指向外部目录的链接(外部目录留着同样的 ghost.json)。
     await fs.promises.rm(pluginDir, { recursive: true, force: true });
     await fs.promises.symlink(await fs.promises.realpath(outside), pluginDir, directoryLinkType);
 
@@ -1127,7 +1193,6 @@ describe('packGhostDir', () => {
     const r = await packGhostDirToFile(pluginDir, dest, expectedRealDir);
     expect(r).toMatchObject({ ok: false, errorCode: 'MANIFEST_INVALID' });
     if (!r.ok) expect(r.message).toContain('打包前被替换');
-    // 外部 payload 一个字节都没进包(产物根本没生成)。
     expect(fs.existsSync(dest)).toBe(false);
   });
 
@@ -1144,8 +1209,6 @@ describe('packGhostDir', () => {
   });
 
   it('结构守卫:forge.ts 与 ghostLocaleFiles.ts 不允许出现按路径的 readFile', async () => {
-    // 打包管道触及的都是用户可写目录,所有读取必须走 readBoundedFileNoFollow
-    // 系列;任何一处退回按路径 readFile 都会重开"检查与读取两次打开"的窗口。
     const here = path.dirname(fileURLToPath(import.meta.url));
     for (const rel of ['../forge.ts', '../ghostLocaleFiles.ts']) {
       const source = await fs.promises.readFile(path.join(here, rel), 'utf8');
@@ -1263,7 +1326,6 @@ describe('packGhostDir', () => {
       errorCode: 'MANIFEST_INVALID',
     });
 
-    // 部分翻译(只给 name)不再挡打包:缺译回退原文。
     await fs.promises.writeFile(
       path.join(missing, 'locales', 'en.json'),
       JSON.stringify({ name: 'Demo' }),
@@ -1300,7 +1362,7 @@ describe('packGhostDir', () => {
       path.join(missingEntry, 'ghost.json'),
       JSON.stringify(GOOD_MANIFEST),
     );
-    const r2 = await packGhostDir(missingEntry); // entry: main.js 没写
+    const r2 = await packGhostDir(missingEntry);
     expect(r2).toMatchObject({ ok: false, errorCode: 'ENTRY_MISSING' });
 
     const missingNodeDir = path.join(workDir, 'src3');
@@ -1335,7 +1397,6 @@ describe('packGhostDir', () => {
     const r = await packGhostDir(dir);
     expect(r).toMatchObject({ ok: false, errorCode: 'MANIFEST_INVALID' });
 
-    // kind 单独非法(schemaVersion 已是 2)同样被拒,错误话术点名 chip。
     const dir2 = await makeSrcDir({
       'ghost.json': JSON.stringify({ ...GOOD_MANIFEST, kind: 'declaration' }),
       'main.js': '// brain',
@@ -1346,10 +1407,6 @@ describe('packGhostDir', () => {
     expect(r2.message).toContain('chip');
   });
 
-  // plugin-server 数的是**所有 ZIP entry**,Forge 数的是**文件**。JSZip 默认
-  // createFolders:true 会为每层目录补一个 entry,于是「Forge 放行的 2048 文件包」
-  // 在服务端可能是 4000+ entry 而被拒——打包侧完全看不出问题。这两条钉住
-  // 「包里不含目录 entry」,让两侧口径按构造相等。
   it('嵌套路径不产生目录 entry:ZIP 条目数与文件数一致', async () => {
     const dir = await makeSrcDir({
       'ghost.json': JSON.stringify(GOOD_MANIFEST),
@@ -1362,7 +1419,6 @@ describe('packGhostDir', () => {
     if (!r.ok) return;
     const zip = await JSZip.loadAsync(await fs.promises.readFile(r.cindyPath));
     const allEntries = Object.keys(zip.files).sort();
-    // 修复前这里会多出 'a/' 与 'a/b/' 两个目录 entry(2 文件 → 4 entry)。
     expect(allEntries).toEqual(['a/b/c.txt', 'a/b/d.txt', 'ghost.json', 'main.js']);
     expect(allEntries.filter((name) => zip.files[name].dir)).toEqual([]);
     await fs.promises.rm(r.cindyPath, { force: true });
@@ -1377,7 +1433,6 @@ describe('packGhostDir', () => {
     const r = await packGhostDir(dir);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    // inspect 是装入侧的同一条契约:产物没有目录 entry 也必须能被认可。
     const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
     const inspected = await manager.inspect(r.cindyPath);
     expect('manifest' in inspected, JSON.stringify(inspected)).toBe(true);
@@ -1386,11 +1441,6 @@ describe('packGhostDir', () => {
 });
 
 describe('打包上限与协议常量', () => {
-  // D18:同一份 `.cindy` 之后要过 plugin-server 成员发布链路的权威校验。
-  // Forge 的 node 档已直接引用协议常量;装入侧(GhostManager)有自己的策略语义
-  // ——协议文件明说它「只治理成员上传通道」——所以不改成读它,而是在这里钉住相等。
-  // 一旦任一侧被单独调整,这条会红:发布上限高于装入上限会造出「服务端收了、
-  // 客户端装不上」的包,反过来则是能装但发不出去。
   it('装入侧 node 档三个上限与成员上传协议常量一致', () => {
     expect(MAX_NODE_CINDY_FILE_BYTES).toBe(PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES);
     expect(MAX_NODE_UNCOMPRESSED_BYTES).toBe(PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES);
@@ -1399,6 +1449,46 @@ describe('打包上限与协议常量', () => {
 });
 
 describe('scaffoldGhostDir', () => {
+  it('enables saving only when the example form can load the SDK and call host tools', async () => {
+    const dir = path.join(workDir, 'form-compatibility');
+    const result = await scaffoldGhostDir(
+      { dir, template: 'plain', id: 'form-check', name: 'Form', withUi: true },
+      { sessionWorkdir: workDir },
+    );
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
+    const { JSDOM } = createRequire(import.meta.url)('jsdom');
+    const { transform } = await import('esbuild');
+    const { window } = new JSDOM(page);
+    try {
+      const script = window.document.querySelector('script[type="module"]').textContent;
+      const { code } = await transform(script, { format: 'cjs', supported: { 'dynamic-import': false } });
+      for (const mode of ['no-sdk', 'no-tools', 'supported']) {
+        const document = window.document.cloneNode(true);
+        const upgrade = document.querySelector('#upgrade');
+        const save = document.querySelector('#save');
+        expect(upgrade.hidden).toBe(true);
+        expect(save.disabled).toBe(true);
+        await runInNewContext(code, {
+          document, AbortController,
+          require(name: string) {
+            expect(name).toBe('@modelcontextprotocol/ext-apps');
+            if (mode === 'no-sdk') throw new Error('SDK unavailable');
+            return { App: class {
+              async connect() {}
+              getHostCapabilities() { return mode === 'supported' ? { serverTools: {} } : {}; }
+              getHostContext() { return {}; }
+            } };
+          },
+        });
+        expect(upgrade.hidden, mode).toBe(mode === 'supported');
+        expect(save.disabled, mode).toBe(mode !== 'supported');
+      }
+    } finally {
+      window.close();
+    }
+  });
+
   it('fails closed when the scaffold parent has no trustworthy filesystem identity', async () => {
     const parentStat = await fs.promises.lstat(workDir, { bigint: true });
     const realPath = await fs.promises.realpath(workDir);
@@ -1450,11 +1540,6 @@ describe('scaffoldGhostDir', () => {
     expect(typeof captured?.expectedParent.ino).toBe('bigint');
   });
 
-  // The withUi overlay must preserve each template and execute its example handler.
-  // The published UI floor must reject older declarations without creating files,
-  // accept its exact version and preserve newer declarations. Tier: unit.
-  // Regression: the author-example migration must not relax the scaffold input contract.
-  // The SDK import guard protects the host-provided module contract in the generated asset.
   it.each((['plain', 'agent-action', 'node-json-rpc', 'node-mcp'] as ForgeScaffoldTemplate[])
     .flatMap(template => [
       { template, withUi: false, minCindyVersion: '1.2.3', expectedMin: '1.2.3' },
@@ -1493,7 +1578,6 @@ describe('scaffoldGhostDir', () => {
       expect(result.files).not.toContain('assets/icon.png');
       expect(result.files.includes('node/worker.cjs')).toBe(template.startsWith('node-'));
 
-      // 回归：新骨架不再把色块当作正式图标；作者需提供图片或同意生成。Tier: unit。
       const manifestJson = JSON.parse(
         await fs.promises.readFile(path.join(dir, 'ghost.json'), 'utf8'),
       ) as Record<string, unknown>;
@@ -1514,8 +1598,6 @@ describe('scaffoldGhostDir', () => {
       if (withUi) {
         expect(result.files).toContain('ui/page.html');
         expect(getPluginToolUi(packed.manifest)?.resources[0].uri).toBe('ui://interactive-records/v1');
-        const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
-        expect(page).toContain("import { App } from '@modelcontextprotocol/ext-apps'");
         let handler: ((message: unknown) => unknown) | undefined;
         const results: Array<{ result: { structuredContent: unknown } }> = [];
         runInNewContext(mainSource, { cindy: { onHostMessage: (callback: typeof handler) => { handler = callback; }, send: (message: typeof results[number]) => { results.push(message); } } });
@@ -1524,7 +1606,6 @@ describe('scaffoldGhostDir', () => {
         expect(results[0].result.structuredContent).toEqual({ title: '用户修改', saved: 1 });
         await handler!({ type: 'tool-call', tool: 'save_record', callId: 'retry', args: { title: '用户修改', idempotencyKey: 'request-1' } });
         expect(results[1].result.structuredContent).toEqual({ title: '用户修改', saved: 1 });
-        // Regression: the scaffolded write must reject a reused request id with different content.
         await handler!({ type: 'tool-call', tool: 'save_record', callId: 'conflict', args: { title: '另一条', idempotencyKey: 'request-1' } });
         expect(results[2].result).toMatchObject({ isError: true });
         if (template === 'plain') {
@@ -1581,8 +1662,6 @@ describe('scaffoldGhostDir', () => {
   });
 
   it('拒绝把骨架落进 Host 受管根:根内、后代、大小写别名与 junction 别名都不行', async () => {
-    // 受管根恰好落在会话工作目录里(用户把 userData 当工作目录打开的情形):
-    // 工作目录检查放行,受管根检查必须接着挡住。
     const managedRoot = path.join(workDir, 'cindy-brain');
     const installedDir = path.join(managedRoot, 'demo');
     await fs.promises.mkdir(installedDir, { recursive: true });
@@ -1602,7 +1681,6 @@ describe('scaffoldGhostDir', () => {
     });
     expect(fs.existsSync(path.join(installedDir, 'src'))).toBe(false);
 
-    // 状态根还没建出来也要挡住(首次装入前就该拒)。
     const stateRoot = path.join(workDir, 'ghost-install-state');
     expect(await scaffold(path.join(stateRoot, 'nested'), [stateRoot])).toMatchObject({
       ok: false,
@@ -1615,12 +1693,11 @@ describe('scaffoldGhostDir', () => {
       ).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
     }
 
-    // junction/软链别名:字面在别处,realpath 落在受管根内。
     const alias = path.join(workDir, 'managed-alias');
     try {
       fs.symlinkSync(installedDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
     } catch {
-      return; // Windows 无特权时建不出夹具,守卫仍在
+      return;
     }
     expect(await scaffold(path.join(alias, 'src'), [managedRoot])).toMatchObject({
       ok: false,
@@ -1666,7 +1743,6 @@ describe('scaffoldGhostDir', () => {
   });
 
   it('软链祖先把字面在工作目录内的路径引到外面 → 拒绝且外面不落盘', async () => {
-    // Windows 无特权时目录软链可能 EPERM,建不出夹具就跳过(守卫仍在)。
     const outside = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-forge-outside-'));
     try {
       try {
@@ -1780,8 +1856,6 @@ describe('scaffoldGhostDir', () => {
 });
 
 describe('FORGE_GUIDE', () => {
-  // 协议:ghost_forge_guide 按章号精确取章,章号重复时只能取到靠前的一章。
-  // 历史 bug:随包浏览器扩展与交互页面都编号 4.23,section "4.23" 返回的是浏览器扩展。
   it('keeps chapter numbers unique so ghost_forge_guide reaches every chapter by number', async () => {
     const numbers = FORGE_GUIDE.split('\n')
       .map((line) => line.match(/^## ([0-9]+(?:\.[0-9]+)*)\.?(?:\s|$)/)?.[1])
@@ -1792,13 +1866,33 @@ describe('FORGE_GUIDE', () => {
       forgePageManual: async () => FORGE_PAGE_MANUAL,
     } as unknown as CindyGhostsMcpDeps;
     const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
-    expect(await read('4.23')).toMatch(/^## 4\.23 交互页面 MCP Apps/);
+    expect((await read('4.23')).split('\n', 1)[0]).toBe('## 4.23 插件交互视图（交互页面，兼容 MCP Apps 标准，`mcpApps.ui`）');
     expect(await read('4.24')).toMatch(/^## 4\.24 随包浏览器扩展/);
     expect(await read('pages')).toBe(FORGE_PAGE_MANUAL);
   });
 
-  // 协议:ghost_forge_guide section "pages" 返回的手册与 MCP Apps 请求头按 sha256 公布的
-  // 是同一份文件;两者分叉时模型读到的手册与 CDN 上的版本对不上。
+  it('still resolves chapter 4.23 by its previous search terms', async () => {
+    const deps = { forgeGuide: async () => FORGE_GUIDE } as unknown as CindyGhostsMcpDeps;
+    const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
+    const chapter = await read('4.23');
+
+    expect(await read('mcp app')).toBe(chapter);
+    expect(await read('交互页面')).toBe(chapter);
+  });
+
+  it('resolves referenced authoring subsections from the shipped guide', async () => {
+    const deps = { forgeGuide: async () => FORGE_GUIDE } as unknown as CindyGhostsMcpDeps;
+    const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
+
+    expect(await read('7.1')).toMatch(/^### 7\.1 图标来源/);
+    expect(await read('图标来源')).toBe(await read('7.1'));
+    expect(await read('7.2')).toMatch(/^### 7\.2 打包、安装与验证/);
+    expect(await read('7')).toContain('### 7.2 打包、安装与验证');
+    expect(await read('4.10.3')).toMatch(/^### 4\.10\.3 对话里交给插件的文件/);
+    expect(await read('4.12.2')).toMatch(/^### 4\.12\.2 stdio MCP/);
+    expect(await read('4.0.3b')).toMatch(/^## 4\.0\.3b 宿主统一模型选择器/);
+  });
+
   it('serves the same page manual bytes that the MCP Apps manual header hashes', () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     const shipped = fs.readFileSync(
@@ -1868,8 +1962,6 @@ describe('FORGE_GUIDE', () => {
   });
 
   it('开场白要求读完沙箱红线与打包测试两章', () => {
-    // 聊天里直接说"帮我做个插件"的路径只看到手册,看不到 createPrompt;
-    // 两处必读口径分叉会让不同入口的 agent 走出不同的阅读深度。
     expect(FORGE_GUIDE).toContain('至少读完"沙箱红线"与"打包与测试"两章');
     expect(FORGE_GUIDE).not.toContain('卡槽总览');
   });
@@ -1877,7 +1969,6 @@ describe('FORGE_GUIDE', () => {
   it('documents installed-directory isolation and the structured refusal', () => {
     expect(FORGE_GUIDE).toContain('已安装插件目录');
     expect(FORGE_GUIDE).toContain('SOURCE_IS_INSTALLED_PLUGIN');
-    // 脚手架侧的同一禁区也要写进手册,否则 agent 会先把骨架建进安装目录再撞墙。
     expect(FORGE_GUIDE).toContain('也不能落在已安装插件目录或 Host 状态目录内');
     expect(FORGE_GUIDE).toContain('复制/迁出');
     expect(FORGE_GUIDE).toContain('junction');
@@ -1937,26 +2028,25 @@ describe('FORGE_GUIDE', () => {
     );
     expect(manualSection).toContain('Manual-only');
     expect(manualSection).toContain('不需要声明虚假工具');
-    expect(manualSection).toContain('首个支持 Manual-only 发现与读取的 Cindy 正式版本');
+    expect(manualSection).toContain('Manual-only 发现与读取时，按 §2 的规则填写 `minCindyVersion`');
     expect(FORGE_GUIDE).not.toContain('cindy_ios_simulator');
   });
 
-  it('manual 发布契约按顺序锁定 Cindy 版本门槛与旧客户端回退', () => {
+  it('manual 版本契约使用开发测试版本并保留旧客户端回退', () => {
     expect(FORGE_GUIDE).toContain(
       'Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` 追加筛选或确认弹窗',
     );
+    expect(FORGE_GUIDE).toContain('用到新能力时，填开发测试所用的 Cindy 版本');
 
     const manualSection = FORGE_GUIDE.slice(
       FORGE_GUIDE.indexOf('## 3.6 manual:按需披露复杂工作流与分层资料'),
       FORGE_GUIDE.indexOf('## 4. main.js 电子脑'),
     );
     const orderedRequirements = [
-      'Cindy 先发布',
-      '确认首个支持它的**正式版本号**',
-      '`minCindyVersion` 设为不低于\n该正式版本',
-      '把存量\n`skill.items` 改成 Manual 的版本也必须设置上述 `minCindyVersion`',
-      '服务端还要保留上一份带 Skill 的历史 release',
-      '旧客户端能通过历史版本回退',
+      '按 §2 的规则填写 `minCindyVersion`',
+      '把存量 `skill.items` 改成 Manual 时',
+      '服务端仍要保留上一份带 Skill 的历史 release',
+      '旧客户端\n能通过历史版本回退',
     ];
     let previousIndex = -1;
     for (const requirement of orderedRequirements) {
@@ -2083,8 +2173,6 @@ describe('FORGE_GUIDE', () => {
   });
 
   it('分章体量守卫:每个 ## 章节须留在单次工具结果安全体量内(#890 分章投递的不变量)', () => {
-    // 手册"随主机版本演进"持续增长;任一章越过单次 MCP 结果上限会静默复现 #890 于该章。
-    // 上限取 32KB:当前最大章 ~22KB,余量 ~45%,越线即该拆小节。
     const CHAPTER_BYTE_LIMIT = 32 * 1024;
     const sections = new Map<string, number>();
     let current = '(开场白)';
@@ -2106,7 +2194,6 @@ describe('FORGE_GUIDE', () => {
   it('手册覆盖关键章节(身份卡/工具面/管子/聊天卡片/订阅拦截/网络代发/系统提示/沙箱红线/打包)', () => {
     for (const marker of [
       'ghost.json',
-      // 2026-10-20 同账号插件资料同步：manifest 声明、API 与结果不明语义同步交付。
       '`library`、`deviceSync`、`sessionContext`',
       '4.10.2 同账号电脑间的插件资料同步',
       '"deviceSync": true',
@@ -2135,20 +2222,14 @@ describe('FORGE_GUIDE', () => {
       'userActionToken',
       "mode:'continue'",
       "trigger: 'background'",
-      // 2026-07-31 快问快答(cindy.text.oneshot)与派活取件(agent.errand)。
       'oneshot_text',
       'NO_CANDIDATE',
-      // 2026-08-05 快问快答偏好模型声明(目录模型 id;用户钉档 > 插件声明 > 默认链)。
       'oneshotModel',
       'expectJson',
-      // 2026-08-04 文本转向量(cindy.embed.text):作者最容易踩的是"换模型 =
-      // 换向量空间",手册必须讲到 model + dim 要跟向量一起存。
       'embed_text',
       '"embed": ["text"]',
       'inputType',
       'dimensions',
-      // 上下文化(voyage-context-*):二维 documents 与三层 documentEmbeddings 是
-      // 作者最容易写错的两处,手册必须给出可照抄的形态。
       'documents',
       'documentEmbeddings',
       'voyage/voyage-context-4',
@@ -2164,14 +2245,10 @@ describe('FORGE_GUIDE', () => {
       'Electron IPC',
       'npm install',
       'spawnCallId',
-      // 媒体回锚(2026-07-14):常驻过程卡模式下轮询结果把媒体挂回提交卡下方。
       'xdt_anchor_card_id',
-      // 音频播放器卡(2026-07-14):交卷字段 xdt_audio_tracks 渲染音频卡。
       'xdt_audio_tracks',
-      // 卡内音频播放器(2026-07-14):data-ghost-audio 插槽 + 防重令牌。
       'data-ghost-audio',
       'xdt_audio_in_card',
-      // 卡内外链(2026-07-23,外链 v3):声明式属性 + 宿主确认框才 openExternal。
       'data-ghost-link',
       'cindy.request',
       'app-context',
@@ -2179,7 +2256,6 @@ describe('FORGE_GUIDE', () => {
       'host-context-changed',
       'locales/en.json',
       '固定使用英文',
-      // 2026-07-25 locale 可选化:缺译回退原文,翻译错位仍拒;§2.1 同步。
       '翻译是可选项',
       '翻译错位仍是硬错误',
       'clientIdAlternatives',
@@ -2188,7 +2264,6 @@ describe('FORGE_GUIDE', () => {
       '媒体上传',
       '凭证明文永不进沙箱',
       '/secrets',
-      // 收单契约(2026-07-13 宿主凭证渲染退役):user 凭证一律 settingsHtml 收单。
       '一次性交给主机保险库',
       '尾 4 位',
       'exchange',
@@ -2199,7 +2274,6 @@ describe('FORGE_GUIDE', () => {
       'hostAvailable',
       'hostManagedSetup',
       '字段缺失或为 false 时保留旧版设置页的连接提示',
-      // 多连接(connections,2026-07-14):声明形态 / 设置页协议 / 主机受信确认。
       'connections',
       '/connections',
       'maxConnections',
@@ -2207,11 +2281,9 @@ describe('FORGE_GUIDE', () => {
       'CONFIRM_DENIED',
       'uploadDir',
       'dir_deposit',
-      // 目录/保存交接沿用会话档位:Full 自动、Auto 审阅、Ask/远程确认。
       '本地 Full Access 会话则自动过户、不弹卡',
       'Auto 交当前会话统一审阅',
       '远程会话仍由用户确认',
-      // fs 槽(2026-07-14):三档代写(私有目录/工作目录/save 票据)。
       'fs-request',
       "root: 'data'",
       "root: 'workdir'",
@@ -2232,12 +2304,10 @@ describe('FORGE_GUIDE', () => {
       'min-width:0',
       'max-width:100%',
       "fetch('/kv')",
-      // setup 就绪声明(2026-07-21):使用前置检查——作者声明需求,主机统一检查。
       'setup 就绪声明',
       'anyOf',
       'secret:brave_api_key',
       'Node 凭证同样可参与 setup.requires',
-      // 2026-07-23 通用能力四件套:会话上下文 / node 多入口 / 目录选择 / 面板预览。
       '会话上下文(sessionContext 能力)',
       'workdir_is_local',
       'workdir_is_read_only',
@@ -2249,25 +2319,18 @@ describe('FORGE_GUIDE', () => {
       '面板预览(preview 能力)',
       'cindy.preview',
       'preview.hosts',
-      // 2026-07-23 长任务续命:maxTotalMs 沉默窗口语义。
       'maxTotalMs',
       '有动静就续期',
-      // 2026-07-23 宿主代启子进程(缺口 1):childSpawn + spawnEntry 窄接口。
       '宿主代启子进程(childSpawn)',
       '__CINDY_NODE__',
       'spawnEntry',
-      // 2026-07-24 面板页签形态:position 'tab' 进右侧栏,每会话单例,
-      // 停靠专属字段(minWidth/defaultFraction)拒装;§5 面板章节同步。
       '面板(panel.html/css/js)',
       'panel.position',
       '右侧栏页签',
-      // 2026-10 停靠面板收束:panel.position left = 右侧栏常驻面板(不跟对话的全局
-      // 页签),systemButtons 保留兼容但不生效;§0 / §2 样例与 §5 面板章节同步。
       'systemButtons',
       '右侧栏常驻面板',
       '全局页签',
       '弹成独立 OS 窗口',
-      // Manifest v3:直接字段声明能力；未知字段保留但不授权。
       'v3 直接用顶层字段声明插件贡献项与自主 Host 能力',
       'v2 的 `slots` 只用于存量包兼容',
       'v3 未识别的顶层字段会原样保留',
@@ -2277,51 +2340,35 @@ describe('FORGE_GUIDE', () => {
       '不写入用户的全局技能目录',
       '逐字一致',
       '不受插件沙箱约束',
-      // 工作区会话(workspace):目录亲选/确认卡授权,判重复用。
       '创建工作区会话(workspace 能力)',
       'cindy.workspace',
       "kind: 'ensure-session'",
-      // 一级插件主视图:v3 直接字段、locale 与沙箱边界。
       '一级主视图(mainView 能力)',
       '"mainView": { "title": "工作台", "icon": "puzzle", "html": "main-view.html" }',
       '`mainView.title`',
       '`mainView.icon`',
       '`puzzle`、`globe`、`code`、`folder`、`database`、`chart-column`',
       '只控制主视图的左侧导航入口',
-      // 2026-07-28 图标与官方仓门禁(#809):§1/§2 的 icon 字段说明、
-      // §8.1 官方插件仓的四语言 locale 与 assets/icon.png 惯例。
       '"icon": "assets/icon.png"',
       '不收 svg',
       '发布到官方插件仓的额外门禁',
       'makecindy/cindy-official-plugins',
       '四语言 locale 缺一不可',
-      // 2026-08-19 范例与源码指引:§1 补官方插件仓 URL(真实完整范例)与
-      // 主仓地址(插件基座,apps/desktop/src/main/cindy-brain/),并写死边界
-      // ——API 契约一律以手册为准,main 分支可能与用户安装版本不一致。
       'github.com/makecindy/cindy-official-plugins',
-      // 范例判据是"含 ghost.json 的一级目录",不是"每个一级目录"——
-      // 仓库根还有 .tests/docs 等基础设施目录(PR #3023 review)。
       '每个**含 ghost.json 的',
       '不是插件',
       'apps/desktop/src/main/cindy-brain/',
       'API 契约一律以本手册为准',
       'github.com/makecindy/cindy',
-      // 2026-07-29 寄存通道(#784):§2 的 media 类目 + §4.0.1 章节,
-      // 以及 §6 沙箱红线里"改图只认名下媒体"的口径更新。
       "kind: 'deposit_media'",
       "kind: 'release_media'",
       '"cindy": { "media": ["deposit"] }',
       '每个插件配额 1GB',
       '寄存物不是产物',
-      // 2026-07-29 媒体代办画面参数:edit_image 放开 aspectRatio,视频四参数
-      // (ratio/resolution/duration/fps)+ 实际生效参数回执 videoParams。
       '图像可选画幅 aspectRatio',
       '视频画面参数(四项全可选',
       'videoParams',
       '各型号支持集不同',
-      // 2026-07-31 设计对齐章(§0):动手前用带选项的提问卡片摆出"隐藏"设计
-      // 选项(界面形态/点名词/启动模式/联网等),用户确认设计小结后才动手;
-      // 小结须告知源码目录位置(知情即可,不需要用户选)。
       '设计对齐',
       '提问卡片',
       '推荐项',
@@ -2329,8 +2376,6 @@ describe('FORGE_GUIDE', () => {
       '设计小结',
       '源码会放在工作目录的哪个文件夹',
       '让用户知情即可',
-      // 2026-07-31 确认弹窗(confirm 能力):主机同款确认框 + 真实点击回执;
-      // §2 能力清单、§4.9 的"不是确认框"指向、§4.18 章节三处同步。
       '确认弹窗(confirm 能力)',
       'cindy.confirm',
       '只代表问到了,答案看',
@@ -2373,6 +2418,7 @@ describe('FORGE_GUIDE', () => {
       'pack 会保留原图标和原签名',
       '不要用 AI 仿制商标',
       '使用官方品牌图标',
+      '180 KiB',
     ]) {
       expect(FORGE_GUIDE).toContain(marker);
     }
@@ -2608,8 +2654,6 @@ describe('packGhostDir · manual 渐进披露手册', () => {
   });
 });
 
-// 生产入口：真实 packGhostDir；新具名资源示例须保留 Host 声明和 HTML，不靠占位工具。
-// 原工具卡样例不覆盖无资源关联的工具 + 具名页面。最小输入为随包三文件示例，tier: unit。
 it('packs the named Host UI author example through the original packer', async () => {
   const dir = path.join(workDir, 'host-ui-example');
   await fs.promises.cp(new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/', import.meta.url), dir, { recursive: true });
@@ -2620,15 +2664,13 @@ it('packs the named Host UI author example through the original packer', async (
   } } });
 });
 
-// Unit / §3.2: the real packer must include the page and enforce its first release.
-// Generic pack cases lack ui and do not distinguish a prerelease floor from a
-// stable-only floor. Minimal input: one HTML page, changing only minCindyVersion;
-// 0.1.122-beta and later must pack; 0.1.121 shipped without UI support and must fail.
 it('packs the shared page, defaults its version floor, and rejects missing HTML or a low floor', async () => {
   const base = { ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined,
+    network: { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'] },
     mcpApps: { ui: { resources: [{
             uri: "ui://planner",
-            file: 'ui/planner.html'
+            file: 'ui/planner.html',
+            csp: { connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'] }
         }], tools: { do_thing: { resourceUri: "ui://planner" } } } } };
   const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(base), 'main.js': '/* fixture */', 'ui/planner.html': '<html>Planner</html>' });
   const result = await packGhostDir(dir);
@@ -2645,14 +2687,12 @@ it('packs the shared page, defaults its version floor, and rejects missing HTML 
       : { ok: false, errorCode: 'MANIFEST_INVALID' });
   }
   await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify(base));
-  // #4420969498: a new author package must not exceed the runtime page budget.
   await fs.promises.writeFile(path.join(dir, 'ui/planner.html'), 'x'.repeat(4 * 1024 * 1024 + 1));
   await expect(packGhostDir(dir)).resolves.toMatchObject({ ok: false, errorCode: 'MANIFEST_INVALID' });
   await fs.promises.unlink(path.join(dir, 'ui/planner.html'));
   await expect(packGhostDir(dir)).resolves.toMatchObject({ ok: false });
 });
 
-// Unit: stored-release tolerance must never relax the real new-package packer.
 it.each([null, 'legacy', [], { ui: { resources: [{ uri: 'ui://bad', file: '../page.html' }], tools: { do_thing: {} } } }])(
   'refuses new author packages with malformed mcpApps %j', async mcpApps => {
     const dir = await makeSrcDir({ 'ghost.json': JSON.stringify({ ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined, mcpApps }), 'main.js': '// fixture' });

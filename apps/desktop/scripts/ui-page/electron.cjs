@@ -1,4 +1,3 @@
-// Test-only single-page host. Never imports Cindy bootstrap, auth, stores or agent runtimes.
 const { app, BrowserWindow, session } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,14 +7,12 @@ const evidenceDir = process.env.CINDY_UI_EVIDENCE_DIR;
 const preview = process.env.CINDY_UI_PREVIEW === '1';
 if (![profile, bundleDir, evidenceDir].every((dir) => dir && path.isAbsolute(dir)))
   throw new Error('Missing isolated UI profile, bundle or evidence directory');
-// Same policy the runner sends with the page document in Chromium mode.
 const csp =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('Cindy UI Check');
-// Fixed 2x density regardless of the attached display, matching a Retina Mac.
 app.commandLine.appendSwitch('force-device-scale-factor', '2');
 const origin = 'http://cindy-ui.test';
 const types = {
@@ -35,8 +32,23 @@ const types = {
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
 };
-// Background checks must not take focus or add a Dock icon to the user's desktop.
 if (!preview) app.dock?.hide();
+const ownerPid = Number(process.env.CINDY_UI_OWNER_PID);
+if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
+  const parentPid = process.ppid;
+  const ownerGone = () => {
+    if (process.platform !== 'win32' && process.ppid !== parentPid) return true;
+    try {
+      process.kill(ownerPid, 0);
+      return false;
+    } catch (error) {
+      return error.code === 'ESRCH';
+    }
+  };
+  setInterval(() => {
+    if (ownerGone()) app.exit(0);
+  }, 1000);
+}
 app.whenReady().then(() => {
   const ownSession = session.fromPartition('ui-check');
   const allowsFullscreen = (wc, permission, requestingUrl) => {
@@ -60,8 +72,6 @@ app.whenReady().then(() => {
       cancel: !['about:', 'data:', 'blob:'].includes(url.protocol) && url.origin !== origin,
     });
   });
-  // Everything on the test origin is a file the runner wrote for this run: variant documents,
-  // bundle files, and (for the overview) evidence screenshots. Other http requests are refused.
   ownSession.protocol.handle('http', async (request) => {
     const url = new URL(request.url);
     const pathname = decodeURIComponent(url.pathname);
@@ -88,19 +98,11 @@ app.whenReady().then(() => {
       width: size.width,
       height: size.height,
       useContentSize: true,
-      // Native decorations round at forced 2x DPI on Windows (400 CSS px became
-      // 401). Background captures need only the content, not a platform frame.
       frame: preview,
       show: preview,
       title: 'Cindy UI Check',
       webPreferences: {
-        // A hidden native Windows window can retain its old renderer size and
-        // stop producing frames. Offscreen rendering keeps checks hidden while
-        // allowing exact resizing and screenshots without showing a native window.
         offscreen: !preview && process.platform === 'win32',
-        // Exercise the real DOM fullscreen/top layer without asking an invisible
-        // offscreen native window to enter OS fullscreen.
-        // Native fullscreen transitions remain a full-Desktop acceptance check.
         disableHtmlFullscreenWindowResize: !preview,
         session: ownSession,
         sandbox: true,
@@ -122,7 +124,6 @@ app.whenReady().then(() => {
     void win.loadURL('about:blank');
     return win;
   };
-  // Main-process test harness only; no renderer IPC or app bootstrap is exposed.
   app.on('ui-check:create-window', createWindow);
   createWindow({
     width: Number(process.env.CINDY_UI_WIDTH),

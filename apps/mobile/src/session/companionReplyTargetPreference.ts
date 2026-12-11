@@ -1,8 +1,3 @@
-/**
- * 「显示回复对应的消息」本机偏好（docs/product-rules/cindy-bots-runtime.md「回复对应的消息」）：打开后
- * 伙伴回复上方标出它回的是主人哪一条消息，对所有伙伴生效。默认关；只存 override（开时写入，关回默认即删除），
- * 与 Desktop 的本机偏好各自独立。
- */
 import { useEffect, useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 

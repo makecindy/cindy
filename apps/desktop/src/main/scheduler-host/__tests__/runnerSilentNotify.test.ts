@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
   rewind: vi.fn(),
   getSessionRowSnapshot: vi.fn(),
+  touchUserSendInDb: vi.fn(),
   ensureDialogueWorkspaceDir: vi.fn(),
   wireSessionToIpc: vi.fn(),
   resolveWorkingDir: vi.fn(),
@@ -21,7 +23,10 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: 'original-owner' }),
   isDataOwnerBroadcastScopeCurrent: mocks.ownerCurrent,
 }));
-vi.mock('../pre-run-hook', () => ({ executePreRunHook: mocks.executePreRunHook }));
+vi.mock('../pre-run-hook', () => ({
+  executePreRunHook: mocks.executePreRunHook,
+  formatPreRunHookFailure: (hook: { stderr?: string }) => `pre-run hook failed: ${hook.stderr ?? ''}`,
+}));
 
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: mocks.createMessage,
@@ -30,8 +35,9 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
   getSessionFsSnapshot: vi.fn(async () => ({ permissionMode: 'default', planModeEnabled: false })),
-  touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
+  touchUserSendInDb: mocks.touchUserSendInDb,
 }));
 
 vi.mock('../../localDb/dialogueWorkspace', () => ({
@@ -55,6 +61,7 @@ vi.mock('../runners/_shared', () => ({
 
 import { MakerScheduleRunner } from '../runner.desktop';
 import { projectQuietScheduledOutput, revealScheduledOutput, hasVisibleScheduledOutput } from '../silent-output.js';
+import { isUnattendedTurn, noteUnattendedAsyncQuestionOpened } from '../../mcp-integrations/unattendedTurn';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -112,7 +119,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'project',
     workingDir: '/repo/project',
@@ -140,6 +146,7 @@ function createRunnerHarness(
     silenced: boolean;
     abandoned?: boolean;
     notifyImpl?: Notifier['notify'];
+    deps?: Partial<ConstructorParameters<typeof MakerScheduleRunner>[0]>;
   },
 ) {
   const notifier: Notifier & { notify: ReturnType<typeof vi.fn> } = {
@@ -159,14 +166,14 @@ function createRunnerHarness(
     getDb: () => ({}) as never,
     notifier,
     logger,
+    ...opts.deps,
   });
   const isRunSilenced = vi.fn(() => opts.silenced);
   const isRunAbandoned = vi.fn(() => opts.abandoned === true);
   runner.attachScheduler({ isRunSilenced, isRunAbandoned } as unknown as Scheduler);
-  return { runner, notifier, isRunSilenced, isRunAbandoned };
+  return { runner, notifier, maker, isRunSilenced, isRunAbandoned };
 }
 
-/** send 接受 + onAccepted 落库,emit done 后 fire 才会 resolve */
 function acceptingSend(): SendImpl {
   return async (_message, opts) => {
     await opts?.onAccepted?.();
@@ -195,6 +202,7 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     mocks.backfillSessionMeta.mockResolvedValue(undefined);
     mocks.resolveWorkingDir.mockResolvedValue({ ok: true, path: '/repo/project' });
     mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active' });
+    mocks.touchUserSendInDb.mockResolvedValue(undefined);
   });
 
   it.each([true, false])('adds the checkpoint guidance only to recurring teammate work (%s)', async (recurring) => {
@@ -231,7 +239,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     expect(mocks.createMessage.mock.calls[0][1].content).toBe('check the PR status');
   });
 
-  // Independent routines must retain the same inspectable transcript as ordinary tasks.
   it.each([true, false].flatMap(silenced => ['ordinary', 'routine'].map(kind => ({ silenced, kind }))))(
     'keeps $kind events visible without duplicating the final report (silenced=$silenced)',
     async ({ silenced, kind }) => {
@@ -283,8 +290,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       const pending = runner.fire(baseSchedule({ silentWhenIdle: true }), createFireContext());
       await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
       h.emit({ type: 'text', source: 'codex', data: { text: 'Checking the PR.', isFinal: true, isFullText: true, phase: 'commentary' } });
-      // Codex emits the empty final item, then done falls back to its last
-      // nonempty assistant item. That commentary already belongs to the transcript.
       h.emit({ type: 'text', source: 'codex', data: { text: emptyFinal, isFinal: true, isFullText: true, phase: 'final_answer' } });
       h.emit({ type: 'done', data: { result: 'Checking the PR.' } });
       await expect(pending).resolves.toMatchObject({ resultText: 'Checking the PR.' });
@@ -310,9 +315,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     expect(JSON.stringify(notifier.notify.mock.calls)).not.toContain('Retracted partial');
   });
 
-  // #5277: the empty-final rule must be shape independent. An empty
-  // authoritative final only retracts an unsealed streamed partial; a sealed
-  // full-text item already lives in the transcript and is never replayed.
   const commentary = { text: 'Checking the PR.', isFinal: true, isFullText: true, phase: 'commentary' };
   const assistantRows = () =>
     mocks.createMessage.mock.calls.filter(([, body]) => body.role === 'assistant');
@@ -346,8 +348,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('does not replay commentary when an empty commentary precedes the empty final answer (#5277 real-device shape)', async () => {
-    // Real rollout: 「我先看一下。」→ `<|eos|>` → `:codex-file-citation{}`; the last two
-    // are cleaned to empty text and done falls back to the first item.
     const h = createSessionHarness(acceptingSend());
     const { runner } = createRunnerHarness(h.session, { silenced: true });
     const pending = runner.fire(baseSchedule({ silentWhenIdle: true }), createFireContext());
@@ -375,9 +375,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('keeps a Claude Code fallback tail in the same message after a block final (#5282 review)', async () => {
-    // claude-code emits each text block as isFinal without isFullText, then
-    // handleResult pushes the UI-missed tail as a delta of the same message and
-    // done carries the whole assistant text. The tail must extend the block.
     const h = createSessionHarness(acceptingSend());
     const { runner } = createRunnerHarness(h.session, { silenced: true });
     const pending = runner.fire(baseSchedule({ silentWhenIdle: true }), createFireContext());
@@ -510,7 +507,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     const ctx = createFireContext();
     const h = createSessionHarness(async (_message, opts) => {
       await opts?.onAccepted?.();
-      // ABORT_SESSION stops Session.send without aborting the scheduler signal.
       await h.session.abort();
       return { accepted: false, reason: 'cancelled-before-dispatch' };
     });
@@ -592,7 +588,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       h.emit({ type: 'done', data: { result: 'Owner reply' } });
       await promise;
       const repairs = mocks.createMessage.mock.calls.filter(([, body]) => body.role === 'assistant');
-      // The normal text pipeline persists streamed replies; only a done-only reply needs repair.
       expect(repairs).toHaveLength(terminalOnly ? 1 : 0);
       if (terminalOnly) expect(repairs[0][1].content).toBe('Owner reply');
       expect(notifier.notify).toHaveBeenCalledTimes(silenced ? 0 : 1);
@@ -737,8 +732,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       ),
     );
 
-    // A's turn is done, but its fire is still finalizing notification work.
-    // B is accepted on the same session before A's finally runs.
     const fireB = runner.fire(baseSchedule({ id: 'schedule-b' }), createFireContext('run-b'));
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalledTimes(2));
     h.emit({ type: 'done', data: {} });
@@ -796,8 +789,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       }),
     );
 
-    // B already mutated the shared option but its async bind has not settled.
-    // A's late finally must see B's owner generation and leave the value alone.
     expect(h.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBe('run-b');
     resolveNotifyA();
     await fireA;
@@ -924,9 +915,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('已被卡死守卫强制收口的 run:success 迟到 settle 不重复通知', async () => {
-    // 引擎强制收口时已按任务配置投过失败通知。常见顺序是"引擎先投、runner 几分钟后才
-    // settle",runner 若照常走 finalizeRun,用户会为同一轮收到两条
-    // (review #944 第十四轮 P1)。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier, isRunAbandoned } = createRunnerHarness(h.session, {
       silenced: false,
@@ -955,10 +943,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('通知权在投递开始之前就已认领(不是投递完才认领)', async () => {
-    // abandoned 预检只在进入 notify 之前有效。notifier.notify 是 await,期间强制收口完全
-    // 可能把这一轮标成 abandoned,并因为 runnerNotifiedFailure 还是 false 而并发投出第二
-    // 条通知。认领必须早于投递,引擎的 needsForcedFailureNotification 才看得见
-    // (review #944 第十五轮 P1)。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier } = createRunnerHarness(h.session, { silenced: false });
     const notified: string[] = [];
@@ -966,7 +950,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     (ctx as { onRunnerNotified?: (k: string) => void }).onRunnerNotified = (k) => {
       notified.push(k);
     };
-    // 投递卡住:此刻若还没认领,就存在竞态窗口
     let releaseNotify!: () => void;
     notifier.notify.mockImplementationOnce(
       () =>
@@ -979,7 +962,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
     h.emit({ type: 'done', data: {} });
 
-    // 投递仍挂着,但认领已经发生
     await vi.waitFor(() => expect(notifier.notify).toHaveBeenCalled());
     expect(notified).toEqual(['success']);
 
@@ -989,9 +971,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('守卫 abort 之后才拿到成功结果:压住这条自相矛盾的成功通知', async () => {
-    // 守卫 abort 已经发出、强制释放的宽限还没到点时,runner 可能恰好拿到成功结果。此刻
-    // abandoned 仍是 false,旧实现照常投一条"成功";紧接着引擎看到 stallAbortedAt,把这一轮
-    // 记成 failed 并补投一条"失败" —— 同一轮两条互相矛盾的通知(review #944 第十八轮 P1)。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier } = createRunnerHarness(h.session, { silenced: false });
     const controller = new AbortController();
@@ -1000,19 +979,14 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
 
     const firePromise = runner.fire(baseSchedule(), ctx);
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
-    controller.abort(); // 卡死守卫开火
-    h.emit({ type: 'done', data: {} }); // 但这一轮其实跑完了
+    controller.abort();
+    h.emit({ type: 'done', data: {} });
     await firePromise;
 
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('守卫 abort 之后拿到失败结果:失败通知照发(异常必须可见)', async () => {
-    // 压 success 不能顺手把失败也压掉。引擎那边有 needsForcedFailureNotification 兜着
-    // 去重(runner 认领过 'failure' 就不再补投),所以这条照发不会变成双份。
-    // 注:send 自己抛错时若 signal 已 abort,runner 更早就直接 rethrow、压根不到
-    // finalizeRun(第五轮已确立的语义,由引擎补发)。能带着 runError 走到 finalizeRun 的
-    // 是"turn 已受理、之后收到终态 error"这条路,所以这里这么构造。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier } = createRunnerHarness(h.session, { silenced: false });
     const controller = new AbortController();
@@ -1038,5 +1012,350 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     await fireToCompletion(runner, h);
 
     expect(notifier.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: 'silentWhenIdle=true silenced success skips touchUserSendInDb', silentWhenIdle: true, silenced: true, outcome: 'done' as const, expectTouch: false },
+    { name: 'silentWhenIdle=false mid-turn silenced success skips touchUserSendInDb', silentWhenIdle: false, silenced: true, outcome: 'done' as const, expectTouch: false },
+    { name: 'silentWhenIdle=true notified success touches userSendAt on finalize', silentWhenIdle: true, silenced: false, outcome: 'done' as const, expectTouch: true },
+    { name: 'silentWhenIdle=false normal success touches userSendAt on finalize', silentWhenIdle: false, silenced: false, outcome: 'done' as const, expectTouch: true },
+    { name: 'failed silentWhenIdle run touches userSendAt on finalize', silentWhenIdle: true, silenced: true, outcome: 'error' as const, expectTouch: true },
+  ])('scheduled activity timestamp: $name', async ({ silentWhenIdle, silenced, outcome, expectTouch }) => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner } = createRunnerHarness(h.session, { silenced });
+    const firePromise = runner.fire(baseSchedule({ silentWhenIdle }), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
+
+    if (outcome === 'done') {
+      h.emit({ type: 'done', data: {} });
+      await firePromise;
+    } else {
+      h.emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+      await expect(firePromise).rejects.toThrow('boom');
+    }
+
+    if (expectTouch) {
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith('scheduler-session', expect.any(Number));
+    } else {
+      expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    { name: 'quiet transient precheck failure skips notify and session activity touch', quietFailure: true },
+    { name: 'escalated or actionable precheck failure notifies and touches session activity', quietFailure: false },
+  ])('pre-run hook block: $name', async ({ quietFailure }) => {
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'failed',
+      decision: 'block',
+      exitCode: 1,
+      durationMs: 10,
+      stdout: '',
+      stderr: 'GitHub API rate limit reached',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 50_000 },
+    });
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, { silenced: true });
+    const ctx = {
+      ...createFireContext(),
+      onPreRunHookCompleted: vi.fn(async () => ({ quietFailure })),
+    };
+
+    await expect(
+      runner.fire(
+        baseSchedule({ targetSessionId: 'scheduler-session', preRunHook: { command: 'node gate.mjs' } }),
+        ctx,
+      ),
+    ).rejects.toThrow('pre-run hook failed: GitHub API rate limit reached');
+
+    expect(ctx.onPreRunHookCompleted).toHaveBeenCalledTimes(1);
+    if (quietFailure) {
+      expect(notifier.notify).not.toHaveBeenCalled();
+      expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
+    } else {
+      expect(notifier.notify).toHaveBeenCalledTimes(1);
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith('scheduler-session', expect.any(Number));
+    }
+  });
+});
+
+describe('MakerScheduleRunner pre-dispatch model/route refusal notification', () => {
+  beforeEach(() => {
+    mocks.ownerCurrent.mockReturnValue(true);
+    vi.clearAllMocks();
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      workingDir: os.tmpdir(),
+      agentKind: 'cc',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+    });
+  });
+
+  it('notifies once when heartbeat acquirePendingAgentSwitch fails with MODEL_SELECTION_UNAVAILABLE', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const err = new Error('[MODEL_SELECTION_UNAVAILABLE] the saved model is no longer offered by its execution computer');
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        acquirePendingAgentSwitch: vi.fn(async () => { throw err; }),
+      },
+    });
+    const ctx = { ...createFireContext('run-model-unavail'), onRunnerNotified: vi.fn() };
+    const schedule = baseSchedule({ targetSessionId: 'bound-sess', silentWhenIdle: true });
+
+    await expect(runner.fire(schedule, ctx)).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+
+    expect(ctx.onRunnerNotified).toHaveBeenCalledWith('failure');
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-model-unavail',
+      sessionId: 'bound-sess',
+      status: 'failed',
+      errorMsg: err.message,
+    });
+  });
+
+  it('notifies once when checkModelRoute rejects a disabled route before createSession', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        checkModelRoute: vi.fn(async () => ({ kind: 'reject' as const, reason: 'explicit-source-disabled' as const })),
+      },
+    });
+    const ctx = { ...createFireContext('run-route-reject'), onRunnerNotified: vi.fn() };
+
+    await expect(runner.fire(baseSchedule({ silentWhenIdle: true }), ctx)).rejects.toThrow(/schedule route unavailable/);
+
+    expect(ctx.onRunnerNotified).toHaveBeenCalledWith('failure');
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-route-reject',
+      status: 'failed',
+    });
+    expect(notifier.notify.mock.calls[0][1].sessionId).toBeUndefined();
+  });
+
+  it('carries confirmed existing sessionId on bound route failures and omits it when missing or rebound', async () => {
+    const h = createSessionHarness(acceptingSend());
+
+    const { runner: boundRunner, notifier: boundNotifier, maker: boundMaker } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        checkModelRoute: vi.fn(async () => ({ kind: 'reject' as const, reason: 'explicit-source-disabled' as const })),
+      },
+    });
+    vi.mocked(boundMaker.getSessionMeta).mockResolvedValue({
+      workDir: os.tmpdir(),
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+    } as never);
+    await expect(
+      boundRunner.fire(baseSchedule({ targetSessionId: 'bound-sess', silentWhenIdle: true }), createFireContext('run-bound-route')),
+    ).rejects.toThrow(/schedule route unavailable/);
+    expect(boundNotifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-bound-route',
+      sessionId: 'bound-sess',
+      status: 'failed',
+    });
+
+    const { runner: botRunner, notifier: botNotifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        acquirePendingAgentSwitch: vi.fn(async () => {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] bot model unavailable');
+        }),
+      },
+    });
+    await expect(
+      botRunner.fire(baseSchedule({ source: 'bot', targetSessionId: 'bot-sess', silentWhenIdle: true }), createFireContext('run-bot-unavail')),
+    ).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+    expect(botNotifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-bot-unavail',
+      sessionId: 'bot-sess',
+      status: 'failed',
+    });
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce(null);
+    const { runner: missingRunner, notifier: missingNotifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        acquirePendingAgentSwitch: vi.fn(async () => {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] missing target');
+        }),
+      },
+    });
+    await expect(
+      missingRunner.fire(baseSchedule({ targetSessionId: 'gone-sess', silentWhenIdle: true }), createFireContext('run-missing-target')),
+    ).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+    expect(missingNotifier.notify).toHaveBeenCalledTimes(1);
+    expect(missingNotifier.notify.mock.calls[0][1].sessionId).toBeUndefined();
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'deleted' }).mockResolvedValueOnce({ status: 'deleted' });
+    const { runner: rebindRunner, notifier: rebindNotifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        checkModelRoute: vi.fn(async () => ({ kind: 'reject' as const, reason: 'explicit-source-disabled' as const })),
+      },
+    });
+    rebindRunner.attachScheduler({
+      isRunSilenced: vi.fn(() => true),
+      isRunAbandoned: vi.fn(() => false),
+      update: vi.fn(async () => undefined),
+    } as unknown as Scheduler);
+    await expect(
+      rebindRunner.fire(
+        baseSchedule({ targetSessionId: 'deleted-sess', persistentSession: true, silentWhenIdle: true }),
+        createFireContext('run-rebind-route'),
+      ),
+    ).rejects.toThrow(/schedule route unavailable/);
+    expect(rebindNotifier.notify).toHaveBeenCalledTimes(1);
+    expect(rebindNotifier.notify.mock.calls[0][1].sessionId).toBeUndefined();
+  });
+
+  it('notifies once when resolveModelSelection fails for a fresh explicit selection', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        resolveModelSelection: vi.fn(async () => {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] removed');
+        }),
+      },
+    });
+    const ctx = { ...createFireContext('run-resolve-fail'), onRunnerNotified: vi.fn() };
+    const schedule = baseSchedule({
+      silentWhenIdle: true,
+      modelAgentKind: 'codex',
+      model: 'gpt-6-astra',
+    });
+
+    await expect(runner.fire(schedule, ctx)).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+
+    expect(ctx.onRunnerNotified).toHaveBeenCalledWith('failure');
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-resolve-fail',
+      status: 'failed',
+      errorMsg: '[MODEL_SELECTION_UNAVAILABLE] removed',
+    });
+    expect(notifier.notify.mock.calls[0][1].sessionId).toBeUndefined();
+  });
+
+  it('notifies once when admitPluginEngine refuses a fresh plugin-engine schedule', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        admitPluginEngine: vi.fn(() => {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] plugin engine offline');
+        }),
+      },
+    });
+    const ctx = { ...createFireContext('run-acp-fail'), onRunnerNotified: vi.fn() };
+    const schedule = baseSchedule({
+      silentWhenIdle: true,
+      agentKind: 'acp',
+      modelAgentKind: 'acp',
+      providerId: 'acp-plugin:test:eng',
+      model: 'gemini-4-neon',
+    });
+
+    await expect(runner.fire(schedule, ctx)).rejects.toThrow(/plugin engine offline/);
+
+    expect(ctx.onRunnerNotified).toHaveBeenCalledWith('failure');
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-acp-fail',
+      status: 'failed',
+      errorMsg: 'schedule route unavailable: [MODEL_SELECTION_UNAVAILABLE] plugin engine offline',
+    });
+    expect(notifier.notify.mock.calls[0][1].sessionId).toBeUndefined();
+  });
+
+  it('does not notify when fire is aborted or account owner changed during route check', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const controller = new AbortController();
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        acquirePendingAgentSwitch: vi.fn(async () => {
+          controller.abort();
+          throw new DOMException('aborted', 'AbortError');
+        }),
+      },
+    });
+    const ctx = { ...createFireContext('run-aborted'), signal: controller.signal, onRunnerNotified: vi.fn() };
+
+    await expect(
+      runner.fire(baseSchedule({ targetSessionId: 'bound-sess', silentWhenIdle: true }), ctx),
+    ).rejects.toThrow(/aborted/);
+    expect(notifier.notify).not.toHaveBeenCalled();
+
+    const ownerChangedCtx = {
+      ...createFireContext('run-owner-changed'),
+      assertFireContext: () => {
+        throw new Error('Scheduled session owner changed');
+      },
+      onRunnerNotified: vi.fn(),
+    };
+    const { runner: ownerRunner, notifier: ownerNotifier } = createRunnerHarness(h.session, {
+      silenced: true,
+      deps: {
+        acquirePendingAgentSwitch: vi.fn(async () => {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] stale account');
+        }),
+      },
+    });
+    await expect(
+      ownerRunner.fire(baseSchedule({ targetSessionId: 'bound-sess', silentWhenIdle: true }), ownerChangedCtx),
+    ).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+    expect(ownerNotifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('direct-send silent run unsilences and notifies when an async question opens mid-turn', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, { silenced: true });
+    let silenced = true;
+    const notifyRun = vi.fn((runId: string) => {
+      if (runId !== 'run-async-direct') return false;
+      silenced = false;
+      return true;
+    });
+    runner.attachScheduler({
+      isRunSilenced: () => silenced,
+      notifyRun,
+      isRunAbandoned: () => false,
+    } as unknown as Scheduler);
+
+    const firePromise = runner.fire(
+      baseSchedule({ silentWhenIdle: true }),
+      createFireContext('run-async-direct'),
+    );
+    await vi.waitFor(() => {
+      expect(mocks.createMessage).toHaveBeenCalled();
+      expect(isUnattendedTurn(h.session.id)).toBe(true);
+    });
+
+    noteUnattendedAsyncQuestionOpened(h.session.id);
+    expect(notifyRun).toHaveBeenCalledTimes(1);
+    expect(notifyRun).toHaveBeenCalledWith('run-async-direct');
+
+    h.emit({ type: 'text', data: 'Need confirmation on packaging.' });
+    h.emit({ type: 'done', data: {} });
+    await firePromise;
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-async-direct',
+      status: 'success',
+    });
   });
 });

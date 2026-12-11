@@ -21,39 +21,25 @@ import { CINDY_PERSONAL_BRANCH } from './sourcePaths.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 export const OFFICIAL_GITHUB_REPOSITORY = 'makecindy/cindy';
-/** Remote name for the user's fork; `origin` keeps pointing at the official repository. */
 export const PERSONAL_REMOTE_NAME = 'personal';
 const BRANCH_REF = `refs/heads/${CINDY_PERSONAL_BRANCH}`;
-/** The fork's personal version as last fetched by a sync. */
 export const PERSONAL_TRACKING_REF = `refs/remotes/${PERSONAL_REMOTE_NAME}/${CINDY_PERSONAL_BRANCH}`;
 const TRACKING_REF = PERSONAL_TRACKING_REF;
-/** The official commit the shared personal version is based on, published next to it. */
 export const PERSONAL_BASE_BRANCH = `${CINDY_PERSONAL_BRANCH}-base`;
 const BASE_BRANCH_REF = `refs/heads/${PERSONAL_BASE_BRANCH}`;
 const BASE_TRACKING_REF = `refs/remotes/${PERSONAL_REMOTE_NAME}/${PERSONAL_BASE_BRANCH}`;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-/** Same identity as `MAKE_GIT_IDENTITY`, for commits written through the environment. */
 const MAKE_IDENTITY = { name: 'Cindy Make', email: 'cindy-make@localhost.invalid' };
 const FORK_WAIT_MS = 5 * 60_000;
 const API = 'https://api.github.com';
 
 type RemoteRunKind = NonNullable<CindyMakePersonalRemoteState['running']>;
 
-/**
- * Persisted binding. It lives beside the managed checkout rather than inside it,
- * so clearing the source keeps the user's decision and bound repository.
- */
 export interface PersonalRewrite {
-  /** This computer's version before the rewrite, then any GitHub version combined into it. */
   from: string[];
   to: string;
 }
 const MAX_REWRITES = 16;
-/**
- * Unverified sources are kept until a generated personal version covers them.
- * The bounded list is diagnostic storage; if it fills, an overflow marker keeps
- * the install decision fail-closed instead of evicting a live source.
- */
 const MAX_UNVERIFIED_REMOTE = 512;
 
 export interface PersonalRemoteRecord {
@@ -64,24 +50,11 @@ export interface PersonalRemoteRecord {
   confirmedAt?: number;
   sync?: CindyMakeRemoteSync;
   syncedAt?: number;
-  /** Local commit this computer last confirmed on the fork; it may replace only its own upload. */
   syncedCommit?: string;
-  /**
-   * Adopted history rewrites (official updates and combines), oldest first: every
-   * commit in `from` is contained in `to`. They prove an upload that replaces the
-   * fork's version loses nothing even when the rewrite changed patches.
-   */
   rewrites?: PersonalRewrite[];
-  /**
-   * Fork tips this computer took over before generating a personal version that
-   * covers them. Their content is not verified yet: the automatic task install
-   * must not run lifecycle scripts on worktrees that contain them.
-   */
   unverifiedRemote?: string[];
-  /** True when an older source tip could not fit in the bounded list; this is fail-closed. */
   unverifiedRemoteOverflow?: boolean;
   error?: CindyMakeRemoteError;
-  /** Present only while an operation runs; a restart turns it into `interrupted`. */
   running?: RemoteRunKind;
 }
 
@@ -90,7 +63,6 @@ const isTimestamp = (value: unknown): value is number =>
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
-/** Unknown or corrupt content falls back to "never decided"; it never invents a binding. */
 export function parsePersonalRemoteRecord(raw: string | null): PersonalRemoteRecord {
   if (raw === null) return { schema: 1 };
   let value: unknown;
@@ -124,9 +96,6 @@ export function parsePersonalRemoteRecord(raw: string | null): PersonalRemoteRec
     if (tips.length) record.unverifiedRemote = [...new Set(tips)].slice(-MAX_UNVERIFIED_REMOTE);
   }
   if (input.unverifiedRemoteOverflow === true) record.unverifiedRemoteOverflow = true;
-  // Rewrite lineage is provenance of already-taken-over content, not binding
-  // state: it survives a disconnect (where `login`/`repository` are cleared) or
-  // it would silently orphan the unverified tips it carries.
   if (Array.isArray(input.rewrites)) {
     const rewrites = input.rewrites.filter(
       (entry): entry is PersonalRewrite =>
@@ -149,12 +118,6 @@ export function parsePersonalRemoteRecord(raw: string | null): PersonalRemoteRec
   return record;
 }
 
-/**
- * The content-trust facts of a record file, for the install decision. A missing
- * file proves there is nothing to carry; corrupt content or an unknown schema
- * proves nothing and must never read as "no unverified content" — it throws so
- * the install keeps its guarded path (anything unclear counts as unverified).
- */
 export function parsePersonalRemoteTrust(
   raw: string | null,
 ): Pick<PersonalRemoteRecord, 'unverifiedRemote' | 'unverifiedRemoteOverflow' | 'rewrites'> {
@@ -173,9 +136,6 @@ export function parsePersonalRemoteTrust(
   )
     throw new Error('unprovable content trust');
   const record = parsePersonalRemoteRecord(raw);
-  // A malformed trust field proves nothing either: the entries a lenient parse
-  // drops could be the very sources still on disk, so silence must never read as
-  // "no unverified content".
   const input = value as Record<string, unknown>;
   const rawTips = input.unverifiedRemote;
   if (
@@ -210,11 +170,7 @@ export function parsePersonalRemoteTrust(
   };
 }
 
-/** Persist a binding together with the content-trust facts kept beside the source. */
 export function writePersonalRemoteRecord(file: string, record: PersonalRemoteRecord): void {
-  // A lenient state read is useful for rendering, but never let a write turn a
-  // malformed trust field into a valid record that makes unverified content look
-  // safe. The existing bytes must be proven before they can be replaced.
   parsePersonalRemoteTrust(readAtomicFileSync(file));
   atomicWriteFileSync(file, JSON.stringify(record));
 }
@@ -226,7 +182,6 @@ export class PersonalRemoteError extends Error {
 }
 const remoteError = (code: CindyMakeRemoteError) => new PersonalRemoteError(code);
 
-/** Map a redacted Git failure to a user-facing reason without keeping its output. */
 export function classifyRemoteGitError(error: unknown): CindyMakeRemoteError {
   if (error instanceof PersonalRemoteError) return error.code;
   const failure = error as { code?: unknown; stderr?: unknown } | undefined;
@@ -262,7 +217,6 @@ const githubHeaders = (token: string): Record<string, string> => ({
   'X-GitHub-Api-Version': '2022-11-28',
 });
 
-/** The token stays in memory for the caller; it is never part of any returned state. */
 export async function readGithubIdentity(deps: {
   readToken(): Promise<string | null>;
   fetch: typeof fetch;
@@ -282,7 +236,6 @@ export async function readGithubIdentity(deps: {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      // An expired or revoked credential needs a new connection, not a retry.
       return { status: response.status === 401 ? 'missing' : 'unavailable' };
     }
     const data = (await response.json()) as { login?: unknown };
@@ -302,14 +255,6 @@ interface GithubRepositoryInfo {
   source?: { full_name?: unknown };
 }
 
-/**
- * Create the user's fork, or receive the existing one: GitHub answers a repeated
- * fork request with the account's current fork, including a renamed one. Only a
- * fork of the official repository owned by the connected login is accepted.
- * When another fork cannot be created any more (422) instead of that repository
- * being returned, the account's existing fork is located and validated exactly
- * as strictly as a creation response.
- */
 export async function ensureOfficialFork(
   fetchFn: typeof fetch,
   identity: GithubIdentity,
@@ -317,7 +262,6 @@ export async function ensureOfficialFork(
   const request = async (
     url: string,
     init: RequestInit,
-    /** The create request reuses the account's existing fork on 422 instead of failing. */
     tolerate422 = false,
   ): Promise<GithubRepositoryInfo | undefined> => {
     let response: Response;
@@ -343,15 +287,12 @@ export async function ensureOfficialFork(
       throw remoteError('failed');
     }
   };
-  /** A read that only proves a credential works: a missing or redirected address is absent. */
   const read = async (url: string): Promise<unknown> => {
     let response: Response;
     try {
       response = await fetchFn(url, {
         method: 'GET',
         headers: githubHeaders(identity.token),
-        // A renamed fork answers the saved name with a redirect; it is never
-        // followed with the credential. The listing below finds the new name.
         redirect: 'manual',
         signal: AbortSignal.timeout(30_000),
       });
@@ -367,7 +308,6 @@ export async function ensureOfficialFork(
   };
   const official = (name: unknown) =>
     typeof name === 'string' && name.toLowerCase() === OFFICIAL_GITHUB_REPOSITORY;
-  /** The strict check of a creation response also applies to a located fork. */
   const accepted = (repository: GithubRepositoryInfo): string | undefined => {
     const name = repository.full_name;
     return isGithubRepository(name) &&
@@ -381,13 +321,10 @@ export async function ensureOfficialFork(
       ? name
       : undefined;
   };
-  /** The account's own fork of the official repository, wherever it was renamed to. */
   const existingFork = async (): Promise<GithubRepositoryInfo> => {
     const canonical = await read(`${API}/repos/${identity.login}/cindy`);
     if (canonical && accepted(canonical as GithubRepositoryInfo))
       return canonical as GithubRepositoryInfo;
-    // Follow the pages to the end: a fork outside the first screens must still be
-    // found, because the create endpoint cannot make a second one.
     for (let page = 1; ; page += 1) {
       const listed = await read(
         `${API}/user/repos?per_page=100&page=${page}&affiliation=owner&sort=pushed`,
@@ -423,11 +360,6 @@ export async function ensureOfficialFork(
   return name;
 }
 
-/**
- * The history rewrite an adopted official update or combine made: this computer's
- * version (and the GitHub version combined into it) became `to`. It is the lineage
- * that lets an upload replace the fork's version without losing a change.
- */
 export function adoptedRewrite(state: {
   status: string;
   feature?: unknown;
@@ -449,17 +381,11 @@ export function adoptedRewrite(state: {
 }
 
 export interface PersonalForkHealth {
-  /** The repository's current name; GitHub keeps serving Git under an old one after a rename. */
   repository: string;
   archived: boolean;
   canPush: boolean;
 }
 
-/**
- * The bound repository as GitHub sees it now. A renamed repository is followed through
- * GitHub's redirect to its id (once, on the API host); the caller accepts the new name
- * only under the same account. A deleted one is reported, never recreated.
- */
 export async function inspectPersonalFork(
   fetchFn: typeof fetch,
   identity: GithubIdentity,
@@ -468,10 +394,8 @@ export async function inspectPersonalFork(
 ): Promise<PersonalForkHealth> {
   let response: Response;
   try {
-    // `repository` is `<owner>/<name>`, or the by-id address GitHub redirected to.
     response = await fetchFn(followRename ? `${API}/repos/${repository}` : repository, {
       headers: githubHeaders(identity.token),
-      // A renamed repository answers with a redirect; it is never followed with the credential.
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
@@ -480,7 +404,6 @@ export async function inspectPersonalFork(
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    // Renamed or transferred: GitHub points at the repository by id on its own API host.
     const location = response.headers.get('location') ?? '';
     const moved = /^https:\/\/api\.github\.com\/repositories\/\d{1,20}$/.test(location);
     if (moved && followRename) return inspectPersonalFork(fetchFn, identity, location, false);
@@ -503,10 +426,6 @@ export async function inspectPersonalFork(
     throw remoteError('failed');
   }
   if (!isGithubRepository(info.full_name)) throw remoteError('failed');
-  // The saved name must still be this account's fork of the official repository:
-  // after the fork was deleted, an unrelated repository can answer under the same
-  // name, and the managed branches must never be pushed into it. A stale binding
-  // is reported (like a deleted one), never used.
   const official = (name: unknown) =>
     typeof name === 'string' && name.toLowerCase() === OFFICIAL_GITHUB_REPOSITORY;
   if (
@@ -525,11 +444,6 @@ export async function inspectPersonalFork(
   };
 }
 
-/**
- * Read-only probe before consent: does the account's usual fork already hold a
- * personal version (another computer saved it)? A renamed fork is found later by
- * the fork request itself; this only adjusts what the consent card says.
- */
 export async function findPersonalFork(
   fetchFn: typeof fetch,
   identity: GithubIdentity,
@@ -571,13 +485,6 @@ export function githubRepositoryUrl(repository: string): string {
   return `https://github.com/${repository}.git`;
 }
 
-/**
- * Credentials for one Git child process. The header is scoped to the exact fork
- * URL through `GIT_CONFIG_*`, so it never appears in argv, `.git/config`, the
- * remote URL, or logs. Credential helpers and askpass prompts are disabled so
- * a rejected token fails instead of opening a system credential dialog, and
- * repository hooks never run with the credential in their environment.
- */
 export function githubAuthEnv(
   repository: string,
   token: string,
@@ -592,7 +499,6 @@ export function githubAuthEnv(
     ],
     ['credential.helper', ''],
     ['credential.https://github.com.helper', ''],
-    // Repository hooks and fsmonitor programs must not run with the credential in their environment.
     ['core.hooksPath', os.devNull],
     ['core.fsmonitor', 'false'],
   ];
@@ -610,11 +516,9 @@ export function githubAuthEnv(
   return env;
 }
 
-/** A commit identity applied through the environment, which outranks any Git configuration. */
 export interface GitCommitIdentity {
   name: string;
   email: string;
-  /** Git internal date format (`<unix seconds> <+hhmm>`); omitted means now. */
   date?: string;
 }
 
@@ -624,7 +528,6 @@ export interface PersonalRemoteGitOptions {
   identity?: GitCommitIdentity;
 }
 
-/** Process environment for one Git command run on behalf of the personal version. */
 export function personalGitEnv(
   base: NodeJS.ProcessEnv,
   options?: PersonalRemoteGitOptions,
@@ -649,41 +552,23 @@ export function personalGitEnv(
 }
 
 export interface PersonalRemoteDeps {
-  /** The managed checkout that owns `cindy-personal`. */
   source: string;
   read(): PersonalRemoteRecord;
-  /** Refuse to rewrite the record while trust-bearing fields are malformed. */
   assertTrust?(): void;
   write(record: PersonalRemoteRecord): void;
   identity(): Promise<GithubIdentityResult>;
   ensureFork(identity: GithubIdentity): Promise<string>;
-  /** The account's official fork that already holds a personal version, if any. */
   findPersonalFork(identity: GithubIdentity): Promise<string | undefined>;
-  /** The bound repository as GitHub sees it now (see `inspectPersonalFork`). */
   inspectFork?(identity: GithubIdentity, repository: string): Promise<PersonalForkHealth>;
   git(args: string[], cwd: string, options?: PersonalRemoteGitOptions): Promise<string>;
   sourceExists(): boolean;
-  /** Serialize with every other Git write to the managed source. */
   withProject<T>(run: () => Promise<T>): Promise<T>;
-  /** Keep the checkout from being cleared for the whole operation, including network phases. */
   withSourceUse<T>(run: () => Promise<T>): Promise<T>;
-  /** True while the commit carries integrations a failed generation could still undo. */
   hasUnbuiltChanges(commit: string, tree: string): Promise<boolean>;
-  /**
-   * The source is about to move to a snapshot carrying changes that are not
-   * generated on this computer yet (another device's, or another account's whose
-   * history this one may not read). Recorded with the snapshot it describes so
-   * the fact travels with the source (see `pendingBuild`).
-   */
   recordUnbuilt?(snapshot: { commit: string; tree: string }): void;
-  /** A generated personal version was built from this commit. */
   isBuilt(commit: string): boolean;
-  /** No generation, unresolved official update or manual source sync owns `cindy-personal`. */
-  /** `withinSync`: Sync holds the source reservation itself, which does not count as busy. */
   sourceSettled(withinSync: boolean): boolean;
-  /** The official commit the local personal version is based on, as shown in Settings. */
   officialBase(): Promise<string | undefined>;
-  /** `cindy-personal` changed; refresh the Settings source summary. */
   sourceChanged(): void;
   publish(state: CindyMakePersonalRemoteState): void;
   sleep(ms: number): Promise<void>;
@@ -695,31 +580,15 @@ type UploadDecision =
   | { local: string; sync: CindyMakeRemoteSync }
   | { local: string; push: true; replace?: boolean; base?: string }
   | { local: string; adopt: true; base: string }
-  /** This computer's own changes replayed on top of the fork's version (`local` is the result). */
   | { local: string; push: true; merged: { previous: string; base: string }; base: string };
 
-/**
- * Main-owned binding between the local personal version and the user's GitHub fork.
- *
- * Only established content is uploaded: the fork either receives the exact local
- * `cindy-personal` commit (never a commit that a failed generation could still
- * undo) or nothing. Every upload uses explicit refspecs with leases, so content
- * pushed by another computer is never overwritten. A newer version on GitHub is
- * retrieved only when every local change is already in it. Network commands run
- * outside the project lock; each decision is taken on a locked snapshot.
- * Operations run in the background; nothing is replayed after a restart.
- */
 export class PersonalRemoteController {
   private identityResult: GithubIdentityResult | undefined;
   private sourceAvailable = false;
-  /** Local `cindy-personal` tip at the last refresh, to show content still awaiting upload. */
   private localTip: string | undefined;
-  /** Repository of an existing personal version on the account, shown before binding. */
   private existingPersonal: string | undefined;
   private gitChecked = false;
-  /** The current run belongs to Sync, which reserved the source itself. */
   private withinSync = false;
-  /** `merge-tree --merge-base` (Git 2.40) replays changes without a checkout. */
   private canReplay = false;
   private lastAutomaticSync = 0;
   private runningKind: RemoteRunKind | undefined;
@@ -741,7 +610,6 @@ export class PersonalRemoteController {
     }
   }
 
-  /** Settles the operation started by the most recent action, if any. */
   settled(): Promise<void> {
     return this.current ?? Promise.resolve();
   }
@@ -753,7 +621,6 @@ export class PersonalRemoteController {
     const accountMismatch =
       !!record.repository && !!githubLogin && !sameGithubLogin(record.login, githubLogin);
     const error = accountMismatch && !this.runningKind ? 'account' : record.error;
-    // New local content (a generation or an official update) that has not been uploaded yet.
     const stale =
       record.sync === 'synced' &&
       !!record.syncedCommit &&
@@ -772,19 +639,16 @@ export class PersonalRemoteController {
         ? { existingPersonal: this.existingPersonal }
         : {}),
       sourceReady: this.sourceAvailable,
-      // Until a repository is bound, the offer stays: only an explicit local-only choice collapses it.
       offerMigration:
         !!githubLogin && !record.repository && record.choice !== 'local' && !this.runningKind,
     };
   }
 
-  /** Re-read the GitHub connection and local source; cheap enough per Settings visit. */
   async refresh(): Promise<CindyMakePersonalRemoteState> {
     const [identity, tip] = await Promise.all([this.deps.identity(), this.readLocalTip()]);
     this.identityResult = identity;
     this.localTip = tip;
     this.sourceAvailable = !!tip;
-    // Reconnecting, or switching back to the bound login, resolves these without another upload.
     const record = this.deps.read();
     if (
       !this.runningKind &&
@@ -803,7 +667,6 @@ export class PersonalRemoteController {
       }
     } else this.existingPersonal = undefined;
     const state = this.publish();
-    // A Settings visit also picks up changes another computer uploaded; at most once a minute.
     if (
       identity.status === 'connected' &&
       record.repository &&
@@ -821,7 +684,6 @@ export class PersonalRemoteController {
     return this.identityResult ? this.state() : this.refresh();
   }
 
-  /** The user's one-time consent: create or reuse the fork, bind it and synchronize. */
   save(): CindyMakePersonalRemoteState {
     if (this.runningKind) return this.state();
     return this.start('save', async (setStep) => {
@@ -850,7 +712,6 @@ export class PersonalRemoteController {
     });
   }
 
-  /** Explicit retry for a bound repository ("立即同步"); also retrieves newer GitHub content. */
   sync(): CindyMakePersonalRemoteState {
     if (this.runningKind) return this.state();
     const record = this.deps.read();
@@ -865,26 +726,15 @@ export class PersonalRemoteController {
     });
   }
 
-  /**
-   * After a generation finishes or an official update is adopted. The upload rules
-   * decide whether anything is established enough to share; unbound users are untouched.
-   */
   autoSync(): void {
     const record = this.deps.read();
     if (this.runningKind || !record.repository || record.choice !== 'github') return;
     this.sync();
   }
 
-  /**
-   * Before a new task branches from `cindy-personal`, so it starts from changes made on
-   * other computers too. Failures never block the task; the Settings row reports them.
-   */
   async syncBeforeTask(timeoutMs = 120_000): Promise<void> {
     const record = this.deps.read();
     if (!record.repository || record.choice !== 'github') return;
-    // One budget covers the whole wait: an operation already running is awaited
-    // within it too, so a new task never stalls here longer than `timeoutMs`
-    // even when an earlier sync waits for fork readiness or network.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, timeoutMs);
@@ -898,13 +748,7 @@ export class PersonalRemoteController {
     }
   }
 
-  /**
-   * One sync, awaited; its result for the single Sync pipeline, which holds the source
-   * reservation for this run. Errors are thrown as their code.
-   */
   async syncNow(): Promise<CindyMakeRemoteSync | undefined> {
-    // A run already in progress started before this Sync moved the source: let it end,
-    // then decide again on the current facts.
     while (this.runningKind) await this.settled();
     this.withinSync = true;
     try {
@@ -918,7 +762,6 @@ export class PersonalRemoteController {
     return record.sync;
   }
 
-  /** The GitHub version the last fetch saw, with the official base published next to it. */
   async fetchedTips(): Promise<{ commit: string; base: string } | undefined> {
     const commit = await this.readCommit(TRACKING_REF);
     const base = await this.readCommit(BASE_TRACKING_REF);
@@ -928,8 +771,6 @@ export class PersonalRemoteController {
   keepLocal(): CindyMakePersonalRemoteState {
     const record = this.deps.read();
     if (this.runningKind || record.repository) return this.state();
-    // Stopping the sharing keeps the content trust facts of what was already taken
-    // over, including the rewrite history that carries their provenance.
     this.write({
       schema: 1,
       choice: 'local',
@@ -940,7 +781,6 @@ export class PersonalRemoteController {
     return this.publish();
   }
 
-  /** Stop synchronizing: remove the local remote only; the fork and local source stay. */
   async disconnect(): Promise<CindyMakePersonalRemoteState> {
     if (this.runningKind) throw Object.assign(new Error('busy'), { code: 'busy' });
     this.start('disconnect', async () => {
@@ -980,7 +820,6 @@ export class PersonalRemoteController {
     kind: RemoteRunKind,
     body: (setStep: (step: CindyMakeRemoteStep) => void) => Promise<void>,
   ): CindyMakePersonalRemoteState {
-    // Persist the run marker first: if that fails nothing has started.
     const { error: _previous, ...record } = this.deps.read();
     this.write({ ...record, running: kind });
     this.runningKind = kind;
@@ -996,7 +835,6 @@ export class PersonalRemoteController {
           try {
             await body(setStep);
           } finally {
-            // Read the tip while the checkout is still protected from clearing.
             this.localTip = await this.readLocalTip();
           }
         });
@@ -1012,7 +850,6 @@ export class PersonalRemoteController {
           const { running: _done, error: _stale, ...rest } = this.deps.read();
           this.write({ ...rest, ...(failure ? { error: failure } : {}) });
         } catch {
-          // The in-memory state below must still settle; a restart reports the run as interrupted.
         }
         this.runningKind = undefined;
         this.step = undefined;
@@ -1028,10 +865,6 @@ export class PersonalRemoteController {
     return this.identityResult.identity;
   }
 
-  /**
-   * `GIT_CONFIG_COUNT` needs Git 2.31 (older Git silently drops the credential) and the
-   * merge comparison needs `--remerge-diff` from Git 2.36.
-   */
   private async requireGitVersion(): Promise<void> {
     if (this.gitChecked) return;
     const match = /git version (\d+)\.(\d+)/.exec(await this.git(['--version']));
@@ -1061,7 +894,6 @@ export class PersonalRemoteController {
     return this.readCommit(BRANCH_REF);
   }
 
-  /** Legacy uncommitted personal files become a local commit before anything is uploaded. */
   private async normalizeSource(): Promise<void> {
     const git: ContentGit = (args, cwd, indexFile) =>
       this.deps.git(args, cwd, indexFile ? { indexFile } : undefined);
@@ -1095,7 +927,6 @@ export class PersonalRemoteController {
     return this.exitsZero(['merge-base', '--is-ancestor', ancestor, descendant]);
   }
 
-  /** The same position-aware proof used before adopting an official update. */
   private async containsChanges(into: string, from: string): Promise<boolean> {
     const git: ContentGit = (args, _cwd, indexFile) =>
       this.git(args, indexFile ? { indexFile } : undefined);
@@ -1106,7 +937,6 @@ export class PersonalRemoteController {
     }
   }
 
-  /** Commit hashes for `rev-list` arguments; undefined when Git output was cut at its capture limit. */
   private async commits(args: string[]): Promise<string[] | undefined> {
     const listed = (await this.git(['rev-list', ...args]))
       .split(/\r?\n/)
@@ -1116,20 +946,17 @@ export class PersonalRemoteController {
     return Number.isSafeInteger(count) && count === listed.length ? listed : undefined;
   }
 
-  /** The local personal version consists of official commits only (a fresh computer). */
   private async hasNoPersonalCommits(local: string): Promise<boolean> {
     const base = await this.deps.officialBase();
     return !!base && COMMIT.test(base) && (base === local || (await this.isAncestor(local, base)));
   }
 
-  /** The official base to publish next to `local`; omitted when it cannot be proven. */
   private async publishableBase(local: string): Promise<string | undefined> {
     const base = await this.deps.officialBase();
     if (!base || !COMMIT.test(base)) return undefined;
     return (await this.isAncestor(base, local)) ? base : undefined;
   }
 
-  /** GitHub creates forks asynchronously; wait until the repository serves refs. */
   private async waitForFork(repository: string, identity: GithubIdentity): Promise<void> {
     const started = this.deps.now();
     const auth = { repository, token: identity.token };
@@ -1140,8 +967,6 @@ export class PersonalRemoteController {
         });
         if (/\trefs\/heads\//.test(refs)) return;
       } catch (error) {
-        // A brand-new fork answers "not found" until GitHub finishes creating it;
-        // keep waiting for that, but a rejected credential will not recover.
         if (classifyRemoteGitError(error) === 'github') throw error;
       }
       if (this.deps.now() - started >= FORK_WAIT_MS) throw remoteError('forkUnavailable');
@@ -1149,13 +974,6 @@ export class PersonalRemoteController {
     }
   }
 
-  /**
-   * Both computers added changes on the same official base. Replays this computer's
-   * changes the fork does not have yet, oldest first, on top of the fork's version
-   * using only Git objects: no checkout, worktree or hook runs, and nothing moves
-   * until every change applied cleanly. A conflict, a merge commit that adds edits
-   * of its own, or an older Git leaves both sides untouched.
-   */
   private async replayOnto(
     local: string,
     remote: string,
@@ -1177,10 +995,6 @@ export class PersonalRemoteController {
       ]).catch(() => undefined);
       if (extra === undefined || extra.trim()) return undefined;
     }
-    // Output is size-limited; a truncated list must not silently drop the newest changes.
-    // patch-id drops positions: identical edits in two repeated blocks are two
-    // distinct changes. Reapply every non-ancestor commit; merge-tree determines
-    // whether the original change is already carried without fuzzy placement.
     const unique = await this.commits(['--right-only', '--no-merges', `${remote}...${local}`]);
     const range = await this.commits(['--reverse', '--topo-order', '--no-merges', `${fork}..${local}`]);
     if (!unique || !range) return undefined;
@@ -1211,7 +1025,6 @@ export class PersonalRemoteController {
         }
         if (!COMMIT.test(merged)) return undefined;
         if (merged === tree) continue;
-        // The raw object, unaffected by log formatting, signature display or user config.
         const object = await this.git(['cat-file', 'commit', commit]);
         const split = object.indexOf('\n\n');
         const headers = split < 0 ? object : object.slice(0, split);
@@ -1219,7 +1032,6 @@ export class PersonalRemoteController {
         const message = path.join(temporary, 'message');
         const body = split < 0 ? '' : object.slice(split + 2);
         await writeFile(message, body.endsWith('\n') ? body : body + '\n', 'utf8');
-        // The replayed change keeps its author and date; an unreadable one falls back to Cindy Make.
         tip = (
           await this.git(
             ['-c', 'commit.gpgSign=false', 'commit-tree', merged, '-p', tip, '-F', message],
@@ -1240,9 +1052,7 @@ export class PersonalRemoteController {
     return tip;
   }
 
-  /** `commit` is contained in `local` through the adopted rewrites (patches may differ). */
   private async carriedByRewrites(commit: string, local: string): Promise<boolean> {
-    // Records survive clearing the source; commits that no longer exist prove nothing.
     const contains = async (ancestor: string, descendant: string) => {
       if (ancestor === descendant) return true;
       try {
@@ -1268,10 +1078,6 @@ export class PersonalRemoteController {
     return false;
   }
 
-  /**
-   * Remember an adopted history rewrite; called for every completed official update
-   * or combine, including one restored at startup. Repeats are ignored.
-   */
   recordRewrite(from: string[], to: string): void {
     if (!COMMIT.test(to) || !from.length || from.length > 2 || !from.every((c) => COMMIT.test(c)))
       return;
@@ -1280,9 +1086,6 @@ export class PersonalRemoteController {
       rewrite.to === to &&
       rewrite.from.length === from.length &&
       rewrite.from.every((commit, index) => commit === from[index]);
-    // Provenance must survive without a binding: the rewrite history carries the
-    // unverified content through official updates even after a disconnect, so it
-    // is recorded whenever there is content to carry.
     if (
       (!record.repository && !(record.unverifiedRemote ?? []).length) ||
       (record.rewrites ?? []).some(same)
@@ -1295,9 +1098,6 @@ export class PersonalRemoteController {
         : tips;
     this.update({
       rewrites: [...(record.rewrites ?? []), { from, to }].slice(-MAX_REWRITES),
-      // Unverified content this rewrite carried keeps its provenance under the new
-      // commit. If the bounded diagnostic list is full, keep the old entries and
-      // mark the omitted result unknown instead of evicting a live source.
       ...(tips.length && !tips.includes(to)
         ? {
             unverifiedRemote: nextTips,
@@ -1307,11 +1107,6 @@ export class PersonalRemoteController {
     });
   }
 
-  /**
-   * Remember a tip taken over from the fork before this computer verified it:
-   * until a generated personal version covers it, the automatic task install
-   * must not run lifecycle scripts on worktrees containing it.
-   */
   recordUnverifiedRemote(commit: string): void {
     if (!COMMIT.test(commit)) return;
     const record = this.deps.read();
@@ -1323,10 +1118,6 @@ export class PersonalRemoteController {
       return;
     }
     if (known.length >= MAX_UNVERIFIED_REMOTE) {
-      // Never evict an unverified source just to keep the JSON parseable. The
-      // overflow marker makes the guarded install path stay active for the
-      // omitted facts, while later syncs remain writable and can retain the
-      // bounded list for diagnostics.
       this.update({ unverifiedRemote: known, unverifiedRemoteOverflow: true });
       return;
     }
@@ -1336,7 +1127,6 @@ export class PersonalRemoteController {
     });
   }
 
-  /** Moving the checkout needs an idle, clean source on the personal branch. */
   private async movable(): Promise<boolean> {
     return (
       this.deps.sourceSettled(this.withinSync) &&
@@ -1345,7 +1135,6 @@ export class PersonalRemoteController {
     );
   }
 
-  /** Decide on a locked snapshot what to upload, retrieve or only report. */
   private async decide(
     remote: string | undefined,
     remoteBase: string | undefined,
@@ -1368,16 +1157,10 @@ export class PersonalRemoteController {
         local,
         sync: record.sync === 'retrieved' && !this.deps.isBuilt(local) ? 'retrieved' : 'synced',
       };
-    /**
-     * Take the GitHub version. Only when the source can move now: otherwise the reason
-     * is reported as it is (not generated yet, or busy), never as unrelated versions,
-     * which would offer replacing the GitHub version.
-     */
     const retrieve = async (blocked: CindyMakeRemoteSync): Promise<UploadDecision> => {
       if (!remote) return { local, sync: blocked };
       if (!established) return { local, sync: 'buildFirst' };
       if (!(await this.movable())) return { local, sync: 'pending' };
-      // The fork's own base when it publishes one; otherwise this computer's base still applies.
       const candidates = [remoteBase, await this.deps.officialBase()];
       for (const base of candidates)
         if (base && COMMIT.test(base) && (await this.isAncestor(base, remote)))
@@ -1393,9 +1176,6 @@ export class PersonalRemoteController {
         ? { local, push: true, base: await this.publishableBase(local) }
         : { local, sync: 'pendingBuild' };
     if (await this.isAncestor(local, remote)) return retrieve('remoteAhead');
-    // An official update or a combine rewrote history. Replace the fork's version only
-    // when every change in it is proven to be here: it is this computer's own upload with
-    // the same patches, or adopted rewrites carried it into this version.
     if (
       (remote === record.syncedCommit && (await this.containsChanges(local, remote))) ||
       (await this.carriedByRewrites(remote, local))
@@ -1403,42 +1183,27 @@ export class PersonalRemoteController {
       return established
         ? { local, push: true, replace: true, base: await this.publishableBase(local) }
         : { local, sync: 'pendingBuild' };
-    // Another computer uploaded a rewritten or newer version that already has every local
-    // change, or this computer has nothing GitHub did not already have (no personal changes
-    // of its own, or none since its last sync — another computer then updated that same
-    // version, for example resolving an official update once for both): retrieve it.
     if (
       local === record.syncedCommit ||
       (await this.containsChanges(remote, local)) ||
       (await this.hasNoPersonalCommits(local))
     )
       return retrieve('diverged');
-    // Both sides have changes of their own. This computer's changes are combined only once
-    // they are established (generated) and the source is idle and clean.
     if (!established) return { local, sync: 'buildFirst' };
     if (!(await this.movable())) return { local, sync: 'pending' };
-    // Without a published official base the fork may already be on a newer official
-    // version that cannot be told apart from personal changes: only reported.
     const base = await this.deps.officialBase();
     if (!base || !COMMIT.test(base) || !remoteBase || !(await this.isAncestor(remoteBase, remote)))
       return { local, sync: 'diverged' };
-    // One side is already on a newer official version: the isolated combine replays the
-    // other side's own changes onto it. Unrelated official lines are only reported.
     if (remoteBase !== base)
       return (await this.isAncestor(base, remoteBase)) || (await this.isAncestor(remoteBase, base))
         ? { local, sync: 'needsMerge' }
         : { local, sync: 'diverged' };
     const combined = await this.replayOnto(local, remote, base);
-    // Overlapping edits (or history plumbing cannot replay) are combined by Sync's isolated rebase.
     return combined
       ? { local: combined, push: true, merged: { previous: local, base }, base }
       : { local, sync: 'needsMerge' };
   }
 
-  /**
-   * Check the bound repository, point the `personal` remote at it and fetch its
-   * version and published official base into the tracking refs.
-   */
   private async connect(
     repository: string,
     identity: GithubIdentity,
@@ -1452,7 +1217,6 @@ export class PersonalRemoteController {
       setStep('connecting');
       const health = await this.deps.inspectFork(identity, repository);
       if (health.repository !== repository) {
-        // Renamed on GitHub: follow it, still only under the connected account.
         if (!sameGithubLogin(health.repository.split('/')[0], identity.login))
           throw remoteError('forkConflict');
         this.update({ repository: health.repository });
@@ -1463,7 +1227,6 @@ export class PersonalRemoteController {
     }
     const auth = { repository, token: identity.token };
     const url = githubRepositoryUrl(repository);
-    // The project queue may still be finishing a generation or another source operation.
     setStep('waiting');
     await this.deps.withProject(async () => {
       setStep('connecting');
@@ -1495,7 +1258,6 @@ export class PersonalRemoteController {
           'fetch',
           '--no-tags',
           '--no-write-fetch-head',
-          // Background maintenance must not repack while a build uses the same repository.
           '--no-auto-maintenance',
           PERSONAL_REMOTE_NAME,
           ...refspecs,
@@ -1507,13 +1269,6 @@ export class PersonalRemoteController {
     return { auth, remote, remoteBase };
   }
 
-  /**
-   * The way out when the two personal versions cannot be combined (unrelated official
-   * versions, or the user gave up a combine): keep one side, as the user chose. The
-   * other side stays recoverable: this computer's version in a local backup ref, the
-   * GitHub version in a local backup ref and, when it is replaced, in a backup branch
-   * on the user's repository. Called under Sync's source reservation.
-   */
   async keepSide(side: 'github' | 'local'): Promise<CindyMakeRemoteSync | undefined> {
     const record = this.deps.read();
     if (!record.repository) throw remoteError('source');
@@ -1539,30 +1294,20 @@ export class PersonalRemoteController {
             `refs/cindy-make/backups/personal-remote-local/${local}`,
             local,
           ]);
-          // A failed generation could still need to roll back what is here: generate first.
           const tree = (await this.git(['rev-parse', `${local}^{tree}`])).trim();
           if (await this.deps.hasUnbuiltChanges(local, tree)) {
             this.update({ sync: 'buildFirst' });
             return;
           }
           if (side === 'github') {
-            // Its own official base is needed to continue from it.
             if (!remoteBase || !(await this.isAncestor(remoteBase, remote)))
               throw remoteError('failed');
             if (!(await this.movable())) throw remoteError('source');
-            // Recorded before the move: an interrupted run must never lose the
-            // provenance of content that is already on disk; over-marking after a
-            // failed move is safe.
             this.recordUnverifiedRemote(remote);
-            // The adopted tip's own changes are not generated here yet: recorded
-            // with the snapshot so the fact travels with the source (see
-            // `pendingBuild`). The fork's own base proves "no changes of its own".
             if (remote !== remoteBase) {
               const adoptedTree = (await this.git(['rev-parse', `${remote}^{tree}`])).trim();
               this.deps.recordUnbuilt?.({ commit: remote, tree: adoptedTree });
             }
-            // The base ref moves first: interrupted between the two writes, the
-            // conservative fact is the new base — never a new tip under a stale one.
             await this.git(['update-ref', PERSONAL_UPSTREAM_REF, remoteBase]);
             await this.git(['reset', '--keep', remote]);
             if ((await this.readLocalTip()) !== remote) throw remoteError('source');
@@ -1618,24 +1363,18 @@ export class PersonalRemoteController {
     const decision = await this.deps.withProject(async (): Promise<UploadDecision> => {
       setStep('connecting');
       const decided = await this.decide(remote, remoteBase);
-      // A combined version is uploaded first; this computer moves to it afterwards.
       if (!('adopt' in decided) || !remote) return decided;
-      // Retrieve: keep this computer's version reachable, then move to the GitHub version.
       setStep('retrieving');
       await this.git([
         'update-ref',
         `refs/cindy-make/backups/personal-remote-local/${decided.local}`,
         decided.local,
       ]);
-      // Recorded before the move: an interrupted run must never lose the provenance
-      // of content that is already on disk (over-marking is safe).
       this.recordUnverifiedRemote(remote);
-      // The adopted tip's changes are not generated here yet (see `pendingBuild`).
       if (remote !== remoteBase) {
         const adoptedTree = (await this.git(['rev-parse', `${remote}^{tree}`])).trim();
         this.deps.recordUnbuilt?.({ commit: remote, tree: adoptedTree });
       }
-      // The base ref moves first for the same reason (see `keepSide`).
       await this.git(['update-ref', PERSONAL_UPSTREAM_REF, decided.base]);
       await this.git(['reset', '--keep', remote]);
       if ((await this.readLocalTip()) !== remote) throw remoteError('source');
@@ -1678,8 +1417,6 @@ export class PersonalRemoteController {
       await this.git(['update-ref', TRACKING_REF, decision.local]);
       if (decision.base) await this.git(['update-ref', BASE_TRACKING_REF, decision.base]);
       uploaded = true;
-      // A combine brought the other computer's changes into this upload; they still
-      // have to be generated before this computer uses them.
       sync =
         !('merged' in decision) &&
         remote &&
@@ -1691,17 +1428,13 @@ export class PersonalRemoteController {
         const { previous, base } = decision.merged;
         setStep('retrieving');
         const moved = await this.deps.withProject(async () => {
-          // Something changed here while uploading: keep it; the next sync combines again.
           if ((await this.readLocalTip()) !== previous || !(await this.movable())) return false;
           await this.git([
             'update-ref',
             `refs/cindy-make/backups/personal-remote-local/${previous}`,
             previous,
           ]);
-          // Recorded before the move (over-marking after a failed move is safe).
           if (remote) this.recordUnverifiedRemote(remote);
-          // The combined result carries the GitHub side's changes, which are not
-          // generated on this computer yet (see `pendingBuild`).
           {
             const combinedTree = (await this.git(['rev-parse', `${decision.local}^{tree}`])).trim();
             this.deps.recordUnbuilt?.({ commit: decision.local, tree: combinedTree });
@@ -1713,14 +1446,12 @@ export class PersonalRemoteController {
         });
         if (moved) {
           this.deps.sourceChanged();
-          // The combined version still has to be generated before this computer uses it.
           if (!this.deps.isBuilt(decision.local)) sync = 'retrieved';
         } else sync = 'pending';
       }
     }
     this.update({
       sync,
-      // The fork's version was written by this computer even when it could not move to it yet.
       ...(sync === 'synced' || sync === 'retrieved' || uploaded
         ? { syncedAt: this.deps.now(), syncedCommit: confirmed }
         : {}),

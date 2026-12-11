@@ -14,7 +14,6 @@ import {
 } from '@/session/sessionMenu';
 import type { RemoteSession } from '@/session/types';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -64,8 +63,6 @@ describe('sessionMenu header', () => {
   });
 
   it('未起名会话显示本地化兜底,不回落工作目录名', () => {
-    // 哨兵若按「无标题」处理会回落 workspaceName 显示目录名,与 desktop 的
-    // 「未命名任务」不一致(PR #1031 review P1)。
     expect(buildSessionMenuHeader(session({ title: 'New Maker' })).title).toBe('未命名任务');
   });
 
@@ -75,6 +72,12 @@ describe('sessionMenu header', () => {
       worktreePath: '/repo/.xdt-worktrees/voice-fix',
     }));
     expect(header.metaLine).toBe('Codex · worktree voice-fix');
+  });
+
+  it('names plugin engine sessions using the resolved engine name or generic fallback', () => {
+    const acpSession = session({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh' });
+    expect(buildSessionMenuHeader(acpSession, 'DeepSeek Harness').metaLine).toBe('DeepSeek Harness · xdt-maker');
+    expect(buildSessionMenuHeader(acpSession).metaLine).toBe('插件引擎 · xdt-maker');
   });
 
   it('collects status chips in a stable order', () => {
@@ -141,8 +144,10 @@ describe('sessionMenu info model', () => {
     expect(buildSessionInfoWorkspace(session({ workingDir: null }))).toBeNull();
   });
 
-  it('limits the extra dirs entry to cc project sessions', () => {
+  it('limits the extra dirs entry to cc and acp project sessions', () => {
     expect(sessionInfoShowsExtraDirs(session())).toBe(true);
+    expect(sessionInfoShowsExtraDirs(session({ agentKind: 'acp', providerId: 'acp-plugin:dsh:dsh' }))).toBe(true);
+    expect(sessionInfoShowsExtraDirs(session({ agentKind: 'acp', workspaceKind: 'dialogue' }))).toBe(false);
     expect(sessionInfoShowsExtraDirs(session({ agentKind: 'codex' }))).toBe(false);
     expect(sessionInfoShowsExtraDirs(session({ workspaceKind: 'dialogue' }))).toBe(false);
     expect(sessionInfoShowsExtraDirs(session({ workingDir: null }))).toBe(false);
@@ -168,10 +173,11 @@ describe('sessionMenu navigation', () => {
       .toBe('cindy://session/abc?device=physical');
     expect(sessionMenuCopyLink(session({ id: 'abc', canonicalDeviceId: 'canonical', deviceLinkDeviceId: 'physical' })))
       .toBe('cindy://session/abc?device=canonical');
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
     expect(sessionMenuCopyLink(session({
       id: 'abc',
-      deviceLinkDeviceId: sharedTaskHostPeer('shared-task', 'host-device'),
-    }))).toBe('cindy://session/abc');
+      deviceLinkDeviceId: peer,
+    }))).toBe(`cindy://session/abc?device=${encodeURIComponent(peer)}`);
   });
 
   it('settles back navigation in two stages', () => {
@@ -207,7 +213,6 @@ describe('sessionMenu ai rename failure text', () => {
       .toBe('远程设备不在线，稍后再试。');
     expect(aiRenameFailureText(new Error('[INVOKE_TIMEOUT] no invoke-result within 15000ms')))
       .toBe('远程设备不在线，稍后再试。');
-    // 非链路类全大写超时码不允许误判为离线(review P2 反馈的误命中场景)。
     expect(aiRenameFailureText(new Error('[DB_QUERY_TIMEOUT] query slow'))).toBe('自动起名失败，请重试。');
     expect(aiRenameFailureText(new Error('boom'))).toBe('自动起名失败，请重试。');
   });

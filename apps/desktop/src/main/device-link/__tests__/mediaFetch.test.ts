@@ -1,8 +1,3 @@
-/**
- * mediaFetch.test.ts — 被控端入方向媒体取件:原始媒体 URL → 本地路径解析 → 上传 OSS。
- * mock cache-store resolver + mediaTransfer + fs,验 scheme 路由 / 路径解析 / 上传委托,
- * 以及图片上传去重缓存(命中复用 / skipCache / 源文件变化 / TTL / 非图片不缓存)。
- */
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -15,9 +10,9 @@ vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: imageResolve }
 vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: videoResolve }));
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
-vi.mock('../mediaTransfer.desktop.js', () => ({
+vi.mock('../mediaTransfer.desktop.js', async () => ({
   uploadLocalFile,
-  mimeOf: () => 'application/octet-stream',
+  mimeOf: (await import('../mediaMime.js')).mimeOf,
 }));
 
 const materializeSshRemoteMedia = vi.hoisted(() => vi.fn());
@@ -59,8 +54,15 @@ beforeEach(() => {
   assertSharedTaskMedia.mockReset();
   __testing.uploadCache.clear();
   statMock.mockResolvedValue({ isFile: () => true, size: 42, mtimeMs: 1000 });
+  openMock.mockReset().mockImplementation(async () => ({
+    stat: () => statMock(),
+    read: async (bytes: Buffer, offset: number, length: number) => {
+      bytes.fill(7, offset, offset + length);
+      return { bytesRead: length };
+    },
+    close: vi.fn(),
+  }));
   realpathMock.mockImplementation(async (p: string) => p);
-  // 默认上传回显 contentType,便于断言 result.mimeType 来源
   uploadLocalFile.mockImplementation(async (_p: string, opts?: { contentType?: string }) => ({
     key: 'cindy/device-link/u/uuid.ext',
     size: 42,
@@ -82,8 +84,6 @@ beforeEach(() => {
   });
 });
 
-// A delayed source lookup must not upload owner A's file using owner B's credentials.
-// Minimal failure: switch owner while the existing image resolver is pending (unit tier).
 it('rejects an account switch before uploading or returning private media', async () => {
   realpathMock.mockImplementationOnce(async (p: string) => { ownerScope.value = 'owner-b'; return p; });
   await expect(fetchLocalMediaToOss({ url: 'xdt-file://local/?path=%2Ftmp%2Fprivate.pdf' })).rejects.toThrow('DEVICE_LINK_SCOPE_CHANGED');
@@ -106,10 +106,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('does not cache an OSS upload under a version when the source changed during upload', async () => {
+it.each(['metadata', 'content'])('does not cache an OSS upload when source %s changed during upload', async (change) => {
   const url = 'xdt-file://local?path=' + encodeURIComponent(path.resolve('work/report.pdf'));
+  let content = 7;
+  openMock.mockImplementation(async () => ({
+    stat: () => statMock(),
+    read: async (bytes: Buffer) => { bytes.fill(content); return { bytesRead: bytes.length }; },
+    close: vi.fn(),
+  }));
   uploadLocalFile.mockImplementation(async () => {
-    statMock.mockResolvedValue({ isFile: () => true, size: 42, mtimeMs: 2000 });
+    if (change === 'metadata') statMock.mockResolvedValue({ isFile: () => true, size: 42, mtimeMs: 2000 });
+    else content = 9;
     return { key: 'changed-source', size: 42, contentType: 'application/pdf' };
   });
   const result = await fetchLocalMediaToOss({ url });
@@ -118,6 +125,31 @@ it('does not cache an OSS upload under a version when the source changed during 
 });
 
 describe('fetchLocalMediaToOss — scheme 路由', () => {
+  it.each([
+    ['index.html', 'text/html', 4096],
+    ['index.HTML', 'text/html', 509137],
+    ['index.htm', 'text/html', 42],
+    ['style.css', 'text/css', 42],
+    ['script.js', 'text/javascript', 42],
+    ['module.mjs', 'text/javascript', 42],
+    ['unknown.bin', 'application/octet-stream', 42],
+  ])('prepares %s with its MIME and preserves the inline budget', async (name, mimeType, size) => {
+    statMock.mockResolvedValue({ isFile: () => true, size, mtimeMs: 1000 });
+    const result = await fetchLocalMediaToOss({
+      url: 'xdt-file://local?path=' + encodeURIComponent(path.resolve('site', name)),
+      prepareOnly: true,
+    });
+    expect(result).toMatchObject({ mimeType, size });
+    if (size <= 65_536) {
+      expect(Buffer.from(result.inlineBase64!, 'base64')).toEqual(Buffer.alloc(size, 7));
+      expect(result.transferRequired).toBeUndefined();
+    } else {
+      expect(result.transferRequired).toBe(true);
+      expect(result.inlineBase64).toBeUndefined();
+    }
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
   const sharedTask: SharedTaskPeerCapture = {
     author: { sharedTaskId: 'shared', sessionId: 'task', memberId: 'guest', accountId: 'user', displayName: 'Guest' },
     isCurrent: () => true,
@@ -137,8 +169,6 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     expect(uploadLocalFile).not.toHaveBeenCalled();
   });
 
-  // Regression: the outside-file exception must survive materialization, while
-  // still pinning a single canonical file rather than opening its whole directory.
   it('materializes exactly the referenced outside file and rejects a changed target', async () => {
     const file = path.resolve('deliveries/report.pdf');
     const arg = { url: 'xdt-file://local?path=' + encodeURIComponent(file) };
@@ -147,6 +177,20 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     realpathMock.mockResolvedValue(path.resolve('deliveries/private.pdf'));
     await expect(shared(() => fetchLocalMediaToOss(arg))).rejects.toThrow('PERMISSION_DENIED');
     expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps allowOutsideWorkdir false for shared-task guests fetching SSH media', async () => {
+    const url =
+      'xdt-file://open?path=%2Fhome%2Fu%2Fproj%2Fplot.png' +
+      '&sessionId=task&remoteHostId=host-1&workdir=%2Fhome%2Fu%2Fproj';
+    assertSharedTaskMedia.mockResolvedValueOnce({});
+    await shared(() => fetchLocalMediaToOss({ url }));
+    expect(materializeSshRemoteMedia).toHaveBeenCalledWith(
+      { remoteHostId: 'host-1', workdir: '/home/u/proj' },
+      url,
+      undefined,
+      { allowOutsideWorkdir: false, allowAnyMime: true },
+    );
   });
 
   it('preserves upload size limits and isolates shared-task upload cache', async () => {
@@ -197,16 +241,23 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
       expect(logDebug.mock.calls.flat().join('\n')).not.toMatch(/xdt-|path=|\/cache\//);
     },
   );
-  it('returns only authorized metadata for small files when requested', async () => {
-    const read = vi.fn(), close = vi.fn();
+  it('versions small-file contents while returning only authorized metadata', async () => {
+    let content = 'hello';
+    const read = vi.fn(async (bytes: Buffer) => {
+      bytes.write(content);
+      return { bytesRead: bytes.length };
+    }), close = vi.fn();
     openMock.mockResolvedValue({ stat: async () => ({ isFile: () => true, size: 5, mtimeMs: 1 }), read, close });
     imageResolve.mockReturnValue({ absPath: '/cache/a.png', mimeType: 'image/png' });
     const result = await fetchLocalMediaToOss({ url: 'xdt-image://sess/a.png', prepareOnly: true, metadataOnly: true });
     expect(result).toMatchObject({ size: 5, transferRequired: true, version: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(result.inlineBase64).toBeUndefined();
-    expect(read).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledOnce();
     expect(uploadLocalFile).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
+    content = 'world';
+    const changed = await fetchLocalMediaToOss({ url: 'xdt-image://sess/a.png', prepareOnly: true, metadataOnly: true });
+    expect(changed.version).not.toBe(result.version);
   });
   it('revalidates source identity without reading/uploading bytes, including restored mtime', async () => {
     let ctimeMs = 1;
@@ -223,6 +274,30 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     ctimeMs++;
     expect((await fetchLocalMediaToOss(args)).version).not.toBe(first.version);
     expect(read).not.toHaveBeenCalled(); expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+  it.each(['partial', 'truncated', 'changed'])('handles %s reads while preparing a small-file version', async (mode) => {
+    let mtimeMs = 1;
+    const close = vi.fn();
+    openMock.mockResolvedValue({
+      stat: async () => ({ isFile: () => true, size: 5, mtimeMs }),
+      read: async (bytes: Buffer, offset: number, length: number, position: number) => {
+        if (mode === 'truncated' && position > 0) return { bytesRead: 0 };
+        if (mode === 'changed') mtimeMs++;
+        const count = Math.min(2, length);
+        Buffer.from('hello').copy(bytes, offset, position, position + count);
+        return { bytesRead: count };
+      },
+      close,
+    });
+    imageResolve.mockReturnValue({ absPath: '/cache/a.png', mimeType: 'image/png' });
+    const prepared = fetchLocalMediaToOss({ url: 'xdt-image://sess/a.png', prepareOnly: true });
+    if (mode === 'partial') {
+      expect((await prepared).inlineBase64).toBe(Buffer.from('hello').toString('base64'));
+    } else {
+      await expect(prepared).rejects.toThrow('FILE_PEER_CHANGED');
+    }
+    expect(close).toHaveBeenCalledOnce();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
   });
   it('xdt-image:// → imageCacheStore.resolveSafe,mime 透传给上传', async () => {
     imageResolve.mockReturnValue({ absPath: '/cache/a.png', mimeType: 'image/png' });
@@ -282,13 +357,11 @@ describe('fetchLocalMediaToOss — scheme 路由', () => {
     const result = await fetchLocalMediaToOss({ url });
 
     expect(getSessionFsSnapshot).toHaveBeenCalledWith('session-ssh');
-    // 不带 baseDir / maxBytes 的普通媒体取件:limits 必须是 undefined,
-    // 不能凑一个空对象出来(那会让 materialize 侧分不清"没要求"与"要求为空")。
     expect(materializeSshRemoteMedia).toHaveBeenCalledWith(
       { remoteHostId: 'host-1', workdir: '/home/u/proj' },
       url,
       undefined,
-      undefined,
+      { allowOutsideWorkdir: true, allowAnyMime: true },
     );
     expect(realpathMock).not.toHaveBeenCalled();
     expect(uploadLocalFile).toHaveBeenCalledWith('/cache/ssh/plot.png', {
@@ -383,18 +456,29 @@ describe('fetchLocalMediaToOss — 校验', () => {
     expect(await codeOf(() => fetchLocalMediaToOss({ url }))).toMatch(/上下文与会话记录不一致/);
     expect(materializeSshRemoteMedia).not.toHaveBeenCalled();
   });
-  it('SSH materialize 拒绝 → 保留状态语义且不上传', async () => {
+  it('SSH materialize 拒绝 → 403 带 [PERMISSION_DENIED]、404 带 [MEDIA_SOURCE_MISSING] 且不上传', async () => {
     materializeSshRemoteMedia.mockResolvedValueOnce({
       ok: false,
       status: 403,
-      message: '媒体路径不在 SSH 会话工作目录内',
+      message: '禁止访问敏感路径',
     });
     const url =
-      'xdt-file://open?path=%2Ftmp%2Fa.png' +
+      'xdt-file://open?path=%2Fetc%2Fpasswd' +
       '&sessionId=session-ssh&remoteHostId=host-1&workdir=%2Fhome%2Fu%2Fproj';
-    expect(await codeOf(() => fetchLocalMediaToOss({ url }))).toMatch(/SSH 媒体取回失败（403）/);
+    const err403 = await codeOf(() => fetchLocalMediaToOss({ url }));
+    expect(err403).toMatch(/\[PERMISSION_DENIED\]/);
+    expect(err403).toMatch(/SSH 媒体取回失败（403）/);
     expect(realpathMock).not.toHaveBeenCalled();
     expect(uploadLocalFile).not.toHaveBeenCalled();
+
+    materializeSshRemoteMedia.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      message: '远端文件不存在',
+    });
+    const err404 = await codeOf(() => fetchLocalMediaToOss({ url }));
+    expect(err404).toMatch(/\[MEDIA_SOURCE_MISSING\]/);
+    expect(err404).toMatch(/SSH 媒体取回失败（404）/);
   });
 });
 
@@ -408,7 +492,7 @@ describe('fetchLocalMediaToOss — 敏感目录黑名单(与 xdt-file 协议同�
   });
 
   it('symlink 逃逸进敏感目录(realpath 后命中)→ 拒绝', async () => {
-    realpathMock.mockResolvedValue(sshPng); // /tmp/innocent.png 实为 ~/.ssh 内文件的 symlink
+    realpathMock.mockResolvedValue(sshPng);
     const url = 'xdt-file://local/?path=%2Ftmp%2Finnocent.png';
     expect(await codeOf(() => fetchLocalMediaToOss({ url }))).toMatch(/敏感目录/);
     expect(uploadLocalFile).not.toHaveBeenCalled();
@@ -432,12 +516,10 @@ describe('fetchLocalMediaToOss — 敏感目录黑名单(与 xdt-file 协议同�
     const realTarget = path.resolve('/mnt/vol/real.pdf');
     realpathMock.mockResolvedValue(realTarget);
     await fetchLocalMediaToOss({ url: 'xdt-file://local/?path=%2Ftmp%2Fx.pdf' });
-    // 字节读 realpath,但语义扩展名取请求路径(此处两者一致)
     expect(uploadLocalFile).toHaveBeenCalledWith(realTarget, { extHint: '.pdf', assertCurrent: expect.any(Function) });
   });
 
   it('symlink 目标扩展名不同 → 上传按请求 URL 的扩展名(不因 realpath 目标退成 octet-stream)', async () => {
-    // 请求 foo.mp3,realpath 落到无扩展名(或异扩展名)的真实目标
     realpathMock.mockResolvedValue(path.resolve('/mnt/blobstore/abc123'));
     await fetchLocalMediaToOss({ url: 'xdt-file://local/?path=%2Ftmp%2Ffoo.mp3' });
     expect(uploadLocalFile).toHaveBeenCalledWith(path.resolve('/mnt/blobstore/abc123'), {
@@ -482,7 +564,6 @@ describe('fetchLocalMediaToOss — 图片上传去重', () => {
     const forced = await fetchLocalMediaToOss({ url: IMAGE_URL, skipCache: true });
     expect(forced.ossKey).toBe('key-2');
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
-    // 重传后的新 key 进缓存,后续正常请求直接命中
     nextUploadKey('key-3');
     const after = await fetchLocalMediaToOss({ url: IMAGE_URL });
     expect(after.ossKey).toBe('key-2');
@@ -614,6 +695,22 @@ describe('thumbnail inline 回包', () => {
     });
     expect(out.inlineBase64).toBe(Buffer.from([9]).toString('base64'));
   });
+
+  it('prepareOnly:true + thumbnail:true 缩略图超内联上限时返回 transferRequired 供 filePeer 预览传输而不提前上传 OSS', async () => {
+    imageResolve.mockReturnValue({ absPath: '/cache/huge-thumb.png', mimeType: 'image/png' });
+    statMock.mockResolvedValue({ isFile: () => true, size: 500_000, mtimeMs: 1000 });
+    __testing.setThumbnailRenderer(async () => Buffer.alloc(__testing.THUMB_INLINE_MAX_BYTES + 1));
+    const out = await fetchLocalMediaToOss({
+      url: 'xdt-image://sess/huge-thumb.png',
+      prepareOnly: true,
+      thumbnail: true,
+    });
+    expect(out.transferRequired).toBe(true);
+    expect(out.ossKey).toBe('');
+    expect(out.size).toBe(500_000);
+    expect(out.version).toMatch(/^[a-f0-9]{64}$/);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('thumbnail 护栏(输入体量 + 渲染超时)', () => {
@@ -640,7 +737,6 @@ describe('thumbnail 护栏(输入体量 + 渲染超时)', () => {
     __testing.setThumbnailRenderer(
       () =>
         new Promise(() => {
-          /* 永不 resolve,模拟 sharp 卡死 */
         }),
     );
     const pending = fetchLocalMediaToOss({
@@ -656,14 +752,6 @@ describe('thumbnail 护栏(输入体量 + 渲染超时)', () => {
   });
 });
 
-/**
- * HTML 资源透传带来的两道服务端强制约束(review P1 security / P2)。
- *
- * 为什么必须在被控端判:控制端的词法 `..` 校验只保证**词法**子树 —— 产物目录里若有指向
- * 目录外的软链,词法路径完全合法,而原实现 realpath 后只比对全局敏感目录 blocklist,于是
- * blocklist 之外的用户文件会被取回、内联进不可信页面;大小同理,控制端拿到 `media.size`
- * 时字节已经上传完 OSS(SSH 还先整份拉进 Desktop 缓存),流量已经花掉。
- */
 describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', () => {
   const urlFor = (p: string, q = ''): string =>
     `xdt-file://local/?path=${encodeURIComponent(p)}${q}`;
@@ -685,8 +773,6 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
   });
 
   it('产物目录里的软链指向 baseDir 之外 → 拒绝,且不上传(词法校验挡不住的那条)', async () => {
-    // 请求路径 /proj/out/leak.png 词法完全合法(无 `..`),realpath 却落在别的用户目录;
-    // 该目录不在敏感目录 blocklist 里,所以只有 baseDir 包含判定能挡住。
     realpathMock.mockImplementation(async (p: string) =>
       p === path.resolve('/proj/out/leak.png') ? path.resolve('/Users/me/private/notes.png') : p,
     );
@@ -780,6 +866,42 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
     expect(uploadLocalFile).toHaveBeenCalledTimes(1);
   });
 
+  it('maxBytes + thumbnail:true: 静态大图优先缩略图 inline 回包; 缩图失败或不可缩(GIF)回退原图时在上传前拒绝超限', async () => {
+    realpathMock.mockImplementation(async (p: string) => p);
+    statMock.mockResolvedValue({ isFile: () => true, size: 5_000_000, mtimeMs: 1 });
+
+    __testing.setThumbnailRenderer(async () => Buffer.from('tiny-webp'));
+    const okThumb = await fetchLocalMediaToOss({
+      url: urlFor('/proj/out/large.png', '&maxBytes=2097152'),
+      thumbnail: true,
+    });
+    expect(okThumb.ossKey).toBe('');
+    expect(okThumb.mimeType).toBe('image/webp');
+    expect(okThumb.inlineBase64).toBe(Buffer.from('tiny-webp').toString('base64'));
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+
+    __testing.setThumbnailRenderer(async () => null);
+    expect(
+      await codeOf(() =>
+        fetchLocalMediaToOss({
+          url: urlFor('/proj/out/large.png', '&maxBytes=2097152'),
+          thumbnail: true,
+        }),
+      ),
+    ).toMatch(/超出取件大小上限/);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+
+    expect(
+      await codeOf(() =>
+        fetchLocalMediaToOss({
+          url: urlFor('/proj/out/anim.gif', '&maxBytes=2097152'),
+          thumbnail: true,
+        }),
+      ),
+    ).toMatch(/超出取件大小上限/);
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
   it('SSH 分支:两项约束原样下发给 materializeSshRemoteMedia(它 stat 完就会拉整份文件)', async () => {
     const url =
       'xdt-file://local/?path=' +
@@ -794,9 +916,13 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
       { remoteHostId: 'host-1', workdir: '/home/u/proj' },
       url,
       undefined,
-      { baseDir: path.resolve('/home/u/proj/out'), maxBytes: 2097152 },
+      {
+        baseDir: '/home/u/proj/out',
+        maxBytes: 2097152,
+        allowOutsideWorkdir: true,
+        allowAnyMime: true,
+      },
     );
-    // SSH 分支不得再走本机 realpath / 本机 stat 门禁(缓存文件不是被约束对象)。
     expect(realpathMock).not.toHaveBeenCalled();
   });
 });
@@ -807,7 +933,6 @@ describe('__testing.isInsideRealDir', () => {
     expect(inside(path.resolve('/a/b/c.png'), path.resolve('/a/b'))).toBe(true);
     expect(inside(path.resolve('/a/b'), path.resolve('/a/b'))).toBe(true);
     expect(inside(path.resolve('/a/c.png'), path.resolve('/a/b'))).toBe(false);
-    // 兄弟目录靠字符串前缀会误判成"在内"(`/a/bb` 以 `/a/b` 开头),必须按路径段比。
     expect(inside(path.resolve('/a/bb/c.png'), path.resolve('/a/b'))).toBe(false);
   });
 });

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-/** Account-scoped import: discovery owns membership; official details own reference tariffs. */
 import {
   applyModelMetadata, BUNDLED_CATALOG, catalogModelMetadata, parseCatalog, resolveModelMetadata,
   type Catalog, type CatalogModel, type ModelMetadata,
@@ -22,7 +21,6 @@ function strings(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every(v => typeof v === 'string') ? value : undefined;
 }
 function price(value: unknown): number | undefined {
-  // Official REST contract: USD cents per 100 million tokens -> USD per million.
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
     ? value / 10_000 : undefined;
 }
@@ -38,14 +36,12 @@ function tariffs(row: RecordValue, observedAt: string): ModelReferencePrice[] | 
   const standard: ModelReferencePrice = {
     currency: 'USD', variant: 'standard', inputPerMtok: input, outputPerMtok: output,
     ...(cache !== undefined ? { cacheReadPerMtok: cache } : {}),
-    // Observation date, not a claim about the provider's historical launch date.
     effectiveFrom: observedAt.slice(0, 10),
     source: { kind: 'provider-official', url: XAI_DETAILS_URL, verifiedAt: observedAt.slice(0, 10) },
   };
   if (!threshold) return [standard];
   const long = (key: string, fallback: number | undefined) => {
     const value = price(row[key]);
-    // xAI explicitly defines zero as “use standard” for *_long_context fields.
     return value === 0 ? fallback : value;
   };
   const longInput = long('prompt_text_token_price_long_context', input);
@@ -63,7 +59,6 @@ function tariffValue(prices: ModelReferencePrice[]) {
   return prices.map(({ source: _source, effectiveFrom: _from, effectiveUntil: _until, ...value }) => value)
     .sort((a, b) => (a.minInputTokens ?? 0) - (b.minInputTokens ?? 0));
 }
-/** Keep history and other variants; a changed price starts at first observation, never backdated. */
 function mergeTariffs(previous: ModelReferencePrice[], next: ModelReferencePrice[], day: string) {
   const active = previous.filter(p => p.variant === 'standard' && p.currency === 'USD' &&
     p.effectiveFrom <= day && (!p.effectiveUntil || day < p.effectiveUntil));
@@ -76,7 +71,6 @@ function mergeTariffs(previous: ModelReferencePrice[], next: ModelReferencePrice
     if (!known) return p;
     inheritedCache = true;
     return { ...p, cacheReadPerMtok: known.cacheReadPerMtok,
-      // The API did not re-verify the carried cache price. Keep the older verification date.
       source: { ...p.source, verifiedAt: known.source.verifiedAt < p.source.verifiedAt
         ? known.source.verifiedAt : p.source.verifiedAt } };
   });
@@ -84,7 +78,6 @@ function mergeTariffs(previous: ModelReferencePrice[], next: ModelReferencePrice
     return { inheritedCache, prices: previous.map(p => active.includes(p)
       ? { ...p, source: next.find(n => sameBand(n, p))!.source } : p) };
   }
-  // A date-only schema cannot represent two changes in one day. Refuse to destroy that history.
   if (active.some(p => p.effectiveFrom === day)) throw new Error('Conflicting xAI tariffs on the same date');
   return { inheritedCache,
     prices: [...previous.map(p => active.includes(p) ? { ...p, effectiveUntil: day } : p), ...next] };
@@ -97,8 +90,6 @@ export function buildXaiSyncCandidate(baseline: Catalog, accountPayload: unknown
   const registry = catalog.modelRegistry;
   const provider = catalog.providers.find(p => p.id === 'xai');
   if (!provider) throw new Error('Catalog lacks xAI subscription routing');
-  // API discovery supplies no Fast execution relation or tariff. Preserve explicitly verified
-  // catalog facts; never derive these from a suffix or from "2x" in a description.
   const verified = BUNDLED_CATALOG.providers.find(p => p.id === 'xai')!;
   const fastParents = [...new Map([
     ...(verified.models.codex ?? []), ...(provider.models.codex ?? []),
@@ -150,7 +141,6 @@ export function buildXaiSyncCandidate(baseline: Catalog, accountPayload: unknown
     const input = detail && strings(detail.input_modalities);
     const output = detail && strings(detail.output_modalities);
     const capabilities = detail && record(detail.capabilities) ? detail.capabilities : undefined;
-    // Reuse the runtime parser for effort validation and ascending order.
     const capabilityModel = capabilities ? parseXaiAccountModels({ data: [{ id: wireId,
       reasoning_efforts: capabilities.reasoning_effort,
       reasoning_effort: capabilities.default_reasoning_effort,
@@ -171,11 +161,9 @@ export function buildXaiSyncCandidate(baseline: Catalog, accountPayload: unknown
     registry.baseModels ??= [];
     let baseModel = registry.baseModels.find(b => b.id === baseId);
     if (!baseModel) { baseModel = { id: baseId, aliases: [], defaults: {} }; registry.baseModels.push(baseModel); }
-    // Account-only fields stay on this connection's route; never become universal public facts.
     const route = entry.routes.find(r => r.providerId === 'xai' && r.modelId === member.id)!;
     const configuredDefault = resolveModelMetadata(registry, 'xai', member.id).defaultEffort;
     const accountMetadata = catalogModelMetadata(member);
-    // A recommended effort is not a new configuration decision. Existing intent wins.
     if (configuredDefault !== undefined) delete accountMetadata.defaultEffort;
     route.defaults = { ...route.defaults, ...accountMetadata };
     const baseDefault = baseModel.defaults.defaultEffort;
@@ -205,7 +193,6 @@ export function buildXaiSyncCandidate(baseline: Catalog, accountPayload: unknown
     if (prices?.some(p => p.cacheReadPerMtok === undefined)) missing.push('apiCacheReadPrice');
     if (!input && baseModel.defaults.supportsImageInput === undefined) missing.push('inputModalities');
     if (member.maxOutput === undefined) missing.push('apiMaxOutput');
-    // Neither endpoint declares the Fast toggle's execution semantics. Names are not evidence.
     if (!knownFast && !knownParent) missing.push('fastExecution');
     gaps.push({ modelId: member.id, fields: missing });
     evidence.push({ modelId: member.id, ...(detail ? { detailId: detail.id as string } : {}),
@@ -225,12 +212,9 @@ export function buildXaiSyncCandidate(baseline: Catalog, accountPayload: unknown
       const model = applyModelMetadata(seed, resolved);
       const fastMapping = verified.models[agent]?.find(m => m.id === id)?.fastModelId;
       if (model.fastModelId === undefined && fastMapping !== undefined) model.fastModelId = fastMapping;
-      // The new runtime derives Fast capability from the mapping + account membership.
-      // Do not publish a boolean that would make an older client send service_tier instead.
       if (member.nativeApi !== undefined) model.nativeApi = member.nativeApi;
       if (agent === 'pi' && member.nativeApi === 'openai-responses') model.piApi = 'openai-responses';
       const comparison = modelProtocolComparison(provider, { [agent]: model }).forAgent(agent);
-      // Unspecified user preferences follow native engines only; the real user override is applied later.
       const declaredDefault = (agent === 'pi' ? undefined : entry.perAgent?.[agent]?.defaultEnabled)
         ?? entry.defaultEnabled ?? old?.defaultEnabled;
       model.defaultEnabled = declaredDefault !== false && !knownFast && comparison?.mode === 'matching';
@@ -241,14 +225,11 @@ export function buildXaiSyncCandidate(baseline: Catalog, accountPayload: unknown
       provider.models[agent] = [...provider.models[agent]!.filter(m => m.id !== id), model];
     }
   }
-  // Keep monotonic revision even when the clock is behind the baseline's publication time.
   registry.updatedAt = new Date(Math.max(Date.parse(observedAt), Date.parse(registry.updatedAt) + 1)).toISOString();
   return { catalog: parseCatalog(catalog), discovered, evidence, gaps, observedAt };
 }
 
-/** Actual app import -> active catalog -> picker descriptors and price presentation input. */
 export function inspectXaiImport(candidate: ReturnType<typeof buildXaiSyncCandidate>) {
-  // Verify the artifact alone, then again with normal live discovery layered on top.
   setXaiDiscoveredModels(null);
   setActiveCatalog(parseCatalog(JSON.stringify(candidate.catalog)));
   const fromFile = getActiveCatalog();

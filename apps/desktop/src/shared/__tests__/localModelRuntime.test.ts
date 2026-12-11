@@ -21,7 +21,10 @@ import {
   recommendForHost,
   resolveCuratedOllamaCatalog,
   resolveManagedOllamaAgents,
+  installDownloadProgress,
+  pullDownloadProgress,
 } from '../localModelRuntime.js';
+import { initialDownloadProgress } from '../downloadProgress.js';
 
 describe('localModelRuntime', () => {
   it('maps known Ollama library tags to catalog display names', () => {
@@ -95,8 +98,6 @@ describe('localModelRuntime', () => {
     expect(classifyOllamaPullError('connection refused')).toBe('refused');
   });
 
-  // #6311 / maintainer comment6230690779: explicit DNS failures take priority
-  // over model/permission guesses, including status-like numbers inside a hostname.
   it.each([
     ['lookup huggingface.co: no such host', undefined],
     ['getaddrinfo ENOTFOUND huggingface.co', undefined],
@@ -437,5 +438,64 @@ describe('localModelRuntime', () => {
     expect(isLocalRuntimeBetaProviderId('vllm-3')).toBe(true);
     expect(isLocalRuntimeBetaProviderId('openrouter')).toBe(false);
     expect(isLocalRuntimeBetaProviderId('litellm')).toBe(false);
+  });
+});
+
+describe('standard download progress for Ollama surfaces', () => {
+  const lastBytes = {
+    phase: 'verifying' as const,
+    loaded: 90,
+    total: 100,
+    percent: 90,
+    speedBps: 5,
+    etaSeconds: 2,
+  };
+
+  it.each([
+    ['starting', 'installing', 90],
+    ['success', 'completed', 100],
+    ['cancelled', 'cancelled', 90],
+  ] as const)('keeps the last bytes when install step %s has none', (phase, shown, percent) => {
+    expect(installDownloadProgress({ phase, done: false }, lastBytes)).toMatchObject({
+      phase: shown,
+      percent,
+      speedBps: 0,
+      etaSeconds: null,
+    });
+  });
+
+  it('shows a restored paused pull with its stored bytes', () => {
+    expect(
+      pullDownloadProgress({
+        name: 'qwen3.8:27b',
+        status: 'paused',
+        phase: 'paused',
+        completed: 40,
+        total: 100,
+        percent: 40,
+        done: true,
+      }),
+    ).toMatchObject({ phase: 'paused', loaded: 40, total: 100, percent: 40, speedBps: 0 });
+  });
+
+  it('lets a settled pull outrank the last live meter frame it still carries', () => {
+    const live = {
+      ...initialDownloadProgress('verifying', 100),
+      loaded: 60,
+      percent: 60,
+      speedBps: 900,
+      etaSeconds: 3,
+    };
+    expect(
+      pullDownloadProgress({
+        name: 'qwen3.8:27b',
+        status: 'paused',
+        phase: 'paused',
+        completed: 60,
+        total: 100,
+        done: true,
+        download: live,
+      }),
+    ).toMatchObject({ phase: 'paused', loaded: 60, percent: 60, speedBps: 0, etaSeconds: null });
   });
 });

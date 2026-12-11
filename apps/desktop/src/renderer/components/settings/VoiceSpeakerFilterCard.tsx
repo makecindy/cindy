@@ -12,6 +12,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
+import { DownloadMeter } from '@/components/ui/download-meter';
 import { Switch } from '@/components/ui/switch';
 import { useVoiceSpeakerFilterStatus } from '@/hooks/useVoiceSpeakerFilterStatus';
 import { createLogger } from '@/lib/logger';
@@ -33,11 +34,6 @@ interface VoiceSpeakerFilterCardProps {
   onStrictnessReset: () => Promise<boolean>;
 }
 
-/**
- * "Recognize my voice": the switch, the one-time model download, the voiceprint
- * and the strictness. The filter only takes effect when it is on, the models
- * are downloaded and a voiceprint is enrolled; the card says what is missing.
- */
 export function VoiceSpeakerFilterCard({
   enabled,
   strictness,
@@ -66,7 +62,6 @@ export function VoiceSpeakerFilterCard({
 
   const toggle = (next: boolean): void => {
     onEnabledChange(next);
-    // The models are fetched the first time the user turns the filter on.
     if (next && status && (status.modelState === 'missing' || status.modelState === 'failed')) {
       downloadModels();
     }
@@ -74,7 +69,6 @@ export function VoiceSpeakerFilterCard({
 
   const deleteProfile = async (): Promise<void> => {
     const confirmed = await confirm({
-      presentation: 'standard',
       title: t('settings.voiceInput.speakerFilter.profile.deleteConfirm.title'),
       description: t('settings.voiceInput.speakerFilter.profile.deleteConfirm.description'),
       confirmText: t('settings.voiceInput.speakerFilter.profile.deleteConfirm.confirm'),
@@ -96,7 +90,6 @@ export function VoiceSpeakerFilterCard({
 
   const showDetails = supported && status !== null && (enabled || status.enrolled);
   const modelsReady = status?.modelState === 'ready';
-  if (window.electronAPI.platform !== 'darwin' && window.electronAPI.platform !== 'win32') return null;
 
   return (
     <SettingsSection
@@ -231,13 +224,22 @@ function ModelRow({ status, onDownload }: { status: VoiceSpeakerFilterStatus; on
   if (status.modelState === 'downloading') {
     return (
       <SettingsBlock className="flex items-center justify-between gap-5">
-        <p className="flex min-w-0 items-center gap-2 text-13 text-[var(--settings-section-title)]">
-          <Spinner size={14} aria-hidden />
-          {t('settings.voiceInput.speakerFilter.model.downloading', {
-            done: formatMegabytes(status.downloadedBytes),
-            total,
-          })}
-        </p>
+        {status.download ? (
+          <div className="min-w-0 flex-1">
+            <DownloadMeter
+              label={t('settings.voiceInput.speakerFilter.label')}
+              progress={status.download}
+            />
+          </div>
+        ) : (
+          <p className="flex min-w-0 items-center gap-2 text-13 text-[var(--settings-section-title)]">
+            <Spinner size={14} aria-hidden />
+            {t('settings.voiceInput.speakerFilter.model.downloading', {
+              done: formatMegabytes(status.downloadedBytes),
+              total,
+            })}
+          </p>
+        )}
         <Button data-settings-search-action="Download or cancel the speaker-filter model download"
           variant="secondary"
           size="md"

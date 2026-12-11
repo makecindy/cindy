@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred, type WorkActor, type WorkAvailability } from '../chatWorkPolling.js';
 
-// Invariants of the public scheduler: only discovery batches, no cross-actor
-// promise barrier, stale read protection and one immediately shared gate.
 const deferred = <T>() => {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
@@ -19,12 +17,12 @@ function fixture(count = 2) {
   const claim = vi.fn(async (_id: string): Promise<Execution | null> => null);
   const scan = vi.fn(async (_id: string) => {});
   const accept = vi.fn((execution: Execution) => { actors.find(actor => actor.id === execution.actor)!.busy = true; });
-  const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn();
+  const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn(), unnoticed = vi.fn();
   const poller = createChatWorkPolling({ current: () => active, actors: () => actors, gate, errorInfo,
-    canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, accept, empty, disabled, failed });
+    canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, unnoticed, accept, empty, disabled, failed });
   const timer = setInterval(poller.tick, 2000);
   cleanups.push(() => { clearInterval(timer); poller.dispose(); });
-  return { actors, gate, probe, claim, scan, accept, empty, failed, poller,
+  return { actors, gate, probe, claim, scan, unnoticed, accept, empty, failed, poller,
     stop: () => { active = false; }, legacy: () => { probeEnabled = false; poller.reset(); },
     disconnect: () => { longIdle = false; poller.shortenIdle(); } };
 }
@@ -68,6 +66,58 @@ it('accepts a healthy actor result while another claim and another busy scan rem
   claim.resolve({ actor: 'actor-1' }); scan.resolve();
   await vi.advanceTimersByTimeAsync(2);
   expect(f.accept).toHaveBeenCalledWith({ actor: 'actor-1' });
+});
+
+it('probes a busy actor that asks for it at most every 30 s and reports pending work without a broad claim', async () => {
+  const f = fixture(2);
+  f.actors.forEach(actor => { actor.busy = true; });
+  f.actors[0]!.probeWhileBusy = true;
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: true, enabled: true })));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.probe.mock.calls).toEqual([[['actor-0']], [['actor-0']]]);
+  expect(f.unnoticed.mock.calls).toEqual([['actor-0'], ['actor-0']]);
+  expect(f.claim).not.toHaveBeenCalled();
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: false, enabled: true })));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.probe).toHaveBeenCalledTimes(3);
+  expect(f.unnoticed).toHaveBeenCalledTimes(2);
+});
+
+it('records a failed busy probe while that actor scan is still in flight', async () => {
+  const f = fixture(1);
+  Object.assign(f.actors[0]!, { busy: true, probeWhileBusy: true });
+  f.scan.mockReturnValue(new Promise<void>(() => {}));
+  f.probe.mockRejectedValue({ status: 429, retryAt: Date.now() + 120_000 });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.scan).toHaveBeenCalledOnce();
+  expect(f.failed).toHaveBeenCalledWith(expect.objectContaining({ status: 429 }), 'probe');
+  expect(() => f.gate.check()).toThrow(WorkRequestDeferred);
+});
+
+it('backs off busy probes on shared transport cooldown and per-actor errors while scanning', async () => {
+  const f = fixture(2);
+  Object.assign(f.actors[1]!, { busy: true, probeWhileBusy: true, ready: false });
+  f.probe.mockRejectedValueOnce(new Error('REQUEST_TIMEOUT'));
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(0);
+  f.actors[1]!.ready = true;
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe.mock.lastCall![0]).toEqual(['actor-0', 'actor-1']);
+  f.stop(); f.poller.dispose();
+
+  const g = fixture(1);
+  Object.assign(g.actors[0]!, { busy: true, probeWhileBusy: true });
+  g.scan.mockReturnValue(new Promise<void>(() => {}));
+  g.probe.mockRejectedValue({ status: 503 });
+  for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(i === 0 ? 2000 : 30_000);
+  expect(g.probe).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(g.probe).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(g.probe).toHaveBeenCalledTimes(6);
 });
 
 it('does not let a stale empty probe erase newer hints even after the intervening claim returned empty', async () => {
@@ -114,6 +164,47 @@ it('applies the longest restriction immediately across scans, claims and probes 
   expect(() => f.gate.check()).toThrow(WorkRequestDeferred);
 });
 
+it('bounds a broad claim wake and lets only one request through after a 429 cooldown', async () => {
+  const f = fixture(24); f.legacy();
+  const attempts: Array<ReturnType<typeof deferred<Execution | null>>> = [];
+  f.claim.mockImplementation(() => {
+    const attempt = deferred<Execution | null>();
+    attempts.push(attempt);
+    return attempt.promise;
+  });
+  f.poller.wake();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(attempts).toHaveLength(4);
+  attempts[0]!.reject({ status: 429, retryAt: Date.now() + 120_000 });
+  for (const attempt of attempts.slice(1)) attempt.resolve(null);
+  f.poller.wake();
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(attempts).toHaveLength(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts).toHaveLength(5);
+
+  f.poller.wake();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(attempts).toHaveLength(5);
+  attempts[4]!.reject({ status: 429 });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts).toHaveLength(5);
+});
+
+it('keeps confirmed work from a batched probe queued when claim slots are full', async () => {
+  const f = fixture(12);
+  const first = deferred<Execution | null>();
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: true, enabled: true })));
+  f.claim.mockImplementationOnce(() => first.promise);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(f.probe).toHaveBeenCalledOnce();
+  expect(new Set(f.claim.mock.calls.map(([id]) => id)).size).toBe(12);
+  first.resolve({ actor: 'actor-0' });
+  await vi.advanceTimersByTimeAsync(2);
+  expect(f.accept).toHaveBeenCalledExactlyOnceWith({ actor: 'actor-0' });
+});
+
 it('backs off a broken probe independently while a work notice can still claim', async () => {
   const f = fixture(2);
   f.probe.mockRejectedValue({ status: 503 });
@@ -122,6 +213,88 @@ it('backs off a broken probe independently while a work notice can still claim',
   f.poller.wake(['actor-1']); await vi.advanceTimersByTimeAsync(250);
   expect(f.accept).toHaveBeenCalledExactlyOnceWith({ actor: 'actor-1' });
   expect(f.claim).toHaveBeenCalledTimes(1);
+});
+
+it('counts transport failure by request and keeps newly ready actors inside the bounded retry window', async () => {
+  const f = fixture(7);
+  f.actors[6]!.ready = false;
+  const healthy = f.probe.getMockImplementation()!;
+  const timeout = new Error('REQUEST_TIMEOUT');
+  f.probe.mockRejectedValue(timeout);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.failed).toHaveBeenCalledExactlyOnceWith(timeout, 'probe');
+  expect(f.probe.mock.calls[0]![0]).toHaveLength(6);
+  f.actors[6]!.ready = true;
+  f.poller.reset();
+  f.poller.tick();
+  for (const [index, delay] of [2000, 4000, 8000, 16000, 32000, 60000, 60000].entries()) {
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(f.probe).toHaveBeenCalledTimes(index + 1);
+    if (index === 6) f.probe.mockImplementation(healthy);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.probe.mock.lastCall![0]).toHaveLength(7);
+  }
+  expect(f.failed).toHaveBeenCalledTimes(7);
+  expect(f.empty).toHaveBeenCalledTimes(7);
+  f.probe.mockRejectedValueOnce(timeout);
+  f.poller.reset();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.failed).toHaveBeenCalledTimes(8);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.empty).toHaveBeenCalledTimes(14);
+});
+
+it('starts a fresh cooldown when one recovery batch succeeds before its sibling fails', async () => {
+  const f = fixture(129);
+  const timeout = new Error('REQUEST_TIMEOUT');
+  const late = deferred<WorkAvailability[]>();
+  const healthy = f.probe.getMockImplementation()!;
+  f.probe.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout)
+    .mockImplementationOnce(healthy).mockReturnValueOnce(late.promise);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(4);
+  expect(f.empty).toHaveBeenCalledTimes(128);
+  late.reject(timeout);
+  await vi.advanceTimersByTimeAsync(0);
+  f.actors.push({ id: 'new', busy: false, ready: true });
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe.mock.calls.slice(4).flatMap(([ids]) => ids)).toEqual(expect.arrayContaining(['actor-128', 'new']));
+  expect(f.failed).toHaveBeenCalledTimes(3);
+});
+
+it('keeps direct work available and ignores an old in-flight failure after reconnect', async () => {
+  const f = fixture(129);
+  const late = deferred<WorkAvailability[]>(), recovering = deferred<WorkAvailability[]>();
+  const reset = new Error('net::ERR_CONNECTION_CLOSED');
+  f.probe.mockRejectedValueOnce(reset).mockReturnValueOnce(late.promise).mockReturnValueOnce(recovering.promise);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1);
+  f.poller.wake(['actor-0']);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(f.claim).toHaveBeenCalledExactlyOnceWith('actor-0');
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  f.poller.reset(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(3);
+  expect(f.probe.mock.lastCall![0]).not.toContain('actor-128');
+  late.reject(reset);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(f.probe.mock.lastCall![0]).toEqual(['actor-128']);
+  f.stop(); f.poller.dispose();
+  recovering.reject(reset);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.probe).toHaveBeenCalledTimes(4);
+  expect(f.failed).toHaveBeenCalledTimes(2);
+  const nextAccount = fixture(1);
+  nextAccount.poller.tick();
+  expect(nextAccount.probe).toHaveBeenCalledOnce();
 });
 
 it('holds concurrent authentication renewals without erasing a longer rate limit on release', () => {

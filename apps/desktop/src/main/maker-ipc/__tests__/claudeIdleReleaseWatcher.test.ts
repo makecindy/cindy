@@ -1,28 +1,33 @@
 import Database from 'better-sqlite3';
 import os from 'node:os';
 import path from 'node:path';
-import { makerToDbAgentKind } from '../../../shared/agentKindConversion';
+import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type SessionStorage, type StartSessionOptions } from '@cindy/maker-core';
 import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createClaudeIdleReleaseWatcher, ORDINARY_CLAUDE_TASK_SQL, type IdleClaudeSession } from '../claudeIdleReleaseWatcher';
+import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
+import { AgentInputCoordinator } from '../agent-input-coordinator';
+import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput, hasScheduledIdleReleaseAutoResume } from '../idleReleaseInputGates';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 
-function fixture() {
+function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
   let now = 0;
   let generation = 0;
   let event = () => {};
   const unsubscribe = vi.fn();
   const session: IdleClaudeSession = {
-    id: 'task', agentKind: 'claude-code', remoteHostId: null, agentDeviceId: null, sdkSessionId: 'native-history',
+    id: 'task', agentKind, remoteHostId: null, agentDeviceId: null, sdkSessionId: 'native-history',
     getStatus: () => 'active', getTurnGeneration: () => generation,
     isTurnRunning: vi.fn(() => false), listBackgroundTasks: vi.fn(() => []),
     countPendingWakeContinuations: vi.fn(() => 0),
+    hasLiveBackgroundWork: vi.fn(async () => false),
     manageAsyncUserQuestions: vi.fn(() => ({ questions: [] })),
     onEvent: vi.fn((listener) => { event = () => listener({ type: 'done', data: null }); return unsubscribe; }),
     closeIfIdle: vi.fn(async () => true), close: vi.fn(async () => {}),
   };
   let live: IdleClaudeSession[] = [session];
   const deps = {
+    agentKind,
     listSessions: () => live, getSession: (id: string) => live.find(s => s.id === id),
     readMinutes: vi.fn(() => 30), isOrdinaryTask: vi.fn(async (_id: string, _nativeId: string) => true),
     hasPendingInput: vi.fn(async () => false), isHostBusy: vi.fn(() => false),
@@ -55,12 +60,14 @@ describe('ordinary Claude idle runtime release', () => {
     f.advance(30); await f.watcher.scanNow(); expect(f.deps.close).toHaveBeenCalledTimes(2);
     f.watcher.stop();
   });
-  it.each(['turn', 'background', 'background-unavailable', 'wake', 'host', 'queue', 'scope', 'unknown', 'question', 'answer-in-flight', 'questions-unavailable'] as const)(
+  it.each(['turn', 'background', 'background-unavailable', 'live-background', 'live-background-unknown', 'wake', 'host', 'queue', 'scope', 'unknown', 'question', 'answer-in-flight', 'questions-unavailable'] as const)(
     'preserves a runtime blocked by %s', async (kind) => {
       const f = fixture(); await aged(f);
       if (kind === 'turn') vi.mocked(f.session.isTurnRunning).mockReturnValue(true);
       if (kind === 'background') vi.mocked(f.session.listBackgroundTasks).mockReturnValue([{ taskId: 'still-working' }]);
       if (kind === 'background-unavailable') vi.mocked(f.session.listBackgroundTasks).mockImplementation(() => { throw Error('unavailable'); });
+      if (kind === 'live-background') vi.mocked(f.session.hasLiveBackgroundWork!).mockResolvedValue(true);
+      if (kind === 'live-background-unknown') vi.mocked(f.session.hasLiveBackgroundWork!).mockRejectedValue(Error('probe failed'));
       if (kind === 'wake') vi.mocked(f.session.countPendingWakeContinuations).mockReturnValue(1);
       if (kind === 'question' || kind === 'answer-in-flight') vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
         questions: [{ request_id: 'question-1', question: 'Choose a direction', status: kind === 'question' ? 'pending' : 'answer_in_flight' }],
@@ -138,6 +145,15 @@ describe('ordinary Claude idle runtime release', () => {
     await f.watcher.scanNow(); f.deps.readMinutes.mockReturnValue(0); await f.watcher.scanNow();
     expect(f.unsubscribe).toHaveBeenCalledOnce(); f.watcher.stop();
   });
+  it('releases idle Codex tasks only once their live background work ends, leaving other engines alone', async () => {
+    const f = fixture('codex'); await aged(f);
+    vi.mocked(f.session.hasLiveBackgroundWork!).mockResolvedValueOnce(true);
+    await f.watcher.scanNow(); expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(29); await f.watcher.scanNow(); expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(1); await f.watcher.scanNow(); expect(f.deps.close).toHaveBeenCalledOnce();
+    f.replace({ ...f.session, agentKind: 'claude-code' }); await f.watcher.scanNow();
+    expect(f.session.onEvent).toHaveBeenCalledOnce(); f.watcher.stop();
+  });
   it('does not release when Session rejects atomic close, and stops interval scans', async () => {
     vi.useFakeTimers(); const f = fixture(); await aged(f);
     vi.mocked(f.session.closeIfIdle).mockResolvedValueOnce(false);
@@ -145,6 +161,30 @@ describe('ordinary Claude idle runtime release', () => {
     f.watcher.start(); f.watcher.start(); expect(vi.getTimerCount()).toBe(1);
     f.watcher.stop(); expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(120_000); expect(f.deps.close).toHaveBeenCalledOnce();
+  });
+
+  it('releases idle sessions with pending async questions after the bounded cap while keeping answer_in_flight protected', async () => {
+    const f = fixture();
+    vi.mocked(f.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-pending', question: 'Still waiting?', status: 'pending' }],
+    });
+    await f.watcher.scanNow();
+    f.advance(30); await f.watcher.scanNow();
+    f.advance(60); await f.watcher.scanNow();
+    f.advance(29); await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(1); await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+    f.watcher.stop();
+
+    const inFlight = fixture();
+    vi.mocked(inFlight.session.manageAsyncUserQuestions).mockReturnValue({
+      questions: [{ request_id: 'q-flight', question: 'Answering', status: 'answer_in_flight' }],
+    });
+    await inFlight.watcher.scanNow();
+    inFlight.advance(180); await inFlight.watcher.scanNow();
+    expect(inFlight.deps.close).not.toHaveBeenCalled();
+    inFlight.watcher.stop();
   });
 });
 
@@ -160,14 +200,22 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       CREATE TABLE orca_workers (session_id TEXT);
       CREATE TABLE orca_teams (lead_session_id TEXT, status TEXT);
       CREATE TABLE session_goals (session_id TEXT, status TEXT);
-      INSERT INTO sessions VALUES ('task', 'active', 'desktop', '${makerToDbAgentKind('claude-code')}', NULL, NULL, 'native-history', NULL, NULL);
+      CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, status TEXT, manual INTEGER, interval_ms INTEGER, pr_trigger TEXT, webhook_trigger TEXT);
+      INSERT INTO sessions VALUES ('task', 'active', 'desktop', '${makerToDbEngineKind('claude-code')}', NULL, NULL, 'native-history', NULL, NULL);
     `);
     return db;
   }
-  it('releases a Claude runtime using the kind written by Desktop persistence', async () => {
+  it.each([
+    ['active', 'desktop', null],
+    ['active', 'plugin', null],
+    ['active', 'plugin', 1],
+    ['archived', 'desktop', null],
+    ['archived', 'plugin', 1],
+  ] as const)('releases a %s %s Claude runtime (hidden_at=%s)', async (status, source, hiddenAt) => {
     const db = database();
     const f = fixture();
     try {
+      db.prepare('UPDATE sessions SET status = ?, source = ?, hidden_at = ?').run(status, source, hiddenAt);
       const eligible = db.prepare(ORDINARY_CLAUDE_TASK_SQL);
       f.deps.isOrdinaryTask.mockImplementation(async (id, nativeId) => Boolean(eligible.get(id, nativeId)));
       await aged(f); await f.watcher.scanNow();
@@ -175,7 +223,6 @@ describe('ordinary Claude task eligibility in SQLite', () => {
     } finally { f.watcher.stop(); db.close(); }
   });
   it.each([
-    "UPDATE sessions SET status = 'archived'",
     "UPDATE sessions SET status = 'deleted'",
     "UPDATE sessions SET source = 'scheduler'",
     "UPDATE sessions SET agent_kind = 'codex'",
@@ -214,6 +261,77 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(f.deps.hasPendingInput).toHaveBeenCalledOnce();
       expect(f.deps.close).not.toHaveBeenCalled();
     } finally { f.watcher.stop(); db.close(); }
+  });
+  it.each([
+    { kind: 'codex', sql: ORDINARY_CODEX_TASK_SQL },
+    { kind: 'acp', sql: ORDINARY_PLUGIN_ENGINE_TASK_SQL },
+  ] as const)('scopes the $kind query to its ordinary tasks with the same ownership exclusions', ({ kind, sql }) => {
+    const db = database();
+    try {
+      const eligible = db.prepare(sql);
+      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind(kind)}'`);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      expect(db.prepare(ORDINARY_CLAUDE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+      db.exec("INSERT INTO orca_workers VALUES ('task')");
+      expect(eligible.get('task', 'native-history')).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it('keeps ACP tasks warm for 90 minutes by default and while bound to active frequent or event-triggered schedules', () => {
+    expect(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES).toBe(90);
+    const db = database();
+    try {
+      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('acp')}'`);
+      const eligible = db.prepare(ORDINARY_PLUGIN_ENGINE_TASK_SQL);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+
+      db.exec(`INSERT INTO schedules VALUES ('s-short', 'task', 'active', 0, 300000, NULL, NULL)`);
+      expect(eligible.get('task', 'native-history')).toBeUndefined();
+
+      db.exec(`UPDATE schedules SET status = 'paused' WHERE id = 's-short'`);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      db.exec(`UPDATE schedules SET status = 'expired' WHERE id = 's-short'`);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      db.exec(`UPDATE schedules SET status = 'active', manual = 1 WHERE id = 's-short'`);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      db.exec(`UPDATE schedules SET manual = 0, interval_ms = ${PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS + 1} WHERE id = 's-short'`);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+
+      db.exec(`UPDATE schedules SET interval_ms = NULL, pr_trigger = '{"repo":"o/r","pr":1}' WHERE id = 's-short'`);
+      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      db.exec(`UPDATE schedules SET pr_trigger = NULL, webhook_trigger = '{"enabled":true}' WHERE id = 's-short'`);
+      expect(eligible.get('task', 'native-history')).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it.each([
+    "UPDATE sessions SET status = 'archived'",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1",
+  ])('admits the Codex host-owned lane after %s', (change) => {
+    const db = database();
+    try {
+      const eligible = db.prepare(ORDINARY_CODEX_TASK_SQL);
+      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('codex')}'`);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      db.exec(change);
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
+      expect(db.prepare(ORDINARY_CLAUDE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it.each([
+    "UPDATE sessions SET status = 'deleted'",
+    "UPDATE sessions SET status = 'archived'; INSERT INTO bot_session_links VALUES ('task')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_workers VALUES ('task')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO orca_teams VALUES ('task', 'active')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; INSERT INTO session_goals VALUES ('task', 'active')",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; UPDATE sessions SET remote_host_id = 'ssh-host'",
+    "UPDATE sessions SET source = 'plugin', hidden_at = 1; UPDATE sessions SET agent_device_id = 'another-computer'",
+  ])('keeps ownership exclusions on the Codex host-owned lanes: %s', (changes) => {
+    const db = database();
+    try {
+      db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('codex')}'`);
+      db.exec(changes);
+      expect(db.prepare(ORDINARY_CODEX_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+    } finally { db.close(); }
   });
   it('retains completed goals and other tasks while releasing only a resumable ordinary task', () => {
     const db = database();
@@ -280,16 +398,12 @@ it.each([false, true])('preserves task data and resumes native identity after re
     now: () => now, released: vi.fn(), warn: log.warn,
   });
   try {
-    // Real Session cards must remain answerable across idle scans. Closing an
-    // apparently idle Session used to expire them even without a running turn.
     first.setInteractionListener(() => new Promise(() => {}));
     const question = first.askUserQuestionAsync([{ question: 'Keep working?' }]);
     await watcher.scanNow(); now = 30 * 60_000; await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
     expect(first.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1);
     first.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [question.request_id], reason: 'Resolved in test' });
-    // The watcher must still delegate its final atomic check to Session while
-    // an otherwise invisible host RPC (compact / rewind) is in flight.
     handles[0].hasPendingHostOperation = () => true;
     now += 30 * 60_000; await watcher.scanNow();
     expect(handles[0].close).not.toHaveBeenCalled();
@@ -309,7 +423,6 @@ it.each([false, true])('preserves task data and resumes native identity after re
     expect(rows.get('task')).toEqual(stored);
     expect(storage.delete).not.toHaveBeenCalled();
     expect(removeAttachmentsAndWorkspace).not.toHaveBeenCalled();
-    // The host lazy-send path reads persisted metadata before invoking Maker.createSession.
     const persisted = (await maker.getSessionMeta('task'))!;
     const resumed = await maker.createSession({ ...opts, resumeSessionId: persisted.sdkSessionId });
     expect(resumed).not.toBe(first);
@@ -323,4 +436,211 @@ it.each([false, true])('preserves task data and resumes native identity after re
     await maker.shutdown();
     suppression.resetForTest();
   }
+});
+
+it('keeps a real Codex Session while native work lives, then releases and resumes its thread', async () => {
+  const rows = new Map<string, SessionMeta>();
+  const storage: SessionStorage = {
+    create: async meta => { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(meta.id, row); return row; },
+    get: async id => rows.get(id) ?? null,
+    list: async () => [...rows.values()],
+    update: async (id, patch) => { const row = { ...rows.get(id)!, ...patch }; rows.set(id, row); return row; },
+    delete: vi.fn(async id => { rows.delete(id); }),
+    compareAndClearSdkSessionId: async () => false,
+  };
+  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+  const suppression = createRehydrateCloseSuppression(log);
+  const removeAttachmentsAndWorkspace = vi.fn(async () => {});
+  let liveWork: () => Promise<boolean> = async () => true;
+  const handles: AgentSessionHandle[] = [];
+  const startSession = vi.fn(async (opts: StartSessionOptions) => {
+    let finish!: () => void;
+    const ended = new Promise<void>(resolve => { finish = resolve; });
+    const handle: AgentSessionHandle = {
+      id: opts.resumeSessionId ?? 'native-thread', agentKind: 'codex', model: 'model',
+      send: vi.fn(async () => {}), steer: async () => {}, abort: async () => {},
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      close: vi.fn(async () => { finish(); }),
+      async *events() { await ended; },
+      isTurnRunning: () => false, setInteractionResolver() {},
+      hasLiveBackgroundWork: () => liveWork(),
+    };
+    handles.push(handle);
+    return handle;
+  });
+  const agent = { kind: 'codex', capabilities: { sameTurnSteer: { supported: true } }, startSession,
+    filterActiveSkillCommands: (result: unknown) => result, dispose: async () => {} } as unknown as BaseAgent;
+  const maker = new Maker({ agents: { codex: agent }, storage, logger: log,
+    lifecycleHooks: { onClose: id => suppression.runOnCloseSideEffects(id, removeAttachmentsAndWorkspace) } });
+  const opts = { id: 'task', agentKind: 'codex' as const, workingDir: path.join(os.tmpdir(), 'codex-idle-fixture'), model: 'model' };
+  const first = await maker.createSession(opts);
+  const stored = { ...rows.get('task')! };
+  let now = 0;
+  const watcher = createClaudeIdleReleaseWatcher({
+    agentKind: 'codex',
+    listSessions: () => maker.listActiveSessions(), getSession: id => maker.getSession(id),
+    readMinutes: () => 30,
+    isOrdinaryTask: async (id, nativeId) => (await storage.get(id))?.sdkSessionId === nativeId,
+    hasPendingInput: async () => false, isHostBusy: () => false,
+    withLock: async (_id, fn) => fn(),
+    close: (session) => suppression.withSuppressed(session.id, async () =>
+      await maker.closeSessionIfCurrent(session as typeof first, 'runtime-refresh', { onlyIfIdle: true }) === 'closed'),
+    now: () => now, released: vi.fn(), warn: log.warn,
+  });
+  try {
+    await watcher.scanNow(); now = 30 * 60_000; await watcher.scanNow();
+    expect(handles[0].close).not.toHaveBeenCalled();
+    liveWork = async () => { throw Error('terminal list unavailable'); };
+    now += 30 * 60_000; await watcher.scanNow();
+    expect(handles[0].close).not.toHaveBeenCalled();
+    liveWork = async () => false;
+    now += 30 * 60_000; await watcher.scanNow();
+    expect(handles[0].close).toHaveBeenCalledOnce();
+    expect(maker.getSessionCloseReason(first)).toBe('runtime-refresh');
+    expect(rows.get('task')).toEqual(stored);
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(removeAttachmentsAndWorkspace).not.toHaveBeenCalled();
+    const persisted = (await maker.getSessionMeta('task'))!;
+    const resumed = await maker.createSession({ ...opts, resumeSessionId: persisted.sdkSessionId });
+    expect(startSession.mock.calls[1][0].resumeSessionId).toBe('native-thread');
+    await resumed.send('continue');
+    expect(handles[1].send).toHaveBeenCalledOnce();
+  } finally {
+    watcher.stop();
+    await maker.shutdown();
+    suppression.resetForTest();
+  }
+});
+
+it.each([
+  { name: 'cannot reopen', canResume: false, released: false },
+  { name: 'does not say', canResume: undefined, released: false },
+  { name: 'can reopen', canResume: true, released: true },
+])('releases an idle plugin engine task only when its agent $name', async ({ canResume, released }) => {
+  const rows = new Map<string, SessionMeta>();
+  const storage: SessionStorage = {
+    create: async meta => { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(meta.id, row); return row; },
+    get: async id => rows.get(id) ?? null,
+    list: async () => [...rows.values()],
+    update: async (id, patch) => { const row = { ...rows.get(id)!, ...patch }; rows.set(id, row); return row; },
+    delete: vi.fn(async id => { rows.delete(id); }),
+    compareAndClearSdkSessionId: async () => false,
+  };
+  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+  const handles: AgentSessionHandle[] = [];
+  const startSession = vi.fn(async (opts: StartSessionOptions) => {
+    let finish!: () => void;
+    const ended = new Promise<void>(resolve => { finish = resolve; });
+    const handle: AgentSessionHandle = {
+      id: opts.resumeSessionId ?? 'acp-session', agentKind: 'acp', model: 'model',
+      send: vi.fn(async () => {}), steer: async () => {}, abort: async () => {},
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      close: vi.fn(async () => { finish(); }),
+      async *events() { await ended; },
+      isTurnRunning: () => false, setInteractionResolver() {},
+      hasLiveBackgroundWork: async () => false,
+      ...(canResume === undefined ? {} : { canResumeAfterClose: () => canResume }),
+    } as AgentSessionHandle;
+    handles.push(handle);
+    return handle;
+  });
+  const agent = { kind: 'acp', capabilities: { sameTurnSteer: { supported: false } }, startSession,
+    filterActiveSkillCommands: (result: unknown) => result, dispose: async () => {} } as unknown as BaseAgent;
+  const maker = new Maker({ agents: { acp: agent }, storage, logger: log });
+  const opts = { id: 'task', agentKind: 'acp' as const, providerId: 'acp-plugin:engine:agent',
+    workingDir: path.join(os.tmpdir(), 'acp-idle-fixture'), model: 'model' };
+  const first = await maker.createSession(opts);
+  let now = 0;
+  const watcher = createClaudeIdleReleaseWatcher({
+    agentKind: 'acp',
+    listSessions: () => maker.listActiveSessions(), getSession: id => maker.getSession(id),
+    readMinutes: () => 30,
+    isOrdinaryTask: async (id, nativeId) => (await storage.get(id))?.sdkSessionId === nativeId,
+    hasPendingInput: async () => false, isHostBusy: () => false,
+    withLock: async (_id, fn) => fn(),
+    close: async (session) => await maker.closeSessionIfCurrent(session as typeof first, 'runtime-refresh', { onlyIfIdle: true }) === 'closed',
+    now: () => now, released: vi.fn(), warn: log.warn,
+  });
+  try {
+    await watcher.scanNow(); now = 30 * 60_000; await watcher.scanNow();
+    now += 30 * 60_000; await watcher.scanNow();
+    expect(vi.mocked(handles[0].close).mock.calls.length).toBe(released ? 1 : 0);
+    expect(maker.getSession('task') === first).toBe(!released);
+    if (released) {
+      expect(storage.delete).not.toHaveBeenCalled();
+      const persisted = (await maker.getSessionMeta('task'))!;
+      const resumed = await maker.createSession({ ...opts, resumeSessionId: persisted.sdkSessionId });
+      expect(startSession.mock.calls[1][0].resumeSessionId).toBe('acp-session');
+      await resumed.send('continue');
+      expect(handles[1].send).toHaveBeenCalledOnce();
+    }
+  } finally {
+    watcher.stop();
+    await maker.shutdown();
+  }
+});
+
+describe('idle release input gates', () => {
+  const queued = (clientId: string, patch: Partial<AgentInputQueuedMessage> = {}): AgentInputQueuedMessage => ({
+    clientId, text: 'next', persistedContent: 'next', model: 'claude-opus-4-7', effort: 'medium',
+    permissionMode: 'default', workingDir: '/repo',
+    chatMessage: { clientId, role: 'user', content: 'next', isStreaming: false, createdAt: '2026-11-15T00:00:00.000Z' },
+    createOpts: { agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-4-7', effort: 'medium', permissionMode: 'default' },
+    ...patch,
+  });
+  const coordinatorWith = (loadQueueSnapshot: (sessionId: string) => Promise<AgentInputQueuedMessage[]>) =>
+    new AgentInputCoordinator({
+      sendToAgent: vi.fn(async () => 'accepted' as const), steerToAgent: vi.fn(async () => {}),
+      abortSession: vi.fn(async () => {}), isTurnRunning: () => true, getTurnGeneration: () => 0,
+      hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+      getSdkSessionId: vi.fn(async () => 'native-history'), hasAssistantProgressAfter: async () => false,
+      createUserMessage: vi.fn(async () => undefined), touchUserSend: vi.fn(async () => {}),
+      emitProjection: () => {}, persistQueueSnapshot: vi.fn(async () => {}), loadQueueSnapshot,
+      getPersistedClientIds: async () => new Set<string>(),
+    } as unknown as ConstructorParameters<typeof AgentInputCoordinator>[0]);
+
+  it('keeps a runtime whose queue cannot be restored or holds a follow-up, and releases an empty one', async () => {
+    const unavailable = coordinatorWith(async () => { throw new Error('snapshot unavailable'); });
+    await expect(hasPendingIdleReleaseInput(unavailable, 'task')).resolves.toBe(true);
+
+    const followUp = coordinatorWith(async () => [queued('follow-up')]);
+    await expect(hasPendingIdleReleaseInput(followUp, 'task')).resolves.toBe(true);
+    expect(hasIdleReleaseQueuedWork(followUp, 'task')).toBe(true);
+    expect(hasScheduledIdleReleaseAutoResume(followUp, 'task')).toBe(false);
+
+    const resume = coordinatorWith(async () => [queued('resume', { autoResume: true })]);
+    await resume.ensureQueueRestored('task');
+    expect(hasScheduledIdleReleaseAutoResume(resume, 'task')).toBe(true);
+    expect(hasIdleReleaseQueuedWork(resume, 'task')).toBe(true);
+
+    const empty = coordinatorWith(async () => []);
+    await expect(hasPendingIdleReleaseInput(empty, 'task')).resolves.toBe(false);
+    expect(hasIdleReleaseQueuedWork(empty, 'task')).toBe(false);
+    expect(hasScheduledIdleReleaseAutoResume(empty, 'task')).toBe(false);
+  });
+});
+
+describe('idle release shared check and close', () => {
+  it('checks ordinary scope with the given SQL and closes idle-only unless retrying an error', async () => {
+    const queryOne = vi.fn(async (_sql: string, params?: unknown[]) => (params?.[0] === 'task' ? { id: 'task' } : undefined));
+    const isOrdinary = createOrdinaryIdleReleaseTaskCheck(() => ({ queryOne } as never), ORDINARY_CODEX_TASK_SQL);
+    await expect(isOrdinary('task', 'native')).resolves.toBe(true);
+    await expect(isOrdinary('other', 'native')).resolves.toBe(false);
+    expect(queryOne).toHaveBeenCalledWith(ORDINARY_CODEX_TASK_SQL, ['task', 'native']);
+
+    const closeSessionIfCurrent = vi.fn(async () => 'closed' as const);
+    const suppressed: string[] = [];
+    const close = createIdleReleaseRuntimeClose({ closeSessionIfCurrent } as never,
+      async (id, task) => { suppressed.push(id); return await task(); });
+    let status = 'active';
+    const session = { id: 'task', getStatus: () => status } as unknown as IdleClaudeSession;
+    await expect(close(session, false)).resolves.toBe(true);
+    status = 'error';
+    await expect(close(session, true)).resolves.toBe(true);
+    expect(closeSessionIfCurrent.mock.calls).toEqual([
+      [session, 'runtime-refresh', { onlyIfIdle: true }],
+      [session, 'runtime-refresh', undefined],
+    ]);
+    expect(suppressed).toEqual(['task', 'task']);
+  });
 });

@@ -8,8 +8,6 @@ import {
 const registry = BUNDLED_CATALOG.modelRegistry;
 const at = "2026-09-23";
 
-// Server #1384: exercise the shared price consumer, including the intentionally
-// unpublished USD high-input band. Unit tier; no account or billing writes.
 describe("November 12 merged catalog prices", () => {
   const options = { at: "2026-11-12", officialOnly: true };
   it.each([
@@ -28,10 +26,15 @@ describe("November 12 merged catalog prices", () => {
     expect(resolveModelReferencePrice(registry, "minimax-global", "MiniMax-M3", { ...options, inputTokens: 512001 })).toBeUndefined();
     expect(resolveModelReferencePrice(registry, "minimax-cn", "MiniMax-M3", { ...options, variant: "fast" })).toBeUndefined();
     expect(resolveBaseModelReferencePrice(registry, "MiniMax-M3", options)).toBeUndefined();
-    for (const [model, inputTokens] of [["gpt-6.1-terra", 272001], ["muse-ember-1.0", 200001], ["gemini-3.1-pro-preview", 200001]] as const) {
+    for (const [model, inputTokens] of [["gpt-6.1-terra", 272001], ["muse-ember-1.0", 200001]] as const) {
       expect(resolveBaseModelReferencePrice(registry, model, { ...options, inputTokens })).toBeUndefined();
     }
-    expect(resolveBaseModelReferencePrice(registry, "gemini-4-carbon", { ...options, at: "2026-12-01" })).toBeUndefined();
+    expect(resolveBaseModelReferencePrice(registry, "gemini-3.1-pro-preview", { ...options, inputTokens: 200001 })?.price).toMatchObject({
+      currency: "USD", variant: "standard", inputPerMtok: 4, outputPerMtok: 18, cacheReadPerMtok: 0.4,
+    });
+    expect(resolveBaseModelReferencePrice(registry, "gemini-4-carbon", { ...options, at: "2026-12-01" })?.price).toMatchObject({
+      currency: "USD", variant: "standard", inputPerMtok: 4, outputPerMtok: 20, cacheReadPerMtok: 0.2,
+    });
   });
   it.each([
     ["gpt-6.1-terra", 1, 5, 0.05],
@@ -54,8 +57,6 @@ describe("November 12 merged catalog prices", () => {
   });
 });
 
-// Unit: real shared price selectors previously returned unknown for K3 Batch.
-// Cover both markets, XD's official copy, cache TTLs and standard/date isolation.
 describe("Kimi K3 Batch tariffs adopted on November 7", () => {
   it.each([
     ["moonshot-kimi-cn", "kimi-k3", "kimi-k3", "cn", "CNY", 12, 60, 1.2, 24, 20],
@@ -79,8 +80,6 @@ describe("Kimi K3 Batch tariffs adopted on November 7", () => {
     });
 });
 
-// Production price resolution: the existing CN route previously had no quote.
-// Unit tier; also protects currency/date/variant boundaries for all consumers.
 describe("MiniMax M3.1 Flash verified China tariff", () => {
   const options = { at: "2026-11-05", officialOnly: true };
   const model = "MiniMax-M3.1-Flash";
@@ -101,9 +100,6 @@ describe("MiniMax M3.1 Flash verified China tariff", () => {
   });
 });
 
-// Production price selectors are shared by Desktop and Mobile. Missing Haiku
-// prices previously resolved to unknown. Test the official 100,000-token boundary
-// (half-open catalog ranges), five cache/token rates and date/variant isolation.
 describe("Haiku 5.5 official prompt-length pricing", () => {
   it.each([
     [99_999, 0.1, 0.5, 0.01, 0.125, 0.2],
@@ -138,9 +134,6 @@ describe("Haiku 5.5 official prompt-length pricing", () => {
   });
 });
 
-// Unit regression: an explicit Batch quote was unknown despite the official
-// absolute prices. Keep the integer-token boundary and do not inherit caches
-// or historical dates from the existing Standard rows.
 describe("Haiku 5.5 Batch reference prices adopted on November 6 UTC", () => {
   it.each([[100_000, 0.05, 0.25], [100_001, 0.25, 1.25], [1_000_000, 0.25, 1.25]])(
     "resolves Batch at %i prompt tokens without guessing cache rates", (inputTokens, input, output) => {
@@ -189,8 +182,6 @@ describe("Kimi K3 one-hour cache writes adopted on November 5", () => {
     });
 });
 
-// Unit: production price resolution from the complete bundled Registry. K3.1 had no
-// prices; cover both models/markets, historical unknowns and channel isolation.
 describe("Kimi K3.1 official API reference prices", () => {
   it.each([
     ["kimi-k3.1-pro", "cn", "CNY", 13, 68, 1.3, 13, 26],
@@ -270,7 +261,7 @@ describe("verified September reference-price coverage", () => {
     ).toBeUndefined();
   });
 
-  it("keeps price-only models independent of provider membership", () => {
+  it("keeps price-only models independent of XD provider membership", () => {
     expect(
       resolveBaseModelReferencePrice(registry, "muse-spark-1.3", { at })?.price,
     ).toMatchObject({
@@ -282,8 +273,60 @@ describe("verified September reference-price coverage", () => {
       registry?.models.some((m) => m.modelRef === "meta/muse-spark-1.3"),
     ).toBe(false);
     expect(
-      registry?.models.some((m) => m.modelRef === "google/gemini-3.8-flash"),
+      registry?.models.some(
+        (m) =>
+          m.modelRef === "google/gemini-3.8-flash" &&
+          m.routes.some((route) => route.providerId === "xd"),
+      ),
     ).toBe(false);
+  });
+
+  it("resolves complete Google Gemini API direct routes, variants, tiers and cutoffs", () => {
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-4-neon", {
+        at: "2026-11-20",
+      })?.price,
+    ).toMatchObject({
+      currency: "USD", variant: "standard", inputPerMtok: 3, outputPerMtok: 15, cacheReadPerMtok: 0.15,
+    });
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-4-neon", {
+        at: "2026-11-20", variant: "priority",
+      })?.price,
+    ).toMatchObject({
+      currency: "USD", variant: "priority", inputPerMtok: 5.4, outputPerMtok: 27, cacheReadPerMtok: 0.27,
+    });
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-4-neon", {
+        at: "2026-11-20", variant: "batch",
+      })?.price,
+    ).toMatchObject({
+      currency: "USD", variant: "batch", inputPerMtok: 1.5, outputPerMtok: 7.5, cacheReadPerMtok: 0.075,
+    });
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-2.5-pro", {
+        at: "2026-11-20", inputTokens: 250_000,
+      })?.price,
+    ).toMatchObject({
+      currency: "USD", variant: "standard", inputPerMtok: 2.5, outputPerMtok: 15, cacheReadPerMtok: 0.25,
+    });
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-2.5-pro", {
+        at: "2026-12-01",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-2.5-flash", {
+        at: "2026-12-01",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveModelReferencePrice(registry, "google-gemini-api", "gemini-2.5-flash-lite", {
+        at: "2026-12-01",
+      })?.price,
+    ).toMatchObject({
+      currency: "USD", variant: "standard", inputPerMtok: 0.1, outputPerMtok: 0.4, cacheReadPerMtok: 0.01,
+    });
   });
 
   it("switches Gemini's promotional price at the published date", () => {
@@ -338,8 +381,6 @@ describe("Sonnet 5.5 adopted official reference price", () => {
   });
 });
 
-// Unit: explicit Batch lookup must preserve official cache prices, unknown fields,
-// adoption history and 200K boundaries. Existing tests did not cover these PDF SKUs.
 describe("Anthropic Batch reference prices vendor-effective 2026-10-22 and adopted 2026-11-06", () => {
   it.each([
   ["claude-opus-5-5", 2, 10, 0.1, 2.5, 4, undefined],
@@ -382,5 +423,22 @@ describe("Anthropic Batch reference prices vendor-effective 2026-10-22 and adopt
       expect(resolveModelReferencePrice(registry, "anthropic", id, { ...options, inputTokens: 200000 })?.price).toEqual(direct);
       expect(resolveModelReferencePrice(registry, "anthropic", id, { ...options, inputTokens: 200001 })).toBeUndefined();
     }
+  });
+});
+
+describe("GPT-6.2 official reference prices", () => {
+  it.each([
+    ["gpt-6.2-sol", "standard", 272000, 2, 10, 0.1, 2.5],
+    ["gpt-6.2-sol", "standard", 272001, 4, 15, 0.2, 5],
+    ["gpt-6.2-sol", "fast", 400000, 8, 30, 0.4, 10],
+    ["gpt-6.2-astra", "standard", 272000, 8, 40, 0.4, 10],
+    ["gpt-6.2-astra", "standard", 272001, 16, 60, 0.8, 20],
+    ["gpt-6.2-astra", "batch", 100000, 4, 20, 0.2, 5],
+  ] as const)("resolves %s %s at %i input tokens", (model, variant, inputTokens, input, output, read, write) => {
+    const options = { at: "2026-11-18", officialOnly: true, variant, inputTokens };
+    expect(resolveModelReferencePrice(registry, "openai", model, options)?.price).toMatchObject({
+      currency: "USD", variant, inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read, cacheWritePerMtok: write,
+    });
+    expect(resolveBaseModelReferencePrice(registry, model, { ...options, at: "2026-11-16" })).toBeUndefined();
   });
 });

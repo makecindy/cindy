@@ -6,8 +6,6 @@ import { shouldSuppressLocalCodexAuth } from '../../../desktop/src/main/maker-ho
 import { captureCodexOAuthDispatchProof, chatgptAccountIdFromTokens, currentCodexCredentialGeneration } from '../../../desktop/src/main/maker-host/codexCredentialRead.js';
 import type { createHostProviderConfig } from './provider-config.js';
 
-/** Host-owned OpenAI requests use only this profile's explicit native login.
- * The shared dispatch proof rejects account replacement, logout and token refresh. */
 export function createHostCodexCredentials(profileDir: string, accounts: ReturnType<typeof createHostProviderConfig>['codexAccounts']) {
   const owner = activeOwnerScopeKey();
   const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
@@ -18,6 +16,15 @@ export function createHostCodexCredentials(profileDir: string, accounts: ReturnT
     const home = homeFor(id);
     return isNativeProviderAuthBound('openai') && !shouldSuppressLocalCodexAuth(home, path.join(home, 'auth.json'));
   };
+  const captureDispatchProof = (accessToken: string, accountId: string | null, id = 'openai') => {
+    if (!authenticated(id)) return null;
+    const home = homeFor(id);
+    return captureCodexOAuthDispatchProof({ home, accessToken, accountId,
+      authenticated: () => authenticated(id),
+      authorization: () => id === 'openai' ? captureNativeProviderAuthorizationGeneration('openai')
+        : JSON.stringify(currentCodexCredentialGeneration(path.join(home, 'account.json'))),
+    });
+  };
   const read = (id = 'openai') => {
     if (!authenticated(id)) return null;
     try {
@@ -25,17 +32,28 @@ export function createHostCodexCredentials(profileDir: string, accounts: ReturnT
       const accessToken = auth.tokens?.access_token;
       if (typeof accessToken !== 'string' || !accessToken) return null;
       const accountId = chatgptAccountIdFromTokens(auth.tokens);
-      const proof = captureCodexOAuthDispatchProof({ home: homeFor(id), accessToken, accountId,
-        authenticated: () => authenticated(id),
-        authorization: () => id === 'openai' ? captureNativeProviderAuthorizationGeneration('openai')
-          : JSON.stringify(currentCodexCredentialGeneration(path.join(homeFor(id), 'account.json'))),
-      });
+      const proof = captureDispatchProof(accessToken, accountId, id);
       if (!proof) return null;
       return { accessToken, accountId, canDispatch: () => current() && proof() };
     } catch { return null; }
   };
   return {
     hasLogin: () => read() !== null,
+    captureDispatchProof,
+    readAccessToken(id = 'openai'): string | null {
+      if (!authenticated(id)) return null;
+      try {
+        const tokens = JSON.parse(fs.readFileSync(path.join(homeFor(id), 'auth.json'), 'utf8')).tokens;
+        const accessToken = tokens?.access_token;
+        if (typeof accessToken !== 'string' || !accessToken) return null;
+        if (id !== 'openai' && !chatgptAccountIdFromTokens(tokens)) return null;
+        return accessToken;
+      } catch { return null; }
+    },
+    readOneShotCreds(id = 'openai'): { accessToken: string; accountId: string } | null {
+      const value = read(id);
+      return value?.accountId ? { accessToken: value.accessToken, accountId: value.accountId } : null;
+    },
     async readForDispatch(id = 'openai') {
       const value = read(id);
       if (!value) throw new Error('Codex account requires login');

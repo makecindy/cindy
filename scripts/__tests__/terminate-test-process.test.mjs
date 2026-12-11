@@ -22,7 +22,7 @@ test('kills a test probe and its detached browser-like descendant', { timeout: 1
     const running = () => { try { process.kill(descendant, 0); return true; } catch { return false; } };
     for (let i = 0; i < 100 && running(); i++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(running(), false);
-    terminateTestProcess(probe); // Settled children cannot target a reused PID.
+    terminateTestProcess(probe);
   } finally {
     if (descendant) { try { process.kill(descendant, 'SIGKILL'); } catch {} }
     if (probe.exitCode === null && probe.signalCode === null) probe.kill('SIGKILL');

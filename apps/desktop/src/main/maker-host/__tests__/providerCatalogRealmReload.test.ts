@@ -3,13 +3,30 @@ import { EventEmitter } from 'node:events';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { providerShareGuestPeer } from '@cindy/device-link';
 
 import { describe, expect, it, vi } from 'vitest';
+
+import * as activeCatalogForHostParity from '../active-catalog.js';
+import { calibrateDraftModel } from '../../../shared/draftModelCalibration.js';
+import { resolveAutomaticImSettings } from '../../../shared/imAutomaticModel.js';
+import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
+import { apiKeyMemberForConnection, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from '../../subscription-accounts/apiKeyMembers.js';
+import { mergeOpenAiPoolConnections } from '../../subscription-accounts/openAiPoolMerge.js';
+import { accountProviderId, readCreatedSubscriptionProviders } from '../../subscription-accounts/placement.js';
+import { remoteAccessProviderId } from '../mergedProviderPool.js';
+import { createHostProviderConfig } from '../../../../../host/src/agent/provider-config.js';
+import { projectSubscriptionPoolCatalog } from '../subscriptionPoolCatalog.js';
+import { createHostModelContext } from '../../../../../host/src/agent/model-context.js';
+import { resolvePiNativeProviders } from '../pi-host.js';
 
 const h = vi.hoisted(() => ({
   endpoint: 'https://model.cn.example',
   buildEndpoint: 'https://model.cn.example',
   owner: 'owner-default',
+  profileRoot: null as string | null,
+  actualPlacement: false,
+  placementError: null as Error | null,
   imageKeys: new Map<string, string>(),
   speechKey: null as string | null,
   secretsClearedListeners: new Set<() => void>(),
@@ -35,26 +52,108 @@ const h = vi.hoisted(() => ({
   request: vi.fn(),
   catalogIo: null as Parameters<typeof import('@cindy/model-providers').loadCatalog>[1] | null,
   pool: null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null,
+  claudePool: null as import('../../../shared/subscriptionAccounts.js').SubscriptionPoolConfig | null,
+  claudeModelRefresh: vi.fn<() => Promise<boolean>>(async () => false),
+  codexModelRefresh: vi.fn<() => Promise<void>>(async () => undefined),
+  poolRead: vi.fn<() => Promise<void>>(async () => undefined),
   legacyLoggedIn: new Set<string>(),
+  placement: {} as Record<string, string>,
+  restoreLegacy: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => false),
+  copyAccountOverrides: vi.fn(),
+  created: {} as Record<string, { kind: 'openai' | 'anthropic'; name: string; account: string }>,
+  refreshed: new Set<string>(),
+  poolRefreshError: null as Error | null,
+  openAiSiblingHealthy: false,
+  retainedProviderId: 'openai',
+  cachelessReadSucceeded: false,
+  retainedOpenAiModels: null as import('@cindy/model-providers').CatalogModel[] | null,
+  poolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
+  claudePoolModels: null as import('@cindy/model-providers').CatalogModel[] | null,
+  poolModelsByProvider: {} as Record<string, import('@cindy/model-providers').CatalogModel[]>,
+  boundPoolModelsByProvider: {} as Record<string, import('@cindy/model-providers').CatalogModel[]>,
+  boundAccountIdsByProvider: {} as Record<string, string[]>,
+  poolConnectionByProvider: {} as Record<string, { serving: boolean; bound: boolean }>,
+  disabledModels: {} as Record<string, true>,
   migrateLegacy: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => false),
 }));
 vi.mock('../../subscription-accounts/store.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../subscription-accounts/store.js')>();
   return {
     ...actual,
-    readPool: (id: string) => id === 'openai' ? h.pool : null,
+    readPool: (id: string) => id === 'openai' ? h.pool : id === 'anthropic' ? h.claudePool : null,
     readLegacyCodexAccountId: (id: string) => h.pool?.legacyCodexAccounts?.[id],
-    migrateLegacyCodexAccounts: h.migrateLegacy,
+    readProviderBoundAccountIds: (_kind: string, id: string) => new Set(h.boundAccountIdsByProvider[id] ?? []),
+  };
+});
+vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../subscription-accounts/placement.js')>();
+  const owner = (kind: string, accountId: string) => h.placement[`${kind}:${accountId}`] ?? kind;
+  const merged = (providerId: string) => {
+    const accountId = h.pool?.legacyCodexAccounts?.[providerId] ?? h.created[providerId]?.account;
+    return accountId && owner('openai', accountId) !== providerId
+      && !h.pool?.accounts.some(account => owner('openai', account.id) === providerId) ? accountId : undefined;
+  };
+  return {
+    ...actual,
+    accountProviderId: (kind: Parameters<typeof actual.accountProviderId>[0], id: string) =>
+      h.actualPlacement ? actual.accountProviderId(kind, id) : owner(kind, id),
+    readMergedLegacyCodexAccountId: merged,
+    readMergedProviderAccount: (id: string) =>
+      h.actualPlacement ? actual.readMergedProviderAccount(id) : merged(id),
+    restoreAutoMergedLegacyCodexAccounts: h.restoreLegacy,
+    readCreatedSubscriptionProviders: () => {
+      if (h.placementError) throw h.placementError;
+      return h.actualPlacement ? actual.readCreatedSubscriptionProviders() : h.created;
+    },
+    readCreatedSubscriptionProvidersIfReadable: () => {
+      if (h.placementError) throw h.placementError;
+      return h.actualPlacement ? actual.readCreatedSubscriptionProvidersIfReadable() : h.created;
+    },
+    resolveSubscriptionPoolProvider: (id: string | null | undefined) =>
+      !h.actualPlacement && id && h.created[id]
+        ? { kind: h.created[id].kind, providerId: id, ownAccount: h.created[id].account, created: true }
+        : actual.resolveSubscriptionPoolProvider(id),
   };
 });
 vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../subscription-accounts/runtime.js')>();
-  return { ...actual, hasConnectedSubscriptionPool: () => Boolean(h.pool && !h.pool.disconnected) };
+  return {
+    ...actual,
+    hasConnectedSubscriptionPool: (id: string, options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
+      id === 'openai' && h.retainedProviderId === id && h.retainedOpenAiModels ? h.openAiSiblingHealthy || options?.includeLastConfirmed === true : h.poolConnectionByProvider[id]
+      ? h.poolConnectionByProvider[id][options?.includeBoundAccounts ? 'bound' : 'serving']
+      : (h.created[id] || h.pool?.legacyCodexAccounts?.[id]
+        ? h.refreshed.has(id) || h.legacyLoggedIn.has(id)
+        : Boolean(id === 'anthropic' ? h.claudePool && !h.claudePool.disconnected : h.pool && !h.pool.disconnected)),
+    hasUnavailableSubscriptionPoolAccount: (id: string) => id === h.retainedProviderId && h.retainedOpenAiModels !== null && !h.cachelessReadSucceeded,
+    lastConfirmedSubscriptionModelsAt: (id: string) => id === h.retainedProviderId && h.retainedOpenAiModels ? 123 : undefined,
+    refreshSubscriptionPool: async (id: string) => {
+      await h.poolRead();
+      h.refreshed.add(id);
+      if (h.poolRefreshError) throw h.poolRefreshError;
+      return { providerId: id, configured: true, strategy: 'expiring' as const, accounts: [] };
+    },
+    refreshSubscriptionPoolCodexModels: h.codexModelRefresh,
+    refreshSubscriptionPoolClaudeModels: h.claudeModelRefresh,
+    readSubscriptionPoolClaudeModels: () => h.claudePoolModels,
+    readSubscriptionPoolCodexModels: (providerId = 'openai', options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
+      (providerId === h.retainedProviderId && h.retainedOpenAiModels ? [
+        ...(options?.includeLastConfirmed ? h.retainedOpenAiModels : []),
+        ...(h.poolModelsByProvider[providerId] ?? (h.openAiSiblingHealthy ? h.poolModels ?? [] : [])),
+      ] : undefined)
+      ?? (options?.includeBoundAccounts ? h.boundPoolModelsByProvider[providerId] : undefined)
+      ?? h.poolModelsByProvider[providerId] ?? h.poolModels,
+  };
 });
 vi.mock('../codex-account-auth.desktop.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../codex-account-auth.desktop.js')>();
   return { ...actual, codexAccountState: (id: string) => ({ authenticated: h.legacyLoggedIn.has(id) }) };
 });
+vi.mock('../model-disable-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../model-disable-store.js')>(),
+  readModelDisableOverrides: () => ({ disabledModels: h.disabledModels, disabledProviders: {} }),
+  copyProviderDisableOverrides: h.copyAccountOverrides,
+}));
 
 vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => os.tmpdir(), userDataPath: (...parts: string[]) => path.join(os.tmpdir(), ...parts) }));
 
@@ -124,11 +223,12 @@ vi.mock('../../authManager.js', () => ({
   getAuthState: () => ({ mode: 'signed-out', user: null }),
 }));
 vi.mock('../../appSessionState.js', () => ({
+  getDataOwnerLifetime: () => 0,
   getActiveAppSession: () => ({ mode: 'signed-out', dataOwnerId: h.owner }),
   activeOwnerScopeKey: () => `signed-out:${h.owner ?? 'none'}`,
   isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...segments: string[]) =>
-    path.join(os.tmpdir(), 'provider-catalog-realm-reload', h.owner, ...segments),
+    path.join(h.profileRoot ?? path.join(os.tmpdir(), 'provider-catalog-realm-reload'), h.owner, ...segments),
 }));
 vi.mock('../../../shared/brandRegion.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../shared/brandRegion.js')>();
@@ -142,12 +242,19 @@ vi.mock('../../ownerNamespaceMigration.js', () => ({
 }));
 vi.mock('../auth-adapters.js', () => ({
   readClaudeApiKey: () => null,
+  desktopClaudeAuthAdapter: { ensureSharedGlobalSkills: async () => {} },
   desktopCodexAuthAdapter: {
     hasCodexOAuthLogin: () => false,
     hasCodexOAuthLoginReadOnly: () => false,
     hasCodexOAuthLoginUnbound: () => false,
+    readAccountPresentationState: async () => ({ authenticated: false }),
   },
 }));
+vi.mock('../anthropic-compat-proxy-host.js', () => ({
+  getClaudeEndpoint: () => 'http://127.0.0.1:18765',
+  isAnthropicCompatProxyHandleReady: () => true,
+}));
+vi.mock('../../agent-binaries/index.js', () => ({ getReadyBinaryPath: () => null }));
 vi.mock('../claude-native-auth.js', () => ({
   hasClaudeNativeLogin: () => false,
   hasClaudeNativeLoginUnbound: () => false,
@@ -204,6 +311,14 @@ vi.mock('../model-discovery/anthropic.js', () => ({
   loadAnthropicModelsFromDiskCache: async () => undefined,
   refreshAnthropicModelsFromHttp: async () => undefined,
 }));
+vi.mock('../customProviderHeaderService.js', () => ({
+  createCustomProviderHeaderService: () => ({ listCustomProvidersWithSecureHeaders: () => h.customProviderRead() }),
+}));
+vi.mock('../../localDb/client/current.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../localDb/client/current.js')>();
+  const snapshot = {};
+  return { ...actual, getCurrentDbClientSnapshot: () => snapshot };
+});
 vi.mock('../custom-provider-header-secrets.js', () => ({
   listCustomProvidersWithSecureHeaders: () => h.customProviderRead(),
 }));
@@ -230,7 +345,12 @@ import {
   XAI_API_CUSTOM_PROVIDER_ID,
 } from '@cindy/model-providers';
 import { resolveScheduledModelSelection } from '../../maker-ipc/scheduledModelSelection.js';
+import * as providerMediaRuntime from '../../cindy-media/providerMediaRuntime.js';
+import { createAccountCodexImageChannel, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
+import { ImageChannelRegistry } from '../../cindy-brain/imageChannelRegistry.js';
 import { deriveCindyMediaConfig } from '../../cindy-brain/cindyMediaCatalog.js';
+import { listEvaluationModels } from '../../cindy-evaluate/models.js';
+import { setModelVisibilityMirror, clearModelVisibilityMirror } from '../model-visibility-mirror.js';
 import { getProviderSecretStore } from '../../secrets/providerSecretStore.js';
 import {
   getActiveCatalog,
@@ -239,6 +359,8 @@ import {
   setActiveCatalogChangedListener,
   setCustomProviderConfigs,
   setCustomProviders,
+  setSubscriptionPoolProviders,
+  setDiscoveredCodexModels,
 } from '../active-catalog.js';
 import {
   __testing,
@@ -249,7 +371,11 @@ import {
   refreshCustomProvidersIntoCatalog,
   reloadActiveCatalogForEndpointChange,
   syncLocalCatalogOverridesIntoActiveCatalog,
+  refreshDiscoveredCodexModels,
 } from '../createDesktopProviderService.js';
+import { createGuestProviderRouteBinder, guestProviderModelIds } from '../../remote-agent/host/providerAccess.js';
+import { hostedProviderOffersModel } from '../guest-provider-route-store.js';
+import { bindHostedSessionProvider } from '../session-provider-store.js';
 import {
   buildCodexCustomProviderArgs,
   deriveCodexCustomProviderRoutes,
@@ -274,14 +400,818 @@ function activeMarker(): string | undefined {
 }
 
 describe('provider catalog realm reload', () => {
-  // Upgrade 2026-11-11, standard: real loader/view wiring must import only native
-  // Codex connections and keep their model membership under the canonical supplier.
-  // Regression: the picker was covered but explicit/lazy full-catalog reads used by
-  // scheduled admission dropped imported-only models and rejected the saved route.
-  it('projects imported model membership under OpenAI while retaining compatibility routes', async () => {
+  it.each([
+    { kind: 'openai', stage: 'account', picker: false },
+    { kind: 'openai', stage: 'models', picker: false },
+    { kind: 'openai', stage: 'account', picker: true },
+    { kind: 'openai', stage: 'models', picker: true },
+    { kind: 'anthropic', stage: 'account', picker: false },
+    { kind: 'anthropic', stage: 'models', picker: true },
+  ] as const)('returns snapshots while $kind $stage hangs (picker=$picker)', async ({ kind, stage, picker }) => {
     const previous = getActiveCatalog();
-    h.pool = { strategy: 'least', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
+    const previousOwner = h.owner;
+    h.owner = `g7-${kind}-${stage}-${picker}`;
+    const pool = { strategy: 'expiring' as const, accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    if (kind === 'openai') h.pool = pool;
+    else h.claudePool = pool;
+    const model = { id: 'g7-known', name: 'Known', contextWindow: 100_000, efforts: [], defaultEffort: null };
+    if (kind === 'openai') h.poolModels = [model];
+    else h.claudePoolModels = [model];
+    let release!: () => void;
+    const upstream = new Promise<void>(resolve => { release = resolve; });
+    h.poolRead.mockClear();
+    h.codexModelRefresh.mockClear();
+    h.claudeModelRefresh.mockClear();
+    if (stage === 'account') h.poolRead.mockImplementation(() => upstream);
+    const publish = async () => {
+      if (stage === 'models') await upstream;
+      const next = [{ ...model, id: 'g7-updated' }];
+      if (kind === 'openai') h.poolModels = next;
+      else h.claudePoolModels = next;
+    };
+    if (kind === 'openai') h.codexModelRefresh.mockImplementation(publish);
+    else h.claudeModelRefresh.mockImplementation(async () => { await publish(); return true; });
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    let completed = 0;
+    const reads = Array.from({ length: 65 }, () => service.listProviders({
+      allowSideEffects: false, waitForDiscovery: true,
+      ...(picker ? { picker: { scope: 'available' as const } } : {}),
+    }).then(rows => { completed++; return rows; }));
+    reads.push(service.listProviders({ allowSideEffects: true }).then(rows => { completed++; return rows; }));
+    try {
+      await vi.waitFor(() => expect(completed).toBe(66));
+      const rows = await Promise.all(reads);
+      const agent = kind === 'openai' ? 'codex' : 'claude-code';
+      expect(rows[0].find(p => p.id === kind)?.models[agent]?.map(m => m.id)).toContain(model.id);
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      const modelRefresh = kind === 'openai' ? h.codexModelRefresh : h.claudeModelRefresh;
+      if (stage === 'models') expect(modelRefresh).toHaveBeenCalledTimes(1);
+      await service.listProviders({ snapshotOnly: true, picker: { scope: 'available' } });
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      release();
+      await service.discoverProviders!();
+      expect((await service.listProviders()).find(p => p.id === kind)?.models[agent]?.[0].id).toBe('g7-updated');
+    } finally {
+      release();
+      await Promise.all(reads);
+      h.poolRead.mockReset().mockResolvedValue(undefined);
+      h.codexModelRefresh.mockReset().mockResolvedValue(undefined);
+      h.claudeModelRefresh.mockReset().mockResolvedValue(false);
+      h.pool = null;
+      h.claudePool = null;
+      h.poolModels = null;
+      h.claudePoolModels = null;
+      h.owner = previousOwner;
+      setActiveCatalog(previous);
+    }
+  });
+  it('backs off failed pool reads and retires old-owner discovery before its next phase', async () => {
+    const previousOwner = h.owner;
+    h.owner = 'g7-backoff';
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.poolRead.mockReset().mockRejectedValue(new Error('offline'));
+    h.codexModelRefresh.mockClear();
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    vi.useFakeTimers();
+    let release!: () => void;
+    try {
+      await service.listProviders();
+      await vi.advanceTimersByTimeAsync(0);
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await service.listProviders();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.poolRead).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(2);
+      h.owner = 'g7-pending-owner';
+      h.poolRead.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+      await service.listProviders();
+      expect(h.poolRead).toHaveBeenCalledTimes(3);
+      h.owner = 'g7-next-owner';
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.codexModelRefresh).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+      vi.useRealTimers();
+      h.poolRead.mockReset().mockResolvedValue(undefined);
+      h.pool = null;
+      h.owner = previousOwner;
+    }
+  });
+  it('keeps ordinary provider reads responsive while Claude discovery is pending', async () => {
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
+    let finish!: (value: boolean) => void;
+    const discovery = new Promise<boolean>(resolve => { finish = resolve; });
+    h.claudeModelRefresh.mockReturnValue(discovery);
+    let ordinaryDone = false;
+    let explicitDone = false;
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    const ordinary = service.listProviders({ allowSideEffects: false }).then(result => { ordinaryDone = true; return result; });
+    const explicit = service.discoverProviders!({ allowSideEffects: false }).then(() => { explicitDone = true; });
+    try {
+      await vi.waitFor(() => expect(ordinaryDone).toBe(true));
+      expect(h.claudeModelRefresh).toHaveBeenCalled();
+      expect(explicitDone).toBe(false);
+      const calls = h.claudeModelRefresh.mock.calls.length;
+      await service.listProviders({ snapshotOnly: true });
+      expect(h.claudeModelRefresh).toHaveBeenCalledTimes(calls);
+    } finally {
+      finish(false);
+      await Promise.all([ordinary, explicit]);
+      h.claudePool = null;
+      h.claudeModelRefresh.mockReset().mockResolvedValue(false);
+    }
+    expect(explicitDone).toBe(true);
+  });
+  it('uses pooled membership for hosted inference after remote admission', async () => {
+    const previous = getActiveCatalog();
+    const model = { id: 'pool-inference-only', name: 'Pool inference only', contextWindow: 100_000,
+      efforts: [], defaultEffort: null };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.poolModels = [model];
+    let allowed = true;
+    const binding = bindHostedSessionProvider('pool-inference', 'openai', () => allowed);
+    try {
+      setDiscoveredCodexModels([]);
+      const views = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ snapshotOnly: true });
+      expect(guestProviderModelIds(views, 'openai', 'codex')).toContain(model.id);
+      expect(hostedProviderOffersModel('pool-inference', 'openai', 'codex', model.id)).toBe(true);
+      expect(hostedProviderOffersModel('pool-inference', 'openai', 'codex', 'not-offered')).toBe(false);
+      allowed = false;
+      expect(hostedProviderOffersModel('pool-inference', 'openai', 'codex', model.id)).toBe(false);
+      allowed = true;
+      h.poolModels = [{ ...model, disabled: true }];
+      expect(hostedProviderOffersModel('pool-inference', 'openai', 'codex', model.id)).toBe(false);
+      h.poolModels = [];
+      expect(hostedProviderOffersModel('pool-inference', 'openai', 'codex', model.id)).toBe(false);
+    } finally {
+      binding.release();
+      h.pool = null;
+      h.poolModels = null;
+      setDiscoveredCodexModels([]);
+      setActiveCatalog(previous);
+    }
+  });
+  it.each(['healthy', 'origin-signed-out', 'bound-paused', 'builtin-signed-out', 'builtin-disconnected'] as const)(
+    'keeps a merged provider historical account model available only to full routing (%s)', async state => {
+    const previous = getActiveCatalog();
+    const builtin = state === 'builtin-signed-out' || state === 'builtin-disconnected';
+    const original = builtin ? 'openai' : 'openai-sub-a';
+    const target = 'openai-sub-b';
+    const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
+      id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
+    });
+    h.pool = { strategy: 'expiring', disconnected: state === 'builtin-disconnected',
+      accounts: [builtin ? 'default' : 'a1', 'a2', 'b', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
       legacyCodexAccounts: { 'legacy-imported': 'imported' } };
+    h.created = { ...(!builtin ? { [original]: { kind: 'openai' as const, name: 'A', account: 'a1' } } : {}),
+      [target]: { kind: 'openai', name: 'B', account: 'b' } };
+    h.placement = { ...(!builtin ? { 'openai:a1': target } : {}), 'openai:a2': target, 'openai:b': target, 'openai:imported': target };
+    h.poolModelsByProvider = { openai: [], [original]: builtin ? [] : [model('m1')], [target]: [model('m1'), model('m2'), model('m3')] };
+    h.boundPoolModelsByProvider = { [original]: builtin ? [model('m2')] : [model('m1'), model('m2')] };
+    h.boundAccountIdsByProvider = { [original]: ['a2', 'imported'] };
+    if (state === 'origin-signed-out' || builtin) h.poolConnectionByProvider[original] = { serving: false, bound: true };
+    if (state === 'bound-paused') for (const account of h.pool.accounts) {
+      if (account.id === 'a2' || account.id === 'imported') account.paused = true;
+    }
+    h.legacyLoggedIn.add('legacy-imported');
+    h.refreshed.add(original);
+    h.refreshed.add(target);
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      h.customProviderRead.mockResolvedValue([{ id: 'legacy-imported', name: 'Legacy',
+        auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+          baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'm-imported', name: 'Imported model' }],
+        } } }]);
+      await refreshCustomProvidersIntoCatalog();
+      const service = getDesktopProviderService({ allowSideEffects: false });
+      const selection = { agentKind: 'codex' as const, model: 'm2', providerId: original, effort: null, fastMode: false };
+      const routing = await service.listProviders({ catalog: getActiveCatalog(), snapshotOnly: true });
+      expect(resolveScheduledModelSelection(selection, routing)).toMatchObject({ providerId: original, model: 'm2' });
+      expect(resolveScheduledModelSelection({ ...selection, model: 'm-imported' }, routing))
+        .toMatchObject({ providerId: original, model: 'm-imported' });
+      expect(() => resolveScheduledModelSelection({ ...selection, model: 'm3' }, routing))
+        .toThrow('MODEL_SELECTION_UNAVAILABLE');
+      const selectable = await service.listProviders({ snapshotOnly: true });
+      expect(selectable.find(provider => provider.id === original)?.connected).toBe(state !== 'origin-signed-out' && !builtin);
+      expect(guestProviderModelIds(selectable, original, 'codex')).toEqual(builtin ? [] : ['m1']);
+    } finally {
+      h.pool = null;
+      h.created = {};
+      h.placement = {};
+      h.poolModelsByProvider = {};
+      h.boundPoolModelsByProvider = {};
+      h.boundAccountIdsByProvider = {};
+      h.poolConnectionByProvider = {};
+      h.legacyLoggedIn.delete('legacy-imported');
+      h.refreshed.clear();
+      setCustomProviders([]);
+      setActiveCatalog(previous);
+    }
+  });
+  it('keeps discovered models inside the created or legacy provider that owns the account', async () => {
+    const previous = getActiveCatalog();
+    const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
+      id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
+    });
+    h.pool = { strategy: 'expiring', accounts: ['a', 'b', 'legacy', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      legacyCodexAccounts: { 'legacy-target': 'imported' } };
+    h.created = {
+      'openai-sub-a': { kind: 'openai', name: 'Account A', account: 'a' },
+      'openai-sub-b': { kind: 'openai', name: 'Account B', account: 'b' },
+    };
+    h.placement = { 'openai:a': 'openai-sub-a', 'openai:b': 'openai-sub-b',
+      'openai:legacy': 'legacy-target', 'openai:imported': 'legacy-target' };
+    h.poolModelsByProvider = { openai: [], 'openai-sub-a': [model('model-a')],
+      'openai-sub-b': [model('model-b')], 'legacy-target': [model('model-legacy')] };
+    h.legacyLoggedIn.add('legacy-target');
+    const legacy: CustomProviderConfig = { id: 'legacy-target', name: 'Old OpenAI',
+      auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+        baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'legacy-native', name: 'Legacy model' }],
+      } } };
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      h.customProviderRead.mockResolvedValue([legacy]);
+      await refreshCustomProvidersIntoCatalog();
+      const views = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ snapshotOnly: true });
+      const models = (id: string) => views.find(provider => provider.id === id)?.models.codex?.map(model => model.id);
+      expect(models('openai')).toEqual([]);
+      expect(models('openai-sub-a')).toEqual(['model-a']);
+      expect(models('openai-sub-b')).toEqual(['model-b']);
+      expect(models('legacy-target')).toEqual(['legacy-native', 'model-legacy']);
+      h.retainedProviderId = legacy.id;
+      h.cachelessReadSucceeded = true;
+      h.retainedOpenAiModels = [model('retained-legacy')];
+      const local = await getDesktopProviderService({ allowSideEffects: false })
+        .listProviders({ snapshotOnly: true, includeSubscriptionDisplayModels: true });
+      const row = local.find(provider => provider.id === legacy.id);
+      expect(row?.subscriptionDisplayModels?.codex?.map(entry => entry.id)).toContain('retained-legacy');
+      expect(row?.subscriptionModelsConfirmedAt).toBe(123);
+      expect(row?.subscriptionReadUnavailable).toBeUndefined();
+      expect(row?.models.codex?.map(entry => entry.id)).toEqual(['legacy-native', 'model-legacy']);
+      for (const state of ['signed-out', 'paused']) {
+        const imported = h.pool.accounts.find(account => account.id === 'imported')!;
+        if (state === 'signed-out') h.legacyLoggedIn.delete('legacy-target');
+        else imported.paused = true;
+        const selectable = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ snapshotOnly: true });
+        expect(selectable.find(provider => provider.id === 'legacy-target')?.models.codex?.map(model => model.id))
+          .toEqual(['model-legacy']);
+        const routing = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ snapshotOnly: true, getCatalog: getActiveCatalog });
+        expect(routing.find(provider => provider.id === 'legacy-target')?.models.codex?.map(model => model.id))
+          .toEqual(['legacy-native', 'model-legacy']);
+        h.legacyLoggedIn.add('legacy-target');
+        imported.paused = false;
+      }
+      h.placement['openai:imported'] = 'openai-sub-b';
+      const moved = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ snapshotOnly: true });
+      expect(moved.find(provider => provider.id === 'legacy-target')?.models.codex?.map(model => model.id))
+        .toEqual(['model-legacy']);
+      expect(moved.find(provider => provider.id === 'openai-sub-b')?.models.codex?.map(model => model.id))
+        .toEqual(['model-b', 'legacy-native']);
+      h.placement['openai:legacy'] = 'openai-sub-b';
+      const merged = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ snapshotOnly: true });
+      expect(merged.find(provider => provider.id === 'legacy-target')).toMatchObject({
+        subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai-sub-b',
+      });
+    } finally {
+      h.pool = null;
+      h.created = {};
+      h.placement = {};
+      h.poolModelsByProvider = {};
+      h.retainedProviderId = 'openai';
+      h.cachelessReadSucceeded = false;
+      h.retainedOpenAiModels = null;
+      h.legacyLoggedIn.delete('legacy-target');
+      setCustomProviders([]);
+      setActiveCatalog(previous);
+    }
+  });
+  it('refreshes legacy target pools and uses their aggregate connection state', async () => {
+    const previous = getActiveCatalog();
+    h.pool = { strategy: 'expiring', accounts: ['imported', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      legacyCodexAccounts: { 'legacy-target': 'imported' } };
+    h.placement = { 'openai:imported': 'legacy-target', 'openai:second': 'legacy-target' };
+    const legacy: CustomProviderConfig = { id: 'legacy-target', name: 'Old OpenAI',
+      auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+        baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'gpt-fixture', name: 'Fixture model' }],
+      } } };
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      h.customProviderRead.mockResolvedValue([legacy]);
+      await refreshCustomProvidersIntoCatalog();
+      const service = getDesktopProviderService({ allowSideEffects: false });
+      const target = async (snapshotOnly: boolean) =>
+        (await service.listProviders({ snapshotOnly })).find(provider => provider.id === legacy.id);
+      expect((await target(true))?.connected).toBe(false);
+      expect((await target(false))?.connected).toBe(true);
+      expect(h.refreshed.has(legacy.id)).toBe(true);
+    } finally {
+      h.pool = null;
+      h.placement = {};
+      h.refreshed.clear();
+      setCustomProviders([]);
+      setActiveCatalog(previous);
+    }
+  });
+
+  it.each(['owner-reset', 'read-failure'] as const)('clears created subscription providers on %s', async reason => {
+    const previous = getActiveCatalog();
+    setSubscriptionPoolProviders([{ id: 'owner-a-sub', kind: 'openai', name: 'Owner A account' }]);
+    expect(getActiveCatalog().providers.some(provider => provider.id === 'owner-a-sub')).toBe(true);
+    try {
+      if (reason === 'owner-reset') setCustomProviders([]);
+      else {
+        h.customProviderRead.mockRejectedValueOnce(new Error('Owner B database unavailable'));
+        await refreshCustomProvidersIntoCatalog();
+      }
+      expect(getActiveCatalog().providers.some(provider => provider.id === 'owner-a-sub')).toBe(false);
+    } finally {
+      setSubscriptionPoolProviders([]);
+      setActiveCatalog(previous);
+    }
+  });
+  it.each([false, true])('keeps retained models out of routing when a sibling is healthy=%s', async siblingHealthy => {
+    const previous = getActiveCatalog();
+    const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
+    const retained = { id: 'gpt-retained', name: 'Retained', contextWindow: 128_000, efforts: [], defaultEffort: null };
+    const healthy = { ...retained, id: 'gpt-healthy' };
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    h.retainedOpenAiModels = [retained];
+    h.openAiSiblingHealthy = siblingHealthy;
+    h.poolModels = [healthy];
+    const route = { model: healthy.id, providerId: siblingHealthy ? 'openai' : 'healthy' };
+    try {
+      setActiveCatalog({
+        ...BUNDLED_CATALOG,
+        providers: [openai, ...siblingHealthy ? [] : [{ ...openai, id: 'healthy', auth: { method: 'none' as const },
+          models: { codex: [healthy] } }]],
+      });
+      const service = getDesktopProviderService({ allowSideEffects: false });
+      const local = await service.listProviders({ includeSubscriptionDisplayModels: true });
+      expect(local.find(provider => provider.id === 'openai')).toMatchObject({
+        connected: siblingHealthy,
+        models: { codex: siblingHealthy ? [expect.objectContaining({ id: healthy.id })] : [] },
+        subscriptionDisplayModels: { codex: expect.arrayContaining([expect.objectContaining({ id: retained.id })]) },
+      });
+      expect(calibrateDraftModel({
+        providers: local, model: retained.id, agent: 'codex', chosenByUser: false, providersLoading: false,
+      })).toEqual(route);
+
+      if (siblingHealthy) {
+        h.cachelessReadSucceeded = true;
+        const views = await service.listProviders({ includeSubscriptionDisplayModels: true });
+        const view = views.find(provider => provider.id === 'openai');
+        expect(view?.subscriptionReadUnavailable).toBeUndefined();
+        expect(view?.subscriptionModelsConfirmedAt).toBe(123);
+        expect(view?.subscriptionDisplayModels?.codex).toEqual(expect.arrayContaining([expect.objectContaining({ id: retained.id })]));
+      }
+      for (const options of [{}, { picker: { scope: 'available' as const } }]) {
+        const remote = await service.listProviders(options);
+        expect(remote.find(provider => provider.id === 'openai')?.subscriptionDisplayModels).toBeUndefined();
+        expect(resolveAutomaticImSettings(IM_DEFAULT_SETTINGS, remote, { agentKind: 'codex' })?.agents.codex)
+          .toMatchObject(route);
+      }
+    } finally {
+      h.cachelessReadSucceeded = false;
+      h.retainedOpenAiModels = null;
+      h.openAiSiblingHealthy = false;
+      h.poolModels = null;
+      h.pool = null;
+      h.refreshed.clear();
+      setActiveCatalog(previous);
+    }
+  });
+
+  it('reads created subscription providers with the built-in one when listing providers', async () => {
+    const previous = getActiveCatalog();
+    const providerId = 'openai-sub-fixture';
+    const modelId = `${providerId}/gpt-image-2`;
+    const registry = new ImageChannelRegistry();
+    let readyProvider = 'openai';
+    setCodexImageAuthBinding({
+      hasPoolImageAuth: id => id === readyProvider,
+      getAuth: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
+    registry.register(providerId, createAccountCodexImageChannel(
+      providerId, () => getActiveCatalog().providers.find(provider => provider.id === providerId), {},
+    ));
+    const readyModels = vi.spyOn(providerMediaRuntime, 'listReadyProviderMediaModels').mockImplementation(() =>
+      registry.isProviderReady(providerId, modelId) ? [{
+        providerId, id: modelId, name: 'GPT Image Gen', mode: 'image_generation',
+        modalities: { input: ['text', 'image'], output: ['image'] },
+      }] : []);
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
+    h.created = { 'openai-sub-fixture': { kind: 'openai', name: 'OpenAI · second', account: 'second' } };
+    h.poolModelsByProvider = { 'openai-sub-fixture': [{
+      id: 'gpt-fixture', name: 'Fixture', contextWindow: 100_000, efforts: [], defaultEffort: null,
+    }] };
+    try {
+      const catalog = structuredClone(BUNDLED_CATALOG);
+      catalog.providers.find(provider => provider.id === 'openai')!.imageDefaults = {
+        standard: 'openai/gpt-image-2',
+      };
+      setActiveCatalog(catalog);
+      h.customProviderRead.mockResolvedValue([]);
+      await refreshCustomProvidersIntoCatalog();
+      const service = getDesktopProviderService({ allowSideEffects: false });
+      const created = async (snapshotOnly: boolean) =>
+        (await service.listProviders({ allowSideEffects: true, snapshotOnly })).find(provider => provider.id === 'openai-sub-fixture');
+      expect((await created(true))?.connected).toBe(false);
+      activeCatalogForHostParity.setOpenAiImagesApiKeyConfigured(true);
+      expect(await created(false)).toMatchObject({
+        connected: true,
+        models: expect.objectContaining({ codex: expect.arrayContaining([expect.objectContaining({ id: 'gpt-fixture' })]) }),
+        imageModels: [{ id: modelId, name: 'GPT Image Gen' }],
+        availableMediaModelIds: [],
+      });
+      expect(getActiveCatalog().providers.find(provider => provider.id === providerId)?.imageDefaults)
+        .toEqual({ standard: modelId });
+      readyProvider = providerId;
+      expect(await created(false)).toMatchObject({
+        imageModels: [{ id: modelId, name: 'GPT Image Gen' }],
+        availableMediaModelIds: [modelId],
+      });
+    } finally {
+      readyModels.mockRestore();
+      setCodexImageAuthBinding(null);
+      activeCatalogForHostParity.setOpenAiImagesApiKeyConfigured(false);
+      h.poolModelsByProvider = {};
+      h.pool = null;
+      h.created = {};
+      h.refreshed.clear();
+      setActiveCatalog(previous);
+    }
+  });
+  it('keeps healthy pooled membership at guest and Pi startup after default auth invalidation', async () => {
+    const previous = getActiveCatalog();
+    const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
+      id, name: id, contextWindow: 272_000, efforts: [], defaultEffort: null,
+    });
+    h.pool = { strategy: 'expiring', accounts: ['default', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })) };
+    h.poolModels = [model('healthy-model')];
+    try {
+      setDiscoveredCodexModels([model('default-only')]);
+      await refreshDiscoveredCodexModels(false);
+      const service = getDesktopProviderService({ allowSideEffects: false });
+      for (const options of [{}, { catalog: getActiveCatalog() }, { getCatalog: getActiveCatalog }]) {
+        const views = await service.listProviders({ ...options, snapshotOnly: true });
+        expect(guestProviderModelIds(views, 'openai', 'codex')).toContain('healthy-model');
+        expect(guestProviderModelIds(views, 'openai', 'codex')).not.toContain('default-only');
+      }
+      h.customProviderRead.mockResolvedValue([]);
+      for (const purpose of ['startup', 'live-refresh', 'preview'] as const) {
+        const native = await resolvePiNativeProviders({ workingDir: process.cwd(),
+          providerId: 'openai', model: 'chatgpt/healthy-model', purpose });
+        expect(native.providers.find(p => p.sourceProviderId === 'openai')).toMatchObject({
+          id: 'openai-codex', baseUrl: 'http://127.0.0.1:18765',
+          modelIdAliases: { 'healthy-model': 'chatgpt/healthy-model' },
+          models: expect.arrayContaining([expect.objectContaining({ id: 'chatgpt/healthy-model', wireId: 'healthy-model' })]),
+        });
+      }
+      setSubscriptionPoolProviders([{ id: 'openai-secondary', kind: 'openai', name: 'Second pool' }]);
+      h.poolModelsByProvider = { 'openai-secondary': [model('secondary-only')] };
+      const named = await resolvePiNativeProviders({ workingDir: process.cwd(),
+        providerId: 'openai-secondary', model: 'chatgpt/secondary-only' });
+      expect(named.providers.find(p => p.sourceProviderId === 'openai-secondary')?.models.map(m => m.wireId))
+        .toContain('secondary-only');
+      expect(named.providers.find(p => p.sourceProviderId === 'openai-secondary')?.models.map(m => m.wireId))
+        .not.toContain('healthy-model');
+      expect(named.providers.find(p => p.sourceProviderId === 'openai')?.models.map(m => m.wireId))
+        .not.toContain('secondary-only');
+      h.poolModels = ['healthy-model', 'unshared-model', 'disabled-model', 'other-group-model'].map(model);
+      h.disabledModels = { 'openai:disabled-model': true };
+      const binder = createGuestProviderRouteBinder({
+        readProviders: () => service.listProviders({ snapshotOnly: true }),
+        guestAccess: () => ({ providerId: 'openai', memberId: 'member' }),
+        ownerAllowed: () => true, providerAllowed: () => true,
+        modelAccess: {
+          allows: (_provider, id) => id !== 'unshared-model',
+          read: () => ({ models: ['healthy-model', 'disabled-model', 'other-group-model'], providerModels: null }),
+        },
+      });
+      const route = await binder({ kind: 'codex', hostSessionId: 'pool-guest', sessionId: 'pool-task', providerId: 'openai',
+        controller: providerShareGuestPeer('share', 'member', 'device'), isCurrent: () => true,
+        relayModelAccess: { models: ['healthy-model', 'unshared-model', 'disabled-model'], allows: async () => true } });
+      try { expect(route?.modelIds).toEqual(['healthy-model']); }
+      finally { route?.release(); }
+      h.poolModels = [model('recovered-default'), model('healthy-model')];
+      expect(getDesktopSelectableCatalog().providers.find(p => p.id === 'openai')?.models.codex?.map(m => m.id))
+        .toEqual(['recovered-default', 'healthy-model']);
+      h.poolModels = [model('healthy-model'), model('gpt-history[1m]')];
+      expect(guestProviderModelIds(await service.listProviders({ snapshotOnly: true }), 'openai', 'codex'))
+        .toEqual(['healthy-model']);
+      expect(guestProviderModelIds(await service.listProviders({ snapshotOnly: true, getCatalog: getActiveCatalog }), 'openai', 'codex'))
+        .toEqual(['healthy-model', 'gpt-history[1m]']);
+      h.poolModels = [];
+      expect(guestProviderModelIds(await service.listProviders({ snapshotOnly: true }), 'openai', 'codex')).toEqual([]);
+      expect((await resolvePiNativeProviders({ workingDir: process.cwd(), providerId: 'openai',
+        model: 'chatgpt/healthy-model' })).providers.find(p => p.sourceProviderId === 'openai')?.models
+        .some(m => m.id === 'chatgpt/healthy-model') ?? false).toBe(false);
+    } finally {
+      h.pool = null;
+      h.poolModels = null;
+      h.poolModelsByProvider = {};
+      setSubscriptionPoolProviders([]);
+      h.disabledModels = {};
+      setDiscoveredCodexModels([]);
+      setActiveCatalog(previous);
+    }
+  });
+  it('filters legacy context profiles after imported pool projection in both desktop and Host', () => {
+    const input = structuredClone(getActiveCatalog());
+    const openai = input.providers.find(provider => provider.id === 'openai')!;
+    const model = (id: string) => ({ id, name: id, contextWindow: 100_000, efforts: [], defaultEffort: null });
+    openai.models.codex = [model('base-fixture')];
+    input.providers.push({ ...openai, id: 'legacy-order-fixture',
+      auth: { method: 'apiKey', native: 'codex' },
+      models: { codex: [model('gpt-order[1m]'), model('imported-order-fixture')] },
+    });
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
+      legacyCodexAccounts: { 'legacy-order-fixture': 'imported' } };
+    h.poolModels = null;
+    h.legacyLoggedIn.add('legacy-order-fixture');
+    const read = vi.spyOn(activeCatalogForHostParity, 'getActiveCatalog').mockReturnValue(input);
+    try {
+      const host = createHostModelContext({ readGatewayKey: () => null, hasCodexOAuthLogin: () => false,
+        codexAccountState: id => ({ authenticated: h.legacyLoggedIn.has(id) }) });
+      const ids = (catalog: typeof input) => catalog.providers.find(provider => provider.id === 'openai')!.models.codex!.map(m => m.id);
+      expect(ids(getDesktopSelectableCatalog())).toEqual(['base-fixture', 'imported-order-fixture']);
+      expect(ids(host.getSelectableCatalog())).toEqual(ids(getDesktopSelectableCatalog()));
+      expect(input.providers.at(-1)!.models.codex!.map(m => m.id)).toContain('gpt-order[1m]');
+    } finally {
+      read.mockRestore();
+      h.pool = null;
+      h.legacyLoggedIn.clear();
+    }
+  });
+
+  it.each([false, true])('projects placed, merged, lent and paused accounts with routing=%s', (routing) => {
+    const input = structuredClone(getActiveCatalog());
+    const openai = input.providers.find(provider => provider.id === 'openai')!;
+    const model = (id: string) => ({ id, name: id, contextWindow: 100_000, efforts: [], defaultEffort: null });
+    openai.models = { codex: [model('base')] };
+    const imported = (id: string, modelId: string) => ({ ...openai, id,
+      auth: { method: 'apiKey' as const, native: 'codex' as const }, models: { codex: [model(modelId)] } });
+    input.providers = [openai, { ...openai, id: 'openai-created', subscriptionPool: 'openai', models: { codex: [model('created-base')] } },
+      { ...openai, id: 'borrower', models: { codex: [model('borrower-base')] } },
+      imported('legacy-merged', 'merged-only'), imported('legacy-lent', 'lent-only'), imported('legacy-paused', 'paused-only')];
+    h.pool = { strategy: 'expiring', accounts: ['merged', 'lent', 'paused'].map(id => ({ id, paused: id === 'paused', limit: 4, weight: 1 })),
+      legacyCodexAccounts: { 'legacy-merged': 'merged', 'legacy-lent': 'lent', 'legacy-paused': 'paused' } };
+    h.placement = { 'openai:merged': 'openai-created', 'openai:lent': 'borrower', 'openai:paused': 'borrower' };
+    h.created = { 'openai-created': { kind: 'openai', name: 'Created', account: 'merged' } };
+    h.boundAccountIdsByProvider = { 'openai-created': ['paused'] };
+    h.legacyLoggedIn = new Set(['legacy-merged', 'legacy-lent', 'legacy-paused']);
+    const read = vi.spyOn(activeCatalogForHostParity, 'getActiveCatalog').mockReturnValue(input);
+    const ids = (catalog: Catalog, id: string) => catalog.providers.find(p => p.id === id)!.models.codex!.map(m => m.id);
+    try {
+      const host = createHostModelContext({ readGatewayKey: () => null, hasCodexOAuthLogin: () => false,
+        codexAccountState: id => ({ authenticated: h.legacyLoggedIn.has(id) }) });
+      const ports = {
+        readPool: () => h.pool,
+        codexAccountState: (id: string) => ({ authenticated: h.legacyLoggedIn.has(id) }),
+        readSubscriptionPoolCodexModels: () => null,
+        readSubscriptionPoolClaudeModels: () => null,
+        getActiveCatalogWithClaudeModels: activeCatalogForHostParity.getActiveCatalogWithClaudeModels,
+        getActiveCatalogWithCodexModels: activeCatalogForHostParity.getActiveCatalogWithCodexModels,
+        accountProviderId: (_kind: string, id: string) => h.placement[`openai:${id}`] ?? 'openai',
+        readMergedProviderAccount: (id: string) => h.pool?.legacyCodexAccounts?.[id],
+        readProviderBoundAccountIds: (_kind: string, id: string) => new Set(h.boundAccountIdsByProvider[id] ?? []),
+      } satisfies Parameters<typeof projectSubscriptionPoolCatalog>[1];
+      const projected = projectSubscriptionPoolCatalog(input, ports, routing);
+      expect(ids(projected, 'openai-created')).toEqual(routing ? ['created-base', 'merged-only', 'paused-only'] : ['created-base', 'merged-only']);
+      expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
+      expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
+      expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
+      expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
+    } finally {
+      read.mockRestore(); h.pool = null; h.placement = {}; h.created = {};
+      h.boundAccountIdsByProvider = {}; h.legacyLoggedIn.clear();
+    }
+  });
+
+  it.each([false, true])('keeps the explicit Desktop-discovery / Host-null difference with routing=%s', async routing => {
+    const previous = getActiveCatalog();
+    const input = structuredClone(previous);
+    const openai = input.providers.find(p => p.id === 'openai')!;
+    openai.models.codex = [{ id: 'host-snapshot', name: 'Host snapshot', contextWindow: 100_000, efforts: [], defaultEffort: null }];
+    input.providers.push({ ...openai, id: 'openai-discovery-created', subscriptionPool: 'openai', models: { codex: [{ id: 'created-snapshot', name: 'Created snapshot', contextWindow: 100_000, efforts: [], defaultEffort: null }] } });
+    h.created = { 'openai-discovery-created': { kind: 'openai', name: 'Created discovery', account: 'fixture' } };
+    h.poolConnectionByProvider = { 'openai-discovery-created': { serving: true, bound: true } };
+    const read = vi.spyOn(activeCatalogForHostParity, 'getActiveCatalog').mockReturnValue(input);
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'fixture', paused: false, limit: 4, weight: 1 }] };
+    h.poolModels = [{ id: 'pool-discovered', name: 'Pool discovered', contextWindow: 100_000, efforts: [], defaultEffort: null }];
+    try {
+      const host = createHostModelContext({ readGatewayKey: () => null, hasCodexOAuthLogin: () => false,
+        codexAccountState: () => ({ authenticated: false }) });
+      const hostIds = host.getSelectableCatalog().providers.find(p => p.id === 'openai')!.models.codex!.map(m => m.id);
+      const desktop = routing ? getDesktopProviderService({ allowSideEffects: false }).listProviders({ catalog: input, snapshotOnly: true }) : null;
+      expect(getDesktopSelectableCatalog().providers.find(p => p.id === 'openai')!.models.codex!.map(m => m.id)).toEqual(['pool-discovered']);
+      expect(hostIds).toEqual(['host-snapshot']);
+      expect(host.getSelectableCatalog().providers.find(p => p.id === 'openai-discovery-created')!.models.codex!.map(m => m.id)).toEqual(['created-snapshot']);
+      expect(getDesktopSelectableCatalog().providers.find(p => p.id === 'openai-discovery-created')!.models.codex!.map(m => m.id)).toEqual(['pool-discovered']);
+      if (desktop) {
+        const views = await desktop;
+        expect(guestProviderModelIds(views, 'openai', 'codex')).toEqual(['pool-discovered']);
+        expect(guestProviderModelIds(views, 'openai-discovery-created', 'codex')).toEqual(['pool-discovered']);
+      }
+    } finally { read.mockRestore(); h.poolModels = null; h.pool = null; h.created = {}; h.poolConnectionByProvider = {}; }
+  });
+
+  it('publishes the same placement file through Desktop and Host and preserves unreadable bytes', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-placement-parity-'));
+    const previousOwner = h.owner;
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    const file = path.join(root, h.owner, 'subscription-account-placement.json');
+    const config = createHostProviderConfig({ profileDir: root, ownerId: h.owner, openExternal: async () => {},
+      credentials: { decrypt: () => { throw Error('no credential IO'); }, read: () => null, write: () => { throw Error('no credential IO'); }, remove: () => {} } });
+    const publish = vi.spyOn(activeCatalogForHostParity, 'setSubscriptionPoolProviders');
+    try {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      const contents = JSON.stringify({ accounts: {}, providers: { 'openai-sub-1234abcd': { kind: 'openai', name: 'Fixture', account: 'cindy-123456789abc-12345678-1234-1234-1234-123456789abc' } }, strategies: {} });
+      await fsp.writeFile(file, contents);
+      h.customProviderRead.mockResolvedValue([]);
+      await refreshCustomProvidersIntoCatalog();
+      expect(publish).toHaveBeenLastCalledWith([{ id: 'openai-sub-1234abcd', kind: 'openai', name: 'Fixture' }]);
+      const desktopArgs = publish.mock.lastCall;
+      await config.list();
+      expect(publish.mock.lastCall).toEqual(desktopArgs);
+      expect(getActiveCatalog().providers.some(p => p.id === 'openai-sub-1234abcd')).toBe(true);
+      await fsp.writeFile(file, '{unreadable-placement');
+      publish.mockClear();
+      await refreshCustomProvidersIntoCatalog(); await config.list();
+      expect(publish).not.toHaveBeenCalled();
+      expect(getActiveCatalog().providers.some(p => p.id === 'openai-sub-1234abcd')).toBe(true);
+      expect(await fsp.readFile(file, 'utf8')).toBe('{unreadable-placement');
+      expect(readCreatedSubscriptionProviders()).toEqual({});
+      await fsp.writeFile(file, contents.replace('Fixture', 'Renamed'));
+      publish.mockClear();
+      await refreshCustomProvidersIntoCatalog(); await config.list();
+      const renamed = [[{ id: 'openai-sub-1234abcd', kind: 'openai', name: 'Renamed' }]];
+      expect(publish.mock.calls).toEqual([renamed, renamed]);
+      expect(getActiveCatalog().providers.find(p => p.id === 'openai-sub-1234abcd')?.name).toBe('Renamed');
+    } finally {
+      publish.mockRestore(); await config.close(); setCustomProviders([]);
+      h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false; h.customProviderRead.mockReset();
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds cached remote account membership to one minute after an external replacement', async () => {
+    let at = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => at);
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-placement-auth-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    const provider = 'openai-sub-1234abcd';
+    const file = path.join(root, h.owner, 'subscription-account-placement.json');
+    const image = (target: string) => JSON.stringify({ accounts: { 'openai:default': target },
+      providers: { [provider]: { kind: 'openai', name: 'Fixture', account: 'default' } } });
+    try {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await fsp.writeFile(file, image('openai'));
+      expect(remoteAccessProviderId(provider)).toBe('openai');
+      await fsp.writeFile(`${file}.replacement`, image(provider));
+      await fsp.rename(`${file}.replacement`, file);
+      expect(accountProviderId('openai', 'default')).toBe('openai');
+      expect(remoteAccessProviderId(provider)).toBe('openai');
+      at += 59_999;
+      expect(remoteAccessProviderId(provider)).toBe('openai');
+      at++;
+      expect(remoteAccessProviderId(provider)).toBe(provider);
+      expect(accountProviderId('openai', 'default')).toBe(provider);
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      clock.mockRestore();
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['valid-empty', 'missing', 'cold-and-new-owner'] as const)('publishes %s placement consistently in both launchers', async state => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-placement-states-'));
+    const previousOwner = h.owner;
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    const file = () => path.join(root, h.owner, 'subscription-account-placement.json');
+    const contents = JSON.stringify({ providers: { 'openai-sub-1234abcd': { kind: 'openai', name: 'Fixture',
+      account: 'cindy-123456789abc-12345678-1234-1234-1234-123456789abc' } } });
+    const createConfig = () => createHostProviderConfig({ profileDir: root, ownerId: h.owner, openExternal: async () => {},
+      credentials: { decrypt: () => { throw Error('no credential IO'); }, read: () => null, write: () => { throw Error('no credential IO'); }, remove: () => {} } });
+    let config = createConfig();
+    const exists = () => getActiveCatalog().providers.some(p => p.id === 'openai-sub-1234abcd');
+    try {
+      h.customProviderRead.mockResolvedValue([]);
+      await fsp.mkdir(path.dirname(file()), { recursive: true });
+      if (state === 'cold-and-new-owner') {
+        setCustomProviders([]);
+        await fsp.writeFile(file(), '{cold-damage');
+        await refreshCustomProvidersIntoCatalog(); await config.list();
+        expect(exists()).toBe(false);
+        await fsp.writeFile(file(), contents);
+        await refreshCustomProvidersIntoCatalog(); await config.list();
+        expect(exists()).toBe(true);
+        await config.close();
+        h.owner = randomUUID(); setCustomProviders([]); config = createConfig();
+        await fsp.mkdir(path.dirname(file()), { recursive: true }); await fsp.writeFile(file(), '{new-owner-damage');
+        await refreshCustomProvidersIntoCatalog(); await config.list();
+        expect(exists()).toBe(false);
+        expect(await fsp.readFile(file(), 'utf8')).toBe('{new-owner-damage');
+      } else {
+        for (const launcher of ['desktop', 'host']) {
+          await fsp.writeFile(file(), contents);
+          await (launcher === 'desktop' ? refreshCustomProvidersIntoCatalog() : config.list());
+          expect(exists()).toBe(true);
+          if (state === 'missing') await fsp.unlink(file()); else await fsp.writeFile(file(), '{}');
+          await (launcher === 'desktop' ? refreshCustomProvidersIntoCatalog() : config.list());
+          expect(exists()).toBe(false);
+        }
+      }
+    } finally {
+      await config.close(); setCustomProviders([]); h.profileRoot = null; h.owner = previousOwner;
+      h.actualPlacement = false; h.customProviderRead.mockReset(); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an old pooled account in its built-in provider on catalog refresh', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-pooled-account-restore-'));
+    const previous = getActiveCatalog();
+    const previousOwner = h.owner;
+    const accountId = 'cindy-123456789abc-12345678-1234-1234-1234-123456789abc';
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: ['default', accountId].map(id => ({ id, paused: false, limit: 4, weight: 1 })) };
+    h.customProviderRead.mockResolvedValue([]);
+    h.copyAccountOverrides.mockClear();
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      for (let refresh = 0; refresh < 2; refresh++) {
+        await refreshCustomProvidersIntoCatalog();
+        expect(getActiveCatalog().providers.filter(p => p.id.startsWith('openai-sub-'))).toEqual([]);
+      }
+      expect(h.copyAccountOverrides).not.toHaveBeenCalled();
+      await expect(fsp.access(path.join(root, h.owner, 'subscription-account-placement.json'))).rejects.toThrow();
+    } finally {
+      setCustomProviders([]); setActiveCatalog(previous);
+      h.pool = null; h.profileRoot = null; h.owner = previousOwner;
+      h.actualPlacement = false; h.customProviderRead.mockReset();
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the published list in both launchers when the placement read port throws', async () => {
+    const config = createHostProviderConfig({ profileDir: os.tmpdir(), ownerId: h.owner, openExternal: async () => {},
+      credentials: { decrypt: () => '', read: () => null, write: () => {}, remove: () => {} } });
+    setSubscriptionPoolProviders([{ id: 'openai-current', kind: 'openai', name: 'Current' }]);
+    const publish = vi.spyOn(activeCatalogForHostParity, 'setSubscriptionPoolProviders');
+    try {
+      h.customProviderRead.mockResolvedValue([]);
+      h.placementError = Error('placement reader threw');
+      await refreshCustomProvidersIntoCatalog(); await config.list();
+      expect(publish).not.toHaveBeenCalled();
+      expect(getActiveCatalog().providers.some(p => p.id === 'openai-current')).toBe(true);
+      expect(h.warn).toHaveBeenCalledWith('publishing subscription providers failed', { err: 'Error: placement reader threw' });
+    } finally { publish.mockRestore(); h.placementError = null; await config.close(); setCustomProviders([]); h.customProviderRead.mockReset(); }
+  });
+
+  it.each(['owner', 'generation', 'failure'] as const)('does not publish a stale or failed %s read in either launcher', async reason => {
+    const previousOwner = h.owner;
+    const config = createHostProviderConfig({ profileDir: os.tmpdir(), ownerId: h.owner, openExternal: async () => {},
+      credentials: { decrypt: () => '', read: () => null, write: () => {}, remove: () => {} } });
+    const publish = vi.spyOn(activeCatalogForHostParity, 'setSubscriptionPoolProviders');
+    try {
+      for (const launcher of ['desktop', 'host']) {
+        h.created = { 'openai-current': { kind: 'openai', name: 'Current', account: 'current' } };
+        setSubscriptionPoolProviders([{ id: 'openai-current', kind: 'openai', name: 'Current' }]);
+        let resolve!: (configs: CustomProviderConfig[]) => void;
+        let reject!: (error: Error) => void;
+        h.customProviderRead.mockReset().mockReturnValueOnce(new Promise<CustomProviderConfig[]>((yes, no) => { resolve = yes; reject = no; }));
+        publish.mockClear();
+        const pending = launcher === 'desktop' ? refreshCustomProvidersIntoCatalog() : config.list();
+        if (reason === 'owner') h.owner = previousOwner + '-stale';
+        if (reason === 'generation') {
+          h.customProviderRead.mockResolvedValueOnce([]);
+          await (launcher === 'desktop' ? refreshCustomProvidersIntoCatalog() : config.list());
+          publish.mockClear();
+        }
+        if (reason === 'failure') reject(Error('fixture DB failure')); else resolve([]);
+        if (launcher === 'host' && reason !== 'generation') await expect(pending).rejects.toThrow(reason === 'owner' ? 'PROVIDER_OWNER_CHANGED' : 'fixture DB failure');
+        else await pending;
+        expect(publish).not.toHaveBeenCalled();
+        expect(getActiveCatalog().providers.some(p => p.id === 'openai-current')).toBe(reason !== 'failure');
+        h.owner = previousOwner;
+      }
+    } finally { publish.mockRestore(); await config.close(); h.owner = previousOwner; h.created = {}; setCustomProviders([]); h.customProviderRead.mockReset(); }
+  });
+
+  it('projects merged model membership under OpenAI while retaining compatibility routes', async () => {
+    const previous = getActiveCatalog();
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
+      legacyCodexAccounts: { 'legacy-imported': 'imported' } };
+    h.placement = { 'openai:imported': 'openai' };
     h.legacyLoggedIn.add('legacy-imported');
     const legacy: CustomProviderConfig = { id: 'legacy-imported', name: 'Old OpenAI',
       auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
@@ -293,9 +1223,9 @@ describe('provider catalog realm reload', () => {
     try {
       setActiveCatalog(BUNDLED_CATALOG);
       h.customProviderRead.mockResolvedValue([legacy, api]);
-      h.migrateLegacy.mockClear();
+      h.restoreLegacy.mockClear();
       await refreshCustomProvidersIntoCatalog();
-      expect(h.migrateLegacy.mock.calls[0][0]).toEqual([{ providerId: 'legacy-imported', paused: false }]);
+      expect(h.restoreLegacy.mock.calls[0][0]).toEqual(new Set(['legacy-imported']));
       const catalog = getDesktopSelectableCatalog();
       expect(catalog.providers.find(provider => provider.id === 'openai')?.models.codex?.some(model => model.id === 'gpt-migration-fixture')).toBe(true);
       expect(catalog.providers.some(provider => provider.id === 'legacy-imported')).toBe(true);
@@ -315,7 +1245,6 @@ describe('provider catalog realm reload', () => {
         expect(() => resolveScheduledModelSelection({ ...selection, model: 'api-fixture' }, views))
           .toThrow('MODEL_SELECTION_UNAVAILABLE');
       }
-      // Projection must not mutate the raw catalog or retain membership after pause/sign-out.
       expect(getActiveCatalog().providers.find(provider => provider.id === 'openai')?.models.codex?.some(model => model.id === selection.model)).not.toBe(true);
       for (const unavailable of ['paused', 'signed-out', 'disconnected'] as const) {
         h.pool.accounts[0].paused = unavailable === 'paused';
@@ -327,16 +1256,109 @@ describe('provider catalog realm reload', () => {
           expect(() => resolveScheduledModelSelection(selection, views)).toThrow('MODEL_SELECTION_UNAVAILABLE');
         }
       }
+      h.pool.accounts[0].paused = false;
+      h.pool.disconnected = false;
+      h.legacyLoggedIn.add('legacy-imported');
+      h.placement = { 'openai:imported': 'legacy-imported' };
+      expect(getDesktopSelectableCatalog().providers.find(provider => provider.id === 'openai')?.models.codex?.some(model => model.id === selection.model)).not.toBe(true);
+      for (const views of await readRoutes()) {
+        const restored = views.find(view => view.id === 'legacy-imported');
+        expect(restored).toBeDefined();
+        expect(restored?.subscriptionPoolAlias).toBeUndefined();
+        expect(() => resolveScheduledModelSelection(selection, views)).toThrow('MODEL_SELECTION_UNAVAILABLE');
+      }
     } finally {
       h.pool = null;
+      h.placement = {};
       h.legacyLoggedIn.clear();
       setCustomProviders([]);
       setActiveCatalog(previous);
     }
   });
-  // #6768 unit regression: a hidden TTS route needs channel readiness in the
-  // actual provider-list wiring before its management switch can be used.
-  // Renderer tests inject that snapshot and could not catch missing Main wiring.
+  it('projects an extracted API key like a new standalone connection without discarding its membership identity', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-api-standalone-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    const previous = getActiveCatalog();
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }] };
+    const id = 'key-fixture';
+    const key = buildUserProvider({ id, name: 'OpenAI key', runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+    } } });
+    const service = getDesktopProviderService({ allowSideEffects: false });
+    const read = async () => (await service.listProviders({ catalog: { ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, key] }, snapshotOnly: true })).find(view => view.id === id)!;
+    try {
+      const fresh = await read();
+      expect(fresh.subscriptionAccountPool).toBeUndefined();
+      await saveApiKeyPoolMembers('openai', [{ connectionId: id }], () => {});
+      const merged = apiKeyMemberForConnection(id)!;
+      expect(await read()).toMatchObject({ subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+      await restoreStandaloneApiKeyMember(merged, () => {});
+      const extracted = await read();
+      expect(extracted.subscriptionPoolAlias).toBeUndefined();
+      expect(extracted.subscriptionAccountPool).toBe(fresh.subscriptionAccountPool);
+      expect(apiKeyMemberForConnection(id)).toMatchObject({ id: merged.id, providerId: id });
+      await saveApiKeyPoolMembers('openai', [{ connectionId: id }], () => {}, undefined, undefined, undefined, true);
+      expect(await read()).toMatchObject({ subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' });
+      await restoreStandaloneApiKeyMember(apiKeyMemberForConnection(id)!, () => {});
+      await saveApiKeyPoolMembers(id, [{ connectionId: 'second-key' }], () => {});
+      expect((await read()).subscriptionAccountPool).toBe('openai');
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      setActiveCatalog(previous); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a stale merged native destination at the canonical membership writer', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-merge-destination-'));
+    const previousOwner = h.owner;
+    const previousPool = h.pool;
+    const previous = getActiveCatalog();
+    h.profileRoot = root; h.owner = randomUUID(); h.actualPlacement = true;
+    h.pool = { strategy: 'expiring', accounts: ['default', 'imported'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+      legacyCodexAccounts: { 'legacy-target': 'imported' } };
+    const key = buildUserProvider({ id: 'key-fixture', name: 'OpenAI key', runtimes: { codex: {
+      baseUrl: 'https://api.openai.com/v1', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+    } } });
+    const legacy = buildUserProvider({ id: 'legacy-target', name: 'Old OpenAI',
+      auth: { method: 'oauth', native: 'codex' }, runtimes: { codex: {
+        baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'gpt-fixture', name: 'Fixture' }],
+      } } });
+    try {
+      setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, key, legacy] });
+      await expect(mergeOpenAiPoolConnections(key.id, legacy.id, () => {})).rejects.toThrow('Providers cannot be merged');
+      expect(apiKeyMemberForConnection(key.id)).toBeUndefined();
+      await mergeOpenAiPoolConnections(key.id, 'openai', () => {});
+      expect(apiKeyMemberForConnection(key.id)?.providerId).toBe('openai');
+    } finally {
+      h.pool = previousPool; h.profileRoot = null; h.owner = previousOwner; h.actualPlacement = false;
+      setActiveCatalog(previous); await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['evaluation', 'rerank'] as const)('keeps hidden %s models manageable but excludes them from calls', async mode => {
+    const previous = getActiveCatalog();
+    const previousModels = activeCatalogForHostParity.getXdGatewayModels();
+    const id = `example-${mode}`;
+    const api = mode === 'evaluation' ? 'decisions' : 'rerank';
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      activeCatalogForHostParity.setXdGatewayModels([{ id, name: 'Standalone', mode, agents: [], availability: 'available' }]);
+      const agent = getActiveCatalog().providers.find(provider => provider.id === 'xd')!.agents[0];
+      setModelVisibilityMirror({ [`${agent}:xd:${id}`]: false });
+      const listed = await getDesktopProviderService().listProviders({ allowSideEffects: false, snapshotOnly: true });
+      expect(listed.find(provider => provider.id === 'xd')?.availableMediaModelIds).toContain(id);
+      expect(listEvaluationModels(api)).toEqual([]);
+      setModelVisibilityMirror({ [`${agent}:xd:${id}`]: true });
+      expect(listEvaluationModels(api)).toMatchObject([{ id }]);
+    } finally {
+      clearModelVisibilityMirror();
+      activeCatalogForHostParity.setXdGatewayModels([...previousModels]);
+      setActiveCatalog(previous);
+    }
+  });
+
   it('projects admitted hidden speech routes as manageable and clears readiness when their key is removed', async () => {
     const previous = getActiveCatalog();
     const provider = buildUserProvider({ id: 'speech-review', name: 'Speech review', runtimes: {
@@ -837,14 +1859,12 @@ describe('provider catalog realm reload', () => {
 
     h.endpoint = 'https://model.global.example';
     const globalReload = reloadActiveCatalogForEndpointChange();
-    // Endpoint activation must synchronously remove the CN catalog before any await.
     expect(activeMarker()).not.toBe('catalog-cn-initial');
     expect(h.loads[1]?.source).toMatchObject({
       baseUrl: 'https://model.global.example',
     });
     expect(h.loads[1]?.source.fallbackBaseUrl).toBeUndefined();
 
-    // A quick switch back to CN supersedes the still-pending Global request.
     h.endpoint = 'https://model.cn.example';
     const cnReload = reloadActiveCatalogForEndpointChange();
     h.loads[1]!.resolve(catalogNamed('catalog-global-stale'));
@@ -871,7 +1891,6 @@ describe('provider catalog realm reload', () => {
     h.endpoint = 'https://model.cn-fallback.example';
     const fallbackReload = reloadActiveCatalogForEndpointChange();
 
-    // The endpoint-switch window uses bundled data, but it cannot advertise Global XD media.
     const waitingXd = getDesktopSelectableCatalog().providers.find(
       (provider) => provider.id === 'xd',
     );
@@ -936,7 +1955,6 @@ describe('provider catalog realm reload', () => {
         ?.videoModels?.map((model) => model.id),
     ).toEqual(['xai/grok-imagine-video', 'xai/grok-imagine-video-1.5']);
 
-    // Restore the baseline expected by the following realm-race tests.
     h.endpoint = 'https://model.cn.example';
     const reset = reloadActiveCatalogForEndpointChange();
     h.loads.at(-1)!.resolve(catalogNamed('catalog-cn-latest'));
@@ -1265,8 +2283,6 @@ describe('provider catalog realm reload', () => {
     };
 
     try {
-      // 同一时刻仅 ISO 表示不同：Registry 关系仍为 same；完整 Catalog 快照不同则
-      // 原子安装 incoming，但不应误报同 revision 冲突。
       await refreshWith('equivalent-z', '2026-08-02T02:00:00.000Z');
       expect(activeMarker()).toBe('equivalent-z');
       expect(getActiveCatalog().modelRegistry?.updatedAt).toBe('2026-08-02T02:00:00.000Z');
@@ -1295,8 +2311,6 @@ describe('provider catalog realm reload', () => {
       events.push(revision);
     });
     try {
-      // 更高 updatedAt:xai 清单 + registry 单次 swap → 恰 1 次 markChanged(旧实现是
-      // 2 个 setter + wrapper 广播 = 3 次可观测通知,本用例是 3→1 收敛的回归门)。
       const next = structuredClone(catalogNamed('catalog-plane-v3', '2026-07-31T15:00:00.000Z'));
       const refresh = refreshActiveCatalogFromSource();
       await Promise.resolve();
@@ -1304,14 +2318,12 @@ describe('provider catalog realm reload', () => {
       await refresh;
       expect(events).toHaveLength(1);
 
-      // 同 updatedAt 同 digest → 纯 no-op,零 revision 零广播。
       const noop = refreshActiveCatalogFromSource();
       await Promise.resolve();
       h.refreshLoads.at(-1)!.resolve({ catalog: structuredClone(next), source: 'remote' });
       await noop;
       expect(events).toHaveLength(1);
 
-      // 同 updatedAt 异 digest = 非法重发 → 拒收保当前快照,零 revision。
       const mutated = structuredClone(next);
       mutated.modelRegistry!.models = mutated.modelRegistry!.models.slice(1);
       const rejected = refreshActiveCatalogFromSource();
@@ -1387,12 +2399,10 @@ describe('provider catalog realm reload', () => {
     try {
       h.owner = 'outgoing-owner';
       h.imageKeys.set(outgoingHasKey ? h.owner : 'local-owner', 'fixture-image-key');
-      // enterLocalMode invalidates caches before committing the next owner.
       getProviderSecretStore().invalidateCaches();
       expectMode(outgoingHasKey);
       h.owner = 'local-owner';
       const reload = reloadActiveCatalogForEndpointChange();
-      // Correct the projection synchronously, even if background discovery fails.
       expectMode(!outgoingHasKey);
       await reload;
       expectMode(!outgoingHasKey);
@@ -1428,6 +2438,31 @@ describe('provider catalog realm reload', () => {
     }
   });
 
+  it('preserves catalog names when network chunks split a UTF-8 character', async () => {
+    if (!h.catalogIo) {
+      const loading = ensureActiveCatalogLoaded();
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await loading;
+    }
+    const prefix = '{"name":"阿里云';
+    const payload = Buffer.from(prefix + '百炼 Model Studio（国际）"}');
+    const cut = Buffer.byteLength(prefix) + 1;
+    const response = Object.assign(new EventEmitter(), { statusCode: 200 });
+    const request = Object.assign(new EventEmitter(), {
+      setHeader: vi.fn(),
+      abort: vi.fn(),
+      end: vi.fn(() => {
+        request.emit('response', response);
+        response.emit('data', payload.subarray(0, cut));
+        response.emit('data', payload.subarray(cut));
+        response.emit('end');
+      }),
+    });
+    h.request.mockReturnValueOnce(request);
+    const result = await h.catalogIo!.fetchText!('https://catalog.example.test', 100);
+    expect(JSON.parse(result).name).toBe('阿里云百炼 Model Studio（国际）');
+  });
+
   it('aborts a non-200 catalog body before dropping its timeout', async () => {
     if (!h.catalogIo) {
       const loading = ensureActiveCatalogLoaded();
@@ -1444,9 +2479,28 @@ describe('provider catalog realm reload', () => {
     await expect(h.catalogIo!.fetchText!('https://catalog.example.test', 100)).rejects.toThrow('HTTP 404');
     expect(request.abort).toHaveBeenCalledTimes(1);
   });
+
+  it('finishes the startup catalog load when the Claude pool read hits an owner boundary', async () => {
+    __testing.resetStartupCatalogLoad();
+    h.claudePool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
+    h.poolRefreshError = new Error('Subscription account owner changed');
+    const loadsBefore = h.loads.length;
+    try {
+      const startup = ensureActiveCatalogLoaded();
+      expect(h.loads).toHaveLength(loadsBefore + 1);
+      h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
+      await expect(startup).resolves.toBeDefined();
+      expect(h.refreshed.has('anthropic')).toBe(true);
+      await ensureActiveCatalogLoaded();
+      expect(h.loads).toHaveLength(loadsBefore + 1);
+    } finally {
+      h.claudePool = null;
+      h.poolRefreshError = null;
+      h.refreshed.clear();
+    }
+  });
 });
 
-// Preserve the existing test owner/path contract after storage ports were extracted.
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => h.owner,
   ownerGeneration: () => 0,

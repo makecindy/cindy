@@ -1,14 +1,3 @@
-/**
- * App-owned BrowserWindow context menu for text selections and editable
- * controls.
- *
- * Electron does not expose Chromium's full native menu as a safe reusable
- * default, so we intentionally build the small platform set Cindy needs:
- * read-only selections get macOS Copy / Look Up or Windows Copy / web search,
- * and editable controls get the standard edit commands (undo … select all).
- * Browser-only actions such as reload, view source, and inspect are never
- * included.
- */
 import {
   app,
   Menu,
@@ -34,7 +23,7 @@ const SEARCH_URL = 'https://www.bing.com/search?q=';
 const LABEL_PREVIEW_CHARS = 48;
 const SEARCH_QUERY_MAX_CHARS = 2000;
 
-type SupportedPlatform = 'darwin' | 'win32';
+type SupportedPlatform = 'darwin' | 'win32' | 'linux';
 let currentLocale: SupportedLocale | null = null;
 
 interface SelectionMenuActions {
@@ -59,7 +48,6 @@ function compactSelectionLabel(text: string): string {
     : compact;
 }
 
-/** 宽松 locale 串（'en-US'、'zh-TW' 等）落到 catalog 支持的四种语言。 */
 function editableMenuLabels(locale: string): EditableContextMenuLabels {
   return EDITABLE_CONTEXT_MENU_LABELS[resolveSystemLocale(locale)];
 }
@@ -83,9 +71,9 @@ function localizedActionLabel(
     if (resolvedLocale === 'de') return "Zum Chat hinzufügen";
     if (resolvedLocale === 'pt-PT') return "Adicionar à conversa";
     if (resolvedLocale === 'pt-BR') return "Adicionar à conversa";
+    if (resolvedLocale === 'id') return 'Tambahkan ke obrolan';
     return 'Add to chat';
   }
-  // Copy 是两套菜单共用的同一条命令,标签只保留 catalog 一处正本。
   if (action === 'copy') return editableMenuLabels(locale).copy;
   if (action === 'lookUp') {
     if (resolvedLocale === 'zh-CN') return `查询“${preview}”`;
@@ -99,6 +87,7 @@ function localizedActionLabel(
     if (resolvedLocale === 'de') return `„${preview}“ nachschlagen`;
     if (resolvedLocale === 'pt-PT') return `Pesquisar «${preview}»`;
     if (resolvedLocale === 'pt-BR') return `Consultar “${preview}”`;
+    if (resolvedLocale === 'id') return `Cari “${preview}”`;
     return `Look Up “${preview}”`;
   }
   if (resolvedLocale === 'zh-CN') return `在网页中搜索“${preview}”`;
@@ -115,13 +104,11 @@ function localizedActionLabel(
   return `Search the web for “${preview}”`;
 }
 
-/** Bound explicit web-search navigation so a whole-page selection cannot create an oversized URL. */
 export function buildSelectionSearchUrl(selectionText: string): string {
   const query = selectionText.trim().slice(0, SEARCH_QUERY_MAX_CHARS);
   return `${SEARCH_URL}${encodeURIComponent(query)}`;
 }
 
-/** Build the deterministic menu shape; exported for platform regression tests. */
 export function buildSelectionContextMenuTemplate(
   platform: SupportedPlatform,
   locale: string,
@@ -163,15 +150,6 @@ export function buildSelectionContextMenuTemplate(
   ];
 }
 
-/**
- * Build the editable-control menu; exported for platform regression tests.
- *
- * Electron ships no default menu at all, so without this an input, textarea or
- * contenteditable right-click produced nothing — paste was keyboard-only. The
- * item set follows the platform edit menu users already know; enablement comes
- * from Chromium's editFlags, so read-only and password fields grey out on their
- * own instead of us re-deriving the rules.
- */
 export function buildEditableContextMenuTemplate(
   platform: SupportedPlatform,
   locale: string,
@@ -188,8 +166,6 @@ export function buildEditableContextMenuTemplate(
     { role: 'copy', label: labels.copy, enabled: editFlags.canCopy },
     { role: 'paste', label: labels.paste, enabled: editFlags.canPaste },
   ];
-  // 只有富文本目标才给「粘贴为纯文本」:普通 input / textarea 里它和「粘贴」等效,
-  // 多一条只会让菜单更长。
   if (editFlags.canEditRichly) {
     template.push({
       role: 'pasteAndMatchStyle',
@@ -219,7 +195,6 @@ export function buildEditableContextMenuTemplate(
   return template;
 }
 
-/** Keep custom context-menu labels aligned with Cindy's effective UI locale. */
 export function setSelectionContextMenuLocale(locale: SupportedLocale): void {
   currentLocale = locale;
 }
@@ -230,7 +205,6 @@ function getSelectionContextMenuLocale(): SupportedLocale {
   return resolvePreferredSystemLocale(preferred.length > 0 ? preferred : [app.getLocale()]);
 }
 
-/** Ask the invoking renderer frame whether its selection belongs to chat/file quote UI. */
 export async function frameSelectionSupportsAddToChat(
   frame: Pick<WebFrameMain, 'executeJavaScript' | 'isDestroyed'> | null,
 ): Promise<boolean> {
@@ -242,7 +216,6 @@ export async function frameSelectionSupportsAddToChat(
   }
 }
 
-/** Attach the native selection menu to one app-owned content window. */
 export function installSelectionContextMenu(win: BrowserWindow): void {
   win.webContents.on('context-menu', (_event, params) => {
     void showSelectionContextMenu(win, params);
@@ -253,10 +226,12 @@ async function showSelectionContextMenu(
   win: BrowserWindow,
   params: ContextMenuParams,
 ): Promise<void> {
-  if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+  if (
+    process.platform !== 'darwin'
+    && process.platform !== 'win32'
+    && process.platform !== 'linux'
+  ) return;
   if (params.isEditable) {
-    // 可编辑目标不问 renderer:「添加到对话」只对只读引用区有意义,少一次
-    // executeJavaScript 也让输入框右键即时弹出。
     showEditableContextMenu(win, params, process.platform);
     return;
   }

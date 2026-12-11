@@ -31,6 +31,20 @@ describe('terminal rate-limit retry', () => {
         { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
       ),
     ).toBe(true);
+    expect(
+      isTerminalRateLimitRetryExhaustion(
+        'exceeded retry limit',
+        undefined,
+        'rateLimitExceeded',
+      ),
+    ).toBe(true);
+    expect(
+      isTerminalRateLimitRetryExhaustion(
+        'Too Many Requests',
+        undefined,
+        'rateLimitExceeded',
+      ),
+    ).toBe(false);
   });
 
   it('recognizes the legacy text fallback only when it also carries status 429', () => {

@@ -1,5 +1,7 @@
+import { parseRealtimeEndpoints } from './realtimeEndpoints.js';
 import { modelInterfacesError } from './modelInterfaceContract.js';
 import { parseModelDisplayPricing } from './modelDisplayPricing.js';
+import { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
 import {
   validModelMetadata,
   expandedRegistryEntries,
@@ -38,7 +40,6 @@ import {
   type ModelRegistryStatus,
 } from "./modelAccessBean.js";
 
-/** Local strict validator for untrusted Model Access catalog and Registry payloads. */
 type PlainObject = Record<string, unknown>;
 
 const PRICING_FIELDS = [
@@ -80,10 +81,6 @@ const PRICING_FIELDS = [
 ] as const;
 
 const LIST_MODELS_RESPONSE_FIELDS = ["schemaVersion", "models"] as const;
-// v1 is frozen at its deployed wire shape. `mode` and `modalities` predate this
-// shared parser and are listed explicitly so strict dual-reading does not reject
-// current producers while still preventing fields from a different schema from
-// being accepted under version 1.
 const MODEL_CATALOG_ENTRY_V1_FIELDS = [
   "id",
   "mode",
@@ -507,6 +504,7 @@ function modelEntryError(
     | typeof MODEL_ACCESS_CATALOG_V2_SCHEMA_VERSION
     | typeof MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION
     | typeof MODEL_ACCESS_CATALOG_SCHEMA_VERSION,
+  allowPluginOnly = false,
 ): string | null {
   if (!isPlainObject(value)) return `${path} must be an object`;
   let error = unknownFieldError(
@@ -569,7 +567,9 @@ function modelEntryError(
       value.mode === "audio_speech" ||
       value.mode === "audio_transcription" ||
       value.mode === "realtime" ||
-      value.mode === "embedding");
+      value.mode === "embedding" ||
+      value.mode === "evaluation" ||
+      value.mode === "rerank");
   if (isV4StandaloneModel && supportedAgents.length > 0) {
     return `${path}.agents must be empty for a v4 Gateway standalone capability mode`;
   }
@@ -577,7 +577,7 @@ function modelEntryError(
     (schemaVersion === MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION ||
       schemaVersion === MODEL_ACCESS_CATALOG_SCHEMA_VERSION) &&
     supportedAgents.length === 0 &&
-    !isV4StandaloneModel
+    !isV4StandaloneModel && !allowPluginOnly
   ) {
     return `${path}.agents may be empty only for a v4 Gateway standalone capability mode`;
   }
@@ -710,9 +710,6 @@ function modelEntryError(
     schemaVersion === MODEL_ACCESS_CATALOG_SCHEMA_VERSION
   ) {
     for (const agent of supportedAgents) {
-      // Pi accepts a missing/future string here because Cindy Server and the local Pi catalog are
-      // higher authorities; an unsupported last-priority Gateway hint only closes that model route.
-      // Claude and Codex have no such fallback and remain strict contract requirements.
       if (agent === "pi") continue;
       const override = isPlainObject(value.perAgent)
         ? value.perAgent[agent]
@@ -744,10 +741,6 @@ function isKnownAgentForVersion(
     : isV2ModelAgent(agent);
 }
 
-/**
- * Agent kinds are an extensible capability enum on the consumer side. Preserve malformed values
- * for normal validation, but remove well-formed future string values the current client cannot use.
- */
 function filterUnknownAgentStrings(
   value: unknown,
   schemaVersion: ModelCatalogSchemaVersion,
@@ -801,6 +794,7 @@ function sanitizeModelEntryAgents(
 
 export function parseListModelsResponse(
   value: unknown,
+  byokPluginOnlyIds?: ReadonlySet<string>,
 ): ModelAccessParseResult<ListModelsResponse> {
   if (!isPlainObject(value)) return fail("response must be an object");
   if (
@@ -817,7 +811,13 @@ export function parseListModelsResponse(
   if (value.schemaVersion === MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION) {
     const unknownField = unknownFieldError(
       value,
-      ["schemaVersion", "accountTier", "models"],
+      [
+        "schemaVersion",
+        "accountTier",
+        "models",
+        "exchangeRate",
+        "realtimeVoiceDefaults",
+      ],
       "response",
     );
     if (unknownField) return fail(unknownField);
@@ -841,9 +841,21 @@ export function parseListModelsResponse(
           `response.models[${index}].availability must be available or requires_payment`,
         );
       }
-      const { availability, displayPricing: rawDisplayPricing, ...legacyShape } = raw;
-      // Optional presentation data evolves independently of model availability.
-      // An unsupported quote must not reject the catalog or retain an older quote.
+      const {
+        availability,
+        displayPricing: rawDisplayPricing,
+        silentSwitch,
+        realtimePurpose,
+        realtimeEndpoints,
+        ...legacyShape
+      } = raw;
+      const isRealtime = raw.mode === "realtime";
+      const endpoints =
+        realtimeEndpoints === undefined ? undefined : parseRealtimeEndpoints(realtimeEndpoints);
+      const purpose =
+        realtimePurpose === "conversation" || realtimePurpose === "transcription"
+          ? realtimePurpose
+          : undefined;
       const displayPricing = parseModelDisplayPricing(rawDisplayPricing);
       const sanitized = sanitizeModelEntryAgents(
         legacyShape,
@@ -861,12 +873,76 @@ export function parseListModelsResponse(
         MODEL_ACCESS_CATALOG_SCHEMA_VERSION,
       );
       if (error) return fail(error);
-      models.push({ ...(sanitized as PlainObject), availability, ...(displayPricing ? { displayPricing } : {}) });
+      const entry = sanitized as PlainObject;
+      const canSwitch = silentSwitch === true && Array.isArray(raw.agents) && raw.agents.length === 1 &&
+        Array.isArray(entry.agents) && entry.agents.length === 1;
+      models.push({
+        ...entry, availability,
+        ...(isRealtime && purpose ? { realtimePurpose: purpose } : {}),
+        ...(isRealtime && (endpoints !== undefined || (realtimePurpose !== undefined && !purpose))
+          ? { realtimeEndpoints: realtimePurpose !== undefined && !purpose ? [] : endpoints }
+          : {}),
+        ...(displayPricing ? { displayPricing } : {}),
+        ...(canSwitch ? { silentSwitch: true } : {}),
+      });
     }
+    let realtimeVoiceDefaults: { standard?: string; pro?: string } | undefined;
+    if (value.realtimeVoiceDefaults !== undefined) {
+      if (!isPlainObject(value.realtimeVoiceDefaults)) {
+        return fail("response.realtimeVoiceDefaults must be an object");
+      }
+      const defaultsUnknown = unknownFieldError(
+        value.realtimeVoiceDefaults,
+        ["standard", "pro"],
+        "response.realtimeVoiceDefaults",
+      );
+      if (defaultsUnknown) return fail(defaultsUnknown);
+      const parsedDefaults: { standard?: string; pro?: string } = {};
+      const availableRealtimeIds = new Set(
+        models
+          .filter(
+            (entry): entry is PlainObject =>
+              isPlainObject(entry) &&
+              entry.mode === "realtime" &&
+              entry.availability === "available" &&
+              typeof entry.id === "string",
+          )
+          .map((entry) => entry.id as string),
+      );
+      for (const tier of ["standard", "pro"] as const) {
+        const rawTarget = value.realtimeVoiceDefaults[tier];
+        if (rawTarget === undefined) continue;
+        if (
+          typeof rawTarget !== "string" ||
+          rawTarget.trim().length === 0 ||
+          rawTarget.trim() !== rawTarget ||
+          rawTarget.length > 256
+        ) {
+          return fail(
+            `response.realtimeVoiceDefaults.${tier} must be a non-empty string`,
+          );
+        }
+        if (!availableRealtimeIds.has(rawTarget)) {
+          return fail(
+            `response.realtimeVoiceDefaults.${tier} must reference an available realtime model`,
+          );
+        }
+        parsedDefaults[tier] = rawTarget;
+      }
+      if (!parsedDefaults.standard && !parsedDefaults.pro) {
+        return fail(
+          "response.realtimeVoiceDefaults must define standard or pro",
+        );
+      }
+      realtimeVoiceDefaults = parsedDefaults;
+    }
+    const exchangeRate = parseModelAccessExchangeRate(value.exchangeRate);
     return ok({
       schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
       accountTier: value.accountTier,
       models,
+      ...(realtimeVoiceDefaults ? { realtimeVoiceDefaults } : {}),
+      ...(exchangeRate ? { exchangeRate } : {}),
     } as ListModelsResponse);
   }
   const unknownField = unknownFieldError(
@@ -893,6 +969,7 @@ export function parseListModelsResponse(
       model,
       `response.models[${index}]`,
       schemaVersion,
+      isPlainObject(model) && typeof model.id === "string" && byokPluginOnlyIds?.has(model.id) === true,
     );
     if (error) return fail(error);
   }
@@ -1006,7 +1083,6 @@ function referencePriceGroupsError(value: unknown): string | null {
   return null;
 }
 
-// Capacity is connection-local metadata, never a public Registry default.
 function validRegistryMetadata(value: unknown): value is ModelMetadata {
   return validModelMetadata(value) && !("contextWindowMax" in value);
 }
@@ -1227,6 +1303,8 @@ function registryEntryError(
           "audio_generation",
           "realtime",
           "embedding",
+          "evaluation",
+          "rerank",
         ].includes(routeMode as string),
     );
     if (error) return error;
@@ -1425,7 +1503,6 @@ export function parseModelRegistry(
       }
       modelIds.add(model.id);
     }
-    // Empty Agent lists are valid only for an explicitly typed V4 media route.
     const inheritedMode =
       isPlainObject(model) && typeof model.modelRef === "string"
         ? (

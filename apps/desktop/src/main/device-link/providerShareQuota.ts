@@ -1,24 +1,31 @@
 import type { ProviderView } from '@cindy/model-providers';
+import { MetadataContinuityReader } from '@cindy/device-link';
+import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS } from '../../shared/providerShareInsights.js';
 import type {
   ProviderShareQuotaAccount,
   ProviderShareQuotaAccountResult,
 } from '../../shared/providerShareInsights.js';
 import {
-  isSubscriptionProvider,
   MAX_SUBSCRIPTION_ACCOUNTS,
 } from '../../shared/subscriptionAccounts.js';
 import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getAuthState } from '../authManager.js';
 import { projectModelAccessCreditUsage } from '../billing/projection.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
+import { readPluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { codexSource, claudeSource, xaiSource } from '../menubar/collect.js';
+import { readPluginEnginePoolAccountUsages } from '../plugin-engine-accounts/runtime.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
 import { readProviderGroup } from '../provider-group/store.js';
+import { coolingScope } from '../provider-group/cooling.js';
 import { readSubscriptionPoolAccountUsages } from '../subscription-accounts/runtime.js';
 import type { CodexAccountUsagePayload } from '../usageBroadcaster.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
@@ -36,14 +43,148 @@ import {
 import { remoteBackgroundInvoke } from './index.js';
 
 const FRESH_MS = 30_000;
+const GROUP_FRESH_MS = 15_000;
+const UNAVAILABLE_CACHE_MS = 3_000;
+const WEEK_MINUTES = 7 * 24 * 60;
+const SESSION_MAX_MINUTES = 6 * 60;
 const empty = (state: ProviderShareQuotaAccount['state']): ProviderShareQuotaAccount => ({
   state,
   updatedAt: null,
   windows: [],
   balance: null,
 });
-let cacheOwner = '';
-const cache = new Map<string, { until: number; pending: Promise<ProviderShareQuotaAccount> }>();
+const quotaReader = new MetadataContinuityReader({ retryable: () => false });
+let quotaScope: { key: string } | undefined;
+function captureQuotaScope() {
+  const assertOwner = captureProviderManagementScope();
+  const scopeKey = () => JSON.stringify([activeOwnerScopeKey(),
+    getClientEndpoint('deviceLinkApiBaseUrl'), getClientEndpoint('modelAccessApiBaseUrl')]);
+  const key = scopeKey();
+  if (quotaScope?.key !== key) { quotaReader.clear(); quotaScope = { key }; }
+  const identity = quotaScope;
+  const assertCurrent = () => {
+    assertOwner();
+    if (quotaScope !== identity || scopeKey() !== key) throwIpcError('PRECONDITION_FAILED', 'Quota display scope changed');
+  };
+  return { key, current: () => { try { assertCurrent(); return true; } catch { return false; } },
+    signalingAvailable: () => true, assertCurrent };
+}
+
+function validTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
+}
+
+const MAX_WINDOW_MODELS = 200;
+const MAX_WINDOW_MODEL_ID_CHARS = 256;
+
+function sanitizeWindowModels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const models: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS) continue;
+    if (!models.includes(trimmed)) models.push(trimmed);
+    if (models.length >= MAX_WINDOW_MODELS) break;
+  }
+  return models;
+}
+
+function pluginWindowKind(label: string, windowMinutes?: number): 'session' | 'week' | 'scoped' {
+  const effectiveMinutes = effectivePluginWindowMinutes({ label, windowMinutes });
+  if (effectiveMinutes !== null) {
+    if (effectiveMinutes >= WEEK_MINUTES) return 'week';
+    if (effectiveMinutes <= SESSION_MAX_MINUTES) return 'session';
+    return 'scoped';
+  }
+  if (/\b(?:week|weekly|7\s*d)\b/i.test(label)) return 'week';
+  if (/\b(?:5\s*h|session)\b/i.test(label)) return 'session';
+  return 'scoped';
+}
+
+function pluginEngineQuotaAccount(
+  usage: GhostHarnessUsage | null,
+  now: number,
+): ProviderShareQuotaAccount {
+  if (!usage) return empty('unavailable');
+  const windows = (usage.windows ?? [])
+    .filter(
+      (row) =>
+        typeof row.remainingPercent === 'number' &&
+        Number.isFinite(row.remainingPercent) &&
+        (row.resetsAt === undefined || (validTimestamp(row.resetsAt) && row.resetsAt > now)),
+    )
+    .slice(0, 32)
+    .map((row) => {
+      const models = sanitizeWindowModels(row.models);
+      return {
+        kind: pluginWindowKind(row.label, row.windowMinutes),
+        label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
+        remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
+        resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
+        windowMinutes:
+          typeof row.windowMinutes === 'number' && Number.isFinite(row.windowMinutes)
+            ? row.windowMinutes
+            : null,
+        ...(models !== undefined ? { models } : {}),
+      };
+    });
+  const balanceRow = (usage.balances ?? []).find(
+    (row) => (row.currency === 'USD' || row.currency === 'CNY') && Number.isFinite(Number(row.amount)),
+  );
+  const balance = balanceRow
+    ? {
+        remaining: Number(balanceRow.amount),
+        total: null,
+        currency: balanceRow.currency as 'USD' | 'CNY',
+        resetsAt: null,
+        pools: [],
+      }
+    : null;
+  const ready = windows.length > 0 || balance !== null;
+  return {
+    state: ready ? 'ready' : 'unavailable',
+    updatedAt: ready && validTimestamp(usage.updatedAt) ? usage.updatedAt : null,
+    windows,
+    balance,
+  };
+}
+
+function pluginEngineSuspended(providerId: string): boolean {
+  const key = pluginEngineKeyFromProviderId(providerId);
+  if (!key) return false;
+  if (readPluginEnginePrefs(key).suspended === true) return true;
+  const tilde = key.indexOf('~');
+  return tilde > 0 && readPluginEnginePrefs(key.slice(0, tilde)).suspended === true;
+}
+
+async function readPluginEngineQuotaAccounts(
+  providerId: string,
+): Promise<ProviderShareQuotaAccount[]> {
+  const assertCurrent = captureProviderManagementScope();
+  if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
+  const entries = await readPluginEnginePoolAccountUsages(providerId);
+  assertCurrent();
+  if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
+  if (entries === 'unsupported') return [empty('unsupported')];
+  if (!entries || entries.length === 0) return [empty('unavailable')];
+  const now = Date.now();
+  const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
+  if (!isAntigravityProviderId(providerId)) return accounts;
+  const models = [...new Set(accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])))];
+  if (models.length > MAX_WINDOW_MODELS) return accounts;
+  return accounts.map((account, index) => {
+    const routing = entries[index]?.routing;
+    if (!routing || account.state !== 'ready' || account.balance) return account;
+    const eligible = routing.admissible ? models.filter(model =>
+      (!routing.supportedModels || routing.supportedModels.includes(model))
+      && account.windows.some(window => window.models === undefined || window.models.includes(model))) : [];
+    const scopes = new Set(['', ...eligible.map(model => coolingScope(model))]);
+    const coolingScopes = Object.fromEntries(Object.entries(routing.coolingScopes).filter(([scope, until]) =>
+      scopes.has(scope) && validTimestamp(until) && until > now));
+    return { ...account, routing: { models: eligible, coolingScopes } };
+  });
+}
 
 function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQuotaAccount {
   const windows = value.windows.filter((window) => window.kind !== 'period').map((window) => ({
@@ -64,28 +205,36 @@ function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQu
 async function readAccount(provider: ProviderView): Promise<ProviderShareQuotaAccount> {
   if (!provider.connected || provider.removed || provider.suspended) return empty('unavailable');
   const source = providerWeeklyQuotaSource(provider);
-  // Kimi account usage is only exposed to the owner, not through provider sharing.
-  if (source === 'kimi') return empty('unsupported');
+  if (source === 'kimi' || source === 'opencode-go') return empty('unsupported');
   if (source) {
     const now = Date.now();
+    if (source === 'claude') {
+      let value = claudeSource(
+        provider,
+        await readClaudeSubscriptionUsageSnapshotForDeviceLink(provider.id),
+        now,
+      );
+      if (value.windows.length === 0) {
+        value = claudeSource(
+          provider,
+          await readClaudeSubscriptionUsageSnapshotForDeviceLink(provider.id, { fresh: true }),
+          Date.now(),
+        );
+      }
+      return windowsAccount(value);
+    }
     const value =
-      source === 'claude'
-        ? claudeSource(
+      source === 'xai'
+        ? xaiSource(
             provider,
-            await readClaudeSubscriptionUsageSnapshotForDeviceLink(provider.id),
+            await readXaiSubscriptionUsageSnapshotForDeviceLink(provider.id),
             now,
           )
-        : source === 'xai'
-          ? xaiSource(
-              provider,
-              await readXaiSubscriptionUsageSnapshotForDeviceLink(provider.id),
-              now,
-            )
-          : codexSource(
-              provider,
-              (await readCodexRateLimitsForHost(provider.id))?.rateLimits ?? null,
-              now,
-            );
+        : codexSource(
+            provider,
+            (await readCodexRateLimitsForHost(provider.id))?.rateLimits ?? null,
+            now,
+          );
     return windowsAccount(value);
   }
   if (provider.id !== 'xd') return empty('unsupported');
@@ -141,28 +290,32 @@ async function readAccount(provider: ProviderView): Promise<ProviderShareQuotaAc
 export async function readProviderShareQuotaAccount(
   providerId: string,
 ): Promise<ProviderShareQuotaAccount> {
-  const assertCurrent = captureProviderManagementScope();
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    const accounts = await readPluginEngineQuotaAccounts(providerId);
+    return accounts[0] ?? empty('unavailable');
+  }
+  const scope = captureQuotaScope();
+  const { assertCurrent } = scope;
   const provider = (
     await getDesktopProviderService().listProviders({ allowSideEffects: false })
   ).find((item) => item.id === providerId);
   assertCurrent();
   if (!provider) return empty('unavailable');
-  const owner = activeOwnerScopeKey();
-  if (owner !== cacheOwner) {
-    cacheOwner = owner;
-    cache.clear();
-  }
   const key = JSON.stringify(provider);
-  for (const [entry, value] of cache) if (value.until <= Date.now()) cache.delete(entry);
-  let pending = cache.get(key);
-  if (!pending) {
-    pending = {
-      until: Date.now() + FRESH_MS,
-      pending: readAccount(provider).catch(() => empty('unavailable')),
-    };
-    cache.set(key, pending);
-  }
-  const result = await pending.pending;
+  const { value: result } = await quotaReader.read(
+    {
+      ...scope,
+      freshForMs: FRESH_MS,
+      validForMs: FRESH_MS,
+      remainingTrustMs: (value) =>
+        (value as ProviderShareQuotaAccount).state === 'unavailable' ? UNAVAILABLE_CACHE_MS : FRESH_MS,
+    },
+    `account:${key}`,
+    () => readAccount(provider).catch(() => empty('unavailable')),
+  ).catch((error) => {
+    assertCurrent();
+    throw error;
+  });
   assertCurrent();
   const latest = (
     await getDesktopProviderService().listProviders({ allowSideEffects: false })
@@ -171,19 +324,16 @@ export async function readProviderShareQuotaAccount(
   return JSON.stringify(latest) === key ? result : empty('unavailable');
 }
 
-/**
- * A subscription account pool lists each assignable signed-in account. The CLI default account
- * keeps the provider's existing reader; added accounts use their own pool quota snapshots.
- */
 export async function readProviderShareQuotaAccounts(
   providerId: string,
 ): Promise<ProviderShareQuotaAccount[]> {
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    return readPluginEngineQuotaAccounts(providerId);
+  }
   const assertCurrent = captureProviderManagementScope();
-  const pooled = isSubscriptionProvider(providerId)
-    ? await readSubscriptionPoolAccountUsages(providerId)
-    : undefined;
+  const pooled = await readSubscriptionPoolAccountUsages(providerId);
   assertCurrent();
-  if (!pooled?.length || (pooled.length === 1 && pooled[0].isDefault))
+  if (pooled === undefined)
     return [await readProviderShareQuotaAccount(providerId)];
   const provider = (
     await getDesktopProviderService().listProviders({ allowSideEffects: false })
@@ -191,28 +341,28 @@ export async function readProviderShareQuotaAccounts(
   assertCurrent();
   if (!provider?.connected || provider.removed || provider.suspended)
     return [empty('unavailable')];
+  if (pooled.length === 0) return [empty('unavailable')];
   const now = Date.now();
-  return Promise.all(
-    pooled.map(async ({ isDefault, usage }) =>
-      isDefault
-        ? readProviderShareQuotaAccount(providerId)
-        : windowsAccount(
-            providerId === 'anthropic'
-              ? claudeSource(provider, usage?.claudeUsage ?? null, now)
-              : // Pool buckets omit windows without a percentage; codexSource skips those.
-                codexSource(
-                  provider,
-                  (usage?.codexUsage ?? null) as unknown as CodexAccountUsagePayload | null,
-                  now,
-                ),
-          ),
-    ),
-  );
+  return pooled.map((entry) => {
+    const isClaude = 'kind' in entry && entry.kind
+      ? entry.kind === 'anthropic'
+      : providerWeeklyQuotaSource(provider) === 'claude';
+    return windowsAccount(
+      isClaude
+        ? claudeSource(provider, entry.usage?.claudeUsage ?? null, now)
+        :
+          codexSource(provider, (entry.usage?.codexUsage ?? null) as unknown as CodexAccountUsagePayload | null, now),
+    );
+  });
+}
+
+function readShareGroup(providerId: string) {
+  return pluginEngineKeyFromProviderId(providerId) ? null : readProviderGroup(providerId);
 }
 
 async function readGroupQuota(providerId: string) {
   const assertCurrent = captureProviderManagementScope();
-  const group = readProviderGroup(providerId);
+  const group = readShareGroup(providerId);
   if (!group) {
     const accounts = await readProviderShareQuotaAccounts(providerId);
     return { group: accounts.length > 1, partial: false, accounts };
@@ -235,7 +385,6 @@ async function readGroupQuota(providerId: string) {
                 command: { action: 'quota-account', providerId: member.providerId },
               },
             )) as ProviderShareQuotaAccountResult;
-            // Older computers return only their default account.
             return Array.isArray(raw?.accounts) && raw.accounts.length > 0
               ? raw.accounts.slice(0, MAX_SUBSCRIPTION_ACCOUNTS).map(sanitizeQuotaAccount)
               : [sanitizeQuotaAccount(raw)];
@@ -256,9 +405,8 @@ async function readGroupQuota(providerId: string) {
     );
   }
   assertCurrent();
-  if (JSON.stringify(group) !== JSON.stringify(readProviderGroup(providerId)))
+  if (JSON.stringify(group) !== JSON.stringify(readShareGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
-  // Keep the existing v1 receiver limit, including for older recipients.
   return {
     group: true,
     partial:
@@ -268,8 +416,6 @@ async function readGroupQuota(providerId: string) {
   };
 }
 
-/** Group owners read this from member computers. The first account stays at the top level so
- * older owners keep showing one account; newer owners list every pooled account. */
 export async function readProviderShareQuotaAccountResult(
   providerId: string,
 ): Promise<ProviderShareQuotaAccountResult> {
@@ -300,13 +446,17 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
           ['session', 'week', 'scoped'].includes(window.kind) &&
           finite(window.remainingPercent),
       )
-      .map((window) => ({
-        kind: window.kind,
-        label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
-        remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
-        resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
-        windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
-      })),
+      .map((window) => {
+        const models = sanitizeWindowModels(window.models);
+        return {
+          kind: window.kind,
+          label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
+          remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
+          resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
+          windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
+          ...(models !== undefined ? { models } : {}),
+        };
+      }),
     balance:
       balance && finite(balance.remaining) && ['USD', 'CNY'].includes(balance.currency)
         ? {
@@ -334,37 +484,31 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
   };
 }
 
-/** 同一账号/组配置共享在途与短缓存，受邀者人数不会放大组内查询频率。 */
-const groupCache = new Map<string, { until: number; pending: ReturnType<typeof readGroupQuota> }>();
-let groupCacheOwner = '';
 export async function readProviderShareQuota(providerId: string) {
-  const assertCurrent = captureProviderManagementScope();
-  const owner = activeOwnerScopeKey();
-  if (owner !== groupCacheOwner) {
-    groupCacheOwner = owner;
-    groupCache.clear();
-  }
-  const config = JSON.stringify(readProviderGroup(providerId));
+  const scope = captureQuotaScope();
+  const { assertCurrent } = scope;
+  const config = JSON.stringify(readShareGroup(providerId));
   const key = JSON.stringify([providerId, config]);
-  for (const [entry, value] of groupCache) if (value.until <= Date.now()) groupCache.delete(entry);
-  let cached = groupCache.get(key);
-  if (!cached) {
-    const pending = readGroupQuota(providerId);
-    cached = { until: Infinity, pending };
-    groupCache.set(key, cached);
-    const entry = cached;
-    void pending.then(
-      () => {
-        entry.until = Date.now() + 15_000;
-      },
-      () => {
-        if (groupCache.get(key) === entry) groupCache.delete(key);
-      },
-    );
-  }
-  const result = await cached.pending;
+  const { value: result } = await quotaReader.read(
+    {
+      ...scope,
+      freshForMs: GROUP_FRESH_MS,
+      validForMs: GROUP_FRESH_MS,
+      remainingTrustMs: (value) =>
+        (value as { accounts: ProviderShareQuotaAccount[] }).accounts.some(
+          (account) => account.state === 'unavailable',
+        )
+          ? UNAVAILABLE_CACHE_MS
+          : GROUP_FRESH_MS,
+    },
+    `group:${key}`,
+    () => readGroupQuota(providerId),
+  ).catch((error) => {
+    assertCurrent();
+    throw error;
+  });
   assertCurrent();
-  if (config !== JSON.stringify(readProviderGroup(providerId)))
+  if (config !== JSON.stringify(readShareGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
   return result;
 }

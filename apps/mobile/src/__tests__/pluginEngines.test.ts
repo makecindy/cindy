@@ -1,0 +1,1129 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import {
+  applyPluginEnginePick,
+  applyRemoteAgentPick,
+  buildRemoteCreateSessionOptions,
+  type NewSessionDraft,
+} from '@/session/newSession';
+import {
+  buildPluginEngineGroups,
+  CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
+  formatPluginEngineModelQuota,
+  formatPluginEnginePickerQuota,
+  MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
+  getCachedControlledPluginEngines,
+  getCachedPluginEngines,
+  invalidateControlledPluginEnginesCache,
+  invalidatePluginEnginesCache,
+  isPluginEngineSwitchSourceAllowed,
+  isPureHostRoutedPluginEngine,
+  matchingHostRoutedPluginHarnesses,
+  loadControlledPluginEngineLocations,
+  loadControlledPluginEngines,
+  loadPluginEngines,
+  prefetchControlledPluginEngineIcons,
+  prefetchPluginEngineIcons,
+  normalizeOfferedRemotePluginEngines,
+  normalizePluginEngines,
+  parseControlledModelLocations,
+  pluginEngineChoiceKey,
+  pluginEngineExecutionDeviceId,
+  pluginEngineSessionCapabilities,
+  resetControlledPluginEnginesBackoff,
+  resolveMobilePluginEngineFavorite,
+  resolveNewSessionPluginEngineSelection,
+  matchesPluginEngineFavoriteQuery,
+  setCachedPluginEngines,
+  type MobilePluginEngine,
+} from '@/session/pluginEngines';
+import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
+
+const DSH = 'acp-plugin:_ns__local__dsh-acp:dsh';
+const desktopView = {
+  key: '_ns__local__dsh-acp:dsh',
+  providerId: DSH,
+  ghostId: '_ns__local__dsh-acp',
+  harnessId: 'dsh',
+  name: 'DeepSeek Harness',
+  iconDataUrl: 'data:image/png;base64,AAAA',
+  availability: { state: 'available', version: '0.2.2' },
+  models: [{ id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high' }],
+  permissionModes: [
+    { id: 'default', displayName: 'Default' },
+    { id: 'plan', displayName: 'Plan' },
+    { id: 'bypassPermissions', displayName: 'Allow all' },
+  ],
+  defaultPermissionMode: 'default',
+};
+
+it('projects the legacy Antigravity engine as Google Gemini and preserves other artwork', () => {
+  const legacy = { ...desktopView, providerId: 'acp-plugin:legacy:cli', ghostId: 'legacy', name: 'Antigravity' };
+  const [antigravity, other] = normalizePluginEngines([legacy, desktopView]);
+  expect(antigravity?.name).toBe('Google Gemini');
+  expect(antigravity?.iconDataUrl).toBe(GOOGLE_GEMINI_MARK_DATA_URL);
+  const [roundTripped] = normalizePluginEngines([antigravity]);
+  expect(pluginEngineHarnessName(roundTripped!)).toBe('Antigravity');
+  expect(pluginEngineHarnessIconDataUrl(roundTripped!)).toBe(ANTIGRAVITY_MARK_DATA_URL);
+  expect(other?.iconDataUrl).toBe(desktopView.iconDataUrl);
+});
+
+describe('reading the engines of the controlled computer', () => {
+  it('reads the list over device-link and keeps only well-formed engines', async () => {
+    const invoke = vi.fn(async () => [
+      desktopView,
+      { ...desktopView, providerId: 'anthropic', name: 'Not an engine' },
+      { providerId: 'acp-plugin:broken', name: 'No harness id' },
+      'garbage',
+    ]) as unknown as RemoteInvoke;
+    const engines = await createMobileMakerTransport({ deviceId: 'desk', invoke }).listPluginEngines();
+    expect(invoke).toHaveBeenCalledWith('desk', 'maker:list-plugin-engines', []);
+    expect(engines).toEqual([expect.objectContaining({
+      providerId: DSH, name: 'DeepSeek Harness', iconDataUrl: 'data:image/png;base64,AAAA',
+      models: [{ id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high' }],
+      defaultPermissionMode: 'default',
+    })]);
+  });
+
+  it('reads usage from the named computer only and keeps it out of shared tasks', async () => {
+    const data = { updatedAt: 1234, balances: [{ currency: 'USD', amount: '0' }] };
+    const invoke = vi.fn(async () => ({ ...data, identity: 'private' })) as unknown as RemoteInvoke;
+    const maker = createMobileMakerTransport({ deviceId: 'desk', invoke });
+    expect(await maker.getPluginEngineUsage('demo:engine')).toEqual(data);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('desk', 'maker:get-plugin-engine-usage', ['demo:engine']);
+    const guest = createMobileMakerTransport({ deviceId: sharedTaskHostPeer('task', 'desk'), invoke });
+    expect(await guest.getPluginEngineUsage('demo:engine')).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares a usage read between menus and expires it without a background invoke', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn(async () => ({ updatedAt: 1234, balances: [{ currency: 'USD', amount: '0' }] })) as unknown as RemoteInvoke;
+      const read = (deviceId = 'menu-desk', key = 'demo:engine') =>
+        createMobileMakerTransport({ deviceId, invoke }).getPluginEngineUsage(key);
+      const [a, b] = await Promise.all([read(), read()]);
+      expect(a).toEqual(b);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(await read()).toEqual(a);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(await read()).toEqual(a);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await Promise.all([read('other-desk'), read('menu-desk', 'demo:other')]);
+      expect(invoke).toHaveBeenCalledTimes(4);
+      setCachedPluginEngines('menu-desk', [], false);
+      await read();
+      await read('other-desk');
+      expect(invoke).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves a pending balance only for engines that keep reporting it', async () => {
+    const device = 'changing-catalogue';
+    const second = { ...desktopView, providerId: 'acp-plugin:second:engine' };
+    const catalogue = (reportsUsage: boolean) => normalizePluginEngines([
+      { ...desktopView, reportsUsage: true }, { ...second, reportsUsage },
+    ]);
+    const [first, other] = catalogue(true);
+    setCachedPluginEngines(device, catalogue(true), true);
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const invoke = vi.fn(() => pending) as unknown as RemoteInvoke;
+    const maker = createMobileMakerTransport({ deviceId: device, invoke });
+    const keep = maker.getPluginEngineUsage(first!.key);
+    const revoke = maker.getPluginEngineUsage(other!.key);
+    await Promise.resolve();
+    setCachedPluginEngines(device, catalogue(false), true);
+    setCachedPluginEngines(device, catalogue(true), true);
+    const balance = { updatedAt: 1234, balances: [{ currency: 'USD', amount: '0' }] };
+    finish(balance);
+    expect(await Promise.all([keep, revoke])).toEqual([balance, null]);
+    expect(await maker.getPluginEngineUsage(first!.key)).toEqual(balance);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats an older computer without the channel as having no engines', async () => {
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] maker:list-plugin-engines'), { code: 'CHANNEL_NOT_ALLOWED' });
+    }) as unknown as RemoteInvoke;
+    const maker = createMobileMakerTransport({ deviceId: 'old-desk', invoke });
+    await expect(maker.listPluginEngines()).resolves.toEqual([]);
+    await expect(maker.refreshPluginEngines()).resolves.toBeUndefined();
+    await expect(maker.getPluginEngineUsage("demo:engine")).resolves.toBeNull();
+  });
+
+  it('keeps the last known usage capability through a temporary connection failure', async () => {
+    setMobileAuthOwner('catalogue-owner');
+    const deviceId = 'interrupted-refresh';
+    try {
+      const invoke = vi.fn().mockResolvedValueOnce([{ ...desktopView, reportsUsage: true }])
+        .mockRejectedValueOnce(new Error('connection unavailable')).mockResolvedValueOnce([]);
+      const maker = createMobileMakerTransport({ deviceId, invoke });
+      await loadPluginEngines(deviceId, maker);
+      await loadPluginEngines(deviceId, maker);
+      expect(getCachedPluginEngines(deviceId)[0]?.reportsUsage).toBe(true);
+      await loadPluginEngines(deviceId, maker);
+      expect(getCachedPluginEngines(deviceId)).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('discards a late engine list when the mobile account changes', async () => {
+    setMobileAuthOwner('older-account');
+    const [oldEngine] = normalizePluginEngines([desktopView]);
+    let finishOld!: (engines: MobilePluginEngine[]) => void;
+    const oldRequest = new Promise<MobilePluginEngine[]>((resolve) => { finishOld = resolve; });
+    const refreshPluginEngines = vi.fn(async () => undefined);
+    const deviceId = 'same-catalogue-device';
+    try {
+      const before = loadPluginEngines(deviceId, { listPluginEngines: () => oldRequest, refreshPluginEngines });
+      setMobileAuthOwner('current-account');
+      const listPluginEngines = vi.fn(async () => []);
+      const after = loadPluginEngines(deviceId, { listPluginEngines, refreshPluginEngines });
+      finishOld([oldEngine!]);
+      await Promise.all([before, after]);
+      expect(listPluginEngines).toHaveBeenCalledOnce();
+      expect(getCachedPluginEngines(deviceId)).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+});
+
+describe('the pending engine switch the computer projects', () => {
+  it('routes a plugin-engine intent to its own field and keeps built-in intents unchanged', () => {
+    expect(sessionAgentSwitchIntentPatch({ targetAgentKind: 'acp', model: 'deepseek-v4', providerId: DSH, effort: 'max' }))
+      .toEqual({ agentSwitchIntent: null, pluginEngineSwitchIntent: { providerId: DSH, model: 'deepseek-v4', effort: 'max' } });
+    expect(sessionAgentSwitchIntentPatch({ targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null }))
+      .toEqual({ agentSwitchIntent: { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: null }, pluginEngineSwitchIntent: null });
+    expect(sessionAgentSwitchIntentPatch({ targetAgentKind: 'acp', model: 'default', providerId: 'openai' }))
+      .toEqual({ agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  });
+
+  it('retains preparation progress and failure details in the plugin selection patch', () => {
+    const choice = { targetAgentKind: 'acp', model: 'deepseek-v4', providerId: DSH };
+    for (const preparation of ['preparing', 'failed'] as const) {
+      const { agentSwitchIntent, pluginEngineSwitchIntent } = sessionAgentSwitchIntentPatch({
+        ...choice, preparation, ...(preparation === 'failed' ? { preparationError: 'target unavailable' } : {}),
+        resumeFallbackRecovery: { handoff: 'host-only' },
+      });
+      expect(agentSwitchIntent).toBeNull();
+      expect(pluginEngineSwitchIntent).toEqual({ providerId: DSH, model: choice.model, preparation,
+        ...(preparation === 'failed' ? { preparationError: 'target unavailable' } : {}) });
+    }
+  });
+
+  it.each([
+    [{ agentDeviceId: 'studio' }, 'studio'],
+    [{ agentDeviceId: null }, null],
+    [{}, 'original'],
+  ] as const)('keeps the execution computer for %j', (location, expectedDeviceId) => {
+    const { pluginEngineSwitchIntent } = sessionAgentSwitchIntentPatch({
+      targetAgentKind: 'acp', model: 'deepseek-v4', providerId: DSH, ...location,
+    });
+    expect(pluginEngineSwitchIntent).toEqual({ providerId: DSH, model: 'deepseek-v4', ...location });
+    expect(pluginEngineExecutionDeviceId('original', pluginEngineSwitchIntent)).toBe(expectedDeviceId);
+  });
+});
+
+describe('creating a task on a plugin engine', () => {
+  const draft: NewSessionDraft = {
+    agentKind: 'claude-code', workspaceKind: 'project', workingDir: '/repo', model: 'claude-fable-5',
+    providerId: 'xd', effort: 'high', permissionMode: 'bypassPermissions', fastMode: true, firstMessage: 'hi',
+    agentDeviceId: 'mac-mini',
+  };
+
+  it('sends the engine fields instead of the built-in route, on this computer and without Fast', () => {
+    const opts = buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, {
+      providerId: DSH, model: 'deepseek-v4', effort: 'max', permissionMode: 'default',
+    }));
+    expect(opts).toMatchObject({
+      agentKind: 'acp', providerId: DSH, model: 'deepseek-v4', effort: 'max', permissionMode: 'default',
+      fastMode: false, workspaceKind: 'project', workingDir: '/repo',
+    });
+    expect(opts).not.toHaveProperty('agentDeviceId');
+  });
+
+  it('creates a task with the bound host source and concrete model of a catalog-less harness', () => {
+    const engines = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      defaultModelAllowed: false,
+      hostModelRouting: { protocols: ['openai-chat'], providers: ['xai'] },
+    }]);
+    const providerId = DSH + '@xai';
+    const model = 'grok-4';
+    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model, effort: 'high' }, 'default');
+    expect(active?.engine.providerId).toBe(DSH);
+    expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, active ? {
+      providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
+    } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
+  });
+
+  it('classifies declared pure host-routed harnesses while preserving account-backed and standalone engines', () => {
+    const [grokUnavailable, agyAccounts, dshStandalone] = normalizePluginEngines([
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:grok-acp:grok',
+        name: 'Grok Harness',
+        models: [],
+        availability: { state: 'unavailable', message: 'not-installed' },
+        hostModelRoutingDeclared: true,
+      },
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        name: 'Antigravity',
+        models: [],
+        accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+        hostModelRoutingDeclared: true,
+      },
+      desktopView,
+    ]);
+    expect(isPureHostRoutedPluginEngine(grokUnavailable!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(agyAccounts!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(dshStandalone!)).toBe(false);
+  });
+
+  it.each([{ disabledModels: desktopView.models }, { standaloneProvider: true }])('keeps a routed provider with no enabled model: %o', providerEvidence => {
+    const [engine] = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+      ...providerEvidence,
+    }]);
+    expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+    expect(engine?.hostModelRouting?.protocols).toEqual(['openai-responses']);
+  });
+
+  it('does not send extra directories the engine cannot use', () => {
+    const opts = buildRemoteCreateSessionOptions(applyPluginEnginePick({ ...draft, extraDirs: ['/docs'] }, {
+      providerId: DSH, model: 'deepseek-v4', effort: '', permissionMode: 'default',
+    }));
+    expect(opts).not.toHaveProperty('extraDirs');
+    expect(buildRemoteCreateSessionOptions({ ...draft, extraDirs: ['/docs'] })).toMatchObject({ extraDirs: ['/docs'] });
+  });
+
+  it('leaves the built-in options untouched when no engine is picked', () => {
+    expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, null))).toMatchObject({
+      agentKind: 'claude-code', providerId: 'xd', model: 'claude-fable-5', fastMode: true, agentDeviceId: 'mac-mini',
+    });
+  });
+
+  it('clears a stale pluginEngine when switching back to a local or remote built-in model', () => {
+    const poisoned = applyPluginEnginePick(draft, {
+      providerId: DSH, model: 'deepseek-v4', effort: 'high', permissionMode: 'default', agentDeviceId: 'mac-studio',
+    });
+    const localOpts = buildRemoteCreateSessionOptions(applyPluginEnginePick(poisoned, null));
+    expect(localOpts).toMatchObject({
+      agentKind: 'claude-code', providerId: 'xd', model: 'claude-fable-5', fastMode: true,
+    });
+    expect(localOpts).not.toHaveProperty('agentDeviceId');
+
+    const remoteOpts = buildRemoteCreateSessionOptions(
+      applyPluginEnginePick(
+        applyRemoteAgentPick(poisoned, {
+          deviceId: 'mac-mini', agentKind: 'codex', model: 'gpt-6', providerId: 'openai', effort: 'medium', fastMode: false,
+        }),
+        null,
+      ),
+    );
+    expect(remoteOpts).toMatchObject({
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6', effort: 'medium', fastMode: false, agentDeviceId: 'mac-mini',
+    });
+  });
+});
+
+describe('a task running on a plugin engine', () => {
+  const [engine] = normalizePluginEngines([desktopView]) as [MobilePluginEngine];
+  const labels = { defaultModel: 'Default model', effort: (id: string) => `level:${id}` };
+
+  it('shows the engine models, levels and modes, keeps host switches, has no Fast, and enables plan mode only when declared', () => {
+    const host = {
+      availableModels: [{ id: 'claude-fable-5', label: 'Fable', efforts: ['high'], effortDisplayNames: {}, defaultEffort: 'high', supportsFastMode: true }],
+      effortLevels: [], permissionModes: [{ id: 'acceptEdits', label: 'Accept edits' }],
+      hasFastMode: true, planModeSupported: true, supportsSessionAgentSwitch: true,
+    };
+    const caps = pluginEngineSessionCapabilities(host, engine, labels);
+    expect(caps).toMatchObject({
+      hasFastMode: false, planModeSupported: true, supportsSessionAgentSwitch: true,
+      permissionModes: [{ id: 'default' }, { id: 'plan' }, { id: 'bypassPermissions' }],
+    });
+    expect(caps.availableModels).toEqual([expect.objectContaining({
+      id: 'deepseek-v4', label: 'DeepSeek-V4-Pro', efforts: ['low', 'high', 'max'], defaultEffort: 'high', supportsFastMode: false,
+    })]);
+    const [withoutPlan] = normalizePluginEngines([{
+      ...desktopView,
+      permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+    }]) as [MobilePluginEngine];
+    expect(pluginEngineSessionCapabilities(host, withoutPlan, labels).planModeSupported).toBe(false);
+
+    const [fallbackOnly] = normalizePluginEngines([{
+      ...desktopView,
+      permissionModes: [],
+    }]) as [MobilePluginEngine];
+    expect(fallbackOnly.permissionModes.map((m) => m.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
+  });
+
+  it('does not recreate a default when the host has turned it off', () => {
+    const engines = normalizePluginEngines([{ ...desktopView, models: [], defaultModelAllowed: false }]);
+    expect(engines[0]).toMatchObject({ defaultModelAllowed: false, models: [] });
+    expect(buildPluginEngineGroups({ engines, active: null }, '', { ...labels, unavailable: () => '' })).toEqual([]);
+  });
+
+  it('omits an unavailable engine unless it is already the active selection', () => {
+    const [unavailable] = normalizePluginEngines([{ ...desktopView, providerId: 'acp-plugin:_ns__local__agy:agy',
+      name: 'Antigravity', availability: { state: 'unavailable', message: 'Install agy' } }]);
+    const groups = buildPluginEngineGroups({ engines: [unavailable!, engine], active: { providerId: DSH, modelId: 'deepseek-v4' } }, '', {
+      ...labels,
+      unavailable: (name, hint) => `${name} unavailable: ${hint}`,
+    });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.rows[0]).toMatchObject({ disabled: false, selected: true, effort: 'high', effortLabel: 'level:high' });
+
+    const activeUnavailable = buildPluginEngineGroups(
+      { engines: [unavailable!], active: { providerId: unavailable!.providerId, modelId: 'default' } },
+      '',
+      { ...labels, unavailable: (name, hint) => `${name} unavailable: ${hint}` },
+    );
+    expect(activeUnavailable[0]?.rows[0]).toMatchObject({ disabled: true, notice: 'Google Gemini unavailable: Install agy', selected: true });
+    expect(buildPluginEngineGroups({ engines: [engine], active: null }, 'nothing matches', {
+      ...labels, unavailable: () => '',
+    })).toEqual([]);
+  });
+
+  it('omits an engine hidden on its computer unless the task is already on it', () => {
+    const [hidden, notHidden] = normalizePluginEngines([
+      { ...desktopView, hidden: true },
+      { ...desktopView, providerId: 'acp-plugin:_ns__local__agy:agy', name: 'Antigravity', hidden: 'yes' },
+    ]);
+    expect(hidden).toMatchObject({ providerId: DSH, hidden: true });
+    expect(notHidden).not.toHaveProperty('hidden');
+    const picker = (active: { providerId: string; modelId: string } | null) =>
+      buildPluginEngineGroups({ engines: [hidden!, notHidden!], active }, '', { ...labels, unavailable: () => '' })
+        .map((group) => group.title);
+    expect(picker(null)).toEqual(['Google Gemini']);
+    expect(picker({ providerId: DSH, modelId: 'deepseek-v4' })).toEqual(['DeepSeek Harness', 'Google Gemini']);
+  });
+
+  it('formats plugin engine picker quota from weekly window (with reset-soon metadata) or currency balance', () => {
+    const now = 1_700_000_000_000;
+    const countdown = (resetsAtSec: number) => `${Math.round((resetsAtSec * 1000 - now) / 3_600_000)}h`;
+    expect(formatPluginEnginePickerQuota({
+      updatedAt: now,
+      windows: [
+        { label: 'Weekly', remainingPercent: 80, resetsAt: now + 24 * 3_600_000 },
+        { label: '5h', remainingPercent: 20, resetsAt: now + 2 * 3_600_000 },
+        { label: 'Expired', remainingPercent: 0, resetsAt: now - 1000 },
+      ],
+    }, now, 'en-US', countdown, {
+      formatRemaining: (percent) => `${percent}% left`,
+      formatResetIn: (duration) => `Resets in ${duration}`,
+      resetSoonLabel: 'Resets soon',
+    })).toEqual({
+      summary: '80%',
+      sourceLabel: '24h · 80% left',
+      remaining: 80,
+      level: 'normal',
+      resetSoon: true,
+      reset: { remaining: 80, time: '24h', level: 'warn' },
+      resetParts: ['Resets in ', ''],
+      resetDescription: 'Resets in 24h · 80% left',
+      accessibilityLabel: 'Weekly · 80% left · Resets soon · Resets in 24h',
+    });
+
+    const agyUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 89, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 8.4, resetsAt: now + 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 84.09, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 100 },
+      ],
+    };
+    expect(formatPluginEnginePickerQuota(agyUsage, now, 'en-US', countdown)).toEqual({
+      summary: 'Gemini 89% · Claude & GPT 84%',
+      sourceLabel: 'Gemini 89% · Claude & GPT 84%',
+      remaining: 84,
+      level: 'warn',
+      accessibilityLabel: 'Gemini · 89% · 144h · Claude & GPT · 84% · 144h',
+      isMultiGroup: true,
+      groups: [
+        {
+          id: 'label:gemini models',
+          label: 'Gemini',
+          remaining: 89,
+          level: 'warn',
+          reset: '144h',
+          summary: '89% · 144h',
+          accessibilityLabel: 'Gemini · 89% · 144h',
+        },
+        {
+          id: 'label:claude and gpt models',
+          label: 'Claude & GPT',
+          remaining: 84,
+          level: 'normal',
+          reset: '144h',
+          summary: '84% · 144h',
+          accessibilityLabel: 'Claude & GPT · 84% · 144h',
+        },
+      ],
+    });
+    const partialExhaustedUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now + 4 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 97, resetsAt: now + 3 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+      ],
+    };
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toMatchObject({
+      summary: 'Gemini 19%',
+      remaining: 19,
+      level: 'warn',
+      groups: [{ id: 'label:gemini models', label: 'Gemini', remaining: 19 }],
+    });
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+      {
+        models: [{ id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' }],
+        activeModelId: 'claude-opus-4-6',
+      },
+    )).toMatchObject({
+      summary: 'Claude & GPT · 5 hours · Quota exhausted · Resets in 2h',
+      level: 'normal',
+      groups: [{
+        id: 'label:claude and gpt models',
+        label: 'Claude & GPT',
+        remaining: 50,
+        level: 'normal',
+        statusText: '5 hours · Quota exhausted · Resets in 2h',
+      }],
+    });
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 50, resetsAt: now + 4 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 6 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+    )).toMatchObject({
+      remaining: 50,
+      level: 'normal',
+    });
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now - 60_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toBeUndefined();
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Weekly', remainingPercent: 80, resetsAt: now + 24 * 3_600_000 },
+          { label: '5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+    )).toEqual({
+      summary: '5 hours · Quota exhausted · Resets in 2h',
+      statusText: '5 hours · Quota exhausted · Resets in 2h',
+      sourceLabel: '5 hours · Quota exhausted · Resets in 2h',
+      remaining: 0,
+      cycleRemaining: 80,
+      level: 'normal',
+      accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
+    });
+
+    expect(formatPluginEngineModelQuota(agyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('144h · 89%');
+    expect(formatPluginEngineModelQuota(agyUsage, 'gemini-pro-orchestrator-neon', now, countdown, 'Orchestrator (Neon)')).toBe('144h · 89%');
+    expect(formatPluginEngineModelQuota(agyUsage, 'claude-sonnet-5-5', now, countdown, 'Claude Sonnet 5.5')).toBe('144h · 84%');
+    expect(formatPluginEngineModelQuota(agyUsage, 'gpt-oss-120b-medium', now, countdown, 'GPT-OSS 120B (Medium)')).toBe('144h · 84%');
+    expect(formatPluginEngineModelQuota(partialExhaustedUsage, 'claude-opus-4-6', now, countdown, 'Claude Opus 4.6', 'Quota exhausted')).toBe('2h · Quota exhausted');
+
+    expect(formatPluginEnginePickerQuota({
+      updatedAt: now,
+      windows: [{ label: 'Expired', remainingPercent: 0, resetsAt: now - 1000 }],
+      balances: [{ currency: 'USD', amount: '12.50' }],
+    }, now, 'en-US', countdown)).toMatchObject({
+      level: 'normal',
+      summary: expect.stringContaining('12.50'),
+      sourceLabel: expect.stringContaining('12.50'),
+    });
+
+    expect(formatPluginEnginePickerQuota({
+      updatedAt: now,
+      balances: [{ currency: 'CNY', amount: '0' }],
+    }, now, 'zh-CN', countdown)).toMatchObject({
+      level: 'normal',
+    });
+
+    expect(formatPluginEnginePickerQuota(null, now, 'en-US', countdown)).toBeUndefined();
+  });
+
+  it.each([
+    ['desktop', true],
+    ['bot', true],
+    ['x', true],
+    ['feishu', true],
+    ['telegram', true],
+    ['discord', true],
+    ['discord-hook', true],
+    ['slack', true],
+    ['wechat', true],
+    ['dingtalk', true],
+    ['wecom', true],
+    ['imessage', true],
+    ['learn', true],
+    ['cindy-make', true],
+    ['scheduler', true],
+    [null, true],
+    ['review', false],
+  ] as const)('switch source allowlist: %s -> %s', (source, allowed) => {
+    expect(isPluginEngineSwitchSourceAllowed(source)).toBe(allowed);
+  });
+
+  it('resolves plugin engine favorites including hidden engines while rejecting unavailable or disallowed models', () => {
+    const [hidden] = normalizePluginEngines([{ ...desktopView, hidden: true }]) as [MobilePluginEngine];
+    const [unavailable] = normalizePluginEngines([{
+      ...desktopView,
+      providerId: 'acp-plugin:_ns__local__agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'unavailable', message: 'Install agy' },
+    }]) as [MobilePluginEngine];
+    const [noDefault] = normalizePluginEngines([{
+      ...desktopView,
+      providerId: 'acp-plugin:nodefault:cli',
+      name: 'NoDefault',
+      defaultModelAllowed: false,
+    }]) as [MobilePluginEngine];
+
+    const fav = {
+      uid: 'fav-1',
+      providerId: hidden.providerId,
+      modelId: 'deepseek-v4',
+      agent: 'claude-code' as const,
+      effort: 'max',
+      fast: false,
+    };
+    const resolved = resolveMobilePluginEngineFavorite(fav, [hidden, unavailable, noDefault], labels);
+    expect(resolved).toMatchObject({
+      key: 'fav-1',
+      providerId: hidden.providerId,
+      modelId: 'deepseek-v4',
+      title: 'DeepSeek-V4-Pro',
+      subtitle: 'DeepSeek Harness',
+      effort: 'max',
+      effortLabel: 'level:max',
+      selected: false,
+      disabled: false,
+      favorite: fav,
+    });
+    expect(matchesPluginEngineFavoriteQuery(resolved!, 'deepseek')).toBe(true);
+    expect(matchesPluginEngineFavoriteQuery(resolved!, 'nonexistent')).toBe(false);
+    expect(resolveMobilePluginEngineFavorite({ ...fav, providerId: unavailable.providerId }, [hidden, unavailable], labels)).toBeNull();
+    expect(resolveMobilePluginEngineFavorite({ ...fav, modelId: 'removed' }, [hidden], labels)).toBeNull();
+    expect(resolveMobilePluginEngineFavorite({ ...fav, providerId: noDefault.providerId, modelId: 'default' }, [noDefault], labels)).toBeNull();
+  });
+
+  it('filters remote model locations, normalizes offered remote engines, and formats per-model quotas', async () => {
+    const locations = parseControlledModelLocations('host-a', {
+      locations: [
+        { agentDeviceId: 'studio', name: 'Studio Mac' },
+        {
+          agentDeviceId: 'share:plugin-1',
+          name: 'Alice DSH',
+          favoriteSource: { shareId: 'plugin-1', memberId: 'alice', providerId: DSH, owner: { region: 'global' } },
+        },
+        {
+          agentDeviceId: 'share:builtin-1',
+          name: 'Built-in Share',
+          favoriteSource: { shareId: 'builtin-1', memberId: 'bob', providerId: 'openai', owner: { region: 'global' } },
+        },
+      ],
+    });
+    expect(locations.map((loc) => loc.agentDeviceId)).toEqual(['studio', 'share:plugin-1']);
+
+    const offered = normalizeOfferedRemotePluginEngines(
+      [
+        { ...desktopView, remoteUse: { supported: true, enabled: true }, hidden: true, reportsUsage: true },
+        { ...desktopView, providerId: 'acp-plugin:local-only:eng', remoteUse: { supported: true, enabled: false } },
+      ],
+      { deviceId: 'studio', deviceName: 'Studio Mac' },
+    );
+    expect(offered).toHaveLength(1);
+    expect(offered[0]).toMatchObject({ providerId: DSH, deviceId: 'studio', deviceName: 'Studio Mac', reportsUsage: true });
+    expect(offered[0]).not.toHaveProperty('hidden');
+    expect(pluginEngineChoiceKey(offered[0]!)).toBe(`studio\n${DSH}`);
+
+    const sharedOffered = normalizeOfferedRemotePluginEngines(
+      [{ ...desktopView, remoteUse: { supported: true, enabled: true }, reportsUsage: true }],
+      { deviceId: 'share:plugin-1', deviceName: 'Alice DSH' },
+    );
+    expect(sharedOffered[0]?.reportsUsage).toBeUndefined();
+
+    setMobileAuthOwner('remote-plugin-owner');
+    try {
+      const invoke = vi.fn(async () => [
+        { ...desktopView, remoteUse: { supported: true, enabled: true } },
+      ]) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', invoke, {
+        deviceName: 'Studio Mac',
+        force: true,
+      });
+      expect(invoke).toHaveBeenCalledWith('host-a', 'maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'studio',
+        channel: 'maker:list-plugin-engines',
+        args: [],
+      }]);
+      const loaded = getCachedControlledPluginEngines('host-a', 'studio');
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]).toMatchObject({
+        providerId: DSH,
+        deviceId: 'studio',
+        deviceName: 'Studio Mac',
+      });
+
+      const timeoutInvoke = vi.fn(async () => {
+        throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', timeoutInvoke, { force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      const revokedInvoke = vi.fn(async () => {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] Model source is no longer available'), {
+          code: 'PRECONDITION_FAILED',
+        });
+      }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', revokedInvoke, { force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+
+    const now = 1_700_000_000_000;
+    const countdown = (resetsAtSec: number) => {
+      const hours = Math.round((resetsAtSec * 1000 - now) / 3_600_000);
+      return hours >= 24 ? `${Math.round(hours / 24)}d` : `${hours}h`;
+    };
+    const usage = {
+      updatedAt: now,
+      windows: [
+        { label: 'V4-5h', remainingPercent: 42, resetsAt: now + 3 * 3_600_000, models: ['deepseek-v4'] },
+        { label: 'Global', remainingPercent: 80, resetsAt: now + 5 * 3_600_000 },
+      ],
+    };
+    expect(formatPluginEngineModelQuota(usage, 'deepseek-v4', now, countdown)).toBe('3h · 42%');
+    expect(formatPluginEngineModelQuota(usage, 'other-model', now, countdown)).toBe('5h · 80%');
+    expect(formatPluginEngineModelQuota(usage, 'default', now, countdown)).toBeNull();
+    expect(formatPluginEngineModelQuota({
+      updatedAt: now,
+      windows: [{ label: 'V4-5h', remainingPercent: 42, resetsAt: now + 3 * 3_600_000, models: ['deepseek-v4'] }],
+    }, 'other-model', now, countdown)).toBeNull();
+    const antigravityUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 95, resetsAt: now + 7 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 4 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 60, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 20, resetsAt: now + 2 * 3_600_000 },
+      ],
+    };
+    expect(formatPluginEngineModelQuota(antigravityUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('7d · 95%');
+    expect(formatPluginEngineModelQuota(antigravityUsage, 'claude-opus-4-7', now, countdown, 'Claude Opus 4.7')).toBe('6d · 60%');
+    expect(formatPluginEngineModelQuota(antigravityUsage, 'unknown-model', now, countdown, 'Mystery')).toBeNull();
+    const geminiExpiredUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 10, resetsAt: now - 60_000 },
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: now - 60_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 60, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 20, resetsAt: now + 2 * 3_600_000 },
+      ],
+    };
+    expect(formatPluginEngineModelQuota(geminiExpiredUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBeNull();
+    expect(formatPluginEngineModelQuota(geminiExpiredUsage, 'unknown-model', now, countdown, 'Mystery')).toBeNull();
+    expect(formatPluginEngineModelQuota(geminiExpiredUsage, 'claude-opus-4-7', now, countdown, 'Claude Opus 4.7')).toBe('6d · 60%');
+    const claudeOnlyLegacyUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: now + 6 * 24 * 3_600_000 },
+      ],
+    };
+    expect(formatPluginEngineModelQuota(claudeOnlyLegacyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon', undefined, true)).toBeNull();
+    expect(formatPluginEngineModelQuota(claudeOnlyLegacyUsage, 'claude-opus-4-7', now, countdown, 'Claude Opus 4.7', 'Exhausted', true)).toBe('6d · Exhausted');
+
+    const remoteCreateOpts = buildRemoteCreateSessionOptions(applyPluginEnginePick({
+      agentKind: 'claude-code', workspaceKind: 'project', workingDir: '/repo', model: 'claude-fable-5',
+      providerId: 'xd', effort: 'high', permissionMode: 'ask', fastMode: true, firstMessage: 'hi',
+    }, {
+      providerId: DSH, model: 'deepseek-v4', effort: 'high', permissionMode: 'default', agentDeviceId: 'share:plugin-1',
+    }));
+    expect(remoteCreateOpts).toMatchObject({
+      agentKind: 'acp',
+      providerId: DSH,
+      model: 'deepseek-v4',
+      agentDeviceId: 'share:plugin-1',
+      fastMode: false,
+    });
+  });
+
+  it('retains cached engines on push invalidation, keeps stale on failure, stops trailing reads when inactive, and rereads when active', async () => {
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('acct-push-invalidation');
+      const [engine] = normalizePluginEngines([desktopView]);
+      setCachedPluginEngines('desk-push', [engine!], true);
+
+      invalidatePluginEnginesCache('desk-push');
+      expect(getCachedPluginEngines('desk-push')).toEqual([engine]);
+
+      const failingList = vi.fn<() => Promise<MobilePluginEngine[]>>()
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValueOnce([engine!]);
+      const failingReader = { listPluginEngines: failingList, refreshPluginEngines: async () => undefined };
+      await prefetchPluginEngineIcons('desk-push', failingReader);
+      expect(failingList).toHaveBeenCalledTimes(1);
+      await prefetchPluginEngineIcons('desk-push', failingReader);
+      expect(failingList).toHaveBeenCalledTimes(2);
+      await prefetchPluginEngineIcons('desk-push', failingReader);
+      expect(failingList).toHaveBeenCalledTimes(2);
+
+      setCachedPluginEngines('desk-empty', [], true);
+      const emptyList = vi.fn<() => Promise<MobilePluginEngine[]>>(async () => []);
+      const emptyReader = { listPluginEngines: emptyList, refreshPluginEngines: async () => undefined };
+      await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
+      expect(emptyList).toHaveBeenCalledTimes(0);
+      await prefetchPluginEngineIcons('desk-empty', emptyReader);
+      expect(emptyList).toHaveBeenCalledTimes(1);
+      invalidatePluginEnginesCache('desk-empty');
+      await prefetchPluginEngineIcons('desk-empty', emptyReader, { onlyStale: true });
+      expect(emptyList).toHaveBeenCalledTimes(2);
+
+      const controlledInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+      await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
+      expect(controlledInvoke).toHaveBeenCalledTimes(0);
+      invalidateControlledPluginEnginesCache('host-empty', 'studio-empty');
+      await prefetchControlledPluginEngineIcons('host-empty', 'studio-empty', controlledInvoke, { onlyStale: true });
+      expect(controlledInvoke).toHaveBeenCalledTimes(1);
+
+      let resolveInactive!: (list: MobilePluginEngine[]) => void;
+      const inactiveList = vi.fn<() => Promise<MobilePluginEngine[]>>()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveInactive = resolve; }));
+      let stillActive = true;
+      const inactiveRun = loadPluginEngines(
+        'desk-push',
+        { listPluginEngines: inactiveList, refreshPluginEngines: async () => undefined },
+        { isActive: () => stillActive },
+      );
+      invalidatePluginEnginesCache('desk-push');
+      stillActive = false;
+      resolveInactive([engine!]);
+      await inactiveRun;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+      expect(inactiveList).toHaveBeenCalledTimes(1);
+
+      let resolveFirst!: (list: MobilePluginEngine[]) => void;
+      const updatedEngine: MobilePluginEngine = { ...engine!, name: 'DeepSeek Harness v2' };
+      const listPluginEngines = vi.fn<() => Promise<MobilePluginEngine[]>>()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveFirst = resolve; }))
+        .mockImplementationOnce(async () => [updatedEngine]);
+      const reader = { listPluginEngines, refreshPluginEngines: async () => undefined };
+
+      const first = loadPluginEngines('desk-push', reader, { isActive: () => true });
+      expect(listPluginEngines).toHaveBeenCalledTimes(1);
+      invalidatePluginEnginesCache('desk-push');
+      resolveFirst([engine!]);
+      await first;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+
+      expect(listPluginEngines).toHaveBeenCalledTimes(2);
+      expect(getCachedPluginEngines('desk-push')).toEqual([updatedEngine]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('retries a returning source after an evicted read times out (cached: %s)', async (cached) => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const catalogMock = vi.fn().mockResolvedValue(offeredReply);
+      const catalogInvoke = catalogMock as unknown as RemoteInvoke;
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations })
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      if (cached) await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+
+      let rejectStale!: (reason: unknown) => void;
+      catalogMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStale = reject; }));
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { force: true });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      rejectStale(Object.assign(new Error('slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      await staleRead;
+
+      await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('ignores a late successful catalog read after the source disappears and returns', async () => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      let resolveStale!: (reply: unknown) => void;
+      const catalogInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Old name' });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      const freshRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Studio Mac' });
+      resolveStale(offeredReply);
+      await Promise.all([staleRead, freshRead]);
+
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toMatchObject([{ deviceName: 'Studio Mac' }]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('backs off transient maker:model-catalog:read failures per peer/route with force bypass and reset on success, reconnect and invalidation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-catalog-backoff');
+    try {
+      const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+
+      const seedInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', seedInvoke, { deviceName: 'Studio', force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      const failingMock = vi.fn(async () => { throw timeoutError(); });
+      const failingInvoke = failingMock as unknown as RemoteInvoke;
+      const expectedSteps = [...CONTROLLED_CATALOG_FAILURE_BACKOFF_MS, CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!];
+      for (let i = 0; i < expectedSteps.length; i++) {
+        const callsBefore = failingMock.mock.calls.length;
+        await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+        expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
+        expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+        const stepMs = expectedSteps[i]!;
+        await vi.advanceTimersByTimeAsync(stepMs - 1);
+        await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+        await prefetchControlledPluginEngineIcons('host-a', 'studio', failingInvoke);
+        expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
+
+        await vi.advanceTimersByTimeAsync(1);
+      }
+
+      await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+      const otherRouteInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'laptop', otherRouteInvoke);
+      await loadControlledPluginEngines('host-b', 'studio', otherRouteInvoke);
+      expect(otherRouteInvoke).toHaveBeenCalledTimes(2);
+
+      const recoverInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', recoverInvoke, { force: true });
+      expect(recoverInvoke).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(16_000);
+      const resetCheckInvoke = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4_999);
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(2);
+
+      invalidateControlledPluginEnginesCache('host-a', 'studio');
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(3);
+
+      invalidatePluginEnginesCache('studio');
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(4);
+
+      let rejectStale!: (reason?: unknown) => void;
+      const inFlightInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((_res, rej) => { rejectStale = rej; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+      resetControlledPluginEnginesBackoff('host-a');
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', inFlightInvoke, { force: true });
+      resetControlledPluginEnginesBackoff('host-a');
+      rejectStale(timeoutError());
+      await staleRead;
+      await loadControlledPluginEngines('host-a', 'studio', inFlightInvoke);
+      expect(inFlightInvoke).toHaveBeenCalledTimes(2);
+
+      const permInvoke = vi.fn(async () => {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] revoked'), { code: 'PRECONDITION_FAILED' });
+      }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', permInvoke, { force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      invalidateControlledPluginEnginesCache('host-a', 'studio');
+      const afterPermInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', afterPermInvoke);
+      expect(afterPermInvoke).toHaveBeenCalledTimes(1);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      const locReply = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
+      const locSeed = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      expect(await loadControlledPluginEngineLocations('host-loc-a', locSeed, true)).toEqual([
+        { agentDeviceId: 'studio', name: 'Studio Mac' },
+      ]);
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      const locFailMock = vi.fn(async () => { throw timeoutError(); });
+      const locFail = locFailMock as unknown as RemoteInvoke;
+      for (const stepMs of CONTROLLED_CATALOG_FAILURE_BACKOFF_MS) {
+        const before = locFailMock.mock.calls.length;
+        expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
+          { agentDeviceId: 'studio', name: 'Studio Mac' },
+        ]);
+        expect(locFailMock).toHaveBeenCalledTimes(before + 1);
+        await vi.advanceTimersByTimeAsync(stepMs - 1);
+        expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
+          { agentDeviceId: 'studio', name: 'Studio Mac' },
+        ]);
+        expect(locFailMock).toHaveBeenCalledTimes(before + 1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await loadControlledPluginEngineLocations('host-loc-a', locFail);
+      const locOther = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-b', locOther);
+      expect(locOther).toHaveBeenCalledTimes(1);
+
+      const locRecover = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-a', locRecover, true);
+      expect(locRecover).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(16_000);
+      const locAfterRecoverFail = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
+      expect(locAfterRecoverFail).toHaveBeenCalledTimes(1);
+      resetControlledPluginEnginesBackoff('host-loc-a');
+      await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
+      expect(locAfterRecoverFail).toHaveBeenCalledTimes(2);
+
+      const locPerm = vi.fn(async () => {
+        throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' });
+      }) as unknown as RemoteInvoke;
+      expect(await loadControlledPluginEngineLocations('host-loc-a', locPerm, true)).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engines and matches Gemini API models', () => {
+  const [engine] = normalizePluginEngines([
+    {
+      ...desktopView,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      standaloneProvider: true,
+      accounts: { methods: [{ id: 'oauth-personal', label: 'Google account', kind: 'browser' }] },
+      hostModelRouting: { protocols: ['google-generative-ai', 'future-proto'] },
+      hostModelRoutingDeclared: true,
+      models: [],
+    },
+  ]);
+  expect(engine?.hostModelRouting).toEqual({ protocols: ['google-generative-ai'] });
+  expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+  expect(
+    matchingHostRoutedPluginHarnesses(
+      [engine!],
+      { providerId: 'google-gemini-api', capabilities: { pi: { outboundApi: 'google-generative-ai' } } },
+      null,
+      { source: 'user', auth: { native: null } },
+    ),
+  ).toEqual([engine]);
+  expect(
+    matchingHostRoutedPluginHarnesses(
+      [engine!],
+      { providerId: 'my-openai', capabilities: { codex: { outboundApi: 'openai-responses' } } },
+      null,
+      { source: 'user', auth: { native: null } },
+    ),
+  ).toEqual([]);
+});

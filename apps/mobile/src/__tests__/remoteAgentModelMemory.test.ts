@@ -1,17 +1,3 @@
-/**
- * remoteAgentModelMemory：手机为另一台电脑单独记的 effort / Fast。
- *
- * 测试价值
- * - 生产入口与可观察结果：remoteAgentModelMemoryFor 的读写。选择器关掉、进程内缓存清掉后，
- *   同一台电脑的同一模型仍读回原来的档位和 Fast；别的电脑、本机 draftModelMemory 和其他账号读不到。
- *   恢复推荐后读回 undefined。
- * - Bug／规则依据：model-selector-unified.md 远程行档位按电脑单独记，重新打开已选来源保留
- *   思考档与 Fast；恢复推荐删除 override。移动端此前只放在当次打开的临时 Map 里。
- * - 现有覆盖缺口：draftModelMemory 只覆盖被控电脑自己的草稿，没有远程电脑这层，也不会防止
- *   hydrate 之前的删除把磁盘旧值救回来。
- * - 最小失败输入：给 devA 的一个模型写下 high / ultrafast，清掉内存后 hydrate；或在 hydrate 前 clear。
- * - tier：unit。纯内存和 AsyncStorage mock，不渲染组件。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { accountVaultKey } from '@cindy/auth-client';
@@ -87,7 +73,6 @@ describe('remoteAgentModelMemory', () => {
     expect(remoteAgentModelMemoryFor('dev-a').getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();
 
     setMobileAuthOwner('account-a');
-    // 同一进程切回来,这份还在内存里。冷启动(清掉缓存)后要等灌入磁盘才读得到。
     expect(remoteAgentModelMemoryFor('dev-a').getEffort('codex', 'openai', 'gpt-6')).toBe('xhigh');
     __resetForTest();
     expect(remoteAgentModelMemoryFor('dev-a').getEffort('codex', 'openai', 'gpt-6')).toBeUndefined();

@@ -2,6 +2,7 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { useState } from 'react';
 import { mountPage } from '../../ui-page/harness';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
+import { prepareShareMessageClone, expandScrollableBlocks } from '@/lib/shareConversationImage';
 import { ChatImageView } from '../../../src/renderer/components/chat/ChatImageView';
 import { BotGroupMessageAttachments } from '../../../src/renderer/features/bots/BotGroupMessageAttachments';
 
@@ -80,6 +81,24 @@ void mountPage({
             <ChatImageView src={long} filename="tool.png" variant="tool-output" />
           </section>
         </div>
+      ) : ctx.case === 'strip' ? (
+        <>
+        {[1, 2, 3, 5].map(count => (
+          <section key={count} style={{ marginBottom: 20 }}>
+            <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/fixture"
+              content={`${count} 张附图`}
+              images={[long, sample(1600, 450), sample(18, 18), portrait, sample(1600, 900)]
+                .slice(0, count).map((url, i) => ({ url, originalName: `sample-${i}.png` }))} />
+          </section>
+        ))}
+        <button onClick={event => {
+          const root = event.currentTarget.nextElementSibling as HTMLElement;
+          const clone = prepareShareMessageClone(event.currentTarget.previousElementSibling as HTMLElement);
+          if (clone) root.replaceChildren(clone);
+          expandScrollableBlocks(root);
+        }}>Preview share clone</button>
+        <div data-preview-share />
+        </>
       ) : ctx.case === 'shared' ? (
         <>
           <p>Task</p>

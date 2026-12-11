@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatVideoReceiveQuality } from '@cindy/maker-shared/remote-desktop-quality';
 import {
   SlidersHorizontal,
   Clipboard,
@@ -18,9 +19,11 @@ import {
   createLucideIcon,
 } from 'lucide-react';
 import {
+  REMOTE_DESKTOP_CONNECTION_ROUTES,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
   REMOTE_DESKTOP_IDLE_MINUTES,
   REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoQuality,
 } from '@cindy/device-link';
@@ -52,19 +55,20 @@ import {
   type Size,
 } from './displayChoices';
 
-// Fullscreen keeps an 8px toolbar strip visible. Electron drag regions swallow
-// hover and macOS slides its own menu bar over the top edge, so reveal is
-// pointer-driven and only collapses once the pointer moves back into the stage.
 const TOOLBAR_REVEAL_EDGE = 8;
 const TOOLBAR_HIDE_MARGIN = 16;
-// The same top-edge reveal also slides the macOS menu bar and this window's
-// titlebar (32pt on macOS 26+) over the page, so the revealed toolbar sits below
-// both. On notched displays fullscreen content already starts below the menu bar.
 const MAC_FULLSCREEN_TITLEBAR = 32;
+const CONNECTION_INFO_STORAGE_KEY = 'remoteDesktop.viewer.showConnectionInfo';
 
-/** CSS px that the revealed macOS menu bar and titlebar cover at the window top. */
+function readShowConnectionInfo(): boolean {
+  try {
+    return window.localStorage.getItem(CONNECTION_INFO_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 function macFullscreenSystemInset(): number {
-  // Screen geometry is in DIPs; the page is laid out in zoomed CSS px.
   const { width, availTop } = window.screen as Screen & { availTop?: number };
   const zoom = width > 0 && window.innerWidth > 0 ? width / window.innerWidth : 1;
   const menuBar = Math.max(0, (availTop ?? 0) - window.screenY);
@@ -76,6 +80,12 @@ const QUALITY_LABELS = {
   saver: 'remoteDesktop.viewer.saver',
   hd: 'remoteDesktop.viewer.hd',
 } as const satisfies Record<RemoteDesktopVideoQuality, string>;
+
+const ROUTE_LABELS = {
+  auto: 'remoteDesktop.viewer.routeAuto',
+  direct: 'remoteDesktop.viewer.routeDirect',
+  relay: 'remoteDesktop.viewer.routeRelay',
+} as const satisfies Record<RemoteDesktopConnectionRoute, string>;
 
 const ASPECT_LABELS = {
   original: 'remoteDesktop.viewer.aspectOriginal',
@@ -91,7 +101,6 @@ const TIER_LABELS = {
   max: 'remoteDesktop.viewer.resolutionMax',
 } as const satisfies Record<ResolutionTier, string>;
 
-/** A clean, standalone remote desktop surface. No App, router, agent or task providers. */
 export function RemoteDesktopViewerWindow() {
   const { t } = useTranslation();
   const { isMac, isFullscreen } = useMacFullscreen();
@@ -100,6 +109,7 @@ export function RemoteDesktopViewerWindow() {
     toolbar = useRef<HTMLElement>(null),
     controller = useRef<DesktopViewerController | null>(null);
   const [state, setState] = useState<ViewerSnapshot | null>(null);
+  const [showConnectionInfo, setShowConnectionInfo] = useState(readShowConnectionInfo);
   const [settings, setSettings] = useState<'display' | 'clipboard' | 'security' | null>(null),
     [selectOpen, setSelectOpen] = useState(false),
     [notice, setNotice] = useState<string | null>(null),
@@ -117,13 +127,34 @@ export function RemoteDesktopViewerWindow() {
   const persistentSafetyNotice = clipboardNotice ? null : safetyNotice;
   useEffect(() => {
     if (!clipboardNotice) return;
-    // Same status from idle polls does not reopen or prolong a notification.
     const id = toast.info(t(`remoteDesktop.${clipboardNotice}`), { duration: 4000 });
     return () => toast.dismiss(id);
   }, [clipboardNotice, clipboardNoticeVersion, t]);
-  // Only the latest clipboard click reports; queued earlier transfers stay silent.
   const clipboardAttempt = useRef(0);
+  const handoffView = !!state?.target?.handoff;
+  const pasteFailure = state?.pasteFailure;
+  useEffect(() => {
+    if (pasteFailure) setNotice(t(clipboardFailureKey(new Error(pasteFailure.code), 'paste')));
+  }, [pasteFailure, t]);
   activePanel.current = settings;
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === CONNECTION_INFO_STORAGE_KEY || event.key === null) {
+        setShowConnectionInfo(readShowConnectionInfo());
+      }
+    };
+    window.addEventListener('storage', sync);
+    setShowConnectionInfo(readShowConnectionInfo());
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+  const changeShowConnectionInfo = (enabled: boolean) => {
+    setShowConnectionInfo(enabled);
+    try {
+      if (enabled) window.localStorage.setItem(CONNECTION_INFO_STORAGE_KEY, 'true');
+      else window.localStorage.removeItem(CONNECTION_INFO_STORAGE_KEY);
+    } catch {
+    }
+  };
   const requestClose = useCallback(() => {
     controller.current?.releaseInput();
     setSettings(null);
@@ -147,7 +178,6 @@ export function RemoteDesktopViewerWindow() {
       else if (event.clientY > (toolbar.current?.offsetHeight ?? 0) + TOOLBAR_HIDE_MARGIN)
         setToolbarRevealed(false);
     };
-    // Zoom and display changes both resize the page.
     const measure = () => setSystemInset(macFullscreenSystemInset());
     measure();
     window.addEventListener('pointermove', move, true);
@@ -164,19 +194,17 @@ export function RemoteDesktopViewerWindow() {
       setState(snapshot);
     });
     const off = api.onActive((value) => {
-      if (value.generation !== generation.current || !value.active) setCloseGeneration(null);
-      generation.current = value.generation;
-      if (!value.active) {
+      if (value.generation !== generation.current || !value.active) {
+        setCloseGeneration(null);
         setSettings(null);
         setSelectOpen(false);
         setNotice(null);
         setModes([]);
-        (document.activeElement as HTMLElement | null)?.blur();
+        if (!value.active) (document.activeElement as HTMLElement | null)?.blur();
       }
+      generation.current = value.generation;
     });
     const locale = api.onLocale((value) => {
-      // useTranslation's i18n wrapper changes with the locale. Keep the
-      // connection lifetime independent of that presentation-only update.
       void i18n.changeLanguage(value);
     });
     const closeRequested = api.onCloseRequested((value) => {
@@ -192,7 +220,6 @@ export function RemoteDesktopViewerWindow() {
         .inputFocus(generation.current, (event.target as HTMLElement)?.id === 'keyboard-input')
         .catch(() => {});
     };
-    // Programmatic blur (Ctrl+Alt+Esc, control loss) has no focusin; release shortcuts here too.
     const focusOut = (event: FocusEvent) => {
       if ((event.target as HTMLElement)?.id !== 'keyboard-input') return;
       void api.inputFocus(generation.current, false).catch(() => {});
@@ -206,7 +233,6 @@ export function RemoteDesktopViewerWindow() {
         generation.current = Math.max(generation.current, value.generation);
       })
       .catch(() => {});
-    // The quiet connecting shell is renderable content; network setup never gates opening the window.
     void api
       .rendererReady()
       .then(() => api.presentationReady())
@@ -247,8 +273,6 @@ export function RemoteDesktopViewerWindow() {
     setSelectOpen(open);
     if (open) controller.current?.releaseInput();
   };
-  // The choices below read this window and screen; refresh them while the
-  // panel is open and the window is resized or moved to a differently scaled screen.
   const [viewport, setViewport] = useState(0);
   useEffect(() => {
     if (settings !== 'display') return;
@@ -261,7 +285,6 @@ export function RemoteDesktopViewerWindow() {
       scale?.removeEventListener('change', update);
     };
   }, [settings, viewport]);
-  // Sizes are in this screen's points: one remote pixel per local point looks the same size.
   const screenSize = { width: window.screen.width, height: window.screen.height };
   const windowSize =
     root.current && root.current.clientWidth > 0 && root.current.clientHeight > 0
@@ -277,7 +300,6 @@ export function RemoteDesktopViewerWindow() {
       : showWindow && sameRatio(fitted, windowSize)
         ? 'window'
         : 'current';
-  // A computer already at this screen's ratio needs no temporary display.
   const showScreen = aspectValue === 'screen' || !sameRatio(ownDisplay, screenSize);
   const aspectOption = (
     value: 'original' | 'screen' | 'window' | 'current',
@@ -300,7 +322,6 @@ export function RemoteDesktopViewerWindow() {
       ...(aspectValue === 'current' ? [aspectOption('current', fitted)] : []),
     ],
   };
-  // The window choice matches this window's size; the others match this screen.
   const areaFor = (value: string) => (value === 'window' && windowSize ? windowSize : screenSize);
   const applyRatio = (value: 'screen' | 'window') => {
     const ratio = areaFor(value);
@@ -321,6 +342,11 @@ export function RemoteDesktopViewerWindow() {
     });
   };
   const action = 'remote-viewer-action';
+  const measured = state?.videoQuality && formatVideoReceiveQuality(state.videoQuality, i18n.resolvedLanguage);
+  const quality = measured && [
+    measured.fps !== null ? `${measured.fps} FPS` : null,
+    measured.loss !== null ? t('remoteDesktop.packetLoss', { value: measured.loss }) : null,
+  ].filter(Boolean).join(' · ');
   const network = state?.ready && (
     <span className="remote-viewer-network">
       {t(
@@ -344,8 +370,13 @@ export function RemoteDesktopViewerWindow() {
       {state.latency !== null && (
         <span className="remote-viewer-latency"> · {Math.round(state.latency)} ms</span>
       )}
+      {quality && <span className="remote-viewer-quality"> · {quality}</span>}
     </span>
   );
+  const coversOnExit = state?.caps?.exitProtection === 'privacy-screen';
+  const exitHintKey = coversOnExit
+    ? 'remoteDesktop.lockOnExitHintPrivacy'
+    : 'remoteDesktop.lockOnExitHint';
   const preference = (key: 'privacyScreen' | 'hostMute' | 'clipboardSync' | 'lockOnExit') =>
     state && (
       <div className="remote-viewer-preference" key={key}>
@@ -371,9 +402,14 @@ export function RemoteDesktopViewerWindow() {
                 ? 'remoteDesktop.settingUnsupported'
                 : key === 'privacyScreen' && state.safety.privacyActive
                   ? 'remoteDesktop.privacyActive'
-                  : `remoteDesktop.${key}Hint`,
+                  : key === 'lockOnExit'
+                    ? exitHintKey
+                    : `remoteDesktop.${key}Hint`,
           )}
         </p>
+        {key === 'lockOnExit' && state.caps?.lockOnExit && state.caps.exitProtection === 'lock' && (
+          <p>{t('remoteDesktop.lockedEnablePrivacyHint')}</p>
+        )}
       </div>
     );
   return (
@@ -415,7 +451,7 @@ export function RemoteDesktopViewerWindow() {
             <span>
               {state?.closing
                 ? t(
-                    state.preferences.lockOnExit && state.caps?.lockOnExit
+                    state.preferences.lockOnExit && state.caps?.lockOnExit && !coversOnExit
                       ? 'remoteDesktop.lockingOnExit'
                       : 'remoteDesktop.disconnecting',
                   )
@@ -439,7 +475,6 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         </div>
-        {/* A 代输入 window view has no desktop to navigate. */}
         {!state?.target?.handoff && (
           <div
             className="remote-viewer-toolgroup"
@@ -482,8 +517,6 @@ export function RemoteDesktopViewerWindow() {
                   label={t('remoteDesktop.showDesktop')}
                   disabled={!state?.controlling || state.controlPending}
                   onClick={() =>
-                    // Cmd+F3 only works from the physical Mission Control key; a
-                    // synthesized F3 keycode never triggers it. F11 is the default.
                     controller.current?.keys(
                       state?.caps?.platform === 'darwin' ? ['F11'] : ['MetaLeft', 'KeyD'],
                     )
@@ -711,7 +744,41 @@ export function RemoteDesktopViewerWindow() {
               )}
               {preference('hostMute')}
             </div>
-            {network && <div className="remote-viewer-panel-section">{network}</div>}
+            <div className="remote-viewer-panel-section">
+              <FormField
+                label={t('remoteDesktop.viewer.connectionRoute')}
+                hint={t(
+                  state?.preferences.connectionRoute === 'relay' &&
+                    state.turnAvailable === false
+                    ? 'remoteDesktop.viewer.connectionRouteRelayUnavailable'
+                    : 'remoteDesktop.viewer.connectionRouteHint',
+                )}
+                className="remote-viewer-field"
+              >
+                {() => (
+                  <SegmentedControl
+                    fullWidth
+                    aria-label={t('remoteDesktop.viewer.connectionRoute')}
+                    disabled={!state?.ready || state.closing}
+                    value={state?.preferences.connectionRoute ?? 'auto'}
+                    options={REMOTE_DESKTOP_CONNECTION_ROUTES.map((value) => ({
+                      value,
+                      label: t(ROUTE_LABELS[value]),
+                    }))}
+                    onValueChange={(route) => controller.current?.connectionRoute(route)}
+                  />
+                )}
+              </FormField>
+              <label className="remote-viewer-toggle-row" htmlFor="viewer-show-connection-info">
+                <span>{t('remoteDesktop.viewer.showConnectionInfo')}</span>
+                <Switch
+                  id="viewer-show-connection-info"
+                  checked={showConnectionInfo}
+                  onCheckedChange={changeShowConnectionInfo}
+                />
+              </label>
+              {network}
+            </div>
           </ViewerPanel>
           <ViewerPanel
             label={t('remoteDesktop.viewer.clipboardPanel')}
@@ -720,12 +787,12 @@ export function RemoteDesktopViewerWindow() {
             restoreFocus={() => activePanel.current === null}
             onOpenChange={(open) => openPanel('clipboard', open)}
           >
-            {preference('clipboardSync')}
+            {!handoffView && preference('clipboardSync')}
             {state && (
               <>
-                {(state.caps?.clipboardText || state.caps?.clipboardContent) && (
+                {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
                   <div className="flex gap-2">
-                    {(['copy', 'paste'] as const).map((action) => (
+                    {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map((action) => (
                       <Button
                         key={action}
                         variant="secondary"
@@ -734,7 +801,6 @@ export function RemoteDesktopViewerWindow() {
                           const attempt = ++clipboardAttempt.current;
                           setNotice(null);
                           void controller.current?.clipboard(action).catch((error) => {
-                            // A stopped connection already shows its own state.
                             if (
                               attempt === clipboardAttempt.current &&
                               !(error instanceof Error && error.message === 'DESKTOP_STOPPED')
@@ -757,7 +823,7 @@ export function RemoteDesktopViewerWindow() {
                 )}
               </>
             )}
-            <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>
+            {!handoffView && <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>}
           </ViewerPanel>
           <ViewerPanel
             label={t('remoteDesktop.viewer.securityPanel')}
@@ -768,37 +834,39 @@ export function RemoteDesktopViewerWindow() {
           >
             {preference('privacyScreen')}
             {preference('lockOnExit')}
-            <FormField
-              label={t('remoteDesktop.idleLock')}
-              className="remote-viewer-field"
-              hint={
-                state?.caps && !state.caps.idleLock
-                  ? t('remoteDesktop.settingUnsupported')
-                  : undefined
-              }
-            >
-              {(field) => (
-                <Select
-                  {...field}
-                  label={t('remoteDesktop.idleLock')}
-                  value={String(
-                    state?.preferences.idleTimeoutMinutes ?? REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
-                  )}
-                  disabled={!state?.ready || state.closing || !state.caps?.idleLock}
-                  options={REMOTE_DESKTOP_IDLE_MINUTES.map((minutes) => ({
-                    value: String(minutes),
-                    label:
-                      minutes === 0
-                        ? t('remoteDesktop.idleNever')
-                        : t('remoteDesktop.idleMinutes', { count: minutes }),
-                  }))}
-                  onValueChange={(value) =>
-                    void controller.current?.preference({ idleTimeoutMinutes: Number(value) })
-                  }
-                  onOpenChange={onSelectOpenChange}
-                />
-              )}
-            </FormField>
+            {!state?.caps?.hostIdle && (
+              <FormField
+                label={t('remoteDesktop.idleLock')}
+                className="remote-viewer-field"
+                hint={
+                  state?.caps && !state.caps.idleLock
+                    ? t('remoteDesktop.settingUnsupported')
+                    : undefined
+                }
+              >
+                {(field) => (
+                  <Select
+                    {...field}
+                    label={t('remoteDesktop.idleLock')}
+                    value={String(
+                      state?.preferences.idleTimeoutMinutes ?? REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+                    )}
+                    disabled={!state?.ready || state.closing || !state.caps?.idleLock}
+                    options={REMOTE_DESKTOP_IDLE_MINUTES.map((minutes) => ({
+                      value: String(minutes),
+                      label:
+                        minutes === 0
+                          ? t('remoteDesktop.idleNever')
+                          : t('remoteDesktop.idleMinutes', { count: minutes }),
+                    }))}
+                    onValueChange={(value) =>
+                      void controller.current?.preference({ idleTimeoutMinutes: Number(value) })
+                    }
+                    onOpenChange={onSelectOpenChange}
+                  />
+                )}
+              </FormField>
+            )}
             <div className="remote-viewer-panel-section">
               {state && (
                 <>
@@ -806,14 +874,16 @@ export function RemoteDesktopViewerWindow() {
                     <div className="flex flex-col gap-2">
                       <label className="remote-viewer-toggle-row" htmlFor="viewer-autoUnlock">
                         <span>{t('remoteDesktop.autoUnlock')}</span>
-                        <Switch
-                          id="viewer-autoUnlock"
-                          checked={state.credential?.autoUnlock === true}
-                          disabled={!state.ready || state.closing || state.credentialBusy}
-                          onCheckedChange={(enabled) =>
-                            void controller.current?.credential(enabled ? 'enable' : 'disable')
-                          }
-                        />
+                        {state.credential && (
+                          <Switch
+                            id="viewer-autoUnlock"
+                            checked={state.credential.autoUnlock}
+                            disabled={!state.ready || state.closing || state.credentialBusy}
+                            onCheckedChange={(enabled) =>
+                              void controller.current?.credential(enabled ? 'enable' : 'disable')
+                            }
+                          />
+                        )}
                       </label>
                       <p>{t('remoteDesktop.autoUnlockHint')}</p>
                       {state.credential?.autoUnlock && (
@@ -823,6 +893,8 @@ export function RemoteDesktopViewerWindow() {
                             id="viewer-biometric"
                             checked={state.credential.biometricVerification}
                             disabled={
+                              !state.ready ||
+                              state.closing ||
                               state.credentialBusy ||
                               (!state.credential.biometricAvailable &&
                                 !state.credential.biometricVerification)
@@ -834,7 +906,7 @@ export function RemoteDesktopViewerWindow() {
                         </label>
                       )}
                       <p>{t('remoteDesktop.autoUnlockStorageHint')}</p>
-                      {state.credentialBusy && (
+                      {!state.credential && state.credentialBusy && (
                         <p role="status">{t('remoteDesktop.loadingSettings')}</p>
                       )}
                       {state.credentialNotice && (
@@ -934,8 +1006,9 @@ export function RemoteDesktopViewerWindow() {
               )}
             </div>
           )}
-        {isFullscreen && network && <div className="remote-viewer-network-overlay">{network}</div>}
-        {/* Announce the privacy screen to assistive tech without covering the remote picture. */}
+        {showConnectionInfo && network && (
+          <div className="remote-viewer-network-overlay">{network}</div>
+        )}
         <span className="sr-only" role="status">
           {state?.safety.privacyActive ? t('remoteDesktop.privacyActive') : ''}
         </span>
@@ -963,7 +1036,6 @@ export function RemoteDesktopViewerWindow() {
       </div>
       <ToastContainer />
       <ConfirmDialog
-        presentation="standard"
         open={closeGeneration !== null}
         onOpenChange={(open) => {
           if (!open) setCloseGeneration(null);
@@ -972,7 +1044,7 @@ export function RemoteDesktopViewerWindow() {
         description={
           t('remoteDesktop.viewer.confirmDisconnectHint') +
           (state?.preferences.lockOnExit && state.caps?.lockOnExit
-            ? ` ${t('remoteDesktop.lockOnExitHint')}`
+            ? ` ${t(exitHintKey)}`
             : '')
         }
         confirmText={t('remoteDesktop.disconnect')}
@@ -995,8 +1067,6 @@ export function RemoteDesktopViewerWindow() {
   );
 }
 
-// Same glyphs as Mobile's remote desktop toolbar
-// (apps/mobile/src/remote-desktop/RemoteDesktopIcons.tsx).
 const WorkspaceLeftIcon = createLucideIcon('RemoteDesktopWorkspaceLeft', [
   ['rect', { x: '3', y: '3', width: '18', height: '14', rx: '2', key: 'screen' }],
   ['path', { d: 'M12 17v4M8 21h8M15 10H9m3-3-3 3 3 3', key: 'direction' }],
@@ -1007,8 +1077,6 @@ const WorkspaceRightIcon = createLucideIcon('RemoteDesktopWorkspaceRight', [
   ['path', { d: 'M12 17v4M8 21h8M9 10h6m-3-3 3 3-3 3', key: 'direction' }],
 ]);
 
-// Official Omarchy mark: https://omarchy.org/brand/omarchy-logo.svg
-// Preserve its path and proportions; inherit the toolbar's Light/Dark foreground.
 const OmarchyMenuIcon = createLucideIcon('RemoteDesktopOmarchyMenu', [
   [
     'path',

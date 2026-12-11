@@ -16,7 +16,71 @@ const operation = {
 const protocol = { schemaVersion: 1, guideId: 'opaque-server-id', revision: 'server-revision' };
 
 describe('媒体协议说明与本地执行绑定', () => {
-  // /v1/videos 成片仅从原任务下载的协议回归；unit：Server Guide 与持久快照必须保留下载路径。
+  it('roundtrips a shared image generation binding through the persisted decoder', () => {
+    const providerId = 'share:6ddff7c1-bda2-4bb7-a350-c090c5f63747';
+    const snapshot = {
+      ...protocol, ...operation, modelId: 'openai/gpt-image-2',
+      capability: 'image.generate', officialDocs: 'https://example.com/images',
+      request: { ...operation.request, path: '/images/generations' },
+      response: { mode: 'sync', media: [{ path: ['data', '0', 'b64_json'], encoding: 'base64', kind: 'image' }] },
+      binding: { providerId, executor: 'provider-image' },
+    };
+    expect(parsePreparedMediaInvocationGuide(JSON.parse(JSON.stringify(snapshot)))).toEqual({ ok: true, value: snapshot });
+
+    for (const invalidProviderId of ['share:', 'share:bad/id', 'share:bad:id', `share:${'a'.repeat(123)}`]) {
+      expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding: { ...snapshot.binding, providerId: invalidProviderId } }))
+        .toMatchObject({ ok: false });
+    }
+    expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding: { providerId, executor: 'gateway' } }))
+      .toMatchObject({ ok: false });
+    expect(parsePreparedMediaInvocationGuide({ ...snapshot, capability: 'image.edit' }))
+      .toMatchObject({ ok: false });
+  });
+
+  it('roundtrips a custom HTTP binding independently of the Guide revision', () => {
+    const snapshot = { ...protocol, ...operation, modelId: 'private/model',
+      binding: { providerId: 'relay', executor: 'provider-http', connectionRevision: 'connection-1', sourceAgent: 'pi', guideSource: 'custom' } };
+    expect(parsePreparedMediaInvocationGuide(JSON.parse(JSON.stringify(snapshot)))).toEqual({ ok: true, value: snapshot });
+    for (const binding of [
+      { ...snapshot.binding, sourceAgent: undefined }, { ...snapshot.binding, guideSource: undefined },
+      { ...snapshot.binding, connectionRevision: undefined }, { ...snapshot.binding, host: 'https://other.example' },
+    ]) expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding })).toMatchObject({ ok: false });
+  });
+  it('roundtrips an optional selected runtime in the official video binding', () => {
+    const snapshot = { ...protocol, ...operation, modelId: 'private-video',
+      binding: { providerId: 'relay', executor: 'provider-video', connectionRevision: 'video-1', videoProtocol: 'openai-videos' } };
+    for (const sourceAgent of [undefined, 'pi', 'codex']) {
+      const value = JSON.parse(JSON.stringify({ ...snapshot, binding: { ...snapshot.binding, sourceAgent } }));
+      expect(parsePreparedMediaInvocationGuide(value)).toEqual({ ok: true, value });
+    }
+    expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding: { ...snapshot.binding, sourceAgent: 'unknown' } }))
+      .toMatchObject({ ok: false });
+  });
+
+  it.each(['/render', '/v1beta/models/{model}:generateContent'])(
+    'accepts a user Guide without body model injection or official docs: %s', (requestPath) => {
+      const { officialDocs: _docs, ...definition } = operation;
+      const { bodyModelPath: _modelPath, ...request } = operation.request;
+      const customOperation = { ...definition, request: { ...request, path: requestPath } };
+      const guide = { ...protocol, operations: [customOperation] };
+      expect(parseMediaInvocationGuide(guide)).toEqual({ ok: true, value: guide });
+      const snapshot = { ...protocol, ...customOperation, modelId: 'private-model',
+        binding: { providerId: 'xd', executor: 'gateway' } };
+      expect(parsePreparedMediaInvocationGuide(JSON.parse(JSON.stringify(snapshot))))
+        .toEqual({ ok: true, value: snapshot });
+      expect(parseMediaInvocationGuide({ ...guide, operations: [{ ...customOperation,
+        request: { ...customOperation.request, bodyModelPath: [] },
+      }] })).toMatchObject({ ok: false });
+      expect(parseMediaInvocationGuide({ ...guide, operations: [{ ...customOperation,
+        request: { ...customOperation.request, path: '/models/{secret}' },
+      }] })).toMatchObject({ ok: false });
+      for (const header of ['Authorization', 'api-key', 'X-Api-Key', 'x-goog-api-key'])
+        expect(parseMediaInvocationGuide({ ...guide, operations: [{ ...customOperation,
+          request: { ...customOperation.request, headers: { [header]: 'must-stay-in-host-storage' } },
+        }] })).toMatchObject({ ok: false });
+    },
+  );
+
   it('roundtrips an optional task content path and rejects absolute or unbound paths', () => {
     const asyncOperation = { ...operation, response: { mode: 'async', taskIdPath: ['id'], poll: {
       method: 'GET', path: '/videos/{taskId}', contentPath: '/videos/{taskId}/content', statusPath: ['status'],

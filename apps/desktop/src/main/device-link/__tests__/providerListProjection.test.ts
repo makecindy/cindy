@@ -1,25 +1,8 @@
-/**
- * providerListProjection.test.ts — 被控端隧道 `maker:provider:list` 返回投影契约。
- * -------------------------------------------------------------------------------------
- * 背景:控制端远程会话曾靠 `provider.routing[agent].supportsFastMode` 决定显隐 Fast 开关,
- * 故投影需保留该字段。**现 Fast 能力已收归 per-(provider, agent) 的 `models[agent].supportsFastMode`
- * (唯一真相)**,控制端从隧道带来的 `models` 现查、不再读 routing,于是投影把 routing 的
- * 执行字段整条剥掉，只保留跨端可用性需要的 `disabled:true` 与可选 wireProtocol。
- * 本测试锁住五件事:
- *   1. 执行细节字段(upstream / authStrategy / headerDelete / headerOverride / modelIdRewrite /
- *      adapter) → 投影后全部消失(安全边界 D3)。
- *   2. 即便输入里残留 supportsFastMode → 也一并剥掉(routing 不再承载任何 Fast 信息)。
- *   3. models[agent] 只投影可执行模型并保持旧 Mobile 结构；可用模型的 Fast 字段照常透传。
- *   4. disabled runtime 在控制端仍保持禁用，不会被共享 registry 重新列为可选。
- *   5. 品牌只以非敏感 logoKind 透传;重命名 preset 仍可识别,upstream 绝不泄漏。
- * 只 mock electron(app)+ logger,与同目录 dispatchSendSafety.test 同范式。
- */
 import { describe, it, expect, vi } from 'vitest';
 import { connectedProvidersForAgent, pickRecommendedAgent, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
 import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
-// The projection never reads persistence; avoid loading Electron through transitive stores.
 vi.mock('electron-store', () => ({ default: class {} }));
 vi.mock('electron', () => ({
   app: {
@@ -28,15 +11,14 @@ vi.mock('electron', () => ({
     getVersion: () => '0.0.0-test',
   },
   powerSaveBlocker: { start: () => 0, stop: () => {}, isStarted: () => false },
-  // notificationService.ts 顶层 IIFE 在 !isPackaged 时调 nativeImage.createFromPath
-  // (经 scheduler-host 传递性 import 被拉进来),补桩避免 collect 阶段报 mock 未定义
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { __testing, setProviderShareAccess } from '../dispatch.desktop';
+import { __testing } from '../dispatch.desktop';
+import { buildByokProvider } from '../../model-access/byokProvider.js';
 
 const project = (result: unknown) =>
   __testing.projectInvokeResultForTunnel('maker:provider:list', result) as {
@@ -51,35 +33,21 @@ const projectForCurrentController = (result: unknown) =>
     modelVisibilityOverrides?: Record<string, boolean>;
   };
 
-// Upgrade 2026-11-11, standard: folding the local list must not remove an old remote grant.
-it.each([false, true])('retains the old remote source unless the complete pool is offered (%s)', offered => {
-  const projected = project({ providers: [
-    { id: 'openai', name: 'OpenAI', agents: [], models: {}, remoteInvocationEnabled: offered },
-    { id: 'old-openai', name: 'Old OpenAI', agents: [], models: {}, remoteInvocationEnabled: true, subscriptionPoolAlias: true },
-  ] });
-  expect(projected.providers.find(provider => provider.id === 'old-openai')?.subscriptionPoolAlias)
-    .toBe(offered ? true : undefined);
-});
-
-// PR #9900, standard: the pool's remote switch does not imply model coverage.
-// Previous upgrade fixtures had empty catalogs and could not expose a lost grant.
 it.each([
-  { poolModels: ['model-a'], oldModels: ['model-b'], hidden: false },
-  { poolModels: ['model-a', 'model-b'], oldModels: ['model-b'], hidden: true },
-])('keeps the old remote source until its models are covered: %j', ({ poolModels, oldModels, hidden }) => {
-  setProviderShareAccess({
-    guestAccess: () => null, ensureKnown: async () => {}, hasShares: () => false,
-    remoteModels: id => id === 'openai' ? poolModels : oldModels,
-  });
-  try {
-    const models = { codex: ['model-a', 'model-b'].map(id => ({ id, name: id, efforts: [], contextWindow: 1000 })) };
-    const projected = project({ providers: [
-      { id: 'openai', name: 'OpenAI', agents: ['codex'], models, remoteInvocationEnabled: true },
-      { id: 'old-openai', name: 'Old OpenAI', agents: ['codex'], models, remoteInvocationEnabled: true, subscriptionPoolAlias: true },
-    ] });
-    expect(projected.providers.find(provider => provider.id === 'old-openai')?.subscriptionPoolAlias)
-      .toBe(hidden ? true : undefined);
-  } finally { setProviderShareAccess(null); }
+  { pool: false, old: true, sameAccount: true },
+  { pool: true, old: true, sameAccount: true },
+  { pool: false, old: false, sameAccount: true },
+  { pool: true, old: true, sameAccount: false },
+])('keeps a merged connection behind its pool in every remote catalog: %j', ({ pool, old, sameAccount }) => {
+  const models = (ids: string[]) => ({ codex: ids.map(id => ({ id, name: id, efforts: [], contextWindow: 1000 })) });
+  const projected = __testing.projectInvokeResultForTunnel('maker:provider:list', { providers: [
+    { id: 'target', name: 'Target', agents: ['codex'], models: models(['model-a']), remoteInvocationEnabled: pool },
+    { id: 'original', name: 'Original', agents: ['codex'], models: models(['model-a', 'model-b']), remoteInvocationEnabled: old,
+      subscriptionPoolAlias: true, subscriptionPoolTarget: 'target' },
+  ] }, false, [], sameAccount) as { providers: Record<string, unknown>[] };
+  const original = projected.providers.find(provider => provider.id === 'original');
+  expect(original?.subscriptionPoolAlias).toBe(true);
+  expect(original?.subscriptionPoolTarget).toBe(sameAccount ? 'target' : undefined);
 });
 
 describe('schedule binding list projection', () => {
@@ -93,8 +61,12 @@ describe('schedule binding list projection', () => {
       { ...fields, id: 'second', recurring: false },
       { ...fields, id: 'persistent', persistentSession: true },
       { ...fields, id: 'explicit-off', persistentSession: false },
+      { ...fields, id: 'user-source', source: 'user' },
+      { ...fields, id: 'project-source', source: 'project' },
+      { ...fields, id: 'unknown-source', source: 'unexpected' },
       { ...fields, id: 'expired', status: 'expired' },
       { ...fields, id: 'unbound', targetSessionId: undefined },
+      { ...fields, id: 'pr', preRunHook: { command: "node gate.mjs 'https://github.com/o/r/pull/9'" } },
     ];
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:schedule:list', full, false, [null, { sessionBindings: true }],
@@ -104,15 +76,89 @@ describe('schedule binding list projection', () => {
       { ...fields, id: 'second', recurring: false },
       { ...fields, id: 'persistent', persistentSession: true },
       { ...fields, id: 'explicit-off' },
+      { ...fields, id: 'user-source', source: 'user' },
+      { ...fields, id: 'project-source', source: 'project' },
+      { ...fields, id: 'unknown-source' },
+      { ...fields, id: 'pr' },
     ]);
+    expect(JSON.stringify(projected)).not.toContain('gate.mjs');
     expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(4 * 1024 * 1024);
-    expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024);
+    expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1536);
   });
   it('keeps existing local/mobile/old-controller list responses intact without explicit opt-in', () => {
     const full = [{ ...fields, prompt: 'execution config' }];
-    for (const args of [[], [null], [null, { sessionBindings: false }]]) {
+    for (const args of [[], [null], [null, { sessionBindings: false }], [null, { summaryOnly: false }]]) {
       expect(__testing.projectInvokeResultForTunnel('maker:schedule:list', full, false, args)).toBe(full);
     }
+  });
+
+  it('projects compact directory summaries when `{ summaryOnly: true }` is requested, dropping prompts and hooks', () => {
+    const full = [
+      {
+        ...fields,
+        id: 'heavy-pr',
+        name: 'PR #14134',
+        prompt: 'p'.repeat(5 * 1024 * 1024),
+        preRunHook: { command: 'node gate.mjs --secret-token' },
+        script: { code: 'console.log("heavy")' },
+        notify: { desktop: true, feishu: true },
+        model: 'claude-sonnet-4-6',
+        providerId: 'xd',
+        executionMode: 'agent',
+        source: 'user',
+        timezone: 'Asia/Shanghai',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo/cindy',
+        silentWhenIdle: true,
+        lastFiredAt: 1_700_000_000_000,
+        nextFireAt: 1_700_000_300_000,
+        updatedAt: 1_700_000_000_000,
+      },
+      {
+        id: 'paused-item',
+        name: 'Nightly',
+        status: 'paused',
+        source: 'project',
+        projectConfigId: 'nightly.yaml',
+        prompt: 'full prompt body',
+      },
+    ];
+    const projected = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list', full, false, [null, { summaryOnly: true }],
+    ) as Array<Record<string, unknown>>;
+
+    expect(projected).toEqual([
+      {
+        ...fields,
+        id: 'heavy-pr',
+        name: 'PR #14134',
+        executionMode: 'agent',
+        source: 'user',
+        timezone: 'Asia/Shanghai',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo/cindy',
+        silentWhenIdle: true,
+        updatedAt: 1_700_000_000_000,
+        lastFiredAt: 1_700_000_000_000,
+        nextFireAt: 1_700_000_300_000,
+        summaryOnly: true,
+      },
+      {
+        id: 'paused-item',
+        name: 'Nightly',
+        status: 'paused',
+        source: 'project',
+        projectConfigId: 'nightly.yaml',
+        summaryOnly: true,
+      },
+    ]);
+    const serialized = JSON.stringify(projected);
+    expect(serialized).not.toContain('gate.mjs');
+    expect(serialized).not.toContain('full prompt body');
+    expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(5 * 1024 * 1024);
+    expect(Buffer.byteLength(serialized)).toBeLessThan(1024);
   });
 });
 
@@ -128,7 +174,6 @@ describe('controller capability metadata', () => {
   });
 });
 
-/** 一个带完整 routing(含执行机密 + 残留 supportsFastMode)+ per-provider models 的被控端 provider。仿 XD 网关。 */
 function xdProviderWithFullRouting() {
   return {
     id: 'xd',
@@ -143,7 +188,7 @@ function xdProviderWithFullRouting() {
         headerOverride: { 'x-secret': 'leak-me' },
         modelIdRewrite: { stripPrefix: 'codex/' },
         adapter: 'someAdapter',
-        supportsFastMode: false, // 残留旧字段,投影应一并剥掉(routing 不再承载 Fast 信息)
+        supportsFastMode: false,
       },
       codex: {
         upstream: `${XD_GATEWAY_BASE_URL}/v1`,
@@ -188,8 +233,6 @@ describe('allowed object-form read stamps', () => {
 });
 
 describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
-  // #9501 unit: the actual tunnel projection must preserve the host-only budget
-  // for Remote Agent selection while remote-control/settings keep the default.
   it('preserves separate context overrides across tunnel serialization', () => {
     const provider = xdProviderWithFullRouting();
     const model = { ...provider.models['claude-code'][0], contextWindow: 200_000, contextWindowOverride: 1_000_000 };
@@ -197,6 +240,18 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     const result = JSON.parse(JSON.stringify(project({ providers: [provider] })));
     expect(result.providers[0].models['claude-code'][0]).toMatchObject({ contextWindow: 200_000, contextWindowOverride: 1_000_000 });
     expect(remoteInvocationModels(result.providers[0]).models['claude-code']![0].contextWindow).toBe(1_000_000);
+  });
+  it('preserves the source of equal custom Pi windows for the owner picker', () => {
+    const models = [
+      { id: 'discovered', contextWindow: 500_000 },
+      { id: 'reported', contextWindow: 500_000, contextWindowVerified: true },
+      { id: 'configured', contextWindow: 500_000, contextWindowOverride: 500_000 },
+    ];
+    const provider = { id: 'custom', source: 'user', agents: ['pi'], models: { pi: models } };
+    const result = __testing.projectInvokeResultForTunnel('maker:provider:list', { providers: [provider] }, true, [], true);
+    const [projected] = JSON.parse(JSON.stringify(result)).providers;
+    expect(projected.source).toBe('user');
+    expect(projected.models.pi).toEqual(models);
   });
   it('advertises the bounded directory budget and keeps a shorter upstream remainder', () => {
     expect(project({ providers: [] }).providerContinuity)
@@ -250,7 +305,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     }));
     const input = { providers: [{ id: 'large', models: { codex: [...enabled, ...hidden] } }] };
     expect(Buffer.byteLength(JSON.stringify(input))).toBeGreaterThan(4 * 1024 * 1024);
-    const output = project(input); // No capability negotiation, same path as an old phone.
+    const output = project(input);
     expect(output.providers[0].models).toEqual({ codex: enabled });
     expect(Buffer.byteLength(JSON.stringify(output))).toBeLessThan(64 * 1024);
     expect(output).not.toHaveProperty('format');
@@ -305,7 +360,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     ]) {
       expect(cc).not.toHaveProperty(secret);
     }
-    // 保留协议证据；执行字段和残留的 supportsFastMode 都被剥掉。
     expect(cc).toEqual({ wireProtocol: 'anthropic-messages' });
   });
 
@@ -387,6 +441,24 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       'claude-sonnet-available',
     ]);
     expect(models['claude-code'].every((model) => model.availability === undefined)).toBe(true);
+  });
+
+  it('不向控制端投影组织供应商里需上游申请的锁定模型', () => {
+    const credential = { providerId: 'byok-a', connectionRevision: 1, status: 'ready' as const,
+      endpoint: 'https://gateway.example.invalid/v1', apiKey: 'invalid-test-key' };
+    const chat = (id: string) => ({ id, name: id, agents: ['pi'] as Array<'pi'>, mode: 'chat' as const,
+      currency: 'CNY' as const, contextWindow: 128000, nativeApi: 'openai-completions' as const,
+      perAgent: { pi: { wireProtocol: 'openai-completions' as const } } });
+    const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
+      models: [chat('byok-a/chat')],
+      upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/22' } },
+    credential });
+    const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
+      models: [chat('byok-b/chat')] }, credential: { ...credential, providerId: 'byok-b' } });
+    const { providers } = project({ providers: [{ ...locked, connected: true }, { ...open, connected: true }] });
+    const models = providers.map((provider) => (provider.models as Record<string, { id: string }[]>).pi);
+    expect(models.map((list) => list.map((model) => model.id))).toEqual([[], ['byok-b/chat']]);
+    expect(JSON.stringify(providers)).not.toContain('apply.example.test');
   });
 
   it('保留模型显示 override 快照并过滤非布尔值', () => {
@@ -477,9 +549,6 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(providers[0].routing).toEqual({ codex: {} });
   });
 
-  // PR #9941 review, unit: the enterprise artwork set by the host reaches this account's
-  // current controllers only. Other accounts (shared-task / provider-share guests), legacy
-  // controllers and non-organization sources never receive it.
   it('企业专属图标只透传给同账号的当前控制端，且只认企业来源', () => {
     const enterprise = {
       ...xdProviderWithFullRouting(),
@@ -489,16 +558,41 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       routing: { codex: { upstream: 'https://gateway.example.invalid/v1' } },
     };
     const forged = { ...enterprise, id: 'custom-provider', source: 'user' };
+    const work = { ...forged, id: 'zhipu-glm-cn', logoKind: 'work' };
     const projectFor = (supportsFullLogoKinds: boolean, sameAccount: boolean) =>
       (__testing.projectInvokeResultForTunnel(
-        'maker:provider:list', { providers: [enterprise, forged] }, supportsFullLogoKinds, [], sameAccount,
+        'maker:provider:list', { providers: [enterprise, forged, work] }, supportsFullLogoKinds, [], sameAccount,
       ) as { providers: Record<string, unknown>[] }).providers;
 
     const own = projectFor(true, true);
     expect(own[0].logoKind).toBe('openai-spectrum');
     expect(own[1]).not.toHaveProperty('logoKind');
+    expect(own[2].logoKind).toBe('work');
+    expect(projectFor(true, false)[2].logoKind).toBe('zhipu');
+    expect(projectFor(false, true)[2].logoKind).not.toBe('work');
     expect(projectFor(true, false)[0]).not.toHaveProperty('logoKind');
     expect(projectFor(false, true)[0]).not.toHaveProperty('logoKind');
+  });
+
+  it('restricts custom artwork to same-account organization suppliers', () => {
+    const customIcon = '<svg/>';
+    const enterprise = { ...xdProviderWithFullRouting(), id: 'byok-test', source: 'organization', customIcon };
+    const forged = { ...enterprise, id: 'user-test', source: 'user' };
+    const payload = { providers: [enterprise, forged] };
+    expect(__testing.projectInvokeResultForTunnel('maker:provider:list', payload, true, [], true))
+      .toMatchObject({ providers: [expect.objectContaining({ customIcon }), expect.not.objectContaining({ customIcon })] });
+    expect(__testing.projectInvokeResultForTunnel('maker:provider:list', payload, true, [], false))
+      .toMatchObject({ providers: [expect.not.objectContaining({ customIcon }), expect.not.objectContaining({ customIcon })] });
+  });
+
+  it('projects a user PNG only to the owner with artwork support', () => {
+    const customIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const view = { providers: [{ id: 'glm', source: 'user', customIcon }] };
+    const read = (supported: boolean, own: boolean) =>
+      (__testing.projectInvokeResultForTunnel('maker:provider:list', view, supported, [], own) as typeof view).providers[0];
+    expect(read(true, true).customIcon).toBe(customIcon);
+    expect(read(false, true)).not.toHaveProperty('customIcon');
+    expect(read(true, false)).not.toHaveProperty('customIcon');
   });
 
   it('混合品牌 routing 不产生 logoKind,也不透传伪造值', () => {
@@ -568,14 +662,14 @@ describe('active runtime summary projection', () => {
   it('keeps only the canonical activity flags needed to clear stale mobile dots', () => {
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:list-active', [{
-        ...rows[0], activityPhase: 'running', activityAttention: false,
+        ...rows[0], activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '  正在运行工具  ',
       }, {
         ...rows[1], activityPhase: 'idle', activityAttention: false,
       }], false, [{ summary: true }],
     );
     expect(projected).toEqual([{
       sessionId: 'session-0', isTurnRunning: true,
-      activityPhase: 'running', activityAttention: false,
+      activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '正在运行工具',
     }, {
       sessionId: 'session-1', isTurnRunning: false,
       activityPhase: 'idle', activityAttention: false,
@@ -597,6 +691,23 @@ describe('active runtime summary projection', () => {
       { sessionId: 'session-0', isTurnRunning: true },
       { sessionId: 'session-1', isTurnRunning: false },
     ]);
+  });
+
+  it('preserves Worker source metadata only for requested rows in same-account summaries', () => {
+    const workerModelIdentity = { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai', modelGroupRouteName: 'Route' };
+    const result = { format: 'active-sessions-v2', sessions: rows.map(row => ({ ...row, workerModelIdentity })) };
+    const options = [{ summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['session-0'] }];
+    const invoke = (sameAccount: boolean, args: unknown[]) =>
+      __testing.projectInvokeResultForTunnel('maker:list-active', result, false, args, sameAccount);
+    expect(invoke(true, options)).toEqual({ format: 'active-sessions-v2', sessions: [
+      { sessionId: 'session-0', isTurnRunning: true, workerModelIdentity },
+      { sessionId: 'session-1', isTurnRunning: false },
+    ] });
+    for (const [sameAccount, args] of [[false, options], [true, [{ summary: true, snapshotVersion: 2 }]]] as const) {
+      expect(invoke(sameAccount, [...args])).toEqual({ format: 'active-sessions-v2', sessions: [
+        { sessionId: 'session-0', isTurnRunning: true }, { sessionId: 'session-1', isTurnRunning: false },
+      ] });
+    }
   });
 
   it.each([[], [null], [{ summary: false }], [{ summary: 'true' }]])(
@@ -664,5 +775,122 @@ describe('schedule sidebar index tunnel cap', () => {
       'maker:schedule:list-sidebar-index-runs',
       result,
     )).toEqual({ runs: [] });
+  });
+
+  it('applies opt-in compact projection only when requested while keeping full payload for legacy callers', () => {
+    const full = {
+      runs: [
+        {
+          runId: 'run-active-failed',
+          scheduleId: 'sched-1',
+          scheduleName: 'PR Follow-up',
+          scheduleStatus: 'active',
+          scheduleSource: 'user',
+          nextFireAt: 2_000,
+          workingDir: '/Users/dev/very/long/repo/path',
+          projectConfigId: 'proj-cfg-1',
+          sessionId: 'sess-1',
+          status: 'failed',
+          costAttribution: 'exact',
+          firedAt: 1_000,
+          finishedAt: 1_050,
+          canSwitchPluginEngine: true,
+          failureRecovered: false,
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          preRunTransientQuiet: true,
+          errorMsg: 'E'.repeat(2_000),
+          prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
+          missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+        },
+        {
+          runId: 'run-recovered',
+          scheduleId: 'sched-1',
+          scheduleName: 'PR Follow-up',
+          scheduleStatus: 'paused',
+          nextFireAt: 2_500,
+          workingDir: '/Users/dev/very/long/repo/path',
+          sessionId: 'sess-2',
+          status: 'failed',
+          firedAt: 900,
+          finishedAt: 950,
+          failureRecovered: true,
+          failureKind: 'execution',
+          errorMsg: 'stale recovered error'.repeat(100),
+          prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 1, retryAt: 2_000 },
+        },
+        {
+          runId: 'run-interrupted',
+          scheduleId: 'sched-2',
+          scheduleName: 'Hourly',
+          scheduleStatus: 'active',
+          sessionId: 'sess-3',
+          status: 'interrupted',
+          firedAt: 1_100,
+          finishedAt: 1_110,
+          failureRecovered: false,
+          failureKind: 'execution',
+          errorMsg: 'app restarted',
+        },
+      ],
+      inflightRunIds: ['run-live'],
+      inflightPolicies: [{ runId: 'run-live', sessionId: 'sess-live', silenced: false }],
+    };
+
+    for (const legacyArgs of [[], [null], [{ compact: false }]]) {
+      expect(__testing.projectInvokeResultForTunnel('maker:schedule:list-sidebar-index-runs', full, false, legacyArgs))
+        .toBe(full);
+    }
+
+    const compact = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list-sidebar-index-runs',
+      full,
+      false,
+      [{ compact: true }],
+    ) as {
+      runs: Array<Record<string, unknown>>;
+      inflightRunIds: string[];
+      inflightPolicies: unknown[];
+    };
+
+    expect(compact.inflightRunIds).toEqual([]);
+    expect(compact.inflightPolicies).toEqual(full.inflightPolicies);
+    expect(compact.runs[0]).toEqual({
+      runId: 'run-active-failed',
+      scheduleId: 'sched-1',
+      scheduleName: 'PR Follow-up',
+      scheduleStatus: 'active',
+      nextFireAt: 2_000,
+      sessionId: 'sess-1',
+      status: 'failed',
+      firedAt: 1_000,
+      finishedAt: 1_050,
+      failureKind: 'precheck',
+      preRunBlocked: true,
+      errorMsg: 'E'.repeat(512),
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 3_000 },
+      missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+    });
+    expect(compact.runs[1]).toEqual({
+      runId: 'run-recovered',
+      scheduleId: 'sched-1',
+      scheduleName: 'PR Follow-up',
+      scheduleStatus: 'paused',
+      sessionId: 'sess-2',
+      status: 'failed',
+      firedAt: 900,
+      failureRecovered: true,
+    });
+    expect(compact.runs[2]).toEqual({
+      runId: 'run-interrupted',
+      scheduleId: 'sched-2',
+      scheduleName: 'Hourly',
+      scheduleStatus: 'active',
+      sessionId: 'sess-3',
+      status: 'interrupted',
+      firedAt: 1_100,
+      finishedAt: 1_110,
+      failureKind: 'execution',
+    });
   });
 });

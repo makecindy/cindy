@@ -23,17 +23,11 @@ const CORE_ITEMS = ['tasks', 'teammates', 'models', 'memory', 'self'] as const;
 const DESCRIPTION_MAX = 280;
 const BODY_MAX = 64 * 1024;
 
-/**
- * A Skill's own page inside the capability page: the shared core (read-only) or a learned Skill
- * to turn off, edit or delete. The settings page's
- * back button returns to the list (BotCapabilitySettings `backRef`).
- */
 export function BotSkillPage({ bot, view, onView, onLearnedChanged, editorDirtyRef }: {
   bot: BotProfile;
   view: BotSkillPageView;
   onView: (view: BotSkillPageView | null) => void;
   onLearnedChanged: () => void;
-  /** Set while a learned Skill is being edited: whether the draft differs from what was opened. */
   editorDirtyRef?: MutableRefObject<(() => boolean) | null>;
 }) {
   if (view.type === 'core') return <CorePage />;
@@ -165,7 +159,6 @@ function LearnedPage({ bot, slug, editing, onEdit, onDeleted, onChanged, editorD
   };
   const remove = async () => {
     const ok = await confirm({
-      presentation: 'standard',
       title: t('bots.capabilities.learned.deleteTitle', { name: detail.name }),
       description: t('bots.capabilities.learned.deleteBody'),
       confirmText: t('bots.capabilities.learned.delete'),
@@ -193,7 +186,6 @@ function LearnedPage({ bot, slug, editing, onEdit, onDeleted, onChanged, editorD
         setReload((value) => value + 1);
         onEdit(false);
       } catch {
-        // Keep the editor and its draft: the owner can retry, or cancel to see the saved version.
         toast.error(t('bots.capabilities.learned.saveFailed'));
       }
     }} />;

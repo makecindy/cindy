@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { botGroupActionErrorText } from '../session/botGroupCopy';
 
 describe('group send results', () => {
-  // Unit: stop-specific server outcomes must explain the actual refusal (same contract as PC).
   it.each([['STOP_OWNERSHIP_UNKNOWN', 'stopOwnershipUnknown'], ['NOTHING_TO_STOP', 'nothingToStop'], ['ROLE_REQUIRED', 'permissionDenied']])('explains %s without private diagnostics', (code, key) => {
     expect(botGroupActionErrorText(key => key, new Error(code + ': private /path'), 'fallback')).toBe('groupChat.errors.' + key);
   });

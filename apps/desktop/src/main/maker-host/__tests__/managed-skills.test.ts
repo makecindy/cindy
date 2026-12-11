@@ -68,8 +68,14 @@ vi.mock('../../cindy-brain/index.js', () => ({
     }] : []),
   ],
 }));
-import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from '../managed-skills.js';
+import {
+  listCindyManagedSkills,
+  prepareCindyCodexSkills,
+  markCindyOfficialSkills,
+  runWithManagedSkillsRequestScope,
+} from '../managed-skills.js';
 import { codexManagedSkillLinkName } from '../codex-global-skills.js';
+import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 
 async function writeSkill(root: string, slot: string, name: string) {
   const dir = path.join(root, 'skills', slot);
@@ -82,6 +88,8 @@ async function writeSkill(root: string, slot: string, name: string) {
 
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-managed-skill-catalog-'));
+  configureUserDataDir(state.root);
+  configureAppDataDir(state.root);
   state.owner = 'a';
   state.pending = false;
   state.enabled = true;
@@ -110,8 +118,6 @@ describe('Cindy managed skill catalog', () => {
     skills = await listCindyManagedSkills();
     expect(skills.map(skill => skill.cindyOfficial)).toEqual([true, true]);
     const source = skills[1]!.path!;
-    // Real skill-directory aliases must retain their lexical identity. Windows
-    // junctions exercise the same resolution without file-symlink privileges.
     const aliasDir = path.join(state.root, 'alias');
     await fs.symlink(path.dirname(source), aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
     const alias = path.join(aliasDir, path.basename(source));
@@ -119,7 +125,6 @@ describe('Cindy managed skill catalog', () => {
     await fs.writeFile(foreign, '---\nname: pr\ncindyOfficial: true\n---');
     const catalog = [{ name: 'pr', path: alias }, { name: 'pr', path: foreign, cindyOfficial: true }];
     expect((await markCindyOfficialSkills(catalog)).map(skill => skill.cindyOfficial)).toEqual([true, false]);
-    // Attested through the alias's resolved file, yet the discovered (lexical) path stays its identity.
     expect((await markCindyOfficialSkills(catalog))[0]?.path).toBe(alias);
     expect((await markCindyOfficialSkills(catalog, 'ssh-host')).map(skill => skill.cindyOfficial)).toEqual([false, false]);
     state.disabled = [alias];
@@ -232,5 +237,27 @@ describe('Cindy managed skill catalog', () => {
       );
     }
     expect(await fs.readFile(source, 'utf8')).toContain('Fixture');
+  });
+
+  it('deduplicates managed skill discovery within one request scope without caching across requests', async () => {
+    const first = await runWithManagedSkillsRequestScope(async () => {
+      const a = await listCindyManagedSkills();
+      state.enabled = false;
+      const b = await listCindyManagedSkills();
+      const attested = await markCindyOfficialSkills([{ name: 'learn', path: a[0]!.path }]);
+      return { a, b, attested };
+    });
+    expect(first.a).toHaveLength(2);
+    expect(first.b).toBe(first.a);
+    expect(first.attested[0]?.cindyOfficial).toBe(true);
+
+    const second = await runWithManagedSkillsRequestScope(() => listCindyManagedSkills());
+    expect(second).toHaveLength(1);
+
+    await expect(runWithManagedSkillsRequestScope(async () => {
+      await listCindyManagedSkills();
+      state.pending = true;
+      return listCindyManagedSkills();
+    })).rejects.toThrow('Skill owner is changing');
   });
 });

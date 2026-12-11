@@ -1,15 +1,4 @@
-/**
- * hook-control/workspacePrefsStore.ts
- * ---------------------------------------------------------------------------
- * IM hook 工作目录的 agent / model / effort / permissionMode 偏好 —— 本机正本。
- *
- * 这些字段决定「这台正在接 Slack / Telegram / X 的电脑」开哪类会话。模型清单、
- * 凭证和目录都在本机，正本不应放在 hook server 的 user_prefs 里。server 表只
- * 作 /model 卡的镜像：连上后由本机推过去；卡片在线改动经 WS 写回本机。
- *
- * 持久化 <userData>/owners/<hash>/hook-workspace-prefs.json，与
- * hook-workspace-provider-source.json 同级（原子写，不含凭证）。
- */
+import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +8,7 @@ import {
   type HookPrefsPatch,
   type HookWorkspacePrefs,
 } from '../../shared/hookControlIpc.js';
-import { ownerScopedImUserDataPath } from '../im/ownerScopedStorage.js';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { clearWorkspaceProviderSourcesForRemoteModelChanges } from './workspaceProviderSourceStore.js';
 
@@ -27,42 +16,68 @@ const log = createLogger('hook-control');
 
 export type HookPrefsChannel = 'slack' | 'telegram' | 'x' | 'feishu';
 
+export const SHARED_PREFS_CHANNEL = 'shared';
+export type HookPrefsStoreChannel = HookPrefsChannel | typeof SHARED_PREFS_CHANNEL;
+export const SHARED_PREF_EDITED = 'edited';
+export type SharedPrefOrigin = HookPrefsChannel | typeof SHARED_PREF_EDITED;
+
 export interface WorkspacePrefsEntry {
-  channel: HookPrefsChannel;
-  /** Slack multi-team 归属；Telegram / X / 飞书 / 单绑定为 null。 */
+  channel: HookPrefsStoreChannel;
   teamId: string | null;
   workspace: string;
   model: string | null;
   effort: string | null;
   agentKind: string | null;
   permissionMode: string | null;
-  /** 本地写入代次。镜像回执必须对上这个值才能清墓碑 / 去掉 dirty。 */
   rev?: number;
-  /** 尚未成功镜像的本地写入。缺省：墓碑视为 dirty，旧实值行视为已同步。 */
   dirty?: boolean;
-  /**
-   * dirty 行里由本机实际修改的字段。缺省表示整行都是旧客户端留下的本机正本；
-   * 有值时可先用 server 快照补齐未改字段，再安全地生成完整镜像行。
-   */
   dirtyPatch?: HookPrefsPatch;
+  renameTombstone?: boolean;
 }
 
 interface StoreFile {
   version: 1;
   migrated: Partial<Record<HookPrefsChannel, boolean>>;
+  sharedAdopted?: Partial<Record<HookPrefsChannel, boolean>>;
+  sharedOrigin?: Record<string, SharedPrefOrigin>;
+  legacyGlobalDefaultsCleared?: boolean;
+  releasedNames?: string[];
   entries: WorkspacePrefsEntry[];
+}
+
+import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
+
+export function inspectWorkspacePrefs(ownerRoot: string) {
+  return inspectSettingsJson(path.join(ownerRoot, 'hook-workspace-prefs.json'), (raw): StoreFile => {
+    if (raw.version !== undefined && raw.version !== 1) throw new Error('unknown version');
+    if (raw.entries !== undefined && (!Array.isArray(raw.entries) || !raw.entries.every(isEntry))) throw new Error('invalid entries');
+    const migrated: StoreFile['migrated'] = {};
+    if (isSettingsRecord(raw.migrated)) {
+      for (const channel of ['slack', 'telegram', 'x'] as const) {
+        if (raw.migrated[channel] === true) migrated[channel] = true;
+      }
+    }
+    return { version: 1, migrated, entries: (raw.entries ?? []) as WorkspacePrefsEntry[] };
+  });
 }
 
 const FILE_NAME = 'hook-workspace-prefs.json';
 const FIELD_MAX = 128;
 export const HOOK_WORKSPACE_PREFS_MAX_ENTRIES = 256;
+const SHARED_ORIGIN_MAX = 4096;
 
 function filePath(): string {
   return ownerScopedImUserDataPath(FILE_NAME);
 }
 
-function isChannel(value: unknown): value is HookPrefsChannel {
-  return value === 'slack' || value === 'telegram' || value === 'x' || value === 'feishu';
+function isChannel(value: unknown): value is HookPrefsStoreChannel {
+  return (
+    value === 'slack' ||
+    value === 'telegram' ||
+    value === 'x' ||
+    value === 'feishu' ||
+    value === SHARED_PREFS_CHANNEL
+  );
 }
 
 function isNullablePrefField(value: unknown): value is string | null {
@@ -100,8 +115,21 @@ function isEntry(raw: unknown): raw is WorkspacePrefsEntry {
     (r.rev === undefined ||
       (typeof r.rev === 'number' && Number.isInteger(r.rev) && r.rev >= 0 && r.rev <= 1_000_000_000)) &&
     (r.dirty === undefined || typeof r.dirty === 'boolean') &&
-    (r.dirtyPatch === undefined || isDirtyPatch(r.dirtyPatch))
+    (r.dirtyPatch === undefined || isDirtyPatch(r.dirtyPatch)) &&
+    (r.renameTombstone === undefined || typeof r.renameTombstone === 'boolean')
   );
+}
+
+function exceedsPrefsCap(entries: readonly WorkspacePrefsEntry[]): boolean {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.renameTombstone === true || isBlankRow(entry)) continue;
+    const scope = `${entry.channel}::${entry.teamId ?? ''}`;
+    const count = (counts.get(scope) ?? 0) + 1;
+    if (count > HOOK_WORKSPACE_PREFS_MAX_ENTRIES) return true;
+    counts.set(scope, count);
+  }
+  return false;
 }
 
 function emptyStore(): StoreFile {
@@ -122,7 +150,44 @@ function readStore(fp: string): StoreFile {
       }
     }
     const entries = Array.isArray(r.entries) ? r.entries.filter(isEntry) : [];
-    return { version: 1, migrated, entries };
+    const sharedAdopted: NonNullable<StoreFile['sharedAdopted']> = {};
+    if (r.sharedAdopted && typeof r.sharedAdopted === 'object') {
+      for (const channel of ['slack', 'telegram', 'x', 'feishu'] as const) {
+        if ((r.sharedAdopted as Record<string, unknown>)[channel] === true) sharedAdopted[channel] = true;
+      }
+    }
+    const sharedOrigin: NonNullable<StoreFile['sharedOrigin']> = {};
+    let sharedOriginCount = 0;
+    if (r.sharedOrigin && typeof r.sharedOrigin === 'object' && !Array.isArray(r.sharedOrigin)) {
+      for (const [workspace, channel] of Object.entries(r.sharedOrigin as Record<string, unknown>)) {
+        if (
+          HOOK_WORKSPACE_ALIAS_RE.test(workspace) &&
+          (channel === SHARED_PREF_EDITED || (isChannel(channel) && channel !== SHARED_PREFS_CHANNEL)) &&
+          sharedOriginCount < SHARED_ORIGIN_MAX
+        ) {
+          sharedOrigin[workspace] = channel;
+          if (Object.hasOwn(sharedOrigin, workspace)) sharedOriginCount += 1;
+        }
+      }
+    }
+    const releasedNames = Array.isArray(r.releasedNames)
+      ? [
+          ...new Set(
+            r.releasedNames.filter(
+              (name): name is string => typeof name === 'string' && HOOK_WORKSPACE_ALIAS_RE.test(name),
+            ),
+          ),
+        ].slice(0, SHARED_ORIGIN_MAX)
+      : [];
+    return {
+      version: 1,
+      migrated,
+      ...(Object.keys(sharedAdopted).length > 0 ? { sharedAdopted } : {}),
+      ...(Object.keys(sharedOrigin).length > 0 ? { sharedOrigin } : {}),
+      ...(r.legacyGlobalDefaultsCleared === true ? { legacyGlobalDefaultsCleared: true } : {}),
+      ...(releasedNames.length > 0 ? { releasedNames } : {}),
+      entries,
+    };
   } catch {
     return emptyStore();
   }
@@ -137,7 +202,7 @@ function writeStore(fp: string, store: StoreFile): void {
 
 const sameKey = (
   e: WorkspacePrefsEntry,
-  channel: HookPrefsChannel,
+  channel: HookPrefsStoreChannel,
   teamId: string | null,
   workspace: string,
 ): boolean => e.channel === channel && e.teamId === teamId && e.workspace === workspace;
@@ -165,6 +230,8 @@ function isDirtyRow(row: WorkspacePrefsEntry): boolean {
   if (typeof row.dirty === 'boolean') return row.dirty;
   return isBlankRow(row);
 }
+
+export { isDirtyRow as isWorkspacePrefsEntryDirty };
 
 function mergePatch(base: HookPrefsPatch | undefined, patch: HookPrefsPatch): HookPrefsPatch {
   const merged: HookPrefsPatch = { ...base };
@@ -215,16 +282,78 @@ export function markWorkspacePrefsMigrated(channel: HookPrefsChannel): void {
   writeStore(fp, { ...store, migrated: { ...store.migrated, [channel]: true } });
 }
 
-export function listWorkspacePrefs(channel: HookPrefsChannel): HookWorkspacePrefs[] {
+export function getSharedPrefOrigin(workspace: string): SharedPrefOrigin | null {
+  return readStore(filePath()).sharedOrigin?.[workspace] ?? null;
+}
+
+export function setSharedPrefOrigin(workspace: string, origin: SharedPrefOrigin | null): void {
+  const fp = filePath();
+  const store = readStore(fp);
+  if ((store.sharedOrigin?.[workspace] ?? null) === origin) return;
+  writeStore(fp, withSharedOrigin(store, workspace, origin));
+}
+
+export function noteSharedPrefEdited(workspace: string): void {
+  const fp = filePath();
+  const store = readStore(fp);
+  const origin = editedOrigin(store);
+  if ((store.sharedOrigin?.[workspace] ?? null) === origin) return;
+  writeStore(fp, withSharedOrigin(store, workspace, origin));
+}
+
+function editedOrigin(store: StoreFile): SharedPrefOrigin | null {
+  return adoptionPending(store) ? SHARED_PREF_EDITED : null;
+}
+
+function withSharedOrigin(store: StoreFile, workspace: string, origin: SharedPrefOrigin | null): StoreFile {
+  const sharedOrigin = { ...store.sharedOrigin };
+  if (origin === null) delete sharedOrigin[workspace];
+  else sharedOrigin[workspace] = origin;
+  const next: StoreFile = { ...store, sharedOrigin };
+  if (Object.keys(sharedOrigin).length === 0) delete next.sharedOrigin;
+  return next;
+}
+
+export function isLegacyGlobalDefaultsCleared(): boolean {
+  return readStore(filePath()).legacyGlobalDefaultsCleared === true;
+}
+
+export function markLegacyGlobalDefaultsCleared(): void {
+  const fp = filePath();
+  const store = readStore(fp);
+  if (store.legacyGlobalDefaultsCleared === true) return;
+  writeStore(fp, { ...store, legacyGlobalDefaultsCleared: true });
+}
+
+export function isSharedPrefsAdopted(channel: HookPrefsChannel): boolean {
+  return readStore(filePath()).sharedAdopted?.[channel] === true;
+}
+
+export function markSharedPrefsAdopted(channel: HookPrefsChannel): void {
+  const fp = filePath();
+  const store = readStore(fp);
+  if (store.sharedAdopted?.[channel] === true) return;
+  const next: StoreFile = { ...store, sharedAdopted: { ...store.sharedAdopted, [channel]: true } };
+  if (!adoptionPending(next)) delete next.releasedNames;
+  writeStore(fp, next);
+}
+
+export function listReleasedProjectNames(): string[] {
+  return readStore(filePath()).releasedNames ?? [];
+}
+
+function adoptionPending(store: StoreFile): boolean {
+  return (['slack', 'telegram', 'x', 'feishu'] as const).some(
+    (channel) => store.sharedAdopted?.[channel] !== true,
+  );
+}
+
+export function listWorkspacePrefs(channel: HookPrefsStoreChannel): HookWorkspacePrefs[] {
   return readStore(filePath()).entries.filter((e) => e.channel === channel).map(toHookPrefs);
 }
 
-/**
- * 某 (channel, teamId, workspace) 的偏好。
- * teamId 精确匹配优先，null 行兜底 —— 与设置页 prefsFor 的 multi-team 宽松语义一致。
- */
 export function getWorkspacePref(
-  channel: HookPrefsChannel,
+  channel: HookPrefsStoreChannel,
   teamId: string | null,
   workspace: string,
 ): HookWorkspacePrefs {
@@ -237,14 +366,7 @@ export function getWorkspacePref(
     : { workspace, model: null, effort: null, agentKind: null, permissionMode: null, teamId };
 }
 
-export function setWorkspacePref(
-  channel: HookPrefsChannel,
-  teamId: string | null,
-  workspace: string,
-  patch: HookPrefsPatch,
-): { prefs: HookWorkspacePrefs[]; row: HookWorkspacePrefs; rev: number } {
-  const fp = filePath();
-  const store = readStore(fp);
+function applyWorkspacePrefPatch(store: StoreFile, channel: HookPrefsStoreChannel, teamId: string | null, workspace: string, patch: HookPrefsPatch) {
   const exact = store.entries.find((e) => sameKey(e, channel, teamId, workspace));
   const inherited =
     exact === undefined && teamId !== null
@@ -268,7 +390,9 @@ export function setWorkspacePref(
   const fullLocalAuthority =
     localBase !== undefined &&
     ((isDirtyRow(localBase) && localBase.dirtyPatch === undefined) ||
-      (store.migrated[channel] !== true && !isDirtyRow(localBase)));
+      (channel !== SHARED_PREFS_CHANNEL &&
+        store.migrated[channel] !== true &&
+        !isDirtyRow(localBase)));
   const dirtyPatch = fullLocalAuthority
     ? undefined
     : mergePatch(localBase && isDirtyRow(localBase) ? localBase.dirtyPatch : undefined, patch);
@@ -282,19 +406,55 @@ export function setWorkspacePref(
     dirty: true,
     dirtyPatch,
   };
+  delete nextRow.renameTombstone;
   const rest = store.entries.filter((e) => !sameKey(e, channel, teamId, workspace));
-  // 全空行是未同步的删除墓碑：派发视为跟随默认，重连时向 server 发 all-null。
-  // 镜像回执必须对上 rev，才允许 markWorkspacePrefMirrored 清墓碑或去掉 dirty。
-  const entries = [...rest, nextRow];
-  if (entries.length > HOOK_WORKSPACE_PREFS_MAX_ENTRIES) {
+  const entries =
+    channel === SHARED_PREFS_CHANNEL && isBlankRow(nextRow) ? rest : [...rest, nextRow];
+  if (exceedsPrefsCap(entries)) {
     throw new Error('too many workspace prefs entries');
   }
-  writeStore(fp, { ...store, entries });
+  const nextStore =
+    channel === SHARED_PREFS_CHANNEL ? withSharedOrigin(store, workspace, editedOrigin(store)) : store;
   return {
+    store: { ...nextStore, entries },
     prefs: entries.filter((e) => e.channel === channel).map(toHookPrefs),
     row: toHookPrefs(nextRow),
     rev,
   };
+}
+
+export function setWorkspacePref(
+  channel: HookPrefsStoreChannel,
+  teamId: string | null,
+  workspace: string,
+  patch: HookPrefsPatch,
+): { prefs: HookWorkspacePrefs[]; row: HookWorkspacePrefs; rev: number } {
+  const fp = filePath();
+  const { store, ...result } = applyWorkspacePrefPatch(readStore(fp), channel, teamId, workspace, patch);
+  writeStore(fp, store);
+  return result;
+}
+
+export function setWorkspacePrefsBatch(
+  channel: HookPrefsChannel,
+  updates: ReadonlyArray<{ teamId: string | null; workspace: string; patch: HookPrefsPatch }>,
+): boolean {
+  if (updates.length === 0) return false;
+  const fp = filePath();
+  let store = readStore(fp);
+  let changed = false;
+  let failure: unknown = null;
+  for (const { teamId, workspace, patch } of updates) {
+    try {
+      store = applyWorkspacePrefPatch(store, channel, teamId, workspace, patch).store;
+      changed = true;
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  if (changed) writeStore(fp, store);
+  if (failure !== null && !changed) throw failure;
+  return changed;
 }
 
 function needsTeamTombstone(entries: WorkspacePrefsEntry[], row: WorkspacePrefsEntry): boolean {
@@ -327,10 +487,6 @@ function samePrefs(row: WorkspacePrefsEntry, prefs: HookWorkspacePrefs): boolean
   );
 }
 
-/**
- * 确认某次本地写入已镜像到 server：代次必须仍是 expectedRev。
- * team 空行若仍需遮住 null-team 兜底就转为 clean 墓碑；其余墓碑丢掉。
- */
 export function markWorkspacePrefMirrored(
   channel: HookPrefsChannel,
   teamId: string | null,
@@ -369,7 +525,6 @@ export function markWorkspacePrefMirrored(
   });
 }
 
-/** 用 server 全量快照替换某渠道全部本地行（/model 卡遥控）。 */
 export function replaceChannelWorkspacePrefs(
   channel: HookPrefsChannel,
   prefs: HookWorkspacePrefs[],
@@ -397,7 +552,7 @@ export function replaceChannelWorkspacePrefs(
   }
   const kept = store.entries.filter((e) => e.channel !== channel);
   const entries = [...kept, ...incoming];
-  if (entries.length > HOOK_WORKSPACE_PREFS_MAX_ENTRIES) {
+  if (exceedsPrefsCap(entries)) {
     throw new Error('too many workspace prefs entries');
   }
   writeStore(fp, { ...store, entries });
@@ -435,10 +590,6 @@ function asStoreRow(channel: HookPrefsChannel, pref: HookWorkspacePrefs): Worksp
   };
 }
 
-/**
- * 升级后第一次连上：按目录合并 server 快照。
- * 本地已有的键（含清空墓碑）一律保留；只补本地从未写过的目录。
- */
 export function importWorkspacePrefsIfNeeded(
   channel: HookPrefsChannel,
   serverPrefs: HookWorkspacePrefs[],
@@ -458,8 +609,6 @@ export function importWorkspacePrefsIfNeeded(
     if (localKeys.has(prefKey(row.teamId, row.workspace))) continue;
     incoming.push(row);
   }
-  // 首次迁移前的既有本地行是正本，必须作为 dirty 行镜像；本次刚导入的 server 行
-  // 保持 clean，避免把 prefs.get 的旧快照无条件回写。
   const combined = [
     ...store.entries.map((row) => {
       if (row.channel !== channel) return row;
@@ -473,16 +622,12 @@ export function importWorkspacePrefsIfNeeded(
   const entries = combined.filter(
     (row) => row.channel !== channel || retainedChannelRows.has(row),
   );
-  if (entries.length > HOOK_WORKSPACE_PREFS_MAX_ENTRIES) {
+  if (exceedsPrefsCap(entries)) {
     throw new Error('too many workspace prefs entries');
   }
   writeStore(fp, { ...store, migrated: { ...store.migrated, [channel]: true }, entries });
 }
 
-/**
- * /model 卡主动推送的全量快照：所有尚未镜像的本机写入优先；已同步行以 server 为准。
- * team 空行在仍有 null-team 兜底时必须保留，避免该 team 的显式清空被兜底重新救活。
- */
 export function applyIncomingServerWorkspacePrefs(
   channel: HookPrefsChannel,
   serverPrefs: HookWorkspacePrefs[],
@@ -519,14 +664,11 @@ export function applyIncomingServerWorkspacePrefs(
   }
   const prunedChannel = pruneRedundantBlankRows(nextChannel);
   const entries = [...other, ...prunedChannel];
-  if (entries.length > HOOK_WORKSPACE_PREFS_MAX_ENTRIES) {
+  if (exceedsPrefsCap(entries)) {
     throw new Error('too many workspace prefs entries');
   }
   writeStore(fp, { ...store, entries });
   const next = prunedChannel.map(toHookPrefs);
-  // 主动推送与重连镜像都经这里落 server 快照: 快照改掉的目录模型, 其配对来源
-  // 随之作废(issue #5912)。偏好已落盘, 来源清理失败只记日志, 不让调用方当作
-  // 快照失败重试 —— 重试时模型已无变化, 清理也不会再触发。
   try {
     if (clearWorkspaceProviderSourcesForRemoteModelChanges(channel, local.map(toHookPrefs), next)) {
       log.info(`workspace provider source cleared after remote model change (${channel})`);
@@ -544,10 +686,6 @@ export interface WorkspacePrefsMirrorCandidate {
   rev: number;
 }
 
-/**
- * 完整行写回期间若撞上更新的 server 快照，本机 dirty 行已经合并了该快照。
- * 固定当前完整行，避免重试拉到刚被旧写回覆盖的 server 行后再次丢掉新字段。
- */
 export function pinWorkspacePrefForMirrorRetry(
   channel: HookPrefsChannel,
   teamId: string | null,
@@ -567,10 +705,6 @@ export function pinWorkspacePrefForMirrorRetry(
   });
 }
 
-/**
- * 渠道重连时先合并完整 server 快照，再返回需要镜像的本机完整行及其代次。
- * 首次连接保留升级迁移语义；之后每次连接都吸收 /model 在离线期间的改动。
- */
 export function reconcileWorkspacePrefsForMirror(
   channel: HookPrefsChannel,
   serverPrefs: HookWorkspacePrefs[],
@@ -586,7 +720,6 @@ export function reconcileWorkspacePrefsForMirror(
     .map((row) => ({ prefs: toHookPrefs(row), rev: rowRev(row) }));
 }
 
-/** 发送镜像帧前再次确认候选仍是当前本地正本，关闭快照与逐行发送之间的竞态窗口。 */
 export function isWorkspacePrefsMirrorCandidateCurrent(
   channel: HookPrefsChannel,
   candidate: WorkspacePrefsMirrorCandidate,
@@ -603,11 +736,6 @@ export function isWorkspacePrefsMirrorCandidateCurrent(
   );
 }
 
-/**
- * 派发取值：本机显式字段优先。
- * 尚未从 server 迁过时，允许沿用 dispatch options（旧桌面 / 升级窗口）。
- * 迁完之后，null 就是「跟随 IM 默认」，不再吃 server 便签。
- */
 export function resolveWorkspacePrefOverrides(
   local: HookWorkspacePrefs | null,
   dispatched: {
@@ -634,4 +762,145 @@ export function resolveWorkspacePrefOverrides(
     effort: pick('effort'),
     permissionMode: pick('permissionMode'),
   };
+}
+
+export function moveWorkspacePrefsToRenamed(
+  renames: ReadonlyArray<{ from: string; to: string }>,
+): HookPrefsChannel[] {
+  if (renames.length === 0) return [];
+  const fp = filePath();
+  const store = readStore(fp);
+  let entries = store.entries;
+  const touched = new Set<HookPrefsChannel>();
+  let movedAny = false;
+  const sharedOrigin = { ...store.sharedOrigin };
+  for (const { from, to } of renames) {
+    if (from === to || !HOOK_WORKSPACE_ALIAS_RE.test(to)) continue;
+    const origin = sharedOrigin[from];
+    if (origin !== undefined) {
+      const targetConfigured = entries.some(
+        (entry) => sameKey(entry, SHARED_PREFS_CHANNEL, null, to) && !isBlankRow(entry),
+      );
+      if (!targetConfigured && sharedOrigin[to] === undefined) sharedOrigin[to] = origin;
+      delete sharedOrigin[from];
+      movedAny = true;
+    }
+    for (const row of entries.filter((entry) => entry.workspace === from && !isBlankRow(entry))) {
+      const target = entries.find((entry) => sameKey(entry, row.channel, row.teamId, to));
+      const keepTarget =
+        target !== undefined && !(isBlankRow(target) && target.renameTombstone === true);
+      const tombstone: WorkspacePrefsEntry = {
+        channel: row.channel,
+        teamId: row.teamId,
+        workspace: from,
+        model: null,
+        effort: null,
+        agentKind: null,
+        permissionMode: null,
+        rev: rowRev(row) + 1,
+        dirty: true,
+        renameTombstone: true,
+      };
+      const moved: WorkspacePrefsEntry = {
+        channel: row.channel,
+        teamId: row.teamId,
+        workspace: to,
+        model: row.model,
+        effort: row.effort,
+        agentKind: row.agentKind,
+        permissionMode: row.permissionMode,
+        rev: (target ? rowRev(target) : 0) + 1,
+        dirty: true,
+      };
+      const shared = row.channel === SHARED_PREFS_CHANNEL;
+      entries = [
+        ...entries.filter((entry) => entry !== row && (keepTarget || entry !== target)),
+        ...(shared ? [] : [tombstone]),
+        ...(keepTarget ? [] : [shared ? { ...moved, dirty: false } : moved]),
+      ];
+      movedAny = true;
+      if (row.channel !== SHARED_PREFS_CHANNEL) touched.add(row.channel);
+    }
+  }
+  if (!movedAny) return [];
+  if (exceedsPrefsCap(entries)) {
+    throw new Error('too many workspace prefs entries');
+  }
+  const next: StoreFile = { ...store, sharedOrigin, entries };
+  if (Object.keys(sharedOrigin).length === 0) delete next.sharedOrigin;
+  writeStore(fp, next);
+  return [...touched];
+}
+
+export function clearWorkspacePrefsFor(names: readonly string[]): HookPrefsChannel[] {
+  if (names.length === 0) return [];
+  const fp = filePath();
+  const store = readStore(fp);
+  const released = new Set(names);
+  const touched = new Set<HookPrefsChannel>();
+  let changed = false;
+  const entries: WorkspacePrefsEntry[] = [];
+  for (const entry of store.entries) {
+    if (!released.has(entry.workspace)) {
+      entries.push(entry);
+      continue;
+    }
+    if (entry.channel === SHARED_PREFS_CHANNEL) {
+      changed = true;
+      continue;
+    }
+    if (isBlankRow(entry)) {
+      entries.push(entry);
+      continue;
+    }
+    changed = true;
+    touched.add(entry.channel);
+    entries.push({
+      channel: entry.channel,
+      teamId: entry.teamId,
+      workspace: entry.workspace,
+      model: null,
+      effort: null,
+      agentKind: null,
+      permissionMode: null,
+      rev: rowRev(entry) + 1,
+      dirty: true,
+    });
+  }
+  const sharedOrigin = { ...store.sharedOrigin };
+  for (const name of released) {
+    if (sharedOrigin[name] !== undefined) {
+      delete sharedOrigin[name];
+      changed = true;
+    }
+  }
+  const releasedNames = adoptionPending(store)
+    ? [...new Set([...(store.releasedNames ?? []), ...released])].slice(-SHARED_ORIGIN_MAX)
+    : [];
+  if (releasedNames.length !== (store.releasedNames ?? []).length) changed = true;
+  if (!changed) return [];
+  const next: StoreFile = { ...store, sharedOrigin, entries };
+  if (Object.keys(sharedOrigin).length === 0) delete next.sharedOrigin;
+  if (releasedNames.length > 0) next.releasedNames = releasedNames;
+  else delete next.releasedNames;
+  writeStore(fp, next);
+  return [...touched];
+}
+
+const hostPrefsStore = createOverrideSettingsFile<StoreFile>({
+  filePath, defaults: { version: 1, migrated: {}, entries: [] },
+  normalize: raw => raw as StoreFile,
+  validateOverrides: raw => {
+    if (raw.version !== undefined && raw.version !== 1 || raw.entries !== undefined && (!Array.isArray(raw.entries) || !raw.entries.every(isEntry))) throw new Error('Invalid workspace preferences');
+    if (raw.migrated !== undefined && (!isSettingsRecord(raw.migrated) || Object.values(raw.migrated).some(value => typeof value !== 'boolean'))) throw new Error('Invalid migration state');
+  }, preserveUnreadableFile: true, maxBytes: 1024 * 1024,
+  log: { info() {}, warn() {} }, label: 'hook-workspace-prefs',
+});
+export const getHostWorkspacePrefsStore = () => hostPrefsStore;
+export function commitHostWorkspacePrefs(updates: Array<{ channel: HookPrefsStoreChannel; teamId: string | null; workspace: string; patch: HookPrefsPatch }>, options: OverrideSettingsCommitOptions) {
+  return hostPrefsStore.commitAtomic(current => {
+    let next = current.value;
+    for (const update of updates) next = applyWorkspacePrefPatch(next, update.channel, update.teamId, update.workspace, update.patch).store;
+    return next.sharedOrigin ? { set: { entries: next.entries, sharedOrigin: next.sharedOrigin } } : { set: { entries: next.entries }, clear: ['sharedOrigin'] };
+  }, options);
 }

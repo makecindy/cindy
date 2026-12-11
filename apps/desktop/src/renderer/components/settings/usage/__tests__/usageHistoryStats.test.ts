@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import {
   buildAgentRows,
+  buildAuxiliaryRows,
   buildModelRows,
   buildSummary,
   cacheHitRate,
@@ -151,8 +152,6 @@ describe('buildModelRows', () => {
   });
 
   it('同一模型的 api / subscription 两个计费维度合并成一行', () => {
-    // main 侧按带 #billing= 后缀的原始 model 聚合, 到 payload 时后缀已被剥掉 ——
-    // 不合并会渲染出两行同名模型 + 重复 React key, 并让模型数多算。
     const rows = buildModelRows(
       payload({
         models: [
@@ -165,7 +164,6 @@ describe('buildModelRows', () => {
     expect(rows[0].tokens).toBe(470);
     expect(rows[0].inputTokens).toBe(150);
     expect(rows[0].share).toBe(1);
-    // 命中率按合并后的分子分母算: 300 / (150 + 300 + 0)
     expect(rows[0].cacheHitRate).toBeCloseTo(300 / 450);
   });
 
@@ -236,7 +234,6 @@ describe('buildAgentRows', () => {
 
   it('命中率分子分母各自加总, 不是对各模型命中率取平均', () => {
     const claude = buildAgentRows(sample).find((r) => r.agentKind === 'claude-code');
-    // (900 + 100) / (200 + 1000) = 0.8333…；按模型平均会得到 (0.9 + 0.5) / 2 = 0.7
     expect(claude?.cacheHitRate).toBeCloseTo(1000 / 1200);
   });
 
@@ -312,6 +309,17 @@ describe('filterUsageHistoryPayload', () => {
     ],
   });
 
+  it('keeps explicitly reported zero ACP usage in the selected range', () => {
+    const history = payload({
+      modelDaily: [daily({ agentKind: 'acp', model: 'reported-zero' })],
+    });
+    const filtered = filterUsageHistoryPayload(history, 'today');
+    expect(buildModelRows(filtered)).toEqual([
+      expect.objectContaining({ agentKind: 'acp', model: 'reported-zero', tokens: 0 }),
+    ]);
+    expect(buildModelRows(filterUsageHistoryPayload(history, 'day:2026-08-20'))).toEqual([]);
+  });
+
   it('按选择的窗口过滤并重新聚合模型与统计值', () => {
     const result = filterUsageHistoryPayload(source, '7d');
     expect(result?.days.map((row) => row.day)).toEqual(['2026-08-20', '2026-08-22']);
@@ -346,3 +354,22 @@ describe('filterUsageHistoryPayload', () => {
   });
 });
 
+
+it('shows auxiliary purposes in the selected range with their share of all tokens', () => {
+  const day = (date: string, source: string, tokens: number, requests: number) => ({
+    day: date, source, requestCount: requests, agentKind: 'auxiliary' as const, model: 'same-model',
+    providerId: 'provider', tokens, money: zeroMoney, apiMoney: zeroMoney, subscriptionEstimateMoney: zeroMoney,
+  });
+  const history = payload({ modelDaily: [day('2026-08-22', 'title', 10, 1),
+    day('2026-08-22', 'title', 20, 2), day('2026-08-21', 'voice-refinement', 70, 1),
+    { ...day('2026-08-22', 'unused', 70, 1), agentKind: 'codex' }],
+    models: [model({ agentKind: 'auxiliary', model: 'same-model', inputTokens: 100 }),
+      model({ agentKind: 'codex', model: 'same-model', inputTokens: 70 })] });
+  const today = filterUsageHistoryPayload(history, 'today');
+  expect(buildAuxiliaryRows(today)).toEqual([{ source: 'title', tokens: 30, requests: 3, share: 0.3,
+    models: ['same-model · provider'] }]);
+  const agents = buildAgentRows(history);
+  expect(agents.map(row => row.agentKind)).toEqual(['codex']);
+  expect(agents[0].share).toBe(1);
+  expect(buildModelRows(history).find(row => row.agentKind === 'auxiliary')?.tokens).toBe(100);
+});

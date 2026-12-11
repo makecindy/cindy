@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { openAcpSession } from '@cindy/maker-core';
+import * as diffParser from '../../git-review/diffParser.js';
 import { runGit } from '../../git-review/gitRunner';
+import { getDbClient } from '../../localDb/client/current.js';
 
 const mocks = vi.hoisted(() => ({
   userDataRoot: '',
@@ -36,10 +39,13 @@ import {
   clearPendingTurnChangeSets,
   finalizeTurnChangeSet,
   getTurnChangeSets,
+  listAccountTurnChangeSets,
   listTurnChangeSets,
   normalizeTurnChangeSetWorkspaceKey,
   noteOpaqueTurnChange,
   noteTurnDiffEvent,
+  recordKnownFilePreimage,
+  TURN_CHANGE_SET_DETAIL_ID_LIMIT,
   waitForTurnChangeSetPersistence,
 } from '../store';
 
@@ -195,6 +201,38 @@ describe('turn change-set sidecar store', () => {
     });
   });
 
+  it('treats a Codex diff dropped at the app-server line limit as too large, not as the previous snapshot', async () => {
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      cwd: workdir,
+    });
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: {
+        turnId: 'turn-oversized',
+        cwd: workdir,
+        diff: ['diff --git a/early.ts b/early.ts', '--- a/early.ts', '+++ b/early.ts', '@@ -1 +1 @@', '-old', '+new', ''].join('\n'),
+      },
+    });
+    noteTurnDiffEvent('session-1', {
+      type: 'turn_diff',
+      source: 'codex',
+      data: { turnId: 'turn-oversized', cwd: workdir, diff: '', omitted: 'oversized' },
+    });
+    finalizeTurnChangeSet('session-1', 'turn-oversized', 'complete');
+
+    await vi.waitFor(async () => expect(await listTurnChangeSets('session-1')).toHaveLength(1));
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      state: 'partial',
+      incompleteReasons: ['diff-too-large'],
+      fileCount: 0,
+    });
+  });
+
   it('keeps overlapping same-workspace captures parallel and degrades both to review-only', async () => {
     const target = path.join(workdir, 'shared.txt');
     const workspaceAlias = path.join(root, 'workspace-alias');
@@ -216,8 +254,6 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'shared.txt',
     });
 
-    // The second dispatch through the workspace alias must not wait for the first
-    // session's turn — overlap is marked instead of serialized.
     await beginTurnChangeSet({
       sessionId: 'session-2',
       anchorClientId: 'user-2',
@@ -248,7 +284,6 @@ describe('turn change-set sidecar store', () => {
       incompleteReasons: expect.arrayContaining(['concurrent-workspace']),
       isReversible: false,
     });
-    // Captures are still recorded for review even though they overlapped.
     const [firstDetail] = await getTurnChangeSets('session-1', [first!.id]);
     expect(firstDetail?.diffs[0]?.rawPatch).toContain('-old');
     await expect(applyTurnChangeSetAction('session-1', first!.id, 'undo'))
@@ -272,7 +307,6 @@ describe('turn change-set sidecar store', () => {
     });
     await fs.writeFile(target, 'b\n', 'utf8');
 
-    // A concurrent turn in a *different* directory shares nothing.
     const otherDir = path.join(root, 'other-workspace');
     await fs.mkdir(otherDir);
     const otherTarget = path.join(otherDir, 'other.txt');
@@ -305,8 +339,6 @@ describe('turn change-set sidecar store', () => {
       isReversible: true,
     });
 
-    // A sequential turn in the same directory (begun after the prior finalize) is
-    // untouched by overlap marking.
     await beginTurnChangeSet({
       sessionId: 'session-2',
       anchorClientId: 'user-2',
@@ -348,8 +380,6 @@ describe('turn change-set sidecar store', () => {
     });
     await fs.writeFile(target, 'after\n', 'utf8');
 
-    // Finalize is not awaited: the next dispatch must wait for the seal, then see
-    // no active capture — no degradation on either side.
     const sealing = finalizeTurnChangeSet('session-1', null, 'complete');
     await beginTurnChangeSet({
       sessionId: 'session-2',
@@ -383,7 +413,6 @@ describe('turn change-set sidecar store', () => {
       cwd: workdir,
       targetPath: 'busy-work.txt',
     });
-    // Chat-only turn overlapping in the same directory: no captures, no card.
     await beginTurnChangeSet({
       sessionId: 'session-2',
       anchorClientId: 'user-2',
@@ -1192,8 +1221,6 @@ describe('turn change-set sidecar store', () => {
     await finalizeTurnChangeSet('session-1', null, 'complete');
     expect(await listTurnChangeSets('session-1')).toHaveLength(1);
 
-    // Rewrite the sidecar as an earlier build would have persisted a failed turn
-    // with no capture activity: zero files, incompleteReasons = ['turn-failed'].
     const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
     const indexPath = path.join(sidecarDir, 'index.json');
     const index = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
@@ -1234,8 +1261,6 @@ describe('turn change-set sidecar store', () => {
       provider: 'claude-code',
       cwd: workdir,
     });
-    // Deliberate scope exclusion: temp files outside the workspace tree are not
-    // tracked and must not degrade the in-workspace capture to partial.
     await captureKnownFileBefore({
       sessionId: 'session-1',
       provider: 'claude-code',
@@ -1296,8 +1321,6 @@ describe('turn change-set sidecar store', () => {
       provider: 'claude-code',
       cwd: workdir,
     });
-    // Literally inside the workspace, resolves outside: the workspace tree looks
-    // touched, so the incomplete reason must stay.
     await captureKnownFileBefore({
       sessionId: 'session-1',
       provider: 'claude-code',
@@ -1568,6 +1591,58 @@ describe('turn change-set sidecar store', () => {
     expect(detail?.diffs).toHaveLength(1);
   });
 
+  it('lists matching account history with one index and anchor read without parsing v3 diffs', async () => {
+    const sessionId = 'session-1';
+    const directory = path.join(mocks.userDataRoot, 'turn-change-sets', sessionId);
+    const indexPath = path.join(directory, 'index.json');
+    await fs.mkdir(directory, { recursive: true });
+    const ids = Array.from({ length: TURN_CHANGE_SET_DETAIL_ID_LIMIT + 1 }, (_, index) => 'owned-' + index);
+    const entries = [...ids, 'foreign', 'unstamped', 'mismatch', 'unanchored'].map((id) => ({
+      id,
+      sessionId,
+      anchorClientId: id === 'unanchored' ? 'rewound' : 'user-1',
+      provider: 'codex',
+      providerTurnId: id,
+      cwd: workdir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      files: [{ id: 'file', path: 'file.ts', oldPath: null, status: 'modified', additions: 1, deletions: 1 }],
+      workspaceState: 'applied',
+      isReversible: true,
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+    }));
+    const detailBytes = Object.fromEntries(await Promise.all(entries.map(async (entry) => {
+      const raw = JSON.stringify({
+        ...entry,
+        version: 1,
+        dataOwnerId: entry.id === 'unstamped' ? undefined : entry.id === 'foreign' ? 'owner-b' : 'owner-a',
+        providerTurnId: entry.id === 'mismatch' ? 'other-turn' : entry.providerTurnId,
+        reversibleFormat: 'exact-text-v1',
+        unifiedDiff: 'diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new\n',
+      });
+      await fs.writeFile(path.join(directory, entry.id + '.json'), raw);
+      return [entry.id, Buffer.byteLength(raw)];
+    })));
+    await fs.writeFile(indexPath, JSON.stringify({ version: 3, entries, detailBytes }));
+
+    const readFile = vi.spyOn(fs, 'readFile');
+    const parseDiff = vi.spyOn(diffParser, 'parseGitDiffs');
+    try {
+      const summaries = await listAccountTurnChangeSets(sessionId, 'owner-a', getDbClient, vi.fn());
+      expect(summaries).toEqual(entries.slice(0, ids.length));
+      expect(readFile.mock.calls.filter(([file]) => file === indexPath)).toHaveLength(1);
+      expect(mocks.query).toHaveBeenCalledTimes(2);
+      expect(parseDiff).not.toHaveBeenCalled();
+    } finally {
+      readFile.mockRestore();
+      parseDiff.mockRestore();
+    }
+  });
+
   it('removes orphan detail files after the next successful index publish', async () => {
     const sidecarDir = path.join(
       mocks.userDataRoot,
@@ -1627,5 +1702,233 @@ describe('turn change-set sidecar store', () => {
       'utf8',
     );
     expect(detailRaw).not.toContain('TOKEN=');
+  });
+
+  it('captures ACP beforeKnownFileWrite edits and round-trips undo/reapply', async () => {
+    const target = path.join(workdir, 'acp.ts');
+    const before = Array.from({ length: 200 }, (_, index) => `line ${index + 1}\n`).join('');
+    const after = before.replace('line 100\n', 'changed\n');
+    await fs.writeFile(target, before, 'utf8');
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'acp',
+      cwd: workdir,
+    });
+    await captureKnownFileBefore({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: 'acp.ts',
+    });
+    await fs.writeFile(target, after, 'utf8');
+    await finalizeTurnChangeSet('session-1', 'acp-turn-1', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({
+      provider: 'acp',
+      state: 'complete',
+      files: [expect.objectContaining({ path: 'acp.ts', status: 'modified', additions: 1, deletions: 1 })],
+    });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(target, 'utf8')).toBe(before);
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
+    expect(await fs.readFile(target, 'utf8')).toBe(after);
+  });
+
+  it('keeps unverified ACP edits out of a mixed turn while undoing the explicit creation', async () => {
+    const original = Array.from({ length: 200 }, (_, i) => `line ${i + 1}\n`).join('');
+    const fullPostimage = original.replace('line 100\n', 'new\n');
+    const batch = { sessionId: 'session-1', provider: 'acp' as const, cwd: workdir };
+    await beginTurnChangeSet({ ...batch, anchorClientId: 'user-1' });
+
+    const prompt = Promise.withResolvers<number>();
+    let receive!: (line: string) => void;
+    const deliver = (message: object) => receive(JSON.stringify({ jsonrpc: '2.0', ...message }));
+    const session = await openAcpSession({
+      cwd: workdir,
+      captureSessionId: batch.sessionId,
+      permissionMode: 'bypassPermissions',
+      clientInfo: { name: 'capture-test', version: '1' },
+      turnChangeCapture: {
+        beforeKnownFileWrite: captureKnownFileBefore,
+        recordKnownFilePreimage,
+        noteOpaqueWrite: noteOpaqueTurnChange,
+      },
+      transport: {
+        onLine(listener) { receive = listener; return () => {}; },
+        onClose: () => () => {},
+        close: async () => {},
+        write(line) {
+          const { id, method } = JSON.parse(line);
+          if (method === 'initialize') deliver({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+          if (method === 'session/new') deliver({ id, result: { sessionId: 'test' } });
+          if (method === 'session/prompt') prompt.resolve(id);
+        },
+      },
+    });
+    const update = (sessionUpdate: string, status: string, content: object[]) => deliver({
+      method: 'session/update',
+      params: { sessionId: 'test', update: { sessionUpdate, status, content, kind: 'edit', toolCallId: 'batch' } },
+    });
+    try {
+      await session.send({ type: 'user', content: 'edit files' });
+      const promptId = await prompt.promise;
+      const full = path.join(workdir, 'full');
+      const moved = path.join(workdir, 'moved');
+      const created = path.join(workdir, 'created');
+      await fs.writeFile(full, original);
+      await fs.writeFile(moved, 'old\nkeep\n');
+      await fs.writeFile(full, fullPostimage);
+      await fs.writeFile(moved, 'new\nkeep\n');
+      await fs.writeFile(created, 'created\n');
+      update('tool_call', 'in_progress', [
+        { type: 'diff', path: 'created', oldText: null, newText: 'created\n' },
+      ]);
+      const external = 'third\nnew\n';
+      await fs.writeFile(moved, external);
+      update('tool_call_update', 'completed', [
+        { type: 'diff', path: 'full', oldText: 'line 100\n', newText: fullPostimage },
+        { type: 'diff', path: 'moved', oldText: 'old', newText: 'new' },
+      ]);
+      deliver({ id: promptId, result: { stopReason: 'end_turn' } });
+      await finalizeTurnChangeSet(batch.sessionId, 'batch-turn', 'complete');
+      const [summary] = await listTurnChangeSets(batch.sessionId);
+      expect(summary).toMatchObject({
+        state: 'partial', incompleteReasons: ['opaque-tool'], files: [{ path: 'created', status: 'added' }],
+      });
+      await applyTurnChangeSetAction(batch.sessionId, summary!.id, 'undo');
+      expect(await fs.readFile(full, 'utf8')).toBe(fullPostimage);
+      expect(await fs.readFile(moved, 'utf8')).toBe(external);
+      await expect(fs.stat(created)).rejects.toMatchObject({ code: 'ENOENT' });
+      await applyTurnChangeSetAction(batch.sessionId, summary!.id, 'reapply');
+      expect(await fs.readFile(full, 'utf8')).toBe(fullPostimage);
+      expect(await fs.readFile(moved, 'utf8')).toBe(external);
+      expect(await fs.readFile(created, 'utf8')).toBe('created\n');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('records exact structured diff preimages via recordKnownFilePreimage without overwriting earlier tool calls', async () => {
+    const edited = path.join(workdir, 'raced.ts');
+    const created = path.join(workdir, 'created.ts');
+    await fs.writeFile(edited, 'v2\n', 'utf8');
+    await fs.writeFile(created, 'brand-new\n', 'utf8');
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'acp',
+      cwd: workdir,
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: 'raced.ts',
+      beforeExists: true,
+      beforeText: 'v1\n',
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: 'raced.ts',
+      beforeExists: true,
+      beforeText: 'v2\n',
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: 'created.ts',
+      beforeExists: false,
+      beforeText: '',
+    });
+    await fs.writeFile(edited, 'v3\n', 'utf8');
+    await finalizeTurnChangeSet('session-1', 'acp-turn-2', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({ provider: 'acp', state: 'complete' });
+    expect(summary!.files.map((f) => `${f.path}:${f.status}`).sort()).toEqual([
+      'created.ts:added',
+      'raced.ts:modified',
+    ]);
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
+    expect(await fs.readFile(edited, 'utf8')).toBe('v1\n');
+    await expect(fs.stat(created)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
+    expect(await fs.readFile(edited, 'utf8')).toBe('v3\n');
+    expect(await fs.readFile(created, 'utf8')).toBe('brand-new\n');
+  });
+
+  it('enforces security guards and opaque-tool tracking on ACP recordKnownFilePreimage', async () => {
+    const safeFile = path.join(workdir, 'safe.ts');
+    const envFile = path.join(workdir, '.env');
+    const outsideFile = path.join(root, 'outside.txt');
+    const escapeLink = path.join(workdir, 'escape-link.txt');
+    await fs.writeFile(safeFile, 'new\n', 'utf8');
+    await fs.writeFile(envFile, 'SECRET=new\n', 'utf8');
+    await fs.writeFile(outsideFile, 'outside-new\n', 'utf8');
+    await fs.symlink(outsideFile, escapeLink);
+
+    await beginTurnChangeSet({
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'acp',
+      cwd: workdir,
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: 'safe.ts',
+      beforeExists: true,
+      beforeText: 'old\n',
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: '.env',
+      beforeExists: true,
+      beforeText: 'SECRET=old\n',
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: '../outside.txt',
+      beforeExists: true,
+      beforeText: 'literal-outside\n',
+    });
+    await recordKnownFilePreimage({
+      sessionId: 'session-1',
+      provider: 'acp',
+      cwd: workdir,
+      targetPath: 'escape-link.txt',
+      beforeExists: true,
+      beforeText: 'escape\n',
+    });
+    noteOpaqueTurnChange({ sessionId: 'session-1', provider: 'acp', cwd: workdir });
+    await finalizeTurnChangeSet('session-1', 'acp-turn-3', 'complete');
+
+    const [summary] = await listTurnChangeSets('session-1');
+    expect(summary).toMatchObject({ provider: 'acp', state: 'partial' });
+    expect(summary!.incompleteReasons).toEqual(
+      expect.arrayContaining(['sensitive-file', 'outside-workspace', 'opaque-tool']),
+    );
+    expect(summary!.files.map((f) => f.path)).toEqual(['safe.ts']);
+    const detailRaw = await fs.readFile(
+      path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1', `${summary!.id}.json`),
+      'utf8',
+    );
+    expect(detailRaw).not.toContain('SECRET=');
+    expect(detailRaw).not.toContain('outside-new');
   });
 });

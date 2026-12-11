@@ -24,7 +24,6 @@ export interface LegacyMediaRequest {
   videoDefaults?: LegacyVideoDefaults;
 }
 
-/** Already ingested by Core; the compatibility entry only attaches its own ref. */
 export interface LegacyMediaResult {
   url: string;
   hash: string;
@@ -47,15 +46,13 @@ const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
 
-/** Whether the old input contract can express this operation, without Guide identities. */
 export function supportsLegacyMediaInput(schema: Record<string, unknown>): boolean {
   const properties = object(schema.properties);
-  const fields = new Set(['prompt', 'image', 'content', 'duration', 'resolution', 'ratio', 'aspect_ratio', 'fps', 'audio', 'generate_audio']);
+  const fields = new Set(['prompt', 'image', 'last_frame', 'reference_images', 'content', 'duration', 'resolution', 'ratio', 'aspect_ratio', 'fps', 'audio', 'generate_audio']);
   return Boolean(properties.prompt || properties.content) &&
     (!Array.isArray(schema.required) || schema.required.every(key => typeof key === 'string' && fields.has(key)));
 }
 
-/** Only adapts the frozen old input vocabulary; transport and response handling belong to Core. */
 export function legacyMediaBody(
   request: LegacyMediaRequest,
   schema: Record<string, unknown>,
@@ -74,14 +71,17 @@ export function legacyMediaBody(
       })),
     ];
   } else if (!properties.prompt) throw new Error('所选模型的输入无法由旧媒体接口表达，请通过 Core 媒体工具调用');
-  if (request.images?.length && properties.image) {
+  if (request.images?.length && request.refMode === 'reference_image' && properties.reference_images) {
+    body.reference_images = request.images.map(url => ({ url }));
+  } else if (request.images?.length && properties.image) {
     const field = object(properties.image);
     if (field.type === 'object') {
-      if (request.images.length !== 1) throw new Error('所选媒体接口只接受一张参考图');
+      if (request.images.length > (properties.last_frame ? 2 : 1)) throw new Error('所选媒体接口只接受一张参考图，或已声明的首尾两帧');
       body.image = { url: request.images[0] };
+      if (request.images[1]) body.last_frame = { url: request.images[1] };
     } else body.image = request.images.length === 1 ? request.images[0] : request.images;
   }
-  if (request.kind.startsWith('edit_') && !body.image && !body.content) {
+  if (request.kind.startsWith('edit_') && !body.image && !body.content && !body.reference_images) {
     throw new Error('所选模型无法通过旧接口接收参考图');
   }
   if (request.aspectRatio !== undefined) {
@@ -98,7 +98,6 @@ export function legacyMediaBody(
     const fixed = object(properties[field]).const;
     if (request[key] === undefined && (typeof fixed === 'string' || typeof fixed === 'number')) value = fixed;
     if (properties[field]) body[field] = value;
-    // The old xAI fps=24 is a fixed receipt value, never an API parameter.
     else if (request[key] !== undefined && !(key === 'fps' && value === 24)) throw new Error(`所选模型不支持旧参数 ${key}`);
   }
   for (const key of Array.isArray(schema.required) ? schema.required : []) {
@@ -109,7 +108,6 @@ export function legacyMediaBody(
   return body;
 }
 
-/** Preserve the old receipt's upstream-first values without leaking raw responses to plugins. */
 export function legacyVideoReceipt(
   request: LegacyMediaRequest,
   defaults: LegacyVideoDefaults,
@@ -140,8 +138,6 @@ export async function invokeLegacyMedia(
     wait?(ms: number): Promise<unknown>;
   },
 ): Promise<{ url: string; invocationId: string }> {
-  // Legacy submit/query jobs may outlive the caller's turn. Keep their owner
-  // guard active throughout Core; only an actual approval needs the live turn.
   const context: MediaDownloadContext = {
     approvals: deps.downloadContext?.approvals ?? new Set<string>(),
     assertActive: deps.assertCurrent,

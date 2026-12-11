@@ -183,8 +183,6 @@ describe('sessionComposerLayout', () => {
   });
 
   it('keeps the send slot present through the whole voice lifecycle', () => {
-    // 语音生命周期内发送槽常驻(对齐桌面主槽永远占位,2026-07-25 定案):
-    // listening 即使草稿空也可按(结束录音并发送),润色期禁用占位,布局不塌。
     const listening = buildSessionComposerLayout({
       attachmentBusy: false,
       attachmentCount: 0,
@@ -306,7 +304,6 @@ describe('sessionComposerLayout', () => {
       },
     });
     expect(layout.input).toMatchObject({
-      // Keep the native editor focused while send itself remains locked below.
       disabled: false,
       disabledReason: null,
       placeholder: '正在转写语音',

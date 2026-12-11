@@ -4,30 +4,58 @@ import {
   type ClassicalReplyStyleContext,
   type ClassicalReplyStyleId,
 } from '@cindy/maker-shared/classical-reply';
-import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type LocalePreference, type SupportedLocale } from '../../shared/locale';
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES, isLocalePreference, LOCALE_STORAGE_KEY, type LocalePreference, type SupportedLocale } from '../../shared/locale';
 
-export const LOCALE_STORAGE_KEY = 'language';
+export { LOCALE_STORAGE_KEY };
 let unpersistedPreference: LocalePreference | undefined;
 
-export function writeStoredLocale(preference: LocalePreference): void {
+function mirrorLocale(preference: LocalePreference, storage?: Storage): boolean {
   try {
-    localStorage.setItem(LOCALE_STORAGE_KEY, preference);
+    (storage ?? localStorage).setItem(LOCALE_STORAGE_KEY, preference);
     unpersistedPreference = undefined;
+    return true;
   } catch {
-    // A blocked storage write must not change this window's effective language.
     unpersistedPreference = preference;
+    return false;
   }
+}
+
+export function restoreStoredLocale(): Promise<void> | undefined {
+  const restore = typeof window !== 'undefined' && window.electronAPI?.restoreDisplayLanguage;
+  if (!restore) return;
+  let legacy: string | null = null;
+  try { legacy = localStorage.getItem(LOCALE_STORAGE_KEY); } catch { }
+  return restore(isLocalePreference(legacy) ? legacy : null).then(saved => {
+    if (saved && saved !== legacy) mirrorLocale(saved);
+  }, () => { });
+}
+
+export function writeStoredLocale(
+  preference: LocalePreference,
+  storage?: Storage,
+  onlyIfUnset = false,
+): boolean | Promise<boolean> {
+  const save = typeof window !== 'undefined' && window.electronAPI?.saveDisplayLanguage;
+  if (!save) {
+    const mirrored = mirrorLocale(preference, storage);
+    if (!mirrored && onlyIfUnset) throw new Error('PERSISTENCE_NOT_CONFIRMED');
+    return mirrored;
+  }
+  return save(preference, onlyIfUnset).then(saved => {
+    if (saved) mirrorLocale(preference, storage);
+    return saved;
+  }, error => {
+    if (onlyIfUnset) throw error;
+    return false;
+  });
 }
 
 export function readStoredLocale(): LocalePreference {
   if (unpersistedPreference !== undefined) return unpersistedPreference;
   try {
     const raw = localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (raw === 'system' || (raw && (SUPPORTED_LOCALES as readonly string[]).includes(raw))) {
-      return raw as LocalePreference;
-    }
+    if (isLocalePreference(raw)) return raw;
   } catch {
-    // Storage may be unavailable in sandboxed windows.
   }
   return 'system';
 }
@@ -41,7 +69,6 @@ export function effectiveOf(pref: LocalePreference): SupportedLocale {
     : DEFAULT_LOCALE;
 }
 
-/** Read before providers mount, without React, i18next initialization or IPC. */
 export function getEffectiveLocale(): SupportedLocale {
   return effectiveOf(readStoredLocale());
 }
@@ -51,12 +78,6 @@ const CLASSICAL_STYLE_STORAGE_KEYS = {
   modern: 'classicalReplyStyle.modern',
 } as const satisfies Record<ClassicalReplyStyleContext, string>;
 
-/**
- * Stored reply style for one context (classical interface / modern Chinese interface),
- * or null when the user never chose one there; each context starts from
- * defaultClassicalReplyStyleFor. The classical key keeps its historical name so
- * existing installs keep their choice.
- */
 export function readStoredClassicalStyle(
   context: ClassicalReplyStyleContext,
 ): ClassicalReplyStyleId | null {
@@ -64,7 +85,6 @@ export function readStoredClassicalStyle(
     const raw = localStorage.getItem(CLASSICAL_STYLE_STORAGE_KEYS[context]);
     if (isClassicalReplyStyle(raw)) return raw;
   } catch {
-    // Storage may be unavailable in sandboxed windows.
   }
   return null;
 }
@@ -76,6 +96,5 @@ export function writeStoredClassicalStyle(
   try {
     localStorage.setItem(CLASSICAL_STYLE_STORAGE_KEYS[context], style);
   } catch {
-    // A blocked write keeps the in-memory choice for this window.
   }
 }

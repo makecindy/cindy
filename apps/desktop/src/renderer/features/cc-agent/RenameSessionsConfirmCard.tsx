@@ -1,28 +1,29 @@
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-/**
- * RenameSessionsConfirmCard
- * ---------------------------------------------------------------------------
- * rename_sessions 工具的写入前确认卡片(kind='rename_sessions_confirm')。
- * agent 只能发起待改清单;用户在卡片上确认后 main 才继续写库。
- */
+import { Kbd } from '@/components/ui/kbd';
 
 import { useCallback, useEffect } from 'react';
 import { Check, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { useSplitPaneFocus } from './splitPaneFocus';
 import type { PendingRenameSessionsConfirm } from '@/lib/makerChatStore';
 
 interface RenameSessionsConfirmCardProps {
+  keyboardShortcutsEnabled?: boolean;
   pending: PendingRenameSessionsConfirm;
   onRespond: (result: { confirmed: true } | { confirmed: false }) => void;
 }
 
 export function RenameSessionsConfirmCard({
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   pending,
   onRespond,
 }: RenameSessionsConfirmCardProps) {
   const { t } = useTranslation();
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
 
   const handleSubmit = useCallback(() => {
     onRespond({ confirmed: true });
@@ -33,6 +34,7 @@ export function RenameSessionsConfirmCard({
   }, [onRespond]);
 
   useEffect(() => {
+    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -44,30 +46,30 @@ export function RenameSessionsConfirmCard({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [handleSubmit, handleCancel]);
+  }, [keyboardShortcutsEnabled, handleSubmit, handleCancel]);
 
   return (
     <div
       className={cn(
-        'w-full max-w-[914px] rounded-[12px] border p-4',
+        'w-full max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
       )}
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-15 font-semibold leading-tight text-[var(--chat-input-text)]">
+          <p className="text-15 font-medium leading-tight text-[var(--chat-input-text)]">
             {t('renameSessions.confirm.title')}
           </p>
           <p className="mt-1 text-12 leading-relaxed text-[var(--status-bar-meta)]">
             {t('renameSessions.confirm.description', { count: pending.changes.length })}
           </p>
         </div>
-        <span className="shrink-0 rounded-[6px] border border-[var(--chat-input-border)] px-2 py-1 text-12 font-medium text-[var(--status-bar-meta)]">
+        <Badge tone="outline" size="md">
           {t('renameSessions.confirm.count', { count: pending.changes.length })}
-        </span>
+        </Badge>
       </div>
 
-      <div className="mt-3 max-h-[280px] overflow-y-auto rounded-[8px] border border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]">
+      <div className="mt-3 max-h-[280px] overflow-y-auto rounded-lg border border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]">
         {pending.changes.map((change) => (
           <div
             key={change.sessionId}
@@ -110,9 +112,9 @@ export function RenameSessionsConfirmCard({
           palette="permission" size="md" compact type="button" onClick={handleSubmit}>
           <Check className="size-4" />
           <span>{t('renameSessions.confirm.apply')}</span>
-          <kbd className="rounded-[4px] border border-[var(--perm-allow-kbd-border)] bg-[var(--perm-allow-kbd-bg)] px-1.5 py-[1px] text-11 font-normal text-[var(--perm-allow-btn-text)] opacity-70">
+          <Kbd tone="onSolid">
             {window.electronAPI?.platform === 'darwin' ? '⌘↵' : 'Ctrl+Enter'}
-          </kbd>
+          </Kbd>
         </Button>
       </div>
     </div>

@@ -1,10 +1,6 @@
-/**
- * outboundMedia.test.ts — 控制端出方向附件改写:上传 OSS + 替换为引用串。
- * mock mediaTransfer + imageCacheStore,验 scheme 路由 / 双形态(send block / enqueue files)/
- * 失败传播 / 非媒体 channel 与无附件透传。
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
 const uploadBuffer = vi.hoisted(() => vi.fn());
@@ -22,9 +18,9 @@ import { rewriteOutboundMedia, withPeerAttachmentUpload, __testing } from '../ou
 import { withSourceFileAccessRecovery } from '../sourceFileAccessRecovery';
 import { buildPeerAttachmentRef, parsePeerAttachmentRef } from '@cindy/device-link';
 import { buildUserMessageAttachmentPayload } from '../../../renderer/lib/messageAttachmentPayload';
+import { stringifyUserContent } from '../../../renderer/lib/imageRef';
 import { REVIEW_START_REQUEST_LIMITS } from '../../maker-ipc/reviewStartHandler';
 
-// Authorization/snapshot behavior has its own filesystem-backed regression suite.
 vi.mock('../../maker-ipc/reviewOutboundInput', () => ({
   withPreparedOutboundReview: (request: unknown, upload: (value: unknown) => unknown) => upload(request),
 }));
@@ -51,8 +47,6 @@ beforeEach(() => {
 });
 
 describe('rewriteOutboundMedia — channel gating', () => {
-  // #6530: native confirmation resumes the same attachment rewrite, never a second message.
-  // Unit tier; existing access-denial coverage stops before this recovery boundary.
   it('confirms the denied original and resumes its upload without changing the draft payload', async () => {
     const file = '/private/wechat/test.pdf';
     const args = ['session', { type: 'user', content: [{ type: 'file', path: file }] }];
@@ -83,7 +77,7 @@ describe('rewriteOutboundMedia — channel gating', () => {
     const controller = new AbortController();
     let current = true;
     uploadLocalFile.mockResolvedValueOnce({ key: 'first-object', size: 1, contentType: 'application/octet-stream', sha256: SHA256 });
-    uploadLocalFile.mockImplementationOnce(async () => { current = false; controller.abort(); throw new Error('cancelled'); });
+    uploadLocalFile.mockImplementationOnce(async () => { current = false; controller.abort(); throw new Error('UPLOAD_CANCELLED'); });
     await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => { if (!current) throw new Error('stale'); } },
       () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/first' }, { type: 'file', path: '/second' }] }]))).rejects.toThrow('stale');
     expect(removeRemote).toHaveBeenCalledExactlyOnceWith('first-object');
@@ -182,8 +176,6 @@ describe('rewriteOutboundMedia — channel gating', () => {
       sourceSessionId: 'source', attachments: [{ name: 'notes.md', path: '/controller/notes.md' }],
     }])).rejects.toThrow('upload failed');
   });
-  // #6530: a source-file permission denial needs recovery guidance, not a network retry.
-  // Existing upload-failure coverage did not distinguish local open/stat from transport errors.
   it.each(['EPERM', 'EACCES'])('classifies %s on the source file without exposing its path', async code => {
     const file = '/private/wechat/temp/drag/inventory.xlsx';
     uploadLocalFile.mockRejectedValue(Object.assign(new Error(`${code}: open '${file}'`), {
@@ -305,6 +297,54 @@ describe('rewriteOutboundMedia — channel gating', () => {
 });
 
 describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', () => {
+  it('keeps clipboard images with their original messages when a steer upload finishes before an enqueue', async () => {
+    const first = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAH0lEQVR4nGOQTFEmiN7xSxJEDKMGjRo0atCoQZQZBADzWUiQfHtWjwAAAABJRU5ErkJggg==';
+    const second = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAH0lEQVR4nGM4mKJMEL3jP0gQMYwaNGrQqEGjBlFmEAD1CkSfCcMZTgAAAABJRU5ErkJggg==';
+    const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    const pending = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    uploadBuffer.mockImplementation(async (bytes: Buffer) => {
+      if (uploadBuffer.mock.calls.length === 1) {
+        started.resolve();
+        await pending.promise;
+      }
+      const sha256 = hash(bytes);
+      return { key: `cindy/device-link/u/${sha256}.png`, contentType: 'image/png', size: bytes.length, sha256 };
+    });
+    const send = async (channel: string, task: string, pngs: string[]) => {
+      const attachments = buildUserMessageAttachmentPayload(pngs.map((base64, i) => ({
+        id: `paste-${i}`, name: 'clipboard.png', path: 'clipboard://paste-1',
+        category: 'image', ext: '.png', mimeType: 'image/png', size: Buffer.byteLength(base64, 'base64'), base64,
+        ...(i === 1 ? { url: '' } : {}),
+      })), 'remote-device');
+      const [target, sent] = await rewriteOutboundMedia(channel, [task, {
+        clientId: `message-${task}`, files: attachments.serializedFiles,
+        persistedContent: stringifyUserContent('look', attachments.persistImageRefs),
+      }]);
+      expect(target).toBe(task);
+      const item = sent as { clientId: string; files: Array<{ url: string }>; persistedContent: string };
+      const images = JSON.parse(item.persistedContent).images;
+      expect(item.clientId).toBe(`message-${task}`);
+      expect(images).toHaveLength(pngs.length);
+      pngs.forEach((png, i) => {
+        const bytes = Buffer.from(png, 'base64');
+        const sha256 = hash(bytes);
+        expect(parseAttachmentOssRef(item.files[i].url)?.sha256).toBe(sha256);
+        expect(images[i]).toEqual({ url: item.files[i].url, mimeType: 'image/png', originalName: 'clipboard.png', size: bytes.length, sha256 });
+      });
+      expect(item.persistedContent).not.toContain('clipboard://');
+    };
+    const enqueue = send('maker:input:enqueue', 'first-task', [first, second]);
+    await started.promise;
+    try {
+      await send('maker:input:steer', 'second-task', [second]);
+    } finally {
+      pending.resolve();
+      await enqueue;
+    }
+    expect(uploadBuffer).toHaveBeenCalledTimes(3);
+  });
+
   it('sends a shared Desktop attachment without leaking local optimistic/retry paths', async () => {
     uploadLocalFile.mockResolvedValue({ key: 'cindy/device-link/shared-task/shared/u/file.pdf', size: 10, contentType: 'application/pdf', sha256: SHA256 });
     const file = { name: 'file.pdf', path: '/local/file.pdf', mimeType: 'application/pdf', category: 'file' };
@@ -350,7 +390,6 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       persistedContent: string;
     };
 
-    // 两个附件各只上传一次(persistedContent 复用 refMap,不再额外上传)。
     expect(uploadLocalFile).toHaveBeenCalledTimes(2);
 
     const imgRef = out.files[0].url;
@@ -360,7 +399,6 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
     expect(out.files[0]).toMatchObject({ size: 1, sha256: SHA256 });
     expect(out.files[1]).toMatchObject({ size: 1, sha256: SHA256 });
 
-    // persistedContent 用同一批引用(images→url、files→path),与 files[] 对齐。
     const pc = JSON.parse(out.persistedContent) as {
       images: Array<{ url: string; size: number; sha256: string }>;
       files: Array<{ path: string; size: number; sha256: string }>;
@@ -385,7 +423,7 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       persistedContent: string;
     };
     expect(isAttachmentOssRef(out.files[0].url)).toBe(true);
-    expect(out.persistedContent).toBe('not-json{'); // 解析失败原样
+    expect(out.persistedContent).toBe('not-json{');
   });
 });
 
@@ -566,7 +604,6 @@ describe('rewriteOutboundMedia — enqueue files 形态', () => {
     ['absolute PDF path', undefined, 'report.pdf', 'application/pdf'],
     ['media blob', `cindy-media://blobs/${SHA256}.png`, 'picture.png', 'image/png'],
   ])('preserves host-owned %s when sending an existing queue item', async (_label, url, name, mimeType) => {
-    // These POSIX paths describe the remote host, regardless of the test platform.
     const hostPath = `/remote/cache/sess/${name}`;
     const item = {
       clientId: 'already-queued',

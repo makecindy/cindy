@@ -1,7 +1,3 @@
-/**
- * Main-process-only Connection JWT cache. Tokens never persist and concurrent
- * requests for the same Membership/audience share one issuance operation.
- */
 export interface IssuedConnectionToken {
   token: string;
   expiresIn: number;
@@ -30,10 +26,6 @@ export class ConnectionTokenProvider {
   private readonly cache = new Map<string, CachedConnectionToken>();
   private readonly inflight = new Map<string, { generation: number; promise: Promise<string> }>();
   private readonly now: () => number;
-  /**
-   * Account-boundary generation. A late issuance from an old Membership must
-   * neither re-enter the cache nor continue to an enterprise request.
-   */
   private generation = 0;
 
   constructor(private readonly deps: ConnectionTokenProviderDeps) {
@@ -65,8 +57,6 @@ export class ConnectionTokenProvider {
   clearAll(): void {
     this.generation += 1;
     this.cache.clear();
-    // The underlying HTTP call is not cancellable here, but new callers must
-    // never join an issuance that started before the account boundary.
     this.inflight.clear();
   }
 

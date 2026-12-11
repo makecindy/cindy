@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use windows::Win32::{Foundation::HANDLE, UI::Input::*};
 
-/// Hardware products whose HID interface declares ownership by the XInput driver.
 #[derive(Default)]
 pub struct XInputProducts(BTreeSet<(u16, u16)>);
 
@@ -11,8 +10,6 @@ impl XInputProducts {
             self.0.clear();
         }
         for &(vendor, product, path) in interfaces {
-            // Windows documents IG_ interfaces as XInput-owned. Match a hardware
-            // component, not the display name (or a substring such as BIG_00).
             let path = path.to_ascii_uppercase();
             if path.split(['&', '#', '\\']).any(|component| {
                 component.strip_prefix("IG_").is_some_and(|index| {
@@ -45,8 +42,6 @@ impl XInputProducts {
             .iter()
             .map(|(v, p, name)| (*v, *p, name.as_str()))
             .collect();
-        // A racing removal/access failure must not forget an already excluded
-        // duplicate. Successful complete enumeration retires stale products.
         self.update(&borrowed, complete);
     }
 }
@@ -54,7 +49,6 @@ impl XInputProducts {
 fn device_list() -> Option<Vec<RAWINPUTDEVICELIST>> {
     let mut count = 0;
     let size = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
-    // SAFETY: size matches the API structure; count is writable; first call has no output buffer.
     if unsafe { GetRawInputDeviceList(None, &mut count, size) } == u32::MAX || count > 4096 {
         return None;
     }
@@ -62,7 +56,6 @@ fn device_list() -> Option<Vec<RAWINPUTDEVICELIST>> {
         return Some(Vec::new());
     }
     let mut devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
-    // SAFETY: allocation holds count initialized records. API receives its true capacity.
     let read = unsafe { GetRawInputDeviceList(Some(devices.as_mut_ptr()), &mut count, size) };
     if read == u32::MAX || read as usize > devices.len() {
         return None;
@@ -77,7 +70,6 @@ fn hid_interface(handle: HANDLE) -> Option<(u16, u16, String)> {
         ..Default::default()
     };
     let mut size = info.cbSize;
-    // SAFETY: handle came from Raw Input; info and size are valid initialized output storage.
     if unsafe {
         GetRawInputDeviceInfoW(
             Some(handle),
@@ -90,12 +82,10 @@ fn hid_interface(handle: HANDLE) -> Option<(u16, u16, String)> {
     {
         return None;
     }
-    // SAFETY: dwType was checked before accessing the HID union arm.
     let hid = unsafe { info.Anonymous.hid };
     let vendor = u16::try_from(hid.dwVendorId).ok()?;
     let product = u16::try_from(hid.dwProductId).ok()?;
     let mut chars = 0;
-    // SAFETY: query required UTF-16 capacity without an output buffer.
     if unsafe { GetRawInputDeviceInfoW(Some(handle), RIDI_DEVICENAME, None, &mut chars) }
         == u32::MAX
         || chars == 0
@@ -104,7 +94,6 @@ fn hid_interface(handle: HANDLE) -> Option<(u16, u16, String)> {
         return None;
     }
     let mut name = vec![0u16; chars as usize];
-    // SAFETY: name has the queried capacity in UTF-16 units, not bytes.
     let read = unsafe {
         GetRawInputDeviceInfoW(
             Some(handle),
