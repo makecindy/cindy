@@ -3501,16 +3501,16 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   probeConnectivity: probeHostOutboundConnectivity,
   isRemoteDeviceReachable: isDeviceLinkPeerOnline,
   remoteDeviceProbe: {
-    canProbe: (sessionId, token, peer) => {
+    authorizationEpoch: (sessionId, token, peer) => {
       const saved = savedNetworkRecoveryWaits.get(sessionId);
-      if (saved?.token !== token) return false;
+      if (saved?.token !== token) return null;
       const read = saved.record.remoteRead ?? saved.record.endedRemoteRun;
-      if (!read?.shareIdentity || read.target !== peer) return false;
+      if (!read?.shareIdentity || read.target !== peer) return null;
       const shareId = parseProviderShareAgentDeviceId(read.deviceId);
       const target = parseProviderSharePeer(peer);
-      if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return false;
+      if (!shareId || target?.role !== 'host' || target.shareId !== shareId) return null;
       const share = findReceivedShareForExecution(shareId);
-      return !!share && remoteReadShareIdentity(share) === read.shareIdentity;
+      return share && remoteReadShareIdentity(share) === read.shareIdentity ? providerShareAccessEpoch(shareId) : null;
     },
     probe: async (peer) => (await remoteBackgroundInvoke(peer, 'maker:provider:list', [], { liveProviderMetadata: true })).ok,
   },

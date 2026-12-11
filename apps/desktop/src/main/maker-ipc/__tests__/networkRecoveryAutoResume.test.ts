@@ -615,7 +615,7 @@ describe('NetworkRecoveryAutoResume', () => {
     const probe = vi.fn(() => pending.promise);
     const h = createHarness({
       isRemoteDeviceReachable: () => false,
-      remoteDeviceProbe: { canProbe: () => true, probe },
+      remoteDeviceProbe: { authorizationEpoch: () => 0, probe },
     });
     for (const sessionId of ['first', 'second']) {
       expect(h.service.restore(sessionId, h.nextToken(), {
@@ -644,7 +644,7 @@ describe('NetworkRecoveryAutoResume', () => {
     const probe = vi.fn().mockRejectedValueOnce(new Error('relay unavailable')).mockResolvedValue(true);
     const h = createHarness({
       isRemoteDeviceReachable: (target) => target === 'ordinary-device' && ordinaryOnline,
-      remoteDeviceProbe: { canProbe: (id) => id === 'shared', probe },
+      remoteDeviceProbe: { authorizationEpoch: (id) => id === 'shared' ? 0 : null, probe },
     });
     for (const [sessionId, target] of [['shared', peer], ['ordinary', 'ordinary-device']]) {
       h.service.restore(sessionId, h.nextToken(), {
@@ -673,7 +673,7 @@ describe('NetworkRecoveryAutoResume', () => {
     const h = createHarness({
       isRemoteDeviceReachable: () => false,
       isEligible: () => eligibility.promise,
-      remoteDeviceProbe: { canProbe: () => authorized, probe },
+      remoteDeviceProbe: { authorizationEpoch: () => authorized ? 0 : null, probe },
     });
     h.service.restore('shared', h.nextToken(), {
       reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
@@ -687,6 +687,70 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.deps.continueSession).not.toHaveBeenCalled();
     expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
   });
+
+  it('backs off consecutive failures per share peer and caps the interval without spending attempts', async () => {
+    const peer = providerShareHostPeer('provider-a', 'host-a');
+    const probe = vi.fn(async () => false);
+    const h = createHarness({
+      isRemoteDeviceReachable: () => false,
+      remoteDeviceProbe: { authorizationEpoch: () => 0, probe },
+    });
+    h.service.restore('shared', h.nextToken(), {
+      reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+      expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+    });
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(probe).toHaveBeenCalledOnce();
+    for (const [index, delay] of [15_000, 30_000, 60_000, 120_000, 300_000, 300_000].entries()) {
+      await h.advanceBy(delay - 1);
+      expect(probe).toHaveBeenCalledTimes(index + 1);
+      await h.advanceBy(1);
+      expect(probe).toHaveBeenCalledTimes(index + 2);
+    }
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+  });
+
+  it.each(['network', 'device', 'authorization', 'success'] as const)(
+    'starts backoff from 15 seconds after a share probe reset by %s', async reset => {
+      const peer = providerShareHostPeer('provider-a', 'host-a');
+      let epoch = 0;
+      const probe = vi.fn(async () => false).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      if (reset === 'success') probe.mockResolvedValueOnce(true);
+      const h = createHarness({
+        isRemoteDeviceReachable: () => false,
+        remoteDeviceProbe: { authorizationEpoch: () => epoch, probe },
+        continueSession: async () => 'capacity-wait',
+      });
+      h.service.restore('shared', h.nextToken(), {
+        reason: 'remote-device', agentDeviceId: peer, firstFailedAt: h.getNow(),
+        expiresAt: h.getNow() + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+      });
+      await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + 15_000);
+      expect(probe).toHaveBeenCalledTimes(2);
+      if (reset === 'network') {
+        h.service.notifyNetworkChanged('device-link-connected');
+        await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+      } else if (reset === 'device') {
+        h.service.notifyRemoteDeviceOnline(peer);
+        await h.advanceBy(500);
+      } else if (reset === 'authorization') {
+        epoch++;
+        await h.advanceBy(15_000);
+      } else {
+        await h.advanceBy(30_000);
+        expect(probe).toHaveBeenCalledTimes(3);
+        await h.advanceBy(45_000);
+      }
+      const callsAfterReset = reset === 'success' ? 4 : 3;
+      expect(probe).toHaveBeenCalledTimes(callsAfterReset);
+      await h.advanceBy(14_999);
+      expect(probe).toHaveBeenCalledTimes(callsAfterReset);
+      await h.advanceBy(1);
+      expect(probe).toHaveBeenCalledTimes(callsAfterReset + 1);
+      expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
+    },
+  );
 
   it('enforces the 24-hour cap across restarts and stops after 3 online failures without progress', async () => {
     const h = createHarness({

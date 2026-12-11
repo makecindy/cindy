@@ -25,6 +25,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLi
 import { createHash, randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
@@ -751,8 +752,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const sharedImageJobs = createSharedImageJobs();
   const remoteDecisionJobs = createRemoteDecisionJobs();
   const runs = new Map<string, Run>();
-  const unconfirmedNativeStops = new Map<string, Pick<Run, 'controller' | 'hostSessionId' | 'kind' | 'resumeSessionId'> & {
+  const unconfirmedNativeStops = new Map<string, Pick<Run,
+    'id' | 'controller' | 'hostSessionId' | 'kind' | 'resumeSessionId' | 'archiveMarker' | 'sessionId'> & {
     nativeId: string;
+    handle: AgentSessionHandle;
+    retry?: Promise<boolean>;
   }>();
   type ArchiveGeneration = { owner: unknown; runId: string; marker: string; recovery?: true; restored?: true; outcome?: 'closed' | 'startup-ended' | 'denied' };
   const workerArchiveRuns = new Map<string, ArchiveGeneration>();
@@ -1993,11 +1997,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               await finishRun(other, 'superseded', 'navigation');
             }
           }
-          if (resumingNativeSession && [...unconfirmedNativeStops.values()].some(other =>
-            other.controller === run.controller && (other.hostSessionId === hostSessionId
-              || other.kind === run.kind && (other.nativeId === run.resumeSessionId || other.resumeSessionId === run.resumeSessionId)),
-          )) {
-            fail('REMOTE_AGENT_BUSY', 'The previous native session could not be confirmed stopped');
+          if (resumingNativeSession) {
+            for (const [stopKey, other] of unconfirmedNativeStops) {
+              if (other.controller === run.controller && (other.hostSessionId === hostSessionId
+                || other.kind === run.kind && (other.nativeId === run.resumeSessionId || other.resumeSessionId === run.resumeSessionId))
+                && !await retryUnconfirmedNativeStop(stopKey, other)) {
+                fail('REMOTE_AGENT_BUSY', 'The previous native session could not be confirmed stopped');
+              }
+            }
           }
           const workspacePayload = applicationMcp
             ? { ...payload, projectFiles: [], ancestorFiles: [], importFiles: [], personal: { files: [] } }
@@ -3348,8 +3355,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function rememberUnconfirmedNativeStop(run: Run, handle: AgentSessionHandle): void {
-    const { controller, hostSessionId, kind, resumeSessionId } = run;
-    unconfirmedNativeStops.set(key(controller, run.id), { controller, hostSessionId, kind, resumeSessionId, nativeId: handle.id });
+    const { id, controller, hostSessionId, kind, resumeSessionId, archiveMarker, sessionId } = run;
+    unconfirmedNativeStops.set(key(controller, id), {
+      id, controller, hostSessionId, kind, resumeSessionId, archiveMarker, sessionId, nativeId: handle.id, handle,
+    });
+  }
+
+  async function retryUnconfirmedNativeStop(
+    stopKey: string,
+    stop: NonNullable<ReturnType<typeof unconfirmedNativeStops.get>>,
+  ): Promise<boolean> {
+    const retry = stop.retry ??= Promise.resolve().then(() => stop.handle.close({ reason: 'navigation' })).then(
+      () => {
+        unconfirmedNativeStops.delete(stopKey);
+        void settleArchiveMarker(stop, 'closed');
+        return true;
+      },
+      () => false,
+    ).finally(() => { stop.retry = undefined; });
+    const timeout = new AbortController();
+    try {
+      return await Promise.race([retry, delay(2_000, false, { ref: false, signal: timeout.signal })]);
+    } finally {
+      timeout.abort();
+    }
   }
 
   async function closeStartupHandle(run: Run, handle: AgentSessionHandle): Promise<void> {
@@ -3367,7 +3396,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     await fsp.rmdir(path.dirname(marker)).catch(() => undefined);
   }
 
-  async function settleArchiveMarker(run: Run, outcome: 'closed' | 'startup-ended'): Promise<void> {
+  async function settleArchiveMarker(
+    run: Pick<Run, 'id' | 'controller' | 'archiveMarker' | 'sessionId'>,
+    outcome: 'closed' | 'startup-ended',
+  ): Promise<void> {
     if (!run.archiveMarker) return;
     try {
       await clearArchiveMarker(run.archiveMarker);
@@ -5398,6 +5430,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         finishForHostStop(run, 'app-quit').then(() => disposeRun(run)),
       );
       disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
+        unconfirmedNativeStops.clear();
         await guestIndexWrite;
         if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;
         for (const result of results) {
