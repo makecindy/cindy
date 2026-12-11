@@ -291,7 +291,8 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
               if (scrollNode) scrollNode.scrollTop = 0;
             }}>
               <SelectParts.Trigger asChild>
-                <Button size="xs" variant="secondary" pressFeedback={false} aria-label={t(`${key}.modelFilter`)}
+                <Button data-settings-search-action="Filters tasks by model in this dialog without changing settings"
+                  size="xs" variant="secondary" pressFeedback={false} aria-label={t(`${key}.modelFilter`)}
                   title={selectedModel ? selectedModel.name : t(`${key}.modelFilterAll`)}
                   className="min-w-0 max-w-full justify-between gap-2 px-2 text-12 font-normal">
                   <SelectParts.Value asChild>
