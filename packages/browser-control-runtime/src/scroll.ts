@@ -74,6 +74,9 @@ export const SCROLL_IN_PAGE_FN = `function (element, selector, dx, dy) {
   var y = Math.round(target.scrollTop);
   var maxX = Math.max(0, Math.round(target.scrollWidth - target.clientWidth));
   var maxY = Math.max(0, Math.round(target.scrollHeight - target.clientHeight));
+  var rtl = maxX > 0 && getComputedStyle(target).direction === "rtl";
+  var leftEdge = rtl ? -maxX : 0;
+  var rightEdge = rtl ? 0 : maxX;
   var movedX = Math.round(target.scrollLeft - beforeX);
   var movedY = Math.round(target.scrollTop - beforeY);
   return {
@@ -81,7 +84,7 @@ export const SCROLL_IN_PAGE_FN = `function (element, selector, dx, dy) {
     target: target === root ? "page" : "element",
     scroll: {
       x: x, y: y, maxX: maxX, maxY: maxY, movedX: movedX, movedY: movedY,
-      atTop: y <= 1, atBottom: y >= maxY - 1, atLeft: x <= 1, atRight: x >= maxX - 1
+      atTop: y <= 1, atBottom: y >= maxY - 1, atLeft: x <= leftEdge + 1, atRight: x >= rightEdge - 1
     }
   };
 }`;

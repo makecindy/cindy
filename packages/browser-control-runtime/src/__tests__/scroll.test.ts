@@ -13,16 +13,18 @@ interface FakeNode {
   clientWidth: number;
   clientHeight: number;
   parentElement: FakeNode | null;
-  style: { overflowX: string; overflowY: string };
+  style: { overflowX: string; overflowY: string; direction: 'ltr' | 'rtl' };
   scrollBy(options: { left: number; top: number }): void;
 }
 
 function node(scrollHeight: number, overflowY: string, parentElement: FakeNode | null = null): FakeNode {
   return {
     nodeType: 1, scrollLeft: 0, scrollTop: 0, scrollWidth: 100, scrollHeight, clientWidth: 100, clientHeight: 100,
-    parentElement, style: { overflowX: 'visible', overflowY },
+    parentElement, style: { overflowX: 'visible', overflowY, direction: 'ltr' },
     scrollBy({ left, top }) {
-      this.scrollLeft = Math.max(0, Math.min(this.scrollWidth - this.clientWidth, this.scrollLeft + left));
+      const maxX = this.scrollWidth - this.clientWidth;
+      const rtl = this.style.direction === 'rtl';
+      this.scrollLeft = Math.max(rtl ? -maxX : 0, Math.min(rtl ? 0 : maxX, this.scrollLeft + left));
       this.scrollTop = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, this.scrollTop + top));
     },
   };
@@ -73,6 +75,29 @@ describe('browser scroll', () => {
     expect(runInNewContext(`(${SCROLL_IN_PAGE_FN})(null, "#feed-item", 0, -100)`, context)).toMatchObject({ target: 'element', scroll: { y: 200, movedY: -100 } });
     expect(feed.scrollTop).toBe(200);
     expect(() => runInNewContext(`(${SCROLL_IN_PAGE_FN})(null, "#gone", 0, 100)`, context)).toThrow('#gone');
+  });
+
+  it.each([
+    ['page', 'ltr'], ['page', 'rtl'], ['element', 'ltr'], ['element', 'rtl'],
+  ] as const)('reports physical horizontal edges for a %s with %s direction', (area, direction) => {
+    const { root, feed, context } = page(3000);
+    const target = area === 'page' ? root : feed;
+    target.scrollWidth = 300;
+    target.style.overflowX = 'auto';
+    target.style.direction = direction;
+    const rtl = direction === 'rtl';
+    const inward = rtl ? -1 : 1;
+    const element = area === 'page' ? 'null' : 'item';
+    const scroll = (delta: number) => runInNewContext(
+      `(${SCROLL_IN_PAGE_FN})(${element}, null, ${delta}, 0)`,
+      context,
+    );
+
+    expect(scroll(-inward * 50)).toMatchObject({ target: area, scrolled: false,
+      scroll: { x: 0, maxX: 200, movedX: 0, atLeft: !rtl, atRight: rtl } });
+    expect(scroll(inward * 50)).toMatchObject({ scrolled: true,
+      scroll: { x: inward * 50, movedX: inward * 50, atLeft: false, atRight: false } });
+    expect(scroll(inward * 200)).toMatchObject({ scroll: { x: inward * 200, movedX: inward * 150, atLeft: rtl, atRight: !rtl } });
   });
 
   it('dispatches scroll on the dedicated browser as a fixed in-page function on the referenced element', () => {
