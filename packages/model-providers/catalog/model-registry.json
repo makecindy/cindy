@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-08T10:48:09.420Z",
+  "updatedAt": "2026-12-10T21:42:41.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -22967,6 +22967,58 @@
                 "kind": "provider-official",
                 "url": "https://dev.meta.ai/docs/pricing-rate-limits",
                 "verifiedAt": "2026-11-12"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "meta/muse-ember-1.1",
+      "aliases": [
+        "muse-ember-1.1"
+      ],
+      "defaults": {
+        "name": "Muse Ember 1.1",
+        "efforts": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "supportsImageInput": true,
+        "contextWindow": 1048576,
+        "maxOutputTokens": 524288,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://dev.meta.ai/docs/muse-ember"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.07,
+              "outputPerMtok": 0.35,
+              "cacheReadPerMtok": 0.002,
+              "effectiveFrom": "2026-12-08",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+                "verifiedAt": "2026-12-10"
               }
             }
           ]
