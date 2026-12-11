@@ -10,10 +10,12 @@ import {
   type AgentTokenRow,
   type ModelTokenRow,
   type AuxiliaryTokenRow,
+  type UsageSubscriptionValue,
 } from './usageHistoryStats';
 import { usageHistoryAgentColor, usageHistoryModelColor } from './usageHistoryColors';
 import { formatUsagePercent } from './formatUsagePercent';
 import { Badge } from '@/components/ui/badge';
+import { UsageSubscriptionValueText } from './UsageSubscriptionValueText';
 
 const UNKNOWN_VALUE = '—';
 export const TH_CLASS =
@@ -51,11 +53,13 @@ function engineLabel(row: { agentKind: string; engineName?: string }, t: ReturnT
 
 export function UsageAgentTable({
   rows,
+  subscriptionValues,
   rangeLabel,
   todayLabel,
   hideToday = false,
 }: {
   rows: AgentTokenRow[];
+  subscriptionValues?: ReadonlyMap<string, UsageSubscriptionValue>;
   rangeLabel: string;
   todayLabel?: string;
   hideToday?: boolean;
@@ -99,13 +103,20 @@ export function UsageAgentTable({
               {t('usageHistory.byAgent.col.hitRate')}
             </th>
             <th className={TH_CLASS}>{t('usageHistory.byAgent.col.models')}</th>
+            {subscriptionValues && (
+              <th scope="col" className={TH_CLASS}>
+                {t('usageHistory.subscriptionValue')}
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => {
             const color = usageHistoryAgentColor(row.agentKind, row.providerId);
+            const key = usageEngineKey(row.agentKind, row.providerId);
+            const subscriptionValue = subscriptionValues?.get(key);
             return (
-              <tr key={usageEngineKey(row.agentKind, row.providerId)}>
+              <tr key={key}>
                 <td className={cn(TD_CLASS, FIRST_COL_CLASS, 'text-left')}>
                   <span className="flex min-w-0 items-center gap-2">
                     <Swatch color={color} />
@@ -128,6 +139,11 @@ export function UsageAgentTable({
                 ) : null}
                 <HitRateCell value={row.cacheHitRate} />
                 <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>{row.modelCount}</td>
+                {subscriptionValues && (
+                  <td className={cn(TD_CLASS, 'whitespace-normal')}>
+                    {subscriptionValue ? <UsageSubscriptionValueText value={subscriptionValue} /> : UNKNOWN_VALUE}
+                  </td>
+                )}
               </tr>
             );
           })}

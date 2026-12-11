@@ -12440,6 +12440,7 @@
       "partial": "Beberapa komputer sementara belum bisa dibaca penggunaan terbarunya, jadi totalnya mungkin lebih kecil. Lihat status tiap perangkat di daftar perangkat."
     },
     "referenceValue": "Nilai acuan",
+    "subscriptionValue": "Perkiraan nilai langganan",
     "partialEstimate": "Sebagian pemakaian tanpa perkiraan",
     "estimateUnavailable": "Tidak ada perkiraan",
     "cacheHitTooltip": "Baca cache ÷ (input + baca cache + tulis cache), rumus yang sama dengan kartu pesan.",

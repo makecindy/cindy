@@ -1,3 +1,4 @@
+import type { MoneyCurrency } from '../../../../shared/regionalMoney';
 import { usageEngineKey, type UsagePluginEngine } from '../../../../shared/usagePluginEngine';
 import { usageModelKey } from '../../new-chat/usagePalette';
 
@@ -45,6 +46,43 @@ export function cacheHitRate(input: {
   const denominator = input.inputTokens + input.cacheReadTokens + input.cacheCreateTokens;
   if (denominator <= 0) return null;
   return input.cacheReadTokens / denominator;
+}
+
+export interface UsageSubscriptionValue {
+  amounts: Partial<Record<MoneyCurrency, number>>;
+  missing: boolean;
+}
+
+export function buildSubscriptionValues(payload: UsageHistoryPayload | null) {
+  if (!payload) return;
+  const total: UsageSubscriptionValue = { amounts: {}, missing: false };
+  const byEngine = new Map<string, UsageSubscriptionValue>();
+  for (const row of payload.modelDaily) {
+    if (row.agentKind === 'auxiliary') continue;
+    const estimate = row.subscriptionEstimateMoney;
+    const hasEstimate = estimate.kind === 'value-estimate' &&
+      (estimate.amount > 0 || (row.acpHasEstimate === true && row.tokens > 0));
+    const missing = row.agentKind === 'acp' && row.tokens > 0 &&
+      (row.acpMissingPrice === true || !hasEstimate);
+    if (!hasEstimate && !missing) continue;
+
+    const key = usageEngineKey(row.agentKind, row.providerId);
+    let engine = byEngine.get(key);
+    if (!engine) {
+      engine = { amounts: {}, missing: false };
+      byEngine.set(key, engine);
+    }
+    if (missing) {
+      engine.missing = true;
+      total.missing = true;
+    }
+    if (hasEstimate) {
+      const { currency, amount } = estimate;
+      engine.amounts[currency] = (engine.amounts[currency] ?? 0) + amount;
+      total.amounts[currency] = (total.amounts[currency] ?? 0) + amount;
+    }
+  }
+  if (byEngine.size > 0) return { total, byEngine };
 }
 
 export function modelTokenTotal(model: {

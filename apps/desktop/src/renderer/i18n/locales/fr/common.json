@@ -12558,6 +12558,7 @@
       "partial": "Certains ordinateurs n'ont pas pu être lus pour l'instant ; les totaux peuvent donc être sous-estimés. Vérifiez l'état de chaque appareil dans la liste des appareils."
     },
     "referenceValue": "Valeur estimée",
+    "subscriptionValue": "Valeur estimée de l’abonnement",
     "partialEstimate": "Utilisation partiellement estimée",
     "estimateUnavailable": "Estimation indisponible",
     "cacheHitTooltip": "Lecture du cache / (entrée + lecture du cache + écriture du cache), soit la même formule que sur la carte du message.",

@@ -17,6 +17,7 @@ import { usageModelKey } from '@/components/new-chat/usagePalette';
 import { UsageStatRow } from './UsageStatRow';
 import { UsageTokenBars } from './UsageTokenBars';
 import { UsageAgentTable, UsageModelTable, UsageAuxiliaryTable } from './UsageBreakdownTables';
+import { UsageSubscriptionValueText } from './UsageSubscriptionValueText';
 import { UsageTaskTable, buildUsageTaskRows, usageTaskCoverageStart } from './UsageTaskTable';
 import {
   USAGE_DEVICE_ALL,
@@ -30,6 +31,7 @@ import {
   buildAgentRows,
   buildModelRows,
   buildAuxiliaryRows,
+  buildSubscriptionValues,
   buildSummary,
   chartUsageHistoryPayload,
   filterUsageHistoryPayload,
@@ -132,6 +134,7 @@ export function UsageHistorySection(): React.JSX.Element {
     () => filterUsageHistoryPayload(history, range),
     [history, range],
   );
+  const subscriptionValues = useMemo(() => buildSubscriptionValues(filteredHistory), [filteredHistory]);
   const chartHistory = useMemo(() => chartUsageHistoryPayload(history), [history]);
   const summary = useMemo(() => buildSummary(filteredHistory), [filteredHistory]);
   const modelRows = useMemo(() => buildModelRows(filteredHistory), [filteredHistory]);
@@ -245,6 +248,12 @@ export function UsageHistorySection(): React.JSX.Element {
               todayLabel={todayLabel}
               hideToday={hideToday}
             />
+            {subscriptionValues && (
+              <dl className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-13">
+                <dt className="font-medium text-[var(--text-secondary)]">{t('usageHistory.subscriptionValue')}</dt>
+                <dd><UsageSubscriptionValueText value={subscriptionValues.total} /></dd>
+              </dl>
+            )}
           </Card>
 
           <Card
@@ -279,6 +288,7 @@ export function UsageHistorySection(): React.JSX.Element {
               <div className="overflow-x-auto">
                 <UsageAgentTable
                   rows={agentRows}
+                  subscriptionValues={subscriptionValues?.byEngine}
                   rangeLabel={rangeLabel}
                   todayLabel={todayLabel}
                   hideToday={hideToday}
