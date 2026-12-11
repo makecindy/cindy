@@ -36,6 +36,7 @@ describe('WaylandVoiceClipboard', () => {
     const systemClipboard = 'OLD-CLIP';
     const clipboard = new WaylandVoiceClipboard({
       hasWlPaste: () => true,
+      hasWlCopy: () => false,
       resolveBinary: async () => {
         throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
       },
@@ -75,6 +76,7 @@ describe('WaylandVoiceClipboard', () => {
 
     const gnomeClipboard = new WaylandVoiceClipboard({
       hasWlPaste: () => true,
+      hasWlCopy: () => false,
       resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
       spawnWriter: async () => {
         throw protocolError;
@@ -139,6 +141,7 @@ describe('WaylandVoiceClipboard', () => {
     let readCount = 0;
     const delayedClipboard = new WaylandVoiceClipboard({
       hasWlPaste: () => true,
+      hasWlCopy: () => false,
       resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
       spawnWriter: async () => {
         throw protocolError;
@@ -172,6 +175,7 @@ describe('WaylandVoiceClipboard', () => {
     let persistentReads = 0;
     const staleClipboard = new WaylandVoiceClipboard({
       hasWlPaste: () => true,
+      hasWlCopy: () => false,
       resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
       spawnWriter: async () => {
         throw protocolError;
@@ -198,6 +202,102 @@ describe('WaylandVoiceClipboard', () => {
     expect(persistentReads).toBe(4);
     expect(persistentWrites).toHaveBeenCalledTimes(4);
     expect(persistentSleeps).toHaveLength(3);
+  });
+
+  it('uses wl-copy before Electron on GNOME cold-start when data-control is unavailable, verifies via wl-paste, and falls back cleanly on failure or mismatch', async () => {
+    const protocolError = Object.assign(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'), {
+      reason: 'protocol_unavailable',
+    });
+    let systemClipboard = 'OLD-CLIP';
+    const writeWlCopy = vi.fn(async (text: string) => {
+      systemClipboard = text;
+    });
+    const electronWriteText = vi.fn();
+    const gnomeClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      hasWlCopy: () => true,
+      writeWlCopy,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw protocolError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from(systemClipboard, 'utf8'),
+      electronWriteText,
+      sleep: async () => {},
+    });
+
+    const coldStart = await gnomeClipboard.writeAndVerifyText('模拟识别第1条');
+    expect(coldStart).toEqual({
+      ok: true,
+      verified: true,
+      backend: 'wl-copy',
+      dataControlFailureReason: 'data_control_protocol_unavailable',
+    });
+    expect(writeWlCopy).toHaveBeenCalledWith('模拟识别第1条');
+    expect(electronWriteText).not.toHaveBeenCalled();
+
+    writeWlCopy.mockClear();
+    const managedResult = await gnomeClipboard.writeAndVerifyText('hyprland-only', {
+      allowElectronFallback: false,
+    });
+    expect(managedResult).toEqual({
+      ok: false,
+      verified: false,
+      reason: 'data_control_protocol_unavailable',
+    });
+    expect(writeWlCopy).not.toHaveBeenCalled();
+
+    let fallbackSystem = 'STALE-CLIP';
+    const failingWlCopy = vi.fn(async () => {});
+    const fallbackElectron = vi.fn((text: string) => {
+      fallbackSystem = text;
+    });
+    const mismatchThenElectron = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      hasWlCopy: () => true,
+      writeWlCopy: failingWlCopy,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw protocolError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => Buffer.from(fallbackSystem, 'utf8'),
+      electronWriteText: fallbackElectron,
+      sleep: async () => {},
+    });
+    expect(await mismatchThenElectron.writeAndVerifyText('fallback text')).toEqual({
+      ok: true,
+      verified: true,
+      backend: 'electron',
+      dataControlFailureReason: 'data_control_protocol_unavailable',
+    });
+    expect(failingWlCopy).toHaveBeenCalledOnce();
+    expect(fallbackElectron).toHaveBeenCalledOnce();
+
+    const noVerifierClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => false,
+      hasWlCopy: () => true,
+      writeWlCopy: vi.fn(async () => {}),
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw protocolError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: vi.fn(),
+      readMimeBuffer: vi.fn(),
+      electronWriteText: vi.fn(),
+      sleep: async () => {},
+    });
+    expect(await noVerifierClipboard.writeAndVerifyText('unverified')).toEqual({
+      ok: true,
+      verified: false,
+      backend: 'wl-copy',
+      reason: 'no_system_verifier',
+      dataControlFailureReason: 'data_control_protocol_unavailable',
+    });
   });
 
   it('writes via zwlr_data_control, verifies via system wl-paste, replaces previous writer, and stops cleanly', async () => {
@@ -268,6 +368,7 @@ describe('WaylandVoiceClipboard', () => {
     const electronWriteText = vi.fn();
     const clipboard = new WaylandVoiceClipboard({
       hasWlPaste: () => false,
+      hasWlCopy: () => false,
       resolveBinary: async () => {
         throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
       },

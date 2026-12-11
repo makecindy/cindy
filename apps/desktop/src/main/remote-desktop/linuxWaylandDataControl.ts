@@ -12,6 +12,8 @@ import { CLIPBOARD_IMAGE_BYTES, CLIPBOARD_IMAGE_PIXELS } from './clipboardLimits
 const exec = promisify(execFile);
 
 export const WL_PASTE_EXECUTABLE = '/usr/bin/wl-paste';
+export const WL_COPY_EXECUTABLE = '/usr/bin/wl-copy';
+const WL_COPY_TIMEOUT_MS = 2000;
 
 export type WaylandDataControlErrorReason =
   | 'binary_missing'
@@ -83,6 +85,49 @@ export function hasWlPasteBinary(): boolean {
   } catch {
     return false;
   }
+}
+
+export function hasWlCopyBinary(): boolean {
+  try {
+    accessSync(WL_COPY_EXECUTABLE, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeWlCopyText(text: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(WL_COPY_EXECUTABLE, ['--type', 'text/plain;charset=utf-8'], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    let settled = false;
+    const finish = (ok: boolean, errorMessage?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off('error', onError);
+      child.off('exit', onExit);
+      if (ok) {
+        resolve();
+      } else {
+        reject(new Error(errorMessage ?? 'WL_COPY_FAILED'));
+      }
+    };
+    const onError = () => finish(false, 'WL_COPY_FAILED');
+    const onExit = (code: number | null) => finish(code === 0, 'WL_COPY_FAILED');
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+      }
+      finish(false, 'WL_COPY_TIMEOUT');
+    }, WL_COPY_TIMEOUT_MS);
+    child.stdin.on('error', () => {});
+    child.once('error', onError);
+    child.once('exit', onExit);
+    child.stdin.end(text, 'utf8');
+  });
 }
 
 export async function readWlPasteBuffer(

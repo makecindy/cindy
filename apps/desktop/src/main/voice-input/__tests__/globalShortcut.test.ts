@@ -2673,6 +2673,18 @@ describe('voice input global shortcut registration', () => {
         mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
           ok: true,
           verified: true,
+          backend: 'wl-copy',
+          dataControlFailureReason: 'data_control_protocol_unavailable',
+        });
+        overlayWindow!.isVisible.mockReturnValue(true);
+        overlayWindow!.hide.mockClear();
+        const wlCopyVerifiedResult = await pasteHandler?.({}, { text: '你好 GNOME 首次复制' });
+        expect(wlCopyVerifiedResult).toEqual({ ok: true });
+        expect(overlayWindow!.hide).toHaveBeenCalled();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
           backend: 'electron',
           dataControlFailureReason: 'data_control_protocol_unavailable',
         });

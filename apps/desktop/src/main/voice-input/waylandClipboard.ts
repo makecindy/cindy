@@ -4,12 +4,14 @@ import type { RemoteClipboardContent } from '@cindy/device-link';
 
 import {
   getWaylandDataControlErrorReason,
+  hasWlCopyBinary,
   hasWlPasteBinary,
   readWaylandDataControlSnapshot,
   readWaylandDataControlTypes,
   readWlPasteBuffer,
   resolveLinuxClipboardBinary,
   spawnWaylandDataControlWriter,
+  writeWlCopyText,
 } from '../remote-desktop/linuxWaylandDataControl.js';
 
 const WRITER_CLOSE_GRACE_MS = 500;
@@ -50,13 +52,13 @@ export type WaylandClipboardWriteResult =
   | {
       ok: true;
       verified: true;
-      backend: 'data-control' | 'electron';
+      backend: 'data-control' | 'wl-copy' | 'electron';
       dataControlFailureReason?: string;
     }
   | {
       ok: true;
       verified: false;
-      backend: 'data-control' | 'electron';
+      backend: 'data-control' | 'wl-copy' | 'electron';
       reason: 'no_system_verifier';
       dataControlFailureReason?: string;
     }
@@ -70,6 +72,8 @@ export type WaylandClipboardRestoreOutcome =
 
 export interface WaylandVoiceClipboardDeps {
   hasWlPaste?: () => boolean;
+  hasWlCopy?: () => boolean;
+  writeWlCopy?: (text: string) => Promise<void>;
   resolveBinary?: () => Promise<string>;
   spawnWriter?: (
     executable: string,
@@ -130,6 +134,8 @@ function closeWriterProcess(child: ChildProcessWithoutNullStreams): void {
 
 export class WaylandVoiceClipboard {
   private readonly hasWlPaste: () => boolean;
+  private readonly hasWlCopy: () => boolean;
+  private readonly writeWlCopy: (text: string) => Promise<void>;
   private readonly resolveBinary: () => Promise<string>;
   private readonly spawnWriter: (
     executable: string,
@@ -148,6 +154,8 @@ export class WaylandVoiceClipboard {
 
   constructor(deps: WaylandVoiceClipboardDeps = {}) {
     this.hasWlPaste = deps.hasWlPaste ?? hasWlPasteBinary;
+    this.hasWlCopy = deps.hasWlCopy ?? hasWlCopyBinary;
+    this.writeWlCopy = deps.writeWlCopy ?? writeWlCopyText;
     this.resolveBinary = deps.resolveBinary ?? resolveLinuxClipboardBinary;
     this.spawnWriter = deps.spawnWriter ?? spawnWaylandDataControlWriter;
     this.readSnapshot = deps.readSnapshot ?? (() => readWaylandDataControlSnapshot({ primary: false }));
@@ -250,6 +258,36 @@ export class WaylandVoiceClipboard {
 
     if (!allowElectronFallback) {
       return { ok: false, verified: false, reason: dataControl.reason };
+    }
+
+    if (this.hasWlCopy()) {
+      let wlCopyOk = false;
+      try {
+        await this.writeWlCopy(text);
+        wlCopyOk = true;
+      } catch {
+        wlCopyOk = false;
+      }
+      if (wlCopyOk) {
+        const wlCopyReadback = await this.readSystemText();
+        if (!wlCopyReadback.ok) {
+          return {
+            ok: true,
+            verified: false,
+            backend: 'wl-copy',
+            reason: 'no_system_verifier',
+            dataControlFailureReason: dataControl.reason,
+          };
+        }
+        if (wlCopyReadback.text === text) {
+          return {
+            ok: true,
+            verified: true,
+            backend: 'wl-copy',
+            dataControlFailureReason: dataControl.reason,
+          };
+        }
+      }
     }
 
     for (let attempt = 0; attempt < ELECTRON_FALLBACK_MAX_READBACK_ATTEMPTS; attempt += 1) {
