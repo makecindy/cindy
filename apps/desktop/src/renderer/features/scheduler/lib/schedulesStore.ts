@@ -32,7 +32,8 @@ async function fetchAndStore(): Promise<Schedule[]> {
   const skips = new Map<string, SkippedEvent>();
   const promise = (async (): Promise<Schedule[]> => {
     try {
-      const list = (await window.electronAPI.maker.schedule.list()) as Schedule[];
+      const listApi = window.electronAPI?.maker?.schedule?.list;
+      const list = listApi ? ((await listApi()) as Schedule[]) : [];
       if (myEpoch === epoch) {
         const next = skips.size === 0 ? list : list.map((schedule) => {
           const skip = skips.get(schedule.id);

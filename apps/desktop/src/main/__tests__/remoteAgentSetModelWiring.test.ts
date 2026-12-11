@@ -52,7 +52,9 @@ describe('agent-device model selection wiring', () => {
 
   it('restores the agent computer from the task record when starting', () => {
     const start = source.indexOf('async function bootstrapSession(');
-    const body = source.slice(start, start + 4000);
+    const end = source.indexOf('const usingFallback =', start);
+    expect(end).toBeGreaterThan(start);
+    const body = source.slice(start, end);
     expect(body).toContain('const agentDeviceId = await readSessionAgentDeviceId(o.id);');
     expect(body).toContain('if (agentDeviceId) o.agentDeviceId = agentDeviceId;');
     expect(body).toContain('const agentOnOtherDevice = Boolean(o.agentDeviceId) && !o.remoteHostId;');
@@ -69,10 +71,11 @@ describe('agent-device model selection wiring', () => {
     const select = source.indexOf('.where(eq(sessions.id, request.sourceSessionId))');
     const guard = source.indexOf('if (source.agentDeviceId) {', select);
     const scope = source.indexOf('await resolveReviewScope(source.id)', select);
-    const evidence = source.indexOf('loadReviewEvidence({', select);
+    const evidence = source.indexOf('await prepareReviewEvidence({', select);
     expect(select).toBeGreaterThan(0);
     expect(guard).toBeGreaterThan(select);
     expect(guard).toBeLessThan(scope);
+    expect(scope).toBeLessThan(evidence);
     expect(guard).toBeLessThan(evidence);
     expect(source.slice(guard, scope)).toContain("throwIpcError('UNSUPPORTED_CAPABILITY'");
   });

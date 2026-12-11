@@ -104,11 +104,12 @@ import {
 } from './composerAtCompletionRange';
 
 const NONE_TRIGGER: TriggerState = { kind: 'none' };
+let activePermissionShortcutToastId: string | null = null;
 
 import { cn } from '@/lib/utils';
 import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
-import { toast } from '@/lib/toast';
+import { getToastSnapshot, toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { buildModelWindowRecoveryToast } from './modelWindowErrorToast';
 import { Tip } from '@/components/ui/tooltip';
@@ -137,8 +138,13 @@ import {
   type BuiltInSkillDraftIntent,
   saveDraft as saveComposerDraft,
   saveComposerTextAfterAsyncTransition,
+  moveDraftToSession,
   clearDraft as clearComposerDraft,
+  clearComposerVoiceDictation,
+  hasComposerVoiceDictation,
+  markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
+  setComposerDraftImeComposing,
   subscribeDraft as subscribeComposerDraft,
   registerDraftFlush,
   tiptapDocHasContent,
@@ -159,6 +165,7 @@ import {
 import { resolveComposerModelSelection } from './composerModelSelection';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiSlot, usePluginUiComposerCandidates } from '@/cindy-brain/PluginUiContributions';
+import { PluginComposerSnapshot } from '@/cindy-brain/PluginComposerSnapshot';
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { PluginUiCompletionBridge, type PluginUiCompletionResult, type PluginUiCompletionRequest } from '@/cindy-brain/PluginUiCompletionBridge';
 import { registerPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
@@ -192,6 +199,7 @@ import {
   armDetachedVoiceDraftPersist,
   editorOwnsSourceDraft,
   mergeDetachedVoiceTextIntoDocument,
+  registerPendingComposerSend,
   resolveSourceOwnedComposerExtras,
   voiceLocksCurrentComposer,
 } from './composerSendOwnership';
@@ -242,6 +250,7 @@ import {
   planModeComposerDraftText,
   shouldPreservePlanModeComposerDraft,
 } from './planModeComposerCommand';
+import { Button } from '@/components/ui/button';
 import { SendButton } from './SendButton';
 import { FolderPickerPopover, addRecentFolder, type FolderPickerOption } from './FolderPickerPopover';
 import { SlashCommandPalette } from './SlashCommandPalette';
@@ -367,7 +376,7 @@ import { applyListBackspace } from '@/lib/composerListContinuation';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { getAppShortcutCombos } from '@/lib/appShortcutStore';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
-import { getNextPermissionMode } from '@/lib/permissionModeCycle';
+import { getNextPermissionMode, getPermissionModeLabel } from '@/lib/permissionModeCycle';
 import { matchesKeyboardEvent } from '../../../shared/appShortcuts';
 import {
   getComposerModifierShortcutLabel,
@@ -413,7 +422,11 @@ import {
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
-import { useAgentCapabilities, type AgentKind } from '@/hooks/useAgentCapabilities';
+import {
+  useAgentCapabilities,
+  type AgentKind,
+  type PermissionModeDescriptor,
+} from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useProviders } from '@/hooks/useProviders';
@@ -464,6 +477,7 @@ import {
   setFastModeForModel,
 } from '@/state/newMakerDraft';
 import type { MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
+import { relocatedDraftPrefSyncOptions, writeAgentDeviceModelPrefs } from './agentDeviceModelWriteBack';
 import {
   builtinAgentSwitchIntent,
   isSameEngineNonPiModelIntent,
@@ -576,6 +590,7 @@ interface ChatInputProps {
       baselineRecovery?: boolean;
       managedSourceRecovery?: boolean;
       quotesEncoded?: boolean;
+      voiceDictation?: boolean;
       agentReferences?: AgentInputReference[];
       pastedTextRanges?: PastedTextRange[];
       slashCommandRanges?: SlashCommandRange[];
@@ -583,6 +598,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
+      captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
     },
   ) => boolean | void | Promise<boolean | void>;
@@ -590,6 +606,7 @@ interface ChatInputProps {
   onComposerVoiceBusyChange?: (busy: boolean) => void;
   onComposerVoiceDetached?: () => (() => void) | undefined;
   sessionId?: string;
+  pluginComposerSnapshot?: { subscribers: string; contextTokens: number };
   runtimeAgentKind?: AgentKind | null;
   runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
@@ -615,6 +632,7 @@ interface ChatInputProps {
   baselineEffort?: Effort | null;
   initialProviderId?: string | null;
   initialPermissionMode?: PermissionMode;
+  localAppToolPolicy?: import('../../../shared/localAgent').LocalAppToolPolicy | null;
   planModeEnabled?: boolean;
   onPlanModeChange?: (enabled: boolean) => void | Promise<void>;
   pluginSkillSetup?: {
@@ -694,6 +712,7 @@ interface ChatInputProps {
   draftKey?: string;
   disableAutofocus?: boolean;
   focusOnStorageKeyChange?: boolean;
+  moveDraftOnStorageKeyChange?: boolean;
   focusRequest?: unknown;
   shortcutFocusKey?: string;
   ownsHardwareComposerActions?: boolean;
@@ -715,6 +734,7 @@ interface ChatInputProps {
   denseToolbar?: boolean;
   visualVariant?: 'default' | 'create-agent';
   middleToolbarSlot?: ReactNode;
+  draftTeam?: { label: string; membersLabel: string; sendLabel: string; notice?: string; onEdit: () => void };
   compactMiddleToolbarSlot?: ReactNode;
   topSlot?: React.ReactNode;
   composerHeaderTarget?: HTMLElement | null;
@@ -732,6 +752,7 @@ interface ChatInputProps {
     effort?: Effort;
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
+    fromRecent?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void;
@@ -800,7 +821,6 @@ function rememberCatalogModelPrefs(
   if (patch.effort !== undefined) memory.setEffort(agent, providerId, modelId, patch.effort);
   if (patch.fast !== undefined) memory.setFast(agent, providerId, modelId, patch.fast);
 }
-
 const UNIFIED_AGENT_KINDS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
 
 function agentKindToVendor(kind: AgentKind): 'cc' | 'codex' | 'pi' {
@@ -908,6 +928,7 @@ export function ChatInput({
   onComposerVoiceBusyChange,
   onComposerVoiceDetached,
   sessionId,
+  pluginComposerSnapshot,
   runtimeAgentKind,
   runtimeEffective,
   runtimePending,
@@ -933,6 +954,7 @@ export function ChatInput({
   baselineEffort,
   initialProviderId,
   initialPermissionMode,
+  localAppToolPolicy,
   planModeEnabled = false,
   onPlanModeChange,
   pluginSkillSetup,
@@ -982,6 +1004,7 @@ export function ChatInput({
   draftKey,
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
+  moveDraftOnStorageKeyChange = false,
   focusRequest,
   shortcutFocusKey,
   ownsHardwareComposerActions = true,
@@ -1003,6 +1026,7 @@ export function ChatInput({
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
+  draftTeam,
   compactMiddleToolbarSlot,
   topSlot,
   composerHeaderTarget,
@@ -1280,6 +1304,7 @@ export function ChatInput({
   const isRestoringRef = useRef(false);
   const editorStorageKeyRef = useRef<string | undefined>(storageKey);
   const storageKeyForDraftRef = useRef<string | undefined>(storageKey);
+  const imeCompositionTokenRef = useRef<{ token: object; localKey: string | undefined } | null>(null);
   const editorDataOwnerRef = useRef(getDataOwnerGeneration());
   const hasHydratedRef = useRef(false);
 
@@ -1316,6 +1341,7 @@ export function ChatInput({
   const localAttachmentPickerEnabled = canUseLocalAttachmentPicker({
     sessionId,
     runtimeAgentKind,
+    isPluginEngineSession: !!pluginEngineSession,
     remoteHostId,
     deviceLinkDeviceId,
   });
@@ -1504,6 +1530,9 @@ export function ChatInput({
     deviceLinkDeviceId ? 'codex' : null,
     deviceLinkDeviceId ?? undefined,
   );
+  const hostAcceptsNewMakerAgentDevicePref =
+    hostCcCaps.capabilities?.supportsNewMakerAgentDevicePref === true ||
+    hostCodexCaps.capabilities?.supportsNewMakerAgentDevicePref === true;
   const hostSupportsRemoteModelWindowRebuild = !!deviceLinkDeviceId && !isScopedPeer(deviceLinkDeviceId) &&
     !remoteHostId && !isProviderShareAgentDeviceId(agentDeviceId) && !(agentDeviceId && runtimeAgentKind === 'pi') &&
     (runtimeAgentKind === 'pi' ? piCaps : hostCcCaps)
@@ -1572,20 +1601,43 @@ export function ChatInput({
 
   const permissionCycleOptions = useMemo(
     () =>
-      settingsLocked || sharedGuest
+      settingsLocked || sharedGuest || localAppToolPolicy
         ? []
         : (pluginEnginePermissionModes ?? activeAgentCapabilities?.permissionModes ?? []),
-    [activeAgentCapabilities, settingsLocked, sharedGuest, pluginEnginePermissionModes],
+    [activeAgentCapabilities, settingsLocked, sharedGuest, pluginEnginePermissionModes, localAppToolPolicy],
   );
   const permissionCycleOptionsRef = useRef(permissionCycleOptions);
   permissionCycleOptionsRef.current = permissionCycleOptions;
   const activePermissionModeRef = useRef(activePermissionMode);
   activePermissionModeRef.current = activePermissionMode;
   const handlePermissionModeChangeRef = useRef<
-    (mode: PermissionMode, options?: { confirmFullAccess?: boolean }) => void | Promise<void>
+    (mode: PermissionMode, options?: { confirmFullAccess?: boolean }) => Promise<boolean>
   >(
-    () => {},
+    async () => false,
   );
+  const [permissionShortcutHighlightSeq, setPermissionShortcutHighlightSeq] = useState(0);
+  const permissionFeedbackActiveRef = useRef<{
+    mounted: boolean;
+    sessionId: string | undefined;
+    draftKey: string | undefined;
+    seq: number;
+  }>({
+    mounted: true,
+    sessionId,
+    draftKey,
+    seq: 0,
+  });
+  permissionFeedbackActiveRef.current.sessionId = sessionId;
+  permissionFeedbackActiveRef.current.draftKey = draftKey;
+  useEffect(() => {
+    permissionFeedbackActiveRef.current.mounted = true;
+    return () => {
+      permissionFeedbackActiveRef.current.mounted = false;
+    };
+  }, []);
+  const notifyPermissionShortcutSwitchRef = useRef<
+    (mode: PermissionMode, optionsAtTrigger: readonly PermissionModeDescriptor[]) => void
+  >(() => {});
 
   const planModeSupported = !pluginEngineActive && activeAgentCapabilities?.planMode?.supported === true;
   const planModeEntry =
@@ -1693,7 +1745,7 @@ export function ChatInput({
     (activeProviderId ?? null) === (runtimeEffective ? runtimeEffective.providerId ?? null : initialProviderId ?? null) &&
     (!activeProviderId || activeProviderId === 'openai');
   const enforceConnectedSourceGate = (!sessionId || !catalogDeviceId) && !preserveSshCodexRoute;
-  const sendRoutesOwnModel = (!sessionId && (!!modelGroups?.active || !!pluginModels?.active)) || pluginEngineActive;
+  const sendRoutesOwnModel = (!sessionId && (!!modelGroups?.active || !!pluginModels?.active)) || pluginEngineActive || !!pluginEngineSwitchIntent;
   const remoteModelListBlocked = !sendRoutesOwnModel && (
     (!!catalogDeviceId && enforceConnectedSourceGate && remoteModelListStatus !== 'ready') ||
     (!!sshCodexHostId && sshCodexProviders.status !== 'ready'));
@@ -1718,6 +1770,7 @@ export function ChatInput({
     !!sessionId &&
     !catalogDeviceId &&
     !preserveSshCodexRoute &&
+    !pluginEngineSwitchIntent &&
     isSelectedSourceDisconnected({
       providers,
       agent: currentModelAgentKind,
@@ -1929,7 +1982,23 @@ export function ChatInput({
           setMentionDragCaret(editorRef.current, null);
           return false;
         },
+        compositionstart: () => {
+          const previous = imeCompositionTokenRef.current;
+          const localKey = storageKeyForDraftRef.current;
+          if (previous && previous.localKey !== localKey) {
+            setComposerDraftImeComposing(false, previous.localKey, 'cancelled', undefined, previous.token);
+          }
+          const token = previous && previous.localKey === localKey ? previous.token : {};
+          imeCompositionTokenRef.current = { token, localKey };
+          setComposerDraftImeComposing(true, localKey, undefined, undefined, token);
+          return false;
+        },
         compositionend: (view) => {
+          const composition = imeCompositionTokenRef.current;
+          imeCompositionTokenRef.current = null;
+          if (composition) {
+            setComposerDraftImeComposing(false, storageKeyForDraftRef.current, 'confirmed', view.state.doc.toJSON(), composition.token);
+          }
           setTimeout(() => {
             if (view.isDestroyed || view.composing) return;
             promoteTrailingPlainListParagraph(view);
@@ -2174,13 +2243,28 @@ export function ChatInput({
           getAppShortcutCombos('cycle-permission-mode').some((c) => matchesKeyboardEvent(event, c))
         ) {
           if (disabledRef.current) return false;
+          const optionsAtTrigger = permissionCycleOptionsRef.current;
           const next = getNextPermissionMode(
             activePermissionModeRef.current,
-            permissionCycleOptionsRef.current,
+            optionsAtTrigger,
           );
           if (!next) return false;
           event.preventDefault();
-          void handlePermissionModeChangeRef.current(next, { confirmFullAccess: true });
+          const sessionAtTrigger = permissionFeedbackActiveRef.current.sessionId;
+          const draftKeyAtTrigger = permissionFeedbackActiveRef.current.draftKey;
+          const seqAtTrigger = ++permissionFeedbackActiveRef.current.seq;
+          void handlePermissionModeChangeRef.current(next, { confirmFullAccess: true }).then((applied) => {
+            const active = permissionFeedbackActiveRef.current;
+            if (
+              applied &&
+              active.mounted &&
+              active.sessionId === sessionAtTrigger &&
+              active.draftKey === draftKeyAtTrigger &&
+              active.seq === seqAtTrigger
+            ) {
+              notifyPermissionShortcutSwitchRef.current(next, optionsAtTrigger);
+            }
+          });
           return true;
         }
 
@@ -2407,6 +2491,7 @@ export function ChatInput({
         scheduleCaretScroll(ed);
         return;
       }
+      if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;
@@ -2733,6 +2818,7 @@ export function ChatInput({
         voiceOwnerStorageKeyRef.current === undefined ||
         voiceOwnerStorageKeyRef.current === storageKeyForDraftRef.current,
       getDraftStorageKey: () => storageKeyForDraftRef.current,
+      onTranscriptLanded: () => markComposerVoiceDictation(storageKeyForDraftRef.current),
     }),
     [handleVoiceInputPermissionRequired],
   );
@@ -2784,6 +2870,11 @@ export function ChatInput({
       }
     };
   }, [editor]);
+  useEffect(() => () => {
+    const composition = imeCompositionTokenRef.current;
+    imeCompositionTokenRef.current = null;
+    if (composition) setComposerDraftImeComposing(false, composition.localKey, 'cancelled', undefined, composition.token);
+  }, []);
 
   const voiceInput = useVoiceInput(editor, disabled, messages, voiceInputOptions);
   if (voiceInput.isBusy) {
@@ -2900,6 +2991,8 @@ export function ChatInput({
   const disabledRef = useRef(composerEditorLocked);
   const disableAutofocusRef = useRef(disableAutofocus);
   const focusOnStorageKeyChangeRef = useRef(focusOnStorageKeyChange);
+  const moveDraftOnStorageKeyChangeRef = useRef(moveDraftOnStorageKeyChange);
+  moveDraftOnStorageKeyChangeRef.current = moveDraftOnStorageKeyChange;
   const latestStorageKeyRef = useRef<string | undefined>(storageKey);
   const currentStorageKeyRef = useRef<string | undefined>(storageKey);
   currentStorageKeyRef.current = storageKey;
@@ -3629,7 +3722,17 @@ export function ChatInput({
       }
     }
 
-    saveCurrentEditorDraft();
+    const movedToNextDraft =
+      moveDraftOnStorageKeyChangeRef.current &&
+      !pendingStopAndSend &&
+      !voiceInputBusyRef.current &&
+      prevEditorKey !== undefined &&
+      storageKey !== undefined &&
+      !dispatchSendInFlightKeysRef.current.has(prevEditorKey) &&
+      hasHydratedRef.current &&
+      isDataOwnerIdCurrent(editorDataOwnerRef.current) &&
+      moveDraftToSession(prevEditorKey, storageKey, isEditorEmpty(editor) ? null : editor.getJSON());
+    if (!movedToNextDraft) saveCurrentEditorDraft();
     restoreNextDraft();
     const nextSendKey = storageKey ?? sessionId ?? '__draft__';
     const nextSendInFlight = dispatchSendInFlightKeysRef.current.has(nextSendKey);
@@ -3658,6 +3761,7 @@ export function ChatInput({
           },
           { silent: latestStorageKeyRef.current !== sourceKey },
         );
+        markComposerVoiceDictation(sourceKey);
       };
       if (unlandedPreview) persistDetachedVoice('', unlandedPreview);
       void (async () => {
@@ -3694,10 +3798,12 @@ export function ChatInput({
     editor.commands.focus();
   }, [editor, focusRequest]);
 
+  const [pendingDraftSyncVersion, setPendingDraftSyncVersion] = useState(0);
+
   useEffect(() => {
     if (!editor || !storageKey) return;
     const dataOwnerAtSubscription = editorDataOwnerRef.current;
-    return subscribeComposerDraft(storageKey, () => {
+    return subscribeComposerDraft(storageKey, (source) => {
       if (!isDataOwnerIdCurrent(dataOwnerAtSubscription)) return;
       const draft = getComposerDraft(storageKey);
       if (!draft) return;
@@ -3711,25 +3817,31 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
-        if (!editor.isFocused) editor.commands.focus();
+        if (source === 'local' && (draft.pendingGhostId || draft.focusAtEnd)) {
+          setPendingDraftSyncVersion((version) => version + 1);
+        }
+        if (source === 'local' && !editor.isFocused) editor.commands.focus();
         return;
       }
       isRestoringRef.current = true;
       try {
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
-          editor.commands.focus('end');
+          if (source === 'local') editor.commands.focus('end');
         } else {
           editor.commands.clearContent();
         }
       } finally {
         isRestoringRef.current = false;
       }
+      if (source === 'local' && (draft.pendingGhostId || draft.focusAtEnd)) {
+        setPendingDraftSyncVersion((version) => version + 1);
+      }
     });
   }, [editor, storageKey]);
 
   useEffect(() => {
-    if (!editor || !storageKey || !hasHydratedRef.current) return;
+    if (!editor || !storageKey || !hasHydratedRef.current || composerTypingLocked || !editor.isEditable) return;
     const draft = getComposerDraft(storageKey);
     if (!draft) return;
 
@@ -3759,7 +3871,7 @@ export function ChatInput({
       { silent: true },
     );
     focusComposerEndNextFrame(editor);
-  }, [editor, ghostsForCommand, storageKey, deviceLinkDeviceId, remoteHostId]);
+  }, [editor, ghostsForCommand, storageKey, deviceLinkDeviceId, remoteHostId, composerTypingLocked, pendingDraftSyncVersion]);
 
   useEffect(() => {
     if (!storageKey) {
@@ -3892,11 +4004,6 @@ export function ChatInput({
   const slashContextReady = !sessionId || runtimeAgentKind != null || !!pluginEngineSession;
   const slashWorkingDir = sessionId ? initialWorkingDir : workingDir;
   const isRemoteSession = !!remoteHostId;
-  const pluginEngineDeviceId = pluginEngineSession
-    ? (pluginEngineSession.engine?.deviceId ?? pluginEngineSession.agentDeviceId ?? undefined)
-    : !sessionId ? pluginEngines?.active?.deviceId : undefined;
-  const pluginEngineSkillsListed = pluginEngineActive
-    && (!pluginEngineDeviceId || pluginEngineDeviceId === deviceLinkDeviceId);
   const slashCommandContextKey = JSON.stringify([
     slashWorkingDir ?? null,
     slashContextReady,
@@ -3904,7 +4011,7 @@ export function ChatInput({
     isRemoteSession,
     sessionId ?? null,
     deviceLinkDeviceId ?? null,
-    ...(pluginEngineActive ? ['plugin-engine', pluginEngineSkillsListed] : []),
+    ...(pluginEngineActive ? ['plugin-engine'] : []),
   ]);
   const [slashCommandLoadState, setSlashCommandLoadState] = useState<SlashCommandRosterState>({
     contextKey: '',
@@ -3950,7 +4057,7 @@ export function ChatInput({
         {
           ...opts,
           contextReady: slashContextReady,
-          skipAgentSkills: isRemoteSession || (pluginEngineActive && !pluginEngineSkillsListed),
+          skipAgentSkills: isRemoteSession,
           ...(pluginEngineActive ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId,
           allowManagedPiPackagePreview: !isRemoteSession,
@@ -3986,7 +4093,6 @@ export function ChatInput({
       deviceLinkDeviceId,
       slashCommandContextKey,
       pluginEngineActive,
-      pluginEngineSkillsListed,
     ],
   );
   useEffect(() => {
@@ -4139,6 +4245,7 @@ export function ChatInput({
           setAtState({
             kind: 'ready',
             items: res.items,
+            warning: res.error,
             truncated: res.truncated,
           });
         })
@@ -4226,6 +4333,13 @@ export function ChatInput({
       });
     }
     if (collaboration) {
+      if (collaboration.onOpenTeamProgress) {
+        actions.push({
+          id: 'collaboration-team-progress',
+          label: t('orca.teamProgress.title'),
+          run: collaboration.onOpenTeamProgress,
+        });
+      }
       const policyDisabled = collaboration.disabled === true;
       const retryable = policyDisabled && !!collaboration.onDisabledActivate;
       actions.push({
@@ -4835,8 +4949,17 @@ export function ChatInput({
   const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
     () => {},
   );
+  const bindReviewAction = useCallback(() => {
+    if (!sessionId || deviceLinkDeviceId || !window.electronAPI.hostClientMode) return null;
+    const owner = getDataOwnerGeneration();
+    const { dataOwnerId, generation } = owner;
+    if (!dataOwnerId) return null;
+    return (sourceSessionId: string) => sourceSessionId === sessionId && isDataOwnerGenerationCurrent(owner)
+      ? window.electronAPI.maker.captureReviewAction(sessionId, dataOwnerId, generation)
+      : null;
+  }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue') => {
+    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -4898,6 +5021,7 @@ export function ChatInput({
       try {
         let serializedContent = serializedAtClick;
         let frozenVoiceSend = frozenVoiceSendRef.current;
+        let frozenVoiceTextApplied = false;
         if (!serializedContent) {
           if (sourceSessionId && hasPendingAgentSwitchOperation(sourceSessionId)) return;
           const editorOwnsSource = editorOwnsSourceDraft({
@@ -4932,6 +5056,7 @@ export function ChatInput({
             }
             const submitted = voiceInput.getLastSubmittedText();
             const refined = voiceInput.getLastRefinement()?.refinedText ?? '';
+            frozenVoiceTextApplied = Boolean((refined || submitted).trim());
             serializedContent = {
               ...frozenVoiceSend.serialized,
               text: applyVoiceResultToSerializedText(
@@ -4954,6 +5079,7 @@ export function ChatInput({
           pastedTextRanges: originalPastedTextRanges,
           slashCommandRanges: originalSlashCommandRanges,
         } = serializedContent;
+        const voiceDictation = frozenVoiceTextApplied || hasComposerVoiceDictation(sourceStorageKey);
         let agentReferences = serializedAgentReferences;
         let pastedTextRanges = originalPastedTextRanges;
         let slashCommandRanges = originalSlashCommandRanges;
@@ -5031,7 +5157,7 @@ export function ChatInput({
             historyIndexRef.current = -1;
             hydratedHistoryDocumentRef.current = null;
             draftRef.current = null;
-            if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+            if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
             if (makeResult.kind === 'preflight') {
               const {
                 agentKind,
@@ -5108,7 +5234,7 @@ export function ChatInput({
                 { silent: true },
               );
             } else {
-              clearComposerDraft(sourceStorageKey);
+              clearComposerDraft(sourceStorageKey, { reason: 'sent' });
             }
           }
           return;
@@ -5267,11 +5393,11 @@ export function ChatInput({
                 hydratedHistoryDocumentRef.current = null;
                 draftRef.current = null;
               }
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
               return;
             }
             if (!options?.preserveNewerContent || !sourceStorageKey) {
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
               return;
             }
             const currentDraft = getComposerDraft(sourceStorageKey);
@@ -5374,7 +5500,7 @@ export function ChatInput({
           historyIndexRef.current = -1;
           hydratedHistoryDocumentRef.current = null;
           draftRef.current = null;
-          if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+          if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
         };
         let optimisticComposerRestored = false;
         const immediateRestoreClientId =
@@ -5422,6 +5548,9 @@ export function ChatInput({
               : undefined,
             recoveryBatch ? { recoveryBatch } : undefined,
           );
+          if (voiceDictation && restored.text && tiptapDocHasContent(restored.text)) {
+            markComposerVoiceDictation(sourceStorageKey);
+          }
           if (!updateLive || !isCurrentComposer) return;
           const composerWasFocused = editor.isFocused;
           isRestoringRef.current = true;
@@ -5562,6 +5691,7 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
+              ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
@@ -5573,6 +5703,7 @@ export function ChatInput({
                   }
                 : {}),
               ...(hasQuotes ? { quotesEncoded: true } : {}),
+              ...(voiceDictation ? { voiceDictation: true } : {}),
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,
@@ -5610,6 +5741,7 @@ export function ChatInput({
       disabled,
       sendBlocked,
       sessionModelLoading,
+      bindReviewAction,
       waitForFolders,
       folderTransfers.hasPending,
       sessionId,
@@ -5730,44 +5862,51 @@ export function ChatInput({
 
   const handleClickSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
-      if (queueEditActive) {
-        await submitQueueEdit();
-        return;
-      }
-      if (voiceBusyOnCurrentComposer) {
-        const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
-        if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
-          return;
-        if (voiceInputStopAndSendPromiseRef.current) {
-          await voiceInputStopAndSendPromiseRef.current;
+      const sendRun = (async () => {
+        if (queueEditActive) {
+          await submitQueueEdit();
           return;
         }
-        const stopAndSend = (async () => {
-          try {
-            await handleVoiceInputStop({ waitForRefinement: true });
-          } catch {
+        if (voiceBusyOnCurrentComposer) {
+          const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
+          if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
+            return;
+          if (voiceInputStopAndSendPromiseRef.current) {
+            await voiceInputStopAndSendPromiseRef.current;
             return;
           }
-          await dispatchSend(deliveryMode);
-        })().finally(() => {
-          if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
-            voiceInputStopAndSendPromiseRef.current = null;
-          }
-        });
-        voiceInputStopAndSendPromiseRef.current = stopAndSend;
-        await stopAndSend;
-        return;
-      }
-      acceptPromptRecommendation();
-      await dispatchSend(deliveryMode);
+          const captureReviewAction = bindReviewAction();
+          const stopAndSend = (async () => {
+            try {
+              await handleVoiceInputStop({ waitForRefinement: true });
+            } catch {
+              return;
+            }
+            await dispatchSend(deliveryMode, captureReviewAction);
+          })().finally(() => {
+            if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
+              voiceInputStopAndSendPromiseRef.current = null;
+            }
+          });
+          voiceInputStopAndSendPromiseRef.current = stopAndSend;
+          await stopAndSend;
+          return;
+        }
+        acceptPromptRecommendation();
+        await dispatchSend(deliveryMode);
+      })();
+      if (storageKey) registerPendingComposerSend(storageKey, sendRun);
+      await sendRun;
     },
     [
       acceptPromptRecommendation,
+      bindReviewAction,
       dispatchSend,
       editor,
       handleVoiceInputStop,
       hasPreparedOrPendingAttachments,
       queueEditActive,
+      storageKey,
       submitQueueEdit,
       voiceBusyOnCurrentComposer,
       voiceInput.draftText,
@@ -5947,6 +6086,9 @@ export function ChatInput({
         remoteDeviceId?: string;
         agentKind?: AgentKind;
         markModelChoice?: boolean;
+        catalogAgentDeviceId?: string | null;
+        agentDeviceName?: string | null;
+        selectDraftAgent?: boolean;
       } = {},
     ) => {
       const agentKind = opts.agentKind ?? currentModelAgentKind;
@@ -5955,20 +6097,35 @@ export function ChatInput({
         opts.activeProviderId !== undefined ? opts.activeProviderId : selectedProviderId;
       const memoryProviderId =
         opts.memoryProviderId !== undefined ? opts.memoryProviderId : effectiveSourceId;
-      if (agentDeviceId) {
+      const remoteDeviceId =
+        opts.remoteDeviceId ?? getSessionDeviceId(sessionId) ?? deviceLinkDeviceId;
+      const catalogAgentDeviceId = opts.catalogAgentDeviceId !== undefined ? opts.catalogAgentDeviceId : agentDeviceId;
+      if (catalogAgentDeviceId) {
         rememberCatalogModelPrefs(
-          agentDeviceId,
+          catalogAgentDeviceId,
           agentKind,
           memoryProviderId,
           modelId,
           patch,
           taskComputerModelMemory,
         );
+        writeAgentDeviceModelPrefs({
+          agentDeviceId: catalogAgentDeviceId,
+          agentDeviceName: opts.agentDeviceName !== undefined ? opts.agentDeviceName : agentDeviceName,
+          agent: agentKind,
+          providerId: activeProviderId,
+          modelId,
+          patch,
+          remoteDeviceId: remoteDeviceId ?? undefined,
+          remoteAccepts: hostAcceptsNewMakerAgentDevicePref,
+          markModelChoice: opts.markModelChoice === true,
+        }, {
+          invoke: (deviceId, channel, args) => window.electronAPI.deviceLink.invoke(deviceId, channel, args),
+          warn: (message, error) => log.warn(message, error),
+        });
         return;
       }
-      const remoteDeviceId =
-        opts.remoteDeviceId ?? getSessionDeviceId(sessionId) ?? deviceLinkDeviceId;
-      const { markModelChoice, modelOnly, sourceUnknown, taskProviderId, draftProviderId } =
+      const { markModelChoice, modelOnly, sourceUnknown, selectsDraftAgent, taskProviderId, draftProviderId } =
         resolveTaskModelSwitchDraftWrite({
           requestedMarkModelChoice: opts.markModelChoice === true,
           agentKind,
@@ -5977,10 +6134,17 @@ export function ChatInput({
           memoryProviderId,
           effectiveSourceId,
           initialProviderId,
+          requestedSelectDraftAgent: opts.selectDraftAgent,
         });
       if (!remoteDeviceId) {
         const vendor = agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'cc';
-        if (modelOnly) {
+        if (selectsDraftAgent) {
+          patchVendorPrefs(vendor, {
+            model: modelId,
+            providerId: activeProviderId ?? null,
+            ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+          }, { selectVendor: true });
+        } else if (modelOnly) {
           patchVendorPrefsFromTaskModelSwitch(
             vendor,
             {
@@ -6029,7 +6193,8 @@ export function ChatInput({
             modelId,
             active: true,
             markModelChoice,
-            ...(modelOnly && taskProviderId ? { taskProviderId } : {}),
+            ...(modelOnly && taskProviderId && !selectsDraftAgent ? { taskProviderId } : {}),
+            ...(selectsDraftAgent ? { selectDraftAgent: true } : {}),
             ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
             ...(patch.fast !== undefined ? { fast: patch.fast } : {}),
           },
@@ -6038,7 +6203,28 @@ export function ChatInput({
           log.warn('session draft model preference sync failed:', err);
         });
     },
-    [sessionId, deviceLinkDeviceId, agentDeviceId, taskComputerModelMemory, currentModelAgentKind, selectedProviderId, effectiveSourceId, initialProviderId, sshCodexHostId, localProviders.providers],
+    [sessionId, deviceLinkDeviceId, agentDeviceId, agentDeviceName, hostAcceptsNewMakerAgentDevicePref, taskComputerModelMemory, currentModelAgentKind, selectedProviderId, effectiveSourceId, initialProviderId, sshCodexHostId, localProviders.providers],
+  );
+
+  const syncRelocatedModelPrefs = useCallback(
+    (
+      relocateTo: string | null,
+      agentKind: AgentKind,
+      providerId: string | null | undefined,
+      modelId: string,
+      patch: { effort?: Effort; fast?: boolean | 'ultrafast' },
+    ) => {
+      syncSessionDraftModelPrefs(modelId, patch, relocatedDraftPrefSyncOptions({
+        relocateTo,
+        agentKind,
+        providerId,
+        remoteDeviceId: deviceLinkDeviceId ?? undefined,
+        agentDeviceName: relocateTo
+          ? remoteAgentDevices?.find((device) => device.deviceId === relocateTo)?.name ?? null
+          : null,
+      }));
+    },
+    [syncSessionDraftModelPrefs, deviceLinkDeviceId, remoteAgentDevices],
   );
 
   const persistFastModeChange = useCallback(
@@ -6506,6 +6692,7 @@ export function ChatInput({
               syncedPatch,
               taskComputerModelMemory,
             );
+            syncRelocatedModelPrefs(relocateTo, targetAgentKind, syncedProviderId, newModelId, syncedPatch);
           } else {
             syncSessionDraftModelPrefs(newModelId, syncedPatch, {
               activeProviderId: syncedProviderId,
@@ -6555,6 +6742,10 @@ export function ChatInput({
             effort: newEffort,
             fast: targetFast,
           }, taskComputerModelMemory);
+          syncRelocatedModelPrefs(relocateTo, targetAgentKind, providerId, newModelId, {
+            effort: newEffort,
+            fast: targetFast,
+          });
         } else {
           syncSessionDraftModelPrefs(
             newModelId,
@@ -6608,6 +6799,7 @@ export function ChatInput({
       ccCaps.capabilities,
       codexCaps.capabilities,
       piCaps.capabilities,
+      syncRelocatedModelPrefs,
       syncSessionDraftModelPrefs,
     ],
   );
@@ -6775,6 +6967,7 @@ export function ChatInput({
       fast: boolean | 'ultrafast';
       favoriteUid: string | null;
       rowModelId?: string;
+      fromRecent?: true;
       resetToRecommended?: true;
       agentDevice?: UnifiedSelectionAgentDevice;
     }) => {
@@ -6788,7 +6981,8 @@ export function ChatInput({
         : selection.agentDevice
           ? agentDeviceModelMemoryAccessors(selection.agentDevice.deviceId)
           : taskComputerModelMemory;
-      if (targetKind && selection.providerId && !selection.resetToRecommended) {
+      const localRecent = selection.fromRecent && !crossDevice && !agentDeviceId && !deviceLinkDeviceId && !remoteHostId;
+      if (targetKind && selection.providerId && !selection.resetToRecommended && !localRecent) {
         if (selection.effort) {
           targetMemory?.setEffort(
             targetKind,
@@ -6807,11 +7001,12 @@ export function ChatInput({
         ...(selection.effort ? { effort: selection.effort } : {}),
         fast: selection.fast,
         favoriteUid: selection.favoriteUid,
+        ...(localRecent ? { fromRecent: true as const } : {}),
         ...(selection.resetToRecommended ? { resetToRecommended: true as const } : {}),
         ...(selection.agentDevice !== undefined ? { agentDevice: selection.agentDevice } : {}),
       });
     },
-    [sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId],
+    [sessionId, settingsLocked, modelMemory, taskComputerModelMemory, onUnifiedDraftSelect, agentDeviceId, deviceLinkDeviceId, remoteHostId],
   );
 
   const showModelSwitchFailure = useCallback(
@@ -7812,8 +8007,8 @@ export function ChatInput({
   }, [navigate, activeProviderId, activeModel, currentModelAgentKind]);
 
   const handlePermissionModeChange = useCallback(
-    async (newMode: PermissionMode, options?: { confirmFullAccess?: boolean }) => {
-      if (settingsLocked) return;
+    async (newMode: PermissionMode, options?: { confirmFullAccess?: boolean }): Promise<boolean> => {
+      if (settingsLocked || localAppToolPolicy) return false;
       const previousMode = activePermissionModeRef.current;
       if (options?.confirmFullAccess && requiresFullAccessConfirmation(previousMode, newMode)) {
         const confirmed = await confirmDialog({
@@ -7826,7 +8021,7 @@ export function ChatInput({
           cancelText: t('newChat.chatInput.fullAccessConfirmation.cancel'),
           confirmIcon: <TriangleAlert size={14} />,
         });
-        if (!confirmed) return;
+        if (!confirmed) return false;
       }
       try {
         if (sessionId) {
@@ -7837,16 +8032,66 @@ export function ChatInput({
           }
         }
         onPermissionModeDidChange?.(newMode);
+        return true;
       } catch (err) {
         log.warn('permission change failed:', err);
         toast.error(t('newChat.chatInput.permissionSwitchFailed'));
+        return false;
       }
     },
-    [sessionId, onPermissionModeDidChange, t, confirmDialog, settingsLocked],
+    [sessionId, onPermissionModeDidChange, t, confirmDialog, settingsLocked, localAppToolPolicy],
+  );
+  const handlePermissionSelectorChange = useCallback(
+    (newMode: PermissionMode) => {
+      permissionFeedbackActiveRef.current.seq += 1;
+      return handlePermissionModeChange(newMode);
+    },
+    [handlePermissionModeChange],
   );
   useEffect(() => {
     handlePermissionModeChangeRef.current = handlePermissionModeChange;
   }, [handlePermissionModeChange]);
+  const permissionLabelNamespace = pluginEnginePermissionModes
+    ? 'acp'
+    : (vendorKeyToAgentKind(vendorKey) ?? 'claude-code');
+  const notifyPermissionShortcutSwitch = useCallback(
+    (mode: PermissionMode, optionsAtTrigger: readonly PermissionModeDescriptor[]) => {
+      const options =
+        permissionCycleOptionsRef.current.length > 0
+          ? permissionCycleOptionsRef.current
+          : optionsAtTrigger;
+      const modeLabel = getPermissionModeLabel(
+        t,
+        mode,
+        options,
+        permissionLabelNamespace,
+      );
+      const feedbackMessage = t('newChat.chatInput.permissionSwitched', { mode: modeLabel });
+      const existingToastId = activePermissionShortcutToastId;
+      const existingActive = existingToastId
+        ? getToastSnapshot().find((item) => item.id === existingToastId)
+        : undefined;
+      if (existingToastId && !existingActive?.exiting) {
+        toast.update(existingToastId, feedbackMessage, { duration: 2000 });
+      } else {
+        let createdId = '';
+        createdId = toast.info(feedbackMessage, {
+          duration: 2000,
+          onClose: () => {
+            if (activePermissionShortcutToastId === createdId) {
+              activePermissionShortcutToastId = null;
+            }
+          },
+        });
+        activePermissionShortcutToastId = createdId;
+      }
+      setPermissionShortcutHighlightSeq((count) => count + 1);
+    },
+    [t, permissionLabelNamespace],
+  );
+  useEffect(() => {
+    notifyPermissionShortcutSwitchRef.current = notifyPermissionShortcutSwitch;
+  }, [notifyPermissionShortcutSwitch]);
 
   const handleFolderSelect = useCallback(
     async (folderPath: string) => {
@@ -8089,6 +8334,21 @@ export function ChatInput({
 
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
+      {pluginComposerSnapshot && sessionId && editor &&
+        !disabled && !sharedGuest && !remoteHostId && !deviceLinkDeviceId && !queueEditActive &&
+        hasHydratedRef.current && storageKeyForDraftRef.current === storageKey && isDataOwnerGenerationCurrent(editorDataOwnerRef.current) &&
+        <PluginComposerSnapshot editor={editor} sessionId={sessionId} owner={editorDataOwnerRef.current}
+          {...pluginComposerSnapshot} attachments={attachments}
+          runtimeConfig={{
+            agentKind: pluginEngineSwitchIntent?.target ?? (pluginEngineActive && !agentSwitchIntent ? 'acp' : composerSelection.display.agentKind),
+            model: pluginEngineSwitchIntent?.model ?? composerSelection.display.model,
+            providerId: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.providerId
+              : composerSelection.display.providerId
+                ?? (!catalogDeviceId || catalogDeviceId === selfDeviceId ? effectiveSourceId : null),
+            effort: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.effort ?? null : composerSelection.display.effort,
+            fastMode: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.fastMode ?? false : composerSelection.display.fastMode,
+            permissionMode: activePermissionMode,
+          }} />}
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
         entries={pluginUiCandidates.completion} sessionId={sessionId ?? null} onResult={setPluginCompletionResult}
         request={pluginCompletionKey && !composerMutationLocked && (slashOpen || typedAtOpen) && trigger.kind !== 'none'
@@ -8615,10 +8875,14 @@ export function ChatInput({
                   visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                 />
                 <div className={cn('min-w-0 shrink', sessionId && '-ml-1')}>
-                  <PermissionSelector
+                  {localAppToolPolicy ? (
+                    <span className="text-xs text-[var(--text-secondary)]">
+                      {t(localAppToolPolicy === 'native' ? 'localAgent.nativePermissions' : 'localAgent.clientPermissions')}
+                    </span>
+                  ) : <PermissionSelector
                     footer={sessionId && !getSessionDeviceId(sessionId) && !deviceLinkDeviceId && !sharedGuest ? <PluginWriteAccessRecovery key={sessionId} sessionId={sessionId} onGranted={onPermissionModeDidChange} /> : undefined}
                     permissionMode={activePermissionMode}
-                    onPermissionModeChange={handlePermissionModeChange}
+                    onPermissionModeChange={handlePermissionSelectorChange}
                     vendorKey={vendorKey}
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}
                     deviceId={deviceLinkDeviceId ?? undefined}
@@ -8628,10 +8892,11 @@ export function ChatInput({
                         ? cyclePermissionShortcut || undefined
                         : undefined
                     }
+                    highlightSignal={permissionShortcutHighlightSeq}
                     dense={effectiveDenseToolbar}
                     iconOnly={Boolean(sessionId) || useUltraCompactToolbar}
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
-                  />
+                  />}
                 </div>
                 {pluginUiCandidates.inlineToolbar && (
                   <PluginUiSlot position="composer.toolbar" toolbarGroup="inline" sessionId={sessionId} />
@@ -8869,6 +9134,11 @@ export function ChatInput({
                   />}
                 </div>
                 ) : null}
+                {draftTeam && (
+                  <Button size="xs" variant="secondary" className="px-2 text-12" onClick={draftTeam.onEdit}>
+                    {draftTeam.label}
+                  </Button>
+                )}
                 <div
                   className={
                     useNarrowToolbar
@@ -8994,7 +9264,7 @@ export function ChatInput({
                                       : t('settings.composer.sendShortcut.hint')
                                   : selectedSourceDisconnected && modeBlocked(defaultDeliveryMode)
                                     ? t('newChat.sourceDisconnected.sendBlocked')
-                                    : draftModelStatus ?? t('newChat.sendButton.send')
+                                    : draftModelStatus ?? draftTeam?.sendLabel ?? t('newChat.sendButton.send')
                         }
                         side="top"
                         forceOpen={voiceReleaseToSendActive}
@@ -9015,6 +9285,7 @@ export function ChatInput({
                             highlighted={!mainSlotIsStop && voiceReleaseToSendActive}
                             action={queueEditActive ? 'save' : mainSlotIsVoice ? 'voice' : 'send'}
                             visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
+                            label={!mainSlotIsStop && !mainSlotIsVoice && !queueEditActive ? draftTeam?.sendLabel : undefined}
                             ariaLabel={
                               mainSlotIsStop
                                 ? undefined
@@ -9024,7 +9295,7 @@ export function ChatInput({
                                 ? t('newChat.pendingQueue.editSaveAria')
                                 : deliveryChoiceContext
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
-                                  : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
+                                  : [draftTeam?.sendLabel ?? t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }
                             alternateGlyph={
                               deliveryChoiceAvailable && alternateSendPreview ? alternateDeliveryMode : null
@@ -9050,6 +9321,8 @@ export function ChatInput({
             </div>
           </ComposerCard>
         </ComposerCard>
+        {draftTeam && <p className="mt-2 px-2 text-12 text-[var(--text-secondary)]">{draftTeam.membersLabel}</p>}
+        {draftTeam?.notice && <p role="status" className="mt-1 px-2 text-12 text-[var(--warning-fg)]">{draftTeam.notice}</p>}
 
         <div
           onMouseEnter={() => setPalettePanelHover(true)}

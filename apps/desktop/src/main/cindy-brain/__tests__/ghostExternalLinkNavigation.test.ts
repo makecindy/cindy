@@ -1,6 +1,7 @@
-import type { BrowserWindow, MessageBoxOptions, WebContents } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { WindowConfirmOptions } from '../../mainConfirmation';
 import { GhostExternalLinkGate, GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS } from '../previewGate';
 import { runGhostExternalLinkNavigation } from '../ghostExternalLinkNavigation';
 
@@ -38,7 +39,7 @@ function makeHarness(options: {
   declared?: string[] | null;
   declaredExternalUrls?: () => string[] | null;
   now?: () => number;
-  dialogResponse?: number;
+  confirmed?: boolean;
 }) {
   const gate = new GhostExternalLinkGate({
     declaredExternalUrls:
@@ -51,9 +52,9 @@ function makeHarness(options: {
     isDestroyed: vi.fn(() => ownerDestroyed),
   } as unknown as BrowserWindow;
   const resolveOwner = vi.fn<(hostContents: WebContents) => BrowserWindow | null>(() => owner);
-  const showMessageBox = vi.fn<
-    (owner: BrowserWindow, options: MessageBoxOptions) => Promise<{ response: number }>
-  >(async () => ({ response: options.dialogResponse ?? 1 }));
+  const confirmInWindow = vi.fn<
+    (owner: BrowserWindow, options: WindowConfirmOptions) => Promise<boolean>
+  >(async () => options.confirmed ?? false);
   const openExternal = vi.fn<(url: string) => Promise<void>>(async () => undefined);
   const debug = vi.fn();
   const warn = vi.fn();
@@ -71,7 +72,7 @@ function makeHarness(options: {
     gate,
     owner,
     resolveOwner,
-    showMessageBox,
+    confirmInWindow,
     openExternal,
     debug,
     warn,
@@ -85,7 +86,7 @@ function makeHarness(options: {
     deps: {
       gate,
       resolveOwner,
-      showMessageBox,
+      confirmInWindow,
       openExternal,
       translate,
       logger: { debug, warn },
@@ -112,7 +113,7 @@ describe('runGhostExternalLinkNavigation', () => {
     );
 
     expect(harness.openExternal).toHaveBeenCalledWith(url);
-    expect(harness.showMessageBox).not.toHaveBeenCalled();
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
     expect(harness.resolveOwner).not.toHaveBeenCalled();
   });
 
@@ -129,13 +130,13 @@ describe('runGhostExternalLinkNavigation', () => {
     );
 
     expect(harness.openExternal).not.toHaveBeenCalled();
-    expect(harness.showMessageBox).not.toHaveBeenCalled();
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
     expect(harness.resolveOwner).not.toHaveBeenCalled();
   });
 
   it('普通 HTTPS 把准确配置挂到发起 webview 的实际宿主窗口', async () => {
     const contents = makeContents();
-    const harness = makeHarness({ dialogResponse: 1 });
+    const harness = makeHarness({ confirmed: false });
 
     await runGhostExternalLinkNavigation(
       {
@@ -148,16 +149,13 @@ describe('runGhostExternalLinkNavigation', () => {
     );
 
     expect(harness.resolveOwner).toHaveBeenCalledWith(contents.host);
-    expect(harness.showMessageBox).toHaveBeenCalledWith(harness.owner, {
-      type: 'question',
+    expect(harness.confirmInWindow).toHaveBeenCalledWith(harness.owner, {
       title: '是否要 Cindy 打开外部网站',
       message: '是否要 Cindy 打开外部网站',
       detail: 'https://example.com/workspace',
-      buttons: ['打开网站', '取消'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-    } satisfies MessageBoxOptions);
+      confirmText: '打开网站',
+      cancelText: '取消',
+    } satisfies WindowConfirmOptions);
     expect(harness.openExternal).not.toHaveBeenCalled();
   });
 
@@ -176,12 +174,12 @@ describe('runGhostExternalLinkNavigation', () => {
     const resolveOwner = vi.fn(
       (hostContents: WebContents) => ownerByHost.get(hostContents) ?? null,
     );
-    const showMessageBox = vi.fn(async () => ({ response: 1 }));
+    const confirmInWindow = vi.fn(async () => false);
     const openExternal = vi.fn(async () => undefined);
     const deps = {
       gate,
       resolveOwner,
-      showMessageBox,
+      confirmInWindow,
       openExternal,
       translate: (key: string) => key,
       logger: { debug: vi.fn(), warn: vi.fn() },
@@ -199,20 +197,19 @@ describe('runGhostExternalLinkNavigation', () => {
         deps,
       );
       expect(resolveOwner).toHaveBeenLastCalledWith(contents.host);
-      expect(showMessageBox).toHaveBeenLastCalledWith(owner, expect.any(Object));
+      expect(confirmInWindow).toHaveBeenLastCalledWith(owner, expect.any(Object));
     }
 
-    expect(showMessageBox).toHaveBeenCalledTimes(entries.length);
+    expect(confirmInWindow).toHaveBeenCalledTimes(entries.length);
     expect(openExternal).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['打开', 0, 1],
-    ['取消', 1, 0],
-    ['关闭弹窗', -1, 0],
-  ])('%s 后只按选择决定是否打开弹窗展示的不可变 URL', async (_label, response, opens) => {
+    ['打开', true, 1],
+    ['取消', false, 0],
+  ])('%s 后只按选择决定是否打开弹窗展示的不可变 URL', async (_label, confirmed, opens) => {
     const contents = makeContents();
-    const harness = makeHarness({ dialogResponse: response });
+    const harness = makeHarness({ confirmed });
 
     await runGhostExternalLinkNavigation(
       {
@@ -231,12 +228,12 @@ describe('runGhostExternalLinkNavigation', () => {
 
   it.each(['guest', 'host', 'owner'] as const)('%s 在确认期间销毁后不打开', async (target) => {
     const contents = makeContents();
-    const harness = makeHarness({ dialogResponse: 0 });
-    harness.showMessageBox.mockImplementationOnce(async () => {
+    const harness = makeHarness({ confirmed: true });
+    harness.confirmInWindow.mockImplementationOnce(async () => {
       if (target === 'guest') contents.destroyGuest();
       if (target === 'host') contents.destroyHost();
       if (target === 'owner') harness.destroyOwner();
-      return { response: 0 };
+      return true;
     });
 
     await runGhostExternalLinkNavigation(
@@ -258,12 +255,12 @@ describe('runGhostExternalLinkNavigation', () => {
     const contents = makeContents();
     const harness = makeHarness({
       now: () => now,
-      dialogResponse: 0,
+      confirmed: true,
       declaredExternalUrls: () => (available ? [] : null),
     });
-    harness.showMessageBox.mockImplementationOnce(async () => {
+    harness.confirmInWindow.mockImplementationOnce(async () => {
       available = false;
-      return { response: 0 };
+      return true;
     });
 
     await runGhostExternalLinkNavigation(
@@ -290,14 +287,14 @@ describe('runGhostExternalLinkNavigation', () => {
       harness.deps,
     );
 
-    expect(harness.showMessageBox).toHaveBeenCalledTimes(2);
+    expect(harness.confirmInWindow).toHaveBeenCalledTimes(2);
   });
 
   it('owner 在确认期间切换后，即使旧确认返回打开也不执行', async () => {
     const contents = makeContents();
     const harness = makeHarness({});
-    let finishDialog!: (value: { response: number }) => void;
-    harness.showMessageBox.mockImplementationOnce(
+    let finishDialog!: (value: boolean) => void;
+    harness.confirmInWindow.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finishDialog = resolve;
@@ -313,10 +310,10 @@ describe('runGhostExternalLinkNavigation', () => {
       },
       harness.deps,
     );
-    await vi.waitFor(() => expect(harness.showMessageBox).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(harness.confirmInWindow).toHaveBeenCalledOnce());
 
     harness.setOwnerActive(false);
-    finishDialog({ response: 0 });
+    finishDialog(true);
     await pending;
 
     expect(harness.openExternal).not.toHaveBeenCalled();
@@ -326,7 +323,7 @@ describe('runGhostExternalLinkNavigation', () => {
   it('guest 已脱离原宿主时不弹窗也不打开', async () => {
     const contents = makeContents();
     contents.detachGuest();
-    const harness = makeHarness({ dialogResponse: 0 });
+    const harness = makeHarness({ confirmed: true });
 
     await runGhostExternalLinkNavigation(
       {
@@ -338,7 +335,7 @@ describe('runGhostExternalLinkNavigation', () => {
       harness.deps,
     );
 
-    expect(harness.showMessageBox).not.toHaveBeenCalled();
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
     expect(harness.openExternal).not.toHaveBeenCalled();
   });
 
@@ -369,14 +366,14 @@ describe('runGhostExternalLinkNavigation', () => {
     );
 
     expect(harness.resolveOwner).toHaveBeenCalledTimes(2);
-    expect(harness.showMessageBox).not.toHaveBeenCalled();
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
   });
 
   it('dialog 异常仍释放同一 ghost 的确认防重入状态', async () => {
     let now = 1_000;
     const contents = makeContents();
     const harness = makeHarness({ now: () => now });
-    harness.showMessageBox.mockRejectedValueOnce(new Error('dialog failed'));
+    harness.confirmInWindow.mockRejectedValueOnce(new Error('dialog failed'));
 
     await runGhostExternalLinkNavigation(
       {
@@ -398,7 +395,7 @@ describe('runGhostExternalLinkNavigation', () => {
       harness.deps,
     );
 
-    expect(harness.showMessageBox).toHaveBeenCalledTimes(2);
+    expect(harness.confirmInWindow).toHaveBeenCalledTimes(2);
     expect(harness.warn).toHaveBeenCalledWith(
       'ghost external link confirmation failed',
       expect.objectContaining({ ghostId: 'xd-sites', error: 'dialog failed' }),
@@ -409,8 +406,8 @@ describe('runGhostExternalLinkNavigation', () => {
     let now = 1_000;
     const contents = makeContents();
     const harness = makeHarness({ now: () => now });
-    let finishDialog!: (value: { response: number }) => void;
-    harness.showMessageBox.mockImplementationOnce(
+    let finishDialog!: (value: boolean) => void;
+    harness.confirmInWindow.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finishDialog = resolve;
@@ -426,7 +423,7 @@ describe('runGhostExternalLinkNavigation', () => {
       },
       harness.deps,
     );
-    await vi.waitFor(() => expect(harness.showMessageBox).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(harness.confirmInWindow).toHaveBeenCalledOnce());
     now += GHOST_EXTERNAL_LINK_MIN_INTERVAL_MS;
     await runGhostExternalLinkNavigation(
       {
@@ -438,15 +435,15 @@ describe('runGhostExternalLinkNavigation', () => {
       harness.deps,
     );
 
-    expect(harness.showMessageBox).toHaveBeenCalledOnce();
-    finishDialog({ response: 1 });
+    expect(harness.confirmInWindow).toHaveBeenCalledOnce();
+    finishDialog(false);
     await first;
   });
 
   it('确认框结束后立即释放防重入，不等待 shell.openExternal 完成', async () => {
     let now = 1_000;
     const contents = makeContents();
-    const harness = makeHarness({ now: () => now, dialogResponse: 0 });
+    const harness = makeHarness({ now: () => now, confirmed: true });
     let finishOpen!: () => void;
     harness.openExternal.mockImplementationOnce(
       () =>
@@ -476,7 +473,7 @@ describe('runGhostExternalLinkNavigation', () => {
       harness.deps,
     );
 
-    expect(harness.showMessageBox).toHaveBeenCalledTimes(2);
+    expect(harness.confirmInWindow).toHaveBeenCalledTimes(2);
     finishOpen();
     await first;
   });
@@ -496,7 +493,7 @@ describe('runGhostExternalLinkNavigation', () => {
       harness.deps,
     );
 
-    expect(harness.showMessageBox).not.toHaveBeenCalled();
+    expect(harness.confirmInWindow).not.toHaveBeenCalled();
     expect(harness.openExternal).not.toHaveBeenCalled();
   });
 

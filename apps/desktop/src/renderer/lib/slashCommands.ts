@@ -377,7 +377,7 @@ export function filterSlashCommands(
   return filtered.length > limit ? filtered.slice(0, limit) : filtered;
 }
 
-type SkillListResult = { success: boolean; skills?: unknown[] };
+type SkillListResult = { success: boolean; skills?: unknown[]; learnRuntime?: true };
 interface PendingSkillList {
   result: Promise<SkillListResult>;
   queued: boolean;
@@ -417,6 +417,7 @@ export async function loadAllCommands(
   workingDir: string | null | undefined,
   opts?: {
     contextReady?: boolean;
+    requireReviewAvailability?: boolean;
     forceReload?: boolean;
     skipAgentSkills?: boolean;
     skipAgentCommands?: boolean;
@@ -432,6 +433,7 @@ export async function loadAllCommands(
   const { maker: api, hostClientMode } = window.electronAPI;
   type CmdRes = {
     success: boolean;
+    reviewPending?: boolean;
     commands?: unknown[];
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
@@ -481,13 +483,14 @@ export async function loadAllCommands(
     : Promise.resolve({ success: true, skills: [] });
 
   const [desktopRes, builtinRes, skillRes] = await Promise.all([desktopP, builtinP, skillP]);
+  if (opts?.requireReviewAvailability && (!desktopRes.success || desktopRes.reviewPending || !Array.isArray(desktopRes.commands))) throw new Error('Review capability unavailable');
   if (agentKind === 'pi' && builtinRes.runtimeStatus) {
     opts?.onPiRuntimeStatus?.(builtinRes.runtimeStatus);
   }
 
   const rawDesktop = (desktopRes.success && desktopRes.commands ? desktopRes.commands : []) as UnifiedCommand[];
   const skills = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
-  const agentSkill = hostClientMode && !deviceId
+  const agentSkill = hostClientMode && !deviceId && skillRes.learnRuntime !== true
     ? skills.filter((command) =>
         command.name.toLowerCase() !== 'learn' || !isCindyOfficialSlashCommand(command))
     : skills;

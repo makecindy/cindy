@@ -1,4 +1,5 @@
 import {
+  isAntigravityEngine,
   pluginEngineHarnessIconDataUrl,
   pluginEngineHarnessName,
 } from '@cindy/maker-shared/branding';
@@ -95,6 +96,7 @@ export interface PluginEngineSessionPickerProps {
   effort?: string | null;
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
+  bindingRemoved?: boolean;
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
@@ -622,6 +624,7 @@ function PluginEngineModelSourceDetails({
   modelId,
   modelName,
   nowMs,
+  knownMultiPool = false,
   className,
 }: {
   engineLabel: string;
@@ -629,6 +632,7 @@ function PluginEngineModelSourceDetails({
   modelId: string;
   modelName?: string;
   nowMs: number;
+  knownMultiPool?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -636,7 +640,7 @@ function PluginEngineModelSourceDetails({
     usage?.windows,
     { id: modelId, displayName: modelName },
     nowMs,
-    { strictModelMatch: true, includeExpired: true },
+    { strictModelMatch: true, includeExpired: true, ...(knownMultiPool ? { knownMultiPool: true } : {}) },
   );
   const parts = selected.windows
     .filter((window) => Number.isFinite(window.remainingPercent))
@@ -797,7 +801,7 @@ function EngineBlock({
                     usage.windows,
                     { id: row.id, displayName: row.name },
                     now,
-                    { strictModelMatch: true },
+                    { strictModelMatch: true, ...(isAntigravityEngine(engine) ? { knownMultiPool: true } : {}) },
                   ).windows,
                 },
                 now,
@@ -956,6 +960,7 @@ function EngineBlock({
                   modelId={row.id}
                   modelName={row.name}
                   nowMs={now}
+                  knownMultiPool={isAntigravityEngine(engine)}
                 />
               )
             ) : rowExhaustedLine ? (
@@ -1378,6 +1383,7 @@ export function PluginEngineFavoriteRow({
           modelId={resolved.row.id}
           modelName={resolved.row.name}
           nowMs={now}
+          knownMultiPool={isAntigravityEngine(resolved.engine)}
         />
       )}
     </div>

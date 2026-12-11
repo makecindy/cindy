@@ -1,13 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { MOBILE_VISUAL_MOCK_ENABLED, getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
+import {
+  getVisualMockAgentNetPreferences,
+  setVisualMockAgentNetPreferences,
+  subscribeVisualMockAgentNetPreferences,
+} from '@/debug/visualMock';
 import { ActionInfoRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
 import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 import { MobileAgentNetEngine } from './agentNetNative';
 import { ensureMobileAgentNetIdentity } from './agentNetIdentity';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
+import { DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from './networkWaitBudgets';
 import { setMobileAgentNetPreferences, useMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { useMobileAgentNetIdentityRefused } from './agentNetRefusal';
 import { mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable, rejoinMobileDeviceForAgentNet,
@@ -17,7 +23,11 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   const { t } = useTranslation(), auth = useAuth(), preferences = useMobileAgentNetPreferences();
   const refusedIdentity = useMobileAgentNetIdentityRefused();
   const [busy, setBusy] = useState(false), [message, setMessage] = useState<string | null>(null);
-  const [mock, setMock] = useState({ enabled: false, onlyEncrypted: false });
+  const mock = useSyncExternalStore(
+    subscribeVisualMockAgentNetPreferences,
+    getVisualMockAgentNetPreferences,
+    getVisualMockAgentNetPreferences,
+  );
   const nativeAvailable = MobileAgentNetEngine.available();
   const route = getActiveSelfHostedRelay();
   const configured = route ? !!route.signing?.agentNet : !!getOfficialAgentNetApiBaseUrl();
@@ -28,7 +38,7 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   }, [t]);
   async function change(patch: { enabled?: boolean; onlyEncrypted?: boolean }) {
     if (busy) return;
-    if (MOBILE_VISUAL_MOCK_ENABLED) { setMock(previous => ({ ...previous, ...patch })); return; }
+    if (MOBILE_VISUAL_MOCK_ENABLED) { setVisualMockAgentNetPreferences(patch); return; }
     const owner = getMobileAuthOwner();
     setBusy(true); setMessage(null);
     try {
@@ -43,7 +53,7 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
           listed: async () => {
             try {
               const list = await auth.apiFetch<{ devices: { deviceId: string }[] }>('/api/device-link/devices', {
-                baseUrl: getOfficialDeviceLinkApiBaseUrl(), timeoutMs: 3_000, cache: 'no-store' });
+                baseUrl: getOfficialDeviceLinkApiBaseUrl(), timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS, cache: 'no-store' });
               return list.devices.some(device => device.deviceId === options.deviceId);
             } catch { return null; }
           },

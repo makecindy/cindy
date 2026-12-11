@@ -22,7 +22,7 @@ export interface HomeFilterSelection {
   hideTaskCreated?: boolean;
 }
 export const DEFAULT_HOME_FILTERS: HomeFilterSelection = {
-  projectFilter: 'all', teammateFilter: 'all', vendorFilter: 'all', lastActivityFilter: 'all',
+  projectFilter: 'all', teammateFilter: 'none', vendorFilter: 'all', lastActivityFilter: 'all',
 };
 
 export type HomeListViewMode = 'text' | 'list';
@@ -72,6 +72,7 @@ export interface HomeContentFilters {
   teammates?: HomeTeammateFilter;
   plugins?: PluginSessionFilter;
   teammateKey?: (item: RemoteSessionListItem) => string | undefined;
+  isGroupAssistantSession?: (item: RemoteSessionListItem) => boolean;
   vendor: HomeVendorFilter;
   lastActivity: HomeLastActivityFilter;
 }
@@ -203,8 +204,7 @@ export function activeHideCount(
 ): number {
   return (filters.hideAutomations ? 1 : 0)
     + (filters.hideIm ? 1 : 0)
-    + (filters.hideTaskCreated ? 1 : 0)
-    + (filters.teammates === 'none' ? 1 : 0);
+    + (filters.hideTaskCreated ? 1 : 0);
 }
 
 export function activeContentFilterCount(filters: HomeContentFilters): number {

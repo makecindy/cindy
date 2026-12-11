@@ -1,3 +1,4 @@
+import { sanitizeSourceMessageClientId } from './messageSource.js';
 import { asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from './interaction.js';
 import { isRemoteExecBackgroundWakeupClientId, syntheticTriggerKind } from './syntheticTrigger.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
@@ -23,6 +24,20 @@ export function isHiddenPendingQueueClientId(clientId: unknown): boolean {
   return isAnsweredAsyncQuestionClientId(clientId) || isRemoteExecBackgroundWakeupClientId(clientId);
 }
 
+export interface SessionQueueBlock {
+  code: 'NOT_FOUND';
+  queuedMessageId: string;
+  nextAction: 'list_session_queue';
+}
+
+export function visibleSessionQueueBlock(value: unknown): SessionQueueBlock | undefined {
+  if (!value || typeof value !== 'object' || !('code' in value) || value.code !== 'NOT_FOUND'
+    || !('nextAction' in value) || value.nextAction !== 'list_session_queue' || !('queuedMessageId' in value)) return;
+  const id = sanitizeSourceMessageClientId(value.queuedMessageId);
+  if (!id || id !== value.queuedMessageId || isHiddenPendingQueueClientId(id)) return;
+  return { code: 'NOT_FOUND', queuedMessageId: id, nextAction: 'list_session_queue' };
+}
+
 export function mapVisibleQueueTargetIndex(
   fullQueue: readonly { clientId: string }[],
   visibleQueue: readonly { clientId: string }[],
@@ -39,6 +54,53 @@ export function mapVisibleQueueTargetIndex(
   const anchorId = visibleQueue[visibleTargetIndex]?.clientId;
   const rawIndex = anchorId ? fullQueue.findIndex((item) => item.clientId === anchorId) : -1;
   return rawIndex >= 0 ? rawIndex : fullQueue.length;
+}
+
+export type QueueMoveAnchor = { beforeClientId: string } | { afterClientId: string };
+
+export const QUEUE_MOVE_ANCHOR_STALE = 'QUEUE_MOVE_ANCHOR_STALE';
+
+export function isQueueMoveAnchorStaleError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.includes(QUEUE_MOVE_ANCHOR_STALE);
+}
+
+function validQueueMoveAnchorId(value: unknown): string | undefined {
+  const id = sanitizeSourceMessageClientId(value);
+  return id && id === value ? id : undefined;
+}
+
+export function queueMoveAnchor(
+  fullQueue: readonly { clientId: string }[],
+  clientId: string,
+  targetIndex: number,
+): QueueMoveAnchor | undefined {
+  const fromIndex = fullQueue.findIndex((item) => item.clientId === clientId);
+  if (fromIndex < 0 || !Number.isFinite(targetIndex)) return undefined;
+  const insertIndex = Math.max(0, Math.min(Math.trunc(targetIndex), fullQueue.length));
+  if (insertIndex < fromIndex) {
+    const before = validQueueMoveAnchorId(fullQueue[insertIndex]?.clientId);
+    return before ? { beforeClientId: before } : undefined;
+  }
+  if (insertIndex > fromIndex + 1) {
+    const after = validQueueMoveAnchorId(fullQueue[insertIndex - 1]?.clientId);
+    return after ? { afterClientId: after } : undefined;
+  }
+  return undefined;
+}
+
+export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' | undefined {
+  if (!opts || typeof opts !== 'object') return undefined;
+  const hasBefore = Object.hasOwn(opts, 'beforeClientId') && (opts as { beforeClientId?: unknown }).beforeClientId !== undefined;
+  const hasAfter = Object.hasOwn(opts, 'afterClientId') && (opts as { afterClientId?: unknown }).afterClientId !== undefined;
+  if (!hasBefore && !hasAfter) return undefined;
+  if (hasBefore && hasAfter) return 'invalid';
+  const value = hasBefore
+    ? (opts as { beforeClientId?: unknown }).beforeClientId
+    : (opts as { afterClientId?: unknown }).afterClientId;
+  const id = validQueueMoveAnchorId(value);
+  if (!id) return 'invalid';
+  return hasBefore ? { beforeClientId: id } : { afterClientId: id };
 }
 
 export interface QueueProjectionLike {

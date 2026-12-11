@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
 import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
@@ -21,6 +22,12 @@ import {
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
+
+const worktreeAdmission = new AsyncLocalStorage<() => void>();
+
+export function withWorktreeGitAdmission<T>(assertCurrent: () => void, run: () => Promise<T>): Promise<T> {
+  return worktreeAdmission.run(assertCurrent, run);
+}
 
 export interface GitExecResult {
   stdout: string;
@@ -66,6 +73,8 @@ export class GitExecError extends Error {
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  disableFsMonitor?: boolean;
+  reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
@@ -78,6 +87,7 @@ export interface GitExecOpts {
   maxBuffer?: number;
   lowPriority?: boolean;
   input?: string | Buffer;
+  posixUmask?: number;
   spawnEnoentDiagnosticLevel?: DiagnosticFailureLevel;
 }
 
@@ -285,9 +295,16 @@ function execFileOnce(
 
     let child: ChildProcess;
     try {
+      const posixUmask = opts?.posixUmask;
+      if (posixUmask !== undefined && (process.platform === 'win32'
+        || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
+        throw new Error('Invalid POSIX Git file creation mask');
+      }
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        'git',
-        [...args],
+        posixUmask === undefined ? 'git' : '/bin/sh',
+        posixUmask === undefined
+          ? [...args]
+          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {
@@ -649,6 +666,17 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
+  const assertCurrent = worktreeAdmission.getStore();
+  if (assertCurrent) {
+    const assertBeforeSpawn = opts?.assertBeforeSpawn;
+    opts = {
+      ...opts,
+      assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
+      repairSafeDirectory: false,
+      disableAutoMaintenance: true,
+      extraEnv: { ...opts?.extraEnv, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    };
+  }
   const operation = currentOperationBudget();
   operation?.check();
   if (operation) {
@@ -659,9 +687,16 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
-  const command = opts?.disableAutoMaintenance
-    ? ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]
-    : args;
+  const prefixArgs: string[] = [];
+  if (opts?.disableAutoMaintenance) {
+    prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
+  }
+  if (opts?.disableFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
+  } else if (opts?.reuseBuiltinFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=true');
+  }
+  const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
   const execute = () => execFileOnce(command, cwd, opts);
   try {
     return await execute();

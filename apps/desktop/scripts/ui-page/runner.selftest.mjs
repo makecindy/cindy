@@ -529,6 +529,25 @@ test('a page that never mounts fails at the timeout and leaves no runtime behind
   assert.equal(leftoverRunners(), '');
 });
 
+test('a case timeout can extend the default variant timeout', async () => {
+  const file = await entry('slow-case', 'mountPage({ render: () => <div>Ready</div> });');
+  const options = parseOptions(['--entry', file, '--case', 'slow', '--json', '--timeout', '1000']);
+  const definition = adhocPage(file);
+  definition.cases = {
+    default: { about: 'default' },
+    slow: { about: 'slow case', timeout: 8000 },
+  };
+  definition.check = async (page) => {
+    await page.waitForTimeout(1200);
+  };
+  const summary = await runPlan(
+    { pages: [{ definition, variants: variantsFor(definition, options) }] },
+    options,
+  );
+  assert.equal(summary.status, 'passed', JSON.stringify(summary.variants));
+  assert.equal(summary.variants[0].status, 'passed');
+});
+
 test(
   'an interrupt still writes the summary and stops the runtime',
   {

@@ -25,14 +25,14 @@ export interface RemoteDirectoryProbeOptions {
   stat?: RemoteDirectoryStat;
   timeoutMs?: number;
   homeDir?: string;
-  pathApi?: Pick<typeof path, 'resolve'>;
+  pathApi?: Pick<typeof path, 'resolve' | 'sep'>;
 }
 
 export function expandLocalHomeWorkingDir(
   raw: string,
   options?: {
     homeDir?: string;
-    pathApi?: Pick<typeof path, 'resolve'>;
+    pathApi?: Pick<typeof path, 'resolve' | 'sep'>;
   },
 ): string {
   const trimmed = raw.trim();
@@ -45,7 +45,8 @@ export function expandLocalHomeWorkingDir(
   const home = (options?.homeDir ?? os.homedir()).trim();
   if (!home) return raw;
   const pathApi = options?.pathApi ?? path;
-  const rest = trimmed === '~' ? '' : trimmed.slice(2).replace(/^[/\\]+/, '');
+  const separators = pathApi.sep === '\\' ? /^[/\\]+/ : /^\/+/;
+  const rest = trimmed === '~' ? '' : trimmed.slice(2).replace(separators, '');
   return rest ? pathApi.resolve(home, rest) : pathApi.resolve(home);
 }
 

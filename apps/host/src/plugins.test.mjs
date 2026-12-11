@@ -18,6 +18,8 @@ import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../desktop/src/shared/pluginAccountReuse.ts';
 import { installedGhostMutationTargetToken, installedGhostStoragePart } from '../../desktop/src/shared/pluginIdentity.ts';
+import { createMaintenanceDrain } from './maintenance-drain.ts';
+import { idleMaintenanceSources } from './test-support/maintenance-activity.ts';
 import { createHostNodeRuntimeBroker, createNodePluginProcessFactory } from './plugins/node-process.ts';
 import { HostTerminalService } from '../../desktop/src/main/terminal/hostTerminalService.ts';
 import { GhostFsSlot } from '../../desktop/src/main/cindy-brain/fsSlot.ts';
@@ -305,6 +307,24 @@ test('page tools accept a null task without changing task-bound context', async 
     assert.equal(result.isError, true);
     assert.deepEqual(JSON.parse(result.content[0].text), interrupted);
   });
+});
+
+test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {
+  const dir = tempProfile(t);
+  const entry = path.join(dir, 'fixture.cjs');
+  fs.writeFileSync(entry, '');
+  const controller = new AbortController();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const start = createNodePluginProcessFactory(entry, gate.assertAccepting);
+  const attempt = gate.prepare(controller.signal);
+  try {
+    for (const args of [undefined, []]) {
+      assert.throws(() => start(entry, dir, 'fixture', args), /MAINTENANCE_RETRY/);
+    }
+  } finally {
+    controller.abort();
+    await attempt.result;
+  }
 });
 
 function tempProfile(t) {

@@ -22,8 +22,9 @@ const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const comparePublishedSkill = vi.fn();
 vi.mock('../publishedComparison', () => ({ comparePublishedSkill }));
 const showOpenDialog = vi.fn();
-const showMessageBox = vi.fn();
+const confirmInWindow = vi.fn();
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
+vi.mock('../../mainConfirmation.js', () => ({ confirmInWindow }));
 const assertTrustedAppRendererEvent = vi.fn();
 const isTrustedAppRendererWindow = vi.fn();
 const publishServiceOptions = vi.hoisted(() => ({ onProgress: null as null | ((event: unknown) => void) }));
@@ -57,7 +58,6 @@ vi.mock('electron', () => ({
   },
   dialog: {
     showOpenDialog,
-    showMessageBox,
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -211,8 +211,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     });
     ensureReady.mockResolvedValue({ ready: true });
     requestLocalSkillUsageAnalyticsRefresh.mockReturnValue(null);
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
     getAllowedProjectRoots.mockResolvedValue(['/repo', '/old', '/new']);
     resolveExistingSkillPathForGrant.mockImplementation((candidate: string) => (
@@ -1041,8 +1041,8 @@ describe('registerSkillhubIpc usage handlers', () => {
   );
 
   it('issues a sender-bound grant for the file selected and inspected in main', async () => {
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -1073,8 +1073,8 @@ describe('registerSkillhubIpc usage handlers', () => {
   });
 
   it('imports only the selected path for the grant owner and consumes a successful grant', async () => {
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -1126,8 +1126,8 @@ describe('registerSkillhubIpc usage handlers', () => {
     );
     expect(missing).toMatchObject({ success: false, errorCode: 'PERMISSION_DENIED' });
 
-    showMessageBox.mockReset();
-    showMessageBox.mockResolvedValue({ response: 0 });
+    confirmInWindow.mockReset();
+    confirmInWindow.mockResolvedValue(true);
     showOpenDialog.mockResolvedValueOnce({
       canceled: false,
       filePaths: ['/selected/demo-skill.zip'],
@@ -1482,24 +1482,24 @@ describe('registerSkillhubIpc usage handlers', () => {
       expect.objectContaining({ operationPath: absolutePath, aliases: expect.arrayContaining(aliases), linkOnly: false }), expect.any(Function));
   });
 
-  it('requires native confirmation for direct uninstall and never mutates on cancellation', async () => {
+  it('requires window confirmation for direct uninstall and never mutates on cancellation', async () => {
     const { event, absolutePath } = await scanLocalFixture();
-    showMessageBox.mockResolvedValueOnce({ response: 1 });
+    confirmInWindow.mockResolvedValueOnce(false);
     expect(await handlers.get('skillhub:uninstall')!(event, { absolutePath }))
       .toEqual({ success: false, errorCode: 'CANCELLED', message: '' });
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
-    expect(showMessageBox).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
-      defaultId: 1, cancelId: 1, detail: expect.stringContaining(absolutePath),
+    expect(confirmInWindow).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      confirmVariant: 'destructive', detail: expect.stringContaining(absolutePath),
     }));
   });
 
-  it.each(['owner', 'reload', 'source', 'project'])('revokes confirmation when %s changes while native dialog is open', async (change) => {
+  it.each(['owner', 'reload', 'source', 'project'])('revokes confirmation when %s changes while confirmation dialog is open', async (change) => {
     const { event, absolutePath } = await scanLocalFixture();
-    let approve!: (value: { response: number }) => void;
-    showMessageBox.mockImplementationOnce(() => new Promise((resolve) => { approve = resolve; }));
+    let approve!: (value: boolean) => void;
+    confirmInWindow.mockImplementationOnce(() => new Promise((resolve) => { approve = resolve; }));
     const pending = handlers.get('skillhub:uninstall')!(event, { absolutePath });
     const rejected = expect(pending).rejects.toThrow();
-    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(confirmInWindow).toHaveBeenCalledOnce());
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
     if (change === 'owner') getCurrentDataOwnerId.mockReturnValue('another-owner');
     if (change === 'project') getAllowedProjectRoots.mockResolvedValue([]);
@@ -1509,7 +1509,7 @@ describe('registerSkillhubIpc usage handlers', () => {
       fs.mkdirSync(absolutePath);
       fs.writeFileSync(path.join(absolutePath, 'SKILL.md'), 'replacement');
     }
-    approve({ response: 0 });
+    approve(true);
     await rejected;
     expect(installServiceMocks.uninstall).not.toHaveBeenCalled();
   });
@@ -1527,9 +1527,9 @@ describe('registerSkillhubIpc usage handlers', () => {
     try {
       const { event, absolutePath } = await scanLocalFixture();
       if (operation === 'uninstall') {
-        showMessageBox.mockImplementationOnce(async () => {
+        confirmInWindow.mockImplementationOnce(async () => {
           inode = replacementInode;
-          return { response: 0 };
+          return true;
         });
       } else {
         inode = replacementInode;
@@ -1543,15 +1543,15 @@ describe('registerSkillhubIpc usage handlers', () => {
     }
   });
 
-  it('does not queue repeated native uninstall dialogs from one renderer', async () => {
+  it('does not queue repeated uninstall confirmations from one renderer', async () => {
     const { event, absolutePath } = await scanLocalFixture();
-    let cancel!: (value: { response: number }) => void;
-    showMessageBox.mockImplementationOnce(() => new Promise((resolve) => { cancel = resolve; }));
+    let cancel!: (value: boolean) => void;
+    confirmInWindow.mockImplementationOnce(() => new Promise((resolve) => { cancel = resolve; }));
     const pending = handlers.get('skillhub:uninstall')!(event, { absolutePath });
-    await vi.waitFor(() => expect(showMessageBox).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(confirmInWindow).toHaveBeenCalledOnce());
     await expect(handlers.get('skillhub:uninstall')!(event, { absolutePath })).rejects.toThrow('PRECONDITION_FAILED');
-    expect(showMessageBox).toHaveBeenCalledOnce();
-    cancel({ response: 1 });
+    expect(confirmInWindow).toHaveBeenCalledOnce();
+    cancel(false);
     await pending;
   });
 

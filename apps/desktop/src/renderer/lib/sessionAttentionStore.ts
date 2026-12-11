@@ -6,11 +6,19 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { SESSION_ERROR_ATTENTION_TTL_MS } from '@cindy/maker-shared/session-activity';
 
-import { isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import {
+  formatRemoteError,
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+  withTransientRemoteRetry,
+} from '@cindy/maker-shared/device-link-contract';
 
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
+  acknowledgeRemoteSessionActivity,
   acknowledgeSharedTaskCompletion,
   getRemoteSessionActivity,
   subscribeRemoteSessionActivity,
@@ -62,8 +70,52 @@ export function useViewedSessionSource(sessionId: string | undefined): string | 
 
 const listeners = new Set<() => void>();
 const attentionMap = new Map<string, AttentionKind>();
+const errorAttentionExpiresAt = new Map<string, number>();
+const MAX_ERROR_EXPIRY_TIMER_MS = 2_147_483_647;
+let errorExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let idSnapshot: ReadonlySet<string> = new Set();
 let kindSnapshot: ReadonlyMap<string, AttentionKind> = new Map();
+
+function clearErrorExpiryTimer(): void {
+  if (errorExpiryTimer === null) return;
+  clearTimeout(errorExpiryTimer);
+  errorExpiryTimer = null;
+}
+
+function expireStaleErrorAttention(now: number = Date.now()): void {
+  clearErrorExpiryTimer();
+  const expired: string[] = [];
+  for (const [sessionId, expiresAt] of errorAttentionExpiresAt) {
+    if (expiresAt <= now) expired.push(sessionId);
+  }
+  for (const sessionId of expired) {
+    errorAttentionExpiresAt.delete(sessionId);
+    if (attentionMap.get(sessionId) === 'error') {
+      clearSessionAttention(sessionId, { intent: 'explicit' });
+    }
+  }
+  scheduleErrorExpiryTimer();
+}
+
+function scheduleErrorExpiryTimer(): void {
+  clearErrorExpiryTimer();
+  if (errorAttentionExpiresAt.size === 0) return;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const expiresAt of errorAttentionExpiresAt.values()) {
+    if (expiresAt < earliest) earliest = expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  const delay = Math.min(MAX_ERROR_EXPIRY_TIMER_MS, Math.max(0, earliest - Date.now()));
+  errorExpiryTimer = setTimeout(() => {
+    errorExpiryTimer = null;
+    expireStaleErrorAttention();
+  }, delay);
+}
+
+function dropErrorExpiry(sessionId: string): void {
+  if (!errorAttentionExpiresAt.delete(sessionId)) return;
+  scheduleErrorExpiryTimer();
+}
 
 function emit(): void {
   idSnapshot = new Set(attentionMap.keys());
@@ -115,6 +167,7 @@ const RECEIPT_CLASS_RANK: Record<RemoteReceiptClass, number> = {
 interface PendingRemoteReceipt {
   receiptClass: RemoteReceiptClass;
   releaseGen: number;
+  transportRetry?: { deviceId: string; era: number };
 }
 interface RemoteReceiptSyncGen {
   startedGen: number;
@@ -126,9 +179,15 @@ const remoteReceiptSyncGens = new Map<string, RemoteReceiptSyncGen>();
 
 const pendingActivitySigSeen = new Map<string, string>();
 const attentionEraBySession = new Map<string, number>();
-const inflightReceiptSessions = new Map<string, number>();
+const inflightReceiptSessions = new Map<string, {
+  deviceId: string;
+  era: number;
+  ownsSuppression: boolean;
+}>();
+const receiptFlushSeqByDevice = new Map<string, number>();
 
 const RECEIPT_SUPERSEDED = 'RECEIPT_SUPERSEDED';
+const RECEIPT_TARGET_UNINDEXED = Symbol('RECEIPT_TARGET_UNINDEXED');
 
 let remoteTerminalErrorProbe: ((sessionId: string) => boolean) | null = null;
 
@@ -143,7 +202,7 @@ function attentionEraOf(sessionId: string): number {
 function remoteActivitySigOf(sessionId: string, deviceId = getSessionDeviceId(sessionId)): string {
   const activity = getRemoteSessionActivity(sessionId, deviceId);
   if (!activity) return 'none';
-  return `${activity.phase}\u0000${activity.attention ? 1 : 0}\u0000${activity.compactDetail}`;
+  return `${activity.phase}\u0000${activity.attention ? 1 : 0}\u0000${activity.completionToken ?? ''}\u0000${activity.compactDetail}`;
 }
 
 function rebasePendingReceiptsOnNewAttention(
@@ -160,7 +219,9 @@ function rebasePendingReceiptsOnNewAttention(
     if (attention && sig !== prevSig) {
       attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
       const pending = pendingRemoteReceipts.get(sessionId);
-      if (pending && pending.receiptClass !== 'passive') {
+      if (pending?.transportRetry) {
+        pendingRemoteReceipts.delete(sessionId);
+      } else if (pending?.receiptClass === 'explicit-action') {
         pendingRemoteReceipts.set(sessionId, {
           receiptClass: 'passive',
           releaseGen: syncGenOf(sessionId).startedGen + 1,
@@ -214,10 +275,16 @@ export function setRemoteReceiptDisplayReady(sessionId: string, ready: boolean):
 function flushPendingRemoteReceipt(sessionId: string): void {
   const pending = pendingRemoteReceipts.get(sessionId);
   if (!pending) return;
-  if (getSessionDeviceId(sessionId) === undefined) return;
+  const deviceId = getSessionDeviceId(sessionId);
+  if (deviceId === undefined) return;
+  if (pending.transportRetry && remoteReceiptTargetState(sessionId, pending.transportRetry) === 'stale') {
+    pendingRemoteReceipts.delete(sessionId);
+    return;
+  }
+  if (pending.transportRetry && unresponsiveDevicesStore.has(deviceId)) return;
   const gen = syncGenOf(sessionId);
   if (pending.receiptClass === 'passive') {
-    if (!remoteReceiptReadySessionIds.has(sessionId)) return;
+    if (!pending.transportRetry && !remoteReceiptReadySessionIds.has(sessionId)) return;
     if (gen.completedGen < pending.releaseGen) return;
     const activity = getRemoteSessionActivity(sessionId, getSessionDeviceId(sessionId));
     const errorUnread = activity
@@ -229,6 +296,13 @@ function flushPendingRemoteReceipt(sessionId: string): void {
   sendRemoteReceipt(sessionId, pending.receiptClass);
 }
 
+function remoteReceiptTargetState(sessionId: string, target: { deviceId: string; era: number }): 'current' | 'unindexed' | 'stale' {
+  if (attentionEraOf(sessionId) !== target.era) return 'stale';
+  const deviceId = getSessionDeviceId(sessionId);
+  if (deviceId === undefined) return 'unindexed';
+  return deviceId === target.deviceId ? 'current' : 'stale';
+}
+
 function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass): void {
   const deviceId = getSessionDeviceId(sessionId);
   if (!deviceId) return;
@@ -238,46 +312,75 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   }
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
+  const owner = getDataOwnerGeneration();
+  const flushSeqBefore = receiptFlushSeqByDevice.get(deviceId) ?? 0;
+  const active = inflightReceiptSessions.get(sessionId);
+  if (active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
+    && !getRemoteSessionActivity(sessionId, deviceId)) return;
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
+  const settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
   const eraAtSend = attentionEraOf(sessionId);
-  inflightReceiptSessions.set(sessionId, (inflightReceiptSessions.get(sessionId) ?? 0) + 1);
-  if (!pendingActivitySigSeen.has(sessionId)) {
-    pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId));
-  }
-  const releaseInflight = (): void => {
-    const count = inflightReceiptSessions.get(sessionId) ?? 0;
-    if (count <= 1) inflightReceiptSessions.delete(sessionId);
-    else inflightReceiptSessions.set(sessionId, count - 1);
+  const attempt = { deviceId, era: eraAtSend, ownsSuppression: settleActivity !== undefined };
+  inflightReceiptSessions.set(sessionId, attempt);
+  pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId, deviceId));
+  const isCurrentAttempt = (): boolean => isDataOwnerGenerationCurrent(owner)
+    && inflightReceiptSessions.get(sessionId) === attempt;
+  const releaseInflight = (): boolean => {
+    if (!isCurrentAttempt()) return false;
+    inflightReceiptSessions.delete(sessionId);
+    return true;
   };
   void withTransientRemoteRetry(() => {
-    if (attentionEraOf(sessionId) !== eraAtSend) {
+    if (!isDataOwnerGenerationCurrent(owner)) {
+      throw new Error('OWNER_CHANGED');
+    }
+    const target = remoteReceiptTargetState(sessionId, attempt);
+    if (!isCurrentAttempt() || target === 'stale') {
       throw new Error(RECEIPT_SUPERSEDED);
     }
+    if (target === 'unindexed') throw RECEIPT_TARGET_UNINDEXED;
     return invoke(deviceId, 'notification:clear-session-attention', [sessionId, wireIntent]);
   }).then(
-    () => releaseInflight(),
+    () => {
+      if (!releaseInflight() || remoteReceiptTargetState(sessionId, attempt) === 'stale') return;
+      settleActivity?.(true);
+    },
     (err) => {
-      releaseInflight();
-      if (String(err).includes(RECEIPT_SUPERSEDED)) {
-        if (!pendingRemoteReceipts.has(sessionId)) {
-          pendingRemoteReceipts.set(sessionId, {
-            receiptClass: 'passive',
-            releaseGen: syncGenOf(sessionId).startedGen + 1,
-          });
-        }
+      if (!releaseInflight()) return;
+      if (remoteReceiptTargetState(sessionId, attempt) === 'stale' || String(err).includes(RECEIPT_SUPERSEDED)) return;
+      if (
+        err !== RECEIPT_TARGET_UNINDEXED &&
+        !isTransientRemoteError(err) &&
+        !isDeviceUnresponsiveRemoteError(err)
+      ) {
+        settleActivity?.(formatRemoteError(err).includes('CHANNEL_NOT_ALLOWED'));
         return;
       }
-      if (!isTransientRemoteError(err)) return;
       const prev = pendingRemoteReceipts.get(sessionId);
+      if (prev && !prev.transportRetry) return;
       pendingRemoteReceipts.set(sessionId, {
         receiptClass:
           prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]
             ? prev.receiptClass
             : receiptClass,
-        releaseGen: prev?.releaseGen ?? 0,
+        releaseGen: 0,
+        transportRetry: { deviceId, era: eraAtSend },
       });
+      if ((receiptFlushSeqByDevice.get(deviceId) ?? 0) !== flushSeqBefore && !unresponsiveDevicesStore.has(deviceId)) {
+        flushPendingRemoteReceipt(sessionId);
+      }
     },
   );
+}
+
+export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
+  if (!deviceId || unresponsiveDevicesStore.has(deviceId)) return;
+  receiptFlushSeqByDevice.set(deviceId, (receiptFlushSeqByDevice.get(deviceId) ?? 0) + 1);
+  for (const sessionId of [...pendingRemoteReceipts.keys()]) {
+    if (getSessionDeviceId(sessionId) === deviceId) {
+      flushPendingRemoteReceipt(sessionId);
+    }
+  }
 }
 
 export function clearSystemSessionAttention(
@@ -287,20 +390,29 @@ export function clearSystemSessionAttention(
   if (typeof window === 'undefined') return;
   const clear = window.electronAPI?.notificationClearSessionAttention;
   if (clear) void clear(sessionId, intent).catch(() => undefined);
+  const deviceId = getSessionDeviceId(sessionId);
+  const pending = pendingRemoteReceipts.get(sessionId);
   const knownRemote =
-    getSessionDeviceId(sessionId) !== undefined
+    deviceId !== undefined
+    || pending !== undefined
+    || inflightReceiptSessions.has(sessionId)
     || remoteReceiptReadySessionIds.has(sessionId)
     || remoteReceiptSyncGens.has(sessionId);
   if (!knownRemote) return;
   const receiptClass: RemoteReceiptClass = intent === 'explicit' ? 'explicit-action' : 'passive';
   const releaseGen = syncGenOf(sessionId).startedGen + 1;
-  const prev = pendingRemoteReceipts.get(sessionId);
+  const retryState = pending?.transportRetry && remoteReceiptTargetState(sessionId, pending.transportRetry);
+  if (intent === 'explicit' && deviceId === undefined) {
+    inflightReceiptSessions.delete(sessionId);
+  }
+  const prev = retryState === 'stale' || (retryState === 'unindexed' && intent === 'explicit') ? undefined : pending;
   pendingRemoteReceipts.set(sessionId, {
     receiptClass:
       prev && RECEIPT_CLASS_RANK[prev.receiptClass] > RECEIPT_CLASS_RANK[receiptClass]
         ? prev.receiptClass
         : receiptClass,
-    releaseGen: Math.max(prev?.releaseGen ?? 0, releaseGen),
+    releaseGen: prev?.transportRetry ? prev.releaseGen : Math.max(prev?.releaseGen ?? 0, releaseGen),
+    transportRetry: prev?.transportRetry,
   });
   if (!pendingActivitySigSeen.has(sessionId)) {
     pendingActivitySigSeen.set(sessionId, remoteActivitySigOf(sessionId));
@@ -377,7 +489,18 @@ export function hasSessionAttention(sessionId: string): boolean {
 type GroupReply = { clientId: string; content: string };
 const groupReplyAttention = new Map<string, GroupReply>();
 const readGroupReplies = new WeakSet<GroupReply>();
-subscribeDataOwnerGeneration(() => groupReplyAttention.clear());
+subscribeDataOwnerGeneration(() => {
+  groupReplyAttention.clear();
+  errorAttentionExpiresAt.clear();
+  clearErrorExpiryTimer();
+  pendingRemoteReceipts.clear();
+  remoteReceiptReadySessionIds.clear();
+  remoteReceiptSyncGens.clear();
+  attentionEraBySession.clear();
+  inflightReceiptSessions.clear();
+  pendingActivitySigSeen.clear();
+  receiptFlushSeqByDevice.clear();
+});
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
   readGroupReplies.add(source);
@@ -386,13 +509,36 @@ export function acknowledgeGroupReply(sessionId: string, source: GroupReply): vo
   }
 }
 
-export function addSessionAttention(sessionId: string, kind: AttentionKind = 'done', reply?: GroupReply): void {
+export function addSessionAttention(
+  sessionId: string,
+  kind: AttentionKind = 'done',
+  reply?: GroupReply,
+  options?: { occurredAtMs?: number; expires?: false },
+): void {
   if (reply && kind === 'done' && readGroupReplies.has(reply)) {
     if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
     return;
   }
   if (reply && kind === 'done' && !attentionMap.has(sessionId)) groupReplyAttention.set(sessionId, reply);
   else if (!reply || groupReplyAttention.get(sessionId) !== reply) groupReplyAttention.delete(sessionId);
+  if (kind !== 'error' || options?.expires === false) {
+    dropErrorExpiry(sessionId);
+  } else if (attentionMap.get(sessionId) !== 'error' || errorAttentionExpiresAt.has(sessionId)) {
+    const now = Date.now();
+    if (options?.occurredAtMs !== undefined && Number.isFinite(options.occurredAtMs)) {
+      const expiresAt = options.occurredAtMs + SESSION_ERROR_ATTENTION_TTL_MS;
+      if (expiresAt <= now) {
+        dropErrorExpiry(sessionId);
+        if (attentionMap.get(sessionId) === 'error') clearSessionAttention(sessionId, { intent: 'explicit' });
+        return;
+      }
+      errorAttentionExpiresAt.set(sessionId, expiresAt);
+      scheduleErrorExpiryTimer();
+    } else if (attentionMap.get(sessionId) !== 'error') {
+      errorAttentionExpiresAt.set(sessionId, now + SESSION_ERROR_ATTENTION_TTL_MS);
+      scheduleErrorExpiryTimer();
+    }
+  }
   if (attentionMap.get(sessionId) === kind) return;
   attentionMap.set(sessionId, kind);
   emit();
@@ -407,6 +553,7 @@ export function clearSessionAttention(
   const intent = options.intent ?? 'passive';
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return false;
   groupReplyAttention.delete(sessionId);
+  dropErrorExpiry(sessionId);
   const removed = attentionMap.delete(sessionId);
   if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
@@ -419,6 +566,7 @@ export function clearSessionAttention(
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return;
   groupReplyAttention.delete(sessionId);
+  dropErrorExpiry(sessionId);
   if (attentionMap.delete(sessionId)) emit();
   persistDoneState([sessionId]);
 }
@@ -443,10 +591,26 @@ const unsubscribeMainAttentionCleared = (() => {
   });
 })();
 
+const unsubscribeErrorExpiryWake = (() => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  const onWake = () => {
+    if (document.visibilityState === 'hidden') return;
+    if (errorAttentionExpiresAt.size > 0) expireStaleErrorAttention();
+  };
+  window.addEventListener('focus', onWake);
+  document.addEventListener('visibilitychange', onWake);
+  return () => {
+    window.removeEventListener('focus', onWake);
+    document.removeEventListener('visibilitychange', onWake);
+  };
+})();
+
 if (import.meta.hot) {
   import.meta.hot.accept(() => {});
   import.meta.hot.dispose(() => {
     unsubscribeMainAttentionCleared?.();
+    unsubscribeErrorExpiryWake?.();
+    clearErrorExpiryTimer();
   });
 }
 
@@ -456,14 +620,17 @@ export function clearSessionAttentionMany(
 ): number {
   const intent = options.intent ?? 'passive';
   let changed = 0;
+  let errorExpiryRemoved = false;
   const bridgeSessionIds: string[] = [];
   for (const sessionId of sessionIds) {
     if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;
     groupReplyAttention.delete(sessionId);
+    if (errorAttentionExpiresAt.delete(sessionId)) errorExpiryRemoved = true;
     const removed = attentionMap.delete(sessionId);
     if (removed) changed += 1;
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }
+  if (errorExpiryRemoved) scheduleErrorExpiryTimer();
   if (changed > 0) emit();
   if (bridgeSessionIds.length > 0) persistDoneState(bridgeSessionIds);
   for (const sessionId of bridgeSessionIds) clearSystemAttention(sessionId, intent);

@@ -1277,6 +1277,87 @@ describe("native plugin card deliberate actions", () => {
     expect(sendButton().disabled).toBe(true);
     expect(sendButton().style.opacity).toBe('0.45');
   });
+
+  it('keeps Send and Send now processing until the computer reports, then explains a slow or unconfirmed click', async () => {
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-page' } };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const key = '22345678-1234-1234-1234-123456789abc';
+    const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name }));
+    const sendId = `mail:send:${key}`;
+    const cancelId = `mail:cancel:${key}`;
+    const nowId = `mail:now:${key}`;
+    const baseMail = { accountId: 'a', draftId: 'd', key, from: 'a@example.test', fields, sendLabel: 'Send', fromLabel: 'From', attachments: [] };
+    const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text);
+    const draft = (pending: unknown) => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '1', form: fields, changeAction: `mail:change:${key}`, pending,
+        items: [{ id: sendId, label: 'Send', pendingLabel: 'Sending…', disabled: false, submit: true }],
+        mail: { ...baseMail, state: 'draft', status: 'Synced to Gmail' },
+      },
+    }));
+
+    await act(async () => draft(null));
+    await act(async () => button('Send')!.click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(button('Send')).toBeUndefined();
+    expect(button('Sending…')!.disabled).toBe(true);
+    expect(container.textContent).toContain('Synced to Gmail');
+    await act(async () => draft({ clickId: 'phonesend01', actionId: sendId, label: 'Sending…', phase: 'pending' }));
+    expect(button('Sending…')!.disabled).toBe(true);
+
+    const pendingSend = { deadline: Date.now() + 10000, label: 'Sending in {seconds}s', cancelLabel: 'Undo', sendNowLabel: 'Send now' };
+    const countdown = (pending: unknown) => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-smooth', callId: 'draft-smooth',
+      data: {
+        pluginId: 'google-gmail', revision: '2', form: fields, pending,
+        items: [
+          { id: cancelId, label: 'Undo', disabled: false },
+          { id: nowId, label: 'Send now', pendingLabel: 'Sending…', disabled: false },
+        ],
+        mail: { ...baseMail, state: 'sending', status: 'Sending in 10s', pendingSend },
+      },
+    }));
+    await act(async () => countdown(null));
+    expect(button('Send now')!.disabled).toBe(false);
+    await act(async () => button('Send now')!.click());
+    expect(button('Sending…')!.disabled).toBe(true);
+    expect(button('Undo')!.disabled).toBe(true);
+
+    await act(async () => countdown({ clickId: 'phonenow001', actionId: nowId, label: 'Sending…', phase: 'slow' }));
+    expect(button('Sending…')!.disabled).toBe(true);
+    expect(container.textContent).toContain('plugins.actionSlow');
+
+    await act(async () => countdown({ clickId: 'phonenow001', actionId: nowId, label: 'Sending…', phase: 'unconfirmed' }));
+    expect(button('Send now')!.disabled).toBe(false);
+    expect(button('Undo')!.disabled).toBe(false);
+    expect(container.textContent).toContain('plugins.actionUnconfirmed');
+    expect(container.textContent).not.toContain('plugins.actionSlow');
+  });
+
+  it('on a computer that does not report clicks keeps the earlier behavior: a plain button frees once delivered', async () => {
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') return { result: { pageId: 'legacy-page' } };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'legacy-click', callId: 'legacy-card',
+      data: { pluginId: 'cindy-github', revision: '1', items: [{ id: 'pr:publish', label: 'Publish', pendingLabel: 'Publishing…', disabled: false }] },
+    })));
+    await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Publish')!.click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect([...container.querySelectorAll('button')].find(b => b.textContent === 'Publish')!.disabled).toBe(false);
+  });
 });
 
 it('hides empty recipient add controls in sent mail but keeps existing addresses readable', async () => {
@@ -1406,4 +1487,94 @@ it.each([false, true])('opens a task link that matches the card title in app (st
   expect(Linking.openURL).not.toHaveBeenCalled();
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it.each(['slow', 'unconfirmed'] as const)('shows plugin notifications alongside %s status and clears them on revision change', async phase => {
+  vi.useFakeTimers();
+  const noticeText = '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作';
+  let polls = 0;
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') {
+      polls += 1;
+      return {
+        result: {
+          confirms: [],
+          notifications: polls === 1 ? [{ id: 'n1', text: noticeText }] : [],
+        },
+      };
+    }
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string, pending?: unknown) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, ...(pending ? { pending } : {}), items: [{ id: 'pr:publish', label: '发 PR', disabled: false, primary: true }] },
+  }));
+  await act(async () => render('1'));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click());
+  await act(async () => render('1', { clickId: 'noticeclick01', actionId: 'pr:publish', phase }));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(container.textContent).toContain(phase === 'slow' ? 'plugins.actionSlow' : 'plugins.actionUnconfirmed');
+  expect(container.textContent).toContain(noticeText);
+  await act(async () => render('2'));
+  expect(container.textContent).not.toContain(noticeText);
+});
+
+it.each(['revision', 'click', 'form submit'] as const)('preserves notice delivery when an in-flight poll overlaps a new %s', async change => {
+  vi.useFakeTimers();
+  let resolvePoll!: (reply: unknown) => void;
+  let finishEdit!: () => void;
+  const dispatch = vi.fn();
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') return new Promise(resolve => { resolvePoll = resolve; });
+    if (action.actionId === 'edit') return new Promise(resolve => { finishEdit = () => resolve({ effects: [] }); });
+    dispatch(action.actionId);
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, changeAction: 'edit', form: [{ name: 'body', label: '正文', value: '', multiline: true }],
+      items: [{ id: 'pr:publish', label: '发 PR', disabled: false }, { id: 'send', label: '发送', submit: true, disabled: false }] },
+  }));
+  const click = () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click();
+  await act(async () => render('1'));
+  await act(async () => click());
+  expect(resolvePoll).toBeDefined();
+  await act(async () => {
+    if (change === 'revision') render('2');
+    else if (change === 'click') click();
+    else {
+      const field = container.querySelector<HTMLTextAreaElement>('[aria-label="正文"]')!;
+      field.value = 'updated';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  if (change === 'form submit') {
+    expect(finishEdit).toBeDefined();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click());
+  }
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'first', text: 'First reply' }] } }));
+  expect(dispatch).toHaveBeenCalledTimes(change === 'click' ? 2 : 1);
+  if (change === 'revision') expect(container.textContent).toContain('First reply');
+  else expect(container.textContent).not.toContain('First reply');
+  if (change === 'form submit') {
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'queued', text: 'Previous reply' }] } }));
+    expect(container.textContent).not.toContain('Previous reply');
+    expect(dispatch).not.toHaveBeenCalledWith('send');
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => finishEdit());
+    expect(dispatch).not.toHaveBeenCalledWith('send');
+    await act(async () => resolvePoll({ result: { confirms: [], notifications: [] } }));
+    expect(dispatch).toHaveBeenCalledWith('send');
+  }
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => resolvePoll({ result: { confirms: [], notifications: [{ id: 'new', text: 'New notice' }] } }));
+  expect(container.textContent).toContain('New notice');
 });

@@ -178,6 +178,10 @@ const NO_GROUPS: Result<'useLocalProviderGroupsState'> = {
   failed: false,
   loading: false,
 };
+const NO_SHARED_TASK_CATALOGUES: Result<'useSharedTaskCatalogues'> = {
+  taskShareProviderCatalogues: new Map(),
+  taskEngineShareCatalogues: new Map(),
+};
 const NO_TASKS: Result<'useProviderTasksInUse'> = {
   rows: [],
   summary: {
@@ -432,6 +436,7 @@ const remoteHooks: ProvidersPageHooks = {
   usePluginEngines: () => NO_ENGINES,
   usePluginEnginesSettled: () => true,
   useProviderTasksInUse: () => NO_TASKS,
+  useSharedTaskCatalogues: () => NO_SHARED_TASK_CATALOGUES,
   useRemoteControlEnabled: () => true,
   useCodexRateLimits: useRemoteCodexRateLimits,
   useCodexRateLimitReset: useRemoteCodexRateLimitReset,

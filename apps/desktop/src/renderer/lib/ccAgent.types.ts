@@ -97,6 +97,7 @@ export interface CcMeta {
   taskMove?: TaskMoveDividerMeta;
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   assistantPhase?: string;
   pluginProgressInputId?: string;
   agentMessageId?: string;
@@ -197,6 +198,7 @@ export interface CcMeta {
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   botStarterOptions?: string[];
+  botOpening?: { botId: string; invitationId: string; text: string };
   botDirectMessage?: import('../../shared/botDirectMessage').BotDirectMessageMeta;
 
   botGroup?: {
@@ -240,6 +242,7 @@ export interface Session {
   model: string;
   effort: Effort;
   permissionMode: PermissionMode;
+  localAppToolPolicy?: import('../../shared/localAgent').LocalAppToolPolicy | null;
   providerId?: string | null;
   sdkSessionId: string | null;
   totalTokenUsage: number;
@@ -333,7 +336,7 @@ export interface SessionRuntimeProfileProjection {
 export interface SessionRuntimePendingProjection {
   generation: number;
   source: 'agent' | 'fallback';
-  profile: SessionRuntimeProfileProjection;
+  profile: SessionRuntimeProfileProjection & { agentDeviceId?: string | null };
 }
 
 export type MessageRole =

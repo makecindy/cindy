@@ -405,4 +405,50 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toContain('5d 72% left');
     expect(trigger.textContent).not.toContain('0%');
   });
+
+  it('does not show a lone legacy Claude pool window on a Gemini Antigravity session chip', async () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-lone-legacy');
+    const claudeOnlySnapshot = {
+      updatedAt: now,
+      windows: [
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10_080, remainingPercent: 0, resetsAt: now + 5 * 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => claudeOnlySnapshot) } });
+    const i18n = await makeI18n('en');
+
+    const geminiView = render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="cindy-antigravity-acp:agy"
+          name="Google Gemini"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('task-usage-trigger')).toBeNull();
+    geminiView.unmount();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="cindy-antigravity-acp:agy"
+          name="Google Gemini"
+          deviceId={null}
+          modelId="claude-opus-4-7"
+          modelName="Claude Opus 4.7"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('0%');
+  });
 });

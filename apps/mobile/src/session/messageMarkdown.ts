@@ -1,6 +1,7 @@
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import { isCarouselFenceLanguage, splitCarouselSlides } from '@cindy/maker-shared/markdown-carousel';
+import { isSvgFenceLanguage } from '@cindy/maker-shared/svg-to-rich-vector';
 import {
   BARE_HTTP_URL_RE_SOURCE,
   clipBareHttpAutolinkText,
@@ -49,6 +50,7 @@ export type MobileMarkdownBlock =
   | { type: 'list_item'; key: string; srcLine?: number; ordered: boolean; marker: string; depth?: number; checked?: boolean; inlines: MobileMarkdownInline[] }
   | { type: 'table'; key: string; srcLine?: number; header: MobileMarkdownInline[][]; rows: MobileMarkdownTableRow[] }
   | { type: 'mermaid'; key: string; srcLine?: number; text: string }
+  | { type: 'svg'; key: string; srcLine?: number; language?: string; text: string }
   | { type: 'math'; key: string; srcLine?: number; text: string }
   | { type: 'carousel'; key: string; srcLine?: number; slides: MobileMarkdownBlock[][]; raw: string }
   | { type: 'code'; key: string; srcLine?: number; language?: string; text: string };
@@ -224,7 +226,7 @@ export function parseMobileMarkdownDocument(
     endLineExclusive: number,
   ): void => {
     if (block.type !== 'list_item' && listIndents.length) {
-      const contextEnd = block.type === 'code' || block.type === 'mermaid' || block.type === 'math' || block.type === 'carousel'
+      const contextEnd = block.type === 'code' || block.type === 'mermaid' || block.type === 'svg' || block.type === 'math' || block.type === 'carousel'
         ? startLine + 1
         : endLineExclusive;
       let indent = Infinity;
@@ -686,6 +688,7 @@ export function collectMobileMarkdownImages(
           block.slides.forEach(visitBlocks);
           break;
         case 'mermaid':
+        case 'svg':
         case 'math':
         case 'code':
           break;
@@ -1068,6 +1071,15 @@ function buildCodeBlock(
       text,
     };
   }
+  if (closed && isSvgFenceLanguage(normalized.language)) {
+    return {
+      type: 'svg',
+      key: `svg:${code.start + lineOffset}:${blockIndex}`,
+      ...(withSrc ? { srcLine: code.start + lineOffset } : {}),
+      language: normalized.language,
+      text,
+    };
+  }
   if (closed && !insideCarousel && isCarouselFenceLanguage(normalized.language)) {
     const slideSources = splitCarouselSlides(text);
     if (slideSources.length > 0) {
@@ -1094,6 +1106,16 @@ function buildCodeBlock(
     language: normalized.language,
     text,
   };
+}
+
+export function svgFenceBlocksAsCode(blocks: MobileMarkdownBlock[]): MobileMarkdownBlock[] {
+  if (!blocks.some(block => block.type === 'svg' || block.type === 'carousel')) return blocks;
+  return blocks.map((block): MobileMarkdownBlock => {
+    if (block.type === 'carousel') return { ...block, slides: block.slides.map(svgFenceBlocksAsCode) };
+    if (block.type !== 'svg') return block;
+    const { language, key, ...rest } = block;
+    return { ...rest, type: 'code', key: key.replace(/^svg:/, 'code:'), language, text: block.text };
+  });
 }
 
 function normalizeCodeFencePayload(code: CodeFenceState): { language?: string; lines: string[] } {

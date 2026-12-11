@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => ({
   registeredDeviceIds: null as ReadonlySet<string> | null,
   directoryAuthoritative: false,
   ownerGeneration: 1,
+  demotedBotIds: [] as string[],
 }));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
@@ -85,10 +86,19 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ modelId, onModelChange }: { modelId: string; onModelChange?: (id: string) => void }) => (
-    <button type="button" data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
-      {modelId || 'default-model'}
-    </button>
+  ModelSelector: ({ modelId, deviceId, onModelChange, onUnifiedSelect }: Pick<
+    React.ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelector>,
+    'modelId' | 'deviceId' | 'onModelChange' | 'onUnifiedSelect'
+  >) => (
+    <>
+      <button type="button" onClick={() => onUnifiedSelect?.({
+        engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
+        favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
+      })}>Select remote model</button>
+      <button type="button" data-device={deviceId} data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
+        {modelId || 'default-model'}
+      </button>
+    </>
   ),
 }));
 vi.mock('@/hooks/useModelPickerAgents', () => ({
@@ -107,7 +117,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
 }));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: [] as string[] }) }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: mocks.demotedBotIds, selfDeviceId: 'win-a', actors: [] }) }));
 vi.mock('../BotsHomeView', () => ({
   BotSettings: ({ bot, initialPage }: { bot: { id: string; name: string }; initialPage?: string }) => (
     <div data-testid="bot-settings" data-bot-id={bot.id} data-initial-page={initialPage}>{bot.name}</div>
@@ -123,6 +133,8 @@ vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
+  isDataOwnerPushCurrent: () => true,
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
 }));
@@ -493,6 +505,7 @@ beforeEach(() => {
   vi.clearAllMocks(); mocks.manage.mockResolvedValue({ ok: true }); mocks.ownedBots.mockResolvedValue({ ok: true, bots: [] });
   mocks.confirm.mockResolvedValue(true);
   mocks.ownerGeneration = 1;
+  mocks.demotedBotIds = [];
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
@@ -520,14 +533,14 @@ function renderGroupEntry(groupValue: BotGroupSummary, page: string) {
   ], { initialEntries: [`/bots/groups/room?groupSettings=1&groupSettingsPage=${encodeURIComponent(page)}`] })} />);
 }
 
-it('guides a sole owner to archive and removes that group from the pinned list', async () => {
+it('offers sole owner direct leave-and-dissolve and removes pinned group on archive', async () => {
   expect(writePinnedBotGroups('owner', { room: 10, other: 20 })).toBe(true);
-  const alone = group();
+  const alone = { ...group(), supportsDissolve: true };
   alone.members = [{ ...alone.members[0]!, role: 'owner' }];
   const view = renderAt(alone);
-  expect(queryRow(LEAVE)).toBeNull();
+  expect(screen.queryByRole('button', { name: LEAVE })).toBeNull();
   expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
-  expect(screen.getByText(key('soleOwnerHint'))).toBeTruthy();
+  expect(row('bots.groupChat.lifecycle.leaveAndDissolve')).toBeTruthy();
   fireEvent.click(row(key('manage')));
   fireEvent.click(row(key('archive')));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room',
@@ -720,11 +733,37 @@ it.each([
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: expect.objectContaining({ type: 'update', assistant: !enabled, expectedRevision: 1 }) }));
 });
 
-it('does not offer leaving when this account owns every group owner, including its companion', () => {
-  renderAt(group(true));
-  expect(queryRow(LEAVE)).toBeNull();
-  expect(screen.getByText(key('leaveBlocked'))).toBeTruthy();
+it('offers sole human owner one-step leave-and-dissolve even when their own companions are present', async () => {
+  renderAt({ ...group(true), supportsDissolve: true });
+  expect(screen.queryByRole('button', { name: LEAVE })).toBeNull();
+  expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
+  fireEvent.click(row('bots.groupChat.lifecycle.leaveAndDissolve'));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'dissolve', expectedRevision: 1 } }));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: 'bots.groupChat.lifecycle.leaveAndDissolveNote', confirmVariant: 'destructive' }));
   expect(row(key('manage'))).toBeTruthy();
+});
+
+it('lets an owner with other human members transfer ownership and leave in one dialog step, defaulting to admin', async () => {
+  const peerMember = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Early Member', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
+  const peerAdmin = { actorId: 'u2', botId: 'u2', actorKind: 'human' as const, name: 'Group Admin', avatar: '', avatarColor: 'green', status: 'active' as const, isOwned: false, role: 'admin' as const };
+  renderAt({
+    ...group(true),
+    supportsDissolve: true,
+    members: [...group(true).members, peerMember, peerAdmin],
+  });
+  fireEvent.click(row(LEAVE));
+  const adminRadio = await screen.findByTestId('chat-group-transfer-candidate-u2');
+  const memberRadio = screen.getByTestId('chat-group-transfer-candidate-u1');
+  expect(adminRadio.getAttribute('aria-checked')).toBe('true');
+  expect(memberRadio.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(memberRadio);
+  expect(memberRadio.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(screen.getByTestId('chat-group-transfer-leave-confirm'));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room',
+    action: { type: 'member', actorId: 'me', action: 'leave', transferToActorId: 'u1' },
+  }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
 });
 
 it('uses the existing member leave action without changing the group archive state', async () => {
@@ -753,17 +792,19 @@ it('keeps the group visible and reports a server rejection of leaving', async ()
   expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
-it('confirms irreversible dissolution separately from archive and refreshes after success', async () => {
-  renderAt({ ...group(true), supportsDissolve: true, supportsListRemoval: true }, 'manage');
+it('confirms irreversible dissolution directly from main settings and refreshes after success', async () => {
+  const peer = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Peer', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
+  renderAt({ ...group(true), supportsDissolve: true, supportsListRemoval: true, members: [...group(true).members, peer] });
   fireEvent.click(row('bots.groupChat.lifecycle.dissolve'));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'dissolve', expectedRevision: 1 } }));
   expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: 'bots.groupChat.lifecycle.dissolveNote', confirmVariant: 'destructive' }));
 });
 it('disables unsupported lifecycle actions and terminal edits without offering unarchive', async () => {
-  const view = renderAt(group(true), 'manage');
+  const peer = { actorId: 'u1', botId: 'u1', actorKind: 'human' as const, name: 'Peer', avatar: '', avatarColor: 'blue', status: 'active' as const, isOwned: false, role: 'member' as const };
+  const settled = renderAt({ ...group(true), members: [...group(true).members, peer] });
   expect((row('bots.groupChat.lifecycle.dissolve') as HTMLButtonElement).disabled).toBe(true);
-  view.unmount();
-  const settled = renderAt(group(true));
+  expect(queryRow('bots.groupChat.lifecycle.hide')).toBeNull();
+  settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: false });
   expect((row('bots.groupChat.lifecycle.hide') as HTMLButtonElement).disabled).toBe(true);
   settled.update({ ...group(true), archived: true, dissolvedAt: '2026-10-15', supportsListRemoval: true });
   expect(queryRow(key('manage'))).toBeNull();
@@ -773,7 +814,7 @@ it('disables unsupported lifecycle actions and terminal edits without offering u
 });
 it('does not refresh or remove the list on failed personal removal', async () => {
   mocks.manage.mockResolvedValue({ ok: false, errorCode: 'REVISION_CONFLICT' });
-  renderAt({ ...group(), supportsListRemoval: true });
+  renderAt({ ...group(), archived: true, supportsListRemoval: true });
   fireEvent.click(row('bots.groupChat.lifecycle.hide'));
   await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
   expect(mocks.refresh).not.toHaveBeenCalled();
@@ -881,6 +922,31 @@ it('supports left-click and right-click @-mention in the Members tab without add
   const mentionItem = await screen.findByRole('menuitem', { name: 'bots.groupChat.mention.memberAction:Lin' });
   fireEvent.click(mentionItem);
   expect(onMention).toHaveBeenCalledTimes(2);
+});
+
+it('reads the saved remote model from its own catalog and follows the profile again on reset', async () => {
+  renderAt(group(true), 'companion:bot');
+  await screen.findByTestId('chat-group-bot-controls');
+  await waitFor(() => expect(mocks.groupBotSettingsGet).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('button', { name: 'Select remote model' }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: 'room', botId: 'bot', patch: { modelRoute: expect.objectContaining({
+      model: 'remote-opus', providerId: 'remote-sub', agentDeviceId: 'linux',
+    }) },
+  }));
+  expect(screen.getByTestId('mock-model-selector').getAttribute('data-device')).toBe('linux');
+  fireEvent.click(screen.getByRole('button', { name: key('botControls.model.resetToBot') }));
+  await waitFor(() => expect(screen.getByTestId('mock-model-selector').hasAttribute('data-device')).toBe(false));
+});
+
+it.each(['group-home', 'demoted-copy'])('keeps local-only override controls off a remote companion: %s', async source => {
+  const data = group(true);
+  if (source === 'group-home') data.members[1]!.homeDeviceId = 'win-b';
+  else mocks.demotedBotIds = ['bot'];
+  renderAt(data, 'companion:bot');
+  expect(await screen.findByText(key('removeOwn'))).toBeTruthy();
+  expect(screen.queryByTestId('chat-group-bot-controls')).toBeNull();
+  expect(mocks.groupBotSettingsGet).not.toHaveBeenCalled();
 });
 
 it('renders full per-group companion controls and persists prompt, read-only project tier, and guest resume', async () => {

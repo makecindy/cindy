@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../../shared/ipc-errors';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -167,6 +169,21 @@ afterEach(() => {
 });
 
 describe('RightSidebar topic tabs (group & companion DM)', () => {
+  it('explains an unavailable topic in a detached sidebar without offering retry', async () => {
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    const ensure = vi.fn().mockRejectedValue(createIpcError('UNSUPPORTED_CAPABILITY', 'open topic'));
+    Object.assign(window.electronAPI.localDb, { bots: { dmThread: { ensure } } });
+    render(<DmThreadTabBody
+      state={{ botId: 'companion', rootSessionId: 'dm', rootClientId: 'root' }}
+      ctx={{ sessionId: 'dm', tabId: 'topic-tab', workdir: '', remoteHostId: null,
+        patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
+    />);
+    await screen.findByText('bots.dmThread.clientUnavailable');
+    expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+    expect(ensure).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the companion topic reply box in a detached sidebar window', () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
@@ -236,7 +253,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       <GroupThreadTabBody state={{ groupId, rootId: 'alpha' }} ctx={{ ...ctx, tabId: 'alpha' }} />
       <GroupThreadTabBody state={{ groupId, rootId: 'bravo' }} ctx={{ ...ctx, tabId: 'bravo' }} />
       <GroupThreadTabBody active={false} state={{ groupId, rootId: 'charlie' }} ctx={{ ...ctx, tabId: 'charlie' }} />
-    </>);
+    </>, { wrapper: ConfirmDialogProvider });
     expect(getBotGroup).toHaveBeenCalledTimes(1);
     expect(onBotGroupChanged).toHaveBeenCalledTimes(1);
     const notify = onBotGroupChanged.mock.calls[0]![0];
@@ -534,6 +551,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
           setCloseInterceptor: () => () => {},
         }}
       />,
+      { wrapper: ConfirmDialogProvider },
     );
 
     await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));
