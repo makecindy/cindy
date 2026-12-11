@@ -1425,6 +1425,7 @@ import {
 } from './appearance-settings-ipc.js';
 import { applyDockIcon } from './app-icon.js';
 import { admitBillingMainWindowFrame } from './billing/admission.js';
+import { registerOrcaSavedTeamsIpc } from './maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { openHostBillingPortal, registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
@@ -7738,6 +7739,16 @@ const registerIpcHandlers = () => {
         refreshXdGatewayModels,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
         onProviderModelAutoRefreshConfigured: markMakerProviderRefreshConfigured,
+      });
+      registerOrcaSavedTeamsIpc(ipcMain, {
+        profileDir: app.getPath('userData'),
+        canImport: !app.isPackaged && Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL),
+        assertTrustedMainWindow: admitBillingMainWindowFrame(() => mainWindowRef),
+        notify: (channel, revision, owner) => {
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(window)) window.webContents.send(channel, revision, owner);
+          }
+        },
       });
       registerMakerTitleIpc({ isSessionTurnPendingCompletion });
       registerWorkingStatusIpc();

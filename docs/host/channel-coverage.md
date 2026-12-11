@@ -1146,6 +1146,8 @@
 | `maker:navigate-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:open-session-in-new-window` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:open-session-in-new-window-if-dropped-outside` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
+| `maker:orca-saved-teams:apply` | invoke | contract | — | 0 | `maker-ipc/orcaSavedTeamsIpc.desktop.ts` 等 2 个文件 |
+| `maker:orca-saved-teams:get` | invoke | contract | — | 0 | `maker-ipc/orcaSavedTeamsIpc.desktop.ts` 等 2 个文件 |
 | `maker:orca:execution-devices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:orca:remote-worker:archive` | invoke | C-设备互联（两半已接通）（控制设备经设备互联向成员设备归档 Worker；Host receiver 由 createHostRemoteWorker 装配，本机窗口不按此名称调用。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts:293、apps/host/src/agent/orca-remote-worker.ts:40、apps/host/src/device-link.ts:1191、apps/host/src/main.ts:5633。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:bridge` | invoke | C-设备互联（两半已接通）（编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。） | — | 0 | `maker-ipc/register.ts` |
