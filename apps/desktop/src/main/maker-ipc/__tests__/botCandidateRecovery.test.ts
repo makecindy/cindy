@@ -529,6 +529,7 @@ describe('model group failure handling', () => {
     ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
     ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
     ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
+    ['a verified Codex SSE server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'transient'],
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
     ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
     ['a stalled Codex reconnect', { reason: 'codex_reconnect_stalled' }, 'transient'],
@@ -698,9 +699,10 @@ describe('model group failure handling', () => {
   });
 
   it.each([
-    ['an unclassified provider error', { message: 'weird upstream boom' }],
-    ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }],
-  ] as const)('retries twice and then switches on %s', async (_name, signals) => {
+    ['an unclassified provider error', { message: 'weird upstream boom' }, 'failed'],
+    ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }, 'failed'],
+    ['a verified upstream server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'overload'],
+  ] as const)('retries twice and then switches on %s', async (_name, signals, expectedCause) => {
     const h = groupHarness('enabled', false);
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 }, recovery: { retrySameSource: true } });
@@ -711,8 +713,26 @@ describe('model group failure handling', () => {
     expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, progress: { recoveryAction: 'switch-source' }, recovery: { retrySameSource: false } });
     expect(h.delays).toEqual([3000, 6000, 0]);
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
-      agentSwitch: { from: 'Model · A', to: 'Model · B', cause: 'failed' },
+      agentSwitch: { from: 'Model · A', to: 'Model · B', cause: expectedCause },
     }]);
+  });
+
+  it('recognizes upstream-server-error for companion bot fallback and bounds disabled-group consecutive retries to 2', async () => {
+    const signals = { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' };
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    const h = groupHarness('disabled', true);
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: false,
+      progress: { attempt: 1, maxAttempts: 2 },
+      recovery: { retrySameSource: true },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: false,
+      progress: { attempt: 2, maxAttempts: 2 },
+      recovery: { retrySameSource: true },
+    });
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.resume).toHaveBeenCalledTimes(2);
   });
 
   it('retries a translator-enriched 429 twice on the same source before switching with cause overload', async () => {
