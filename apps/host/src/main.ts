@@ -40,7 +40,8 @@ import { createRosterChanged } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
-import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
+import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
+import { resolveSessionDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
@@ -226,7 +227,7 @@ import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAp
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
-import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError, refreshHostSession } from './auth/refresh.mjs';
+import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError } from './auth/refresh.mjs';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
 import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
 import { createHostMemoryReceipts } from './agent/memory-receipts.js';
@@ -327,7 +328,7 @@ import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desk
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import { createRequire } from 'node:module';
 import { createModelMarketEndpointReader, readAuthEndpoints } from './auth/endpoints.mjs';
-import { assertHostSessionRegion, HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
+import { HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
 import { logoutHostSession } from './auth/logout.mjs';
 import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
@@ -806,56 +807,27 @@ async function resolveAccountUser(
   expectedOwner: string | null = runtime.owner,
   epoch = authRefreshEpoch,
 ): Promise<HostAccountRead | null> {
-  const isStaleEpoch = () => authClosed || epoch !== authRefreshEpoch;
-  let sequence = 0;
-  const onProfileDispatch = () => {
-    if (isStaleEpoch()) throw new Error('Active account changed before reading its profile');
-    sequence = hostProfile.dispatchProjection();
-  };
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoints = readAuthEndpoints(realm);
-  const store = await createCredentialStore({
-    userDataDir: resolveHostDataDir(),
-    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
+  return readHostAccountUser({
+    realm, epoch, baseUrl: endpoints.authApiBaseUrl, expectedOwner, profile: resolveHostDataDir, packageRegion: hostPackageRegion,
+    stale: () => authClosed || epoch !== authRefreshEpoch,
+    dispatchProfile: () => hostProfile.dispatchProjection(),
+    clearAccount: () => { account = { authenticated: false, realm: null }; },
+    mismatch: () => new HostAccountMismatchError(),
+    setToken(token) {
+      currentSessionToken = token;
+      if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) {
+        const base = endpoints.modelAccessApiBaseUrl;
+        confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
+      }
+    },
+    setDevice(id, canRegister) {
+      currentDeviceId = id;
+      remoteIdentityReady = canRegister();
+    },
+    fetch: hostAuthFetch,
   });
-  const { machineIdSync } = createRequire(import.meta.url)('node-machine-id');
-  const verifiedDeviceId = resolveSessionDevice(store.read(AUTH_SESSION_KEY), () => resolveRuntimeDeviceId(machineIdSync, '', resolveHostDataDir()));
-  const client = new CindyAuthClient({
-    baseUrl: endpoints.authApiBaseUrl,
-    region: realm,
-    deviceId: verifiedDeviceId,
-    clientType: 'desktop',
-    fetch: (input, init) => hostAuthFetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),
-  });
-  const { sessionToken } = await refreshHostSession({
-    store,
-    refresh: (token) => client.refresh(token),
-    withVaultLock: hostAccountVaultLock(resolveHostDataDir()),
-    buildRegion: hostPackageRegion(),
-  });
-  if (isStaleEpoch()) return null;
-  const me = await client.getMe(sessionToken);
-  if (isStaleEpoch()) return null;
-  const membership = me?.membership;
-  if (!membership || typeof membership.id !== 'string' || !membership.id) return null;
-  try {
-    assertHostSessionRegion({ packageRegion: hostPackageRegion(), sessionRealm: realm, membershipKind: membership.kind });
-  } catch (error) {
-    if (isStaleEpoch()) return null;
-    account = { authenticated: false, realm: null };
-    throw error;
-  }
-  if (expectedOwner && expectedOwner !== membership.id) throw new HostAccountMismatchError();
-  if (isStaleEpoch()) return null;
-  currentSessionToken = sessionToken;
-  if (process.platform==='linux' && endpoints.modelAccessApiBaseUrl) {
-    const base=endpoints.modelAccessApiBaseUrl;
-    confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
-  }
-  currentDeviceId = verifiedDeviceId;
-  remoteIdentityReady = canRegisterHostDevice(store.read(AUTH_SESSION_KEY), () => resolveRuntimeDeviceId(machineIdSync, '', resolveHostDataDir()));
-  return { ...mapMembershipToAuthUser(membership, me.passportId), orgSlug: decodeAccessTokenOrgSlug(sessionToken),
-    authEpoch: epoch, sequence };
 }
 
 function adoptAuthenticatedAccount(
@@ -3145,8 +3117,8 @@ const hostSessionStop = createHostSessionStop({
     const cleanupFileConfirmation = fileConfirmation.captureCleanupForSession(id, 'session_aborted');
     const cleanupSetup = plugins?.authorization.bridge.captureCleanupForSession(id, 'session_aborted');
     return () => {
-      if (!detach()) return;
       detachOrca?.();
+      if (!detach()) return;
       cleanupFileConfirmation();
       cleanupSetup?.();
     };
@@ -3307,6 +3279,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext({
+  memberOrca: () => orca,
   groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,

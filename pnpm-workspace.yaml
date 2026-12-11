@@ -17,7 +17,7 @@ supportedArchitectures:
     - glibc
 overrides:
   "@electron/rebuild": ^4.0.3
-  protobufjs: 7.6.5
+  protobufjs: 7.6.6
   tar: ^7.5.24
   brace-expansion@^1.0.0: ^1.1.22
   brace-expansion@^2.0.0: ^2.1.8
@@ -45,6 +45,16 @@ overrides:
   exceljs>uuid: ^11.1.1
   vite@^6.0.0: ^6.4.4
   vite@^8.0.0: ^8.2.4
+  "@hono/node-server": ^2.1.11
+  qs@^6.0.0: ^6.16.1
+  compression@^1.0.0: ^1.8.2
+  prosemirror-model@^1.0.0: ^1.25.13
+  prosemirror-view@^1.0.0: ~1.42.3
+  source-map-js@^1.0.0: ^1.2.2
+  unzipper@^0.10.0: ^0.12.4
+  hono@^4.0.0: ^4.13.16
+  baseline-browser-mapping@^2.0.0: ^2.11.0
+  postcss-selector-parser@^6.0.0: ^6.1.5
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch

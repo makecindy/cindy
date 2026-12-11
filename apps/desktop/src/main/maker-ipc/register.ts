@@ -108,6 +108,9 @@ import {
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
+import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
+import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession, orcaTeamRosterNotes } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
@@ -10104,18 +10107,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function markOrcaRoleIfNeeded(
     sessionId: string,
     orcaRole: CreateOpts['orcaRole'],
+    memberAccessOverride?: () => void,
+    memberFenceOverride?: MemberFence,
   ): Promise<void> {
     if (orcaRole !== 'lead' && orcaRole !== 'worker') return;
     const owner = getCurrentDbClientSnapshot();
-    const assertCurrent = () => {
-      assertSessionCreationCurrent();
-      if (!owner || getCurrentDbClientSnapshot() !== owner) {
-        throw new Error('[REMOTE_AGENT_EXPIRED] The task owner has changed.');
-      }
-    };
+    const { assertCurrent, persistIfMember } = createEmbeddedMemberRoleWriter(
+      owner, assertSessionCreationCurrent,
+      { memberAccess: memberAccessOverride, memberFence: memberFenceOverride },
+    );
     assertCurrent();
     await assertReviewSettingsUnlocked(sessionId);
     assertCurrent();
+    const memberPersist = persistIfMember(sessionId, orcaRole, {
+      onWorkerCommitted: markKnownOrcaWorkerSession,
+      onWorkerNotificationRefresh: () => getAgentIslandService()?.handleNotificationMuteChanged(),
+      onRoleChanged: (id, role, leadSessionId, ownerScope) => {
+        broadcastSessionPatched(id, { orcaRole: role }, ownerScope);
+        broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, ownerScope);
+      },
+    });
+    if (memberPersist) return await memberPersist;
     if (orcaRole === 'worker') {
       markKnownOrcaWorkerSession(sessionId);
       try {
@@ -11316,6 +11328,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     assertCurrent?: () => Promise<void>,
     isCancelled?: () => boolean,
+    assertStartup?: () => void,
+    memberFence?: MemberFence,
   ): Promise<boolean> {
     const live = maker.getSession(target.sessionId);
     if (live) return false;
@@ -11362,8 +11376,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await ensureRemoteReadyForSessionStart({ createOpts: opts });
     await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());
     await assertCurrent?.();
+    assertStartup?.();
     if (isCancelled?.()) return false;
-    const { session: resumedSession } = await bootstrapSession(opts);
+    const { session: resumedSession } = await bootstrapSession(opts, assertStartup);
     const closeResumedSession = async (reason: string) => {
       await maker.closeSession(resumedSession.id).catch((err) => {
         log.warn('orcaWorkerResume: close resumed session failed', {
@@ -11383,7 +11398,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await closeResumedSession('resume-invalid-after-bootstrap');
       return false;
     }
-    await markOrcaRoleIfNeeded(resumedSession.id, 'worker');
+    try {
+      if (assertStartup) {
+        await markOrcaRoleIfNeeded(resumedSession.id, 'worker', assertStartup, memberFence);
+      } else {
+        await markOrcaRoleIfNeeded(resumedSession.id, 'worker');
+      }
+    } catch (err) {
+      if (assertStartup) await closeResumedSession('mark-orca-role-failed');
+      throw err;
+    }
     return true;
   }
 
@@ -11414,11 +11438,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       isCancelled,
       assertCurrent,
+      assertStartup,
+      memberFence,
     ) => {
       const didResume = await resumeOrcaWorkerSessionIfMissing(
         target,
         assertCurrent,
         isCancelled,
+        assertStartup,
+        memberFence,
       );
       if (didResume) {
         log.info('orcaWorkerResume: resumed idle worker (session only, no status change)', {
@@ -18790,6 +18818,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return session;
     },
     getTeamByWorkerSession,
+    readRemoteContext: (owner, id, directory) => {
+      const caller = getDeviceLinkInvokeContext();
+      const check = () => {
+        if (getCurrentDbClientSnapshot() !== owner || !caller?.assertOrcaMemberAccess)
+          throwIpcError('PERMISSION_DENIED', 'Project owner changed');
+        caller.assertOrcaMemberAccess();
+      };
+      return createMemberProjectReader(app.getPath('userData'), owner)(id, directory, true, check, undefined, caller?.prepareMemberReply);
+    },
     readContext: (lead, remote) => readWorkerProjectContext(lead, undefined, remote),
     probe: probeWorkerProject,
     remember: rememberWorkerProject,
@@ -18854,15 +18891,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sendToWorker: (params, assertCurrent) => orcaTeamService.sendToWorker(params, assertCurrent),
     listWorkersByLead,
     setWorkerFocus,
-    resumeFocusedWorker: target => orcaWorkerResumeScheduler.requestInBackground(target, err => {
+    resumeFocusedWorker: (target, assertAccess) => orcaWorkerResumeScheduler.requestInBackground(target, err => {
       log.warn('switchFocus: resume failed', {
         workerId: target.id,
         sessionId: target.sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
+    }, {
+      ...(assertAccess ? { assertStartup: assertAccess, memberFence: memberWriter.getStore() } : {}),
+      assertCurrent: async () => { (assertAccess ?? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess)?.(); },
     }),
-    broadcastWorkerChanged: leadSessionId =>
-      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }),
+    broadcastWorkerChanged: (leadSessionId, scope) =>
+      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, scope),
     captureAuthority: () => captureOrcaTaskAuthority(),
     waitForLeadHistory: (...args) => orcaUiAssignmentHistoryGate.waitUntilQueryable(...args),
     runAssignmentOnce: (...args) => orcaUiAssignmentDispatchClaims.runOnce(...args),
@@ -18941,7 +18981,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerOrcaWorkerControlHandlers(createElectronIpcHandlerRegistry(), {
     idleWorker: (params) => orcaTeamService.idleWorker(params),
     archiveWorker: (params) => orcaTeamService.archiveWorker(params),
-    updateWorker: (params) => orcaTeamService.updateWorker(params),
+    updateWorker: (params) => orcaTeamService.updateWorker(params, getDeviceLinkInvokeContext()?.assertOrcaMemberAccess),
     logInfo: (message, fields) => log.info(message, fields),
   });
 
@@ -19124,8 +19164,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clearManualInterrupt,
     restoreManualInterrupt,
     forgetWorkerSession: forgetKnownOrcaWorkerSession,
-    broadcastOrcaWorkerChanged: (leadSessionId) => {
-      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
+    broadcastOrcaWorkerChanged: (leadSessionId, scope) => {
+      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, scope);
     },
     onLeadWorkerReportsSettled: (leadSessionId) => {
       if (
