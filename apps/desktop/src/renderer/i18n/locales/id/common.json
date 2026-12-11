@@ -24112,6 +24112,17 @@
       "team": "Tim",
       "newHint": "Baru: atur beberapa anggota di berbagai komputer"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Tulis ke Lead",
+      "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
+      "recheckTeam": "Periksa pengaturan tim sebelum mengirim dari komputer baru.",
+      "recheckMember": "Periksa pengaturan anggota ini untuk komputer baru.",
+      "teamCount_other": "Tim · {{count}} anggota",
+      "members": "Anggota tim: {{names}}",
+      "sendAndEnable": "Kirim dan mulai kolaborasi",
+      "firstMessageSent": "Pesan pertama dikirim ke Lead"
+    },
     "teamProgress": {
       "title": "Progres pembuatan tim",
       "summary": "{{created}} dari {{total}} anggota dibuat",
@@ -27355,6 +27366,8 @@
       "only": "Hanya ini yang bisa dipakai sekarang",
       "soonest": "Semua sumber kehabisan kuota; ini yang paling cepat pulih",
       "soonestUntil": "Semua sumber kehabisan kuota; ini yang paling cepat pulih ({{reset}})",
+      "creditsFallback": "Kuota semua langganan habis; lanjut memakai credits",
+      "creditsFallbackSource": "Kuota semua langganan habis; lanjut memakai credits {{source}}",
       "standby": "Tidak dipilih kali ini",
       "standbyQuota": "Sisa kuota {{left}}%, baru di-reset {{reset}}, jadi disimpan dulu",
       "off": "Nonaktif di mode ini",
@@ -27582,6 +27595,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
       "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
+      "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

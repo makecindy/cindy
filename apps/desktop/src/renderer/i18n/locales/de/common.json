@@ -24150,6 +24150,18 @@
       "team": "Team",
       "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "An Lead schreiben",
+      "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
+      "members": "Mitglieder im Team: {{names}}",
+      "sendAndEnable": "Senden und Zusammenarbeit starten",
+      "firstMessageSent": "Erste Nachricht an Lead gesendet",
+      "recheckTeam": "Prüfe vor dem Senden die Teameinstellungen für den neuen Computer.",
+      "recheckMember": "Prüfe die Einstellungen dieser Person für den neuen Computer.",
+      "teamCount_one": "Team · {{count}} Mitglied",
+      "teamCount_other": "Team · {{count}} Mitglieder"
+    },
     "teamProgress": {
       "title": "Fortschritt der Teamerstellung",
       "summary": "{{created}} von {{total}} Mitgliedern erstellt",
@@ -27393,6 +27405,8 @@
       "only": "Derzeit als einzige verfügbar",
       "soonest": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst",
       "soonestUntil": "Alle Quellen haben ihr Kontingent aufgebraucht; diese erholt sich zuerst ({{reset}})",
+      "creditsFallback": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit Credits weiter",
+      "creditsFallbackSource": "Das Abo-Kontingent ist überall aufgebraucht; es geht mit den Credits von {{source}} weiter",
       "standby": "Diesmal nicht an der Reihe",
       "standbyQuota": "Noch {{left}} % Kontingent, Zurücksetzung erst am {{reset}} – wird aufgespart",
       "off": "In dieser Route deaktiviert",
@@ -27620,6 +27634,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
+      "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

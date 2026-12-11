@@ -1,5 +1,6 @@
 import { notifyTaskInboxAvailability } from './task-event-inbox.js';
 import { createQueuedDispatchReceipts } from './queuedDispatchReceipts.js';
+import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
@@ -998,17 +999,6 @@ function isTurnDispatchUnconfirmedError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const rec = err as { name?: unknown; code?: unknown };
   return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError';
-}
-
-function isSessionRunningError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const code = (err as { code?: unknown }).code;
-  if (code === 'SESSION_RUNNING') return true;
-  const message = (err as { message?: unknown }).message;
-  return (
-    typeof message === 'string' &&
-    (message.startsWith('SESSION_RUNNING:') || message.startsWith('[SESSION_RUNNING]'))
-  );
 }
 
 function isSessionRunningSendFailure(result: AgentInputSendFailure): boolean {
@@ -2539,26 +2529,21 @@ export class AgentInputCoordinator {
         },
       );
       if (!this.isActiveTurnCurrent(sessionId, active)) return this.getProjection(sessionId);
-      if (!isSendDispatched(result)) {
-        if (isSessionRunningSendFailure(result)) {
-          return this.deferCompactAfterSessionRunning(
-            sessionId,
-            active,
-            request,
-            reason,
-            sendFailureMessage(result),
-          );
-        }
+      const receipt = compactDispatchReceipt(result);
+      if (receipt.state === 'waiting') {
+        return this.deferCompactAfterSessionRunning(sessionId, active, request, reason, receipt.message);
+      }
+      if (receipt.state === 'refused') {
         const latest = this.getState(sessionId);
         latest.activeTurn = null;
-        latest.error = sendFailureMessage(result);
+        latest.error = receipt.message;
         clearErrorProjectionSignals(latest);
         latest.stickyError = null;
         latest.recovery = null;
         log.warn('compact not dispatched', {
           sessionId,
           reason,
-          ...sendFailureLogFields(result),
+          ...sendFailureLogFields(receipt.failure),
         });
         this.emit(sessionId);
         this.deps.onQueueEmptied?.(sessionId);
@@ -2574,18 +2559,13 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     } catch (err) {
       if (!this.isActiveTurnCurrent(sessionId, active)) return this.getProjection(sessionId);
-      if (isSessionRunningError(err)) {
-        return this.deferCompactAfterSessionRunning(
-          sessionId,
-          active,
-          request,
-          reason,
-          errorMessage(err),
-        );
+      const receipt = compactDispatchException(err, errorMessage(err), active.sendStarted);
+      if (receipt.state === 'waiting') {
+        return this.deferCompactAfterSessionRunning(sessionId, active, request, reason, receipt.message);
       }
       const latest = this.getState(sessionId);
       latest.activeTurn = null;
-      latest.error = errorMessage(err);
+      latest.error = receipt.message;
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
       latest.recovery = null;
