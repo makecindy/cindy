@@ -3391,6 +3391,45 @@ describe('provider group "switch to another computer" for shared users', () => {
     },
   );
 
+  it.each([
+    { fallback: null, error: 'the agent could not start' },
+    { fallback: { kind: 'unavailable', full: true } as const, error: 'REMOTE_AGENT_GROUP_FULL' },
+  ])('records a failed Host replacement when the guest receives $error', async ({ fallback, error }) => {
+    const rows: Record<string, unknown>[] = [];
+    const env = setup({
+      owner: { failStart: true, relaySwitchLog: (_message, fields) => rows.push(fields) },
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'local' },
+        fallback,
+      ],
+    });
+    try {
+      const original = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+      await waitFor(() => switchTokenIn(original.stream) !== undefined);
+      const token = switchTokenIn(original.stream)!;
+      await original.client.close('close', 'navigation');
+
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        acceptsGroupSwitch: true, groupSwitchToken: token,
+      }))).rejects.toThrow(error);
+      expect(env.memberStarted.studio).toHaveLength(0);
+      const handoff = rows.find(row => row.stage === 'handoff');
+      expect(handoff?.runRef).toEqual(expect.any(String));
+      expect(rows.filter(row => row.stage === 'startup' || row.stage === 'terminal')).toEqual(
+        ['startup', 'terminal'].map(stage => expect.objectContaining({
+          stage, runRef: handoff?.runRef, previousRunRef: original.client.runId.slice(0, 13),
+          target: 'host-local', outcome: 'failed',
+        })),
+      );
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it('accepts a retried token only from the shared user and task it was sent to', async () => {
     const switched = vi.fn(async () => undefined);
     const env = setup({

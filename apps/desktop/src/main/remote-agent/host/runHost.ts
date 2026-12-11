@@ -2306,6 +2306,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
       }
       run.switchTrace?.record('startup', 'failed');
+      run.switchTrace?.record('terminal', 'failed');
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
@@ -2364,6 +2365,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       reshareKey: reshareKeyForGuest(run.controller),
     }).catch(() => null);
     if (next?.kind === 'unavailable' && (next.full || next.usageLimit) && !run.closing) {
+      run.switchTrace?.record('startup', 'failed');
+      run.switchTrace?.record('terminal', 'failed');
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(groupUnavailableAfterStartup(next, error)) });
       await finishRun(run, 'start-failed', 'navigation', false);
       return true;
