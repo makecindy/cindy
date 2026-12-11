@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { getManagedWorktreeReservedName } from '../../shared/managedWorktreeBranches.js';
+import { qualifyLocalWorkerBranch } from '../../shared/orca-worker-project.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import type { WorktreeMeta } from '../worktree/types.js';
 import { matchDialogueWorkspacePath } from '../localDb/dialogueWorkdirSelfHeal.js';
@@ -37,27 +39,71 @@ function storageFailure(reason: OrcaSavedTeamsFailure) {
 
 type WorkerPlacement = Pick<OrcaTeamFavoriteMember, 'workerDialogue' | 'workingDir' | 'worktree'>;
 
+type ManagedWorktreePlacement = Partial<Pick<WorktreeMeta, 'path' | 'baseRepo' | 'branch' | 'sourceBranch'>>;
+
+function isAbsoluteDirectory(directory: string | null | undefined): directory is string {
+  return typeof directory === 'string' && path.isAbsolute(directory);
+}
+
+function relativeWithin(root: string, directory: string): string | undefined {
+  const relative = path.relative(root, directory);
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? undefined : relative;
+}
+
+function isCompleteWorktree(meta: ManagedWorktreePlacement | null): meta is Required<ManagedWorktreePlacement> {
+  return Boolean(meta && isAbsoluteDirectory(meta.path) && isAbsoluteDirectory(meta.baseRepo)
+    && typeof meta.branch === 'string' && meta.branch && typeof meta.sourceBranch === 'string');
+}
+
+function reusableWorktreeSource(
+  worktree: Required<ManagedWorktreePlacement>,
+  entries: readonly ManagedWorktreePlacement[],
+): string | undefined {
+  const localBranch = (ref: string) => ref.replace(/^refs\/heads\//, '');
+  const byBranch = new Map(entries.flatMap(entry => isAbsoluteDirectory(entry.baseRepo) &&
+    path.relative(worktree.baseRepo, entry.baseRepo) === '' && typeof entry.branch === 'string'
+    ? [[localBranch(entry.branch), entry] as const] : []));
+  byBranch.set(localBranch(worktree.branch), worktree);
+  const visited = new Set<string>();
+  let sourceBranch: string | undefined = worktree.sourceBranch;
+  while (sourceBranch !== undefined) {
+    const checked = checkWorktreeSourceRef(sourceBranch);
+    if (!checked.ok) return;
+    const branch = localBranch(checked.value);
+    const upstream = byBranch.get(branch);
+    if (upstream) {
+      if (!isCompleteWorktree(upstream) || visited.has(branch)) return;
+      visited.add(branch);
+      sourceBranch = upstream.sourceBranch;
+      continue;
+    }
+    if (getManagedWorktreeReservedName(branch.replace(/^(?:refs\/remotes\/[^/]+|origin)\//, ''))) return;
+    return checked.value.startsWith('refs/remotes/') ? checked.value : qualifyLocalWorkerBranch(branch);
+  }
+  return undefined;
+}
+
 export function createSavedTeamWorkerPlacementReader(options: {
   readSession(id: string): Promise<SessionRowSnapshot | null>;
-  readWorktree(id: string): Pick<WorktreeMeta, 'path' | 'baseRepo' | 'branch' | 'sourceBranch'> | null;
+  readWorktree(id: string): ManagedWorktreePlacement | null;
+  listWorktrees(): readonly ManagedWorktreePlacement[];
   dialogueRoots(): readonly string[];
 }) {
   return async (worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined> => {
     const row = await options.readSession(worker.sessionId);
     if (row?.status !== 'active') return;
-    const { workingDir, workspaceKind } = row;
-    if (worker.worktreeBranch) {
-      if (worker.executionDevice || workspaceKind !== 'project' || !workingDir || !path.isAbsolute(workingDir)) return;
-      const meta = options.readWorktree(worker.sessionId);
-      if (!meta || meta.branch !== worker.worktreeBranch || !path.isAbsolute(meta.path) || !path.isAbsolute(meta.baseRepo)) return;
-      const source = checkWorktreeSourceRef(meta.sourceBranch);
-      if (!source.ok || source.value.replace(/^refs\/heads\//, '') === meta.branch) return;
-      const subdirectory = path.relative(meta.path, workingDir);
-      if (subdirectory === '..' || subdirectory.startsWith(`..${path.sep}`) || path.isAbsolute(subdirectory)) return;
+    const { workingDir, workspaceKind, worktreePath } = row;
+    const meta = options.readWorktree(worker.sessionId);
+    if (worktreePath || meta || worker.worktreeBranch) {
+      if (worker.executionDevice || !isAbsoluteDirectory(workingDir) || !isCompleteWorktree(meta)) return;
+      if (worktreePath && (!isAbsoluteDirectory(worktreePath) || path.relative(meta.path, worktreePath) !== '')) return;
+      const subdirectory = relativeWithin(meta.path, workingDir);
+      if (subdirectory === undefined) return;
       const project = path.join(meta.baseRepo, subdirectory);
-      const fromCheckout = path.relative(meta.path, project);
-      if (!fromCheckout || (!path.isAbsolute(fromCheckout) && fromCheckout !== '..' && !fromCheckout.startsWith(`..${path.sep}`))) return;
-      return { workingDir: project, worktree: { sourceBranch: source.value } };
+      if (relativeWithin(meta.path, project) !== undefined) return;
+      const sourceBranch = reusableWorktreeSource(meta, options.listWorktrees());
+      if (!sourceBranch) return;
+      return { workingDir: project, worktree: { sourceBranch } };
     }
     if (worker.executionDevice) return worker.executionDevice.workingDir ? { workingDir: worker.executionDevice.workingDir } : {};
     if (!workingDir || !path.isAbsolute(workingDir)) return;

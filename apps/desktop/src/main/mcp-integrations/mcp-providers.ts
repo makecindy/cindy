@@ -2668,7 +2668,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         service: getDesktopOrcaSavedTeamsService,
         readWorkers: listWorkersByLead,
         readWorkerPlacement: createSavedTeamWorkerPlacementReader({
-          readSession: getSessionRowSnapshotStrict, readWorktree: WorktreeManager.getForSession, dialogueRoots: dialogueWorkspaceRoots,
+          readSession: getSessionRowSnapshotStrict, readWorktree: WorktreeManager.getForSession,
+          listWorktrees: WorktreeManager.listAll, dialogueRoots: dialogueWorkspaceRoots,
         }),
         confirmDelete: (id, target, signal) => confirmTaskAction(id, 'delete_saved_team',
           { saved_team_id: target.id, name: target.name, expected_revision: target.revision }, { server: 'cindy_orca' }, signal),

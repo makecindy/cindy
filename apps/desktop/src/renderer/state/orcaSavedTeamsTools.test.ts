@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { InteractionDecision, InteractionRequest, Session } from '@cindy/maker-core';
@@ -10,13 +12,14 @@ import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../main/dataOwnerPath';
-import { restoreWorkerTeamFavoriteMember } from '../features/cc-agent/workerTeamFavoriteDraft';
+import { createFavoriteProjectCheck, restoreWorkerTeamFavoriteMember } from '../features/cc-agent/workerTeamFavoriteDraft';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../../main/maker-ipc/botGroupToolAuthorizationCore';
 import { installDesktopInteractionHandler } from '../../main/maker-ipc/interactionRouter';
 import { createTaskActionConfirmation } from '../../main/maker-ipc/taskActionConfirmation';
 import type { SessionRowSnapshot } from '../../main/localDb/sessionDispatchSnapshot';
 import type { OrcaWorkerRecord } from '../../main/localDb/orcaTeamStore';
 import { createOrcaSavedTeamsIpc } from '../../main/maker-ipc/orcaSavedTeamsIpcCore';
+import { createOrcaWorkerCreationService } from '../../main/maker-ipc/orcaWorkerCreationService';
 import { createOrcaSavedTeamsJsonService } from '../../main/maker-ipc/orcaSavedTeamsJsonCore';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../../main/maker-ipc/orcaSavedTeamsTools';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite, subscribeOrcaTeamFavorites } from './orcaTeamFavorites';
@@ -92,9 +95,10 @@ async function setup(profileDir: string, supported: boolean) {
     status: 'active', title: null, userSendAt: null, workspaceKind: 'project', providerId: null, workingDir: '/project',
   };
   sessions.set(worker.sessionId, workerRow);
-  const worktrees = new Map<string, { path: string; baseRepo: string; branch: string; sourceBranch: string }>();
+  const worktrees = new Map<string, { path?: string; baseRepo?: string; branch?: string; sourceBranch?: string }>();
   const readWorkerPlacement = createSavedTeamWorkerPlacementReader({
     readWorktree: id => worktrees.get(id) ?? null,
+    listWorktrees: () => Array.from(worktrees.values()),
     readSession: async id => sessions.get(id) ?? null,
     dialogueRoots: () => [path.join(profileDir, 'dialogues')],
   });
@@ -388,42 +392,123 @@ it('overwrites with exactly the selected active Workers in request order, never 
     });
   }));
 
-it('restores a hosted worktree using its original project and source ref, not the runtime checkout', () =>
+it('restores a real created worktree through save_team and the UI project availability check', () =>
   withFixture(async ({ call, worker, workerRow, worktrees, profileDir, sessions, profileFile }) => {
     const baseRepo = path.join(profileDir, 'project');
-    const checkout = path.join(profileDir, 'checkouts', 'member');
-    const sourceBranch = 'refs/heads/team-base';
-    worker.worktreeBranch = 'cindy/generated-member';
-    worktrees.set(worker.sessionId, { path: checkout, baseRepo, branch: worker.worktreeBranch, sourceBranch });
-    sessions.set(worker.sessionId, { ...workerRow, workingDir: path.join(checkout, 'packages', 'worker') });
     const project = path.join(baseRepo, 'packages', 'worker');
+    const checkout = path.join(profileDir, 'member-checkout');
+    const branch = 'cindy/generated-member';
+    const sourceRef = 'refs/heads/release';
+    const git = (args: string[]) => promisify(execFile)('git', args, { cwd: baseRepo });
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, 'source.txt'), 'worker');
+    await git(['init', '-b', 'release']);
+    await git(['add', '.']);
+    await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Initial']);
+    await git(['switch', '-c', 'main']);
+    const leadSessionId = worker.leadSessionId;
+    const provider = { id: 'provider', name: 'Provider', models: ['live-model'] };
+    const creation = createOrcaWorkerCreationService({
+      getActiveTeamByLead: async () => ({ id: worker.teamId, leadSessionId }),
+      listWorkersByLead: async () => [],
+      isActiveWorkerStatus: () => true,
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5 }),
+      getLeadSessionRow: async () => ({
+        id: leadSessionId, agentKind: 'codex', workspaceKind: 'project', workingDir: baseRepo,
+        model: 'live-model', effort: 'medium', permissionMode: 'auto', fastMode: false, providerId: provider.id, remoteHostId: null,
+      }),
+      getWorkerDefaults: () => ({}), getWorkerPermissionMode: () => 'auto',
+      resolveWorkerWorkingDir: async directory => directory,
+      resolveWorkerWorktreeSource: async () => sourceRef,
+      createWorkerWorktree: async (id, directory, sourceBranch) => {
+        expect(directory).toBe(project);
+        await git(['worktree', 'add', '-b', branch, checkout, sourceBranch]);
+        worktrees.set(id, { path: checkout, baseRepo, branch, sourceBranch });
+        return path.join(checkout, path.relative(baseRepo, directory));
+      },
+      getWorkerWorktree: () => ({ path: checkout, branch }),
+      discardWorkerWorktree: async () => { await git(['worktree', 'remove', '--force', checkout]); },
+      getAvailableModels: () => [{ id: 'live-model', efforts: ['medium'], defaultEffort: 'medium', supportsFastMode: false }],
+      getProviderRoutingContext: async () => ({
+        availability: { codex: [provider], 'claude-code': [], pi: [] },
+        resolveDefaultProviderIdForModel: () => provider.id,
+      }),
+      readClaudeApiKey: () => null,
+      reserveWorkerCreation: async () => ({ ok: true, occupiedSlotsBefore: 0 }),
+      renewWorkerCreationReservation: async () => true,
+      releaseWorkerCreationReservation: async () => {},
+      createId: () => worker.id,
+      createSessionId: () => worker.sessionId,
+      buildCreateOptsWithStderr: opts => opts,
+      async bootstrapSession(opts) {
+        sessions.set(worker.sessionId, { ...workerRow, workingDir: opts.workingDir ?? null, worktreePath: checkout });
+        return { session: { id: worker.sessionId, agentKind: 'codex' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+      },
+      async addOrUpdateWorker(record) {
+        expect(record).not.toHaveProperty('worktreeBranch');
+        expect(record).toMatchObject({ id: worker.id, sessionId: worker.sessionId, teamId: worker.teamId });
+      },
+      markOrcaRoleIfNeeded: async () => {}, closeWorkerSession: async () => {}, archiveWorkerSession: async () => {},
+      forgetWorkerSession() {}, removeWorker: async () => {},
+      dispatchWorkerTask: async () => { throw new Error('no initial task to dispatch'); },
+      broadcastSessionCreated() {}, broadcastOrcaWorkerChanged() {},
+    });
+    expect(await creation.createWorker({
+      leadSessionId, role: worker.role, label: 'review', agent: 'codex', model: 'live-model',
+      workingDir: project, worktree: { sourceBranch: sourceRef },
+    })).toMatchObject({ ok: true, worktree: { path: checkout, branch } });
+    expect(worker.worktreeBranch).toBeNull();
+
+    const selected = { directory: project, baseRepo, branch: 'main', headState: 'branch', exists: true, dirty: false, isWorktree: false };
+    Object.assign(window.electronAPI, {
+      localDb: { orcaWorkflows: { projectContext: async (_id: string, directory?: string) => directory ? selected : {
+        selected, inherited: { ...selected, directory: baseRepo }, recordedDirectory: baseRepo, dialogue: false, projects: [],
+      } } },
+      worktreeListBranches: async () => ({ branches: ['main', 'release'] }),
+    });
     const unsubscribe = subscribeOrcaTeamFavorites(owner, () => {});
     try {
       const saved = await call('save_team', { name: 'Worktree', use_current_team: true });
       expect(saved).toMatchObject({ ok: true, saved_team: { members: [
-        { working_dir: project, worktree: { source_branch: sourceBranch } },
+        { working_dir: project, worktree: { source_branch: 'release' } },
       ] } });
       await waitFor(() => expect(listOrcaTeamFavorites(owner)).toHaveLength(1));
       const member = listOrcaTeamFavorites(owner)[0]!.members[0]!;
       expect(restoreWorkerTeamFavoriteMember(member).project).toEqual({
-        target: { directory: project }, worktreeChecked: true, sourceBranch,
+        target: { directory: project }, worktreeChecked: true, sourceBranch: 'release',
       });
+      const check = createFavoriteProjectCheck({ leadSessionId, leadIsOnCurrentComputer: true, capabilities: null });
+      expect(await check(member, true)).toMatchObject({ fields: [] });
       const file = await fs.readFile(profileFile, 'utf8');
       expect(file).not.toContain(checkout);
-      expect(file).not.toContain(worker.worktreeBranch);
+      expect(file).not.toContain(branch);
     } finally {
       unsubscribe();
     }
   }));
 
-it('does not write or notify when a running worktree member has no reusable source', () =>
+it('follows the Lead worktree provenance back to the reusable branch', () =>
+  withFixture(async ({ call, worker, workerRow, worktrees, profileDir, sessions, profileFile }) => {
+    const baseRepo = path.join(profileDir, 'project');
+    const checkout = path.join(profileDir, 'member');
+    sessions.set(worker.sessionId, { ...workerRow, workingDir: checkout, worktreePath: checkout });
+    worktrees.set(worker.sessionId, { path: checkout, baseRepo, branch: 'cindy/worker', sourceBranch: 'refs/heads/cindy/lead' });
+    worktrees.set(worker.leadSessionId, { path: path.join(profileDir, 'lead'), baseRepo, branch: 'cindy/lead', sourceBranch: 'xdt/earlier' });
+    worktrees.set('earlier', { path: path.join(profileDir, 'earlier'), baseRepo, branch: 'xdt/earlier', sourceBranch: 'refs/heads/release' });
+    expect(await call('save_team', { name: 'Worktree', use_current_team: true })).toMatchObject({
+      ok: true, saved_team: { members: [{ working_dir: baseRepo, worktree: { source_branch: 'release' } }] },
+    });
+    expect(await fs.readFile(profileFile, 'utf8')).not.toContain('cindy/lead');
+  }));
+
+it('does not write or notify if the worktree record is incomplete or the temporary source cannot be traced', () =>
   withFixture(async ({ call, worker, workerRow, worktrees, profileDir, sessions, service, profileFile }) => {
     const saved = await call('save_team', { name: 'Keep this team', members: [toolMember] });
     expect(saved.ok).toBe(true);
     const { saved_team_id, revision } = saved.saved_team;
     const checkout = path.join(profileDir, 'checkouts', 'member');
-    worker.worktreeBranch = 'cindy/generated-member';
-    sessions.set(worker.sessionId, { ...workerRow, workingDir: checkout });
+    const worktree = { path: checkout, baseRepo: path.join(profileDir, 'project'), branch: 'cindy/member', sourceBranch: 'release' };
+    sessions.set(worker.sessionId, { ...workerRow, workingDir: checkout, worktreePath: checkout });
     const before = await fs.readFile(profileFile, 'utf8');
     const apply = vi.spyOn(service()!, 'apply');
     const changed = vi.fn();
@@ -433,9 +518,11 @@ it('does not write or notify when a running worktree member has no reusable sour
       changed.mockClear();
       const args = { saved_team_id, expected_revision: revision, use_current_team: true };
       expect(await call('save_team', args)).toMatchObject({ ok: false, errorCode: 'MEMBER_CONFIG_UNAVAILABLE' });
-      worktrees.set(worker.sessionId, { path: checkout, baseRepo: path.join(profileDir, 'project'),
-        branch: worker.worktreeBranch, sourceBranch: '' });
-      expect(await call('save_team', args)).toMatchObject({ ok: false, errorCode: 'MEMBER_CONFIG_UNAVAILABLE' });
+      for (const missing of [{ path: undefined }, { baseRepo: undefined }, { sourceBranch: '' }, { sourceBranch: 'cindy/lead' },
+        { sourceBranch: 'refs/heads/cindy/member' }]) {
+        worktrees.set(worker.sessionId, { ...worktree, ...missing });
+        expect(await call('save_team', args)).toMatchObject({ ok: false, errorCode: 'MEMBER_CONFIG_UNAVAILABLE' });
+      }
       expect(apply).not.toHaveBeenCalled();
       expect(changed).not.toHaveBeenCalled();
       expect(await fs.readFile(profileFile, 'utf8')).toBe(before);
