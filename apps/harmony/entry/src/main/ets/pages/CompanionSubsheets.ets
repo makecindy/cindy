@@ -111,6 +111,9 @@ export struct CompanionProfileSheet {
         editActionId: '',
         deleteActionId: '',
         deleteLabel: '',
+        deleteConfirmTitle: '',
+        deleteConfirmBody: '',
+        deleteConfirmLabel: '',
       };
       this.page = 'memory-detail';
       this.editingMemory = false;
@@ -154,6 +157,21 @@ export struct CompanionProfileSheet {
     } finally {
       this.busy = false;
     }
+  }
+
+  private confirmDeleteMemory(): void {
+    if (!this.memoryDetail || !this.memoryDetail.deleteActionId || this.busy) return;
+    const detail = this.memoryDetail;
+    this.getUIContext().showAlertDialog({
+      title: detail.deleteConfirmTitle || detail.deleteLabel || $r('app.string.companion_memory_delete'),
+      message: detail.deleteConfirmBody || detail.title,
+      primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+      secondaryButton: {
+        value: detail.deleteConfirmLabel || detail.deleteLabel || $r('app.string.companion_memory_delete'),
+        fontColor: $r('app.color.danger'),
+        action: () => { this.deleteMemoryEntry(); },
+      },
+    });
   }
 
   private async deleteMemoryEntry(): Promise<void> {
@@ -510,7 +528,7 @@ export struct CompanionProfileSheet {
                   label: this.memoryDetail.deleteLabel || $r('app.string.companion_memory_delete'),
                   value: '',
                   control: 'companion-memory-delete',
-                  action: () => { this.deleteMemoryEntry(); },
+                  action: () => { this.confirmDeleteMemory(); },
                 })
               }
             }
@@ -654,6 +672,7 @@ export struct CompanionImportSheet {
   @State private name: string = '';
   @State private takeover: boolean = true;
   @State private selectedIds: string[] = [];
+  @State private pendingRequestId: string = '';
   @State private receipt?: CompanionImportReceipt = undefined;
 
   aboutToAppear(): void {
@@ -674,6 +693,7 @@ export struct CompanionImportSheet {
     this.loading = true;
     this.failure = '';
     this.preview = undefined;
+    this.pendingRequestId = '';
     this.receipt = undefined;
     try {
       this.sources = await this.workspace.companionDetails.listImports(id);
@@ -692,6 +712,7 @@ export struct CompanionImportSheet {
     try {
       const p = await this.workspace.companionDetails.previewImport(this.hostId, source.id);
       this.preview = p;
+      this.pendingRequestId = '';
       this.name = p.name;
       this.takeover = p.sourceKind !== 'grok-bot';
       this.selectedIds = p.entries.filter((e: CompanionImportEntry) => e.selected).map((e: CompanionImportEntry) => e.id);
@@ -704,6 +725,7 @@ export struct CompanionImportSheet {
 
   private toggleEntry(id: string): void {
     if (!this.workspace || !this.preview) return;
+    this.pendingRequestId = '';
     const checked = !this.selectedIds.includes(id);
     this.selectedIds = this.workspace.companionDetails.toggleImportEntries(
       this.preview.entries,
@@ -717,15 +739,24 @@ export struct CompanionImportSheet {
     if (!this.workspace || !this.hostId || !this.preview || !this.name.trim() || this.busy) return;
     this.busy = true;
     this.failure = '';
+    if (!this.pendingRequestId) {
+      this.pendingRequestId = this.workspace.companionDetails.newImportRequestId();
+    }
     try {
       this.receipt = await this.workspace.companionDetails.executeImport(this.hostId, this.preview.sourceId, {
+        requestId: this.pendingRequestId,
         previewId: this.preview.id,
         name: this.name.trim(),
         entryIds: this.selectedIds,
         takeover: this.takeover,
       });
+      if (this.receipt.saved) this.pendingRequestId = '';
     } catch (e) {
-      this.failure = (e as Error).message || '';
+      const msg = (e as Error).message || '';
+      if (/INVALID_SELECTION|PROFILE_TEXT_TOO_LARGE|IMPORT_NAME_EXISTS|PREVIEW_EXPIRED|SELECTION_CHANGED|SOURCE_CHANGED/.test(msg)) {
+        this.pendingRequestId = '';
+      }
+      this.failure = msg;
     } finally {
       this.busy = false;
     }
@@ -786,7 +817,7 @@ export struct CompanionImportSheet {
               icon: $r('sys.symbol.chevron_left'),
               label: $r('app.string.back'),
               controlId: 'import-preview-back',
-              onTap: () => { this.preview = undefined; this.failure = ''; },
+              onTap: () => { this.preview = undefined; this.pendingRequestId = ''; this.failure = ''; },
             })
             Text(this.preview.sourceKind).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).layoutWeight(1)
           }.width('100%')
@@ -795,13 +826,19 @@ export struct CompanionImportSheet {
             .maxLength(200)
             .id('companion-import-name')
             .enabled(!this.busy)
-            .onChange((v: string) => { this.name = v; })
+            .onChange((v: string) => {
+              if (v !== this.name) this.pendingRequestId = '';
+              this.name = v;
+            })
 
           Row({ space: 12 }) {
             Text($r('app.string.companion_import_takeover')).fontSize(15 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.takeover })
               .enabled(!this.busy)
-              .onChange((v: boolean) => { this.takeover = v; })
+              .onChange((v: boolean) => {
+                if (v !== this.takeover) this.pendingRequestId = '';
+                this.takeover = v;
+              })
           }.width('100%').padding({ left: 4, right: 4 })
 
           ForEach(this.preview.entries, (entry: CompanionImportEntry) => {

@@ -284,12 +284,6 @@ export class SettingsService {
     ]);
   }
 
-  async closeProviderShare(deviceId, shareId) {
-    await this.invokePeer(deviceId, PROVIDER_GROUP_REMOTE, [
-      { action: 'manage-share', command: { action: 'close-share', shareId } },
-    ]);
-  }
-
   diagnosticSummary() {
     const app = this.app;
     return [

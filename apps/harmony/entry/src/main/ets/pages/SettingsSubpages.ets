@@ -614,22 +614,6 @@ export struct ProviderSharesSheet {
     }
   }
 
-  private async stopShare(): Promise<void> {
-    if (!this.service || !this.selectedShare || this.busy) return;
-    this.busy = true;
-    this.failure = '';
-    try {
-      await this.service.closeProviderShare(this.selectedShare.deviceId, this.selectedShare.shareId);
-      this.selectedShare = undefined;
-      this.subpage = 'list';
-      await this.loadList();
-    } catch (e) {
-      this.failure = (e as Error).message || '';
-    } finally {
-      this.busy = false;
-    }
-  }
-
   build() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
@@ -741,11 +725,6 @@ export struct ProviderSharesSheet {
                   onTap: () => this.updateMember(m, 'remove-member') })
               }.width('100%')
             }, (m: ProviderShareMember) => m.id)
-            Divider().strokeWidth('1px').color($r('app.color.line'))
-            Button($r('app.string.guest_stop_sharing'), { type: ButtonType.Normal }).id('pshare-close')
-              .width('100%').constraintSize({ minHeight: 48 }).borderRadius(12)
-              .fontSize(15 * this.uiScale).fontColor($r('app.color.danger')).backgroundColor($r('app.color.chip'))
-              .enabled(!this.busy).onClick(() => this.stopShare())
           }.width('100%')
         }.layoutWeight(1).width('100%').align(Alignment.Top)
       }

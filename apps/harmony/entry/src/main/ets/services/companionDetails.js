@@ -62,11 +62,20 @@ function normalizeAction(action, values, locale) {
   const fields = Array.isArray(action.fields)
     ? action.fields.map((f) => normalizeField(f, values, locale)).filter(Boolean)
     : [];
+  const confirmRaw = action.confirmation && typeof action.confirmation === 'object' ? action.confirmation : null;
+  const confirmation = confirmRaw
+    ? {
+        title: textOf(confirmRaw.title, locale),
+        body: textOf(confirmRaw.body, locale),
+        confirmLabel: textOf(confirmRaw.confirmLabel, locale),
+      }
+    : null;
   return {
     id: String(action.id),
     label: textOf(action.label, locale) || String(action.id),
-    destructive: action.destructive === true || action.style === 'destructive',
+    destructive: action.destructive === true || action.style === 'destructive' || action.tone === 'destructive',
     disabled: action.disabled === true,
+    confirmation,
     fields,
   };
 }
@@ -352,6 +361,7 @@ export class CompanionDetailsService {
     const removeBlock = blocks.find((b) => b.id === 'remove' && b.action);
     const titleField = entryBlock?.action?.fields?.find((f) => f.id === 'title');
     const bodyField = entryBlock?.action?.fields?.find((f) => f.id === 'body');
+    const removeConfirm = removeBlock?.action?.confirmation || null;
     return {
       resourceId: safeString(raw?.ref?.id) || entryResourceId,
       revision: safeString(raw?.revision),
@@ -362,6 +372,9 @@ export class CompanionDetailsService {
       editActionId: entryBlock?.action?.id || '',
       deleteActionId: removeBlock?.action?.id || '',
       deleteLabel: removeBlock?.action?.label || '',
+      deleteConfirmTitle: removeConfirm?.title || '',
+      deleteConfirmBody: removeConfirm?.body || '',
+      deleteConfirmLabel: removeConfirm?.confirmLabel || '',
     };
   }
 
@@ -432,10 +445,15 @@ export class CompanionDetailsService {
     };
   }
 
+  newImportRequestId() {
+    return util.generateRandomUUID(true);
+  }
+
   async executeImport(hostId, sourceId, options) {
     const previewId = safeString(options?.previewId);
     if (!previewId) throw feedbackError('action_unavailable');
-    const requestId = safeString(options?.requestId) || util.generateRandomUUID(true);
+    const explicitRequestId = safeString(options?.requestId);
+    const requestId = explicitRequestId || util.generateRandomUUID(true);
     const api = this.importApi(hostId);
     const cacheKey = `${this.ws.session?.id || ''}:${this.ws.authEpoch || 0}:${hostId}:${previewId}`;
     const cachedPreview = this.importPreviews.get(cacheKey);
@@ -449,7 +467,8 @@ export class CompanionDetailsService {
       ...compact,
       takeover: options?.takeover !== false,
     };
-    let result = await api.start(selection);
+    let result = explicitRequestId ? await api.status(requestId) : undefined;
+    if (!result || result.status === 'needs-attention') result = await api.start(selection);
     const pollIntervalMs = Number.isFinite(options?.pollIntervalMs) ? Math.max(0, Number(options.pollIntervalMs)) : 1000;
     const maxPolls = Number.isFinite(options?.maxPolls) ? Math.max(0, Number(options.maxPolls)) : 60;
     for (let attempt = 0; attempt < maxPolls && result?.status === 'running'; attempt++) {

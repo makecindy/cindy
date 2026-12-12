@@ -243,22 +243,55 @@ class ManagementView {
       throw err;
     }
   }
-  async importSessions(hostId, keys) {
+  async importSessions(hostId, keys, options = {}) {
     const clean = (Array.isArray(keys) ? keys : []).map(k => String(k || '').trim()).filter(Boolean);
     if (!clean.length) fail();
+    const client = {
+      protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
+      primitives: ['session-import', 'session-import-sources-v2'],
+      locale: this.app.locale,
+    };
     const res = await this.peerOn(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
       {
         collectionId: 'session-import',
         actionId: 'import',
         input: { keys: clean },
-        client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-import', 'session-import-sources-v2'], locale: this.app.locale },
+        client,
       },
     ]);
     const effects = Array.isArray(res?.effects) ? res.effects : [];
     const open = effects.find(e => e?.kind === 'open-session' && e.sessionId);
-    const jobItems = Array.isArray(res?.result?.items) ? res.result.items : [];
-    const jobSession = jobItems.find(it => it && typeof it.sessionId === 'string' && it.sessionId)?.sessionId || '';
-    return { importedCount: clean.length, sessionId: open ? String(open.sessionId) : String(jobSession) };
+    const nav = effects.find(e => e?.kind === 'navigate' && e.target?.ref?.collectionId === 'session-import' && e.target?.ref?.id?.startsWith('job:'));
+    let job = res?.result && typeof res.result === 'object' ? res.result : null;
+    const jobId = nav?.target?.ref?.id || (job?.requestId ? 'job:' + job.requestId : '');
+    const pollIntervalMs = Number.isFinite(options?.pollIntervalMs) ? Math.max(0, Number(options.pollIntervalMs)) : 500;
+    const maxPolls = Number.isFinite(options?.maxPolls) ? Math.max(0, Number(options.maxPolls)) : 120;
+    for (let attempt = 0; attempt < maxPolls && jobId && (!job || job.status === 'running'); attempt++) {
+      if (pollIntervalMs > 0) await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+      const polled = await this.peerOn(hostId, 'maker:remote-resources:get', [
+        { ref: { collectionId: 'session-import', kind: 'import', id: jobId }, client },
+      ]);
+      const block = Array.isArray(polled?.blocks) ? polled.blocks.find(b => b?.primitive === 'session-import') : null;
+      job = block?.data && typeof block.data === 'object' ? block.data : null;
+      if (!job || job.status === 'missing') break;
+    }
+    if (job && (job.status === 'running' || job.status === 'missing')) fail();
+    if (job && Array.isArray(job.items)) {
+      const ready = job.items.filter(it => it && (it.status === 'ready' || it.status === 'action') && typeof it.sessionId === 'string' && it.sessionId);
+      const failed = job.items.filter(it => it && (it.status === 'failed' || it.status === 'cancelled'));
+      if (ready.length === 0) {
+        const issue = failed.find(it => it.issue)?.issue;
+        if (issue) throw new Error(String(issue));
+        fail();
+      }
+      return {
+        importedCount: ready.length,
+        failedCount: failed.length,
+        sessionId: open ? String(open.sessionId) : String(ready[0].sessionId),
+      };
+    }
+    if (open) return { importedCount: clean.length, failedCount: 0, sessionId: String(open.sessionId) };
+    fail();
   }
   async usageSnapshot() {
     const result = await this.peer(DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL);

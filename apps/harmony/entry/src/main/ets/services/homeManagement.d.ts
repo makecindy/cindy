@@ -62,6 +62,7 @@ export interface SessionImportList {
 }
 export interface SessionImportResult {
   importedCount: number;
+  failedCount: number;
   sessionId: string;
 }
 export interface ManagedField {

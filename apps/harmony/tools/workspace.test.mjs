@@ -4003,6 +4003,16 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   await app.guestTasks.stop();
   assert.ok(peerCalls.some(([, ch, a]) => ch === 'maker:input:stop' && a[0] === 'sess-1' && a[1]?.keepQueue === true));
 
+  const revBefore = app.state.guestRevision || 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  app.guestTasks.changed(app.guestTasks.active.peer, 'maker:interaction-request', { sessionId: 'sess-1' });
+  t.mock.timers.tick(150);
+  assert.equal(app.state.guestRevision, revBefore + 1);
+  app.guestTasks.changed(app.guestTasks.active.peer, 'maker:interaction-dismissed', { sessionId: 'sess-1' });
+  t.mock.timers.tick(150);
+  assert.equal(app.state.guestRevision, revBefore + 2);
+  t.mock.timers.reset();
+
   await app.guestTasks.leave('st-1');
   assert.equal(app.guestTasks.active, undefined);
   assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
@@ -4139,6 +4149,7 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     { action: 'set-member', memberId: 'mem-1', status: 'resume' },
     { action: 'set-member', memberId: 'mem-1', status: 'remove' },
   ]);
+  assert.equal(app.settings.closeProviderShare, undefined);
 
   const preview = await app.settings.previewGiftCard('C123-4567-89AB-CDEF');
   assert.equal(preview.code, 'C123456789ABCDEF');
@@ -4168,6 +4179,7 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
 
 test('management view supports peer update, machine status, session import and schedule run details', async t => {
   const peerCalls = [];
+  let sessionJobPolls = 0;
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch4');
@@ -4194,26 +4206,91 @@ test('management view supports peer update, machine status, session import and s
       if (channel === 'maker:remote-resources:get' && args[0]?.ref?.collectionId === 'session-import') {
         assert.equal(args[0].client?.protocolVersion, 1);
         assert.equal(args[0].ref.kind, 'import');
-        assert.equal(args[0].ref.id, 'scan');
-        return {
-          ok: true,
-          result: {
-            ref: args[0].ref,
-            blocks: [{
-              id: 'import',
-              primitive: 'session-import',
-              data: {
-                kind: 'scan',
-                total: 1,
-                candidates: [{ key: 'codex:1', source: 'codex', title: 'Imported Chat', groupName: 'cindy', unsupported: false }],
-              },
-            }],
-          },
-        };
+        if (args[0].ref.id === 'scan') {
+          return {
+            ok: true,
+            result: {
+              ref: args[0].ref,
+              blocks: [{
+                id: 'import',
+                primitive: 'session-import',
+                data: {
+                  kind: 'scan',
+                  total: 1,
+                  candidates: [{ key: 'codex:1', source: 'codex', title: 'Imported Chat', groupName: 'cindy', unsupported: false }],
+                },
+              }],
+            },
+          };
+        }
+        if (args[0].ref.id === 'job:job-1') {
+          sessionJobPolls++;
+          const done = sessionJobPolls >= 2;
+          return {
+            ok: true,
+            result: {
+              ref: args[0].ref,
+              blocks: [{
+                id: 'import',
+                primitive: 'session-import',
+                data: done
+                  ? {
+                      kind: 'job',
+                      requestId: 'job-1',
+                      status: 'done',
+                      items: [
+                        { key: 'codex:1', status: 'ready', sessionId: 'sess-imp-1', issue: null },
+                        { key: 'codex:2', status: 'failed', sessionId: null, issue: 'read-failed' },
+                      ],
+                    }
+                  : {
+                      kind: 'job',
+                      requestId: 'job-1',
+                      status: 'running',
+                      items: [
+                        { key: 'codex:1', status: 'running', sessionId: null, issue: null },
+                        { key: 'codex:2', status: 'queued', sessionId: null, issue: null },
+                      ],
+                    },
+              }],
+            },
+          };
+        }
+        if (args[0].ref.id === 'job:job-fail') {
+          return {
+            ok: true,
+            result: {
+              ref: args[0].ref,
+              blocks: [{
+                id: 'import',
+                primitive: 'session-import',
+                data: {
+                  kind: 'job',
+                  requestId: 'job-fail',
+                  status: 'done',
+                  items: [{ key: 'codex:bad', status: 'failed', sessionId: null, issue: 'read-failed' }],
+                },
+              }],
+            },
+          };
+        }
       }
       if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'import') {
         assert.equal(args[0].client?.protocolVersion, 1);
-        return { ok: true, result: { result: { kind: 'job', requestId: 'job-1', status: 'ready', items: [{ key: 'codex:1', sessionId: 'sess-imp-1' }] }, effects: [] } };
+        const failJob = args[0]?.input?.keys?.[0] === 'codex:bad';
+        const requestId = failJob ? 'job-fail' : 'job-1';
+        return {
+          ok: true,
+          result: {
+            result: {
+              kind: 'job',
+              requestId,
+              status: 'running',
+              items: args[0].input.keys.map((key) => ({ key, status: 'queued', sessionId: null, issue: null })),
+            },
+            effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'session-import', kind: 'import', id: 'job:' + requestId } } }],
+          },
+        };
       }
       if (channel === 'maker:schedule:list') return { ok: true, result: [{ id: 'sch-1', name: 'Daily', status: 'active' }] };
       if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
@@ -4239,8 +4316,12 @@ test('management view supports peer update, machine status, session import and s
 
   const imports = await devView.listSessionImports('mac-4');
   assert.equal(imports.items.length, 1);
-  const imported = await devView.importSessions('mac-4', ['codex:1']);
+  const imported = await devView.importSessions('mac-4', ['codex:1', 'codex:2'], { pollIntervalMs: 0 });
+  assert.equal(sessionJobPolls, 2);
+  assert.equal(imported.importedCount, 1);
+  assert.equal(imported.failedCount, 1);
   assert.equal(imported.sessionId, 'sess-imp-1');
+  await assert.rejects(devView.importSessions('mac-4', ['codex:bad'], { pollIntervalMs: 0 }), /read-failed/);
   devView.close();
 
   const schView = app.management.open('schedules', 'mac-4');
@@ -4451,7 +4532,22 @@ test('companion details handles profile, memories, import flow and voice call se
               display: { title: 'Prefers concise diffs', subtitle: 'Preference' },
               blocks: [
                 { id: 'entry', primitive: 'form', data: { values: { title: 'Prefers concise diffs', body: 'Keep diffs minimal.' }, action: { id: 'memory:update', label: 'Save', fields: [{ id: 'title', label: 'Title', kind: 'text' }, { id: 'body', label: 'Body', kind: 'multiline' }] } } },
-                { id: 'remove', primitive: 'actions', data: { action: { id: 'memory:delete', label: 'Delete', destructive: true } } },
+                {
+                  id: 'remove',
+                  primitive: 'actions',
+                  data: {
+                    action: {
+                      id: 'memory:delete',
+                      label: 'Delete',
+                      tone: 'destructive',
+                      confirmation: {
+                        title: { fallback: 'Delete memory?' },
+                        body: { fallback: 'Remove this memory permanently.' },
+                        confirmLabel: { fallback: 'Delete' },
+                      },
+                    },
+                  },
+                },
               ],
             },
           };
@@ -4486,6 +4582,17 @@ test('companion details handles profile, memories, import flow and voice call se
         }
         if (ref?.collectionId === 'companion-import' && ref.id.startsWith('result:')) {
           const requestId = ref.id.slice('result:'.length);
+          if (requestId === 'req-retry-ok') {
+            return {
+              ok: true,
+              result: {
+                blocks: [{
+                  primitive: 'companion-import',
+                  data: { result: { requestId, botId: 'bot-recovered', status: 'complete', saved: true, checks: [] } },
+                }],
+              },
+            };
+          }
           importStatusReads++;
           const result = importStatusReads === 1
             ? { requestId, botId: 'bot-imported', status: 'running', checks: [] }
@@ -4549,6 +4656,9 @@ test('companion details handles profile, memories, import flow and voice call se
   assert.equal(memDetail.body, 'Keep diffs minimal.');
   assert.equal(memDetail.editActionId, 'memory:update');
   assert.equal(memDetail.deleteActionId, 'memory:delete');
+  assert.equal(memDetail.deleteConfirmTitle, 'Delete memory?');
+  assert.equal(memDetail.deleteConfirmBody, 'Remove this memory permanently.');
+  assert.equal(memDetail.deleteConfirmLabel, 'Delete');
 
   const sources = await app.companionDetails.listImports(host);
   assert.equal(sources.length, 1);
@@ -4578,6 +4688,15 @@ test('companion details handles profile, memories, import flow and voice call se
   const importAction = actionsSent.find((a) => a.collectionId === 'companion-import');
   assert.equal(importAction?.input?.previewId, 'p-1');
   assert.deepEqual(importAction?.input?.entryIds, ['e2']);
+
+  const beforeRetryActions = actionsSent.length;
+  assert.ok(app.companionDetails.newImportRequestId().length > 0);
+  const recovered = await app.companionDetails.executeImport(host, 'src-1', {
+    requestId: 'req-retry-ok', previewId: preview.id, name: 'Ada Imported', entryIds: toggled, takeover: true, pollIntervalMs: 0,
+  });
+  assert.equal(recovered.status, 'complete');
+  assert.equal(recovered.botId, 'bot-recovered');
+  assert.equal(actionsSent.length, beforeRetryActions);
 
   const vc0 = await app.companionDetails.voiceCallSettings(host, 'bot-1');
   assert.equal(vc0.isV2, true);

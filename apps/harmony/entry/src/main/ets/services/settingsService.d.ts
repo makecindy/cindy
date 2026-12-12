@@ -113,7 +113,6 @@ export class SettingsService {
   createProviderShareLink(deviceId: string, providerId: string): Promise<ShareLinkResult>;
   decideProviderShareRequest(deviceId: string, requestId: string, decision: 'approve' | 'reject'): Promise<void>;
   updateProviderShareMember(deviceId: string, shareId: string, memberId: string, action: 'pause-member' | 'resume-member' | 'remove-member'): Promise<void>;
-  closeProviderShare(deviceId: string, shareId: string): Promise<void>;
   diagnosticSummary(): DiagnosticRow[];
   clearLocalCache(): Promise<void>;
 }

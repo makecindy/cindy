@@ -80,6 +80,9 @@ export interface CompanionMemoryDetail {
   editActionId: string;
   deleteActionId: string;
   deleteLabel: string;
+  deleteConfirmTitle: string;
+  deleteConfirmBody: string;
+  deleteConfirmLabel: string;
 }
 
 export interface CompanionImportSource {
@@ -201,6 +204,7 @@ export declare class CompanionDetailsService {
   listImports(hostId: string): Promise<CompanionImportSource[]>;
   previewImport(hostId: string, sourceId: string): Promise<CompanionImportPreview>;
   toggleImportEntries(entries: CompanionImportEntry[], currentIds: string[], toggleIds: string[], checked: boolean): string[];
+  newImportRequestId(): string;
   executeImport(hostId: string, sourceId: string, options: CompanionImportRequest): Promise<CompanionImportReceipt>;
   voiceCallSettings(hostId: string, botId: string): Promise<VoiceCallSettingsSnapshot>;
   saveVoiceCallSettings(hostId: string, botId: string, patch: VoiceCallSettingsPatch): Promise<VoiceCallSettingsSnapshot>;

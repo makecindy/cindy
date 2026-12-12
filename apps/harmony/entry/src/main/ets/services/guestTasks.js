@@ -189,9 +189,14 @@ export class GuestTasks {
       !active ||
       peer !== active.peer ||
       payload?.sessionId !== active.task ||
-      !['local-db:messages:created', 'local-db:messages:updated', 'local-db:messages:deleted', 'maker:done'].includes(
-        channel,
-      )
+      ![
+        'local-db:messages:created',
+        'local-db:messages:updated',
+        'local-db:messages:deleted',
+        'maker:done',
+        'maker:interaction-request',
+        'maker:interaction-dismissed',
+      ].includes(channel)
     )
       return;
     if (this.refreshTimer) return;
