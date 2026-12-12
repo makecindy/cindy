@@ -23,6 +23,8 @@ function visibilityKeyIsUnambiguous(target: { providerId: string; modelId: strin
 
 export function configureModelSettingsActions(value: Actions): void { actions = value; }
 
+export function broadcastModelSettingsChanged(): void { actions?.broadcastChanged?.(); }
+
 export async function manageAppModels(input: AppModelsRequest, assertCurrent: () => Promise<void>,
   requestSecret: RequestProviderSecret = async () => { throw new Error('SECRET_INPUT_UNAVAILABLE'); }, signal?: AbortSignal,
   routeSources?: CustomRouteSources) {

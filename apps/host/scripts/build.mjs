@@ -183,6 +183,12 @@ try {
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  await fs.mkdir(path.join(resources, 'ssh-managers'));
+  for (const [name, file] of [['maker-cc-manager', 'cc-mgr.mjs'], ['maker-pi-manager', 'pi-manager.mjs']]) {
+    const cwd = path.join(repo, 'packages', name);
+    execFileSync(process.execPath, ['build.mjs'], { cwd, stdio: 'inherit' });
+    await fs.copyFile(path.join(cwd, 'dist', file), path.join(resources, 'ssh-managers', file));
+  }
   if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
