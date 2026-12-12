@@ -144,6 +144,39 @@ it('moves only the waiting or finished device’s task to Pending without a list
   expect(rows(pending)).toEqual([null]);
 });
 
+it('keeps a completed remote lead Working on its device until the last worker finishes', () => {
+  const lead = { id: 'lead', title: 'Lead', status: 'active', orcaRole: 'lead' } as Session;
+  const workers = ['first', 'second'].map(id => ({ ...lead, id, orcaRole: 'worker' as const, orcaLeadSessionId: lead.id }));
+  const tasks = ['studio', 'other'].map(deviceLinkDeviceId => ({ ...lead, deviceLinkDeviceId }));
+  for (const task of tasks) {
+    const device = task.deviceLinkDeviceId;
+    remoteProjectsStore.setDeviceSessions(device, device, [lead, ...workers]);
+    applyRemoteSessionActivity(device, { sessionId: lead.id, phase: 'completed', attention: true });
+  }
+  const push = (sessionId: string, phase: 'running' | 'completed' | 'needs-interaction') =>
+    act(() => applyRemoteSessionActivity('studio', { sessionId, phase, attention: phase !== 'running' }));
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={tasks} priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty} onSessionClick={() => {}}
+    onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [pending, working] = view.container.querySelectorAll('section');
+  const devices = (section: Element) => Array.from(section.querySelectorAll('[data-device]'), row => row.getAttribute('data-device'));
+  push('first', 'running');
+  expect(devices(working)).toEqual(['studio']);
+  expect(devices(pending)).toEqual(['other']);
+  push('second', 'running');
+  push('first', 'completed');
+  expect(devices(working)).toEqual(['studio']);
+  push(lead.id, 'needs-interaction');
+  expect(devices(working)).toEqual([]);
+  expect(devices(pending)).toContain('studio');
+  push(lead.id, 'completed');
+  expect(devices(working)).toEqual(['studio']);
+  push('second', 'completed');
+  expect(devices(working)).toEqual([]);
+  expect(devices(pending)).toEqual(['studio', 'other']);
+});
+
 it('keeps a running local task with an unanswered question in Pending without its waiting dot', () => {
   let statuses = new Map<string, SessionStatusInfo>();
   const listeners = new Set<() => void>();

@@ -7,6 +7,7 @@ import { sessionRowKey } from '../sidebar/sessionRowKey';
 import type { MainListPriorityContext } from './mainListModel';
 import { useRemoteFailedScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteOrcaQuestionLeadRows } from './orcaLeadWorkerAttention';
+import { remoteLeadHasRunningWorker } from './sessionLampAggregation';
 
 export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
   const failedRuns = useRemoteFailedScheduleRows();
@@ -26,7 +27,9 @@ export function remoteSidebarPriorityRank(
 ) {
   const rowKey = sessionRowKey(session);
   return liveTaskPriorityRank({
-    running: isRemoteTaskRunning(phase, starting.has(session.id)),
+    running: isRemoteTaskRunning(phase, starting.has(session.id)) || Boolean(
+      session.orcaRole === 'lead' && session.deviceLinkDeviceId && remoteLeadHasRunningWorker(session.id, session.deviceLinkDeviceId),
+    ),
     waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
     unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
   });
