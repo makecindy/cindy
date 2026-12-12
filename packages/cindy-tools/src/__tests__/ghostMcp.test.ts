@@ -2137,9 +2137,65 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
       worstCase.split("\n").filter((line) => line.startsWith("{")),
     ).toHaveLength(16);
     const fullLines = worstCase.split("\n").filter(line => line.includes('"recall":'));
-    expect(fullLines.length).toBeLessThan(16);
-    expect(fullLines.join("\n").length).toBeLessThanOrEqual(4700);
-    expect(rosterRows(worstCase).some(row => row.brief === "x".repeat(40))).toBe(true);
+    expect(fullLines).toHaveLength(15);
+    expect(fullLines.join("\n").length).toBeGreaterThan(4700);
+    expect(rosterRows(worstCase).filter(row => row.brief === "x".repeat(40))).toHaveLength(1);
+  });
+
+  it.each([14, 16, 17, 18, 19, 20])("fits up to sixteen long recalls with %i plugins", async count => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: count }, (_, i) => ({
+      id: `plugin-${String(i).padStart(2, "0")}`,
+      name: "n".repeat(34),
+      command: "/run",
+      recall: "x".repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS),
+    }));
+    const text = formatGhostRoster(items, { readBrief: () => "简明说明" });
+    const rows = rosterRows(text);
+    const full = rows.filter(row => row.recall !== undefined);
+    const short = rows.filter(row => row.brief !== undefined);
+    expect(full.map(row => row.id)).toEqual(items.slice(0, 16).map(item => item.id));
+    expect(short.map(row => row.id)).toEqual(items.slice(16).map(item => item.id));
+    expect(text).not.toContain("另有");
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+  });
+
+  it("leaves space for the cold rows and omission notice when forty plugins have long text", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      id: `${"i".repeat(30)}${String(i).padStart(2, "0")}`,
+      name: "n".repeat(64),
+      command: "c".repeat(32),
+      recall: "x".repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS),
+    }));
+    const text = formatGhostRoster(items, { readBrief: () => "简".repeat(40) });
+    const rows = rosterRows(text);
+    const full = rows.filter(row => row.recall !== undefined);
+    const short = rows.filter(row => row.brief !== undefined);
+    const hotLength = text.split("\n").filter(line => line.includes('"recall":')).join("\n").length;
+    expect(hotLength).toBeGreaterThan(4200);
+    expect(hotLength).toBeLessThanOrEqual(4800);
+    expect(short.length).toBeGreaterThan(full.length);
+    expect(short.some(row => row.id >= items[16].id)).toBe(true);
+    expect(rows).toHaveLength(26);
+    expect(text).toContain("另有 14 个插件未列出，用 ghost_list 查看");
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+  });
+
+  it("keeps the roster within the total budget when the first demoted row has no space", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: 16 }, (_, i) => ({
+      id: `${"i".repeat(30)}${String(i).padStart(2, "0")}`,
+      name: "n".repeat(64),
+      command: "c".repeat(32),
+      recall: (i === 0 ? "<".repeat(87) : "").padEnd(GHOST_MANIFEST_SUMMARY_MAX_CHARS, "x"),
+    }));
+    const text = formatGhostRoster(items);
+    const rows = rosterRows(text);
+    expect(rows.map(row => row.id)).toEqual(items.map(item => item.id));
+    expect(rows.filter(row => row.recall !== undefined)).toHaveLength(14);
+    expect(rows.filter(row => row.brief === "x".repeat(40))).toHaveLength(2);
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
   });
 
   it("prioritizes three recent installs, scored usage, old usage, then installation time", async () => {

@@ -378,51 +378,72 @@ function serializeRosterItem(item: GhostRosterItem, brief?: string): string {
   }).replace(/[<>]/g, char => char === "<" ? "\\u003c" : "\\u003e");
 }
 
+function rosterOmittedLine(count: number): string {
+  return count ? `另有 ${count} 个插件未列出，用 ghost_list 查看` : "";
+}
+
+function fitColdRosterRows(rows: readonly { line: string }[], budget: number) {
+  let length = 0;
+  let included = 0;
+  for (const { line } of rows) {
+    if (length + line.length + 1 > budget) break;
+    length += line.length + 1;
+    included++;
+  }
+  while (included > 0 && included < rows.length &&
+    length + rosterOmittedLine(rows.length - included).length + 1 > budget) {
+    included--;
+    length -= rows[included].line.length + 1;
+  }
+  const notice = rosterOmittedLine(rows.length - included);
+  if (notice) length += notice.length + 1;
+  return { included, length, notice };
+}
+
 export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
   if (!items.length) return "";
   const ordered = orderedRosterItems(items, options);
-  const full: { item: GhostRosterItem; line: string }[] = [];
-  const short: typeof full = [];
-  const omittedLine = (count: number) => count ? `另有 ${count} 个插件未列出，用 ghost_list 查看` : "";
-  let hotLength = 0;
-  for (const item of ordered) {
-    if (full.length === ROSTER_MAX_ITEMS) break;
-    const line = serializeRosterItem(item);
-    if (hotLength + line.length + Number(full.length > 0) > ROSTER_HOT_CHAR_BUDGET) break;
-    hotLength += line.length + Number(full.length > 0);
-    full.push({ item, line });
-  }
-  const cold = ordered.slice(full.length).map(item => {
+  const prefix = [GHOST_ROSTER_PREFIX, GHOST_ROSTER_OPEN].join("\n");
+  const suffix = [GHOST_ROSTER_CLOSE, GHOST_ROSTER_SUFFIX].join("\n");
+  const entryBudget = ROSTER_CHAR_BUDGET - prefix.length - suffix.length - 1;
+  const hotCandidates = ordered.slice(0, ROSTER_MAX_ITEMS);
+  const shortRow = (item: GhostRosterItem) => {
     const brief = options?.readBrief?.(item);
     return {
       item,
       line: serializeRosterItem(item, brief ?? truncateGhostRosterBrief(item.recall ?? "")),
       pending: options?.readBrief !== undefined && brief === undefined,
     };
-  });
-  const prefix = [GHOST_ROSTER_PREFIX, GHOST_ROSTER_OPEN].join("\n");
-  const suffix = [GHOST_ROSTER_CLOSE, GHOST_ROSTER_SUFFIX].join("\n");
-  let totalLength = prefix.length + suffix.length + 1 + hotLength + Number(full.length > 0);
-  let included = 0;
-  for (const { line } of cold) {
-    if (totalLength + line.length + 1 > ROSTER_CHAR_BUDGET) break;
-    totalLength += line.length + 1;
-    included++;
+  };
+  const coldCandidates = ordered.slice(ROSTER_MAX_ITEMS).map(shortRow);
+  const reserved = fitColdRosterRows(coldCandidates, entryBudget - ROSTER_HOT_CHAR_BUDGET).length;
+  const hotBudget = Math.max(ROSTER_HOT_CHAR_BUDGET, entryBudget - reserved);
+  const full: { item: GhostRosterItem; line: string }[] = [];
+  const short: typeof full = [];
+  let hotLength = 0;
+  for (const item of hotCandidates) {
+    const line = serializeRosterItem(item);
+    if (hotLength + line.length + 1 > hotBudget) break;
+    hotLength += line.length + 1;
+    full.push({ item, line });
   }
-  while (included > 0 && included < cold.length &&
-    totalLength + omittedLine(cold.length - included).length + 1 > ROSTER_CHAR_BUDGET) {
-    included--;
-    totalLength -= cold[included].line.length + 1;
+  const cold = [...hotCandidates.slice(full.length).map(shortRow), ...coldCandidates];
+  let fitted = fitColdRosterRows(cold, entryBudget - hotLength);
+  while (fitted.length > entryBudget - hotLength && full.length > 0) {
+    const last = full.pop()!;
+    hotLength -= last.line.length + 1;
+    cold.unshift(shortRow(last.item));
+    fitted = fitColdRosterRows(cold, entryBudget - hotLength);
   }
-  const notice = omittedLine(cold.length - included);
-  if (notice) totalLength += notice.length + 1;
+  const { included, length: coldLength, notice } = fitted;
+  let remaining = entryBudget - hotLength - coldLength;
   for (const { item, line, pending } of cold.slice(0, included)) {
     if (pending) {
       const fullLine = serializeRosterItem(item);
       const extraLength = fullLine.length - line.length;
-      if (totalLength + extraLength <= ROSTER_CHAR_BUDGET) {
+      if (extraLength <= remaining) {
         full.push({ item, line: fullLine });
-        totalLength += extraLength;
+        remaining -= extraLength;
         continue;
       }
     }
