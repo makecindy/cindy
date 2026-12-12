@@ -873,13 +873,18 @@ jobs:
         id: channel-base
         if: matrix.os == 'ubuntu-latest' && matrix.shard == 2
         env:
+          EVENT_NAME: ${{ github.event_name }}
           EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          base="$EVENT_BASE"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
-            base=$(git rev-parse HEAD^1)
-          elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$base"
+          if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "pull_request_target" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+            base=$(git rev-parse --verify HEAD^1)
+          else
+            base="$EVENT_BASE"
+            if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+              base=$(git rev-parse HEAD^1)
+            elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$base"
+            fi
           fi
           echo "sha=$base" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/channel-report"
