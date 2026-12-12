@@ -86,15 +86,43 @@ export type RemoteMcpOperationOutcome =
   | { ok: true }
   | { ok: false; reason: RemoteMcpOperationFailureReason; code?: string };
 
+export type RemoteMcpEditField = 'name' | 'url' | 'transport';
+
+export interface RemoteMcpEditDraft {
+  name: string;
+  url: string;
+  transport: RemoteMcpTransport;
+}
+
+export interface RemoteMcpCreateSubmission {
+  name: string;
+  url: string;
+  transport: RemoteMcpTransport;
+}
+
 export type RemoteMcpEditorTarget =
-  | { kind: 'create'; deviceId: string; deviceName: string; action: RemoteMcpManagementAction | null }
+  | {
+    kind: 'create';
+    deviceId: string;
+    deviceName: string;
+    action: RemoteMcpManagementAction | null;
+    createUnconfirmed?: boolean;
+  }
   | { kind: 'manage'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary }
-  | { kind: 'edit'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction | null }
+  | {
+    kind: 'edit';
+    deviceId: string;
+    deviceName: string;
+    server: RemoteMcpServerSummary;
+    baseDraft: RemoteMcpEditDraft;
+    action: RemoteMcpManagementAction | null;
+    conflictingFields?: RemoteMcpEditField[];
+  }
   | { kind: 'token'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction | null }
   | { kind: 'header'; deviceId: string; deviceName: string; server: RemoteMcpServerSummary; action: RemoteMcpManagementAction | null };
 
 export type RemoteMcpEditorRebindResult =
-  | { status: 'rebound'; editor: RemoteMcpEditorTarget }
+  | { status: 'rebound'; editor: RemoteMcpEditorTarget; mergedEditDraft?: RemoteMcpEditDraft }
   | { status: 'retry-refresh'; editor: RemoteMcpEditorTarget }
   | { status: 'close'; reason: 'revoked' | 'unsupported' | 'changed' };
 
@@ -652,9 +680,56 @@ export async function runRemoteMcpAction(
   return { ok: false, reason: 'unknown' };
 }
 
+export function reconcileUnknownRemoteMcpCreate(
+  snapshot: RemoteMcpDeviceSnapshot,
+  baselineServerIds: ReadonlySet<string>,
+  submitted: RemoteMcpCreateSubmission,
+): 'created' | 'unconfirmed' {
+  if (snapshot.status !== 'supported') return 'unconfirmed';
+  const expectedName = submitted.name.trim();
+  const expectedUrl = submitted.url.trim();
+  const matched = snapshot.servers.some((server) => {
+    if (baselineServerIds.has(server.serverId)) return false;
+    if (server.name.trim() !== expectedName) return false;
+    if (server.transport !== submitted.transport) return false;
+    if (server.url === expectedUrl) return true;
+    return server.url === '' && expectedUrl.includes('?');
+  });
+  return matched ? 'created' : 'unconfirmed';
+}
+
+export function mergeRemoteMcpEditDraft(
+  base: RemoteMcpEditDraft,
+  draft: RemoteMcpEditDraft,
+  fresh: RemoteMcpEditDraft,
+): { draft: RemoteMcpEditDraft; conflictingFields: RemoteMcpEditField[] } {
+  const conflictingFields: RemoteMcpEditField[] = [];
+  const resolveField = <K extends RemoteMcpEditField>(field: K): RemoteMcpEditDraft[K] => {
+    const userChanged = draft[field] !== base[field];
+    const remoteChanged = fresh[field] !== base[field];
+    if (!userChanged && remoteChanged) {
+      return fresh[field];
+    }
+    if (userChanged && remoteChanged && draft[field] !== fresh[field]) {
+      conflictingFields.push(field);
+      return draft[field];
+    }
+    return userChanged ? draft[field] : fresh[field];
+  };
+  return {
+    draft: {
+      name: resolveField('name'),
+      url: resolveField('url'),
+      transport: resolveField('transport'),
+    },
+    conflictingFields,
+  };
+}
+
 export function rebindRemoteMcpEditor(
   editor: RemoteMcpEditorTarget,
   snapshot: RemoteMcpDeviceSnapshot,
+  options?: { editDraft?: RemoteMcpEditDraft },
 ): RemoteMcpEditorRebindResult {
   if (snapshot.status === 'revoked') {
     return { status: 'close', reason: 'revoked' };
@@ -669,6 +744,12 @@ export function rebindRemoteMcpEditor(
     return { status: 'retry-refresh', editor: { ...editor, action: null } };
   }
   if (editor.kind === 'create') {
+    if (editor.createUnconfirmed) {
+      return {
+        status: 'retry-refresh',
+        editor: { ...editor, action: null, createUnconfirmed: true },
+      };
+    }
     if (!snapshot.createAction) {
       return { status: 'close', reason: 'changed' };
     }
@@ -694,6 +775,29 @@ export function rebindRemoteMcpEditor(
       : freshServer.actions.setHeader;
   if (!freshAction) {
     return { status: 'close', reason: 'changed' };
+  }
+  if (editor.kind === 'edit') {
+    const freshDraft: RemoteMcpEditDraft = {
+      name: freshServer.name,
+      url: freshServer.url,
+      transport: freshServer.transport,
+    };
+    const merged = mergeRemoteMcpEditDraft(
+      editor.baseDraft,
+      options?.editDraft ?? editor.baseDraft,
+      freshDraft,
+    );
+    return {
+      status: 'rebound',
+      editor: {
+        ...editor,
+        server: freshServer,
+        baseDraft: freshDraft,
+        action: freshAction,
+        conflictingFields: merged.conflictingFields,
+      },
+      mergedEditDraft: merged.draft,
+    };
   }
   return {
     status: 'rebound',

@@ -5,7 +5,9 @@ import {
   inferMcpDefaultsFromUrl,
   isValidMcpHeaderName,
   listRemoteMcpForDevice,
+  mergeRemoteMcpEditDraft,
   rebindRemoteMcpEditor,
+  reconcileUnknownRemoteMcpCreate,
   runRemoteMcpAction,
   type RemoteMcpDeviceSnapshot,
   type RemoteMcpEditorTarget,
@@ -443,9 +445,12 @@ describe('rebindRemoteMcpEditor', () => {
       deviceId: 'desktop-1',
       deviceName: 'Mac Studio',
       server: oldServer,
+      baseDraft: { name: oldServer.name, url: oldServer.url, transport: oldServer.transport },
       action: oldServer.actions.edit!,
     };
-    const editResult = rebindRemoteMcpEditor(editTarget, freshSnapshot);
+    const editResult = rebindRemoteMcpEditor(editTarget, freshSnapshot, {
+      editDraft: { name: 'Linear Renamed', url: oldServer.url, transport: oldServer.transport },
+    });
     expect(editResult).toEqual({
       status: 'rebound',
       editor: {
@@ -453,8 +458,11 @@ describe('rebindRemoteMcpEditor', () => {
         deviceId: 'desktop-1',
         deviceName: 'Mac Studio',
         server: freshServer,
+        baseDraft: { name: freshServer.name, url: freshServer.url, transport: freshServer.transport },
         action: freshServer.actions.edit!,
+        conflictingFields: [],
       },
+      mergedEditDraft: { name: 'Linear Renamed', url: freshServer.url, transport: freshServer.transport },
     });
 
     const createTarget: RemoteMcpEditorTarget = {
@@ -466,6 +474,18 @@ describe('rebindRemoteMcpEditor', () => {
     expect(rebindRemoteMcpEditor(createTarget, freshSnapshot)).toMatchObject({
       status: 'rebound',
       editor: { kind: 'create', action: { id: 'create-v2' } },
+    });
+
+    const lockedCreate: RemoteMcpEditorTarget = {
+      kind: 'create',
+      deviceId: 'desktop-1',
+      deviceName: 'Mac Studio',
+      action: null,
+      createUnconfirmed: true,
+    };
+    expect(rebindRemoteMcpEditor(lockedCreate, freshSnapshot)).toEqual({
+      status: 'retry-refresh',
+      editor: lockedCreate,
     });
 
     const manageTarget: RemoteMcpEditorTarget = {
@@ -487,6 +507,7 @@ describe('rebindRemoteMcpEditor', () => {
       deviceId: 'desktop-1',
       deviceName: 'Mac Studio',
       server: oldServer,
+      baseDraft: { name: oldServer.name, url: oldServer.url, transport: oldServer.transport },
       action: oldServer.actions.edit!,
     };
 
@@ -506,5 +527,46 @@ describe('rebindRemoteMcpEditor', () => {
       status: 'close',
       reason: 'unsupported',
     });
+  });
+
+  it('merges untouched concurrent remote edit fields and flags true same-field conflicts', () => {
+    const base = { name: 'Linear', url: 'https://mcp.linear.app/mcp', transport: 'http' as const };
+    const onlyNameChanged = mergeRemoteMcpEditDraft(
+      base,
+      { name: 'Linear Renamed', url: base.url, transport: 'http' },
+      { name: 'Linear', url: base.url, transport: 'sse' },
+    );
+    expect(onlyNameChanged).toEqual({
+      draft: { name: 'Linear Renamed', url: base.url, transport: 'sse' },
+      conflictingFields: [],
+    });
+
+    const bothChangedName = mergeRemoteMcpEditDraft(
+      base,
+      { name: 'Mobile Name', url: base.url, transport: 'http' },
+      { name: 'Desktop Name', url: base.url, transport: 'sse' },
+    );
+    expect(bothChangedName).toEqual({
+      draft: { name: 'Mobile Name', url: base.url, transport: 'sse' },
+      conflictingFields: ['name'],
+    });
+  });
+
+  it('reconciles unknown create against newly added matching server without matching pre-existing servers', () => {
+    const existing = makeServerSummary('v1', false);
+    const newlyCreated: RemoteMcpServerSummary = { ...makeServerSummary('v2', false), itemId: 'mcp:s2', serverId: 's2' };
+    const snapWithExistingOnly: RemoteMcpDeviceSnapshot = {
+      status: 'supported',
+      runtimeKind: 'desktop',
+      servers: [existing],
+    };
+    const snapWithNewServer: RemoteMcpDeviceSnapshot = {
+      status: 'supported',
+      runtimeKind: 'desktop',
+      servers: [existing, newlyCreated],
+    };
+    const submitted = { name: 'Linear', url: 'https://mcp.linear.app/mcp', transport: 'http' as const };
+    expect(reconcileUnknownRemoteMcpCreate(snapWithExistingOnly, new Set(['s1']), submitted)).toBe('unconfirmed');
+    expect(reconcileUnknownRemoteMcpCreate(snapWithNewServer, new Set(['s1']), submitted)).toBe('created');
   });
 });
