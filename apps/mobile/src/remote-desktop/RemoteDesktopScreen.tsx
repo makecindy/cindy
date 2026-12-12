@@ -420,8 +420,6 @@ export function RemoteDesktopSession({
     const timer = setTimeout(() => setWindowTarget(null), 5000);
     return () => clearTimeout(timer);
   }, [windowTarget]);
-  const inputAllowed = (controlling: boolean) =>
-    controlling && !viewOnlyRef.current;
   const pendingHostControl = useRef<boolean | null>(null);
   const controlInFlight = useRef(false);
   const controlRestoration = useRef<Promise<void> | null>(null);
@@ -536,8 +534,9 @@ export function RemoteDesktopSession({
   const [inputMode, setInputMode] = useInputModePreference();
   const inputModeRef = useRef(inputMode);
   inputModeRef.current = inputMode;
-  const canInput = Boolean(lease?.controlling) && !viewOnlySelected;
-  const mode: Mode = canInput ? inputMode : "pan";
+  const controlling = Boolean(lease?.controlling) && !viewOnlySelected;
+  const mode: Mode = controlling ? inputMode : "pan";
+  const canInput = controlling && frameReady;
   const [operations, setOperations] = useState(false);
   const [controlPage, setControlPage] = useState<
     "controls" | "display" | "security"
@@ -980,6 +979,8 @@ export function RemoteDesktopSession({
       }),
     [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
+  const inputAllowed = (controlling: boolean) =>
+    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay;
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -1827,6 +1828,7 @@ export function RemoteDesktopSession({
       if (!current || streaming.current || frameBusy.current === current.lease)
         return;
       frameBusy.current = current.lease;
+      const displayRevision = viewerMedia.displayRevision;
       const requestedAt = Date.now();
       void request<{
         jpeg: string | null;
@@ -1841,6 +1843,7 @@ export function RemoteDesktopSession({
         .then((result) => {
           if (
             active.current === current &&
+            displayRevision === viewerMedia.displayRevision &&
             !streaming.current &&
             typeof result.jpeg === "string" &&
             result.jpeg.length <=
@@ -1860,6 +1863,7 @@ export function RemoteDesktopSession({
             send({
               type: "frame",
               jpeg: result.jpeg,
+              ...(displayRevision ? { displayRevision } : {}),
               ...(isRemoteDesktopCursor(result.cursor) || result.cursor === null
                 ? { cursor: result.cursor }
                 : {}),
@@ -1867,6 +1871,7 @@ export function RemoteDesktopSession({
           }
         })
         .catch((cause) => {
+          if (displayRevision !== viewerMedia.displayRevision) return;
           if (
             streaming.current &&
             cause &&
@@ -1914,7 +1919,7 @@ export function RemoteDesktopSession({
       clearInterval(metrics);
       stop();
     };
-  }, [request, fail, send, stop, pause, releaseControl, canRetainMedia]);
+  }, [request, fail, send, stop, pause, releaseControl, canRetainMedia, viewerMedia]);
   useEffect(() => {
     mobileDebugLog("info", "lifecycle", "remote desktop focus effect", {
       focused,
@@ -2424,27 +2429,28 @@ export function RemoteDesktopSession({
           timing.current?.("video-frame-ready");
         break;
       case "streaming":
-        if (!viewerMedia.streaming(message.attemptId)) return;
-        if (NativeRemoteDesktopView)
-          webview.current?.postMessage(
-            JSON.stringify({
-              type: "nativeVideo",
-              epoch: current.lease,
-              active: true,
-            }),
-          );
-        timing.current?.("video-presented");
+      case "framePresented": {
+        const waiting = viewerMedia.waitingForDisplay;
+        if (message.type === "streaming") {
+          if (!viewerMedia.streaming(message.attemptId)) return;
+          if (NativeRemoteDesktopView)
+            send({ type: "nativeVideo", epoch: current.lease, active: true });
+          timing.current?.("video-presented");
+          setSettingBusy(false);
+          recovery.current.delay = 1000;
+          streaming.current = true;
+          setNetwork(null);
+          setStatus("live");
+        } else {
+          if (streaming.current || !viewerMedia.screenshotPresented(message.displayRevision)) return;
+          timing.current?.("screenshot-presented");
+          if (waiting) setStatus("compatibility");
+        }
         setFrameReady(true);
-        setSettingBusy(false);
-        recovery.current.delay = 1000;
-        streaming.current = true;
-        setNetwork(null);
-        setStatus("live");
+        if (waiting && canSwitchDisplay())
+          send({ type: "control", enabled: inputAllowed(current.controlling) });
         break;
-      case "framePresented":
-        timing.current?.("screenshot-presented");
-        setFrameReady(true);
-        break;
+      }
       case "fallback": {
         const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
@@ -2544,8 +2550,8 @@ export function RemoteDesktopSession({
           );
         if (
           !current.controlling ||
-          (viewOnlyRef.current && !releaseOnly) ||
-          (!releaseOnly && inputBusy.current?.lease === current.lease) ||
+          (!releaseOnly &&
+            (!inputAllowed(current.controlling) || inputBusy.current?.lease === current.lease)) ||
           !Number.isSafeInteger(message.sequence) ||
           !Array.isArray(message.events) ||
           message.events.length > 64 ||
@@ -2569,7 +2575,7 @@ export function RemoteDesktopSession({
           if (
             !ownsBatch() ||
             !current.controlling ||
-            (viewOnlyRef.current && !releaseOnly)
+            (!releaseOnly && !inputAllowed(current.controlling))
           )
             return;
           await request({
@@ -2617,7 +2623,7 @@ export function RemoteDesktopSession({
       return;
     }
     if (current.controlling) {
-      send({ type: "control", enabled: true });
+      send({ type: "control", enabled: inputAllowed(true) });
       return;
     }
     setBusy(true);
@@ -3013,6 +3019,7 @@ export function RemoteDesktopSession({
     }
   };
   const canSwitchDisplay = () =>
+    !viewerMedia.waitingForDisplay &&
     focusedRef.current &&
     AppState.currentState === "active" &&
     !presentation.current &&
@@ -3041,7 +3048,14 @@ export function RemoteDesktopSession({
       hostMode.current = null;
       fitEdge.current = null;
       setFittedDisplay(null);
-      applyDisplay(next, true, true, next.videoKept);
+      viewerMedia.displayChanged(next.videoKept);
+      if (!next.videoKept) {
+        setFrameReady(false);
+        setStatus("reconnecting");
+        if (NativeRemoteDesktopView)
+          send({ type: "nativeVideo", epoch: current.lease, active: false });
+      }
+      applyDisplay(next, true, false, next.videoKept);
     } catch (cause) {
       if (active.current !== current) return;
       if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
@@ -3059,6 +3073,7 @@ export function RemoteDesktopSession({
     }
   };
   const selectDisplay = (displayId: string) => {
+    if (viewerMedia.waitingForDisplay) return;
     setOperations(false);
     setFollowWindow(false);
     setWindowTarget(null);
@@ -3077,7 +3092,7 @@ export function RemoteDesktopSession({
   windowDisplayRef.current = (raw) => {
     const hint = viewerSession.current.takeWindowDisplay(raw);
     if (
-      !hint || !canInput || !frameReady || !focusedRef.current ||
+      !hint || !canInput || !focusedRef.current ||
       AppState.currentState !== "active" || presentation.current ||
       actualPresentation.current
     )
@@ -3115,6 +3130,7 @@ export function RemoteDesktopSession({
     if (
       !current?.controlling ||
       !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
+      viewerMedia.waitingForDisplay ||
       !size ||
       settingInFlight.current ||
       settingBusy ||

@@ -5970,8 +5970,7 @@ describe("remote desktop controls", () => {
     ]);
     expect(button("connect")).not.toBeNull();
   });
-  it.each([false, true])("follows a remote window once and pauses after a manual screen choice (native menu: %s)", async (native) => {
-    fixture.nativeMenus = native;
+  const connectDisplays = async (videoKept: boolean) => {
     const second = { id: "second", name: "Built-in", width: 1736, height: 1133 };
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {
@@ -5988,11 +5987,53 @@ describe("remote desktop controls", () => {
           lease: "lease",
           display: request.displayId === display.id ? display : second,
           controlling: true,
-          videoKept: true,
+          videoKept,
         };
+      if (request.op === "frame") return { jpeg: "bmV3" };
       return original(...args);
     });
     await connect();
+  };
+  it.each(["video", "screenshot"])("waits for the new display's first %s before restoring mobile input", async (transport) => {
+    fixture.nativeMedia = transport === "video";
+    await connectDisplays(false);
+    const control = () => sent().filter((message) => message.type === "control").at(-1)?.enabled;
+    await viewerMessage({ type: "iceConfig", attemptId: "old" });
+    await viewerMessage({ type: "streaming", attemptId: "old" });
+    expect(control()).toBe(true);
+    await viewerMessage({ type: "windowDisplay", id: "second", serial: 1 });
+    expect(control()).toBe(false);
+    expect(fixture.views["remoteDesktop.media"].pointerEvents).toBe("none");
+    await viewerMessage({ type: "streaming", attemptId: "old" });
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "framePresented" });
+    await viewerMessage({ type: "framePresented", displayRevision: 0 });
+    await viewerMessage({
+      type: "input", sequence: 1,
+      events: [{ kind: "button", button: 0, down: true, x: 0.5, y: 0.5 }],
+    });
+    expect(requests().some((request) => request.op === "input")).toBe(false);
+    expect(fixture.nativeInput).not.toHaveBeenCalled();
+    expect(sent()).toContainEqual({ type: "ack", epoch: "lease", sequence: 1 });
+    expect(control()).toBe(false);
+    if (transport === "video") {
+      await viewerMessage({ type: "iceConfig", attemptId: "new" });
+      await viewerMessage({ type: "streaming", attemptId: "old" });
+      expect(control()).toBe(false);
+      await viewerMessage({ type: "streaming", attemptId: "new" });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(sent()).toContainEqual({ type: "frame", jpeg: "bmV3", displayRevision: 1 });
+      await viewerMessage({ type: "framePresented", displayRevision: 1 });
+    }
+    expect(control()).toBe(true);
+    expect(fixture.views["remoteDesktop.media"].pointerEvents).toBe("auto");
+    expect(host.textContent).not.toContain("remoteDesktop.reconnecting");
+    expect(requests().filter((request) => request.op === "start")).toHaveLength(1);
+  });
+  it.each([false, true])("follows a remote window once and pauses after a manual screen choice (native menu: %s)", async (native) => {
+    fixture.nativeMenus = native;
+    await connectDisplays(true);
     const switches = () => requests().filter((request) => request.op === "switchDisplay");
     await viewerMessage({ type: "windowDisplay", id: "second", serial: 1 });
     expect(switches()).toEqual([

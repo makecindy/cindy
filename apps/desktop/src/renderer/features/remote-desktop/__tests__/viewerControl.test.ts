@@ -203,6 +203,77 @@ it('follows the remote window once, then respects a manual screen choice and mov
   expect(current.switchDisplay).toHaveBeenCalledTimes(2);
 });
 
+it('waits for the new video attempt before accepting input on the switched display', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  const request = vi.spyOn(current.api, 'request');
+  const post = (type: string, attemptId?: string) => runtime.post?.({ type, epoch: 'lease', attemptId });
+  post('iceConfig', 'old');
+  post('streaming', 'old');
+  expect(inputEnabled()).toBe(true);
+  current.switchDisplay.mockResolvedValueOnce({
+    lease: 'lease', display: multiDisplayCaps.displays[1], controlling: true, videoKept: false,
+  });
+  runtime.post?.({ type: 'windowDisplay', epoch: 'lease', id: 'two', serial: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'two', ready: false, controlling: false });
+  post('streaming', 'old');
+  post('streaming');
+  post('framePresented');
+  post('iceConfig', 'new');
+  post('streaming', 'old');
+  const click = {
+    type: 'input', epoch: 'lease', sequence: 1,
+    events: [{ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 }],
+  };
+  runtime.post?.(click);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(current.heartbeat).toHaveBeenCalled();
+  expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(false);
+  expect(inputEnabled()).toBe(false);
+  post('streaming', 'new');
+  expect(snapshot).toMatchObject({ displayId: 'two', ready: true, controlling: true });
+  expect(inputEnabled()).toBe(true);
+  runtime.post?.({ ...click, sequence: 2 });
+  expect(request.mock.calls.some(([, operation]) => operation.op === 'input')).toBe(true);
+});
+
+it('discards delayed screenshots and waits for a presentation from this display switch', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  const original = current.api.request;
+  const previous = deferred<{ jpeg: string }>();
+  const frame = vi.fn(async () => ({ jpeg: 'bmV3' })).mockReturnValueOnce(previous.promise);
+  vi.spyOn(current.api, 'request').mockImplementation(async (generation, request) =>
+    request.op === 'frame' ? frame() : original(generation, request));
+  runtime.post?.({ type: 'framePresented', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(frame).toHaveBeenCalledOnce();
+  current.switchDisplay.mockResolvedValueOnce({
+    lease: 'lease', display: multiDisplayCaps.displays[1], controlling: true, videoKept: false,
+  });
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  previous.resolve({ jpeg: 'b2xk' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(runtime.receive.mock.calls.filter(([message]) => message.type === 'frame')).toEqual([
+    [{ type: 'frame', jpeg: 'bmV3', displayRevision: 1 }],
+  ]);
+  runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 0 });
+  expect(inputEnabled()).toBe(false);
+  runtime.post?.({ type: 'framePresented', epoch: 'lease', displayRevision: 1 });
+  expect(inputEnabled()).toBe(true);
+  expect(snapshot).toMatchObject({ ready: true, displayId: 'two', transport: 'screenshots' });
+});
+
+it('keeps the current display interactive when the host refuses to switch input', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_DISPLAY_BUSY'));
+  controller.selectDisplay('two');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ displayId: 'one', windowTarget: 'two', ready: true, error: null });
+  expect(inputEnabled()).toBe(true);
+});
+
 it('ignores old leases and offers a temporary jump when automatic switching is unavailable', async () => {
   const current = await fixture(undefined, false, { caps: multiDisplayCaps });
   present();

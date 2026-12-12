@@ -261,21 +261,26 @@ do {
 do {
   let detector = RemoteWindowFollower()
   let application = URL(fileURLWithPath: "/Applications/Example.app")
-  let press: [String: Any] = ["kind": "button", "button": 0, "down": true, "x": 40.0, "y": 800.0, "windowSequence": 1]
-  var lift = press
-  lift["down"] = false
+  func decoded(_ event: [String: Any]) -> [String: Any] {
+    let data = try! JSONSerialization.data(withJSONObject: [event])
+    return (try! JSONSerialization.jsonObject(with: data) as! [[String: Any]])[0]
+  }
+  let press = decoded(["kind": "button", "button": 0, "down": true, "x": 40.0, "y": 800.0, "windowSequence": 1])
+  let lift = decoded(["kind": "button", "button": 0, "down": false, "x": 40.0, "y": 800.0, "windowSequence": 2])
   keys.removeAll()
   precondition(detector.gesture(press, dockAt: { _ in application }) == nil)
-  guard case .dock(let url)? = detector.gesture(lift), url == application else { fatalError() }
+  guard let match = detector.gesture(lift), case .dock(let url) = match.intent,
+    url == application, match.serial == 2 else { fatalError() }
   precondition(detector.gesture(lift) == nil)
   precondition(detector.gesture(press, dockAt: { _ in application }) == nil)
   precondition(detector.gesture(["kind": "move", "x": 52.0, "y": 810.0]) == nil)
   precondition(detector.gesture(lift) == nil)
   func stroke(_ code: String, _ down: Bool) -> WindowIntent? {
-    let intent = detector.gesture(["kind": "key", "code": code, "down": down, "windowSequence": 5],
+    let match = detector.gesture(decoded(["kind": "key", "code": code, "down": down, "windowSequence": 5]),
       focusedPid: { 42 })
     if down { keys.insert(keyCodes[code]!) } else { keys.remove(keyCodes[code]!) }
-    return intent
+    if let match = match { precondition(match.serial == 5) }
+    return match?.intent
   }
   for cancel in [true, false] {
     precondition(stroke("MetaLeft", true) == nil)

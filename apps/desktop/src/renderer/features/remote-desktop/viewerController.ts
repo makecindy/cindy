@@ -719,6 +719,7 @@ export class DesktopViewerController {
   selectDisplay(displayId: string): void {
     if (
       this.state.controlPending ||
+      this.media.waitingForDisplay ||
       !this.state.caps?.displays.some((d) => d.id === displayId) ||
       displayId === this.state.displayId
     )
@@ -770,8 +771,13 @@ export class DesktopViewerController {
       }
       this.hostMode = null;
       this.fittedRequest = null;
-      this.publish({ displayId, fittedDisplay: null });
-      this.applyDisplay(next.display, true, true, next.videoKept);
+      this.media.displayChanged(next.videoKept);
+      this.publish({
+        displayId,
+        fittedDisplay: null,
+        ...(!next.videoKept ? { ready: false, status: 'reconnecting', transport: '' as const } : {}),
+      });
+      this.applyDisplay(next.display, true, false, next.videoKept);
     } catch (error) {
       if (this.session.lease !== lease) return;
       if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY')
@@ -1123,6 +1129,7 @@ export class DesktopViewerController {
     if (
       !size ||
       !lease?.controlling ||
+      this.media.waitingForDisplay ||
       !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
       this.state.controlPending
     )
@@ -1296,6 +1303,7 @@ export class DesktopViewerController {
     )
       return;
     this.frameBusy = lease.lease;
+    const displayRevision = this.media.displayRevision;
     try {
       const result = await this.request<{ jpeg: string | null; cursor?: unknown }>({
         op: 'frame',
@@ -1304,6 +1312,7 @@ export class DesktopViewerController {
       });
       if (
         this.session.lease === lease &&
+        displayRevision === this.media.displayRevision &&
         !this.streaming &&
         typeof result.jpeg === 'string' &&
         result.jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4
@@ -1320,10 +1329,12 @@ export class DesktopViewerController {
         this.runtime.receive({
           type: 'frame',
           jpeg: result.jpeg,
+          ...(displayRevision ? { displayRevision } : {}),
           ...('cursor' in result ? { cursor: result.cursor } : {}),
         });
       }
     } catch (error) {
+      if (displayRevision !== this.media.displayRevision) return;
       if (this.streaming && error instanceof Error && error.message === 'INVOKE_TIMEOUT') return;
       if (this.session.lease === lease) this.fail(error, 'frame');
     } finally {
@@ -1353,7 +1364,7 @@ export class DesktopViewerController {
         void this.syncHidden();
         break;
       case 'framePresented':
-        if (this.streaming) break;
+        if (this.streaming || !this.media.screenshotPresented(message.displayRevision)) break;
         this.publish({ transport: 'screenshots', latency: null, videoQuality: null });
         this.present('compatibility');
         break;
@@ -1460,6 +1471,13 @@ export class DesktopViewerController {
           !message.events.every(isDesktopInput)
         )
           return;
+        if (
+          (this.media.waitingForDisplay || this.state.controlPending) &&
+          !message.events.every((event) => event.kind === 'release')
+        ) {
+          this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });
+          return;
+        }
         void this.request({
           op: 'input',
           lease: lease.lease,

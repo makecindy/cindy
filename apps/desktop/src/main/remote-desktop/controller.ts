@@ -885,16 +885,18 @@ export class RemoteDesktopController {
     const display = caps.displays.find((item) => item.id === request.displayId);
     if (!current() || !caps.enabled || !caps.canControl) throw new Error('DESKTOP_LEASE_EXPIRED');
     if (!matches()) return null;
-    if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+    if (!display) throw new Error('DESKTOP_DISPLAY_BUSY');
     checkAvailable();
     if (this.viewerDisplay || this.originalResolution) return null;
     this.switchingScreen = this.displayChanging = true;
     active.lastClick = undefined;
     active.windowSequence = undefined;
     active.windowTarget = undefined;
+    let inputSwitched: boolean | undefined;
     try {
-      if (!(await adapter.switchInput(display.id)) || !current())
-        throw new Error('DESKTOP_DISPLAY_MISSING');
+      inputSwitched = await adapter.switchInput(display.id);
+      if (!inputSwitched) throw new Error('DESKTOP_DISPLAY_BUSY');
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       active.display = display;
       active.sourceDisplayId = display.id;
       this.viewerGeometryManaged = false;
@@ -903,7 +905,8 @@ export class RemoteDesktopController {
       this.deps.changed();
       return { lease: active.lease, display, controlling: true, videoKept };
     } catch (error) {
-      if (this.active === active) void this.stop(peer, false, 'display-failed');
+      if (inputSwitched !== false && this.active === active)
+        void this.stop(peer, false, 'display-failed');
       throw error;
     } finally {
       this.switchingScreen = this.displayChanging = false;

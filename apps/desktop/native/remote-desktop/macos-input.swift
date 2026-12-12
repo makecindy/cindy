@@ -391,13 +391,13 @@ final class RemoteWindowFollower {
   }
 
   func observe(_ event: [String: Any]) {
-    if let intent = gesture(event), let serial = event["windowSequence"] as? Int {
-      probe(intent, serial: serial)
+    if let match = gesture(event) {
+      probe(match.intent, serial: match.serial)
     }
   }
 
   func gesture(_ event: [String: Any], dockAt: (CGPoint) -> URL? = dockApplication,
-    focusedPid: () -> pid_t? = confineFocusedPid) -> WindowIntent? {
+    focusedPid: () -> pid_t? = confineFocusedPid) -> (intent: WindowIntent, serial: Int)? {
     guard let kind = event["kind"] as? String else { return nil }
     if kind == "move" {
       if let click = click, let horizontal = event["x"] as? Double, let vertical = event["y"] as? Double,
@@ -405,7 +405,7 @@ final class RemoteWindowFollower {
       return nil
     }
     generation += 1
-    guard event["windowSequence"] is Int else { shortcut = nil; click = nil; return nil }
+    guard let serial = event["windowSequence"] as? Int else { shortcut = nil; click = nil; return nil }
     if kind == "button", event["button"] as? Int == 0, keys.isEmpty,
       let horizontal = event["x"] as? Double, let vertical = event["y"] as? Double {
       shortcut = nil
@@ -423,7 +423,7 @@ final class RemoteWindowFollower {
       } else {
         defer { click = nil }
         if let click = click, hypot(horizontal - click.point.x, vertical - click.point.y) <= 5 {
-          return click.intent
+          return (click.intent, serial)
         }
       }
       return nil
@@ -444,7 +444,7 @@ final class RemoteWindowFollower {
       }
     } else if !down, let intent = shortcut, keys.subtracting([keyCodes[code] ?? 0]).isEmpty {
       shortcut = nil
-      return intent
+      return (intent, serial)
     } else if down && code != "ShiftLeft" { shortcut = nil }
     return nil
   }
