@@ -69,7 +69,10 @@ export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
   onReselectFailedModel,
+  onSwitchModelAndRetry,
+  modelSwitchedSinceRefusal,
   onChooseComputer,
+  modelGroupSwitch,
   providerGroupSwitch,
   errorText,
   onContinue,
@@ -100,7 +103,10 @@ export function ErrorTailErrorBanner({
 }: {
   errorText: string;
   onReselectFailedModel?: () => void;
+  onSwitchModelAndRetry?: () => void;
+  modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
   onContinue: () => Promise<void> | void;
   onDismiss: () => void;
@@ -148,7 +154,10 @@ export function ErrorTailErrorBanner({
   return (
     <ErrorBanner
       onReselectFailedModel={onReselectFailedModel}
+      onSwitchModelAndRetry={onSwitchModelAndRetry}
+      modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
       onChooseComputer={onChooseComputer}
+      modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
       errorReason={errorReason}

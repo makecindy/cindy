@@ -480,4 +480,28 @@ describe('loadGhostFirstPartyFactsLoader', () => {
       facts: { installOrigin: 'manual' },
     });
   });
+
+  it('keeps verified public-market slack package ready for org users even when org prefix cache is absent', () => {
+    const publicSlackRecord = {
+      pluginId: 'c111111111111111111111111',
+      ghostId: 'slack',
+      releaseId: 'rel-1',
+      version: '1.0.0',
+      sha256: 'a'.repeat(64),
+      scope: 'public' as const,
+      organizationId: null,
+      namespace: null,
+      source: 'market' as const,
+      installed: true,
+      updatedAt: '2026-12-11T00:00:00.000Z',
+    };
+    const loaded = loader({
+      readMarketInstallation: () => publicSlackRecord,
+      readApprovedPackageSha256: () => publicSlackRecord.sha256,
+      lookupOrganizationPrefix: () => ({ kind: 'absent' }),
+    }).load('slack', 'runtime', ORG_A);
+    expect(loaded.kind).toBe('ready');
+    expect(authorizeGhostTokenBroker('slack', loaded, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', loaded, 'feishu')).toBe(false);
+  });
 });

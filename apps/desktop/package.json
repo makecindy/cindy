@@ -30,7 +30,7 @@
     "gen:help-kb": "node scripts/gen-help-kb.mjs",
     "gen:help-kb:check": "node scripts/help-kb-guard.mjs",
     "lint": "eslint src/",
-    "typecheck": "node scripts/check-typecheck-shards.mjs && node scripts/typecheck-shard.mjs tsconfig.main.json && node scripts/typecheck-shard.mjs tsconfig.main-tests.json && node scripts/typecheck-shard.mjs tsconfig.renderer.json",
+    "typecheck": "node scripts/typecheck-all.mjs",
     "format": "prettier --write src/",
     "ensure-deps": "node ../../scripts/ensure-deps.mjs",
     "ensure-dev-runtime-assets": "node ../../scripts/ensure-dev-runtime-assets.mjs",
@@ -55,7 +55,8 @@
   },
   "license": "Apache-2.0",
   "optionalDependencies": {
-    "koffi": "3.5.0"
+    "koffi": "3.5.0",
+    "sherpa-onnx-win-arm64": "1.13.8"
   },
   "dependencies": {
     "@babel/parser": "^7.29.7",
@@ -120,7 +121,7 @@
     "@lezer/python": "^1.1.19",
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@napi-rs/canvas": "^0.1.100",
+    "@napi-rs/canvas": "^1.0.0",
     "@paralleldrive/cuid2": "^2.3.1",
     "@parcel/watcher": "^2.5.6",
     "@radix-ui/react-alert-dialog": "^1.1.15",
@@ -185,7 +186,7 @@
     "mermaid": "^11.16.1",
     "node-machine-id": "^1.1.12",
     "node-pty": "^1.0.0",
-    "pdfjs-dist": "^5.7.284",
+    "pdfjs-dist": "^6.2.108",
     "picomatch": "^4.0.5",
     "postcss": "8.5.28",
     "pptxgenjs": "^4.0.1",
@@ -209,6 +210,7 @@
     "sortablejs": "^1.15.6",
     "tailwind-merge": "^2.6.0",
     "tar": "^7.5.24",
+    "tldts": "6.1.86",
     "undici": "^8.14.1",
     "unist-util-visit": "^5.1.0",
     "ws": "^8.18.3",

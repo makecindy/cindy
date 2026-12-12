@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { app } from 'electron';
+import { getBundledEndpointManifest } from '@cindy/maker-shared/client-endpoints';
 import { setCindyPersonalRuntime, setCindyVersionEndpointOverride } from '../cindy-make/versionRuntimeIdentity';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1672,6 +1673,35 @@ describe('getter / IPC', () => {
         /^https:\/\/manifest\.global\.example\.com\/app\/endpoint\.json\?t=\d+$/,
       ),
     );
+  });
+
+  it('resolves an uncached realm without publishing to memory or disk in read-only mode', async ({ onTestFinished }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'endpoint-read-only-'));
+    const getPath = vi.mocked(app.getPath);
+    const originalGetPath = getPath.getMockImplementation();
+    getPath.mockReturnValue(root);
+    onTestFinished(() => {
+      getPath.mockImplementation(originalGetPath ?? (() => ''));
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const base = 'https://hotfix.cindy.app/cindy';
+    const manifest = getBundledEndpointManifest('global', base + '/endpoint.json');
+    expect(manifest).toBeTruthy();
+    resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS, {
+      buildRegion: 'cn', realmManifestBaseUrls: { cn: '', global: base },
+    });
+    mockNetManifest(manifest!);
+    mockNetManifest(manifest!);
+
+    const endpoints = await loadClientEndpointsForRealm('global', 'read-only');
+    expect(endpoints.authApiBaseUrl).toBe(JSON.parse(manifest!).authApiBaseUrl);
+    expect(getClientEndpointForRealm.bind(null, 'global', 'authApiBaseUrl')).toThrow('not loaded');
+    expect(fs.readdirSync(root)).toEqual([]);
+
+    await expect(loadClientEndpointsForRealm('global')).resolves.toEqual(endpoints);
+    expect(getClientEndpointForRealm('global', 'authApiBaseUrl')).toBe(endpoints.authApiBaseUrl);
+    expect(fs.readdirSync(root)).toEqual(['endpoint-manifest-cache.global.json']);
+    expect(netRequest).toHaveBeenCalledTimes(2);
   });
 
   it('对端清单自报 region 时必须与目标区域一致，拒绝后不污染缓存', async () => {

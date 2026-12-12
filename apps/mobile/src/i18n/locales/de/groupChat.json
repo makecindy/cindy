@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "Gruppe auflösen",
-    "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
+    "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Aufgaben werden für alle beendet, Einladungen verfallen und die Gruppe wird automatisch aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar.",
     "hide": "Aus meiner Liste entfernen",
     "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
     "leave": "Gruppe verlassen",
@@ -456,7 +456,9 @@
     "unavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
     "dissolved": "Diese Gruppe wurde aufgelöst. Du kannst den verfügbaren Verlauf weiterhin lesen.",
     "failed": "Diese Aktion konnte nicht abgeschlossen werden. Versuche es erneut.",
-    "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt."
+    "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
+    "leaveAndDissolve": "Verlassen und Gruppe auflösen",
+    "leaveAndDissolveNote": "Es gibt keine weiteren Mitglieder. Beim Verlassen wird die Gruppe aufgelöst und aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar."
   },
   "thread": {
     "openFailed": "Dieser Thread konnte nicht geöffnet werden. Versuch es erneut.",
@@ -736,7 +738,14 @@
     "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
     "authorizeTitle": "Dieser Gruppe Zugriff auf die Tools und Informationen von {{name}} erlauben?",
     "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen.",
-    "yourTeammate": "Dein Freund"
+    "yourTeammate": "Dein Freund",
+    "leaveAndDissolveHint": "Keine weiteren Mitglieder; löst die Gruppe auf und entfernt sie aus der Liste",
+    "transferLeaveTitle": "Inhaberschaft übertragen und verlassen",
+    "transferLeaveDescription": "Wähle eine neue Gruppenleitung aus, bevor du gehst. Deine Freunde verlassen diese Gruppe ebenfalls.",
+    "transferLeaveLabel": "Neue Gruppenleitung",
+    "transferLeaveConfirm": "Übertragen und verlassen",
+    "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
+    "hideQuiet": "Nur aus meiner Liste ausblenden"
   },
   "invitation": {
     "join": "Gruppe beitreten",

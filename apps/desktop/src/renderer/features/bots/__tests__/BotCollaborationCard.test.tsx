@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { BotSessionTaskCard, BotSessionTaskMessageTrace } from '../BotCollaborationCard';
 import { SessionQuickSendProvider, useSessionQuickSend } from '@/components/chat/SessionQuickSendContext';
 import { useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
 import type { BotCollaborationMeta } from '../../../../shared/botCollaboration';
+import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import type { RemoteBot } from '../remoteBotRoster';
+import { useBotTaskSession } from '../BotSessionTaskLink';
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   remoteGet: vi.fn(),
@@ -22,6 +25,10 @@ const mocks = vi.hoisted(() => ({
   resolved: true,
   stale: false,
   prs: [] as any[],
+  remoteBots: [] as RemoteBot[],
+  cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as CompanionCloudSnapshot,
+  sidebar: false,
+  openGlance: vi.fn(),
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -34,7 +41,15 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('../botDelegationHistory', () => ({
   useBotDelegationRecord: () => ({ row: mocks.row, resolved: mocks.resolved, stale: mocks.stale }),
 }));
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
+vi.mock('@/features/right-sidebar/lib/rightSidebarHostContext', () => ({
+  useRightSidebarHost: () => mocks.sidebar ? {} : null,
+}));
+vi.mock('@/features/right-sidebar/lib/openBotGlanceTab', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/right-sidebar/lib/openBotGlanceTab')>(),
+  openBotGlanceTab: mocks.openGlance,
+}));
 vi.mock('@/cindy-brain/ghostUnreadStore', () => ({ useElementVisible: () => ({ ref: () => {}, visible: false }) }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ registerPrConsumer: () => () => {}, invalidateRemotePrRefs: () => {} }),
@@ -82,6 +97,7 @@ vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  useRemoteSessionDeviceId: (id: string | undefined) => id ? mocks.origin(id) : undefined,
   remoteProjectsStore: {
     getSessionDeviceId: mocks.origin,
     pinSessionOrigin: mocks.pin,
@@ -122,6 +138,9 @@ beforeEach(() => {
   mocks.resolved = true;
   mocks.stale = false;
   mocks.prs = [];
+  mocks.remoteBots = [];
+  mocks.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
+  mocks.sidebar = false;
   mocks.remoteRows = [];
   mocks.remoteReadCurrent = true;
   mocks.remoteGet.mockResolvedValue({
@@ -172,6 +191,35 @@ it('uses the actual session title and harness, and opens that same session witho
   await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/child'));
   expect(mocks.route).toHaveBeenCalledWith('child', expect.objectContaining({ id: 'child' }));
   expect(screen.getByText('bots.collab.backgroundTask · Codex')).toBeTruthy();
+});
+it('updates the sidebar companion when its cloud home changes without a roster refresh', async () => {
+  const oldHash = window.location.hash;
+  window.location.hash = '#/bots/remote/old/b';
+  mocks.sidebar = true;
+  mocks.remoteBots = ['old', 'new'].map(deviceId => ({
+    id: 'b', name: 'Cindy', deviceId, deviceName: deviceId, sessionId: 'parent',
+    avatar: '', avatarColor: '', description: '', preview: '', activityAt: 0, online: true,
+  }));
+  const { result, rerender, unmount } = renderHook(() => useBotTaskSession(card));
+  try {
+    await waitFor(() => expect(result.current.session?.id).toBe('child'));
+    act(() => result.current.open());
+    expect(mocks.openGlance).toHaveBeenLastCalledWith(expect.objectContaining({
+      bot: expect.objectContaining({ deviceId: 'old' }),
+    }));
+    mocks.cloud = {
+      enabled: true, selfDeviceId: 'local', humanActorId: 'human', demotedBotIds: [],
+      actors: [{ id: 'actor', externalId: 'b', name: 'Cindy', avatar: null, homeDeviceId: 'new' }],
+    };
+    rerender();
+    act(() => result.current.open());
+    expect(mocks.openGlance).toHaveBeenLastCalledWith(expect.objectContaining({
+      bot: expect.objectContaining({ deviceId: 'new' }),
+    }));
+  } finally {
+    unmount();
+    window.location.hash = oldHash;
+  }
 });
 it('takes actual runtime state instead of treating an ended delegation as completed work', async () => {
   mocks.row = { childSessionId: 'child', status: 'done' };

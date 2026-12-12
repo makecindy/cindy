@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群议",
-    "dissolveNote": "解散之后不可复原。众成员皆不能遣讯，方行之事将止，邀请亦失效。成员仍可观其原有权访问之旧讯。",
+    "dissolveNote": "解散之后不可复原。众人皆不得再发讯，方兴之事俱止，邀约尽废，此群亦自君录中移出。若欲阅旧录，可于已隐群聊或寻索中觅之。",
     "hide": "自吾录中移除",
     "hideNote": "自君诸器之录中移除此群议。不改成员关系，不删旧讯，不止方行之事，亦不涉他成员。",
     "leave": "退出群议",
@@ -456,7 +456,9 @@
     "unavailable": "今之服务器或机尚不支持此举。",
     "dissolved": "群议已散，仍可观有权访问之旧讯。",
     "failed": "所为未竟，请再试。",
-    "lastOwner": "请先让渡群主或解散群议，然后退出。"
+    "lastOwner": "请先让渡群主或解散群议，然后退出。",
+    "leaveAndDissolve": "退出并解散群议",
+    "leaveAndDissolveNote": "群中别无他人，退出即解散此群议并自君录移出。若欲阅旧录，可于已隐群聊或寻索中觅之。"
   },
   "thread": {
     "openFailed": "话题不能打开，请再试。",
@@ -736,7 +738,14 @@
     "saveFailed": "未能存之，请再试。",
     "authorizeTitle": "授此群使用 {{name}} 之工具与数据乎？",
     "toolsHint": "此群成员可用同伴现有之工具与私人数据，结果全群可见。原有操作核准仍有效；撤回将止方行之请求，已行之操作不可撤销。",
-    "yourTeammate": "君之同伴"
+    "yourTeammate": "君之同伴",
+    "leaveAndDissolveHint": "群中别无他人，退出即解散并自录移出",
+    "transferLeaveTitle": "让渡群主并退出",
+    "transferLeaveDescription": "择一新群主执掌群议，定夺后即完成让渡并退出，君之同伴亦随之离席。",
+    "transferLeaveLabel": "将群主让渡予",
+    "transferLeaveConfirm": "让渡并退出",
+    "transferLeaveRowHint": "择新群主一步让渡并退出",
+    "hideQuiet": "仅自吾录隐去"
   },
   "invitation": {
     "join": "入群议",

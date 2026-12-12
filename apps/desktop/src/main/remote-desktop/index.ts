@@ -1706,7 +1706,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           }),
         exitCoverUp: () => isAwayCoverUp() || linuxPrivacy.inputShielded,
         exitProtection: (): 'privacy-screen' | 'lock' | undefined =>
-          privacyScreenAvailable() ? 'privacy-screen' : undefined,
+          !privacyScreenAvailable() ? undefined : privacyScreenEnabled() ? 'privacy-screen' : 'lock',
       }
     : {}),
   ...(supportsRemoteExitPrivacy() || nativeWayland()
@@ -1714,6 +1714,24 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         protectOnExit: async (isCurrent: () => boolean, signal: AbortSignal) => {
           await input.release();
           if (!isCurrent() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
+          if (!privacyScreenEnabled()) {
+            try {
+              await lockDesktopScreen(isCurrent, signal);
+            } catch (error) {
+              const coverFailure =
+                process.platform === 'linux' && privacyScreenAvailable()
+                  ? () => linuxPrivacy.coverOnExit(isCurrent)
+                  : supportsRemoteExitPrivacy()
+                    ? coverDesktopLockFailure
+                    : null;
+              if (!isCurrent() || signal.aborted || !coverFailure) throw error;
+              log.warn('Exit screen lock failed; keeping the desktop covered', error);
+              await coverFailure().catch(() => {
+                throw error;
+              });
+            }
+            return;
+          }
           try {
             if (process.platform === 'linux') await linuxPrivacy.coverOnExit(isCurrent);
             else await coverRemoteDesktopExit();
@@ -1922,6 +1940,7 @@ export function registerRemoteDesktopIpc(
     stopUnlockScreen();
   };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
+    if (captureWindow.retiringSender(event)) return null;
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1929,8 +1948,10 @@ export function registerRemoteDesktopIpc(
       lease !== videoLease ||
       !nativeDisplay ||
       !remoteDesktop.hasLease(lease)
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
+    }
     if (videoPaused) return null;
     const generation = offerGeneration;
     const jpeg = await (
@@ -1944,6 +1965,7 @@ export function registerRemoteDesktopIpc(
     return jpeg;
   });
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_AUDIO, async (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return new Uint8Array(0);
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1952,8 +1974,10 @@ export function registerRemoteDesktopIpc(
       !remoteDesktop.hasLease(lease) ||
       !nativeSettings?.audio ||
       !nativeAudioActive
-    )
+    ) {
+      if (captureWindow.retiringSender(event)) return new Uint8Array(0);
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop audio lease');
+    }
     try {
       const generation = offerGeneration;
       const transition = sessionTransition;
@@ -1965,8 +1989,10 @@ export function registerRemoteDesktopIpc(
         generation !== offerGeneration ||
         lease !== videoLease ||
         !remoteDesktop.hasLease(lease)
-      )
+      ) {
+        if (captureWindow.retiringSender(event)) return new Uint8Array(0);
         throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
       if (!unlocked) {
         linuxAudio.stop();
         throw new Error('DESKTOP_LOCKED');
@@ -1979,6 +2005,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(
     DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
     async (event, lease: unknown, keyframe: unknown) => {
+      if (captureWindow.retiringSender(event)) return null;
       captureWindow.assertSender(event);
       const session = liveSession;
       if (
@@ -1996,12 +2023,14 @@ export function registerRemoteDesktopIpc(
     },
   );
   ipcMain.handle(DESKTOP_LOCAL.VIEW_HEARTBEAT, (event, lease: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop viewer heartbeat');
     remoteDesktop.viewHeartbeat(lease);
   });
   ipcMain.handle(DESKTOP_LOCAL.DIAGNOSTIC, (event, lease: unknown, entry: unknown) => {
+    if (captureWindow.retiringSender(event)) return;
     captureWindow.assertSender(event);
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop host diagnostic');
@@ -2286,7 +2315,7 @@ export function startLinuxAwayCover(): void {
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available);
+    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

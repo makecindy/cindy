@@ -62,6 +62,7 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
@@ -186,6 +187,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: sessions.sdkSessionId,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
+      contextWindow: sessions.contextWindow,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
@@ -202,6 +204,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      contextWindow: row.contextWindow,
       scheduledModelBaseline: row.scheduledModelBaseline,
       permissionMode: row.permissionMode,
     };
@@ -230,6 +233,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
+    taskAccount: readSessionBoundSubscriptionAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });
@@ -258,9 +262,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const handlers = createModelGroupHandlers({
     runtime: () => runtime,
+    isProfileHeld: () => ports.isProfileHeld?.() === true,
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -324,6 +330,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         binding,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        includeAlignment: !isDeviceLinkInvoke(),
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -349,6 +357,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
       let projected = project();

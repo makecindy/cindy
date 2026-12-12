@@ -4168,6 +4168,10 @@
     "providers": {
       "imagesOnly": "僅生圖",
       "tasksInUse": {
+        "modelFilter": "按模型篩選",
+        "modelFilterAll": "全部模型",
+        "modelFilterTotal": "{{shown}} / {{total}} 個",
+        "nextTurnTarget": "下一輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -7458,6 +7462,7 @@
         "description": "把 Slack、Telegram、飛書 / Lark 等渠道接入同一個 Cindy：訊息都會派發到這臺裝置，共用這裡的專案清單和任務；每個專案的模型和權限所有渠道共用一份，帳號繫結按渠道分開保存。",
         "slackDescription": "繫結 Slack workspace，在 Slack 裡 @Cindy 派發任務。",
         "slackDisabledHint": "開啟開關即發起 Slack 授權，繫結完成後即可在 Slack 裡派活。",
+        "slackPluginHint": "如只需在多台電腦搜尋、閱讀或傳送 Slack 訊息而不接管 Bot 對話，可在「插件」中安裝獨立的 Slack 插件。",
         "slackBoundHint": "已完成繫結。關閉開關將解除繫結，重新開啟需再次授權。",
         "lifecycleAnnouncement": {
           "label": "上下線通知",
@@ -10032,9 +10037,14 @@
         "pluginNameLabel": "插件",
         "pluginIdLabel": "插件 id",
         "hostsLabel": "企業身分請求網域",
+        "debugTitle": "確認使用 Cindy 除錯身分",
+        "debugDescription": "安裝後，這個開發副本向下列網域傳送請求時，會附上以你目前個人身分簽發的除錯權杖。請確認這是你剛剛建置的插件；不確認也會照常安裝，只是不使用除錯身分。",
+        "debugHostsLabel": "接收除錯權杖的網域",
         "typedIdLabel": "輸入插件 id <strong>{{id}}</strong> 以確認",
         "confirm": "安裝並允許自測",
-        "cancel": "取消"
+        "cancel": "取消",
+        "debugConfirm": "安裝並使用除錯身分",
+        "debugCancel": "僅安裝"
       },
       "installConsent": {
         "purposeTitle": "安裝後能做什麼",
@@ -10333,6 +10343,8 @@
         "libraryPersist": "可使用持久作品庫（大量檔案與資料庫）",
         "libraryPersistDetail": "它會取得一個由 Cindy 管理的獨立儲存區，用來保存你的作品資料（如畫布、圖片、資料庫），不受一般插件資料配額限制。檔案與資料庫操作全部由主機代執行，插件只能使用庫內相對路徑，無法觸碰你的其它檔案。它還可以讓 Cindy 在系統資料夾中顯示庫內檔案，或彈出系統另存為視窗由你選擇複製位置；取消則不會複製出任何檔案。它還可以把 PNG 點陣圖寫入系統剪貼簿；沒有確認框，會覆蓋目前剪貼簿內容。解除安裝插件不會刪除這些資料；刪除必須在 Cindy 設定中單獨確認。",
         "networkHost": "存取網路位址 {{host}}",
+        "downloadHost": "從 {{host}} 下載",
+        "downloadHostApproval": "下載前會詢問你",
         "networkHosts": "存取網路位址",
         "networkSecret": "需要你提供憑證「{{name}}」",
         "networkSecretGhostInputDetail": "憑證由這個插件自己的設定介面收集，錄入時會經過插件頁面；隨後一次性交給主機加密保管，存入後插件無法讀回，主機只在請求它宣告的網域時注入。",
@@ -10342,6 +10354,9 @@
         "networkSecretGhCliDetail": "主機按需讀取本機 gh 登入權杖，並且只注入 GitHub API 請求；插件程式碼無法讀取或儲存權杖。若 gh 不可用，可在插件設定中填寫備用 Personal Access Token。",
         "networkSecretOrganizationIdentity": "將使用你的 Cindy 企業身份作為憑證「{{name}}」",
         "networkSecretOrganizationIdentityDetail": "Cindy 會按需簽發短時身份斷言，僅由主機傳送給明確列出的服務網域；插件程式碼無法讀取或儲存權杖。",
+        "networkSecretPublicIdentity": "使用 Cindy 身分：向插件後端提供此插件專屬的固定 ID（不含電子郵件、手機號碼等聯絡方式）",
+        "identityUseTitle": "使用 Cindy 身分",
+        "identityUsePersonal": "個人身分下自動提供：插件專屬 ID，不含電子郵件、手機號碼等聯絡方式",
         "networkSecretOauth": "透過 OAuth 或已連線的帳號使用 {{name}}（{{host}}）",
         "networkSecretOauthDetail": "登入和令牌由 Cindy 管理，可新增授權或選擇已連線的同服務帳號。請核對下方權限；使用已連線帳號時以其既有權限為準。",
         "networkConnections": "可連線你新增的 {{label}}",
@@ -10800,6 +10815,16 @@
         "incomplete": "還有必填項沒填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "插件「{{name}}」請你填寫"
+      },
+      "downloadConsent": {
+        "unavailable": "無法開啟下載確認。開啟 Cindy 視窗後再試一次。",
+        "title": "允許這次下載嗎？",
+        "host": "來源網域：{{host}}",
+        "filename": "檔案名稱：{{filename}}",
+        "size": "檔案大小：{{size}}",
+        "unknown": "未知",
+        "pluginNote": "插件說明：{{note}}",
+        "download": "下載"
       },
       "confirm": {
         "dialogTitle": "插件「{{name}}」請你確認"
@@ -13198,6 +13223,7 @@
       "hintWork": "執行完後 {{appName}} 會自動接著完成任務",
       "hintService": "服務會持續執行，不會自動結束",
       "hintEnded": "{{appName}} 已收到這個結果",
+      "outputMissingRecord": "這個指令缺少可供讀取輸出的工作記錄。",
       "outputUnavailableTitle": "暫時看不到輸出"
     },
     "resourceUsage": {
@@ -14761,7 +14787,14 @@
           "topicPostPermissionManagers": "僅群主和管理員",
           "topicPostPermissionAllHint": "所有群成員都可以發布新話題。",
           "topicPostPermissionManagersHint": "僅群主和管理員可發布新話題；其他成員仍可在已有話題內回覆。",
-          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。"
+          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。",
+          "leaveAndDissolveHint": "群裡沒有其他成員，退出後將直接解散並從列表移出",
+          "transferLeaveTitle": "轉讓群主並退出",
+          "transferLeaveDescription": "選擇一位新群主接管群聊，確認後將完成轉讓並退出；你的夥伴也會一併離開。",
+          "transferLeaveLabel": "將群主轉交給",
+          "transferLeaveConfirm": "轉讓並退出",
+          "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
+          "hideQuiet": "僅從我的列表隱藏"
         },
         "edit": {
           "bannerTitle": "編輯訊息",
@@ -14786,7 +14819,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群聊",
-        "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
+        "dissolveNote": "解散後無法復原。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效，且群聊將自動從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。",
         "hide": "從我的列表移除",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
@@ -14799,7 +14832,9 @@
         "unavailable": "目前伺服器或電腦尚不支援此操作。",
         "dissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
         "failed": "操作未完成，請重試。",
-        "lastOwner": "請先轉讓群主或解散群聊，再退出。"
+        "lastOwner": "請先轉讓群主或解散群聊，再退出。",
+        "leaveAndDissolve": "退出並解散群聊",
+        "leaveAndDissolveNote": "群裡沒有其他成員，退出後將直接解散此群聊並從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。"
       },
       "externalBadge": "外部",
       "links": {
@@ -14967,7 +15002,10 @@
       "portrait": "頭像 {{number}}",
       "upload": "上傳圖片",
       "generateAvatar": "產生頭像",
-      "useAvatar": "使用這張"
+      "useAvatar": "使用這張",
+      "liveAvatars": "動態形象",
+      "liveBlackCat": "極簡黑貓",
+      "liveBlackCatHint": "隨對話狀態即時互動"
     },
     "import": {
       "title": "匯入夥伴",
@@ -15147,19 +15185,6 @@
       "busyWait": "等回覆完再換",
       "busyStop": "停止並換",
       "waitingForTurn": "等 {{name}} 回覆完，再換到「{{device}}」…",
-      "mergeLabel": "合併重複的 Cindy",
-      "mergeHint": "你有 {{count}} 個 Cindy：{{devices}}",
-      "mergeTitle": "把 {{count}} 個 Cindy 合成一個？",
-      "mergeDescription": "合併後只留下一個 Cindy。其他 Cindy 的對話紀錄、記憶、技能和例行任務會併進來；同名但內容不同的記憶和技能另存一份，不會覆蓋。其他 Cindy 會停用，它們的資料仍保留在雲端和原來的電腦上。",
-      "mergeKeep": "保留哪一個的名字、個性和設定",
-      "mergeAction": "合成一個",
-      "merged": "{{count}} 個 Cindy 已合成一個，帶過來 {{messages}} 則訊息",
-      "mergedRenamed": "{{count}} 個 Cindy 已合成一個，帶過來 {{messages}} 則訊息；同名的內容另存為：{{renamed}}",
-      "mergeFailed": "沒能合併，可以稍後再試一次（已合併的部分不會重複）",
-      "mergeBusy": "有一個 Cindy 還在回覆，等它回覆完再合併",
-      "mergePaused": "有一個 Cindy 已暫停，先在它的設定裡恢復，再合併",
-      "mergeOffline": "「{{device}}」現在連不上，它上線後再合併",
-      "mergeOutdated": "「{{device}}」上的 Cindy 版本較舊，請先更新它再合併",
       "homeOfflineShort": "主力電腦離線",
       "homeReadOnly": "主力電腦：{{device}}",
       "moveTo": "交給「{{device}}」",
@@ -17913,6 +17938,18 @@
       "switchToQueue": "預設改為排隊"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokManagedInstallation": "隨企業設定安裝",
+      "byokPermissionsBlocked": "此插件要求額外權限，無法使用。",
+      "byokEnterpriseManaged": "企業管理",
+      "byokBindingRequired": "目前帳號沒有可用的 BYOK 繫結。你可以聯絡企業管理員，請他們檢查供應商繫結和模型使用權限。",
+      "byokInstalling": "正在安裝",
+      "byokInstallFailed": "安裝失敗",
+      "byokUnsupported": "本機平台不支援",
+      "byokBindingUnconfirmed": "暫時無法確認繫結，請稍後再試。",
+      "byokConfirmationRequired": "需要確認安裝",
+      "byokReviewInstall": "審閱並安裝",
+      "byokRetryInstall": "重試安裝",
       "group": "插件引擎",
       "genericName": "插件引擎",
       "defaultModel": "預設模型",
@@ -18533,6 +18570,8 @@
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
+      "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
+      "chooseAnotherModel": "換個模型",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",
       "retryTitle": "重新傳送最後一則訊息",
@@ -18610,7 +18649,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 憑證已失效。請點「重試」。若仍失敗，請登出後重新登入",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 憑證已失效。若後續仍失敗，請登出後重新登入",
       "modelAccessDenied": "目前模型供應商帳號無權存取此模型。請切換模型，或向供應商確認模型存取權限",
-      "providerSafetyRefusal": "模型供應商的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
+      "providerSafetyRefusal": "模型供應商的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
+      "switchModelAndRetry": "換模型重試",
+      "switchModelAndRetryTitle": "選擇其他模型並重試本輪",
       "silentStopContinue": "繼續",
       "silentStopContinueTitle": "繼續當前任務",
       "piTransportClosed": "遠端 Pi 連線已中斷（SSH 通道關閉）。遠端任務仍在執行，重新連線後可以繼續。",
@@ -18620,7 +18661,7 @@
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
-      "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
+      "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetryingNoCountWithProvider": "{{provider}} 暫時繁忙，正在自動重試…",
       "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
@@ -18719,6 +18760,7 @@
       "prCheck_auth": "請在 {{device}} 上重新登入 GitHub。已連續失敗 {{failures}} 次。自 {{retry}} 起，定期檢查可自動重試。",
       "prCheck_rate-limit": "GitHub 暫時限制了 {{device}} 的請求頻率。已連續失敗 {{failures}} 次。自 {{retry}} 起，定期檢查可自動重試。",
       "prCheck_unknown": "{{device}} 上的 PR 檢查失敗，請查看執行詳情。已連續失敗 {{failures}} 次。自 {{retry}} 起，定期檢查可自動重試。",
+      "checkStreak": "連續 {{failures}} 次檢查失敗",
       "precheck": "自動檢查暫時受阻。",
       "preRunBlocked": "啟動前檢查未通過，本輪未開始。",
       "rateLimited": "自動檢查暫時受阻：請求限流。",
@@ -19200,6 +19242,9 @@
         "handoffTitle": "交接內容——切換時傳送給新引擎的上下文摘要（不計入對話記錄，僅在此展示）",
         "handoffTitleEnglishSource": "交接內容——切換時傳送給新引擎的上下文摘要，原文為英文（不計入對話記錄，僅在此展示）",
         "fallbackBadge": "已用摘要接續",
+        "resumedComplete": "已續接原任務，已補上期間紀錄",
+        "resumedCondensed": "已續接原任務，期間紀錄已壓縮",
+        "workLogSize": "工作紀錄 · {{total}} 項",
         "resumedBadge": "已續接原任務",
         "relocatedHere": "Agent 已改到這台電腦上執行",
         "relocatedTo": "Agent 已改到 {{device}} 上執行",
@@ -19514,6 +19559,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "這臺電腦無法恢復任務原來的執行狀態。請選擇其他電腦或供應商的模型，透過上下文交接繼續；原訊息會保留。",
       "REMOTE_AGENT_INVALID": "與執行 Agent 的電腦通訊時出錯。請重試；如果持續出現，請把兩臺電腦上的 Cindy 都更新到最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "插件引擎未能恢復先前的對話。訊息已保留。請選擇其他引擎繼續，或建立新任務。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "插件引擎未及時回應。請檢查網路或 Proxy 設定，再於此任務中重試。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "這個插件引擎用不了任務所在電腦的工具，暫時不能從另一台電腦執行這個任務。請換一個引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "這個插件引擎只能執行本機的任務，還不能讓其他電腦使用。",
       "REMOTE_AGENT_RESUME_REJECTED": "執行模型的電腦無法恢復這個任務。請從任務列表建立新任務，將需要繼續的內容複製過去。原任務和排隊訊息會保留。",
@@ -19818,8 +19864,8 @@
         "summaryWithProvider": "Cindy 已原樣傳送你的請求，但 {{provider}} 內建的安全與內容政策阻止了本次輸出。這不是 Cindy 的審核或本機插件攔截。",
         "cause1": "請求內容、附件或前文上下文觸發了供應商的安全審查規則。",
         "cause2": "模型在生成中途觸發輸出安全過濾並中斷了回傳。",
-        "action1": "原樣重試通常會再次被攔，請先調整措辭，或去掉可能觸發審查的片段後再傳送。",
-        "action2": "如果前文上下文已觸發攔截，可新建任務繼續，或切換其他可用模型。"
+        "action1": "點擊「換模型重試」切換其他模型繼續（原模型通常仍會攔截），或調整措辭後再傳送。",
+        "action2": "使用開啟自動切換的智慧路由時，命中安全攔截會自動換到其他模型重試並保留先前正常歷史。"
       },
       "overload": {
         "title": "為什麼提示服務繁忙",
@@ -24028,10 +24074,24 @@
       "retryFailed": "重試未建成的成員"
     },
     "teamView": {
+      "localComputerDescription": "本機 · 這台電腦",
+      "leadAssignsWork": "都由 Lead 分派工作",
+      "anotherComputerHint": "選一台電腦來加入成員",
+      "onlyThisComputer": "只有這台電腦可用，成員都在這裡執行",
+      "emptyTeam": "尚無成員",
+      "taskDirectory": "任務目錄",
+      "followLeadProject": "跟隨 Lead",
+      "companionModel": "夥伴自帶模型",
+      "acpEngine": "ACP",
+      "companionBadge": "夥伴",
+      "waitForLead": "沒有初始任務的成員會先待命，由 Lead 分派。",
+      "closeAddMember": "關閉新增成員",
+      "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",
       "favorites": {
         "title": "收藏",
         "navigation": "收藏和通用範本",
         "new": "新的收藏",
+        "saveNew": "另存為新收藏",
         "empty": "還沒有收藏。",
         "unavailable": "這台任務電腦暫不能儲存收藏。",
         "customized": "已自訂",
@@ -24044,6 +24104,7 @@
         "name": "收藏名稱",
         "limit": "最多儲存 50 個收藏。先取消一個，再儲存新的。",
         "invalid": "有設定需要修正。",
+        "conflict": "這組常用團隊已在別處更新。",
         "writeFailed": "無法儲存收藏的變更。",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",
@@ -24075,7 +24136,11 @@
       "removeComputer": "移除電腦 {{name}}",
       "anotherComputer": "使用另一台電腦",
       "memberSettings": "成員設定",
-      "selectMember": "點選成員以編輯設定",
+      "planner": "團隊編排",
+      "engineAndModel": "引擎與模型",
+      "permission": "權限",
+      "removeSelectedMember": "移除這個成員",
+      "selectMember": "選取一個成員，在這裡設定",
       "selectMemberHint": "你可以在這裡修改任務、模型、權限、專案和執行裝置。點選畫布空白處可取消選取。",
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",
@@ -24085,8 +24150,8 @@
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
       "changeRole": "變更 {{name}} 的角色",
-      "start_one": "開啟協同 · {{count}} 位成員",
-      "start_other": "開啟協同 · {{count}} 位成員",
+      "start_one": "開啟協同 · {{count}} 人",
+      "start_other": "開啟協同 · {{count}} 人",
       "close": "關閉團隊編排"
     },
     "createWorker": {
@@ -24236,6 +24301,9 @@
       "inferred": "根據 Lead 最近的操作辨識",
       "dirty": "這個目錄有尚未提交的變更，Worker 會在這些變更上繼續工作。",
       "newWorktree": "為 Worker 新建 worktree",
+      "worktreeDirect": "不新建，直接在專案中工作",
+      "worktreeFrom": "新建，從 {{ref}} 拉出",
+      "worktreeFromHint": "從所選提交建立，與 Lead 的變更相互獨立。",
       "from": "從",
       "fromSuffix": "建立（可更換）",
       "splitWarning": "會從 {{branch}} 的最新提交建立新分支。Lead 尚未提交的變更不會帶過去，之後雙方的變更互不可見，需要再合併。",

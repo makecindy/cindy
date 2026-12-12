@@ -406,12 +406,12 @@ export function BotTaskDetailPane({
       : status === 'awaiting'
         ? t('bots.avatarStatus.awaiting')
         : status === 'running'
-          ? t('ccAgent.sidebar.inbox.working')
+          ? t('bots.workspace.inProgress')
           : status === 'snoozed'
             ? t('ccAgent.sidebar.inbox.snoozed')
             : status === 'pending'
-              ? t('ccAgent.sidebar.inbox.inbox')
-              : t('ccAgent.sidebar.inbox.archived');
+              ? (taskItem.unreadDone ? t('bots.glance.unread') : null)
+              : t('bots.workspace.done');
 
   const showInboxActions = taskItem?.bucket !== 'working';
   const canSnoozeTask = Boolean(
