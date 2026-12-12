@@ -92,6 +92,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     createAutomation,
     deleteAutomation,
     deleteRun,
+    loadDesktopNotifySupport,
     loadMoreRuns,
     loadRuns,
     loadScheduleDetail,
@@ -123,8 +124,18 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   } | null>(null);
 
   const pendingEditRef = useRef<HostedAutomationItem | null>(null);
+  const selectedKeyRef = useRef<string | null>(selectedKey);
+  selectedKeyRef.current = selectedKey;
+  const openEditRequestIdRef = useRef(0);
   const lastRunsEventVersionRef = useRef<number | null>(null);
   const runsEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    openEditRequestIdRef.current += 1;
+    return () => {
+      openEditRequestIdRef.current += 1;
+    };
+  }, [selectedKey]);
 
   useEffect(() => {
     setVisibleLimit(LIST_INITIAL_VISIBLE_COUNT);
@@ -372,17 +383,37 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const requestId = ++openEditRequestIdRef.current;
+      const expectedKey = target.key;
+      const isStale = () =>
+        openEditRequestIdRef.current !== requestId || selectedKeyRef.current !== expectedKey;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (isStale()) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (isStale()) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
           return;
         }
         resolved = mergeHydratedSchedule(target, hydrated);
+      }
+      if (
+        resolved.online &&
+        resolved.schedule.notify?.cindy === undefined &&
+        resolved.schedule.notify?.desktop === false
+      ) {
+        const preferredAgentKind =
+          resolved.schedule.agentKind === 'claude-code' ||
+          resolved.schedule.agentKind === 'codex' ||
+          resolved.schedule.agentKind === 'pi'
+            ? resolved.schedule.agentKind
+            : undefined;
+        await loadDesktopNotifySupport(resolved.deviceId, preferredAgentKind);
+        if (isStale()) return;
       }
       if (closeDetailFirst && defersFollowupModalUntilDetailClosed) {
         pendingEditRef.current = resolved;
@@ -392,7 +423,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
       if (closeDetailFirst) setSelectedKey(null);
       setFormState({ mode: 'edit', item: resolved });
     },
-    [loadScheduleDetail, t],
+    [loadDesktopNotifySupport, loadScheduleDetail, t],
   );
 
   const handleToggleRow = useCallback(
@@ -501,6 +532,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   );
 
   const handleOpenCreate = useCallback(() => {
+    openEditRequestIdRef.current += 1;
     setFormState({ mode: 'create' });
   }, []);
 

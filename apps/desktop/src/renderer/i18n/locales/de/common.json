@@ -2793,7 +2793,15 @@
         "reply": "Hat dir geantwortet",
         "threadReply": "Antwort im Thread",
         "thread": "Thread"
-      }
+      },
+      "automationCompletionLabel": "Abschlussbenachrichtigungen für Automationen",
+      "automationCompletionHint": "In Cindy benachrichtigen, wenn geplante Automationen erfolgreich abgeschlossen werden (Desktop-Hinweis, Agent Notch, Mobile-Push, Ungelesen-Punkt und Badge). Fehler, Rückfragen, externe Kanäle (Feishu/Telegram) und Archivierungsstatus bleiben unberührt.",
+      "automationCompletionAria": "Abschlussbenachrichtigungen für Automationen umschalten",
+      "automationOverridesSummary": "{{count}} Automation(en) nutzen eine eigene Einstellung",
+      "automationOverrideOn": "Immer melden",
+      "automationOverrideOff": "Stumm",
+      "automationOverrideEdit": "Bearbeiten",
+      "automationOverrideReset": "Global folgen"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21908,7 +21916,9 @@
         "duplicate": "Duplizieren / Auf Gerät kopieren…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Plugin-Ereignis"
+      "tagPluginEvent": "Plugin-Ereignis",
+      "tagNotifyOn": "Immer melden",
+      "tagNotifyOff": "Hinweis aus"
     },
     "detail": {
       "manualTrigger": "Manueller Auslöser",
@@ -22104,7 +22114,23 @@
         "finishSendToGroup": "An Cindy-Gruppe senden",
         "groupPickerPlaceholder": "Gruppe auswählen",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computer"
+        "device": "Computer",
+        "reportTiming": "Meldezeitpunkt",
+        "reportTimingAlways": "Jeder Lauf",
+        "reportTimingOnNeed": "Nur bei Bedarf",
+        "reportTimingAlwaysHint": "Ergebnis nach jedem abgeschlossenen Lauf melden.",
+        "reportTimingOnNeedHint": "Bleibt ruhig, wenn nichts Aufmerksamkeit erfordert; die KI meldet sich nur bei wichtigen Funden. Fehler werden weiterhin gemeldet.",
+        "cindyNotify": "Cindy-Hinweise",
+        "cindyNotifyFollowGlobal": "Global folgen ({{state}})",
+        "cindyNotifyStateOn": "Ein",
+        "cindyNotifyStateOff": "Aus",
+        "cindyNotifyOn": "Ein",
+        "cindyNotifyOff": "Aus",
+        "cindyNotifyInheritOnHint": "Folgt der globalen Einstellung — meldet abgeschlossene Läufe derzeit in Cindy. Auch wenn globale Hinweise aus sind, benachrichtigen KI-Meldungen, Fehler und Rückfragen weiterhin ohne Archivierung.",
+        "cindyNotifyInheritOffHint": "Folgt der globalen Einstellung — normale Abschlüsse bleiben ruhig; KI-Meldungen, Fehler und Rückfragen benachrichtigen weiterhin ohne Archivierung.",
+        "cindyNotifyOnHint": "Bei Abschluss immer in Cindy benachrichtigen, auch wenn globale Hinweise aus sind.",
+        "cindyNotifyOffHint": "Cindy-Abschlusshinweise und Ungelesen-Badges bei Erfolg stummschalten; Fehler, Rückfragen, externe Kanäle und Archivierung bleiben unberührt.",
+        "externalNotify": "Externe Kanäle"
       },
       "runSession": {
         "label": "Ausführungsaufgabe",

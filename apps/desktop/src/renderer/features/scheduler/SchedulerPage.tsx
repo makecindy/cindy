@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useAutomationNotificationSettings } from '@/hooks/useAutomationNotificationSettings';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -233,6 +234,7 @@ export function SchedulerPage() {
   const statusSyncedFocusKeyRef = useRef<string | null>(null);
   const handledEditTokenRef = useRef<string | null>(null);
   const handledScheduleCreateRequestRef = useRef<string | null>(null);
+  const { enabled: globalAutomationNotifyEnabled } = useAutomationNotificationSettings();
   const formHydrateSeqRef = useRef(0);
 
   const openForm = useCallback(
@@ -1173,7 +1175,6 @@ export function SchedulerPage() {
             }
           />
         )}
-
         {isSingleRemoteError && selectedRemoteDevice && (
           <RemoteDeviceStatusState
             device={selectedRemoteDevice}
@@ -1260,6 +1261,7 @@ export function SchedulerPage() {
                 pausedPrBusy={pausedPrBusy}
                 onResumeAllPausedPrs={handleResumeAllPausedPrs}
                 onCleanMergedPausedPrs={handleCleanMergedPausedPrs}
+                globalAutomationNotifyEnabled={globalAutomationNotifyEnabled}
               />
               {selected && selectedSchedule ? (
                 <RunHistoryPane

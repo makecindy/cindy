@@ -4375,6 +4375,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }): Promise<void> => ipcRenderer.invoke('notification:show-session-event', payload),
   notificationSetDesktopEnabled: (enabled: boolean): Promise<{ ok: true }> =>
     ipcRenderer.invoke('notification:set-desktop-enabled', enabled),
+  notificationGetAutomationCompletionEnabled: (): Promise<{ enabled: boolean }> =>
+    ipcRenderer.invoke('notification:get-automation-completion-enabled'),
+  notificationSetAutomationCompletionEnabled: (
+    enabled: boolean,
+  ): Promise<{ ok: true; enabled: boolean }> =>
+    ipcRenderer.invoke('notification:set-automation-completion-enabled', enabled),
+  onNotificationAutomationCompletionEnabledChanged: (
+    callback: (payload: { enabled: boolean }) => void,
+  ): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { enabled: boolean }) => {
+      callback(payload);
+    };
+    ipcRenderer.on('notification:automation-completion-enabled-changed', handler);
+    return () => ipcRenderer.removeListener('notification:automation-completion-enabled-changed', handler);
+  },
   wecomGroupNotification: {
     getState: (): Promise<{ configured: boolean; enabled: boolean; maskedKey?: string }> =>
       ipcRenderer.invoke('wecomGroupNotification:get-state'),

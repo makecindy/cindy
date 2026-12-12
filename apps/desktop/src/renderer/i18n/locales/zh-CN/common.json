@@ -2755,7 +2755,15 @@
         "reply": "回复了你",
         "threadReply": "话题新回复",
         "thread": "话题"
-      }
+      },
+      "automationCompletionLabel": "自动化完成提醒",
+      "automationCompletionHint": "自动任务成功完成时在 Cindy 内提醒（弹窗、任务胶囊、手机推送、未读绿点与角标）。失败提醒、等待确认及飞书/Telegram 等外部通道不受影响，也不会自动归档任务。",
+      "automationCompletionAria": "切换自动化完成提醒",
+      "automationOverridesSummary": "已有 {{count}} 个自动化使用单独设置",
+      "automationOverrideOn": "始终提醒",
+      "automationOverrideOff": "关闭提醒",
+      "automationOverrideEdit": "编辑",
+      "automationOverrideReset": "恢复跟随全局"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21772,7 +21780,9 @@
         "duplicate": "复制到其他设备…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "插件事件"
+      "tagPluginEvent": "插件事件",
+      "tagNotifyOn": "单独提醒",
+      "tagNotifyOff": "已关提醒"
     },
     "detail": {
       "manualTrigger": "手动触发",
@@ -21968,7 +21978,23 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "运行设备"
+        "device": "运行设备",
+        "reportTiming": "汇报时机",
+        "reportTimingAlways": "每次完成",
+        "reportTimingOnNeed": "仅需关注时",
+        "reportTimingAlwaysHint": "每次执行完成后正常汇报结果。",
+        "reportTimingOnNeedHint": "巡检无事时保持安静；仅在 AI 判断需你关注时才主动上报，失败仍会提醒。",
+        "cindyNotify": "Cindy 提醒",
+        "cindyNotifyFollowGlobal": "跟随全局（{{state}}）",
+        "cindyNotifyStateOn": "开",
+        "cindyNotifyStateOff": "关",
+        "cindyNotifyOn": "开启",
+        "cindyNotifyOff": "关闭",
+        "cindyNotifyInheritOnHint": "跟随全局设置，当前成功完成时会在 Cindy 内提醒；即使全局关闭，AI 主动上报、失败与待确认仍会提醒，不影响归档。",
+        "cindyNotifyInheritOffHint": "跟随全局设置，当前常规完成静默；AI 主动上报、失败与待确认仍会提醒，不影响归档。",
+        "cindyNotifyOnHint": "始终在 Cindy 内发送完成提醒，不受全局关闭影响。",
+        "cindyNotifyOffHint": "关闭成功完成时的 Cindy 提醒与未读提示；失败与待确认仍会提醒，不影响外部通道或归档。",
+        "externalNotify": "外部通知"
       },
       "runSession": {
         "label": "运行任务",

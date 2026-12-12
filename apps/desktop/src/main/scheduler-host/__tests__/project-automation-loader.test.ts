@@ -619,6 +619,7 @@ describe('project automation WeCom group notification reconciliation', () => {
       desktop: true,
       feishu: false,
       wecomGroup: false,
+      cindy: 'inherit',
     });
   });
 
@@ -796,6 +797,24 @@ describe('project automation provider reconciliation', () => {
     expect(
       schedulesDiffer(projectSchedule({ desktop: true, feishu: false }), config, workingDir),
     ).toBe(true);
+  });
+
+  it('passes explicit cindy=inherit when project config omits notify.cindy so overrides can revert to global', () => {
+    const overridden = projectSchedule({ desktop: true, feishu: false, cindy: 'off' });
+    const revertedConfig = projectConfig({ notify: { desktop: true, feishu: false } });
+    expect(schedulesDiffer(overridden, revertedConfig, workingDir)).toBe(true);
+    const input = __testing.scheduleConfigToUpdateInput(revertedConfig, workingDir);
+    expect(input.notify).toMatchObject({ desktop: true, feishu: false, cindy: 'inherit' });
+    const saved = scheduleToCamel({
+      ...scheduleCreateToRow(overridden),
+      ...schedulePatchToRow({ notify: input.notify }),
+    } as Parameters<typeof scheduleToCamel>[0]);
+    expect(saved.notify.cindy).toBe('inherit');
+    expect(schedulesDiffer(saved, revertedConfig, workingDir)).toBe(false);
+
+    const legacyOptOutConfig = projectConfig({ notify: { desktop: false, feishu: false } });
+    const legacyInput = __testing.scheduleConfigToUpdateInput(legacyOptOutConfig, workingDir);
+    expect(legacyInput.notify).toMatchObject({ desktop: false, feishu: false, cindy: 'off' });
   });
 });
 

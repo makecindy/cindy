@@ -144,6 +144,7 @@ function createRunnerHarness(
   session: Session,
   opts: {
     silenced: boolean;
+    cindyCompletionSilenced?: boolean;
     abandoned?: boolean;
     notifyImpl?: Notifier['notify'];
     deps?: Partial<ConstructorParameters<typeof MakerScheduleRunner>[0]>;
@@ -169,9 +170,10 @@ function createRunnerHarness(
     ...opts.deps,
   });
   const isRunSilenced = vi.fn(() => opts.silenced);
+  const isRunCindyCompletionSilenced = vi.fn(() => opts.cindyCompletionSilenced === true);
   const isRunAbandoned = vi.fn(() => opts.abandoned === true);
-  runner.attachScheduler({ isRunSilenced, isRunAbandoned } as unknown as Scheduler);
-  return { runner, notifier, maker, isRunSilenced, isRunAbandoned };
+  runner.attachScheduler({ isRunSilenced, isRunCindyCompletionSilenced, isRunAbandoned } as unknown as Scheduler);
+  return { runner, notifier, maker, isRunSilenced, isRunCindyCompletionSilenced, isRunAbandoned };
 }
 
 function acceptingSend(): SendImpl {
@@ -1043,6 +1045,37 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     }
   });
 
+  it('Cindy completion suppressed on success skips touchUserSendInDb while still invoking notifier for external channels', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier, isRunCindyCompletionSilenced } = createRunnerHarness(h.session, {
+      silenced: false,
+      cindyCompletionSilenced: true,
+    });
+
+    await fireToCompletion(runner, h);
+
+    expect(isRunCindyCompletionSilenced).toHaveBeenCalledWith('run-1');
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
+  });
+
+  it('Cindy completion suppressed on failure still touches userSendAt and invokes notifier (fail-safe)', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      silenced: false,
+      cindyCompletionSilenced: true,
+    });
+
+    const firePromise = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    h.emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+    await expect(firePromise).rejects.toThrow('boom');
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
+    expect(mocks.touchUserSendInDb).toHaveBeenCalledWith('scheduler-session', expect.any(Number));
+  });
+
   it.each([
     { name: 'quiet transient precheck failure skips notify and session activity touch', quietFailure: true },
     { name: 'escalated or actionable precheck failure notifies and touches session activity', quietFailure: false },
@@ -1346,7 +1379,7 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
 
     noteUnattendedAsyncQuestionOpened(h.session.id);
     expect(notifyRun).toHaveBeenCalledTimes(1);
-    expect(notifyRun).toHaveBeenCalledWith('run-async-direct');
+    expect(notifyRun).toHaveBeenCalledWith('run-async-direct', { reason: 'async-question' });
 
     h.emit({ type: 'text', data: 'Need confirmation on packaging.' });
     h.emit({ type: 'done', data: {} });

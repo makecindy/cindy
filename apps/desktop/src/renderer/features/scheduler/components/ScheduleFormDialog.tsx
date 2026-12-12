@@ -39,6 +39,7 @@ import {
 } from '@cindy/model-providers';
 import type { UtilityTextAttemptReason, UtilityTextFailure } from '../../../../shared/utilityTextResult';
 import { useFeishuBot } from '@/hooks/useFeishuBot';
+import { useAutomationNotificationSettings } from '@/hooks/useAutomationNotificationSettings';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
 import type { SelectableDevice } from '@/hooks/useControllableDevices';
@@ -51,7 +52,14 @@ import {
   upsertProjectAutomationOnDevice,
 } from '../lib/schedulerTransport';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
-import type { Schedule, CreateScheduleInput, ScheduleTemplate, UpdateScheduleInput } from '@cindy/maker-scheduler';
+import {
+  effectiveScheduleCindyNotifyMode,
+  type CreateScheduleInput,
+  type Schedule,
+  type ScheduleCindyNotifyMode,
+  type ScheduleTemplate,
+  type UpdateScheduleInput,
+} from '@cindy/maker-scheduler';
 import { applyTemplateParams } from '@cindy/maker-scheduler/template-engine';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScriptCapabilityMultiSelect } from './ScriptCapabilityMultiSelect';
@@ -750,6 +758,7 @@ export function ScheduleFormDialog({
       setField('notifyDesktop', template.notify.desktop);
       setField('notifyFeishu', template.notify.feishu);
       setField('notifyWecomGroup', template.notify.wecomGroup === true);
+      setField('notifyCindy', template.notify.cindy);
     }
     const initParams: Record<string, string> = {};
     for (const parameter of template.parameters ?? []) {
@@ -785,6 +794,7 @@ export function ScheduleFormDialog({
 
   const feishuBotReady = useFeishuBot().status === 'connected';
   const wecomGroupSettings = useWecomGroupNotificationSettings();
+  const { enabled: globalAutomationNotifyEnabled } = useAutomationNotificationSettings();
   const wecomGroupReady = wecomGroupSettings.configured && wecomGroupSettings.enabled;
   const [cindyGroups, setCindyGroups] = useState<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>([]);
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
@@ -2299,250 +2309,313 @@ export function ScheduleFormDialog({
                         </div>
                       )}
                     </section>
-                    {!isScriptMode && (
-                      <section
-                        aria-label={t('scheduler.editor.layout.notifications')}
-                        className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--border-default)] pt-4"
-                      >
+                    <section
+                      aria-label={t('scheduler.editor.layout.notifications')}
+                      className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
+                    >
+                      {!isScriptMode && (
                         <div className="flex flex-wrap items-start gap-2.5">
-                          <span className={cn(FIELD_LABEL, 'flex min-h-[34px] items-center')}>
-                            {t('scheduler.editor.layout.notifications')}
+                          <span className={cn(FIELD_LABEL, 'flex min-h-[28px] items-center')}>
+                            {t('scheduler.editor.fields.reportTiming')}
                           </span>
-                          <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                        <div className="inline-flex h-[34px] items-center gap-1.5">
-                          <label
-                            className={cn(
-                              'inline-flex h-full cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={form.silentWhenIdle}
-                              onChange={() => setField('silentWhenIdle', !form.silentWhenIdle)}
+                          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                            <SegmentedControl<'always' | 'idle'>
+                              density="sm"
+                              value={form.silentWhenIdle ? 'idle' : 'always'}
+                              options={[
+                                {
+                                  value: 'always',
+                                  label: t('scheduler.editor.fields.reportTimingAlways'),
+                                },
+                                {
+                                  value: 'idle',
+                                  label: t('scheduler.editor.fields.reportTimingOnNeed'),
+                                },
+                              ]}
+                              onValueChange={(next) => setField('silentWhenIdle', next === 'idle')}
+                              aria-label={t('scheduler.editor.fields.reportTiming')}
                             />
-                            {t('scheduler.editor.fields.silentRun')}
-                          </label>
-                        </div>
-                        {feishuBotReady ? (
-                          <label
-                            className={cn(
-                              'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={form.notifyFeishu}
-                              onChange={() => setField('notifyFeishu', !form.notifyFeishu)}
-                            />
-                            {t('scheduler.editor.fields.finishSendToFeishu')}
-                          </label>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={goConfigFeishuBot}
-                            className={cn(
-                              'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                              'focus:outline-none underline-offset-2 hover:underline',
-                            )}
-                          >
-                            {t('scheduler.editor.fields.configFeishu')}
-                          </button>
-                        )}
-                        {wecomGroupReady ? (
-                          <label
-                            className={cn(
-                              'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={form.notifyWecomGroup === true}
-                              onChange={() =>
-                                setField('notifyWecomGroup', form.notifyWecomGroup !== true)
-                              }
-                            />
-                            {t('scheduler.editor.fields.finishSendToWecomGroup')}
-                          </label>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={goConfigWecomGroup}
-                            className={cn(
-                              'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                              'focus:outline-none underline-offset-2 hover:underline',
-                            )}
-                          >
-                            {t('scheduler.editor.fields.configWecomGroup')}
-                          </button>
-                        )}
-                        {!isProjectAutomationMode && (cindyGroups.length > 0 || form.groupDelivery) && (
-                          <label
-                            className={cn(
-                              'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
-                              'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--surface-hover)]',
-                            )}
-                          >
-                            <Checkbox
-                              checked={Boolean(form.groupDelivery)}
-                              onChange={() => {
-                                if (form.groupDelivery) {
-                                  setField('groupDelivery', null);
-                                  return;
-                                }
-                                const first = cindyGroups[0];
-                                if (!first) return;
-                                const defaultBot = !first.assistantEnabled ? first.eligibleBuddies[0] : undefined;
-                                setField(
-                                  'groupDelivery',
-                                  defaultBot
-                                    ? { groupId: first.id, groupName: first.name, sender: 'bot', botId: defaultBot.botId }
-                                    : { groupId: first.id, groupName: first.name, sender: 'assistant' },
-                                );
-                              }}
-                            />
-                            {t('scheduler.editor.fields.finishSendToGroup')}
-                          </label>
-                        )}
-                      </div>
-                      {!isProjectAutomationMode && form.groupDelivery && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          <Popover open={groupPickerOpen} onOpenChange={setGroupPickerOpen}>
-                            <PopoverTrigger asChild>
-                              <button
-                                type="button"
-                                className={cn(
-                                  'inline-flex h-[32px] max-w-[240px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
-                                  'text-13 leading-none text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)]',
-                                )}
-                              >
-                                <span className="truncate">
-                                  {selectedCindyGroup?.name ?? form.groupDelivery.groupName ?? t('scheduler.editor.fields.groupPickerPlaceholder')}
-                                </span>
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
-                              </button>
-                            </PopoverTrigger>
-                            <PopoverContent align="start" sideOffset={6} className="w-[260px] p-1">
-                              <div className="max-h-[220px] overflow-y-auto">
-                                {cindyGroups.map((group) => (
-                                  <button
-                                    key={group.id}
-                                    type="button"
-                                    onClick={() => {
-                                      const keepBot =
-                                        form.groupDelivery?.sender === 'bot' &&
-                                        form.groupDelivery.botId &&
-                                        group.eligibleBuddies.some((b) => b.botId === form.groupDelivery?.botId)
-                                          ? form.groupDelivery.botId
-                                          : undefined;
-                                      const fallbackBot = !group.assistantEnabled ? group.eligibleBuddies[0]?.botId : undefined;
-                                      const nextBotId = keepBot ?? fallbackBot;
-                                      setField(
-                                        'groupDelivery',
-                                        nextBotId
-                                          ? { groupId: group.id, groupName: group.name, sender: 'bot', botId: nextBotId }
-                                          : { groupId: group.id, groupName: group.name, sender: 'assistant' },
-                                      );
-                                      setGroupPickerOpen(false);
-                                    }}
-                                    className={cn(
-                                      'flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors',
-                                      'hover:bg-[var(--surface-hover)]',
-                                      form.groupDelivery?.groupId === group.id
-                                        ? 'font-medium text-[var(--text-primary)]'
-                                        : 'text-[var(--text-secondary)]',
-                                    )}
-                                  >
-                                    <span className="truncate">{group.name}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            </PopoverContent>
-                          </Popover>
-                          <Popover open={groupSenderPickerOpen} onOpenChange={setGroupSenderPickerOpen}>
-                            <PopoverTrigger asChild>
-                              <button
-                                type="button"
-                                disabled={!selectedCindyGroup}
-                                className={cn(
-                                  'inline-flex h-[32px] max-w-[200px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
-                                  'text-13 leading-none text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)]',
-                                )}
-                              >
-                                <span className="truncate">{selectedCindyGroupSenderLabel}</span>
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
-                              </button>
-                            </PopoverTrigger>
-                            <PopoverContent align="start" sideOffset={6} className="w-[220px] p-1">
-                              <div className="max-h-[200px] overflow-y-auto">
-                                {selectedCindyGroup?.assistantEnabled === true && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (!form.groupDelivery) return;
-                                      setField('groupDelivery', {
-                                        groupId: form.groupDelivery.groupId,
-                                        ...(form.groupDelivery.threadRootId ? { threadRootId: form.groupDelivery.threadRootId } : {}),
-                                        ...(form.groupDelivery.groupName ? { groupName: form.groupDelivery.groupName } : {}),
-                                        sender: 'assistant',
-                                      });
-                                      setGroupSenderPickerOpen(false);
-                                    }}
-                                    className={cn(
-                                      'flex w-full items-center rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors hover:bg-[var(--surface-hover)]',
-                                      form.groupDelivery.sender === 'assistant'
-                                        ? 'font-medium text-[var(--text-primary)]'
-                                        : 'text-[var(--text-secondary)]',
-                                    )}
-                                  >
-                                    {t('scheduler.editor.fields.groupSenderAssistant')}
-                                  </button>
-                                )}
-                                {(selectedCindyGroup?.eligibleBuddies ?? []).map((bot) => (
-                                  <button
-                                    key={bot.botId}
-                                    type="button"
-                                    onClick={() => {
-                                      if (!form.groupDelivery) return;
-                                      setField('groupDelivery', {
-                                        groupId: form.groupDelivery.groupId,
-                                        ...(form.groupDelivery.threadRootId ? { threadRootId: form.groupDelivery.threadRootId } : {}),
-                                        ...(form.groupDelivery.groupName ? { groupName: form.groupDelivery.groupName } : {}),
-                                        sender: 'bot',
-                                        botId: bot.botId,
-                                      });
-                                      setGroupSenderPickerOpen(false);
-                                    }}
-                                    className={cn(
-                                      'flex w-full items-center rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors hover:bg-[var(--surface-hover)]',
-                                      form.groupDelivery?.sender === 'bot' && form.groupDelivery?.botId === bot.botId
-                                        ? 'font-medium text-[var(--text-primary)]'
-                                        : 'text-[var(--text-secondary)]',
-                                    )}
-                                  >
-                                    <span className="truncate">{bot.name}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            </PopoverContent>
-                          </Popover>
-                        </div>
-                      )}
+                            <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
+                              {form.silentWhenIdle
+                                ? t('scheduler.editor.fields.reportTimingOnNeedHint')
+                                : t('scheduler.editor.fields.reportTimingAlwaysHint')}
+                            </p>
                           </div>
                         </div>
-                        <p className="pl-[calc(4.5rem+0.625rem)] text-xs leading-[1.45] text-[var(--text-secondary)]">
-                          {t('scheduler.editor.fields.silentRunTooltip')}
-                        </p>
-                      </section>
-                    )}
+                      )}
+                      <div className="flex flex-wrap items-start gap-2.5">
+                        <span className={cn(FIELD_LABEL, 'flex min-h-[28px] items-center')}>
+                          {t('scheduler.editor.fields.cindyNotify')}
+                        </span>
+                        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                          {(() => {
+                            const hostSupportsDesktopNotification =
+                              window.electronAPI?.hostConnection?.client !== 'browser';
+                            const activeCindyNotify: ScheduleCindyNotifyMode =
+                              effectiveScheduleCindyNotifyMode(
+                                { desktop: form.notifyDesktop, cindy: form.notifyCindy },
+                                { legacyDesktopFalseAsOff: hostSupportsDesktopNotification },
+                              );
+                            return (
+                              <>
+                                <SegmentedControl<ScheduleCindyNotifyMode>
+                                  density="sm"
+                                  value={activeCindyNotify}
+                                  options={[
+                                    {
+                                      value: 'inherit',
+                                      label: t('scheduler.editor.fields.cindyNotifyFollowGlobal', {
+                                        state: globalAutomationNotifyEnabled
+                                          ? t('scheduler.editor.fields.cindyNotifyStateOn')
+                                          : t('scheduler.editor.fields.cindyNotifyStateOff'),
+                                      }),
+                                    },
+                                    {
+                                      value: 'on',
+                                      label: t('scheduler.editor.fields.cindyNotifyOn'),
+                                    },
+                                    {
+                                      value: 'off',
+                                      label: t('scheduler.editor.fields.cindyNotifyOff'),
+                                    },
+                                  ]}
+                                  onValueChange={(next) => setField('notifyCindy', next)}
+                                  aria-label={t('scheduler.editor.fields.cindyNotify')}
+                                />
+                                <p className="text-xs leading-[1.45] text-[var(--text-secondary)]">
+                                  {activeCindyNotify === 'on'
+                                    ? t('scheduler.editor.fields.cindyNotifyOnHint')
+                                    : activeCindyNotify === 'off'
+                                      ? t('scheduler.editor.fields.cindyNotifyOffHint')
+                                      : globalAutomationNotifyEnabled
+                                        ? t('scheduler.editor.fields.cindyNotifyInheritOnHint')
+                                        : t('scheduler.editor.fields.cindyNotifyInheritOffHint')}
+                                </p>
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-start gap-2.5">
+                        <span className={cn(FIELD_LABEL, 'flex min-h-[34px] items-center')}>
+                          {t('scheduler.editor.fields.externalNotify')}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                            {feishuBotReady ? (
+                              <label
+                                className={cn(
+                                  'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <Checkbox
+                                  checked={form.notifyFeishu}
+                                  onChange={() => setField('notifyFeishu', !form.notifyFeishu)}
+                                />
+                                {t('scheduler.editor.fields.finishSendToFeishu')}
+                              </label>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={goConfigFeishuBot}
+                                className={cn(
+                                  'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                  'focus:outline-none underline-offset-2 hover:underline',
+                                )}
+                              >
+                                {t('scheduler.editor.fields.configFeishu')}
+                              </button>
+                            )}
+                            {wecomGroupReady ? (
+                              <label
+                                className={cn(
+                                  'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <Checkbox
+                                  checked={form.notifyWecomGroup === true}
+                                  onChange={() =>
+                                    setField('notifyWecomGroup', form.notifyWecomGroup !== true)
+                                  }
+                                />
+                                {t('scheduler.editor.fields.finishSendToWecomGroup')}
+                              </label>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={goConfigWecomGroup}
+                                className={cn(
+                                  'inline-flex h-[34px] items-center whitespace-nowrap rounded-full px-2',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                  'focus:outline-none underline-offset-2 hover:underline',
+                                )}
+                              >
+                                {t('scheduler.editor.fields.configWecomGroup')}
+                              </button>
+                            )}
+                            {!isProjectAutomationMode && (cindyGroups.length > 0 || form.groupDelivery) && (
+                              <label
+                                className={cn(
+                                  'inline-flex h-[34px] cursor-pointer items-center gap-2 rounded-full px-1.5',
+                                  'text-13 leading-none text-[var(--settings-btn-secondary-text)]',
+                                  'transition-colors hover:bg-[var(--surface-hover)]',
+                                )}
+                              >
+                                <Checkbox
+                                  checked={Boolean(form.groupDelivery)}
+                                  onChange={() => {
+                                    if (form.groupDelivery) {
+                                      setField('groupDelivery', null);
+                                      return;
+                                    }
+                                    const first = cindyGroups[0];
+                                    if (!first) return;
+                                    const defaultBot = !first.assistantEnabled ? first.eligibleBuddies[0] : undefined;
+                                    setField(
+                                      'groupDelivery',
+                                      defaultBot
+                                        ? { groupId: first.id, groupName: first.name, sender: 'bot', botId: defaultBot.botId }
+                                        : { groupId: first.id, groupName: first.name, sender: 'assistant' },
+                                    );
+                                  }}
+                                />
+                                {t('scheduler.editor.fields.finishSendToGroup')}
+                              </label>
+                            )}
+                          </div>
+                          {!isProjectAutomationMode && form.groupDelivery && (
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <Popover open={groupPickerOpen} onOpenChange={setGroupPickerOpen}>
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className={cn(
+                                      'inline-flex h-[32px] max-w-[240px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
+                                      'text-13 leading-none text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)]',
+                                    )}
+                                  >
+                                    <span className="truncate">
+                                      {selectedCindyGroup?.name ?? form.groupDelivery.groupName ?? t('scheduler.editor.fields.groupPickerPlaceholder')}
+                                    </span>
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                                  </button>
+                                </PopoverTrigger>
+                                <PopoverContent align="start" sideOffset={6} className="w-[260px] p-1">
+                                  <div className="max-h-[220px] overflow-y-auto">
+                                    {cindyGroups.map((group) => (
+                                      <button
+                                        key={group.id}
+                                        type="button"
+                                        onClick={() => {
+                                          const keepBot =
+                                            form.groupDelivery?.sender === 'bot' &&
+                                            form.groupDelivery.botId &&
+                                            group.eligibleBuddies.some((b) => b.botId === form.groupDelivery?.botId)
+                                              ? form.groupDelivery.botId
+                                              : undefined;
+                                          const fallbackBot = !group.assistantEnabled ? group.eligibleBuddies[0]?.botId : undefined;
+                                          const nextBotId = keepBot ?? fallbackBot;
+                                          setField(
+                                            'groupDelivery',
+                                            nextBotId
+                                              ? { groupId: group.id, groupName: group.name, sender: 'bot', botId: nextBotId }
+                                              : { groupId: group.id, groupName: group.name, sender: 'assistant' },
+                                          );
+                                          setGroupPickerOpen(false);
+                                        }}
+                                        className={cn(
+                                          'flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors',
+                                          'hover:bg-[var(--surface-hover)]',
+                                          form.groupDelivery?.groupId === group.id
+                                            ? 'font-medium text-[var(--text-primary)]'
+                                            : 'text-[var(--text-secondary)]',
+                                        )}
+                                      >
+                                        <span className="truncate">{group.name}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </PopoverContent>
+                              </Popover>
+                              <Popover open={groupSenderPickerOpen} onOpenChange={setGroupSenderPickerOpen}>
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    disabled={!selectedCindyGroup}
+                                    className={cn(
+                                      'inline-flex h-[32px] max-w-[200px] items-center gap-1.5 rounded-full border border-[var(--border-default)] px-3',
+                                      'text-13 leading-none text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)]',
+                                    )}
+                                  >
+                                    <span className="truncate">{selectedCindyGroupSenderLabel}</span>
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+                                  </button>
+                                </PopoverTrigger>
+                                <PopoverContent align="start" sideOffset={6} className="w-[220px] p-1">
+                                  <div className="max-h-[200px] overflow-y-auto">
+                                    {selectedCindyGroup?.assistantEnabled === true && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!form.groupDelivery) return;
+                                          setField('groupDelivery', {
+                                            groupId: form.groupDelivery.groupId,
+                                            ...(form.groupDelivery.threadRootId ? { threadRootId: form.groupDelivery.threadRootId } : {}),
+                                            ...(form.groupDelivery.groupName ? { groupName: form.groupDelivery.groupName } : {}),
+                                            sender: 'assistant',
+                                          });
+                                          setGroupSenderPickerOpen(false);
+                                        }}
+                                        className={cn(
+                                          'flex w-full items-center rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors hover:bg-[var(--surface-hover)]',
+                                          form.groupDelivery.sender === 'assistant'
+                                            ? 'font-medium text-[var(--text-primary)]'
+                                            : 'text-[var(--text-secondary)]',
+                                        )}
+                                      >
+                                        {t('scheduler.editor.fields.groupSenderAssistant')}
+                                      </button>
+                                    )}
+                                    {(selectedCindyGroup?.eligibleBuddies ?? []).map((bot) => (
+                                      <button
+                                        key={bot.botId}
+                                        type="button"
+                                        onClick={() => {
+                                          if (!form.groupDelivery) return;
+                                          setField('groupDelivery', {
+                                            groupId: form.groupDelivery.groupId,
+                                            ...(form.groupDelivery.threadRootId ? { threadRootId: form.groupDelivery.threadRootId } : {}),
+                                            ...(form.groupDelivery.groupName ? { groupName: form.groupDelivery.groupName } : {}),
+                                            sender: 'bot',
+                                            botId: bot.botId,
+                                          });
+                                          setGroupSenderPickerOpen(false);
+                                        }}
+                                        className={cn(
+                                          'flex w-full items-center rounded-[8px] px-2.5 py-2 text-left text-13 transition-colors hover:bg-[var(--surface-hover)]',
+                                          form.groupDelivery?.sender === 'bot' && form.groupDelivery?.botId === bot.botId
+                                            ? 'font-medium text-[var(--text-primary)]'
+                                            : 'text-[var(--text-secondary)]',
+                                        )}
+                                      >
+                                        <span className="truncate">{bot.name}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </PopoverContent>
+                              </Popover>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </section>
                   </div>
               </div>
             </div>

@@ -102,10 +102,49 @@ export interface ScriptExecutionConfig {
 export type RunStatus = 'running' | 'success' | 'failed' | 'aborted' | 'interrupted' | 'skipped';
 export type JobType = 'prompt' | 'issue-triage';
 
+export type ScheduleCindyNotifyMode = 'inherit' | 'on' | 'off';
+
 export interface ScheduleNotifyConfig {
   desktop: boolean;
   feishu: boolean;
   wecomGroup?: boolean;
+  cindy?: ScheduleCindyNotifyMode;
+}
+
+export function normalizeScheduleCindyNotifyMode(
+  value: unknown,
+): ScheduleCindyNotifyMode | undefined {
+  return value === 'inherit' || value === 'on' || value === 'off' ? value : undefined;
+}
+
+export function effectiveScheduleCindyNotifyMode(
+  notify: Partial<ScheduleNotifyConfig> | undefined,
+  options?: { legacyDesktopFalseAsOff?: boolean },
+): ScheduleCindyNotifyMode {
+  const explicit = normalizeScheduleCindyNotifyMode(notify?.cindy);
+  if (explicit) return explicit;
+  if (options?.legacyDesktopFalseAsOff && notify?.desktop === false) return 'off';
+  return 'inherit';
+}
+
+export function shouldNotifyCindyOnSuccess(
+  notify: Partial<ScheduleNotifyConfig> | undefined,
+  globalEnabled: boolean,
+  options?: { explicitlyReported?: boolean; legacyDesktopFalseAsOff?: boolean },
+): boolean {
+  const mode = effectiveScheduleCindyNotifyMode(notify, options);
+  if (mode === 'off') return false;
+  if (mode === 'on') return true;
+  if (options?.explicitlyReported) return true;
+  return globalEnabled;
+}
+
+export function isScheduleCindyNotifyOverridden(
+  notify: Partial<ScheduleNotifyConfig> | undefined,
+  options?: { legacyDesktopFalseAsOff?: boolean },
+): boolean {
+  const mode = effectiveScheduleCindyNotifyMode(notify, options);
+  return mode === 'on' || mode === 'off';
 }
 
 export const SCHEDULE_GROUP_DELIVERY_SENDERS = ['assistant', 'bot'] as const;

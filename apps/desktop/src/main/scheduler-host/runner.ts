@@ -4053,7 +4053,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
   private createScheduledAsyncQuestionNotifier(schedule: Schedule, ctx: FireContext): () => void {
     return () => {
       if (this.scheduler?.isRunSilenced(ctx.runId)) {
-        this.scheduler.notifyRun?.(ctx.runId);
+        this.scheduler.notifyRun?.(ctx.runId, { reason: 'async-question' });
       }
       if (hidesScheduledTranscript(schedule)) {
         revealScheduledOutput({
@@ -4200,11 +4200,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
         isDataOwnerBroadcastScopeCurrent(ownerScope) &&
         !(finalRun.status === 'success' && ctx.signal.aborted)
       ) {
+        const suppressCindyCompletion =
+          finalRun.status === 'success' &&
+          !reportPersistFailed &&
+          !!this.scheduler?.isRunCindyCompletionSilenced?.(ctx.runId);
         await deliverScheduleRunNotification({
           schedule,
           run: finalRun,
           notifier: this.deps.notifier,
-          touchUserSendInDb: this.runtime.touchUserSendInDb,
+          touchUserSendInDb: suppressCindyCompletion ? undefined : this.runtime.touchUserSendInDb,
           logger: this.deps.logger,
           logTag: '[runner] touchUserSend on run settle failed',
           swallowNotifyError: true,

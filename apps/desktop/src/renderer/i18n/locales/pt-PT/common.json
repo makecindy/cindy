@@ -2841,7 +2841,15 @@
         "reply": "Respondeu-lhe",
         "threadReply": "Resposta no tópico",
         "thread": "Tópico"
-      }
+      },
+      "automationCompletionLabel": "Alertas de conclusão de automações",
+      "automationCompletionHint": "Notificar no Cindy quando automações agendadas terminam com sucesso (notificação do ambiente de trabalho, Agent Notch, push móvel, ponto de não lida e distintivo). Falhas, pedidos de resposta, canais externos (Feishu/Telegram) e arquivo não são afetados.",
+      "automationCompletionAria": "Alternar alertas de conclusão de automações",
+      "automationOverridesSummary": "{{count}} automação(ões) com definição própria",
+      "automationOverrideOn": "Sempre alertar",
+      "automationOverrideOff": "Silenciada",
+      "automationOverrideEdit": "Editar",
+      "automationOverrideReset": "Seguir global"
     },
     "windowBehavior": {
       "trayCard": {
@@ -22165,7 +22173,9 @@
         "duplicate": "Duplicar / Copiar para dispositivo…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Evento de plugin"
+      "tagPluginEvent": "Evento de plugin",
+      "tagNotifyOn": "Sempre alertar",
+      "tagNotifyOff": "Alertas desativados"
     },
     "detail": {
       "manualTrigger": "Acionamento manual",
@@ -22361,7 +22371,23 @@
         "finishSendToGroup": "Enviar para o grupo da Cindy",
         "groupPickerPlaceholder": "Selecionar grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Computador"
+        "device": "Computador",
+        "reportTiming": "Quando reportar",
+        "reportTimingAlways": "Cada execução",
+        "reportTimingOnNeed": "Apenas quando necessário",
+        "reportTimingAlwaysHint": "Reporta os resultados após cada execução concluída.",
+        "reportTimingOnNeedHint": "Permanece silenciosa quando nada requer atenção; a IA só reporta quando encontra algo relevante. As falhas continuam a notificar.",
+        "cindyNotify": "Alertas do Cindy",
+        "cindyNotifyFollowGlobal": "Seguir global ({{state}})",
+        "cindyNotifyStateOn": "Ligado",
+        "cindyNotifyStateOff": "Desligado",
+        "cindyNotifyOn": "Ligado",
+        "cindyNotifyOff": "Desligado",
+        "cindyNotifyInheritOnHint": "Segue a definição global — atualmente alerta no Cindy quando termina com sucesso. Mesmo com o alerta global desativado, reportes da IA, falhas e pedidos continuam a notificar sem arquivar.",
+        "cindyNotifyInheritOffHint": "Segue a definição global — conclusões normais ficam silenciosas; reportes da IA, falhas e pedidos continuam a notificar sem arquivar.",
+        "cindyNotifyOnHint": "Alerta sempre no Cindy ao terminar, mesmo com a definição global desligada.",
+        "cindyNotifyOffHint": "Silencia alertas e distintivos do Cindy em conclusões bem-sucedidas; falhas, pedidos, canais externos e arquivo não são afetados.",
+        "externalNotify": "Canais externos"
       },
       "runSession": {
         "label": "Tarefa de execução",

@@ -552,6 +552,11 @@ describe('iOS native automations views', () => {
     });
 
     await act(async () => {
+      h.props.get('automations.form.reportTiming').onSelectionChange('idle');
+      h.props.get('automations.form.cindyNotify').onSelectionChange('off');
+    });
+
+    await act(async () => {
       h.props.get('automations.form.submit').onPress();
       await Promise.resolve();
       await Promise.resolve();
@@ -563,8 +568,51 @@ describe('iOS native automations views', () => {
         name: 'Evening Digest',
         prompt: 'Summarize daily commits',
         cronExpr: '37 18 * * 1-5',
+        silentWhenIdle: true,
+        notify: expect.objectContaining({ cindy: 'off' }),
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays omitted notify.cindy with desktop=false as inherit on headless Host and off on Desktop', async () => {
+    const legacyOrHostSchedule: RemoteSchedule = {
+      ...sampleItem.schedule,
+      notify: { desktop: false, feishu: false },
+    };
+
+    await act(async () => {
+      root.render(
+        <AutomationFormSheet
+          visible
+          mode="edit"
+          initialDeviceId="host-1"
+          initialSchedule={legacyOrHostSchedule}
+          targets={[
+            { deviceId: 'host-1', deviceName: 'Linux Host', online: true, supportsDesktopNotification: false },
+          ]}
+          onSubmit={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    expect(h.props.get('automations.form.cindyNotify').selection).toBe('inherit');
+
+    await act(async () => {
+      root.render(
+        <AutomationFormSheet
+          visible
+          mode="edit"
+          initialDeviceId="mac-1"
+          initialSchedule={legacyOrHostSchedule}
+          targets={[
+            { deviceId: 'mac-1', deviceName: 'MacBook', online: true, supportsDesktopNotification: true },
+          ]}
+          onSubmit={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    expect(h.props.get('automations.form.cindyNotify').selection).toBe('off');
   });
 });

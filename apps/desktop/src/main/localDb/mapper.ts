@@ -43,6 +43,7 @@ import type {
 import type { Effort, PermissionMode } from '../../renderer/lib/userPreferences.types';
 import type {
   Schedule,
+  ScheduleCindyNotifyMode,
   ScheduleRun,
   ScheduleStatus,
   RunStatus,
@@ -808,6 +809,9 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
       desktop: !!row.notifyDesktop,
       feishu: !!row.notifyFeishu,
       ...(row.notifyWecomGroup ? { wecomGroup: true } : {}),
+      ...(row.notifyCindy === 'inherit' || row.notifyCindy === 'on' || row.notifyCindy === 'off'
+        ? { cindy: row.notifyCindy as ScheduleCindyNotifyMode }
+        : {}),
     },
     status: row.status as ScheduleStatus,
     createdAt: row.createdAt,
@@ -864,6 +868,10 @@ export function scheduleCreateToRow(s: Schedule): ScheduleInsert {
     notifyDesktop: s.notify.desktop,
     notifyFeishu: s.notify.feishu,
     notifyWecomGroup: s.notify.wecomGroup === true,
+    notifyCindy:
+      s.notify.cindy === 'inherit' || s.notify.cindy === 'on' || s.notify.cindy === 'off'
+        ? s.notify.cindy
+        : null,
     status: s.status,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -925,10 +933,15 @@ export function schedulePatchToRow(patch: Partial<Schedule>): Partial<ScheduleIn
       out.notifyDesktop = false;
       out.notifyFeishu = false;
       out.notifyWecomGroup = false;
+      out.notifyCindy = null;
     } else {
       if (hasKey(n, 'desktop')) out.notifyDesktop = !!n.desktop;
       if (hasKey(n, 'feishu')) out.notifyFeishu = !!n.feishu;
       if (hasKey(n, 'wecomGroup')) out.notifyWecomGroup = !!n.wecomGroup;
+      if (hasKey(n, 'cindy')) {
+        out.notifyCindy =
+          n.cindy === 'inherit' || n.cindy === 'on' || n.cindy === 'off' ? n.cindy : null;
+      }
     }
   }
   if (hasKey(patch, 'status')) out.status = patch.status as ScheduleStatus;

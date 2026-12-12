@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { normalizeMobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   DELETE_PREVIEW_RUN_LIMIT,
@@ -31,6 +32,10 @@ import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscri
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import {
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+} from '@/session/agentCapabilitiesCache';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
   applyTimingPatchToSchedule,
@@ -186,6 +191,16 @@ function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
   return full;
 }
 
+function readCachedDesktopNotifySupport(deviceId: string): boolean | undefined {
+  for (const agentKind of ['claude-code', 'codex', 'pi'] as const) {
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
+    if (typeof cached?.supportsScheduleDesktopNotification === 'boolean') {
+      return cached.supportsScheduleDesktopNotification;
+    }
+  }
+  return undefined;
+}
+
 export function useAutomationsData(focused: boolean) {
   const auth = useAuth();
   const {
@@ -198,6 +213,11 @@ export function useAutomationsData(focused: boolean) {
     connectionEpoch,
   } = useDeviceLink();
   const devicesState = useDeviceManagement(auth.apiFetch, focused);
+  const [desktopNotifySupportByDevice, setDesktopNotifySupportByDevice] = useState<
+    Record<string, boolean>
+  >({});
+  const desktopNotifySupportRef = useRef<Record<string, boolean>>({});
+  desktopNotifySupportRef.current = desktopNotifySupportByDevice;
   const initialOwnerRef = useRef<MobileAuthOwnerGeneration | null>(null);
   if (initialOwnerRef.current === null) {
     initialOwnerRef.current = getMobileAuthOwner();
@@ -220,7 +240,18 @@ export function useAutomationsData(focused: boolean) {
       return cachedTargetsRef.current.map((target) => {
         const presence = getPresenceAvailability(target.deviceId);
         const online = presence === null ? target.online : presence;
-        return online === target.online ? target : { ...target, online };
+        const supportsDesktopNotification =
+          desktopNotifySupportByDevice[target.deviceId] ??
+          readCachedDesktopNotifySupport(target.deviceId) ??
+          target.supportsDesktopNotification;
+        return online === target.online &&
+          supportsDesktopNotification === target.supportsDesktopNotification
+          ? target
+          : {
+              ...target,
+              online,
+              ...(supportsDesktopNotification !== undefined ? { supportsDesktopNotification } : {}),
+            };
       });
     }
     const next = devicesState.devices
@@ -228,10 +259,14 @@ export function useAutomationsData(focused: boolean) {
       .map((device) => {
         const presence = getPresenceAvailability(device.deviceId);
         const online = presence === null ? Boolean(device.online) : presence;
+        const supportsDesktopNotification =
+          desktopNotifySupportByDevice[device.deviceId] ??
+          readCachedDesktopNotifySupport(device.deviceId);
         return {
           deviceId: device.deviceId,
           deviceName: device.name,
           online,
+          ...(supportsDesktopNotification !== undefined ? { supportsDesktopNotification } : {}),
         };
       });
     if (!directoryPendingOrFailed || next.length > 0) {
@@ -239,6 +274,7 @@ export function useAutomationsData(focused: boolean) {
     }
     return next;
   }, [
+    desktopNotifySupportByDevice,
     devicesState.devices,
     devicesState.error,
     devicesState.loading,
@@ -300,6 +336,7 @@ export function useAutomationsData(focused: boolean) {
   useEffect(() => {
     ownerRef.current = getMobileAuthOwner();
     mountedRef.current = true;
+    setDesktopNotifySupportByDevice((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     const debounceTimers = eventDebounceTimersRef.current;
     const inFlightDeviceLoads = inFlightDeviceLoadsRef.current;
     const pendingSilentReloads = pendingSilentReloadRef.current;
@@ -365,6 +402,42 @@ export function useAutomationsData(focused: boolean) {
         isCurrent,
       }),
     [invoke, isCurrent],
+  );
+
+  const loadDesktopNotifySupport = useCallback(
+    async (
+      deviceId: string,
+      preferredAgentKind?: 'claude-code' | 'codex' | 'pi',
+    ): Promise<boolean | undefined> => {
+      const existing = desktopNotifySupportRef.current[deviceId];
+      if (existing !== undefined) return existing;
+      const cached = readCachedDesktopNotifySupport(deviceId);
+      if (cached !== undefined) {
+        if (isCurrent()) {
+          setDesktopNotifySupportByDevice((prev) =>
+            prev[deviceId] === cached ? prev : { ...prev, [deviceId]: cached },
+          );
+        }
+        return cached;
+      }
+      const agentKind = preferredAgentKind ?? 'claude-code';
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return undefined;
+        const raw = await makeTransport(deviceId).getCapabilities(agentKind);
+        if (!isCurrent()) return undefined;
+        const caps = normalizeMobileAgentCapabilities(raw);
+        if (!caps) return undefined;
+        const supported = caps.supportsScheduleDesktopNotification !== false;
+        setDesktopNotifySupportByDevice((prev) =>
+          prev[deviceId] === supported ? prev : { ...prev, [deviceId]: supported },
+        );
+        return supported;
+      } catch {
+        return undefined;
+      }
+    },
+    [isCurrent, makeTransport, openLink],
   );
 
   const setKeyBusy = useCallback((key: string, busy: boolean) => {
@@ -1123,6 +1196,7 @@ export function useAutomationsData(focused: boolean) {
     deviceErrors,
     refresh,
     retryFailedDevices,
+    loadDesktopNotifySupport,
     loadScheduleDetail,
     loadRuns,
     loadMoreRuns,

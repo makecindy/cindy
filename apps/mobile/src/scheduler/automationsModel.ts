@@ -23,6 +23,7 @@ export interface AutomationHostTarget {
   deviceId: string;
   deviceName: string;
   online: boolean;
+  supportsDesktopNotification?: boolean;
 }
 
 export interface HostedAutomationItem {

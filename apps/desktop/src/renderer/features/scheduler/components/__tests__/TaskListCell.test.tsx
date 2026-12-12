@@ -158,3 +158,73 @@ describe('TaskListCell 并发等待提示', () => {
     expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
   });
 });
+
+describe('TaskListCell 通知覆盖轻角标', () => {
+  it('仅在单任务显式覆盖与当前全局开关相反时展示轻角标', () => {
+    const { rerender } = render(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: true, feishu: false, cindy: 'inherit' } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: true,
+      }),
+    );
+    expect(screen.queryByText('scheduler.cell.tagNotifyOn')).toBeNull();
+    expect(screen.queryByText('scheduler.cell.tagNotifyOff')).toBeNull();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: true, feishu: false, cindy: 'off' } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: true,
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.tagNotifyOff')).toBeTruthy();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: true, feishu: false, cindy: 'off' } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: false,
+      }),
+    );
+    expect(screen.queryByText('scheduler.cell.tagNotifyOff')).toBeNull();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: true, feishu: false, cindy: 'on' } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: false,
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.tagNotifyOn')).toBeTruthy();
+
+    (window as unknown as { electronAPI?: unknown }).electronAPI = undefined;
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: false, feishu: false } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: true,
+      }),
+    );
+    expect(screen.getByText('scheduler.cell.tagNotifyOff')).toBeTruthy();
+
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      hostConnection: { client: 'browser' },
+    };
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, notify: { desktop: false, feishu: false } },
+        selected: false,
+        onSelect: vi.fn(),
+        globalAutomationNotifyEnabled: true,
+      }),
+    );
+    expect(screen.queryByText('scheduler.cell.tagNotifyOff')).toBeNull();
+    (window as unknown as { electronAPI?: unknown }).electronAPI = undefined;
+  });
+});

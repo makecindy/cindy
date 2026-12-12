@@ -10,6 +10,11 @@ vi.mock('../../appearance-settings-ipc.js', () => ({ updateAppearanceFromSetting
 vi.mock('../../maker-host/git-safety-settings-store.js', () => ({ readGitSafetySettingsState: vi.fn(), writeGitSafetyMode: vi.fn(), resetGitSafetySettings: vi.fn() }));
 vi.mock('../../maker-host/goal-settings-store.js', () => ({ readGoalSettingsState: vi.fn(), writeGoalSettings: vi.fn(), resetGoalSettings: vi.fn() }));
 vi.mock('../../maker-host/agent-resource-settings-store.js', () => ({ readAgentResourceSettingsState: vi.fn(), writeAgentResourceSetting: vi.fn(), resetAgentResourceSettings: vi.fn() }));
+vi.mock('../../maker-host/automation-notification-settings-store.js', () => ({
+  readAutomationNotificationSettingsState: vi.fn(),
+  writeAutomationCompletionNotificationsEnabled: vi.fn(),
+  resetAutomationNotificationSettings: vi.fn(),
+}));
 vi.mock('../changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
 vi.mock('../runtime.js', () => ({ runtimeSettingsSections: () => [] }));
 vi.mock('../plugins.js', () => ({ pluginSettingsSections: () => [] }));

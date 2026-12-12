@@ -99,7 +99,18 @@
     "selectInterval": "Repetir cada",
     "hourLabel": "{{value}} h",
     "minuteLabel": "{{value}} min",
-    "intervalHourChip": "{{count}} h"
+    "intervalHourChip": "{{count}} h",
+    "reportTiming": "Cuándo informar",
+    "reportTimingAlways": "Cada ejecución",
+    "reportTimingOnNeed": "Solo si requiere atención",
+    "reportTimingOnNeedHint": "Permanece en silencio si no hay novedades; la IA solo avisa cuando requiere tu atención.",
+    "cindyNotify": "Avisos en Cindy",
+    "cindyNotifyInherit": "Seguir global",
+    "cindyNotifyOn": "Activado",
+    "cindyNotifyOff": "Desactivado",
+    "cindyNotifyInheritHint": "Sigue el ajuste global del ordenador. Aunque el ajuste global esté desactivado, los avisos explícitos de la IA, los errores y las consultas siguen avisando sin archivar.",
+    "cindyNotifyOnHint": "Avisa siempre en Cindy al terminar, aunque el ajuste global esté desactivado.",
+    "cindyNotifyOffHint": "Silencia avisos e insignias de Cindy al terminar con éxito. Errores, consultas, canales externos y archivado no cambian."
   },
   "presentation": {
     "delete": {

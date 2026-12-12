@@ -17,6 +17,7 @@ import {
 } from 'lucide-react-native';
 import type {
   RemoteSchedule,
+  RemoteScheduleCindyNotifyMode,
   RemoteScheduleWriteInput,
 } from '@cindy/maker-shared/schedule-types';
 import { Text, TextInput } from '@/components/AppText';
@@ -365,6 +366,40 @@ export function AutomationFormSheet({
       })),
     [t],
   );
+
+  const reportTimingOptions = useMemo<DropdownOption[]>(
+    () => [
+      { value: 'always', label: t('automations.form.reportTimingAlways') },
+      { value: 'idle', label: t('automations.form.reportTimingOnNeed') },
+    ],
+    [t],
+  );
+
+  const cindyNotifyOptions = useMemo<DropdownOption[]>(
+    () => [
+      { value: 'inherit', label: t('automations.form.cindyNotifyInherit') },
+      { value: 'on', label: t('automations.form.cindyNotifyOn') },
+      { value: 'off', label: t('automations.form.cindyNotifyOff') },
+    ],
+    [t],
+  );
+
+  const selectedTarget = targets.find((item) => item.deviceId === selectedDeviceId);
+  const targetSupportsDesktopNotify = selectedTarget?.supportsDesktopNotification !== false;
+  const activeCindyNotify: RemoteScheduleCindyNotifyMode =
+    draft.notifyCindy ?? (targetSupportsDesktopNotify && !draft.notifyDesktop ? 'off' : 'inherit');
+  const cindyNotifyLabel =
+    activeCindyNotify === 'on'
+      ? t('automations.form.cindyNotifyOn')
+      : activeCindyNotify === 'off'
+        ? t('automations.form.cindyNotifyOff')
+        : t('automations.form.cindyNotifyInherit');
+  const cindyNotifyHint =
+    activeCindyNotify === 'on'
+      ? t('automations.form.cindyNotifyOnHint')
+      : activeCindyNotify === 'off'
+        ? t('automations.form.cindyNotifyOffHint')
+        : t('automations.form.cindyNotifyInheritHint');
 
   const clockDisplay = useMemo(() => {
     const { hour, minute } = parseClockParts(cadence.clock);
@@ -784,49 +819,69 @@ export function AutomationFormSheet({
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
             <View style={styles.card}>
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
+              {!isScriptMode ? (
+                <>
+                  <Pressable
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
+                    disabled={saving}
+                    onPress={() =>
+                      setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
+                    }
+                    style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
+                  >
+                    <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
+                    <CompactFormSwitch
+                      accessibilityLabel={t('automations.form.persistentSession')}
+                      disabled={saving}
+                      value={draft.persistentSession}
+                      onValueChange={(persistentSession) =>
+                        setDraft((prev) => ({ ...prev, persistentSession }))
+                      }
+                      testID="automations.form.persistent"
+                    />
+                  </Pressable>
+                  <View style={styles.divider} />
+                  <FormDropdownRow
+                    label={t('automations.form.reportTiming')}
+                    valueLabel={t(
+                      draft.silentWhenIdle
+                        ? 'automations.form.reportTimingOnNeed'
+                        : 'automations.form.reportTimingAlways',
+                    )}
+                    value={draft.silentWhenIdle ? 'idle' : 'always'}
+                    options={reportTimingOptions}
+                    disabled={saving}
+                    onSelect={(next) =>
+                      setDraft((prev) => ({ ...prev, silentWhenIdle: next === 'idle' }))
+                    }
+                    testID="automations.form.reportTiming"
+                    optionTestIDPrefix="automations.form.reportTimingOption"
+                  />
+                  <View style={styles.divider} />
+                </>
+              ) : null}
+              <FormDropdownRow
+                label={t('automations.form.cindyNotify')}
+                valueLabel={cindyNotifyLabel}
+                value={activeCindyNotify}
+                options={cindyNotifyOptions}
                 disabled={saving}
-                onPress={() =>
-                  setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
+                onSelect={(next) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    notifyCindy: next as RemoteScheduleCindyNotifyMode,
+                  }))
                 }
-                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
-              >
-                <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
-                <CompactFormSwitch
-                  accessibilityLabel={t('automations.form.persistentSession')}
-                  disabled={saving}
-                  value={draft.persistentSession}
-                  onValueChange={(persistentSession) =>
-                    setDraft((prev) => ({ ...prev, persistentSession }))
-                  }
-                  testID="automations.form.persistent"
-                />
-              </Pressable>
-              <View style={styles.divider} />
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: draft.silentWhenIdle, disabled: saving }}
-                disabled={saving}
-                onPress={() =>
-                  setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))
-                }
-                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
-              >
-                <Text style={styles.switchLabel}>{t('automations.form.silentWhenIdle')}</Text>
-                <CompactFormSwitch
-                  accessibilityLabel={t('automations.form.silentWhenIdle')}
-                  disabled={saving}
-                  value={draft.silentWhenIdle}
-                  onValueChange={(silentWhenIdle) =>
-                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
-                  }
-                  testID="automations.form.silentWhenIdle"
-                />
-              </Pressable>
+                testID="automations.form.cindyNotify"
+                optionTestIDPrefix="automations.form.cindyNotifyOption"
+              />
             </View>
-            <Text style={styles.sectionFooter}>{t('automations.form.optionsHint')}</Text>
+            <Text style={styles.sectionFooter}>
+              {!isScriptMode && draft.silentWhenIdle
+                ? `${t('automations.form.reportTimingOnNeedHint')} ${cindyNotifyHint}`
+                : cindyNotifyHint}
+            </Text>
           </View>
         </View>
       </SheetSurface>

@@ -10,6 +10,15 @@ export const notificationSettings = defineSettings({
     sectionKey: 'settings.sections.notifications',
     descriptionKey: 'settings.notifications.sessionDoneHint',
   },
+  notificationsAutomationCompletionLabel: {
+    id: 'settings.notifications.automationCompletionLabel',
+    fallbackTargetId: 'settings-notifications',
+    tab: 'general',
+    targetId: 'settings-search-settings-notifications-automationCompletionLabel',
+    titleKey: 'settings.notifications.automationCompletionLabel',
+    sectionKey: 'settings.sections.notifications',
+    descriptionKey: 'settings.notifications.automationCompletionHint',
+  },
 });
 
 export default {

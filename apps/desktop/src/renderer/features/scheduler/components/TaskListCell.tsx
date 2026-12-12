@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import type { Schedule } from '@cindy/maker-scheduler';
+import { effectiveScheduleCindyNotifyMode, type Schedule } from '@cindy/maker-scheduler';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -46,6 +46,7 @@ interface Props {
   waitingForResources?: { inFlight: number; maxConcurrentRuns: number };
   queuedForSession?: boolean;
   deferredForSession?: { count: number; firstAt: number; lastReason?: string };
+  globalAutomationNotifyEnabled?: boolean;
 }
 
 export function TaskListCell({
@@ -66,6 +67,7 @@ export function TaskListCell({
   waitingForResources,
   queuedForSession = false,
   deferredForSession,
+  globalAutomationNotifyEnabled,
 }: Props) {
   const { t } = useTranslation();
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -80,6 +82,18 @@ export function TaskListCell({
   const canRemoveProject = !!onRemoveProjectSchedule && isProjectSchedule;
   const canDuplicate = !!onDuplicate;
   const hasUnreadRuns = unreadCount > 0;
+  const legacyDesktopFalseAsOff = window.electronAPI?.hostConnection?.client !== 'browser';
+  const cindyNotifyMode = effectiveScheduleCindyNotifyMode(s.notify, {
+    legacyDesktopFalseAsOff,
+  });
+  const notifyDeviationPill: 'on' | 'off' | null =
+    globalAutomationNotifyEnabled === undefined
+      ? null
+      : cindyNotifyMode === 'on' && !globalAutomationNotifyEnabled
+        ? 'on'
+        : cindyNotifyMode === 'off' && globalAutomationNotifyEnabled
+          ? 'off'
+          : null;
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
       if (
@@ -298,6 +312,16 @@ export function TaskListCell({
             title={t('scheduler.projectAutomation.cell.tooltip')}
           >
             {t('scheduler.projectAutomation.cell.tag')}
+          </Badge>
+        )}
+        {!isEditing && notifyDeviationPill && (
+          <Badge
+            tone={notifyDeviationPill === 'on' ? 'neutral' : 'outline'}
+            size="xs"
+          >
+            {notifyDeviationPill === 'on'
+              ? t('scheduler.cell.tagNotifyOn')
+              : t('scheduler.cell.tagNotifyOff')}
           </Badge>
         )}
         {!isEditing && (prRule || s.webhookTrigger || s.manual || !s.recurring) && (

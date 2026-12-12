@@ -214,6 +214,11 @@ import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTur
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb, readSessionWorkingDirFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
+import {
+  isAutomationCompletionNotificationsEnabled,
+  onAutomationNotificationSettingsChanged,
+  writeAutomationCompletionNotificationsEnabled,
+} from '../../desktop/src/main/maker-host/automation-notification-settings-store.js';
 import { applyRemoteDirectoryGrantUpdate } from '../../desktop/src/main/maker-ipc/remoteDirectoryGrantUpdate.js';
 import { createTaskWritableDirsUpdater } from '../../desktop/src/main/projectDirectoryRuntime.js';
 import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, excludeDirectoryGrantConflictsWithSlots } from '../../desktop/src/main/maker-ipc/extraDirsValidator.js';
@@ -2154,6 +2159,13 @@ const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSour
 }), () => inputQueue.wakeAfterMaintenance());
 
 const eventHub = createEventHub();
+onAutomationNotificationSettingsChanged((settings) => {
+  eventHub.publish({
+    type: 'settings_changed',
+    domain: 'automationNotifications',
+    value: { enabled: settings.completionNotificationsEnabled },
+  });
+});
 const projectSearch = assembleProjectSearch({
   currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   held: () => inputQueue.isHeldForDesktop(),
@@ -3712,6 +3724,7 @@ const serverDeps = {
       sidebar: profile.sidebar,
       analytics: profile.analytics,
       appShortcuts: profile.appShortcuts,
+      automationNotifications: { enabled: isAutomationCompletionNotificationsEnabled() },
     };
   },
   profile: async () => currentProfileSettings(),
@@ -3733,6 +3746,13 @@ const serverDeps = {
       const applied = await applyAppShortcutChange(hostProfileInput(), change);
       eventHub.publish({ type: 'settings_changed', domain: 'shortcuts', value: applied });
       return applied;
+    },
+    getAutomationNotifications: async () => ({
+      enabled: isAutomationCompletionNotificationsEnabled(),
+    }),
+    setAutomationNotifications: async (enabled: boolean) => {
+      const saved = writeAutomationCompletionNotificationsEnabled(enabled);
+      return { ok: true, enabled: saved.value.completionNotificationsEnabled };
     },
   },
   webDir: () => (existsSync(path.join(webDir, 'index.html')) ? webDir : null),

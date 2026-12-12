@@ -214,6 +214,33 @@ describe('mobile schedule form model', () => {
     });
   });
 
+  it('round-trips notify.cindy overrides between RemoteSchedule and RemoteScheduleWriteInput', () => {
+    const draft = createMobileScheduleDraft(schedule({
+      notify: { desktop: true, feishu: false, cindy: 'off' },
+    }));
+    expect(draft.notifyCindy).toBe('off');
+    expect(buildMobileScheduleInput(draft).notify).toEqual({
+      desktop: true,
+      feishu: false,
+      wecomGroup: false,
+      cindy: 'off',
+    });
+
+    expect(buildMobileScheduleInput({ ...draft, notifyCindy: 'on' }).notify).toEqual({
+      desktop: true,
+      feishu: false,
+      wecomGroup: false,
+      cindy: 'on',
+    });
+
+    expect(buildMobileScheduleInput({ ...draft, notifyCindy: 'inherit' }).notify).toEqual({
+      desktop: true,
+      feishu: false,
+      wecomGroup: false,
+      cindy: 'inherit',
+    });
+  });
+
   it('matches desktop heartbeat update semantics for bound sessions', () => {
     const draft = createMobileScheduleDraft(schedule({
       agentKind: 'codex',

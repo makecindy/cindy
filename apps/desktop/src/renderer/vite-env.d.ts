@@ -3526,6 +3526,14 @@ interface ElectronAPI {
   }) => Promise<void>;
   /** Sync the renderer-owned global desktop-notification preference to main. */
   notificationSetDesktopEnabled?: (enabled: boolean) => Promise<{ ok: true }>;
+  /** Main-process-persisted global setting for scheduled automation completion alerts inside Cindy. */
+  notificationGetAutomationCompletionEnabled?: () => Promise<{ enabled: boolean }>;
+  notificationSetAutomationCompletionEnabled?: (
+    enabled: boolean,
+  ) => Promise<{ ok: true; enabled: boolean }>;
+  onNotificationAutomationCompletionEnabledChanged?: (
+    callback: (payload: { enabled: boolean }) => void,
+  ) => () => void;
   wecomGroupNotification: {
     getState: () => Promise<{ configured: boolean; enabled: boolean; maskedKey?: string }>;
     saveAndTest: (

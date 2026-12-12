@@ -99,7 +99,18 @@
     "selectInterval": "間隔",
     "hourLabel": "{{value}} 時",
     "minuteLabel": "{{value}} 分",
-    "intervalHourChip": "{{count}} 時辰"
+    "intervalHourChip": "{{count}} 時辰",
+    "reportTiming": "奏報之時",
+    "reportTimingAlways": "每畢必報",
+    "reportTimingOnNeed": "有事方報",
+    "reportTimingOnNeedHint": "巡檢無事則靜默，唯 AI 察其須君留意者方奏報。",
+    "cindyNotify": "Cindy 之告",
+    "cindyNotifyInherit": "從全局",
+    "cindyNotifyOn": "啟",
+    "cindyNotifyOff": "止",
+    "cindyNotifyInheritHint": "從所屬電腦之全局自機既畢之告；縱全局止告，AI 主動奏報、生謬及待覆仍告，不改歸檔。",
+    "cindyNotifyOnHint": "成功既畢恆於 Cindy 內告之，不受全局止告所限。",
+    "cindyNotifyOffHint": "止成功既畢之 Cindy 告與未讀之識；生謬、待覆及外道不受擾，亦不自歸檔。"
   },
   "presentation": {
     "delete": {

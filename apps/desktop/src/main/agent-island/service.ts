@@ -225,7 +225,7 @@ import {
 } from '../file-access/permissions.js';
 import { SessionActivityRelay } from './sessionActivityRelay.js';
 import { SilencedRelayHoldRegistry } from './silencedRelayHold.js';
-import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import { isEventMarkedSilentCompletion } from '../maker-ipc/turnNotificationState.js';
 import {
   isLocalSessionHiddenByFallbackRules,
@@ -1956,13 +1956,14 @@ export class AgentIslandService {
       || this.isGroupLaneEvent(sessionId, event)
       || event.turnOrigin?.surface === 'im'
       || this.silencedSessionRunIds.has(sessionId)
-      || isEventMarkedSilentCompletion(event);
+      || isEventMarkedSilentCompletion(event)
+      || isAppCompletionSilencedSchedulerTurn(event.turnOrigin);
   }
 
   private getInflightSilencedRunId(sessionId: string, event: AgentEvent): string | null {
     const tracked = this.silencedSessionRunIds.get(sessionId);
     if (tracked && !this.silencedRunClearTimers.has(tracked)) return tracked;
-    if (isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
+    if (isAppCompletionSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
       return event.turnOrigin.runId;
     }
     if (event.agentMeta?.quietArchivePending === true) {

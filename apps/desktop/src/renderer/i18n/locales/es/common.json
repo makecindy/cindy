@@ -2841,7 +2841,15 @@
         "reply": "Te respondió",
         "threadReply": "Respuesta del hilo",
         "thread": "Hilo"
-      }
+      },
+      "automationCompletionLabel": "Avisos al completar automatizaciones",
+      "automationCompletionHint": "Avisa en Cindy cuando una automatización termina correctamente (notificación de escritorio, Agent Notch, push móvil, punto sin leer e insignia). No afecta a errores, solicitudes de respuesta, canales externos (Feishu/Telegram) ni al archivado.",
+      "automationCompletionAria": "Activar o desactivar avisos al completar automatizaciones",
+      "automationOverridesSummary": "{{count}} automatización(es) con ajuste propio",
+      "automationOverrideOn": "Siempre avisar",
+      "automationOverrideOff": "Silenciada",
+      "automationOverrideEdit": "Editar",
+      "automationOverrideReset": "Seguir global"
     },
     "windowBehavior": {
       "trayCard": {
@@ -22165,7 +22173,9 @@
         "duplicate": "Duplicar / Copiar a otro dispositivo…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Evento de complemento"
+      "tagPluginEvent": "Evento de complemento",
+      "tagNotifyOn": "Siempre avisar",
+      "tagNotifyOff": "Sin avisos"
     },
     "detail": {
       "manualTrigger": "Activación manual",
@@ -22361,7 +22371,23 @@
         "finishSendToGroup": "Enviar al grupo de Cindy",
         "groupPickerPlaceholder": "Elegir grupo",
         "groupSenderAssistant": "@Cindy",
-        "device": "Equipo"
+        "device": "Equipo",
+        "reportTiming": "Cuándo informar",
+        "reportTimingAlways": "Cada ejecución",
+        "reportTimingOnNeed": "Solo si requiere atención",
+        "reportTimingAlwaysHint": "Informa del resultado al completar cada ejecución.",
+        "reportTimingOnNeedHint": "Permanece en silencio si no hay novedades; la IA solo avisa cuando requiere tu atención. Los errores siempre avisan.",
+        "cindyNotify": "Avisos en Cindy",
+        "cindyNotifyFollowGlobal": "Seguir global ({{state}})",
+        "cindyNotifyStateOn": "Activado",
+        "cindyNotifyStateOff": "Desactivado",
+        "cindyNotifyOn": "Activado",
+        "cindyNotifyOff": "Desactivado",
+        "cindyNotifyInheritOnHint": "Sigue el ajuste global: actualmente avisa en Cindy al terminar con éxito. Aunque el ajuste global esté desactivado, los avisos explícitos de la IA, los errores y las consultas siguen avisando sin archivar.",
+        "cindyNotifyInheritOffHint": "Sigue el ajuste global: las ejecuciones normales no avisan; los avisos explícitos de la IA, los errores y las consultas siguen avisando sin archivar.",
+        "cindyNotifyOnHint": "Avisa siempre en Cindy al terminar, aunque el ajuste global esté desactivado.",
+        "cindyNotifyOffHint": "Silencia avisos e insignias de Cindy al terminar con éxito; errores, consultas, canales externos y archivado no cambian.",
+        "externalNotify": "Canales externos"
       },
       "runSession": {
         "label": "Tarea de ejecución",

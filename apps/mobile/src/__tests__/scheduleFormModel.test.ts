@@ -295,4 +295,33 @@ describe('mobile schedule form model', () => {
     expect(() => applyMobileTemplateParams('Run {{project}}', {}, template.parameters))
       .toThrow('Missing required template parameter');
   });
+
+  it('round-trips per-schedule notify.cindy override without losing legacy notify flags', () => {
+    const draft = createMobileScheduleDraft(schedule({
+      notify: { desktop: true, feishu: true, cindy: 'on' },
+    }));
+    expect(draft.notifyCindy).toBe('on');
+    expect(buildMobileScheduleInput(draft).notify).toEqual({
+      desktop: true,
+      feishu: true,
+      wecomGroup: false,
+      cindy: 'on',
+    });
+
+    const offInput = buildMobileScheduleInput({ ...draft, notifyCindy: 'off' });
+    expect(offInput.notify).toEqual({
+      desktop: true,
+      feishu: true,
+      wecomGroup: false,
+      cindy: 'off',
+    });
+
+    const inheritInput = buildMobileScheduleInput({ ...draft, notifyCindy: 'inherit' });
+    expect(inheritInput.notify).toEqual({
+      desktop: true,
+      feishu: true,
+      wecomGroup: false,
+      cindy: 'inherit',
+    });
+  });
 });

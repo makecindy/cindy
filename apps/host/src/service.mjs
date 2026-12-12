@@ -18,6 +18,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
     '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
+    '/api/settings/automation-notifications/get',
     '/api/terminal/list-available-shells', '/api/terminal/get-default-shell-pref',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
@@ -175,6 +176,15 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/settings/shortcuts/set') {
         return { status: 200, body: await deps.settings.setShortcuts(body.overrides ?? body ?? {}) };
+    }
+    if (url.pathname === '/api/settings/automation-notifications/get') {
+        return { status: 200, body: await deps.settings.getAutomationNotifications() };
+    }
+    if (url.pathname === '/api/settings/automation-notifications/set') {
+        if (typeof body?.enabled !== 'boolean') {
+          throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+        }
+        return { status: 200, body: await deps.settings.setAutomationNotifications(body.enabled) };
     }
     if (url.pathname === '/api/me') {
         return { status: 200, body: await deps.me() };

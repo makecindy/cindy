@@ -2755,7 +2755,15 @@
         "reply": "回复君",
         "threadReply": "话题新覆",
         "thread": "话题"
-      }
+      },
+      "automationCompletionLabel": "自机既毕之告",
+      "automationCompletionHint": "自机差事既成，于 Cindy 内告之（弹窗、任务胶囊、手机推播、未读绿点与角标）。生谬之警、待覆之请及飞书／Telegram 等外道皆不受其扰，亦不自归档。",
+      "automationCompletionAria": "切换自机既毕之告",
+      "automationOverridesSummary": "已有 {{count}} 项自机另设告法",
+      "automationOverrideOn": "恒告",
+      "automationOverrideOff": "止告",
+      "automationOverrideEdit": "修辑",
+      "automationOverrideReset": "复从全局"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21772,7 +21780,9 @@
         "duplicate": "誊录至他器…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "法器之事"
+      "tagPluginEvent": "法器之事",
+      "tagNotifyOn": "别告",
+      "tagNotifyOff": "已止告"
     },
     "detail": {
       "manualTrigger": "手触",
@@ -21968,7 +21978,23 @@
         "finishSendToGroup": "发到群聊",
         "groupPickerPlaceholder": "选择群聊",
         "groupSenderAssistant": "@Cindy",
-        "device": "行机"
+        "device": "行机",
+        "reportTiming": "奏报之时",
+        "reportTimingAlways": "每毕必报",
+        "reportTimingOnNeed": "有事方报",
+        "reportTimingAlwaysHint": "每轮既毕，照常奏报其果。",
+        "reportTimingOnNeedHint": "巡检无事则静默；唯 AI 察其须君留意者方奏报，生谬则仍告。",
+        "cindyNotify": "Cindy 之告",
+        "cindyNotifyFollowGlobal": "从全局（{{state}}）",
+        "cindyNotifyStateOn": "启",
+        "cindyNotifyStateOff": "止",
+        "cindyNotifyOn": "启",
+        "cindyNotifyOff": "止",
+        "cindyNotifyInheritOnHint": "从全局之设，今既成则于 Cindy 内告之；纵全局止告，AI 主动奏报、生谬及待覆仍告，不改归档。",
+        "cindyNotifyInheritOffHint": "从全局之设，今寻常既成不扰；AI 主动奏报、生谬及待覆仍告，不改归档。",
+        "cindyNotifyOnHint": "恒于 Cindy 内发既毕之告，不受全局止告所限。",
+        "cindyNotifyOffHint": "止成功既毕之 Cindy 告与未读之识；生谬及待覆仍告，不扰外道亦不归档。",
+        "externalNotify": "外道之告"
       },
       "runSession": {
         "label": "行之差事",

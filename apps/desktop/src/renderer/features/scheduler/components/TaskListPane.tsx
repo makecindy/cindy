@@ -81,6 +81,7 @@ interface Props {
   pausedPrBusy?: boolean;
   onResumeAllPausedPrs?: () => void | Promise<void>;
   onCleanMergedPausedPrs?: () => void | Promise<void>;
+  globalAutomationNotifyEnabled?: boolean;
 }
 
 interface ProjectGroup {
@@ -209,6 +210,7 @@ export function TaskListPane({
   pausedPrBusy = false,
   onResumeAllPausedPrs,
   onCleanMergedPausedPrs,
+  globalAutomationNotifyEnabled,
 }: Props) {
   const { t } = useTranslation();
   const [collapsed, toggleCollapsed, expandProject] = useCollapsedSet(COLLAPSE_KEY);
@@ -444,6 +446,9 @@ export function TaskListPane({
                       }
                       queuedForSession={queuedSet?.has(s.id) ?? false}
                       deferredForSession={deferredMap?.get(s.id)}
+                      globalAutomationNotifyEnabled={
+                        item.deviceId === null ? globalAutomationNotifyEnabled : undefined
+                      }
                     />
                   </li>
                 );

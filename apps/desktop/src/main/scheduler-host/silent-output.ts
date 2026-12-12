@@ -2,11 +2,15 @@ import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { Schedule } from '@cindy/maker-scheduler';
 
 let silencedRunProbe: ((runId: string) => boolean) | null = null;
+let appCompletionSilencedRunProbe: ((runId: string) => boolean) | null = null;
 
 export function setSilencedRunProbe(probe: ((runId: string) => boolean) | null): void {
   silencedRunProbe = probe;
 }
 
+export function setAppCompletionSilencedRunProbe(probe: ((runId: string) => boolean) | null): void {
+  appCompletionSilencedRunProbe = probe;
+}
 export function isSilencedSchedulerTurn(origin: SendOrigin | undefined): boolean {
   return (
     origin?.kind === 'scheduler' &&
@@ -15,6 +19,14 @@ export function isSilencedSchedulerTurn(origin: SendOrigin | undefined): boolean
   );
 }
 
+export function isAppCompletionSilencedSchedulerTurn(origin: SendOrigin | undefined): boolean {
+  if (isSilencedSchedulerTurn(origin)) return true;
+  return (
+    origin?.kind === 'scheduler' &&
+    typeof origin.runId === 'string' &&
+    appCompletionSilencedRunProbe?.(origin.runId) === true
+  );
+}
 export function hidesScheduledTranscript(
   schedule: Pick<Schedule, 'source' | 'silentWhenIdle'> & Partial<Pick<Schedule, 'id'>>,
 ): boolean {

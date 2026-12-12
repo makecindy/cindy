@@ -2325,7 +2325,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     noteUnattendedAsyncQuestionOpened(SESSION_ID);
     noteUnattendedAsyncQuestionOpened(SESSION_ID);
     expect(notifyRun).toHaveBeenCalledTimes(1);
-    expect(notifyRun).toHaveBeenCalledWith('run-q1');
+    expect(notifyRun).toHaveBeenCalledWith('run-q1', { reason: 'async-question' });
 
     harness.emit({
       type: 'text',

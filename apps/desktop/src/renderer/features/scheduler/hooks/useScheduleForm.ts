@@ -1,6 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
 import { formatScheduleDeadline, parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
-import type { CreateScheduleInput, Schedule, ScheduleTemplate, ScheduleWorkspaceKind } from '@cindy/maker-scheduler';
+import {
+  type CreateScheduleInput,
+  type Schedule,
+  type ScheduleTemplate,
+  type ScheduleWorkspaceKind,
+} from '@cindy/maker-scheduler';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import { getDraft, getPersistedVendorModel } from '@/state/newMakerDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -79,6 +84,7 @@ const DEFAULT_FORM: ScheduleFormState = {
   notifyDesktop: true,
   notifyFeishu: false,
   notifyWecomGroup: false,
+  notifyCindy: 'inherit',
   groupDelivery: undefined,
 };
 
@@ -298,6 +304,7 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
     notifyDesktop: s.notify.desktop,
     notifyFeishu: s.notify.feishu,
     notifyWecomGroup: s.notify.wecomGroup === true,
+    notifyCindy: s.notify.cindy,
     groupDelivery: s.groupDelivery,
   };
 }

@@ -99,7 +99,18 @@
     "selectInterval": "繰り返し間隔",
     "hourLabel": "{{value}} 時",
     "minuteLabel": "{{value}} 分",
-    "intervalHourChip": "{{count}} 時間"
+    "intervalHourChip": "{{count}} 時間",
+    "reportTiming": "報告タイミング",
+    "reportTimingAlways": "毎回完了時",
+    "reportTimingOnNeed": "確認が必要なときのみ",
+    "reportTimingOnNeedHint": "問題がなければ静かに完了し、AI が確認必要と判断したときだけ報告します。",
+    "cindyNotify": "Cindy 通知",
+    "cindyNotifyInherit": "全体設定に従う",
+    "cindyNotifyOn": "オン",
+    "cindyNotifyOff": "オフ",
+    "cindyNotifyInheritHint": "実行先コンピュータの全体設定に従います。全体設定がオフでも、AI からの報告・失敗・確認待ちは通知され、自動アーカイブもされません。",
+    "cindyNotifyOnHint": "全体設定がオフでも、完了時に常に Cindy 内で通知します。",
+    "cindyNotifyOffHint": "正常完了時の Cindy 通知と未読表示をオフにします。失敗・確認待ち・外部チャネル・アーカイブ状態には影響しません。"
   },
   "presentation": {
     "delete": {

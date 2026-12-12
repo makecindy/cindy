@@ -1,6 +1,7 @@
 import type {
   RemoteSchedule,
   RemoteScheduleAgentKind,
+  RemoteScheduleCindyNotifyMode,
   RemoteScheduleExecutionMode,
   RemoteScheduleTemplate,
   RemoteScheduleWorkspaceKind,
@@ -56,6 +57,7 @@ export interface MobileScheduleDraft {
   notifyDesktop: boolean;
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
+  notifyCindy?: RemoteScheduleCindyNotifyMode;
   targetSessionId: string;
   persistentSession: boolean;
   silentWhenIdle: boolean;
@@ -200,6 +202,11 @@ export function createMobileScheduleDraft(
     notifyDesktop: schedule.notify?.desktop !== false,
     notifyFeishu: schedule.notify?.feishu === true,
     ...(schedule.notify?.wecomGroup === true ? { notifyWecomGroup: true } : {}),
+    ...(schedule.notify?.cindy === 'inherit' ||
+    schedule.notify?.cindy === 'on' ||
+    schedule.notify?.cindy === 'off'
+      ? { notifyCindy: schedule.notify.cindy }
+      : {}),
     targetSessionId: schedule.targetSessionId ?? '',
     persistentSession: !!schedule.persistentSession,
     silentWhenIdle: !!schedule.silentWhenIdle,
@@ -251,6 +258,9 @@ export function applyTemplateToMobileScheduleDraft(
     notifyFeishu: template.notify?.feishu ?? draft.notifyFeishu,
     ...((template.notify?.wecomGroup ?? draft.notifyWecomGroup) !== undefined
       ? { notifyWecomGroup: template.notify?.wecomGroup ?? draft.notifyWecomGroup }
+      : {}),
+    ...((template.notify?.cindy ?? draft.notifyCindy) !== undefined
+      ? { notifyCindy: template.notify?.cindy ?? draft.notifyCindy }
       : {}),
   };
 }
@@ -422,6 +432,7 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
       desktop: draft.notifyDesktop,
       feishu: draft.notifyFeishu,
       wecomGroup: draft.notifyWecomGroup === true,
+      ...(draft.notifyCindy !== undefined ? { cindy: draft.notifyCindy } : {}),
     },
   };
   if (draft.executionMode === 'script') {

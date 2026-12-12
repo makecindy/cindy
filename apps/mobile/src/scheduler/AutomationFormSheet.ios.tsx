@@ -42,6 +42,7 @@ import {
   tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
+import type { RemoteScheduleCindyNotifyMode } from '@cindy/maker-shared/schedule-types';
 import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useNativeGlassButtonStyle } from '@/platform/chrome/nativeGlassButtonStyle.ios';
@@ -282,6 +283,20 @@ export function AutomationFormSheet({
         : 'automations.form.create',
   );
   const showTimezonePicker = cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
+  const selectedTarget = targets.find((item) => item.deviceId === selectedDeviceId);
+  const targetSupportsDesktopNotify = selectedTarget?.supportsDesktopNotification !== false;
+  const activeCindyNotify: RemoteScheduleCindyNotifyMode =
+    draft.notifyCindy ?? (targetSupportsDesktopNotify && !draft.notifyDesktop ? 'off' : 'inherit');
+  const cindyNotifyHint =
+    activeCindyNotify === 'on'
+      ? t('automations.form.cindyNotifyOnHint')
+      : activeCindyNotify === 'off'
+        ? t('automations.form.cindyNotifyOffHint')
+        : t('automations.form.cindyNotifyInheritHint');
+  const optionsFooterText =
+    !isScriptMode && draft.silentWhenIdle
+      ? `${t('automations.form.reportTimingOnNeedHint')} ${cindyNotifyHint}`
+      : cindyNotifyHint;
   const modelSummary = useMemo(
     () => automationDraftModelLabel(draft, t, modelDisplay),
     [draft, modelDisplay, t],
@@ -645,28 +660,48 @@ export function AutomationFormSheet({
                 title={t('automations.form.options')}
                 footer={
                   <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
-                    {t('automations.form.optionsHint')}
+                    {optionsFooterText}
                   </Text>
                 }
               >
-                <Toggle
-                  label={t('automations.form.persistentSession')}
-                  isOn={draft.persistentSession}
-                  onIsOnChange={(persistentSession) =>
-                    setDraft((prev) => ({ ...prev, persistentSession }))
+                {!isScriptMode ? (
+                  <>
+                    <Toggle
+                      label={t('automations.form.persistentSession')}
+                      isOn={draft.persistentSession}
+                      onIsOnChange={(persistentSession) =>
+                        setDraft((prev) => ({ ...prev, persistentSession }))
+                      }
+                      modifiers={[tint(colors.inputCaret), disabled(saving)]}
+                      testID="automations.form.persistent"
+                    />
+                    <Picker<'always' | 'idle'>
+                      label={t('automations.form.reportTiming')}
+                      selection={draft.silentWhenIdle ? 'idle' : 'always'}
+                      onSelectionChange={(val) =>
+                        setDraft((prev) => ({ ...prev, silentWhenIdle: val === 'idle' }))
+                      }
+                      modifiers={[pickerStyle('menu'), disabled(saving)]}
+                      testID="automations.form.reportTiming"
+                    >
+                      <Text modifiers={[tag('always')]}>{t('automations.form.reportTimingAlways')}</Text>
+                      <Text modifiers={[tag('idle')]}>{t('automations.form.reportTimingOnNeed')}</Text>
+                    </Picker>
+                  </>
+                ) : null}
+                <Picker<RemoteScheduleCindyNotifyMode>
+                  label={t('automations.form.cindyNotify')}
+                  selection={activeCindyNotify}
+                  onSelectionChange={(notifyCindy) =>
+                    setDraft((prev) => ({ ...prev, notifyCindy }))
                   }
-                  modifiers={[tint(colors.inputCaret), disabled(saving)]}
-                  testID="automations.form.persistent"
-                />
-                <Toggle
-                  label={t('automations.form.silentWhenIdle')}
-                  isOn={draft.silentWhenIdle}
-                  onIsOnChange={(silentWhenIdle) =>
-                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
-                  }
-                  modifiers={[tint(colors.inputCaret), disabled(saving)]}
-                  testID="automations.form.silentWhenIdle"
-                />
+                  modifiers={[pickerStyle('menu'), disabled(saving)]}
+                  testID="automations.form.cindyNotify"
+                >
+                  <Text modifiers={[tag('inherit')]}>{t('automations.form.cindyNotifyInherit')}</Text>
+                  <Text modifiers={[tag('on')]}>{t('automations.form.cindyNotifyOn')}</Text>
+                  <Text modifiers={[tag('off')]}>{t('automations.form.cindyNotifyOff')}</Text>
+                </Picker>
               </Section>
             </Form>
           </VStack>

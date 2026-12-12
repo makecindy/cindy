@@ -55,6 +55,7 @@ import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
+import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   isEventMarkedSilentCompletion,
   type QuietTurnArchivePolicy,
@@ -456,6 +457,7 @@ export function finishSessionTerminalEvent(
           const turnSilenced =
             isSuccessfulDone &&
             (isEventMarkedSilentCompletion(attributedEvent) ||
+              isAppCompletionSilencedSchedulerTurn(event.turnOrigin) ||
               deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) === true);
           if (turnSilenced) {
             deps.sessionListActivityTracker.deleteSession(session.id);

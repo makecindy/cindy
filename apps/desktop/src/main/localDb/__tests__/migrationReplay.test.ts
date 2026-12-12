@@ -330,11 +330,13 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0175_yummy_ozymandias.sql',
         '0176_schedule_group_delivery.sql',
         '0177_review_start_receipts.sql',
+        '0178_schedule_notify_cindy.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
       expect(columnNames(db, 'schedules')).toContain('group_delivery');
+      expect(columnNames(db, 'schedules')).toContain('notify_cindy');
       const reopened = createBetterSqliteDatabase(db.name);
       try {
         expect(reopened.prepare("SELECT side_chat_promoted FROM sessions WHERE id = 'live'").pluck().get()).toBe(1);
@@ -550,7 +552,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -722,7 +724,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
@@ -1227,11 +1229,12 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
       expect(columnNames(db, 'sessions')).toContain('im_channel');
+      expect(columnNames(db, 'schedules')).toContain('notify_cindy');
       expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
         input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,
@@ -1339,7 +1342,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1386,7 +1389,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
         const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full
@@ -1397,6 +1400,7 @@ describeMigrationReplay('migration replay', () => {
       }
     }
   });
+
   it.each([false, true])('replays group delivery on a populated schedule database (already present: %s)', alreadyPresent => {
     const { db, cleanup } = createTempDb();
     try {
@@ -1417,4 +1421,29 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
+  it.each([false, true])('adds nullable schedules.notify_cindy idempotently without modifying existing rows (present=%s)', (alreadyPresent) => {
+    const { db, cleanup } = createTempDb();
+    try {
+      db.exec(`
+        CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+        CREATE TABLE schedules (id TEXT PRIMARY KEY, notify_desktop INTEGER NOT NULL DEFAULT 1${alreadyPresent ? ', notify_cindy TEXT' : ''});
+        INSERT INTO schedules VALUES ('legacy-1', 1${alreadyPresent ? ", 'off'" : ''}), ('legacy-2', 0${alreadyPresent ? ', NULL' : ''});
+      `);
+      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 177 });
+      expect(replay.applied.map((m) => m.fileName)).toEqual(['0178_schedule_notify_cindy.sql']);
+      expect(columnNames(db, 'schedules')).toContain('notify_cindy');
+      expect(db.prepare('SELECT id, notify_desktop, notify_cindy FROM schedules ORDER BY id').all()).toEqual([
+        { id: 'legacy-1', notify_desktop: 1, notify_cindy: alreadyPresent ? 'off' : null },
+        { id: 'legacy-2', notify_desktop: 0, notify_cindy: null },
+      ]);
+      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      expect(db.prepare('SELECT id, notify_desktop, notify_cindy FROM schedules ORDER BY id').all()).toEqual([
+        { id: 'legacy-1', notify_desktop: 1, notify_cindy: alreadyPresent ? 'off' : null },
+        { id: 'legacy-2', notify_desktop: 0, notify_cindy: null },
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
 });

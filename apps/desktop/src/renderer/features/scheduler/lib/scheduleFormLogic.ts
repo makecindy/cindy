@@ -14,7 +14,16 @@
  *   - buildScheduleInput:表单 → CreateScheduleInput(原 toInput 迁入)
  */
 
-import type { Schedule, CreateScheduleInput, PreRunPluginFailureAction, ScheduleGroupDelivery, ScheduleTemplate, ScheduleWorkspaceKind, ScriptCapability } from '@cindy/maker-scheduler';
+import type {
+  Schedule,
+  ScheduleCindyNotifyMode,
+  CreateScheduleInput,
+  PreRunPluginFailureAction,
+  ScheduleGroupDelivery,
+  ScheduleTemplate,
+  ScheduleWorkspaceKind,
+  ScriptCapability,
+} from '@cindy/maker-scheduler';
 import {
   effectiveSourceIdForModel,
   getModel,
@@ -191,6 +200,7 @@ export interface ScheduleFormState {
   notifyDesktop: boolean;
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
+  notifyCindy?: ScheduleCindyNotifyMode;
   groupDelivery?: ScheduleGroupDelivery | null;
 }
 
@@ -732,6 +742,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
       desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,
       wecomGroup: form.notifyWecomGroup === true,
+      ...(form.notifyCindy !== undefined ? { cindy: form.notifyCindy } : {}),
     },
   };
 

@@ -23,12 +23,16 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
+  ScheduleNotifyConfig,
   WorktreeWorkingDirFence,
 } from '../types.js';
 import {
+  effectiveScheduleCindyNotifyMode,
   normalizePreRunPlugin,
+  normalizeScheduleCindyNotifyMode,
   normalizeScheduleGroupDelivery,
   SCRIPT_CAPABILITIES,
+  shouldNotifyCindyOnSuccess,
   WORKTREE_HIBERNATING_DEFER_REASON,
 } from '../types.js';
 import {
@@ -296,6 +300,8 @@ export interface SchedulerOptions {
     operation: 'create' | 'update' | 'fire',
     selection: Pick<Schedule, 'modelAgentKind' | 'modelAgentDeviceId' | 'primaryHostKey' | 'model' | 'providerId' | 'effort' | 'fastMode' | 'source' | 'persistentSession' | 'executionMode' | 'modelGroup'>,
   ) => Promise<void>;
+  isCindyCompletionNotifyEnabled?: () => boolean;
+  treatLegacyDesktopFalseAsOff?: boolean;
   passive?: boolean;
   maxConcurrentRuns?: number;
   getMaxConcurrentRuns?: () => number;
@@ -458,6 +464,36 @@ export function normalizeScheduleModelGroup(value: unknown): string | undefined 
   return id || undefined;
 }
 
+function normalizeScheduleNotify(
+  notify: ScheduleNotifyConfig,
+  existing?: ScheduleNotifyConfig,
+): ScheduleNotifyConfig {
+  const hasCindy = Object.prototype.hasOwnProperty.call(notify, 'cindy');
+  const rawCindy = (notify as { cindy?: unknown }).cindy;
+  let clearCindy = false;
+  let cindy: ScheduleNotifyConfig['cindy'];
+  if (hasCindy && rawCindy !== undefined) {
+    if (rawCindy === null) {
+      clearCindy = true;
+      cindy = undefined;
+    } else {
+      const normalized = normalizeScheduleCindyNotifyMode(rawCindy);
+      if (!normalized) {
+        throw new Error('notify.cindy must be inherit, on, or off');
+      }
+      cindy = normalized;
+    }
+  } else {
+    cindy = existing?.cindy;
+  }
+  return {
+    desktop: notify.desktop,
+    feishu: notify.feishu,
+    ...(notify.wecomGroup !== undefined ? { wecomGroup: notify.wecomGroup } : {}),
+    ...(clearCindy ? { cindy: undefined } : cindy !== undefined ? { cindy } : {}),
+  };
+}
+
 const DEFER_ESCALATION_MAX_RETRY_MS = 15 * 60_000;
 const DEFER_WARN_FIRST_COUNT = 5;
 const DEFER_WARN_EVERY_COUNT = 10;
@@ -519,12 +555,16 @@ export class Scheduler extends EventEmitter {
   private readonly inflightControllers = new Map<string, AbortController>();
   private readonly inflightByschedule = new Map<string, Set<string>>();
   private readonly silencedRuns = new Set<string>();
+  private readonly inflightNotifyConfig = new Map<string, ScheduleNotifyConfig>();
+  private readonly explicitlyReportedRuns = new Set<string>();
   private readonly quietFailedRuns = new Set<string>();
   private readonly sessionIdToRunId = new Map<string, string>();
   private readonly runIdToSessionId = new Map<string, string>();
   private readonly runIdToBoundSessionId = new Map<string, string>();
 
   private readonly notifyForcedFailureHook?: SchedulerOptions['notifyForcedFailure'];
+  private readonly isCindyCompletionNotifyEnabled: () => boolean;
+  private readonly treatLegacyDesktopFalseAsOff: boolean;
   private readonly isManagedWorkspaceDir?: (dir: string) => boolean;
   private readonly resolvePreRunPlugin?: (pluginId: string) => string;
   private readonly validateTargetSession?: SchedulerOptions['validateTargetSession'];
@@ -599,6 +639,8 @@ export class Scheduler extends EventEmitter {
     this.validateTargetSession = opts.validateTargetSession;
     this.validateModelSelection = opts.validateModelSelection;
     this.notifyForcedFailureHook = opts.notifyForcedFailure;
+    this.isCindyCompletionNotifyEnabled = opts.isCindyCompletionNotifyEnabled ?? (() => true);
+    this.treatLegacyDesktopFalseAsOff = opts.treatLegacyDesktopFalseAsOff ?? false;
     this.passive = opts.passive ?? false;
     this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS);
     this.getMaxConcurrentRuns = opts.getMaxConcurrentRuns;
@@ -738,6 +780,8 @@ export class Scheduler extends EventEmitter {
         if (attempt.phase === 'finalizing') continue;
         this.unregisterInflight(attempt.scheduleId, attempt.runId);
         this.silencedRuns.delete(attempt.runId);
+        this.inflightNotifyConfig.delete(attempt.runId);
+        this.explicitlyReportedRuns.delete(attempt.runId);
         this.quietFailedRuns.delete(attempt.runId);
         this.finishInflightAttempt(attempt.runId);
       }
@@ -770,6 +814,8 @@ export class Scheduler extends EventEmitter {
     this.runIdToSessionId.clear();
     this.runIdToBoundSessionId.clear();
     this.silencedRuns.clear();
+    this.inflightNotifyConfig.clear();
+    this.explicitlyReportedRuns.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
     this.lifecycleGeneration += 1;
@@ -1453,6 +1499,7 @@ export class Scheduler extends EventEmitter {
     }
     const controller = new AbortController();
     this.registerInflight(schedule.id, runId, controller);
+    this.inflightNotifyConfig.set(runId, schedule.notify);
     if (schedule.silentWhenIdle) {
       this.silencedRuns.add(runId);
     }
@@ -1571,6 +1618,8 @@ export class Scheduler extends EventEmitter {
 
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       return;
     }
@@ -1587,6 +1636,8 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
@@ -1663,12 +1714,13 @@ export class Scheduler extends EventEmitter {
         skippedPersisted = true;
       } else {
         const finalSessionId = sessionId ?? '';
+        const cindyCompletionSilenced = this.isRunCindyCompletionSilenced(runId);
         await this.storage.updateRun(runId, {
           status: 'success',
           sessionId: finalSessionId,
           finishedAt,
           resultText,
-          ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
+          ...(cindyCompletionSilenced ? { readAt: finishedAt } : {}),
         });
         this.schedulesWithKnownCleanCheck.add(schedule.id);
         this.emitEvent({
@@ -1676,7 +1728,7 @@ export class Scheduler extends EventEmitter {
           scheduleId: schedule.id,
           runId,
           sessionId: finalSessionId,
-          ...(this.silencedRuns.has(runId) ? { silenced: true } : {}),
+          ...(cindyCompletionSilenced ? { silenced: true } : {}),
         });
       }
     } catch (err) {
@@ -1692,6 +1744,8 @@ export class Scheduler extends EventEmitter {
       );
     }
     this.silencedRuns.delete(runId);
+    this.inflightNotifyConfig.delete(runId);
+    this.explicitlyReportedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
     const replanInterruptedQueue = queueInterrupted && !controller.signal.aborted;
@@ -2148,6 +2202,7 @@ export class Scheduler extends EventEmitter {
     }
     const controller = new AbortController();
     this.registerInflight(schedule.id, runId, controller);
+    this.inflightNotifyConfig.set(runId, schedule.notify);
     if (schedule.silentWhenIdle) {
       this.silencedRuns.add(runId);
     }
@@ -2247,7 +2302,13 @@ export class Scheduler extends EventEmitter {
       }
       }
     } catch (err) {
-      if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
+      if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) {
+        this.silencedRuns.delete(runId);
+        this.inflightNotifyConfig.delete(runId);
+        this.explicitlyReportedRuns.delete(runId);
+        this.quietFailedRuns.delete(runId);
+        throw err;
+      }
       runError = err instanceof Error ? err.message : String(err);
       queueInterrupted = err instanceof ScheduleQueueInterruptedError;
     } finally {
@@ -2259,6 +2320,8 @@ export class Scheduler extends EventEmitter {
 
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       return { runId };
     }
@@ -2273,6 +2336,8 @@ export class Scheduler extends EventEmitter {
           status: 'interrupted', finishedAt, errorMsg: 'app restarted',
         });
         this.silencedRuns.delete(runId);
+        this.inflightNotifyConfig.delete(runId);
+        this.explicitlyReportedRuns.delete(runId);
         this.quietFailedRuns.delete(runId);
         this.emitEvent({ type: 'changed', scheduleId: schedule.id });
         return { runId, deferred: true };
@@ -2283,6 +2348,8 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       const keepTiming = options?.deferToCaller || deferReason === TASK_MOVING_DEFER_REASON;
       const deferral = keepTiming
@@ -2357,13 +2424,14 @@ export class Scheduler extends EventEmitter {
         readAt: finishedAt,
       });
     } else {
+      const cindyCompletionSilenced = this.isRunCindyCompletionSilenced(runId);
       await this.storage.updateRun(runId, {
         status: 'success',
         ...(recovery ? { errorMsg: undefined } : {}),
         sessionId: runSessionId,
         finishedAt,
         resultText: runResultText,
-        ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
+        ...(cindyCompletionSilenced ? { readAt: finishedAt } : {}),
       });
       this.schedulesWithKnownCleanCheck.add(schedule.id);
       this.emitEvent({
@@ -2371,11 +2439,13 @@ export class Scheduler extends EventEmitter {
         scheduleId: schedule.id,
         runId,
         sessionId: runSessionId ?? '',
-        ...(this.silencedRuns.has(runId) ? { silenced: true } : {}),
+        ...(cindyCompletionSilenced ? { silenced: true } : {}),
       });
     }
     const silenced = this.silencedRuns.has(runId);
     this.silencedRuns.delete(runId);
+    this.inflightNotifyConfig.delete(runId);
+    this.explicitlyReportedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
     const finishSource = recovery
@@ -2524,6 +2594,7 @@ export class Scheduler extends EventEmitter {
       manual,
       persistentSession: input.persistentSession ?? false,
       silentWhenIdle: input.silentWhenIdle ?? false,
+      notify: normalizeScheduleNotify(input.notify),
       expireAt: normalizeExpireAt(input.expireAt),
       status,
       createdAt: now,
@@ -2590,6 +2661,9 @@ export class Scheduler extends EventEmitter {
     }
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
+    if (Object.prototype.hasOwnProperty.call(patch, 'notify') && patch.notify !== undefined) {
+      updates.notify = normalizeScheduleNotify(patch.notify, existing.notify);
+    }
     if (Object.prototype.hasOwnProperty.call(patch, 'primaryHostKey') && patch.primaryHostKey !== existing.primaryHostKey) {
       throw new Error('The automation binding cannot be changed');
     }
@@ -3166,7 +3240,7 @@ export class Scheduler extends EventEmitter {
     return [...this.inflightControllers.keys()].map((runId) => ({
       runId,
       sessionId: this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId),
-      silenced: this.silencedRuns.has(runId),
+      silenced: this.isRunCindyCompletionSilenced(runId),
     }));
   }
 
@@ -3175,6 +3249,7 @@ export class Scheduler extends EventEmitter {
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
+    this.explicitlyReportedRuns.delete(runId);
     const attempt = this.inflightAttempts.get(runId);
     if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
@@ -3182,14 +3257,21 @@ export class Scheduler extends EventEmitter {
     return true;
   }
 
-  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
+  notifyRun(
+    runId: string,
+    options?: { reason?: 'agent-report' | 'async-question'; overrideProjectMute?: boolean },
+  ): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
-    const wasSilenced = this.silencedRuns.delete(runId);
+    const wasCindySilenced = this.isRunCindyCompletionSilenced(runId);
+    this.silencedRuns.delete(runId);
+    if ((options?.reason ?? 'agent-report') === 'agent-report') {
+      this.explicitlyReportedRuns.add(runId);
+    }
     const attempt = this.inflightAttempts.get(runId);
     if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
-    if (wasSilenced) {
+    if (wasCindySilenced && !this.isRunCindyCompletionSilenced(runId)) {
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
     }
@@ -3200,8 +3282,44 @@ export class Scheduler extends EventEmitter {
     return this.abandonedRuns.has(runId);
   }
 
+
   isRunSilenced(runId: string): boolean {
     return this.silencedRuns.has(runId);
+  }
+
+  isRunCindyCompletionSilenced(runId: string): boolean {
+    if (this.silencedRuns.has(runId)) return true;
+    const notify = this.inflightNotifyConfig.get(runId);
+    if (!notify) return false;
+    return !shouldNotifyCindyOnSuccess(notify, this.isCindyCompletionNotifyEnabled(), {
+      explicitlyReported: this.explicitlyReportedRuns.has(runId),
+      legacyDesktopFalseAsOff: this.treatLegacyDesktopFalseAsOff,
+    });
+  }
+
+  isRunExplicitlyReported(runId: string): boolean {
+    return this.explicitlyReportedRuns.has(runId);
+  }
+
+  syncInflightCindyCompletionPolicy(): void {
+    for (const runId of this.inflightControllers.keys()) {
+      const attempt = this.inflightAttempts.get(runId);
+      if (!attempt || attempt.phase === 'finalizing') continue;
+      if (this.silencedRuns.has(runId) || this.explicitlyReportedRuns.has(runId)) continue;
+      const notify = this.inflightNotifyConfig.get(runId);
+      if (
+        effectiveScheduleCindyNotifyMode(notify, {
+          legacyDesktopFalseAsOff: this.treatLegacyDesktopFalseAsOff,
+        }) !== 'inherit'
+      ) continue;
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (!sessionId) continue;
+      if (this.isRunCindyCompletionSilenced(runId)) {
+        this.emitEvent({ type: 'silenced', scheduleId: attempt.scheduleId, runId, sessionId });
+      } else {
+        this.emitEvent({ type: 'notified', scheduleId: attempt.scheduleId, runId, sessionId });
+      }
+    }
   }
 
   isRunCompletionNotificationRequested(runId: string): boolean {
@@ -3341,6 +3459,8 @@ export class Scheduler extends EventEmitter {
     }
     if (this.runIdToBoundSessionId.delete(runId)) residuals.push('boundSessionMap');
     if (this.silencedRuns.delete(runId)) residuals.push('silencedRuns');
+    if (this.inflightNotifyConfig.delete(runId)) residuals.push('inflightNotifyConfig');
+    if (this.explicitlyReportedRuns.delete(runId)) residuals.push('explicitlyReportedRuns');
     if (this.quietFailedRuns.delete(runId)) residuals.push('quietFailedRuns');
     if (residuals.length > 0) {
       this.logger?.warn?.(
@@ -3386,6 +3506,16 @@ export class Scheduler extends EventEmitter {
     for (const runId of this.silencedRuns) {
       if (!this.inflightAttempts.has(runId)) {
         throw new Error(`scheduler invariant violated: silenced mark without attempt (runId=${runId})`);
+      }
+    }
+    for (const runId of this.inflightNotifyConfig.keys()) {
+      if (!this.inflightAttempts.has(runId)) {
+        throw new Error(`scheduler invariant violated: notify config without attempt (runId=${runId})`);
+      }
+    }
+    for (const runId of this.explicitlyReportedRuns) {
+      if (!this.inflightAttempts.has(runId)) {
+        throw new Error(`scheduler invariant violated: explicit-report mark without attempt (runId=${runId})`);
       }
     }
     for (const runId of this.quietFailedRuns) {
@@ -3726,7 +3856,7 @@ export class Scheduler extends EventEmitter {
         this.runIdToBoundSessionId.set(runId, sessionId);
         await this.storage.updateRun(runId, { sessionId });
         this.emitEvent({ type: 'session-bound', scheduleId, runId, sessionId });
-        if (this.silencedRuns.has(runId)) {
+        if (this.isRunCindyCompletionSilenced(runId)) {
           this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
         }
       } catch (err) {
@@ -4193,6 +4323,8 @@ export class Scheduler extends EventEmitter {
     }
     this.runIdToBoundSessionId.delete(runId);
     this.silencedRuns.delete(runId);
+    this.inflightNotifyConfig.delete(runId);
+    this.explicitlyReportedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
     this.consecutiveDeferrals.delete(scheduleId);
     this.resetPersistentPrecheck(scheduleId);

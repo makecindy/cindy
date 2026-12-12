@@ -2790,7 +2790,15 @@
         "reply": "Membalasmu",
         "threadReply": "Balasan topik",
         "thread": "Topik"
-      }
+      },
+      "automationCompletionLabel": "Notifikasi selesai otomatisasi",
+      "automationCompletionHint": "Beri tahu di Cindy saat otomatisasi terjadwal berhasil selesai (toast desktop, Agent Notch, push ponsel, titik belum dibaca, dan lencana). Kegagalan, permintaan balasan, saluran eksternal (Feishu/Telegram), dan arsip tidak terpengaruh.",
+      "automationCompletionAria": "Ubah notifikasi selesai otomatisasi",
+      "automationOverridesSummary": "{{count}} otomatisasi memakai pengaturan khusus",
+      "automationOverrideOn": "Selalu ingatkan",
+      "automationOverrideOff": "Nonaktif",
+      "automationOverrideEdit": "Edit",
+      "automationOverrideReset": "Ikuti global"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21875,7 +21883,9 @@
         "duplicate": "Duplikat / Salin ke perangkat lain…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Event plugin"
+      "tagPluginEvent": "Event plugin",
+      "tagNotifyOn": "Selalu ingatkan",
+      "tagNotifyOff": "Notif mati"
     },
     "detail": {
       "manualTrigger": "Pemicu manual",
@@ -22071,7 +22081,23 @@
         "finishSendToGroup": "Kirim ke grup Cindy",
         "groupPickerPlaceholder": "Pilih grup",
         "groupSenderAssistant": "@Cindy",
-        "device": "Komputer"
+        "device": "Komputer",
+        "reportTiming": "Waktu pelaporan",
+        "reportTimingAlways": "Setiap selesai",
+        "reportTimingOnNeed": "Hanya saat perlu",
+        "reportTimingAlwaysHint": "Laporkan hasil setiap kali tugas selesai dijalankan.",
+        "reportTimingOnNeedHint": "Tetap tenang jika tidak ada hal penting; AI melapor hanya saat perlu perhatian Anda. Kegagalan tetap diberitahukan.",
+        "cindyNotify": "Notifikasi Cindy",
+        "cindyNotifyFollowGlobal": "Ikuti global ({{state}})",
+        "cindyNotifyStateOn": "Aktif",
+        "cindyNotifyStateOff": "Mati",
+        "cindyNotifyOn": "Aktif",
+        "cindyNotifyOff": "Mati",
+        "cindyNotifyInheritOnHint": "Mengikuti pengaturan global — saat ini memberi tahu di Cindy saat berhasil. Meski pengaturan global dimatikan, laporan AI, kegagalan, dan permintaan balasan tetap memberi tahu tanpa mengarsipkan.",
+        "cindyNotifyInheritOffHint": "Mengikuti pengaturan global — penyelesaian biasa tetap tenang; laporan AI, kegagalan, dan permintaan balasan tetap memberi tahu tanpa mengarsipkan.",
+        "cindyNotifyOnHint": "Selalu beri tahu di Cindy saat selesai, meskipun pengaturan global mati.",
+        "cindyNotifyOffHint": "Matikan notifikasi dan lencana belum dibaca Cindy saat berhasil; kegagalan, konfirmasi, saluran eksternal, dan arsip tidak terpengaruh.",
+        "externalNotify": "Saluran eksternal"
       },
       "runSession": {
         "label": "Jalankan tugas",

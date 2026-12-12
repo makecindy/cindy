@@ -4,6 +4,11 @@ import { updateAppearanceFromSettings, resetAppearanceFromSettings } from '../ap
 import { readGitSafetySettingsState, writeGitSafetyMode, resetGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { readGoalSettingsState, writeGoalSettings, resetGoalSettings } from '../maker-host/goal-settings-store.js';
 import { readAgentResourceSettingsState, writeAgentResourceSetting, resetAgentResourceSettings } from '../maker-host/agent-resource-settings-store.js';
+import {
+  readAutomationNotificationSettingsState,
+  writeAutomationCompletionNotificationsEnabled,
+  resetAutomationNotificationSettings,
+} from '../maker-host/automation-notification-settings-store.js';
 import { notifyAppSettingsChanged } from './changes.js';
 import { runtimeSettingsSections } from './runtime.js';
 import { pluginSettingsSections } from './plugins.js';
@@ -98,6 +103,20 @@ export const appSettingsSections: AppSettingsSection[] = [{
       value as number | boolean | 'normal' | 'low' | 'lowest');
   },
   reset: async guard => { guard?.assertUnchanged(); return resetAgentResourceSettings(); },
+}, {
+  id: 'automation-notifications', title: '自动化完成提醒',
+  description: '定时自动化常规成功完成时是否在 Cindy 内提醒（弹窗、灵动岛、手机推送、未读绿点、角标）；不影响失败提醒、等待确认、Telegram/飞书等外部通道与单任务覆盖设置。',
+  effective: 'immediate',
+  schema: z.strictObject({ completionNotificationsEnabled: z.boolean().optional() }),
+  read: async () => readAutomationNotificationSettingsState(),
+  update: async (patch, guard) => {
+    guard?.assertUnchanged();
+    if (typeof patch.completionNotificationsEnabled === 'boolean') {
+      return writeAutomationCompletionNotificationsEnabled(patch.completionNotificationsEnabled);
+    }
+    return readAutomationNotificationSettingsState();
+  },
+  reset: async guard => { guard?.assertUnchanged(); return resetAutomationNotificationSettings(); },
 }];
 
 export const manageAppSettings: ReturnType<typeof createAppSettingsService> = async (input, assertCurrent, write) => {

@@ -2755,7 +2755,15 @@
         "reply": "あなたに返信",
         "threadReply": "スレッドへの返信",
         "thread": "スレッド"
-      }
+      },
+      "automationCompletionLabel": "自動化の完了通知",
+      "automationCompletionHint": "スケジュール自動化が正常に完了したとき Cindy 内で通知します（デスクトップ通知、Agent Notch、モバイルプッシュ、未読ドット、バッジ）。失敗・確認待ち・Feishu/Telegram などの外部チャネル・アーカイブ状態には影響しません。",
+      "automationCompletionAria": "自動化の完了通知を切り替え",
+      "automationOverridesSummary": "{{count}} 件の自動化で個別設定を使用中",
+      "automationOverrideOn": "常に通知",
+      "automationOverrideOff": "通知オフ",
+      "automationOverrideEdit": "編集",
+      "automationOverrideReset": "全体設定に戻す"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21772,7 +21780,9 @@
         "duplicate": "複製 / 他のデバイスへコピー…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "プラグインイベント"
+      "tagPluginEvent": "プラグインイベント",
+      "tagNotifyOn": "個別通知",
+      "tagNotifyOff": "通知オフ"
     },
     "detail": {
       "manualTrigger": "手動トリガー",
@@ -21968,7 +21978,23 @@
         "finishSendToGroup": "グループに送信",
         "groupPickerPlaceholder": "グループを選択",
         "groupSenderAssistant": "@Cindy",
-        "device": "実行デバイス"
+        "device": "実行デバイス",
+        "reportTiming": "報告タイミング",
+        "reportTimingAlways": "毎回完了時",
+        "reportTimingOnNeed": "確認が必要なときのみ",
+        "reportTimingAlwaysHint": "実行完了のたびに結果を報告します。",
+        "reportTimingOnNeedHint": "問題がなければ静かに完了し、AI が確認必要と判断したときだけ報告します。失敗時は常に通知します。",
+        "cindyNotify": "Cindy 通知",
+        "cindyNotifyFollowGlobal": "全体設定に従う（{{state}}）",
+        "cindyNotifyStateOn": "オン",
+        "cindyNotifyStateOff": "オフ",
+        "cindyNotifyOn": "オン",
+        "cindyNotifyOff": "オフ",
+        "cindyNotifyInheritOnHint": "全体設定に従います（現在は正常完了時に Cindy 内で通知します）。全体設定がオフでも、AI からの報告・失敗・確認待ちは通知され、自動アーカイブもされません。",
+        "cindyNotifyInheritOffHint": "全体設定に従います（通常の完了は静かですが、AI からの報告・失敗・確認待ちは通知され、自動アーカイブもされません）。",
+        "cindyNotifyOnHint": "全体設定がオフでも、完了時に常に Cindy 内で通知します。",
+        "cindyNotifyOffHint": "正常完了時の Cindy 通知と未読表示をオフにします。失敗・確認待ち・外部チャネル・アーカイブ状態には影響しません。",
+        "externalNotify": "外部通知"
       },
       "runSession": {
         "label": "実行タスク",

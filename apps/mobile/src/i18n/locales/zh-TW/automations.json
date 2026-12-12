@@ -99,7 +99,18 @@
     "selectInterval": "重複間隔",
     "hourLabel": "{{value}} 時",
     "minuteLabel": "{{value}} 分",
-    "intervalHourChip": "{{count}} 小時"
+    "intervalHourChip": "{{count}} 小時",
+    "reportTiming": "回報時機",
+    "reportTimingAlways": "每次完成",
+    "reportTimingOnNeed": "僅需關注時",
+    "reportTimingOnNeedHint": "巡檢無事時保持安靜，僅在 AI 判斷需您關注時主動上報。",
+    "cindyNotify": "Cindy 提醒",
+    "cindyNotifyInherit": "跟隨全域",
+    "cindyNotifyOn": "開啟",
+    "cindyNotifyOff": "關閉",
+    "cindyNotifyInheritHint": "跟隨所在電腦的全域「自動操作完成提醒」設定；即使全域關閉，AI 主動上報、失敗與待確認仍會提醒，不影響歸檔。",
+    "cindyNotifyOnHint": "成功完成時始終在 Cindy 內提醒，不受全域關閉影響。",
+    "cindyNotifyOffHint": "關閉成功完成時的 Cindy 提醒與未讀提示；失敗、待確認與外部通道不受影響，也不自動歸檔。"
   },
   "presentation": {
     "delete": {

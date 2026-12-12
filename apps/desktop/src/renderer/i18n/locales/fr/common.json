@@ -2841,7 +2841,15 @@
         "reply": "Vous a répondu",
         "threadReply": "Réponse dans le fil",
         "thread": "Fil"
-      }
+      },
+      "automationCompletionLabel": "Alertes de fin d’automatisation",
+      "automationCompletionHint": "Notifier dans Cindy lorsqu’une automatisation réussit (notification bureau, Agent Notch, push mobile, point non lu et badge). Les échecs, demandes d’action, canaux externes (Feishu/Telegram) et l’archivage ne sont pas affectés.",
+      "automationCompletionAria": "Activer ou désactiver les alertes de fin d’automatisation",
+      "automationOverridesSummary": "{{count}} automatisation(s) avec un réglage propre",
+      "automationOverrideOn": "Toujours alerter",
+      "automationOverrideOff": "Muet",
+      "automationOverrideEdit": "Modifier",
+      "automationOverrideReset": "Suivre le global"
     },
     "windowBehavior": {
       "trayCard": {
@@ -22165,7 +22173,9 @@
         "duplicate": "Dupliquer / Copier vers un appareil…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Événement de plugin"
+      "tagPluginEvent": "Événement de plugin",
+      "tagNotifyOn": "Toujours alerter",
+      "tagNotifyOff": "Alertes désactivées"
     },
     "detail": {
       "manualTrigger": "Déclenchement manuel",
@@ -22361,7 +22371,23 @@
         "finishSendToGroup": "Envoyer au groupe Cindy",
         "groupPickerPlaceholder": "Choisir un groupe",
         "groupSenderAssistant": "@Cindy",
-        "device": "Ordinateur"
+        "device": "Ordinateur",
+        "reportTiming": "Quand signaler",
+        "reportTimingAlways": "Chaque exécution",
+        "reportTimingOnNeed": "Uniquement si nécessaire",
+        "reportTimingAlwaysHint": "Signale le résultat après chaque exécution terminée.",
+        "reportTimingOnNeedHint": "Reste silencieux s’il n’y a rien à signaler ; l’IA n’alerte que lorsqu’elle juge votre attention requise. Les échecs notifient toujours.",
+        "cindyNotify": "Alertes Cindy",
+        "cindyNotifyFollowGlobal": "Suivre le global ({{state}})",
+        "cindyNotifyStateOn": "Activé",
+        "cindyNotifyStateOff": "Désactivé",
+        "cindyNotifyOn": "Activé",
+        "cindyNotifyOff": "Désactivé",
+        "cindyNotifyInheritOnHint": "Suit le réglage global — notifie actuellement dans Cindy en cas de succès. Même si le réglage global est désactivé, les signalements de l’IA, les échecs et les demandes notifient toujours sans archiver.",
+        "cindyNotifyInheritOffHint": "Suit le réglage global — les réussites habituelles restent silencieuses ; les signalements de l’IA, les échecs et les demandes notifient toujours sans archiver.",
+        "cindyNotifyOnHint": "Alerte toujours dans Cindy à la fin, même si le réglage global est désactivé.",
+        "cindyNotifyOffHint": "Coupe les alertes et badges Cindy en cas de succès ; échecs, demandes, canaux externes et archivage restent inchangés.",
+        "externalNotify": "Canaux externes"
       },
       "runSession": {
         "label": "Tâche d'exécution",

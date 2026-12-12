@@ -54,7 +54,7 @@ import { setSessionEffort } from '../../../desktop/src/main/maker-host/session-e
 import { applyQueuedSessionSettings, rememberLiveSessionSettings } from './session-settings.mjs';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
-import { isQuietScheduledOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
+import { isAppCompletionSilencedSchedulerTurn, isQuietScheduledOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
 import { stampTurnCompletionPolicy, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInteractionDismissedEvent, localizeRuntimeRecoveryEvent, routeStandaloneTextEvent } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
@@ -610,7 +610,11 @@ export function createTurnExecutor(deps) {
     listActivityInTurn.delete(sessionId);
     const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
     if (event.turnOrigin?.kind !== 'goal') {
-      if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedTurnEvent(sessionId, event)) {
+      if (
+        event.type === 'done' &&
+        !isTerminalTurnErrorEvent(event) &&
+        (isSilencedTurnEvent(sessionId, event) || isAppCompletionSilencedSchedulerTurn(event.turnOrigin))
+      ) {
         productTurn.listActivity.deleteSession(sessionId);
       } else {
         productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event),
@@ -822,7 +826,7 @@ export function createTurnExecutor(deps) {
       recordContextSnapshot();
       if (deps.productTurn && event.type === 'status' && event.data?.isRunning === false && event.turnScope !== 'background'
         && !isTurnContinuationBoundaryEvent(event) && listActivityInTurn.delete(sessionId)
-        && event.turnOrigin?.kind !== 'goal' && !isSilencedTurnEvent(sessionId, event)) {
+        && event.turnOrigin?.kind !== 'goal' && !isSilencedTurnEvent(sessionId, event) && !isAppCompletionSilencedSchedulerTurn(event.turnOrigin)) {
         deps.productTurn.listActivity.end(sessionId, { identity: activityIdentity(session, event), statusOnly: true,
           hold: deps.isAutoResumeHeld?.(sessionId) === true });
       }

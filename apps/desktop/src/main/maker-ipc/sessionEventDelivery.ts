@@ -18,6 +18,7 @@ import {
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionStreamResult } from './sessionEventStream.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
+import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   isEventMarkedSilentCompletion,
   type TurnNotificationRegistry,
@@ -180,7 +181,8 @@ export function deliverSessionEvent(
     if (
       wasInTurn &&
       event.turnOrigin?.kind !== 'goal' &&
-      !turnSilenced
+      !turnSilenced &&
+      !isAppCompletionSilencedSchedulerTurn(event.turnOrigin)
     ) {
       deps.sessionListActivityTracker.end(session.id, {
         identity: event.sessionTurnGeneration === undefined ? undefined

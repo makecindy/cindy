@@ -155,6 +155,10 @@ export function registerScheduleUpdateTool(
         .object({
           desktop: z.boolean(),
           feishu: z.boolean(),
+          cindy: z
+            .enum(['inherit', 'on', 'off'])
+            .optional()
+            .describe('Cindy 端内完成提醒覆盖：inherit（跟随全局）、on（始终提醒）、off（关闭成功完成提醒）'),
         })
         .optional(),
       groupDelivery: z

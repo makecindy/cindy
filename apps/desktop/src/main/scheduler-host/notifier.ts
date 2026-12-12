@@ -1,8 +1,12 @@
 import type { NotifySender } from '@cindy/device-link';
-import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import {
+  shouldNotifyCindyOnSuccess,
+  type Logger,
+  type Notifier,
+  type Schedule,
+  type ScheduleRun,
+} from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
-
-import type { Logger } from '@cindy/maker-scheduler';
 
 import { imText } from '../im/shared/imText';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
@@ -15,6 +19,8 @@ export interface ScheduleNotifierDeps {
   logger: Logger;
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   shouldNotifyDesktop: () => boolean;
+  shouldNotifyCindyOnCompletion?: () => boolean;
+  isRunExplicitlyReported?: (runId: string) => boolean;
   isRunAlertShownElsewhere: (run: ScheduleRun) => boolean;
   wecomGroupPublisher?: WecomGroupNotificationPublisher;
 }
@@ -57,8 +63,29 @@ export class ScheduleNotifier implements Notifier {
     if (this.runtime.getMobileNotifyGeneration() !== generation) return;
     const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
     const muted = mutedBySession || mutedByProject;
+    const isSuccess = run.status === 'success';
+    const legacyExplicitDesktopOptOut = schedule.notify.desktop === false && !schedule.notify.cindy;
+    const globalCindyEnabled = this.deps.shouldNotifyCindyOnCompletion?.() ?? true;
+    const explicitlyReported = this.deps.isRunExplicitlyReported?.(run.id) === true;
+    const allowCindyOnSuccess = shouldNotifyCindyOnSuccess(
+      schedule.notify,
+      globalCindyEnabled,
+      {
+        explicitlyReported,
+        legacyDesktopFalseAsOff: true,
+      },
+    );
+    const allowDesktop = isSuccess ? allowCindyOnSuccess : !legacyExplicitDesktopOptOut;
+    const allowMobile = isSuccess
+      ? allowCindyOnSuccess ||
+        (legacyExplicitDesktopOptOut &&
+          schedule.notify.feishu &&
+          (globalCindyEnabled || explicitlyReported))
+      : legacyExplicitDesktopOptOut
+        ? schedule.notify.feishu
+        : true;
     if (
-      schedule.notify.desktop &&
+      allowDesktop &&
       !muted &&
       this.deps.shouldNotifyDesktop() &&
       (!this.deps.isRunAlertShownElsewhere(run) || (run.status === 'failed' && !run.sessionId))
@@ -83,7 +110,7 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('WeCom group notify failed', err);
       }
     }
-    if (run.sessionId && !mutedByProject && (schedule.notify.desktop || schedule.notify.feishu)) {
+    if (run.sessionId && !mutedByProject && allowMobile) {
       try {
         const teammate = await this.runtime.resolveMobileTeammate?.({
           sessionId: run.sessionId,

@@ -231,6 +231,10 @@ export function registerScheduleCreateTool(
         .object({
           desktop: z.boolean().optional().describe('是否发送桌面通知。仅在用户明确设置时填写；执行设备不支持时显式传 true 会拒绝创建'),
           feishu: z.boolean().optional().describe('完成时发飞书消息，省略默认关闭'),
+          cindy: z
+            .enum(['inherit', 'on', 'off'])
+            .optional()
+            .describe('Cindy 端内完成提醒覆盖：inherit（默认，跟随全局「自动化完成提醒」设置）、on（始终提醒）、off（关闭成功完成提醒；失败与确认弹窗仍提醒，不影响飞书/Telegram 等外部渠道）'),
         })
         .optional()
         .describe('通知开关。省略时由执行设备的能力决定默认值'),
@@ -324,6 +328,7 @@ export function registerScheduleCreateTool(
           notify: {
             desktop: rest.notify?.desktop ?? (deps.supportsScheduleDesktopNotification !== false),
             feishu: rest.notify?.feishu ?? false,
+            ...(rest.notify?.cindy !== undefined ? { cindy: rest.notify.cindy } : {}),
           },
         };
         if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);

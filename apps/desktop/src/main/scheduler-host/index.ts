@@ -20,7 +20,11 @@ import { ProjectAutomationLoader } from './project-automation-loader';
 import type { TeammateProjectState } from './ownTeammateProject';
 import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
-import { setSilencedRunProbe } from './silent-output';
+import { setAppCompletionSilencedRunProbe, setSilencedRunProbe } from './silent-output';
+import {
+  isAutomationCompletionNotificationsEnabled,
+  onAutomationNotificationSettingsChanged,
+} from '../maker-host/automation-notification-settings-store.js';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
@@ -119,6 +123,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   let _promptRunner: MakerScheduleRunner | null = null;
   let _storage: DrizzleScheduleStorage | null = null;
   let _loader: ProjectAutomationLoader | null = null;
+  let _unsubscribeAutomationNotify: (() => void) | null = null;
   let _startupGeneration = 0;
   let _startupPromise: Promise<Scheduler> | null = null;
 
@@ -239,6 +244,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,
+      isCindyCompletionNotifyEnabled: isAutomationCompletionNotificationsEnabled,
+      treatLegacyDesktopFalseAsOff: runtime.supportsProjectDesktopNotification !== false,
       instanceId: `${process.pid}:${randomUUID()}`,
       processId: process.pid,
       resolvePreRunPlugin: deps.resolvePreRunPlugin,
@@ -340,6 +347,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _scheduler = scheduler;
     _promptRunner = promptRunner;
     setSilencedRunProbe((runId) => scheduler.isRunSilenced(runId));
+    setAppCompletionSilencedRunProbe((runId) => scheduler.isRunCindyCompletionSilenced(runId));
+    _unsubscribeAutomationNotify?.();
+    _unsubscribeAutomationNotify = onAutomationNotificationSettingsChanged(() => {
+      scheduler.syncInflightCindyCompletionPolicy();
+    });
     _loader = loader;
     runtime.onStarted(scheduler, deps, passive);
     deps.logger.info?.(`[scheduler-host] started${passive ? ' (passive: auto-fire disabled)' : ''}`);
@@ -404,6 +416,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       }
     }
     setSilencedRunProbe(null);
+    setAppCompletionSilencedRunProbe(null);
+    _unsubscribeAutomationNotify?.();
+    _unsubscribeAutomationNotify = null;
     if (_scheduler) {
       await _scheduler.stop(options);
     }

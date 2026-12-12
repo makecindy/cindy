@@ -2755,7 +2755,15 @@
         "reply": "내게 답장함",
         "threadReply": "스레드 답장",
         "thread": "스레드"
-      }
+      },
+      "automationCompletionLabel": "자동화 완료 알림",
+      "automationCompletionHint": "예약 자동화가 성공적으로 끝나면 Cindy 내에서 알립니다(데스크톱 알림, Agent Notch, 모바일 푸시, 읽지 않음 점 및 배지). 실패, 확인 요청, 외부 채널(Feishu/Telegram) 및 보관 상태에는 영향을 주지 않습니다.",
+      "automationCompletionAria": "자동화 완료 알림 전환",
+      "automationOverridesSummary": "{{count}}개의 자동화가 개별 설정을 사용 중",
+      "automationOverrideOn": "항상 알림",
+      "automationOverrideOff": "알림 끄기",
+      "automationOverrideEdit": "편집",
+      "automationOverrideReset": "전역 설정 따르기"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21772,7 +21780,9 @@
         "duplicate": "복제 / 다른 기기로 복사…"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "플러그인 이벤트"
+      "tagPluginEvent": "플러그인 이벤트",
+      "tagNotifyOn": "개별 알림",
+      "tagNotifyOff": "알림 꺼짐"
     },
     "detail": {
       "manualTrigger": "수동 트리거",
@@ -21968,7 +21978,23 @@
         "finishSendToGroup": "그룹으로 전송",
         "groupPickerPlaceholder": "그룹 선택",
         "groupSenderAssistant": "@Cindy",
-        "device": "실행 기기"
+        "device": "실행 기기",
+        "reportTiming": "보고 시점",
+        "reportTimingAlways": "매 완료 시",
+        "reportTimingOnNeed": "확인이 필요할 때만",
+        "reportTimingAlwaysHint": "실행이 완료될 때마다 결과를 보고합니다.",
+        "reportTimingOnNeedHint": "특이 사항이 없으면 조용히 마치고, AI가 확인이 필요하다고 판단할 때만 보고합니다. 실패 시에는 계속 알립니다.",
+        "cindyNotify": "Cindy 알림",
+        "cindyNotifyFollowGlobal": "전역 따르기 ({{state}})",
+        "cindyNotifyStateOn": "켜짐",
+        "cindyNotifyStateOff": "꺼짐",
+        "cindyNotifyOn": "켜기",
+        "cindyNotifyOff": "끄기",
+        "cindyNotifyInheritOnHint": "전역 설정을 따르며, 현재 성공 완료 시 Cindy 내에서 알립니다. 전역 알림이 꺼져 있어도 AI 보고, 실패, 확인 요청은 계속 알리며 자동 보관되지 않습니다.",
+        "cindyNotifyInheritOffHint": "전역 설정을 따르며 일반 완료는 조용합니다. AI 보고, 실패, 확인 요청은 계속 알리며 자동 보관되지 않습니다.",
+        "cindyNotifyOnHint": "전역 알림이 꺼져 있어도 완료 시 항상 Cindy 내에서 알립니다.",
+        "cindyNotifyOffHint": "성공 완료 시 Cindy 알림과 읽지 않음 표시를 끕니다. 실패, 확인 요청, 외부 채널 및 보관 상태에는 영향이 없습니다.",
+        "externalNotify": "외부 채널"
       },
       "runSession": {
         "label": "실행 작업",

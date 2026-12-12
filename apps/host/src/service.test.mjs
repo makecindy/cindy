@@ -113,7 +113,8 @@ const REFUSED = {
     '/api/sessions/set-thinking-enabled', '/api/sessions/set-permission-mode', '/api/sessions/set-plan-mode',
     '/api/sessions/switch-agent'],
   'settings and profile files': ['/api/settings/appearance/set', '/api/settings/appearance/reset', '/api/settings/layout/set',
-    '/api/settings/layout/reset', '/api/settings/sidebar/set', '/api/settings/shortcuts/set', '/api/project-info/set',
+    '/api/settings/layout/reset', '/api/settings/sidebar/set', '/api/settings/shortcuts/set',
+    '/api/settings/automation-notifications/set', '/api/project-info/set',
     '/api/project-info/auto-icon', '/api/project-aliases/set', '/api/project-aliases/delete', '/api/right-sidebar-tabs/upsert',
     '/api/browser-backend/set-kind', '/api/task-tags/execute', '/api/model-groups/set', '/api/model-groups/commit',
     '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note'],
@@ -135,6 +136,13 @@ test('while held, every other path is refused, typed, before its handler runs; o
   held = null;
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
+  await assert.rejects(
+    invoke('/api/settings/automation-notifications/set', { enabled: 'no' }),
+    error => error?.code === 'INVALID_PARAMS',
+    'automation-notifications/set rejects non-boolean enabled',
+  );
+  const saved = await invoke('/api/settings/automation-notifications/set', { enabled: false });
+  assert.equal(saved.status, 200);
 });
 
 test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {

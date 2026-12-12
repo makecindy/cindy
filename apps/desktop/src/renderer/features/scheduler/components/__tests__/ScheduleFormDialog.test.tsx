@@ -857,6 +857,95 @@ it.each([true, false])('filters stale catalog defaults through capabilities (rem
   }), false));
 });
 
+it('submits report timing (silentWhenIdle) and per-schedule Cindy alert override in agent mode', async () => {
+  const form = mount(schedule());
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.reportTimingOnNeed' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOff' }));
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    silentWhenIdle: true,
+    notify: expect.objectContaining({ desktop: true, feishu: false, cindy: 'off' }),
+  }), true));
+});
+
+it('hides report timing in script mode while keeping per-schedule Cindy alert override', async () => {
+  const form = mount(schedule({
+    executionMode: 'script',
+    workspaceKind: 'project',
+    workingDir: '/test-project',
+    scriptConfig: { command: 'node check.cjs', capabilities: [] },
+  }));
+  expect(screen.queryByRole('radiogroup', { name: 'scheduler.editor.fields.reportTiming' })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOn' }));
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+    notify: expect.objectContaining({ cindy: 'on' }),
+  }), true));
+});
+
+it('preserves legacy desktop=false opt-out without notify.cindy until explicitly changed', async () => {
+  const form = mount(schedule({ notify: { desktop: false, feishu: false } }));
+  expect(screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOff', checked: true })).toBeTruthy();
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledTimes(1));
+  const preservedInput = form.onSubmit.mock.calls[0]![0] as { notify: Record<string, unknown> };
+  expect(preservedInput.notify).toMatchObject({ desktop: false, feishu: false });
+  expect(preservedInput.notify.cindy).toBeUndefined();
+
+  fireEvent.click(screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyFollowGlobal' }));
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledTimes(2));
+  const explicitInput = form.onSubmit.mock.calls[1]![0] as { notify: Record<string, unknown> };
+  expect(explicitInput.notify).toMatchObject({ desktop: false, feishu: false, cindy: 'inherit' });
+});
+
+it('displays headless Host desktop=false schedules without notify.cindy as follow-global in browser client', async () => {
+  Object.assign(window.electronAPI, { hostConnection: { client: 'browser' } });
+  const form = mount(schedule({ notify: { desktop: false, feishu: false } }));
+  expect(
+    screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyFollowGlobal', checked: true }),
+  ).toBeTruthy();
+  form.save();
+  await waitFor(() => expect(form.onSubmit).toHaveBeenCalledTimes(1));
+  const preservedInput = form.onSubmit.mock.calls[0]![0] as { notify: Record<string, unknown> };
+  expect(preservedInput.notify).toMatchObject({ desktop: false, feishu: false });
+  expect(preservedInput.notify.cindy).toBeUndefined();
+});
+
+it('preserves template desktop=false opt-out without forcing notify.cindy=inherit on Desktop', async () => {
+  const onSubmit = vi.fn<(input: unknown, isEdit: boolean) => Promise<void>>(async () => {});
+  render(
+    <ScheduleFormDialog
+      open
+      initial={null}
+      initialTemplate={{
+        id: 'tpl-quiet',
+        name: 'Quiet Template',
+        description: 'Silent desktop template',
+        category: 'general',
+        source: 'builtin',
+        prompt: 'Check silently',
+        cronExpr: '0 9 * * *',
+        recurring: true,
+        agentKind: 'claude-code',
+        notify: { desktop: false, feishu: false },
+      }}
+      onOpenChange={() => {}}
+      onSubmit={onSubmit}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole('radio', { name: 'scheduler.editor.fields.cindyNotifyOff', checked: true }),
+    ).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  const submitted = onSubmit.mock.calls[0]![0] as { notify: Record<string, unknown> };
+  expect(submitted.notify).toMatchObject({ desktop: false, feishu: false });
+  expect(submitted.notify.cindy).toBeUndefined();
+});
+
 it.each([true, false])('tries another Agent when all preferred models lack capabilities (alternative=%s)', async (alternative) => {
   state.localCapabilities.codex = [];
   state.localCapabilities['claude-code'] = [{ id: 'claude-supported', efforts: ['low'] }];

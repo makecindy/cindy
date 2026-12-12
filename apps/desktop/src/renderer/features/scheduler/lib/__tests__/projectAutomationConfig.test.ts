@@ -144,4 +144,33 @@ describe('project automation explicit Harness serialization', () => {
       agentKind: 'codex', modelAgentKind: 'pi', model: 'test-model', persistentSession: true,
     });
   });
+
+  it('preserves legacy desktop=false without injecting desktop=true when notifyCindy is untouched', () => {
+    const config = formToProjectConfig(
+      makeForm({ notifyDesktop: false, notifyFeishu: false, notifyCindy: undefined }),
+      'legacy-quiet',
+    );
+    expect(config.notify).toEqual({ desktop: false, feishu: false, wecomGroup: false });
+    expect(config.notify).not.toHaveProperty('cindy');
+  });
+
+  it('persists explicit cindy=inherit when desktop=false so project-automation-loader does not revert it to off', () => {
+    const config = formToProjectConfig(
+      makeForm({ notifyDesktop: false, notifyFeishu: false, notifyCindy: 'inherit' }),
+      'legacy-switched-to-inherit',
+    );
+    expect(config.notify).toEqual({
+      desktop: false,
+      feishu: false,
+      wecomGroup: false,
+      cindy: 'inherit',
+    });
+
+    const defaultConfig = formToProjectConfig(
+      makeForm({ notifyDesktop: true, notifyFeishu: false, notifyCindy: 'inherit' }),
+      'standard-inherit',
+    );
+    expect(defaultConfig.notify).toEqual({ desktop: true, feishu: false, wecomGroup: false });
+    expect(defaultConfig.notify).not.toHaveProperty('cindy');
+  });
 });

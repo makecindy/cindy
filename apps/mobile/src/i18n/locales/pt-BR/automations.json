@@ -99,7 +99,18 @@
     "selectInterval": "Repetir a cada",
     "hourLabel": "{{value}} h",
     "minuteLabel": "{{value}} min",
-    "intervalHourChip": "{{count}} h"
+    "intervalHourChip": "{{count}} h",
+    "reportTiming": "Quando relatar",
+    "reportTimingAlways": "A cada execução",
+    "reportTimingOnNeed": "Somente quando necessário",
+    "reportTimingOnNeedHint": "Fica silenciosa quando nada precisa de atenção; a IA só relata quando encontra algo importante.",
+    "cindyNotify": "Alertas do Cindy",
+    "cindyNotifyInherit": "Seguir global",
+    "cindyNotifyOn": "Ativado",
+    "cindyNotifyOff": "Desativado",
+    "cindyNotifyInheritHint": "Segue a configuração global do computador. Mesmo com o alerta global desativado, relatos da IA, falhas e solicitações continuam notificando sem arquivar.",
+    "cindyNotifyOnHint": "Sempre alerta no Cindy ao concluir, mesmo com o ajuste global desativado.",
+    "cindyNotifyOffHint": "Silencia alertas e selos do Cindy em conclusões bem-sucedidas. Falhas, solicitações, canais externos e arquivamento não mudam."
   },
   "presentation": {
     "delete": {
