@@ -3654,6 +3654,7 @@
         "waylandPortalUnavailable": "當前 Wayland 桌面未具系統全域快捷鍵介面（GlobalShortcuts），未能註全域語音快捷鍵。可於登入時易為 X11（Xorg），或改用應用內之語音輸入鈕。",
         "waylandPortalAvailable": "借系統全域快捷鍵介面（GlobalShortcuts）按住而言。於 Wayland 下，所識之文將錄於剪貼簿，請按 Ctrl+V 貼上。",
         "waylandPortalAppIdRequired": "系統未能識 Cindy，未能借 GlobalShortcuts 註全域語音快捷鍵。請自桌面應用選單啟安裝版 Cindy，或改用應用內之語音輸入鈕。",
+        "waylandPortalHelperDependencyMissing": "Wayland 下全域語音快捷鍵須賴 PyGObject，今系統未備。請裝畢重啟 Cindy（Ubuntu/Debian：sudo apt install python3-gi；Arch：sudo pacman -S python-gobject；Fedora：sudo dnf install python3-gobject），或改用應用內之語音輸入鈕。",
         "waylandPortalBound": "已繫",
         "waylandPortalHyprlandHint": "已於 Hyprland 登全域快捷鍵，請於 Hyprland 配置中繫鍵於 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },

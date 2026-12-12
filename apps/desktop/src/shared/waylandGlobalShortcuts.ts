@@ -4,7 +4,18 @@ export type WaylandPortalShortcutId = 'voice-input';
 
 export type WaylandPortalUnavailableReason =
   | 'app-id-required'
+  | 'helper-dependency-missing'
   | 'portal-unavailable';
+
+export function isWaylandPortalUnavailableReason(
+  value: unknown,
+): value is WaylandPortalUnavailableReason {
+  return (
+    value === 'app-id-required' ||
+    value === 'helper-dependency-missing' ||
+    value === 'portal-unavailable'
+  );
+}
 
 export interface WaylandPortalShortcutBinding {
   id: WaylandPortalShortcutId;
