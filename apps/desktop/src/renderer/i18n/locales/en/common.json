@@ -17622,6 +17622,7 @@
       "syntheticContinueLabel": "Continue the unfinished session (system instruction)",
       "syntheticTriggerLabel": "System instruction",
       "mergePrevious": "Merge into previous message",
+      "mergedMentionEdit": "Send file or folder mentions in a separate message. Your edit is still open.",
       "confirmAttachmentEdit": "Review attachment placement",
       "checkAttachmentGroups": "Save with these attachments next to the indicated text?",
       "attachToWholeEdit": "The original attachment groups cannot be identified in this edit. Save with the remaining attachments applying to the entire edited message? Cancel to keep editing.",

@@ -17786,6 +17786,7 @@
       "syntheticTriggerLabel": "Instrucción del sistema",
       "showMore_many": "{{count}} más",
       "mergePrevious": "Combinar con el mensaje anterior",
+      "mergedMentionEdit": "Envía las referencias a archivos o carpetas en un mensaje aparte. Tu edición sigue abierta.",
       "confirmAttachmentEdit": "Revisar la ubicación de los adjuntos",
       "checkAttachmentGroups": "¿Guardar los adjuntos junto al texto indicado?",
       "attachToWholeEdit": "No se pueden identificar los grupos originales. ¿Guardar los adjuntos restantes para todo el mensaje editado? Cancela para seguir editando.",

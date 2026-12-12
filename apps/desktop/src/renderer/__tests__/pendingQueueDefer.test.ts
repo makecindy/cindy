@@ -747,6 +747,24 @@ describe('renderer input queue facade', () => {
     ] : [{ type: 'text', text }, { type: 'image', path: '/A.png' }, { type: 'file', path: '/B.txt' }] });
   });
 
+  it('retains a merged draft when an edit adds a directory mention', async () => {
+    const sid = 'merged-draft-directory';
+    const item = queued('a', 'A\n\nB');
+    item.manualMergeSections = [{ end: 1, fileCount: 0 }, { end: 4, fileCount: 0 }];
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+    const confirmAttachmentEdit = vi.fn().mockResolvedValue(true);
+    const saved = await makerChatStore.updateQueueItemContent(sid, 'a', {
+      content: { text: 'edited A\n\nB', mentions: [{ type: 'dir', name: 'docs', path: '/docs' }],
+        hasQuotes: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [] },
+      files: [], confirmAttachmentEdit,
+    });
+    expect(saved).toBe(false);
+    expect(confirmAttachmentEdit).not.toHaveBeenCalled();
+    expect(input.updateContent).not.toHaveBeenCalled();
+    expect(makerChatStore.getSnapshot(sid).pendingQueue[0]).toMatchObject(item);
+  });
+
   it('replaces queued text and attachments through update-content', async () => {
     const sid = `content-${Math.random().toString(36).slice(2, 8)}`;
     const item = queued('q-content', 'keep metadata');

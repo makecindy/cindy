@@ -17538,6 +17538,7 @@
       "syntheticContinueLabel": "继续未完成的任务（系统指令）",
       "syntheticTriggerLabel": "系统指令",
       "mergePrevious": "合并到上一条",
+      "mergedMentionEdit": "请单独发送文件或目录引用。当前编辑内容已保留。",
       "confirmAttachmentEdit": "确认附件归属",
       "checkAttachmentGroups": "按以下段落和附件的对应关系保存？",
       "attachToWholeEdit": "无法确定剩余附件原本对应的段落。将它们作为整条编辑后消息的附件保存？取消可继续编辑。",

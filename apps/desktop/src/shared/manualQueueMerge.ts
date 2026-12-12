@@ -1,7 +1,7 @@
 import { canEditQueuedMessage, type AgentInputQueuedMessage } from './agentInputQueue.js';
 
 type MergeCandidate = Pick<AgentInputQueuedMessage,
-  'clientId' | 'text' | 'held' | 'origin' | 'sourcePlugin' | 'sharedTaskAuthor' | 'autoResume' |
+  'clientId' | 'text' | 'mentions' | 'held' | 'origin' | 'sourcePlugin' | 'sharedTaskAuthor' | 'autoResume' |
   'originalSyntheticTrigger' | 'taskActionRequiresAuthorization' | 'botTaskCoordination' |
   'silent' | 'pendingBatchDispatch' | 'orcaReportDelivery' | 'model' | 'effort' | 'permissionMode' |
   'workingDir' | 'sourceDevice' | 'fromDeviceLinkClient' | 'fromMobileClient' | 'vendorOptions' |
@@ -10,7 +10,7 @@ type MergeCandidate = Pick<AgentInputQueuedMessage,
 > & { isPendingEnqueue?: boolean; remoteDelivery?: unknown };
 
 export function canManuallyMergePair(first: MergeCandidate, second: MergeCandidate): boolean {
-  return [first, second].every(item => canEditQueuedMessage(item) && !item.held && !item.origin &&
+  return [first, second].every(item => canEditQueuedMessage(item) && !item.mentions?.length && !item.held && !item.origin &&
     !item.sourcePlugin && !item.sharedTaskAuthor && !item.autoResume && !item.originalSyntheticTrigger &&
     !item.taskActionRequiresAuthorization && !item.botTaskCoordination && !item.silent &&
     !item.pendingBatchDispatch && !item.orcaReportDelivery && !item.remoteDelivery &&

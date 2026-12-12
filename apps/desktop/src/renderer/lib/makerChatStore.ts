@@ -14108,6 +14108,10 @@ async function updateQueueItemContent(
   const queued = getOrCreateState(sessionId).pendingQueue.find((item) => item.clientId === clientId);
   if (!queued) return false;
   const { content, files } = update;
+  if (queued.manualMergeSections?.length && content.mentions.length) {
+    toast.warning(i18n.t('newChat.pendingQueue.mergedMentionEdit'));
+    return false;
+  }
   if (!content.text.trim() && files.length === 0) return false;
   const queuedFilesById = new Map((queued.files ?? []).map((file) => [file.id, file]));
   const reusableBurnedFiles = reusableQueuedAnnotatedFiles(queued);

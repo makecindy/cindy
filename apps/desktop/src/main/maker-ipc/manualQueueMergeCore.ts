@@ -41,7 +41,6 @@ export function mergeManualQueueContent(items: readonly AgentInputQueuedMessage[
     autoReviewUserText: items.every(item => typeof item.autoReviewUserText === 'string')
       ? items.map(item => item.autoReviewUserText).join('\n\n') : undefined,
     files,
-    mentions: items.flatMap(item => item.mentions ?? []),
     persistedContent: JSON.stringify(content),
     chatMessage,
   };

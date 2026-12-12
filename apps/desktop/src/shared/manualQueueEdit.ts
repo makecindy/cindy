@@ -69,8 +69,10 @@ function remapParagraphs(before: Edit, text: string, sections: ManualQueueSectio
 export type ManualQueueEditConfirmation = { proposedSections: ManualQueueSection[] | null };
 export function resolveManualQueueEdit(before: Edit, after: Edit): ManualQueueSection[] | ManualQueueEditConfirmation | undefined {
   const previous = before.manualMergeSections;
-  if (!previous?.length || !after.files?.length) return undefined;
-  if (after.mentions?.length || after.agentReferences?.length || after.sessionRefs?.length) return { proposedSections: null };
+  if (!previous?.length) return undefined;
+  if (after.mentions?.length) throw new Error('QUEUE_MERGED_MENTIONS_UNSUPPORTED');
+  if (!after.files?.length) return undefined;
+  if (after.agentReferences?.length || after.sessionRefs?.length) return { proposedSections: null };
   const owners = new Map<string, number>();
   let fileIndex = 0;
   const files = before.files ?? [];

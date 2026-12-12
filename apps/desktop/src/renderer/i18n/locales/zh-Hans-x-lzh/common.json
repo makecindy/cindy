@@ -17538,6 +17538,7 @@
       "syntheticContinueLabel": "续未竟之差事（系统指令）",
       "syntheticTriggerLabel": "系统之令",
       "mergePrevious": "并入前讯",
+      "mergedMentionEdit": "所引文件、目录请另发。所改仍存。",
       "confirmAttachmentEdit": "核附件所属",
       "checkAttachmentGroups": "依下列文段配附件而存乎？",
       "attachToWholeEdit": "余件所属之段已不可辨。欲使余件属新文全篇而存乎？取消可续改。",

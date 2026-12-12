@@ -17786,6 +17786,7 @@
       "syntheticTriggerLabel": "Instruction système",
       "showMore_many": "{{count}} de plus",
       "mergePrevious": "Fusionner avec le message précédent",
+      "mergedMentionEdit": "Envoyez les références aux fichiers ou dossiers dans un message séparé. Votre modification reste ouverte.",
       "confirmAttachmentEdit": "Vérifier la position des pièces jointes",
       "checkAttachmentGroups": "Enregistrer les pièces jointes avec les passages indiqués ?",
       "attachToWholeEdit": "Les groupes d’origine ne peuvent plus être identifiés. Enregistrer les pièces jointes restantes pour l’ensemble du message modifié ? Annulez pour poursuivre la modification.",

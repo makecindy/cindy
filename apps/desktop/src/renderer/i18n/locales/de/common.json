@@ -17624,6 +17624,7 @@
       "syntheticContinueLabel": "Unvollendete Aufgabe fortsetzen (Systemanweisung)",
       "syntheticTriggerLabel": "Systemanweisung",
       "mergePrevious": "Mit vorheriger Nachricht zusammenführen",
+      "mergedMentionEdit": "Sende Datei- oder Ordnerverweise in einer separaten Nachricht. Deine Bearbeitung bleibt geöffnet.",
       "confirmAttachmentEdit": "Zuordnung der Anhänge prüfen",
       "checkAttachmentGroups": "Mit diesen Anhängen bei den angegebenen Textstellen speichern?",
       "attachToWholeEdit": "Die ursprünglichen Gruppen lassen sich nicht mehr zuordnen. Mit den verbleibenden Anhängen für die gesamte bearbeitete Nachricht speichern? Zum Weiterbearbeiten abbrechen.",

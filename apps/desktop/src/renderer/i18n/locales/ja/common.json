@@ -17538,6 +17538,7 @@
       "syntheticContinueLabel": "未完了のタスクを続行（システム指示）",
       "syntheticTriggerLabel": "システム指示",
       "mergePrevious": "前のメッセージに結合",
+      "mergedMentionEdit": "ファイルやフォルダーの参照は別のメッセージで送信してください。編集中の内容は保持されています。",
       "confirmAttachmentEdit": "添付先を確認",
       "checkAttachmentGroups": "表示された文章に添付して保存しますか？",
       "attachToWholeEdit": "編集後の文章では元の添付先を特定できません。残っている添付をメッセージ全体に付けて保存しますか？ キャンセルすると編集を続けられます。",
