@@ -860,6 +860,50 @@ describe('runDbSlimmingMaintenance', () => {
     expect(readMarker(backupPath)).toBe('older-slimming-backup');
   });
 
+  it.each([false, true])('retries rollback after one checkpoint write failure (default backup=%s)', async (backupEnabled) => {
+    const source = backupEnabled ? `${dbFilePath}.slimming-backup` : `${dbFilePath}.slimming-${REQUEST_ID}.rollback`;
+    const previous = `${source}.${REQUEST_ID}.previous`;
+    const displaced = `${dbFilePath}.slimming-${REQUEST_ID}.work.displaced`;
+    createMarkerDatabase(source, 'original');
+    if (backupEnabled) createMarkerDatabase(previous, 'older backup');
+    const replacement = 'not a sqlite database';
+    fs.writeFileSync(dbFilePath, replacement);
+    const pending = request({ phase: 'replacement-installed', backupEnabled });
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const write = fs.writeFileSync.bind(fs);
+    let injected = false;
+    const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      if (!injected && typeof file === 'number' && String(data).includes('"displacedRollbackVerified":true')) {
+        injected = true;
+        throw Object.assign(new Error('rollback checkpoint is unavailable'), { code: 'EACCES' });
+      }
+      return write(file, data, options);
+    });
+
+    const first = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    writeSpy.mockRestore();
+    expect(injected).toBe(true);
+    expect(first.originalDatabaseReady).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toEqual(pending);
+    expect(fs.readFileSync(dbFilePath).equals(Buffer.from(replacement))).toBe(true);
+    expect(readMarker(source)).toBe('original');
+    if (backupEnabled) expect(readMarker(previous)).toBe('older backup');
+    expect(fs.existsSync(displaced)).toBe(false);
+
+    const retry = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: readDbSlimmingRequest(tmpDir)!, log });
+    expect(retry).toMatchObject({
+      originalDatabaseReady: true,
+      result: { status: 'failed', reason: 'integrity-check-failed', originalDatabaseRestored: true },
+    });
+    expect(readMarker(dbFilePath)).toBe('original');
+    if (backupEnabled) expect(readMarker(source)).toBe('older backup');
+    else expect(fs.existsSync(source)).toBe(false);
+    expect(fs.existsSync(previous)).toBe(false);
+    expect(fs.existsSync(displaced)).toBe(false);
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+  });
+
   it('does not reapply an older backup after rollback completes but marker cleanup fails', async () => {
     const backupPath = `${dbFilePath}.slimming-backup`;
     const previousPath = `${backupPath}.${REQUEST_ID}.previous`;

@@ -1264,21 +1264,17 @@ function restoreOriginalDatabase(
   let restored = false;
   let cleanupDisplaced: () => void = () => {};
   let rollbackSwap: () => void = () => {};
+  const defaultBackup = paths.defaultDirectoryBackup ? paths.backupFinal : null;
   const replacementWasInstalled = pathExistsNoFollow(dbFilePath) && !pathExistsNoFollow(paths.work);
   if (paths.defaultDirectoryBackup) {
-    const backup = paths.backupFinal;
-    if (!backup) throw new Error('default backup path is missing during rollback');
+    if (!defaultBackup) throw new Error('default backup path is missing during rollback');
     if (lstatOrNull(paths.rollback)?.isSymbolicLink()) {
       throw new Error('original database rollback path must not be a symbolic link');
     }
     if (!pathExistsNoFollow(dbFilePath) || replacementWasInstalled) {
-      assertStandaloneDatabaseSnapshot(backup, 'original database backup');
-      ({ cleanupDisplaced, rollbackSwap } = installVerifiedSource(backup, dbFilePath, paths.work));
+      assertStandaloneDatabaseSnapshot(defaultBackup, 'original database backup');
+      ({ cleanupDisplaced, rollbackSwap } = installVerifiedSource(defaultBackup, dbFilePath, paths.work));
       restored = true;
-    }
-    if (paths.backupPrevious && pathExistsNoFollow(paths.backupPrevious)) {
-      assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
-      renameWithRetry(paths.backupPrevious, backup);
     }
   } else {
     const rollbackStat = lstatOrNull(paths.rollback);
@@ -1292,12 +1288,18 @@ function restoreOriginalDatabase(
       restored = true;
     }
   }
-  if (!verifyDatabaseFile(dbFilePath)) {
+  try {
+    if (!verifyDatabaseFile(dbFilePath)) throw new Error('original database could not be restored');
+    restrictDbFilePermissions(dbFilePath);
+    if (restored && hasDisplacedStaging(paths.work)) checkpointDisplacedRollback?.();
+  } catch (error) {
     rollbackSwap();
-    throw new Error('original database could not be restored');
+    throw error;
   }
-  restrictDbFilePermissions(dbFilePath);
-  if (restored && hasDisplacedStaging(paths.work)) checkpointDisplacedRollback?.();
+  if (defaultBackup && paths.backupPrevious && pathExistsNoFollow(paths.backupPrevious)) {
+    assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
+    renameWithRetry(paths.backupPrevious, defaultBackup);
+  }
   cleanupDisplaced();
   if (restored) log.warn('database slimming replacement rolled back', { databaseName: path.basename(dbFilePath) });
   return restored;
