@@ -1,4 +1,5 @@
 import type { Dirent } from 'node:fs';
+import path from 'node:path';
 
 interface DirectoryPage {
   entries: Promise<Dirent[]>;
@@ -9,6 +10,16 @@ export class WorkspaceDirectoryCache {
   private roots = new Map<string, Map<string, DirectoryPage>>();
 
   constructor(private readonly now = Date.now) {}
+
+  invalidate(root: string, directory: string, subtree = false) {
+    const pages = this.roots.get(root);
+    if (!pages) return;
+    pages.delete(directory);
+    if (subtree) {
+      const prefix = path.join(directory, path.sep);
+      for (const key of pages.keys()) if (key.startsWith(prefix)) pages.delete(key);
+    }
+  }
 
   read(root: string, directory: string, read: () => Promise<Dirent[]>) {
     let pages = this.roots.get(root);

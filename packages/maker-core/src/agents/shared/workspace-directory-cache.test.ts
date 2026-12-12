@@ -33,6 +33,105 @@ it('evicts the least recently read workspace without timers', async () => {
   expect(read).toHaveBeenCalledTimes(8);
 });
 
+it('checks listing permission once per matched cached ancestor, even above a freshly read page', async ({ onTestFinished }) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dir-access-')));
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const parent = path.join(root, 'restricted');
+  const nested = path.join(parent, 'nested');
+  await fs.mkdir(nested, { recursive: true });
+  for (const name of ['match-a', 'match-b']) await fs.writeFile(path.join(nested, name), '');
+  const cached = { key: root, directories: new WorkspaceDirectoryCache() };
+  const scan = (hot: boolean) => scanWorkspaceFileResources(root, 20, { query: 'match', cached: hot ? cached : undefined });
+  expect((await scan(true)).items).toHaveLength(2);
+  cached.directories.invalidate(root, nested);
+  const denied = Object.assign(new Error('Directory listing denied'), { code: 'EACCES' });
+  const originalOpen = fs.opendir;
+  const open = vi.spyOn(fs, 'opendir').mockImplementation(async (dir, options) => {
+    if (dir === parent) throw denied;
+    return originalOpen(dir, options);
+  });
+  const originalRead = fs.readdir;
+  const read = vi.spyOn(fs, 'readdir').mockImplementation(async (dir, options) => {
+    if (dir === parent) throw denied;
+    return originalRead(dir, options);
+  });
+  onTestFinished(() => { open.mockRestore(); read.mockRestore(); });
+  expect(await fs.realpath(path.join(nested, 'match-a'))).toBe(path.join(nested, 'match-a'));
+  const hot = await scan(true);
+  expect(open.mock.calls.filter(([dir]) => dir === parent)).toHaveLength(1);
+  expect(hot.items).toEqual([]);
+  expect(hot).toEqual(await scan(false));
+  expect((await scanWorkspaceFileResources(root, 20, { cached, query: 'restricted' })).items.map(item => item.relPath)).toEqual(['restricted']);
+});
+
+it('refreshes a changed file or directory without repeatedly falling back to a full traversal', async ({ onTestFinished }) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dir-types-')));
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const changed = path.join(root, 'match');
+  const stable = path.join(root, 'stable');
+  await fs.mkdir(stable);
+  await fs.writeFile(path.join(stable, 'match-too'), '');
+  await fs.writeFile(changed, '');
+  const cached = { key: root, directories: new WorkspaceDirectoryCache() };
+  const scan = (hot: boolean, cap = 20) => scanWorkspaceFileResources(root, cap, { cached: hot ? cached : undefined, query: 'match' });
+  await scan(true);
+  const read = vi.spyOn(fs, 'readdir');
+  onTestFinished(() => read.mockRestore());
+  for (const type of ['dir', 'file']) {
+    await fs.rm(changed, { recursive: true });
+    if (type === 'dir') {
+      await fs.mkdir(changed);
+      await fs.writeFile(path.join(changed, 'inside'), '');
+    } else await fs.writeFile(changed, '');
+    const expected = await scan(false);
+    expect(expected.items[0]).toMatchObject({ type, relPath: 'match' });
+    expect(await scan(true)).toEqual(expected);
+    read.mockClear();
+    expect(await scan(true)).toEqual(expected);
+    expect(read.mock.calls.map(([dir]) => dir)).not.toContain(stable);
+    read.mockClear();
+    expect(await scan(true)).toEqual(expected);
+    expect(read).not.toHaveBeenCalled();
+    const capped = await scan(false, 1);
+    expect(capped.truncated).toBe(true);
+    expect(await scan(true, 1)).toEqual(capped);
+  }
+});
+
+it('shares a pending page without sharing either panel’s abort signal', async ({ onTestFinished }) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dir-shared-')));
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, 'answer'), '');
+  const cached = { key: root, directories: new WorkspaceDirectoryCache() };
+  const expected = await scanWorkspaceFileResources(root);
+  const started = Promise.withResolvers<void>();
+  const resumed = Promise.withResolvers<void>();
+  const shared = Promise.withResolvers<void>();
+  const originalRead = fs.readdir;
+  const read = vi.spyOn(fs, 'readdir').mockImplementation(async (dir, options) => {
+    started.resolve();
+    await resumed.promise;
+    return originalRead(dir, options);
+  });
+  const originalPage = cached.directories.read.bind(cached.directories);
+  vi.spyOn(cached.directories, 'read').mockImplementation((...args) => {
+    const page = originalPage(...args);
+    if (page.reused) shared.resolve();
+    return page;
+  });
+  onTestFinished(() => read.mockRestore());
+  const first = new AbortController();
+  const aborted = expect(scanWorkspaceFileResources(root, 20, { cached, signal: first.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  await started.promise;
+  const other = scanWorkspaceFileResources(root, 20, { cached, signal: new AbortController().signal });
+  await shared.promise;
+  first.abort();
+  resumed.resolve();
+  await aborted;
+  expect(await other).toEqual(expected);
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
 it('does not return cached paths through a replaced directory', async ({ onTestFinished }) => {
   const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dir-replaced-')));
   onTestFinished(() => fs.rm(temporary, { recursive: true, force: true }));

@@ -206,6 +206,59 @@ interface WorkspaceFileOptions {
   cached?: { key: string; directories: WorkspaceDirectoryCache };
 }
 
+async function canListCachedDirectory(directory: string): Promise<boolean> {
+  if (await fs.realpath(directory) !== directory) return false;
+  const handle = await fs.opendir(directory, { bufferSize: 1 });
+  try {
+    await handle.read();
+    return true;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function matchesCachedType(file: string, type: 'file' | 'dir'): Promise<boolean> {
+  if (await fs.realpath(file) !== file) return false;
+  const stat = await fs.lstat(file, { bigint: true });
+  return type === 'dir' ? stat.isDirectory() : stat.isFile();
+}
+
+async function validateCachedMatches(
+  items: AtResourceItem[], reusedDirectories: Map<string, string>,
+  cached: NonNullable<WorkspaceFileOptions['cached']>, checkCurrent: () => void,
+): Promise<boolean> {
+  const checks: (() => Promise<boolean>)[] = [];
+  const ancestors = new Set<string>();
+  for (const { type, relPath, name } of items) {
+    if (type !== 'file' && type !== 'dir') continue;
+    const relativeParent = path.posix.dirname(relPath);
+    const parent = reusedDirectories.get(relativeParent);
+    if (parent) checks.push(async () => {
+      const file = path.join(parent, name);
+      if (await matchesCachedType(file, type).catch(() => false)) return true;
+      cached.directories.invalidate(cached.key, parent);
+      if (type === 'dir') cached.directories.invalidate(cached.key, file, true);
+      return false;
+    });
+    for (let ancestor = relativeParent; !ancestors.has(ancestor); ancestor = path.posix.dirname(ancestor)) {
+      ancestors.add(ancestor);
+      const directory = reusedDirectories.get(ancestor);
+      if (directory) checks.push(async () => {
+        if (await canListCachedDirectory(directory).catch(() => false)) return true;
+        cached.directories.invalidate(cached.key, directory, true);
+        return false;
+      });
+    }
+  }
+  let valid = true;
+  for (let start = 0; start < checks.length; start += 32) {
+    checkCurrent();
+    const batch = await Promise.all(checks.slice(start, start + 32).map(check => check()));
+    if (batch.includes(false)) valid = false;
+  }
+  return valid;
+}
+
 export async function scanWorkspaceFileResources(
   workingDir: string,
   cap?: number,
@@ -223,15 +276,15 @@ export async function scanWorkspaceFileResources(
   const skipRelDirs = new Set(opts?.skipRelDirs ?? []);
   const items: AtResourceItem[] = [];
   const queue: string[] = [workingDir];
-  const reusedPaths: string[] = [];
+  const reusedDirectories = new Map<string, string>();
   let truncated = false;
 
   while (queue.length > 0 && items.length < max) {
     signal?.throwIfAborted();
     opts?.current?.();
     const cur = queue.shift()!;
-    const prefix = cur === workingDir ? '' : toPosixRel(workingDir, cur) + '/';
-    let reused = false;
+    const relativeDirectory = cur === workingDir ? '.' : toPosixRel(workingDir, cur);
+    const prefix = relativeDirectory === '.' ? '' : relativeDirectory + '/';
     let entries: import('node:fs').Dirent[];
     try {
       const read = async () => {
@@ -243,8 +296,8 @@ export async function scanWorkspaceFileResources(
         return found.sort((first, second) => first.name.localeCompare(second.name));
       };
       const page = opts?.cached?.directories.read(opts.cached.key, cur, read);
-      reused = page?.reused ?? false;
       entries = await (page?.entries ?? read());
+      if (page?.reused) reusedDirectories.set(relativeDirectory, cur);
     } catch {
       signal?.throwIfAborted();
       continue;
@@ -265,25 +318,24 @@ export async function scanWorkspaceFileResources(
         const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });
-          if (reused) reusedPaths.push(abs);
         }
         queue.push(abs);
       } else if (ent.isFile()) {
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'file', name: ent.name, relPath: rel });
-          if (reused) reusedPaths.push(path.join(cur, ent.name));
         }
       }
     }
   }
 
   if (items.length >= max && queue.length > 0) truncated = true;
-  for (let start = 0; start < reusedPaths.length; start += 32) {
-    signal?.throwIfAborted();
-    opts?.current?.();
-    const valid = await Promise.all(reusedPaths.slice(start, start + 32).map(async file =>
-      (await fs.realpath(file).catch(() => undefined)) === file));
-    if (valid.includes(false)) return scanWorkspaceFileResources(workingDir, cap, { ...opts, cached: undefined });
+  const cached = opts?.cached;
+  if (cached && reusedDirectories.size && items.length) {
+    const valid = await validateCachedMatches(items, reusedDirectories, cached, () => {
+      signal?.throwIfAborted();
+      opts?.current?.();
+    });
+    if (!valid) return scanWorkspaceFileResources(workingDir, cap, { ...opts, skipRelDirs, cached: undefined });
   }
   signal?.throwIfAborted();
   return { items, truncated };
