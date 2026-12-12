@@ -15740,6 +15740,28 @@
       "followApp": "Ikuti aplikasi",
       "followAppHint": "Saat ini mengikuti latar belakang aplikasi: {{name}}"
     },
+    "buddySets": {
+      "unavailableMember": "Rekan tidak tersedia ({{index}})",
+      "new": "Grup Rekan baru",
+      "rename": "Ubah nama grup Rekan",
+      "addBuddy": "Tambah Rekan",
+      "nameLabel": "Nama",
+      "namePlaceholder": "Beri nama grup Rekan ini",
+      "createTitle": "Grup Rekan baru",
+      "renameTitle": "Ubah nama grup Rekan",
+      "createAction": "Buat grup Rekan",
+      "saveAction": "Simpan nama",
+      "cancel": "Batal",
+      "loadFailed": "Daftar grup Rekan tidak dapat dimuat",
+      "saveFailed": "Perubahan grup Rekan tidak tersimpan",
+      "limitReached": "Batas jumlah grup Rekan tercapai",
+      "retry": "Coba lagi",
+      "retrySave": "Coba simpan lagi",
+      "collapse": "Ciutkan grup Rekan",
+      "expand": "Bentangkan grup Rekan",
+      "actions": "Tindakan grup Rekan",
+      "deleteBuddySet": "Hapus grup Rekan"
+    },
     "workspace": {
       "needsYou": "Perlu tindakan",
       "inProgress": "Sedang berjalan",

@@ -82,7 +82,7 @@ describe('伙伴行的间距基线', () => {
       'mb-1 flex items-center gap-2 px-2.5 text-10 font-medium text-[var(--sidebar-list-muted)]',
     );
     expect(source).toContain('<div className="flex flex-col pt-1 pr-0 pl-3">');
-    expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {displayedChats.map');
+    expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {buddyPartition ? buddyPartition.flat.map');
     expect(code).not.toContain('overflow-y-auto');
   });
 
@@ -92,6 +92,51 @@ describe('伙伴行的间距基线', () => {
     );
     expect(source).toContain('<BotCreateMenu variant="header" />');
     expect(source).not.toContain('ChatJoinButton');
+  });
+});
+
+describe('伙伴集菜单在最小窗口内的可达性', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const addToGroupSource = readFileSync(resolve(__dirname, '..', 'BotAddToGroupMenu.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const BOUNDED_SUBMENU = 'className="max-h-72 max-w-64 overflow-y-auto"';
+
+  it('添加伙伴子菜单沿用加入群聊子菜单的有界可滚动面板', () => {
+    expect(buddySetGroupsSource).toContain(`<DropdownMenuSubContent ${BOUNDED_SUBMENU}>`);
+    expect(addToGroupSource).toContain(`<DropdownMenuSubContent ${BOUNDED_SUBMENU}>`);
+  });
+
+  it('集头动作图标带可见 Tip,折叠按钮与动作入口的可访问名称都保留集名', () => {
+    expect(buddySetGroupsSource).toContain('const actionsLabel = `${set.name}, ${copy.actions}`;');
+    expect(buddySetGroupsSource).toMatch(/<Tip text=\{actionsLabel\} side="bottom" ref=\{/);
+    expect(buddySetGroupsSource).toContain('aria-label={actionsLabel}');
+    expect(buddySetGroupsSource).not.toContain('aria-label={copy.actions}');
+    expect(buddySetGroupsSource).toContain('aria-label={`${set.name}, ${collapsed ? copy.expand : copy.collapse}`}');
+    expect(buddySetGroupsSource).not.toContain('aria-label={collapsed ? copy.expand : copy.collapse}');
+    const mobileSource = readFileSync(resolve(__dirname, '..', '..', '..', '..', '..', '..', 'mobile', 'src', 'session', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+    expect(mobileSource).toContain('accessibilityLabel={`${set.name}, ${collapsed ? copy.expand : copy.collapse}`}');
+  });
+});
+
+describe('伙伴集菜单的键盘检索文本', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  it('成员菜单项用姓名与来源作 textValue', () => {
+    expect(buddySetGroupsSource).toContain("const label = [buddy.name, buddy.device].filter(Boolean).join(' · ');");
+    expect(buddySetGroupsSource).toContain('textValue={label}');
+    expect(buddySetGroupsSource).toContain('aria-label={label}');
+    expect(buddySetGroupsSource).toContain('title={buddy.device}');
+  });
+});
+
+describe('伙伴集集头的键盘焦点', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
+
+  it('折叠按钮与动作入口都使用可见的 focus-visible 焦点圈', () => {
+    const buttonClasses = [...buddySetGroupsSource.matchAll(/<button\b[\s\S]*?className="([^"]+)"/g)]
+      .map((match) => match[1]!);
+    expect(buttonClasses).toHaveLength(2);
+    for (const className of buttonClasses) expect(className).toContain(FOCUS_RING);
+    expect(buddySetGroupsSource).toContain('rounded-lg');
   });
 });
 
@@ -109,5 +154,18 @@ describe('群聊与伙伴行同一套几何', () => {
     expect(groupRow).toContain('min-w-0 truncate text-14 leading-5');
     expect(groupRow).toContain("'min-w-0 flex-1 truncate text-12 leading-4'");
     expect(groupRow).toContain("'ml-auto min-w-10 shrink-0 whitespace-nowrap text-right text-11 leading-4 tabular-nums'");
+  });
+});
+
+describe('伙伴集分组成员行对齐', () => {
+  const desktopSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const mobileSource = readFileSync(
+    resolve(__dirname, '..', '..', '..', '..', '..', '..', 'mobile', 'src', 'session', 'BuddySetGroups.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+
+  it('桌面与手机都不给分组行叠加左侧缩进', () => {
+    expect(desktopSource).not.toContain('className="flex flex-col gap-0.5 pl-2"');
+    expect(mobileSource).not.toContain('rows: { paddingLeft: spacing.md }');
   });
 });

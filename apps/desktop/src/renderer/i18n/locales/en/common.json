@@ -15756,6 +15756,28 @@
       "followApp": "Follow app",
       "followAppHint": "Currently following app wallpaper: {{name}}"
     },
+    "buddySets": {
+      "unavailableMember": "Unavailable buddy ({{index}})",
+      "new": "New buddy set",
+      "rename": "Rename buddy set",
+      "addBuddy": "Add buddy",
+      "nameLabel": "Name",
+      "namePlaceholder": "Name this buddy set",
+      "createTitle": "New buddy set",
+      "renameTitle": "Rename buddy set",
+      "createAction": "Create buddy set",
+      "saveAction": "Save name",
+      "cancel": "Cancel",
+      "loadFailed": "Buddy sets could not be loaded",
+      "saveFailed": "Buddy set changes were not saved",
+      "limitReached": "Buddy set limit reached",
+      "retry": "Try again",
+      "retrySave": "Try saving again",
+      "collapse": "Collapse buddy set",
+      "expand": "Expand buddy set",
+      "actions": "Buddy set actions",
+      "deleteBuddySet": "Delete buddy set"
+    },
     "workspace": {
       "needsYou": "Needs you",
       "inProgress": "In progress",

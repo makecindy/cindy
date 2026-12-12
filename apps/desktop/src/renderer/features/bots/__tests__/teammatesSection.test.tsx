@@ -5,8 +5,9 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BUDDY_SET_LIMIT, emptyBuddySets, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
   remoteBots: [] as import('../remoteBotRoster').RemoteBot[],
+  remoteCindyIds: new Set<string>(),
   devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean }>,
   health: new Map<string, string>(),
   unread: {} as Record<string, number>,
@@ -57,6 +59,17 @@ const mocks = vi.hoisted(() => ({
   logToMain: vi.fn(),
   islandActivity: new Map<string, { sessionId: string; phase: string; compactDetail?: string }>(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
+  buddySets: { version: 1 as const, sets: [] as Array<{ buddySetId: string; name: string; buddyIds: string[]; collapsed?: boolean }> },
+  buddySetsStatus: 'ready' as string,
+  buddySetsSaveFailed: false,
+  updateBuddySets: vi.fn(),
+  retryBuddySets: vi.fn(),
+  retrySaveBuddySets: vi.fn(),
+  cancelBuddySetChange: vi.fn(),
+}));
+vi.mock('../useBuddySets', () => ({
+  useBuddySets: () => [mocks.buddySets, mocks.updateBuddySets, mocks.buddySetsStatus,
+    mocks.retryBuddySets, mocks.buddySetsSaveFailed, mocks.retrySaveBuddySets, mocks.cancelBuddySetChange],
 }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
 vi.mock('@/lib/toast', async importOriginal => {
@@ -64,7 +77,7 @@ vi.mock('@/lib/toast', async importOriginal => {
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
 });
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => new Set<string>() }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => mocks.remoteCindyIds }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));
@@ -182,6 +195,14 @@ beforeEach(() => {
   mocks.duplicateBotProfile.mockResolvedValue({ id: 'copy' });
   mocks.toastError.mockReset();
   mocks.logToMain.mockReset();
+  mocks.updateBuddySets.mockReset();
+  mocks.updateBuddySets.mockImplementation((change: (state: BuddySetsState) => BuddySetsState) => change(mocks.buddySets));
+  mocks.retryBuddySets.mockReset();
+  mocks.retrySaveBuddySets.mockReset();
+  mocks.cancelBuddySetChange.mockReset();
+  mocks.buddySets = { version: 1, sets: [] };
+  mocks.buddySetsStatus = 'ready';
+  mocks.buddySetsSaveFailed = false;
   mocks.health = new Map();
   mocks.unread = {};
   mocks.groupMessages = new Map();
@@ -189,6 +210,7 @@ beforeEach(() => {
   mocks.profiles = [];
   mocks.running = new Map();
   mocks.remoteBots = [];
+  mocks.remoteCindyIds = new Set();
   mocks.devices = [];
   mocks.islandActivity = new Map();
   mocks.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
@@ -1435,6 +1457,52 @@ describe('cloud companions in the roster', () => {
     expect(screen.queryByTestId('cindy-device-row')).toBeNull();
     expect(screen.getByText('Laptop preview')).toBeTruthy();
   });
+
+  it.each(['laptop', 'desk'])('keeps cloud-only Cindy on %s outside Buddy Sets while allowing stale membership removal', async (homeDeviceId) => {
+    const cloudCindyId = 'cloud-cindy';
+    mocks.profiles = [bot({ id: 'custom-cindy', name: 'Cindy' })];
+    mocks.remoteCindyIds = new Set([cloudCindyId]);
+    mocks.cloud = {
+      enabled: true, selfDeviceId: 'desk', humanActorId: 'human',
+      demotedBotIds: homeDeviceId === 'desk' ? [cloudCindyId] : [],
+      actors: [{ id: 'actor-cindy', externalId: cloudCindyId, name: 'Cloud Cindy', avatar: null, homeDeviceId }],
+    };
+    mocks.buddySets = { version: 1, sets: [{
+      buddySetId: 'set-1', name: 'Writers', collapsed: true, buddyIds: [`${homeDeviceId}:${cloudCindyId}`],
+    }] };
+    mocks.updateBuddySets.mockImplementation((change: (state: BuddySetsState) => BuddySetsState) => {
+      mocks.buddySets = change(mocks.buddySets);
+      return mocks.buddySets;
+    });
+    const view = await renderSidebar();
+
+    const cloudRow = screen.getByText('Cloud Cindy').closest('button');
+    expect(cloudRow).not.toBeNull();
+    expect(cloudRow!.closest('[data-buddy-set-id]')).toBeNull();
+
+    const openMemberPicker = async () => {
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' }), { key: 'Enter' });
+      fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.buddySets.addBuddy' }), { key: 'ArrowRight' });
+      return screen.findByRole('menuitemcheckbox', { name: 'Cindy' });
+    };
+    const customCindy = await openMemberPicker();
+    const staleMembership = screen.getByRole('menuitemcheckbox', {
+      name: translate('bots.buddySets.unavailableMember', { index: 1 }),
+    });
+    expect(screen.getAllByRole('menuitemcheckbox')).toEqual([staleMembership, customCindy]);
+    expect(staleMembership.getAttribute('aria-checked')).toBe('true');
+    expect(customCindy.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(staleMembership);
+    expect(mocks.buddySets.sets[0]?.buddyIds).toEqual([]);
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+    const addableCindy = await openMemberPicker();
+    expect(screen.getAllByRole('menuitemcheckbox')).toEqual([addableCindy]);
+    fireEvent.click(addableCindy);
+    expect(mocks.buddySets.sets[0]?.buddyIds).toEqual(['custom-cindy']);
+  });
 });
 
 describe('startup roster read failures', () => {
@@ -1500,6 +1568,271 @@ it.each(['list', 'icons', 'collapsed'] as const)('shows the pending roster until
   expect(screen.queryByRole('status')).toBeNull();
   expect(store.getBotProfiles().map(row => row.id)).toEqual(['existing']);
   expect(list).toHaveBeenCalledOnce();
+});
+
+describe('buddy-set persistence feedback', () => {
+  it.each(['delete', 'failed save', 'escape'] as const)('keeps sidebar focus after closing the set menu by %s', async (outcome) => {
+    mocks.buddySets = { version: 1, sets: [{ buddySetId: 'writers', name: 'Writers', buddyIds: [] }] };
+    mocks.updateBuddySets.mockImplementationOnce((change: (state: BuddySetsState) => BuddySetsState) => {
+      if (outcome === 'failed save') return null;
+      mocks.buddySets = change(mocks.buddySets);
+      return mocks.buddySets;
+    });
+    const view = await renderSidebar();
+    const opener = screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' });
+    await act(async () => { opener.focus(); });
+    fireEvent.keyDown(opener, { key: 'Enter' });
+    const remove = await screen.findByRole('menuitem', { name: 'bots.buddySets.deleteBuddySet' });
+    await act(async () => { remove.focus(); });
+    expect(document.activeElement).toBe(remove);
+
+    fireEvent.keyDown(remove, { key: outcome === 'escape' ? 'Escape' : 'Enter' });
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(mocks.updateBuddySets).toHaveBeenCalledTimes(outcome === 'escape' ? 0 : 1);
+    expect(opener.isConnected).toBe(outcome !== 'delete');
+    const target = outcome === 'delete' ? screen.getByRole('button', { name: 'bots.title' }) : opener;
+    await waitFor(() => expect(document.activeElement).toBe(target));
+  });
+
+  it('hides buddy-set controls when buddy sets are unavailable', async () => {
+    mocks.buddySetsStatus = 'unavailable';
+    await renderSidebar();
+    expect(screen.queryByTestId('buddy-sets-read-error')).toBeNull();
+    expect(screen.queryByTestId('buddy-sets-save-error')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: /bots\.buddySets\.new/ })).toBeNull();
+  });
+
+  it('moves focus off the read retry button only when reading recovers', async () => {
+    mocks.buddySetsStatus = 'error';
+    mocks.retryBuddySets.mockReturnValueOnce('error').mockImplementationOnce(() => {
+      mocks.buddySetsStatus = 'ready';
+      return 'ready';
+    });
+    const view = await renderSidebar();
+    const retry = screen.getByTestId('buddy-sets-read-retry');
+    await act(async () => { retry.focus(); });
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByTestId('buddy-sets-read-error')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' }));
+  });
+
+  it('moves focus off the save retry button only when saving recovers', async () => {
+    mocks.buddySets = { version: 1, sets: [{ buddySetId: 'writers', name: 'Writers', buddyIds: [] }] };
+    mocks.buddySetsSaveFailed = true;
+    mocks.retrySaveBuddySets.mockReturnValueOnce(null).mockImplementationOnce(() => {
+      mocks.buddySets = emptyBuddySets();
+      mocks.buddySetsSaveFailed = false;
+      return mocks.buddySets;
+    });
+    const view = await renderSidebar();
+    const retry = screen.getByTestId('buddy-sets-save-retry');
+    await act(async () => { retry.focus(); });
+    fireEvent.click(retry);
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    view.rerender(<TeammatesSection />);
+    expect(screen.queryByTestId('buddy-sets-save-error')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Writers, bots.buddySets.actions' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' }));
+  });
+
+  it('keeps the name draft open when the local save fails', async () => {
+    mocks.updateBuddySets.mockReturnValueOnce(null);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+    expect(mocks.updateBuddySets).toHaveBeenCalledOnce();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
+  });
+
+  it.each(['storage refresh', 'save'] as const)('dismisses a deleted rename target on %s', async (delivery) => {
+    const deleted = emptyBuddySets();
+    mocks.buddySets = { version: 1, sets: [{ buddySetId: 'rename-target', name: 'Writers', buddyIds: [] }] };
+    const view = await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.buddySets.rename' }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Draft name' } });
+
+    if (delivery === 'storage refresh') {
+      mocks.buddySets = deleted;
+      mocks.buddySetsStatus = 'error';
+      view.rerender(<TeammatesSection />);
+      expect(input.value).toBe('Draft name');
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      mocks.buddySetsStatus = 'ready';
+      view.rerender(<TeammatesSection />);
+      expect(mocks.updateBuddySets).not.toHaveBeenCalled();
+    } else {
+      mocks.updateBuddySets.mockImplementationOnce((change: (state: BuddySetsState) => BuddySetsState) => change(deleted));
+      fireEvent.click(screen.getByRole('button', { name: 'bots.buddySets.saveAction' }));
+      expect(mocks.updateBuddySets.mock.results[0]?.value).toBe(deleted);
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledOnce();
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledWith('rename-target');
+    if (delivery === 'storage refresh') {
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' })));
+    }
+  });
+
+  it('keeps the name draft when another window fills the set limit before submit', async () => {
+    const full: BuddySetsState = { version: 1, sets: Array.from({ length: BUDDY_SET_LIMIT }, (_, index) => ({
+      buddySetId: `existing-${index}`, name: `Existing ${index}`, buddyIds: [],
+    })) };
+    mocks.updateBuddySets.mockImplementationOnce((change: (state: BuddySetsState) => BuddySetsState) => change(full));
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ });
+    fireEvent.click(submit);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('Writers');
+  });
+
+  it('keeps one create identity across resubmissions of the same failed draft', async () => {
+    mocks.updateBuddySets.mockReturnValue(null);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    const changes = mocks.updateBuddySets.mock.calls.map(([change]) => change as (state: BuddySetsState) => BuddySetsState);
+    expect(changes).toHaveLength(2);
+    let state: BuddySetsState = emptyBuddySets();
+    for (const change of changes) state = change(state);
+    expect(state.sets).toHaveLength(1);
+    expect(state.sets[0]?.name).toBe('Writers');
+  });
+
+  it('preserves the revised name when retrying an edited failed create draft', async () => {
+    mocks.updateBuddySets.mockReturnValue(null);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'First name' } });
+    const submit = screen.getByRole('button', { name: /bots\.buddySets\.createAction/ });
+    fireEvent.click(submit);
+    fireEvent.change(input, { target: { value: 'Revised name' } });
+    fireEvent.click(submit);
+
+    const changes = mocks.updateBuddySets.mock.calls.map(([change]) => change as (state: BuddySetsState) => BuddySetsState);
+    expect(changes).toHaveLength(2);
+    expect((changes[0] as unknown as { requestId?: string }).requestId).toBeTruthy();
+    expect((changes[1] as unknown as { requestId?: string }).requestId).toBe((changes[0] as unknown as { requestId?: string }).requestId);
+    const state = changes[1](emptyBuddySets());
+    expect(state.sets).toHaveLength(1);
+    expect(state.sets[0]?.name).toBe('Revised name');
+  });
+
+  it('applies the latest draft name after another window replayed the create', async () => {
+    mocks.updateBuddySets.mockReturnValueOnce(null);
+    const view = await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'First name' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+    const firstChange = mocks.updateBuddySets.mock.calls[0]![0] as (state: BuddySetsState) => BuddySetsState;
+    const replayed: BuddySetsState = firstChange(emptyBuddySets());
+    expect(replayed.sets[0]?.name).toBe('First name');
+
+    mocks.buddySets = replayed;
+    await act(async () => { view.rerender(<TeammatesSection />); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('First name');
+    fireEvent.change(screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }), { target: { value: 'Revised name' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+
+    const secondChange = mocks.updateBuddySets.mock.calls[1]![0] as (state: BuddySetsState) => BuddySetsState;
+    const finalState = secondChange(replayed);
+    expect(finalState.sets).toHaveLength(1);
+    expect(finalState.sets[0]?.name).toBe('Revised name');
+    expect((secondChange as unknown as { requestId?: string }).requestId)
+      .toBe((firstChange as unknown as { requestId?: string }).requestId);
+  });
+
+  it.each(['cancel', 'escape'] as const)('drops the pending naming intent on %s', async (mode) => {
+    mocks.updateBuddySets.mockReturnValue(null);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+    const change = mocks.updateBuddySets.mock.calls[0]![0] as unknown as { requestId?: string };
+    expect(change.requestId).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    if (mode === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.cancel/ }));
+    } else {
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      });
+    }
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledOnce();
+    expect(mocks.cancelBuddySetChange).toHaveBeenCalledWith(change.requestId);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each([
+    { mode: 'read', status: 'error', saveFailed: false, message: 'bots.buddySets.loadFailed', retry: 'bots.buddySets.retry' },
+    { mode: 'save', status: 'ready', saveFailed: true, message: 'bots.buddySets.saveFailed', retry: 'bots.buddySets.retrySave' },
+  ])('shows an actionable $mode failure inside the name dialog', async ({ status, saveFailed, message, retry }) => {
+    mocks.buddySetsStatus = status;
+    mocks.buddySetsSaveFailed = saveFailed;
+    mocks.updateBuddySets.mockReturnValue(null);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('alert').textContent).toBe(message);
+    expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
+    fireEvent.click(within(dialog).getByRole('button', { name: retry }));
+
+    const changes = mocks.updateBuddySets.mock.calls.map(([change]) => change as ((state: BuddySetsState) => BuddySetsState) & { requestId?: string });
+    expect(changes).toHaveLength(2);
+    expect(changes[1]!.requestId).toBe(changes[0]!.requestId);
+    expect(changes[1]!(emptyBuddySets()).sets[0]?.name).toBe('Writers');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('returns focus to the view-style opener after closing the buddy-set naming dialog', async () => {
+    await renderSidebar();
+    const opener = screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' });
+    await act(async () => { opener.focus(); });
+    await act(async () => { fireEvent.keyDown(opener, { key: 'Enter' }); });
+    const newSet = await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ });
+    await act(async () => { fireEvent.click(newSet); });
+    const dialog = await screen.findByRole('dialog');
+    expect(document.activeElement).not.toBe(opener);
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: /bots\.buddySets\.cancel/ }));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
 });
 
 it('opens local, remote and icon-strip teammates in a new window on primary-mod click, middle click, and context menu', async () => {
@@ -1831,6 +2164,41 @@ it('keeps a collapsed active partner tasks entry reachable when the teammates se
   expect(listCollapsedToggle.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(listCollapsedToggle);
   expect(screen.getByText('Build partner release')).toBeTruthy();
+});
+
+it.each([
+  ['remote-partner', 'Remote Partner'],
+  ['cindy-default', 'Cindy'],
+])('resets the target %s overview when switching to it from the avatar strip', async (botId, name) => {
+  const glanceModule = await import('@/features/right-sidebar/lib/openBotGlanceTab');
+  const resetSpy = vi.spyOn(glanceModule, 'resetBotGlanceToOverview').mockResolvedValue(undefined);
+  try {
+    const sessionId = `${botId}-chat`;
+    mocks.profiles = [bot({ id: 'local-partner', name: 'Local Partner' })];
+    mocks.params = { botId: 'local-partner' };
+    mocks.remoteBots = [{
+      id: botId,
+      name,
+      deviceId: 'studio',
+      deviceName: 'Studio',
+      avatar: '🤖',
+      avatarColor: 'violet',
+      description: '',
+      preview: '',
+      activityAt: 1,
+      sessionId,
+      online: true,
+    }];
+    writeTeammatesViewMode('fixture-owner', 'icons');
+
+    await renderSidebar();
+
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith(sessionId);
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(`/bots/remote/studio/${botId}`);
+  } finally {
+    resetSpy.mockRestore();
+  }
 });
 
 it('resets a target partner glance tab back to overview on click even when switching from another partner', async () => {

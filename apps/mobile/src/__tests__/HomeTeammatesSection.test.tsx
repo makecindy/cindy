@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createContext, createElement as el, useContext } from 'react';
+import { act, createContext, createElement as el, useContext, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const selection = createContext<'none' | 'custom'>('none');
@@ -10,7 +10,15 @@ const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none'
   owner: 'owner', chatEnabled: true,
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
-  stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0 }));
+  stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0,
+  buddySets: { version: 1 as const, sets: [] as Array<{ buddySetId: string; name: string; buddyIds: string[]; collapsed?: boolean }> },
+  buddySetCandidates: [] as Array<{ id: string; name: string; device?: string }>,
+  buddySetsStatus: 'ready' as string, buddySetsSaveFailed: false,
+  updateBuddySets: vi.fn(), retryBuddySets: vi.fn(), retrySaveBuddySets: vi.fn() }));
+vi.mock('@/session/useBuddySets', () => ({
+  useBuddySets: () => [h.buddySets, h.updateBuddySets, h.buddySetsStatus,
+    h.retryBuddySets, h.buddySetsSaveFailed, h.retrySaveBuddySets],
+}));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, subscribeHomeStatus: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
@@ -18,12 +26,13 @@ vi.mock('react-native', () => ({
     'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,
   }, children),
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
-  Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel, style }: any) => {
+  Pressable: ({ children, testID, disabled, onPress, onPressIn, onLongPress, accessibilityLabel, style }: any) => {
     if (testID?.startsWith('home.teammatesStrip.bot.')) h.stripRenders.push(testID);
     return el('button', {
       'data-testid': testID,
       disabled,
       onClick: onPress,
+      onMouseDown: onPressIn,
       onContextMenu: onLongPress ? (event: MouseEvent) => { event.preventDefault(); onLongPress(); } : undefined,
       'aria-label': accessibilityLabel,
       'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
@@ -49,6 +58,15 @@ vi.mock('@/chat/useChatServer', () => ({
     client: { listHiddenGroups: h.listHiddenGroups, restoreHiddenGroup: h.restoreHiddenGroup } }),
 }));
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
+vi.mock('@/device-link/deviceName', async () => {
+  const { deviceDisplayName } = await import('@cindy/maker-shared/device-list');
+  return {
+    MAX_DEVICE_NAME_LENGTH: 64,
+    deviceDisplayName: (deviceId: string, name?: string | null, devices?: Parameters<typeof deviceDisplayName>[3]) =>
+      deviceDisplayName(deviceId, name, 'Unknown device', devices),
+    knownMobileDeviceName: (_deviceId: string, name?: string | null) => name?.trim() || undefined,
+  };
+});
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: ({ name, avatar }: any) => {
@@ -110,7 +128,10 @@ vi.mock('@/session/HomeSectionOptionsSheet', async () => {
     },
   };
 });
-vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) }));
+vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, exit, testID }: any) => el('div', {
+  'data-testid': testID,
+  ...(exit ? { 'data-disclosure-exit': 'true' } : {}),
+}, children) }));
 vi.mock('@/session/TeammateCreateController', () => ({ useTeammateCreateController: (options: any) => {
   h.createOptions = options;
   return {
@@ -126,6 +147,10 @@ vi.mock('@/session/TeammateCreateController', () => ({ useTeammateCreateControll
     sheets: null,
   };
 } }));
+vi.mock('@/session/BuddySetSheet', () => ({ BuddySetSheet: (props: any) => {
+  h.buddySetCandidates = props.visible ? props.getCandidates() : [];
+  return null;
+} }));
 vi.mock('@/session/TeammateList', () => ({
   useTeammateEntries: (items: any[], groups: any[] = [], query = '') => [...items.map(row => ({ kind: 'bot', row })), ...groups.map(row => ({ kind: 'group', row }))].filter(entry => entry.row.item.display.title.includes(query)),
   useTeammateRowRenderer: (options: any) => (entry: any) => el('button', { key: entry.row.key,
@@ -138,6 +163,7 @@ import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
 import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
+import { BuddySetGroups } from '../session/BuddySetGroups';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
 
@@ -151,6 +177,9 @@ beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   h.owner = 'owner'; h.chatEnabled = true;
   h.cacheRevision = 0; h.unreadIds.clear(); h.stripRenders = []; h.avatarRenders = []; h.identityReads = 0;
   h.cloudError = null; getHomeViewSession().write('teammatesShowAll', false);
+  h.buddySets = { version: 1, sets: [] }; h.buddySetCandidates = [];
+  h.buddySetsStatus = 'ready'; h.buddySetsSaveFailed = false;
+  h.updateBuddySets.mockReset(); h.retryBuddySets.mockReset(); h.retrySaveBuddySets.mockReset();
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 const render = (refreshKey: number, overrides: Partial<Parameters<typeof HomeTeammatesSection>[0]> = {}) => act(async () => root.render(el(selection.Provider, { value: h.selected }, el(HomeTeammatesSection, {
@@ -297,6 +326,23 @@ it('keeps the expanded roster when the home presentation remounts', async () => 
     expect(node.querySelectorAll('[data-testid="row.bot"]')).toHaveLength(5);
   } finally { roster.items = original; }
 });
+
+it('keeps show-less tail rows in an exit-capable wrapper without buddy sets', async () => {
+  const original = roster.items;
+  roster.items = Array.from({ length: 5 }, (_, index) => ({ ...item,
+    key: `host:${index}`, item: { ...item.item, display: { title: `Teammate ${index}` } } }));
+  try {
+    await render(0);
+    expect(byId('home.teammatesTail')).toBeNull();
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    const tail = byId('home.teammatesTail');
+    expect(tail).not.toBeNull();
+    expect(tail!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(tail!.textContent).toContain('Teammate 4');
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    expect(byId('home.teammatesTail')).toBeNull();
+  } finally { roster.items = original; }
+});
 it('retries a cloud roster failure without restarting healthy computer or group lists', async () => {
   roster.error = null; h.cloudError = 'CLOUD_ROSTER_FAILED';
   await render(0); h.cloudRefresh.mockClear();
@@ -402,6 +448,123 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesHeader')?.getAttribute('aria-label')).not.toContain('Needs attention');
   expect(byId('home.teammatesAttention')).not.toBeNull();
   expect(byId('home.teammatesStrip')).toBeNull();
+});
+
+it('defers a buddy set fold into the home disclosure window', async () => {
+  const initial = { version: 1 as const, sets: [{ buddySetId: 'set-1', name: 'Trio', buddyIds: ['bot:host:bot'] }] };
+  const prepareDisclosure = vi.fn();
+  let pendingApply: (() => void) | undefined;
+  const runDisclosure = vi.fn((apply: () => void) => { pendingApply = apply; });
+  function Harness() {
+    const [state, setState] = useState(initial);
+    return el(BuddySetGroups, {
+      entries: [{ kind: 'bot', row: item }], buddySets: state, onChange: setState,
+      onEditSet: () => {}, renderRow: (_entry: unknown) => el('span', { key: 'row', 'data-testid': 'buddy.row' }, 'Mimi'),
+      query: '', runDisclosure, prepareDisclosure,
+    } as any);
+  }
+  await act(async () => root.render(el(Harness)));
+  const header = () => node.querySelector<HTMLElement>('button[aria-label^="Trio"]');
+  expect(byId('buddy.row')).not.toBeNull();
+  expect(header()?.getAttribute('aria-label')).toContain('collapse');
+
+  await act(async () => { header()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+  expect(prepareDisclosure).toHaveBeenCalledTimes(1);
+  await act(async () => { header()!.click(); });
+  expect(runDisclosure).toHaveBeenCalledTimes(1);
+  expect(byId('buddy.row')).not.toBeNull();
+  await act(async () => { pendingApply!(); });
+  expect(byId('buddy.row')).toBeNull();
+  expect(header()?.getAttribute('aria-label')).toContain('expand');
+});
+
+it('keeps a buddy-set member block exit-capable while show-all tail rows are active', async () => {
+  const original = roster.items;
+  roster.items = Array.from({ length: 4 }, (_, index) => ({ ...item,
+    key: `host:${index}`, item: { ...item.item, display: { title: `Teammate ${index}` } } }));
+  try {
+    h.buddySets = { version: 1, sets: [{ buddySetId: 'set-1', name: 'Trio', buddyIds: ['bot:host:0'] }] };
+    await render(0);
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    const body = byId('buddySet.set-1.body');
+    expect(body).not.toBeNull();
+    expect(body!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(body!.textContent).toContain('Teammate 0');
+    const tail = byId('home.teammatesTail');
+    expect(tail).not.toBeNull();
+    expect(tail!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(tail!.textContent).toContain('Teammate 3');
+
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    expect(byId('home.teammatesTail')).toBeNull();
+    const afterShowLess = byId('buddySet.set-1.body');
+    expect(afterShowLess).not.toBeNull();
+    expect(afterShowLess!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(afterShowLess!.textContent).toContain('Teammate 0');
+  } finally { roster.items = original; }
+});
+
+it('keeps buddy-set read and save retries visible when only the header is shown', async () => {
+  h.collapsed = true; h.showAvatars = false; h.buddySetsStatus = 'error';
+  await render(0);
+  expect(byId('home.buddySetsRetry')).toBeNull();
+  const readRetry = byId('home.buddySetsHeaderRetry');
+  expect(readRetry).not.toBeNull();
+  await act(async () => readRetry!.click());
+  expect(h.retryBuddySets).toHaveBeenCalledOnce();
+
+  h.buddySetsStatus = 'ready'; h.buddySetsSaveFailed = true;
+  await render(1);
+  expect(byId('home.buddySetsSaveRetry')).toBeNull();
+  const saveRetry = byId('home.buddySetsHeaderRetry');
+  expect(saveRetry).not.toBeNull();
+  await act(async () => saveRetry!.click());
+  expect(h.retrySaveBuddySets).toHaveBeenCalledOnce();
+});
+
+it('keeps Cindy identities out of the picker and visible despite stale buddy-set memberships', async () => {
+  const original = roster.items;
+  const row = (id: string, title: string) => ({ ...item, key: `host:${id}`,
+    item: { ...item.item, ref: { ...item.item.ref, id }, display: { title } } });
+  roster.items = [
+    row('cindy-default', 'Built-in Cindy'),
+    row('cloud-cindy', 'Cloud Cindy'),
+    row('bot', 'Cindy'),
+  ];
+  try {
+    h.buddySets = { version: 1, sets: [{ buddySetId: 'set-1', name: 'Trio', collapsed: true,
+      buddyIds: roster.items.map(entry => `bot:${entry.key}`) }] };
+    await render(0, { cindyTeammateIds: new Set(['cloud-cindy']) });
+
+    expect(Array.from(node.querySelectorAll('[data-testid="row.bot"]'), entry => entry.textContent)).toEqual([
+      'Built-in Cindy', 'Cloud Cindy',
+    ]);
+    await act(async () => h.createOptions.onNewBuddySet());
+    expect(h.buddySetCandidates).toEqual([{ id: 'bot:host:bot', name: 'Cindy' }]);
+  } finally { roster.items = original; }
+});
+
+it('distinguishes same-name buddy-set candidates within and across computers', async () => {
+  const original = roster.items;
+  const row = (id: string, deviceId: string, name: string) => ({ ...item,
+    key: `${deviceId}:${id}`, host: { ...item.host, deviceId },
+    item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: name } } });
+  roster.items = [
+    row('mimi-2', 'mac', 'Ｍｉｍｉ'),
+    row('mimi', 'studio', 'Mimi'),
+    row('mimi-1', 'mac', 'Mimi'),
+    row('nori', 'studio', 'Nori'),
+  ];
+  try {
+    await render(0);
+    await act(async () => h.createOptions.onNewBuddySet());
+    expect(h.buddySetCandidates.map(({ id, name, device }) => ({ id, name, device }))).toEqual([
+      { id: 'bot:mac:mimi-2', name: 'Ｍｉｍｉ · 2', device: 'Mac (1)' },
+      { id: 'bot:studio:mimi', name: 'Mimi', device: 'Mac (2)' },
+      { id: 'bot:mac:mimi-1', name: 'Mimi · 1', device: 'Mac (1)' },
+      { id: 'bot:studio:nori', name: 'Nori', device: undefined },
+    ]);
+  } finally { roster.items = original; }
 });
 
 it.each(['light', 'dark'] as const)('shows green for group task completion until an unread mention or a wait takes priority (%s)', async mode => {

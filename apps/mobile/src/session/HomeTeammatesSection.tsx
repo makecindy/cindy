@@ -5,11 +5,13 @@ import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
-import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, Eye, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
 import { resolveRemoteText } from '@cindy/device-link';
+import { deviceDisplayName } from '@/device-link/deviceName';
+import { BUDDY_SET_LIMIT, buddySetMemberLabels } from '@cindy/maker-shared/buddy-sets';
 import { useAuth } from '@/auth/AuthContext';
 import { openManualChatInvite } from '@/chat/chatInviteIntent';
 import { useChatClient } from '@/chat/useChatServer';
@@ -48,6 +50,10 @@ import { SwipeableSectionHeader } from './SwipeableSectionHeader';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
+import { useBuddySets } from './useBuddySets';
+import { BuddySetGroups, toBuddySetRosterRow } from './BuddySetGroups';
+import { BuddySetSheet } from './BuddySetSheet';
+import { mobileBuddySetCopy, type BuddySetCandidate } from './buddySetCopy';
 import { cloudCompanionRoute } from './teammateNavigation';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
@@ -141,6 +147,28 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const showGroups = groups.supported || groups.items.length > 0;
   const search = query.trim();
   const entries = useTeammateEntries(items, showGroups ? groups.items : undefined, search);
+  const [buddySets, updateBuddySets, buddySetsStatus, retryBuddySets, buddySetsSaveFailed, retrySaveBuddySets] = useBuddySets(navigation.owner);
+  const buddySetCopy = mobileBuddySetCopy(t);
+  const [buddySetEdit, setBuddySetEdit] = useState<{ visible: boolean; buddySetId: string | null }>({ visible: false, buddySetId: null });
+  const effectiveCindyIds = useMemo(
+    () => cindyTeammateIds ?? new Set(cloud.cindyIds ?? []),
+    [cloud.cindyIds, cindyTeammateIds],
+  );
+  const getBuddySetCandidates = useCallback((): BuddySetCandidate[] => {
+    const bots = entries.flatMap((entry) => {
+      const { id, kind } = toBuddySetRosterRow(entry, effectiveCindyIds);
+      if (kind !== 'buddy') return [];
+      return [{
+        id,
+        name: resolveRemoteText(entry.row.item.display.title, i18n.language),
+        deviceId: entry.row.host.deviceId,
+        deviceName: entry.row.host.deviceName,
+      }];
+    });
+    const deviceNameSources = bots.map(({ deviceId, deviceName }) => ({ deviceId, name: deviceName }));
+    const labels = buddySetMemberLabels(bots, ({ deviceId, name }) => deviceDisplayName(deviceId, name, deviceNameSources));
+    return bots.map(({ id, name }) => ({ id, name, ...labels.get(id) }));
+  }, [entries, effectiveCindyIds, i18n.language]);
   const openTeammate = (row: HostedRemoteCollectionItem) => {
     const actor = cloudActor(row);
     if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
@@ -151,10 +179,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const effectiveCloudIds = useMemo(
     () => cloudTeammateIds ?? new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)),
     [cloud.actors, cloudTeammateIds],
-  );
-  const effectiveCindyIds = useMemo(
-    () => cindyTeammateIds ?? new Set(cloud.cindyIds ?? []),
-    [cloud.cindyIds, cindyTeammateIds],
   );
   const teammateKeyForRow = useCallback(
     (row: HostedRemoteCollectionItem) =>
@@ -221,6 +245,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const collapsedAvatars = effectiveViewMode === 'list' && collapsed && showCollapsedAvatars;
   const showStrip = (effectiveViewMode === 'icons' && !collapsed) || collapsedAvatars;
   const headerOnly = collapsed && !collapsedAvatars;
+  const hasBuddySets = buddySets.sets.length > 0;
+  const buddySetsFailed = buddySetsStatus === 'error';
+  const buddySetsFailure = buddySetsSaveFailed
+    ? { label: buddySetCopy.saveFailed, retry: retrySaveBuddySets }
+    : buddySetsFailed
+      ? { label: t('devices.resources.loadFailed'), retry: retryBuddySets }
+      : null;
   const [showAll, setShowAll] = useRetainedHomeState(getHomeViewSession(), 'teammatesShowAll', false);
   const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
@@ -276,6 +307,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
     onInvite: canInvite ? () => { Keyboard.dismiss(); openManualChatInvite(); } : undefined,
+    onNewBuddySet: buddySetsStatus === 'ready' && buddySets.sets.length < BUDDY_SET_LIMIT
+      ? () => setBuddySetEdit({ visible: true, buddySetId: null }) : undefined,
     onCreated: (host, ref) => { void navigation.openCreatedTeammate(host, ref); },
     onGroupCreated: (host, groupId) => push(botGroupRoute(host, groupId)) });
   const error = groups.error ?? roster.error ?? cloud.error;
@@ -364,6 +397,16 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           onPress: () => runAfterOptionsClose(() => { Keyboard.dismiss(); openManualChatInvite(); }),
         });
       }
+      if (buddySetsStatus === 'ready' && buddySets.sets.length < BUDDY_SET_LIMIT) {
+        createItems.push({
+          id: 'newBuddySet',
+          title: buddySetCopy.new,
+          sfSymbol: 'folder.badge.plus',
+          icon: UsersRound,
+          testID: 'home.teammatesOptions.newBuddySet',
+          onPress: () => runAfterOptionsClose(() => setBuddySetEdit({ visible: true, buddySetId: null })),
+        });
+      }
       if (createItems.length > 0) {
         sections.push({
           id: 'create',
@@ -431,6 +474,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     return sections;
   }, [
     botTargets,
+    buddySetCopy.new,
+    buddySets.sets.length,
+    buddySetsStatus,
     canInvite,
     canRecoverGroups,
     creator.botLabel,
@@ -453,7 +499,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     viewMode,
   ]);
   const hasOptions = !search && optionSections.length > 0;
-  const shown = visible && (search ? entries.length > 0 : canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
+  const shown = visible && (search ? entries.length > 0
+    : hasBuddySets || buddySetsFailed || buddySetsSaveFailed || canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
   const reachableTaskKeys = JSON.stringify([...new Set(
     shown && onOpenTask
       ? entries.flatMap(entry => {
@@ -562,7 +609,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             if (event.nativeEvent.actionName === 'options') openOptions();
           } : undefined}
           accessibilityLabel={[t(collapsed ? 'devices.list.a11y.expand' : 'devices.list.a11y.collapse', { title }),
-            summaryOnHeader ? attentionLabel : ''].filter(Boolean).join(', ')}
+            summaryOnHeader ? attentionLabel : '', buddySetsFailure?.label].filter(Boolean).join(', ')}
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
@@ -574,14 +621,49 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
           {summaryOnHeader && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
         </HomeReadingRow>
+        {headerOnly && buddySetsFailure ? <Pressable accessibilityRole="button"
+          accessibilityLabel={`${buddySetsFailure.label} ${t('devices.resources.retry')}`}
+          onPress={buddySetsFailure.retry} hitSlop={spacing.xs}
+          style={({ pressed }) => [styles.headerAdd, pressed && mobileInteractionStyles.pressed]}
+          testID="home.buddySetsHeaderRetry">
+          <RefreshCw size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+        </Pressable> : null}
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? renderStripActiveTasks(true) : !entries.length ? (canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
-      rowStyle={styles.addRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesAdd">
-      <View style={[styles.addCircle, styles.addCircleRow]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
-      <Text style={styles.addText} numberOfLines={1}>{t('devices.companions.createTeammate')}</Text>
-    </HomeReadingRow>)}</DisclosureItem> : null)
-      : showStrip ? <DisclosureItem exit>
+    {headerOnly ? renderStripActiveTasks(true) : <>
+      {buddySetsFailed ? <Pressable accessibilityRole="button"
+        accessibilityLabel={`${t('devices.resources.loadFailed')} ${t('devices.resources.retry')}`}
+        onPress={retryBuddySets} hitSlop={spacing.xs} testID="home.buddySetsRetry"
+        style={({ pressed }) => [styles.moreRow, pressed && mobileInteractionStyles.pressed]}>
+        <RefreshCw size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
+        <Text style={styles.moreText} numberOfLines={1}>{t('devices.resources.retry')}</Text>
+      </Pressable> : null}
+      {buddySetsSaveFailed ? <Pressable accessibilityRole="button"
+        accessibilityLabel={`${buddySetCopy.saveFailed} ${t('devices.resources.retry')}`}
+        onPress={retrySaveBuddySets} hitSlop={spacing.xs} testID="home.buddySetsSaveRetry"
+        style={({ pressed }) => [styles.moreRow, pressed && mobileInteractionStyles.pressed]}>
+        <RefreshCw size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
+        <Text style={styles.moreText} numberOfLines={1}>{buddySetCopy.saveFailed}</Text>
+      </Pressable> : null}
+      {!entries.length ? (<>
+        {hasBuddySets && !showStrip ? <BuddySetGroups
+          entries={[]}
+          cindyIds={effectiveCindyIds}
+          buddySets={buddySets}
+          onChange={updateBuddySets}
+          onEditSet={(buddySetId) => setBuddySetEdit({ visible: true, buddySetId })}
+          renderRow={renderRow}
+          query={search}
+          runDisclosure={runDisclosure}
+          prepareDisclosure={prepareDisclosure}
+        /> : null}
+        {canCreate ? <DisclosureItem exit>{create((press, label) => <HomeReadingRow accessibilityRole="button" accessibilityLabel={label} onPress={press}
+          rowStyle={styles.addRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesAdd">
+          <View style={[styles.addCircle, styles.addCircleRow]}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
+          <Text style={styles.addText} numberOfLines={1}>{t('devices.companions.createTeammate')}</Text>
+        </HomeReadingRow>)}</DisclosureItem> : null}
+      </>)
+        : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
             selected={!activeSelection.highlightSidebarSelection ? undefined : entry.kind === 'group'
@@ -609,8 +691,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         {renderStripActiveTasks(collapsed)}
       </DisclosureItem>
       : <DisclosureItem exit>
-        {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
-        {hasMore && showAll ? <DisclosureItem exit>{extra.map(entry => renderRow(entry, false))}</DisclosureItem> : null}
+        <BuddySetGroups
+          entries={showAll ? entries : preview}
+          cindyIds={effectiveCindyIds}
+          buddySets={buddySets}
+          onChange={updateBuddySets}
+          onEditSet={(buddySetId) => setBuddySetEdit({ visible: true, buddySetId })}
+          renderRow={(entry, last) => renderRow(entry, last && !hasMore)}
+          query={search}
+          runDisclosure={runDisclosure}
+          prepareDisclosure={prepareDisclosure}
+          exitTailFrom={showAll && hasMore ? preview.length : undefined}
+          tailTestID="home.teammatesTail"
+        />
         {hasMore ? <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: showAll }}
           accessibilityLabel={showAll ? t('devices.companions.section.showLess') : [
             t('devices.companions.section.showAllA11y', { count: entries.length }), attentionLabel,
@@ -625,6 +718,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
         </HomeReadingRow> : null}
       </DisclosureItem>}
+    </>}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
   return (
@@ -644,6 +738,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       </MountOnFirstOpen>
       <HiddenChatGroupsSheet visible={hiddenGroupsOpen} onClose={closeHiddenGroups} refresh={groups.refresh} />
       {creator.sheets}
+      <BuddySetSheet visible={buddySetEdit.visible} buddySetId={buddySetEdit.buddySetId}
+        buddySets={buddySets} getCandidates={getBuddySetCandidates} onChange={updateBuddySets}
+        onClose={() => setBuddySetEdit({ visible: false, buddySetId: null })} />
     </>
   );
 }
@@ -834,6 +931,7 @@ function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteRes
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center' },
   headerToggle: { flex: 1, backgroundColor: 'transparent' },
+  headerAdd: { width: 36, height: 36, marginRight: spacing.sm, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill },
   strip: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
   cell: { width: STRIP_CELL_WIDTH, minHeight: TEAMMATE_AVATAR.stripTarget, alignItems: 'center', gap: spacing.xs,
     paddingVertical: (TEAMMATE_AVATAR.stripTarget - STRIP_AVATAR_SIZE) / 2, borderRadius: radius.container },

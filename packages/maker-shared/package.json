@@ -25,6 +25,7 @@
     "./teammate-project": "./src/teammateProject.ts",
     "./classical-reply": "./src/classicalReply.ts",
     "./brand-identity": "./src/brandIdentity.ts",
+    "./buddy-sets": "./src/buddySets.ts",
     "./official-community-group": "./src/officialCommunityGroup.ts",
     "./chat-quotes": "./src/chatQuotes.ts",
     "./bot-group-unread-window": "./src/botGroupUnreadWindow.ts",
