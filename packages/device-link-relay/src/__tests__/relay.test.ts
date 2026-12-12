@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rmdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { connect as connectTcp, Socket } from 'node:net';
@@ -33,6 +33,7 @@ import { createDeviceCredential, initializeRelay, startRelayServer, type RelaySe
 import { startChallengeServer } from '../certificates';
 import { turnIceConfig } from '../turn';
 import { DEFAULT_MEDIA_LIMITS, MediaStore } from '../media';
+import { RelayStore, STATE_FILE } from '../store';
 
 const OWNER_USER = 'user-owner';
 const OWNER_DEVICE = 'owner-desktop';
@@ -826,5 +827,100 @@ describe('agent-net datagram relay (experimental)', () => {
     const listedAfter = await api(h.base, 'GET', '/api/device-link/devices', { credential: h.ownerCredential });
     const devicesAfter = (listedAfter.json as { devices: Array<Record<string, unknown>> }).devices;
     expect(devicesAfter.find((d) => d.deviceId === 'member-desktop')).toMatchObject({ remoteDesktopEnabled: true });
+  });
+});
+
+describe('relay state store', () => {
+  async function failingSaves() {
+    const h = await setup();
+    await h.handle.close();
+    const file = path.join(h.dataDir, STATE_FILE);
+    const original = await readFile(file, 'utf8');
+    const failed = vi.fn();
+    const store = await RelayStore.open(h.dataDir, failed);
+    const saved = async () => (JSON.parse(await readFile(file, 'utf8')) as { devices: Array<{ deviceId: string; customName: string | null }> })
+      .devices.find((device) => device.deviceId === OWNER_DEVICE)?.customName;
+    await rm(file);
+    await mkdir(file);
+    return {
+      dataDir: h.dataDir, store, failed, saved,
+      restore: async () => { await rmdir(file); await writeFile(file, original, 'utf8'); },
+    };
+  }
+
+  it('retries a failed state save without waiting for the next change', async () => {
+    const f = await failingSaves();
+    vi.useFakeTimers();
+    try {
+      f.store.update(OWNER_DEVICE, { customName: 'Renamed owner' });
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.waitFor(() => expect(f.failed).toHaveBeenCalledTimes(1));
+      await f.restore();
+      expect(await f.saved()).not.toBe('Renamed owner');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(async () => expect(await f.saved()).toBe('Renamed owner'));
+      expect(f.failed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry after the closing flush, so a store reopened on the same directory is not overwritten', async () => {
+    const f = await failingSaves();
+    vi.useFakeTimers();
+    try {
+      f.store.update(OWNER_DEVICE, { customName: 'Stale change' });
+      await f.store.flush();
+      expect(f.failed).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await f.restore();
+      const reopened = await RelayStore.open(f.dataDir, () => undefined);
+      reopened.update(OWNER_DEVICE, { customName: 'Fresh change' });
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.waitFor(async () => expect(await f.saved()).toBe('Fresh change'));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await f.saved()).toBe('Fresh change');
+      expect(f.failed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry a save that was still in flight when the store was closed', async () => {
+    const f = await failingSaves();
+    vi.useFakeTimers();
+    try {
+      f.store.update(OWNER_DEVICE, { customName: 'Stale change' });
+      await vi.advanceTimersByTimeAsync(200);
+      await f.store.flush();
+      expect(f.failed).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops retrying after five failed attempts and writes once per later change', async () => {
+    const f = await failingSaves();
+    vi.useFakeTimers();
+    try {
+      f.store.update(OWNER_DEVICE, { customName: 'First change' });
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.waitFor(() => expect(f.failed).toHaveBeenCalledTimes(1));
+      for (const [wait, attempts] of [[1_000, 2], [2_000, 3], [4_000, 4], [8_000, 5], [16_000, 6]] as const) {
+        await vi.advanceTimersByTimeAsync(wait);
+        await vi.waitFor(() => expect(f.failed).toHaveBeenCalledTimes(attempts));
+      }
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(f.failed).toHaveBeenCalledTimes(6);
+      expect(vi.getTimerCount()).toBe(0);
+      f.store.update(OWNER_DEVICE, { customName: 'Second change' });
+      await vi.advanceTimersByTimeAsync(200);
+      await vi.waitFor(() => expect(f.failed).toHaveBeenCalledTimes(7));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
