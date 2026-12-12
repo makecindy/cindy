@@ -7,6 +7,7 @@ import {
   DropdownMenuItem,
 } from '@/components/ui/dropdown-menu';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { useLimitedAppearanceMascot, useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
 import { WinterCatArt } from './WinterCatArt';
 import { watchWinterPerch } from './watchWinterPerch';
@@ -430,7 +431,15 @@ export function WinterMascot({ busy, typing = null }: { busy: boolean; typing?: 
           <DropdownMenuItem onSelect={() => { closeMenu(); setPreference('off'); }}>
             {t('settings.appearance.limitedAppearance.menu.closeAll')}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => { closeMenu(); window.location.hash = '#/settings?tab=appearance'; }}>
+          <DropdownMenuItem onSelect={() => {
+            closeMenu();
+            if (!isSidebarWindow()) {
+              window.location.hash = '#/settings?tab=appearance';
+              return;
+            }
+            const openSettings = window.electronAPI.openSettingsNavigation;
+            if (openSettings) void openSettings('appearance').catch(() => undefined);
+          }}>
             {t('settings.appearance.limitedAppearance.menu.openSettings')}
           </DropdownMenuItem>
         </DropdownMenuContent>
