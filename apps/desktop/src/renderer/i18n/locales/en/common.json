@@ -20751,6 +20751,7 @@
         "delete": "Delete",
         "pin": "Pin",
         "unpin": "Unpin",
+        "markAsUnread": "Mark as unread",
         "muteNotifications": "Mute notifications",
         "unmuteNotifications": "Allow notifications",
         "archived": "Archive",

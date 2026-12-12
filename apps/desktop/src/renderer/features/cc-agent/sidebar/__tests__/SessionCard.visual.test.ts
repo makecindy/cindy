@@ -191,6 +191,8 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   getSessionAttentionKinds: () => mocks.attentionKindBySession,
   subscribeSessionAttention: () => () => undefined,
+  markSessionUnread: vi.fn(() => true),
+  releaseManualUnreadHold: vi.fn(),
 }));
 
 vi.mock('@/lib/toast', () => ({

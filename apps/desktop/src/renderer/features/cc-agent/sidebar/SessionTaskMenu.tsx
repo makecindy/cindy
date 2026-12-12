@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -6,9 +6,18 @@ import {
   SHARED_TASK_HOST_CHANNEL,
   type SharedTaskHostState,
 } from '@cindy/device-link';
+import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
 import type { Session } from '@/lib/ccAgent.types';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
-import { clearSessionAttention } from '@/lib/sessionAttentionStore';
+import {
+  clearSessionAttention,
+  markSessionUnread,
+  useSessionAttentionKind,
+} from '@/lib/sessionAttentionStore';
+import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { useOrcaLeadWorkerAttention } from '../lib/orcaLeadWorkerAttention';
 import { SharedTaskButton } from '@/features/device-link/SharedTaskButton';
 import {
   SharedTaskExitDialog,
@@ -74,6 +83,7 @@ interface Props {
   >;
   showActiveTaskShortcuts?: boolean;
   archiveShortcutEnabled?: boolean;
+  hasUnreadOrBusyState?: boolean;
   move: ReactNode;
   tags: ReactNode | ((shortcut: string | undefined) => ReactNode);
   copy: ReactNode | ((shortcut: string | undefined) => ReactNode);
@@ -120,6 +130,7 @@ function ActiveSessionTaskMenu({
   shortcuts,
   showActiveTaskShortcuts = false,
   archiveShortcutEnabled = true,
+  hasUnreadOrBusyState = false,
   move,
   tags,
   copy,
@@ -251,6 +262,36 @@ function ActiveSessionTaskMenu({
   const pinned = session.pinnedAt != null;
   const pluginPage = session.source === 'plugin-page';
   const ownerActionsBlocked = writeBlocked || guest;
+  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const orcaWorkerAttentionKind = useOrcaLeadWorkerAttention(session.orcaRole === 'lead').get(session.id);
+  const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
+  const localIslandActivity = useAgentIslandActivity(session.deviceLinkDeviceId ? '' : session.id);
+  const isRunningLocal = useSyncExternalStore(
+    makerChatStore.subscribeAll,
+    () => !session.deviceLinkDeviceId && makerChatStore.getRunningSnapshot().get(session.id)?.isRunning === true,
+    () => false,
+  );
+  const hasActiveOrUnreadLocalIsland =
+    !session.deviceLinkDeviceId &&
+    localIslandActivity != null &&
+    (localIslandActivity.attention === true ||
+      localIslandActivity.phase === 'running' ||
+      localIslandActivity.phase === 'needs-interaction');
+  const alreadyUnreadOrBusy =
+    hasUnreadOrBusyState ||
+    ownAttentionKind !== undefined ||
+    orcaWorkerAttentionKind !== undefined ||
+    remoteActivity !== undefined ||
+    isRunningLocal ||
+    hasActiveOrUnreadLocalIsland ||
+    hasPendingSessionInterruption(session);
+  const canMarkUnread = !guest && !archived && !empty && !pluginPage && !alreadyUnreadOrBusy;
+  const handleMarkUnread = () => {
+    markSessionUnread(session.id, {
+      deviceId: session.deviceLinkDeviceId ?? undefined,
+      holdWhileViewed: showActiveTaskShortcuts,
+    });
+  };
   const canSnooze =
     snoozeAction && !archived && (!ownerActionsBlocked || (allowSnoozeWhenWriteBlocked && !guest));
   useEffect(() => {
@@ -361,6 +402,7 @@ function ActiveSessionTaskMenu({
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
+              {canMarkUnread && item('markAsUnread', handleMarkUnread, false)}
               {item('rename', handleRenameSelect, ownerActionsBlocked)}
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem

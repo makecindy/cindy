@@ -1366,6 +1366,12 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
+            hasUnreadOrBusyState={
+              rightStatusKind === 'done' ||
+              rightStatusKind === 'awaiting' ||
+              rightStatusKind === 'error' ||
+              rightStatusKind === 'running'
+            }
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>

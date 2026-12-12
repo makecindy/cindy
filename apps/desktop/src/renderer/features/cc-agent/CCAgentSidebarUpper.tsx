@@ -131,6 +131,9 @@ import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   clearSystemSessionAttention,
+  registerActiveViewedSession,
+  releaseManualUnreadHold,
+  useManualUnreadRemoteRowKeys,
   useSessionAttentionSnapshot,
   useViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
@@ -757,6 +760,11 @@ export function CCAgentSidebarUpper() {
   const filesSessionId = filesMatch?.params.sessionId;
   const viewedBotSessionId = useViewedBotSessionId();
   const viewedSessionId = activeSessionId ?? filesSessionId;
+  const activeViewedSessionId = viewedSessionId ?? viewedBotSessionId;
+  useEffect(() => {
+    if (!activeViewedSessionId) return;
+    return registerActiveViewedSession(activeViewedSessionId);
+  }, [activeViewedSessionId]);
   const viewedDetailSource = useViewedSessionSource(viewedSessionId);
   const viewedListRow = viewedSessionId ? remoteProjectSessions.find(session => session.id === viewedSessionId)
     ?? allSessionsForAttention.find(session => session.id === viewedSessionId) : undefined;
@@ -1387,6 +1395,7 @@ function ExpandedView({
   );
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -2081,6 +2090,7 @@ function ExpandedView({
       runningSessionIds: displayRunningSessionIds,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
+      remoteUnreadRows: manualUnreadRemoteRows,
       remoteUnreadScheduleRows,
       remoteWaitingRows,
     };
@@ -2116,6 +2126,7 @@ function ExpandedView({
     activeSessionId,
     attentionKinds,
     displayRunningSessionIds,
+    manualUnreadRemoteRows,
     remoteActivityRevision,
     remoteUnreadScheduleRows,
     remoteWaitingRows,
@@ -2674,6 +2685,7 @@ function ExpandedView({
         ),
       );
       if (target && target.source !== 'plugin-page') {
+        releaseManualUnreadHold(id);
         clearNotification(id);
         markAutomationSessionRunsRead(id);
         clearSystemSessionAttention(id);
@@ -3753,6 +3765,7 @@ function ExpandedView({
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
+              releaseManualUnreadHold(id);
               clearNotification(id);
               navigate('/cc-agent/' + encodeURIComponent(id));
             }} />

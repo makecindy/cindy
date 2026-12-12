@@ -20642,6 +20642,7 @@
         "delete": "删之",
         "pin": "置顶",
         "unpin": "解置顶",
+        "markAsUnread": "标为未阅",
         "muteNotifications": "讯免扰",
         "unmuteNotifications": "许讯告",
         "archived": "封存",

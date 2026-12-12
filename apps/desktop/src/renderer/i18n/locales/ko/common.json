@@ -20642,6 +20642,7 @@
         "delete": "삭제",
         "pin": "고정",
         "unpin": "고정 해제",
+        "markAsUnread": "읽지 않음으로 표시",
         "muteNotifications": "알림 끄기",
         "unmuteNotifications": "알림 켜기",
         "archived": "보관됨",

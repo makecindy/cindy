@@ -20981,6 +20981,7 @@
         "delete": "Eliminar",
         "pin": "Fijar",
         "unpin": "Desfijar",
+        "markAsUnread": "Marcar como no leído",
         "muteNotifications": "Silenciar notificaciones",
         "unmuteNotifications": "Permitir notificaciones",
         "archived": "Archivado",

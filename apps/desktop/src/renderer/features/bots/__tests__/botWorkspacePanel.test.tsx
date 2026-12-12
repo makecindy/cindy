@@ -180,6 +180,8 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   clearSessionAttention: (...args: unknown[]) => h.clearSessionAttention(...args),
   clearSessionAttentionMany: (...args: unknown[]) => h.clearSessionAttentionMany(...args),
+  markSessionUnread: vi.fn(() => true),
+  releaseManualUnreadHold: vi.fn(),
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => h.islandMap,

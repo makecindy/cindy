@@ -36,6 +36,7 @@ export type MainListEntry =
 export interface MainListPriorityContext {
   runningSessionIds: ReadonlySet<string>;
   remotePriorityByRow?: ReadonlyMap<string, number>;
+  remoteUnreadRows?: ReadonlySet<string>;
   remoteUnreadScheduleRows?: ReadonlySet<string>;
   remoteWaitingRows?: ReadonlySet<string>;
   attentionSessionIds: ReadonlySet<string>;

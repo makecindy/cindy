@@ -272,6 +272,7 @@ describe('SearchResultTaskMenu', () => {
     );
     expect(labels).toEqual([
       'pin',
+      'markAsUnread',
       'rename',
       'muteNotifications',
       'copySessionLink',

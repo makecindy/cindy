@@ -9,10 +9,15 @@ import {
   clearSessionAttentionMany,
   clearSystemSessionAttention,
   flushPendingRemoteReceiptsForDevice,
+  getManualUnreadRemoteRowKeys,
   getSessionAttentionKind,
   hasSessionAttention,
+  isManualUnreadHeld,
+  markSessionUnread,
   noteRemoteSessionSyncCompleted,
   noteRemoteSessionSyncStarted,
+  registerActiveViewedSession,
+  releaseManualUnreadHold,
   setRemoteReceiptDisplayReady,
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
@@ -859,5 +864,89 @@ describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL'
     applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
     applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+  });
+});
+
+describe('markSessionUnread manual unread and active-view hold', () => {
+  beforeEach(() => {
+    setDataOwnerGeneration('manual-unread-owner', 1);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+  });
+
+  afterEach(() => {
+    clearSessionAttentionMany(['mu-closed', 'mu-open', 'mu-remote'], { intent: 'explicit' });
+    remoteProjectsStore.setDeviceSessions('dev-mu', 'Dev', []);
+    vi.clearAllMocks();
+  });
+
+  it('marks a non-viewed read session unread and clears it on later passive open', () => {
+    expect(markSessionUnread('mu-closed')).toBe(true);
+    expect(getSessionAttentionKind('mu-closed')).toBe('done');
+    expect(isManualUnreadHeld('mu-closed')).toBe(false);
+    expect(ipcMarkMock).toHaveBeenCalledWith('mu-closed');
+
+    expect(markSessionUnread('mu-closed')).toBe(false);
+
+    expect(clearSessionAttention('mu-closed')).toBe(true);
+    expect(hasSessionAttention('mu-closed')).toBe(false);
+    expect(ipcClearMock).toHaveBeenCalledWith('mu-closed', 'passive');
+  });
+
+  it('protects a currently viewed session from passive clears until it is left or explicitly cleared', () => {
+    const leaveView = registerActiveViewedSession('mu-open');
+    expect(markSessionUnread('mu-open')).toBe(true);
+    expect(getSessionAttentionKind('mu-open')).toBe('done');
+    expect(isManualUnreadHeld('mu-open')).toBe(true);
+    ipcClearMock.mockClear();
+
+    expect(clearSessionAttention('mu-open')).toBe(false);
+    expect(clearSessionAttentionMany(['mu-open'])).toBe(0);
+    clearSystemSessionAttention('mu-open', 'passive');
+    applyMainSessionAttentionCleared('mu-open', 'passive');
+    expect(getSessionAttentionKind('mu-open')).toBe('done');
+    expect(ipcClearMock).not.toHaveBeenCalled();
+
+    leaveView();
+    expect(isManualUnreadHeld('mu-open')).toBe(false);
+    expect(getSessionAttentionKind('mu-open')).toBe('done');
+
+    expect(clearSessionAttention('mu-open')).toBe(true);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+    expect(ipcClearMock).toHaveBeenCalledWith('mu-open', 'passive');
+  });
+
+  it('clears a held manual unread on explicit clear or hold release', () => {
+    const leaveView = registerActiveViewedSession('mu-open');
+    markSessionUnread('mu-open');
+    expect(clearSessionAttention('mu-open', { intent: 'explicit' })).toBe(true);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+    expect(isManualUnreadHeld('mu-open')).toBe(false);
+
+    markSessionUnread('mu-open');
+    expect(isManualUnreadHeld('mu-open')).toBe(true);
+    releaseManualUnreadHold('mu-open');
+    expect(clearSessionAttention('mu-open')).toBe(true);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+
+    markSessionUnread('mu-open');
+    addSessionAttention('s2', 'error');
+    expect(clearSessionAttentionMany(['mu-open', 's2'], { releaseManualHold: true })).toBe(1);
+    expect(hasSessionAttention('mu-open')).toBe(false);
+    expect(hasSessionAttention('s2')).toBe(true);
+    clearSessionAttention('s2', { intent: 'explicit' });
+    leaveView();
+  });
+
+  it('tracks and clears remote row keys for manually unread remote tasks', () => {
+    expect(markSessionUnread('mu-remote', { deviceId: 'dev-mu' })).toBe(true);
+    expect(getSessionAttentionKind('mu-remote')).toBe('done');
+    expect(getManualUnreadRemoteRowKeys().has('dev-mu:mu-remote')).toBe(true);
+
+    expect(clearSessionAttention('mu-remote')).toBe(true);
+    expect(getManualUnreadRemoteRowKeys().has('dev-mu:mu-remote')).toBe(false);
   });
 });

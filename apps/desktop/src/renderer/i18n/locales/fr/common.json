@@ -20981,6 +20981,7 @@
         "delete": "Supprimer",
         "pin": "Épingler",
         "unpin": "Désépingler",
+        "markAsUnread": "Marquer comme non lu",
         "muteNotifications": "Couper les notifications",
         "unmuteNotifications": "Autoriser les notifications",
         "archived": "Archivée",

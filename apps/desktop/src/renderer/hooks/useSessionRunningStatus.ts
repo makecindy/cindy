@@ -7,6 +7,9 @@ import {
   clearSessionAttention,
   getSessionAttentionKind,
   hasSessionAttention,
+  isManualUnreadHeld,
+  registerActiveViewedSession,
+  releaseManualUnreadHold,
   useSessionAttentionSnapshot,
 } from '@/lib/sessionAttentionStore';
 import {
@@ -127,6 +130,12 @@ export function useSessionRunningStatus(
         }
         clearCompletedSilencedRunForNewActivity(sessionId);
         clearCompletedSchedulerOwnedRunForNewActivity(sessionId);
+        if (isManualUnreadHeld(sessionId)) {
+          releaseManualUnreadHold(sessionId);
+          if (getSessionAttentionKind(sessionId) === 'done') {
+            clearSessionAttention(sessionId);
+          }
+        }
         if (getSessionAttentionKind(sessionId) !== 'error') {
           liveErrorMarkedRef.current.delete(sessionId);
         } else if (!makerChatStore.hasSessionTerminalError(sessionId)) {
@@ -353,6 +362,7 @@ export function useSessionRunningStatus(
       clearTimeout(pendingTimer);
       pendingDoneTimersRef.current.delete(activeSessionId);
     }
+    return registerActiveViewedSession(activeSessionId);
   }, [activeSessionId]);
 
   const clearNotification = useCallback((sessionId: string) => {
