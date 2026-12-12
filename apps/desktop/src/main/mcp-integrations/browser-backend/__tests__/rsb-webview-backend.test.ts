@@ -263,6 +263,49 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       expect(listeners.size).toBe(afterFirst);
     } finally { await client.close(); await server.close(); await backend.dispose(); }
   });
+
+  it('rejects recipeCommand mouse events instead of silently dropping when viewport is zero-sized', async () => {
+    const wc = fakeWc();
+    const sent: string[] = [];
+    let viewport = { clientWidth: 0, clientHeight: 0 };
+    const send = vi.fn(async (method: string) => {
+      sent.push(method);
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: viewport };
+      }
+      return {};
+    });
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: send, on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+    });
+    try {
+      const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const blocked = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 50, y: 50 } },
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toMatch(/viewport has zero size \(0x0\)/);
+      expect(sent).not.toContain('Input.dispatchMouseEvent');
+
+      viewport = { clientWidth: 1280, clientHeight: 720 };
+      const allowed = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 50, y: 50 } },
+      });
+      expect(allowed.ok).toBe(true);
+      expect(sent).toContain('Input.dispatchMouseEvent');
+    } finally { await backend.dispose(); }
+  });
 });
 
 describe('RsbWebviewBackend — diagnostic actions', () => {

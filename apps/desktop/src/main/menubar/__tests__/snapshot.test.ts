@@ -1388,9 +1388,9 @@ describe('buildMenubarView routing tree', () => {
       ['Gone · Signed out', 'Gone', null, 'No reading'],
     ]);
     expect(routing.nodes['r:daily']).toMatchObject({
-      cell: { value: '96', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
+      cell: { value: '92', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
       subtitle: '3 models',
-      headlinePrimary: 'Daily driver has 96% left.',
+      headlinePrimary: 'Daily driver has 92% left.',
     });
     expect(routed([claude, codex('solo', 1)], routes, { routingScope: 'routes' }).routing!.defaultScope).toBe('routes');
   });
@@ -1709,13 +1709,13 @@ describe('buildMenubarView routing tree', () => {
     }]).routing!;
     expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:' + providerId]);
     const provider = routing.nodes['m:auto:anthropic'];
-    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 22, resetsAtMs: NOW + 14 * HOUR });
+    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 21, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
     expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '80', when: '4d' } });
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota refills soon, so use it freely.',
       headlineAlert: true,
-      headlineExpiringPercent: 22,
+      headlineExpiringPercent: 21,
       headlineExpiringBadge: '1 to use freely',
     });
     expect(provider.headlineExpiringBadge).toBe('1 to use freely');
@@ -2107,14 +2107,14 @@ describe('buildMenubarView routing tree', () => {
     const routing = routed(accounts, [anthropicRoute]).routing!;
     const merged = routing.nodes['m:auto:anthropic'];
     expect(merged.cell).toMatchObject({
-      value: '96',
-      fill: 0.96,
-      expiringPercent: 16,
+      value: '93',
+      fill: 0.93,
+      expiringPercent: 27,
       when: '12h',
       whenLevel: 'warn',
       unusedAtReset: true,
     });
-    expect(merged.headlineExpiringPercent).toBe(16);
+    expect(merged.headlineExpiringPercent).toBe(27);
     expect(routing.nodes[merged.childIds[1]!].cell.expiringPercent).toBe(80);
   });
 

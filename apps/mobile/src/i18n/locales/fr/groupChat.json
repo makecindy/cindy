@@ -455,7 +455,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissoudre le groupe",
-    "dissolveNote": "Cette action est irréversible. La messagerie s'arrêtera pour tout le monde, le travail en cours s'arrêtera et les invitations expireront. Les membres conservent l'accès à l'historique qu'ils peuvent déjà lire.",
+    "dissolveNote": "Cette action est irréversible. Les messages et travaux en cours seront arrêtés pour tout le monde, les invitations expireront et le groupe sera retiré de votre liste. L’historique reste accessible via les groupes masqués ou la recherche.",
     "hide": "Retirer de ma liste",
     "hideNote": "Retire cette conversation de votre liste sur tous vos appareils. Cela ne modifie pas l'appartenance au groupe, ne supprime pas l'historique, n'arrête pas le travail en cours et n'affecte pas les autres membres.",
     "leave": "Quitter le groupe",
@@ -463,7 +463,9 @@
     "unavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
     "dissolved": "Ce groupe a été dissous. Vous pouvez toujours lire l'historique disponible.",
     "failed": "Impossible d'effectuer cette action. Réessayez.",
-    "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter."
+    "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
+    "leaveAndDissolve": "Quitter et dissoudre le groupe",
+    "leaveAndDissolveNote": "Aucun autre membre ne reste dans ce groupe. Quitter le dissoudra et le retirera de votre liste. L’historique reste accessible via les groupes masqués ou la recherche."
   },
   "thread": {
     "openFailed": "Impossible d'ouvrir ce fil. Réessayez.",
@@ -746,7 +748,14 @@
     "saveFailed": "Impossible d’enregistrer. Réessayez.",
     "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
     "toolsHint": "Les membres pourront utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions terminées.",
-    "yourTeammate": "Votre ami"
+    "yourTeammate": "Votre ami",
+    "leaveAndDissolveHint": "Aucun autre membre ; dissout et retire de votre liste",
+    "transferLeaveTitle": "Transférer la propriété et quitter",
+    "transferLeaveDescription": "Choisissez un nouveau responsable du groupe avant de quitter. Vos amis quitteront aussi ce groupe.",
+    "transferLeaveLabel": "Nouveau responsable",
+    "transferLeaveConfirm": "Transférer et quitter",
+    "transferLeaveRowHint": "Choisir un remplaçant et quitter en une étape",
+    "hideQuiet": "Masquer uniquement de ma liste"
   },
   "invitation": {
     "join": "Rejoindre le groupe",

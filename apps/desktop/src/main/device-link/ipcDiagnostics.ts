@@ -1,37 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { REMOTE_INVOKE_ALLOWLIST, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { recordSyncDiagnostic } from '../log-upload/diagnosticSink';
-
-const ERROR_CODES = {
-  DEVICE_OFFLINE: true,
-  REMOTE_DISABLED: true,
-  VERSION_MISMATCH: true,
-  PAYLOAD_TOO_LARGE: true,
-  RATE_LIMITED: true,
-  BAD_REQUEST: true,
-  INTERNAL: true,
-  CHANNEL_NOT_ALLOWED: true,
-  NOT_FOUND: true,
-  ACCESS_REVOKED: true,
-  INVOKE_TIMEOUT: true,
-  PEER_RESET: true,
-  LINK_NOT_OPEN: true,
-  NOT_CONNECTED: true,
-  BACKPRESSURE: true,
-  MEDIA_FETCH_FAILED: true,
-  VOICE_TRANSCRIBE_FAILED: true,
-  VOICE_CREDENTIAL_SYNC_FAILED: true,
-  VOICE_CREDENTIAL_SYNC_REMOVED: true,
-  VOICE_DICTIONARY_LEARNING_FAILED: true,
-  VOICE_DICTIONARY_GET_FAILED: true,
-  IPC_ERROR: true,
-  DEVICE_UNRESPONSIVE: true,
-} satisfies Record<DeviceLinkErrorCode | 'IPC_ERROR' | 'DEVICE_UNRESPONSIVE', true>;
+import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  if (typeof code === 'string' && Object.hasOwn(ERROR_CODES, code)) return code;
+  if (typeof code === 'string' && isDeviceLinkDiagnosticCode(code)) return code;
   if (error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]')) {
     return 'MAPPED_NOT_CONNECTED';
   }

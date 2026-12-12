@@ -46,6 +46,12 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'http://model-access.example.test' }));
 vi.mock('../../usage/modelPricing.js', () => ({ replaceGatewayModelPricing: () => ({ xd: {} }), trackGatewayModelPricingSync: () => {} }));
 vi.mock('../../usage/referenceModelPricing.js', () => ({ broadcastReferenceModelPricing: () => {} }));
+vi.mock('../../cindy-brain/index.js', () => ({
+  createWindowGhostInstallConsentPrompt: vi.fn(), republishGhostRoster: vi.fn(),
+}));
+vi.mock('../../plugin-market/service.js', () => ({
+  getPluginMarketService: () => ({ reconcileByokBindings: vi.fn(async () => {}), retryByokBinding: vi.fn() }),
+}));
 vi.mock('../byokIpc.js', () => ({ registerByokIpc: () => {} }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: () => {} }));
 vi.mock('../byokRuntime.js', () => ({ createByokRuntime: () => ({ setOwner: () => {}, sync: async () => {}, getStatus: () => ({}) }) }));

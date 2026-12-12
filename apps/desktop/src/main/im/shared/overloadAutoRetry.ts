@@ -6,13 +6,12 @@ import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/us
 import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
-  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
+  isAcpTransientModelCatalogError,
   isInterruptedTurnError,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
@@ -351,6 +350,7 @@ export function isChannelFallbackCandidateError(
   if (isNonFallbackControlError(errorData)) return false;
   const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
+  if (isAcpTransientModelCatalogError(signals)) return acpTransientRebuildMaxAttempts(signals) !== undefined;
   if (isChannelOverloadError(errorData, errorReason)) return true;
   return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
 }
@@ -395,7 +395,7 @@ export function isPreDispatchFallbackCandidateError(
   if (isChannelOverloadError(errorData, errorReason)) return true;
   if (signals.reason === 'provider-rejected-before-dispatch' && signals.errorStatus === 429) return true;
   const scope = modelGroupFailureScope(signals);
-  return scope !== null && scope !== 'transient';
+  return scope !== null && scope !== 'transient' && scope !== 'safety-refusal';
 }
 
 function isChannelAccountLimit(signals: InterruptedTurnErrorSignals): boolean {
@@ -418,23 +418,16 @@ export function isPreDispatchAccountSwitchError(
 }
 
 function acpTransientRebuildMaxAttempts(signals: InterruptedTurnErrorSignals): number | undefined {
-  const resumeReason = autoResumeReasonForSignals(signals);
+  const maxAttempts = acpTransientRebuildMaxAttemptsForReason(autoResumeReasonForSignals(signals));
   if (
-    resumeReason !== ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON &&
-    resumeReason !== ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-  ) {
-    return undefined;
-  }
-  if (
+    maxAttempts === undefined ||
     signals.toolLoop ||
     signals.outputLimit ||
     !isInterruptedTurnError({ ...signals, hasRecoverableSessionContext: true })
   ) {
     return undefined;
   }
-  return resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-    ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
-    : ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
+  return maxAttempts;
 }
 
 function signalsWithProviderFallback(
@@ -483,9 +476,11 @@ export type ChannelFallbackRecoveryDecision =
       delayMs: 0;
       maxTotalAttempts: number;
       accountUnavailable: boolean;
+      excludeCurrentModel?: boolean;
       locationUnavailable: boolean;
       providerGroupExhausted: boolean;
       cause: ModelGroupSwitchCause;
+      fallbackReason?: string;
       allowBotFallback: boolean;
       forceContinuation: boolean;
     };
@@ -514,10 +509,11 @@ export function decideChannelFallbackRecovery(input: {
   const signals = signalsWithProviderFallback(input.errorData, input.errorReason, input.providerId);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
   const resumeReason = autoResumeReasonForSignals(signals);
+  const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =
     input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
 
-  if (!input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
+  if (!catalogRecovery && !input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);
     if (overloadDecision.action === 'switch-model-group') {
       return {
@@ -556,9 +552,24 @@ export function decideChannelFallbackRecovery(input: {
   const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
   if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
 
-  if (input.modelGroupAutoSwitch === true) {
+  if (!catalogRecovery && input.modelGroupAutoSwitch === true) {
     const scope = modelGroupFailureScope(signals);
     if (scope === null) return { action: 'stop' };
+    if (scope === 'safety-refusal') {
+      return {
+        action: 'switch-model-group',
+        delayMs: 0,
+        maxTotalAttempts,
+        accountUnavailable: false,
+        excludeCurrentModel: true,
+        locationUnavailable: false,
+        providerGroupExhausted: false,
+        cause: 'failed',
+        fallbackReason: 'provider_safety_refusal',
+        allowBotFallback: false,
+        forceContinuation: false,
+      };
+    }
     const maxSameSource = input.maxSameSourceAttempts ?? MODEL_GROUP_SAME_SOURCE_RETRIES;
     if (!input.fromStartupFailure && scope === 'transient' && input.sameSourceAttempt < maxSameSource) {
       const attempt = input.sameSourceAttempt + 1;
@@ -616,9 +627,10 @@ export function decideChannelFallbackRecovery(input: {
     !input.fromStartupFailure &&
     acpRebuildMaxAttempts !== undefined &&
     hasRecoverableContext &&
-    isOverloadAutoRetryEnabled()
+    (isOverloadAutoRetryEnabled() || (catalogRecovery && input.modelGroupAutoSwitch === true))
   ) {
-    const maxSameSource = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
+    const requestedMaxAttempts = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
+    const maxSameSource = catalogRecovery ? Math.min(requestedMaxAttempts, acpRebuildMaxAttempts) : requestedMaxAttempts;
     if (input.sameSourceAttempt < maxSameSource) {
       const attempt = input.sameSourceAttempt + 1;
       return {

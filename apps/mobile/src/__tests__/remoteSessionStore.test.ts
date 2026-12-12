@@ -5055,7 +5055,7 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.captureInputProjectionAuthorityEpoch('s1')).not.toBe(authorityEpoch);
     expect(remoteSessionStore.captureInputProjectionRemoteEpoch('s1')).toBe(remoteEpoch);
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince('s1', 'q-local', remoteEpoch)).toBe(false);
-    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', local, authorityEpoch, remoteEpoch)).toBe(false);
+    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', local, authorityEpoch, { expectedRemoteEpoch: remoteEpoch })).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-local');
 
     remoteSessionStore.setInputProjection('s1', local);
@@ -5071,8 +5071,7 @@ describe('remoteSessionStore', () => {
       's1',
       projection('s1', 'q-old'),
       expectedEpoch,
-      expectedRemoteEpoch,
-      'q-accepted',
+      { expectedRemoteEpoch, acceptedClientId: 'q-accepted' },
     )).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-new');
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince(
@@ -5111,7 +5110,7 @@ describe('remoteSessionStore', () => {
 
     expect(remoteSessionStore.getInputProjection('s1').continuationTurnClientId).toBeNull();
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
-    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', { ...ownerProjection, pendingQueue: [] }, operationEpoch, operationRemoteEpoch, 'q-1')).toBe(false);
+    expect(remoteSessionStore.setInputProjectionIfCurrent('s1', { ...ownerProjection, pendingQueue: [] }, operationEpoch, { expectedRemoteEpoch: operationRemoteEpoch, acceptedClientId: 'q-1' })).toBe(false);
     expect(remoteSessionStore.getInputProjection('s1').pendingQueue[0]?.clientId).toBe('q-1');
     expect(remoteSessionStore.hasAuthoritativeQueuedItemSince('s1', 'q-1', operationRemoteEpoch)).toBe(true);
   });

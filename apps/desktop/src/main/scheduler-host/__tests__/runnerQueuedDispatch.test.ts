@@ -4240,11 +4240,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await enqueueLast(queue).onAcceptedRollback?.('cancelled-before-dispatch');
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, skipped: true });
     if (fresh) {
-      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt);
+      expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
-      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null);
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null, ctx.runId);
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();

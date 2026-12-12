@@ -1,16 +1,18 @@
 import { HomeReadingRow } from './HomeReadingRow';
-import { HiddenChatGroups } from './HiddenChatGroups';
+import { HiddenChatGroupsSheet } from './HiddenChatGroups';
 import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { Keyboard, ScrollView, StyleSheet, View } from 'react-native';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, ChevronUp, CircleUserRound, Eye, LayoutList, Link2, Plus, RefreshCw, UserPlus, UsersRound } from 'lucide-react-native';
 import { resolveRemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { openManualChatInvite } from '@/chat/chatInviteIntent';
+import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
@@ -21,6 +23,7 @@ import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/dev
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useWallpaper } from '@/theme/wallpaper';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
 import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
@@ -28,6 +31,13 @@ import { OFFLINE_AVATAR_OPACITY } from './BotGroupList';
 import { botGroupMemberLinks } from './botGroupRemote';
 import { botGroupRoute } from './botGroupNavigation';
 import { COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
+import {
+  isBotGroupRowActive,
+  isTeammateRowActive,
+  resolveSidebarActiveFill,
+  teammateConversationSessionId,
+  useHomeActiveSelection,
+} from './HomeActiveSelectionContext';
 import { homeListStyles, SESSION_ROW_LONG_PRESS_MS } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionItem, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
 import { HomeTeammatesStripActiveTasks, type MobileStripPartnerTaskEntry } from './HomeTeammateTasks';
@@ -112,6 +122,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
+  const activeSelection = useHomeActiveSelection();
   const styles = useThemedStyles(makeStyles);
   const list = useThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();
@@ -162,9 +173,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   );
   const [stripTasksState, setStripTasksState] = useState<{ owner: string; expanded: boolean }>({
     owner: '',
-    expanded: true,
+    expanded: false,
   });
-  const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : true;
+  const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : false;
   const [collapsedTasksState, setCollapsedTasksState] = useState<{ owner: string; expanded: boolean }>({
     owner: '',
     expanded: false,
@@ -258,7 +269,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const groupCreateTargets = useStableValue(roster.groupTargets.filter(groups.isOnline), sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
   const { user } = useAuth();
+  const chatClient = useChatClient();
   const canInvite = !!user;
+  const canRecoverGroups = canInvite && chatClient.enabled;
   const showCreate = (canCreate || canInvite) && !search;
   const creator = useTeammateCreateController({ targets: createTargets, groupTargets: groupCreateTargets,
     preferredDeviceId: navigation.lastTeammate?.deviceId,
@@ -276,7 +289,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
+  const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
+  const openHiddenGroups = useCallback(() => {
+    setHiddenGroupsOwner(owner);
+  }, [owner]);
+  const closeHiddenGroups = useCallback(() => {
+    setHiddenGroupsOwner(null);
+  }, []);
   const pendingOptionsAction = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    closeHiddenGroups();
+    pendingOptionsAction.current = null;
+  }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
     setOptionsOpen(true);
@@ -375,6 +400,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         }],
       });
     }
+    if (canRecoverGroups) {
+      sections.push({
+        id: 'hiddenGroups',
+        items: [{
+          id: 'hiddenGroups',
+          title: t('groupChat.hiddenGroups.title'),
+          sfSymbol: 'eye',
+          icon: Eye,
+          testID: 'home.teammatesOptions.hiddenGroups',
+          onPress: () => runAfterOptionsClose(openHiddenGroups),
+        }],
+      });
+    }
     if (error) {
       sections.push({
         id: 'retry',
@@ -394,6 +432,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [
     botTargets,
     canInvite,
+    canRecoverGroups,
     creator.botLabel,
     creator.groupLabel,
     creator.startBot,
@@ -403,6 +442,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     groupTargetsList,
     onChangeShowCollapsedAvatars,
     onChangeViewMode,
+    openHiddenGroups,
     retry,
     retrying,
     runAfterOptionsClose,
@@ -477,7 +517,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         });
       }
     }
-    next.sort((a, b) => b.item.activityAtMs - a.item.activityAtMs);
+    next.sort((a, b) => comparePartnerActiveTasks(a.item, b.item));
     return next;
   }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
   const renderStripActiveTasks = (isCollapsedSection: boolean) =>
@@ -493,7 +533,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
               }))
             : setStripTasksState((prev) => ({
                 owner,
-                expanded: !(prev.owner === owner ? prev.expanded : true),
+                expanded: !(prev.owner === owner ? prev.expanded : false),
               }))
         ))}
         onOpenTask={onOpenTask}
@@ -544,6 +584,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
+            selected={!activeSelection.highlightSidebarSelection ? undefined : entry.kind === 'group'
+              ? isBotGroupRowActive(activeSelection, { groupId: entry.row.item.ref.id, deviceId: entry.row.host.deviceId })
+              : isTeammateRowActive(activeSelection, {
+                  botId: entry.row.item.ref.id,
+                  deviceId: entry.row.host.deviceId,
+                  conversationSessionId: teammateConversationSessionId(entry.row),
+                })}
             online={entry.kind === 'group' ? groups.isOnline(entry.row.host) : roster.isOnline(entry.row.host)}
             connected={entry.kind === 'bot' ? (roster.connectionState ? roster.connectionState(entry.row.host) : roster.isOnline(entry.row.host)) : null}
             quiet={entry.kind === 'bot' && quietPresence(entry.row)}
@@ -578,7 +625,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
         </HomeReadingRow> : null}
       </DisclosureItem>}
-    {canInvite && !collapsed && !search && <HiddenChatGroups key={owner} refresh={groups.refresh} />}
     {showFooter ? <View style={styles.footer} /> : null}
   </DisclosureItem> : null;
   return (
@@ -596,6 +642,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           />
         )}
       </MountOnFirstOpen>
+      <HiddenChatGroupsSheet visible={hiddenGroupsOpen} onClose={closeHiddenGroups} refresh={groups.refresh} />
       {creator.sheets}
     </>
   );
@@ -670,24 +717,24 @@ function useAttentionSummary(
 }
 
 interface StripCellProps {
-  entry: TeammateListEntry; online: boolean; connected: boolean | null; quiet: boolean;
+  entry: TeammateListEntry; selected?: boolean; online: boolean; connected: boolean | null; quiet: boolean;
   taskSummary?: MobileTeammateTasksSummary;
   onPress(): void;
 }
 
-function StripCell({ entry, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
+function StripCell({ entry, selected, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
   const { i18n } = useTranslation();
   const currentPress = useRef(onPress);
   useLayoutEffect(() => { currentPress.current = onPress; }, [onPress]);
   const press = useCallback(() => currentPress.current(), []);
-  if (entry.kind === 'group') return <GroupStripCell entry={entry} online={online} connected={connected} quiet={quiet} taskSummary={taskSummary} onPress={press} />;
+  if (entry.kind === 'group') return <GroupStripCell entry={entry} selected={selected} online={online} connected={connected} quiet={quiet} taskSummary={taskSummary} onPress={press} />;
   const { row } = entry;
   const { display } = row.item;
-  return <BotStripCell deviceId={row.host.deviceId} botId={row.item.ref.id}
+  return <BotStripCell deviceId={row.host.deviceId} botId={row.item.ref.id} selected={selected}
     title={resolveRemoteText(display.title, i18n.language)} lastReplyAt={display.lastReplyAt}
     avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
     avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
-    sessionId={entry.row.item.links.flatMap(link => link.rel === 'conversation' && link.target.kind === 'session' ? [link.target.sessionId] : [])[0]} activityPhase={display.teammateActivity?.phase}
+    sessionId={teammateConversationSessionId(entry.row)} activityPhase={display.teammateActivity?.phase}
     failed={display.status?.tone === 'warning' || display.status?.tone === 'critical'}
     connected={connected} quiet={quiet} working={online && !!display.generation}
     taskSummary={taskSummary}
@@ -695,9 +742,9 @@ function StripCell({ entry, online, connected, quiet, taskSummary, onPress }: St
 }
 
 const StripAvatar = memo(RemoteCompanionAvatar);
-const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastReplyAt,
+const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, lastReplyAt,
   avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, sessionId, activityPhase, failed, taskSummary }: {
-  deviceId: string; botId: string; title: string; lastReplyAt?: number;
+  deviceId: string; botId: string; selected?: boolean; title: string; lastReplyAt?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
   connected: boolean | null; quiet: boolean; working: boolean;
@@ -705,6 +752,9 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   onPress(): void;
 }) {
   const { t } = useTranslation();
+  const { colors, mode } = useTheme();
+  const wallpaper = useWallpaper();
+  const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
   const readUnread = useCallback(() => isRemoteResourceUnread(user?.id ?? '', deviceId, botId, lastReplyAt),
@@ -718,22 +768,25 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const dimmed = connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false }}
+  return <HomeReadingRow accessibilityRole="button" disabled={false} accessibilityState={{ disabled: false, ...(selected === undefined ? {} : { selected }) }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
-    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
+    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.bot.${deviceId}.${botId}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         <StripAvatar avatar={avatar} deviceId={deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />
       </View>
-      <TeammateStatusDot status={status} />
+      <TeammateStatusDot status={status} cutoutColor={activeFill} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
   </HomeReadingRow>;
 });
 
-function GroupStripCell({ entry, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
+function GroupStripCell({ entry, selected, online, connected, quiet, taskSummary, onPress }: StripCellProps) {
   const { t, i18n } = useTranslation();
+  const { colors, mode } = useTheme();
+  const wallpaper = useWallpaper();
+  const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
   const identityFor = useBotGroupIdentities(entry.row.host.deviceId);
@@ -755,9 +808,9 @@ function GroupStripCell({ entry, online, connected, quiet, taskSummary, onPress 
   const status = group ? mergeTeammateTaskStatus(baseStatus, taskSummary, 'group') : baseStatus;
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
-  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online }}
+  return <HomeReadingRow accessibilityRole="button" disabled={group && !online} accessibilityState={{ disabled: group && !online, ...(selected === undefined ? {} : { selected }) }}
     accessibilityLabel={[title, offline, status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', mentioned ? t('groupChat.thread.mentioned') : '', unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
-    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
+    onPress={onPress} rowStyle={styles.cell} style={({ pressed }) => [selected && { backgroundColor: activeFill }, pressed && mobileInteractionStyles.pressed]}
     testID={`home.teammatesStrip.${group ? 'group' : 'bot'}.${row.host.deviceId}.${row.item.ref.id}`}>
     <View style={styles.cellAvatar}>
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
@@ -767,7 +820,7 @@ function GroupStripCell({ entry, online, connected, quiet, taskSummary, onPress 
               identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)))} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}
       </View>
-      <TeammateStatusDot status={status} group={group} mentioned={mentioned} />
+      <TeammateStatusDot status={status} group={group} mentioned={mentioned} cutoutColor={activeFill} />
     </View>
     <Text style={styles.cellName} numberOfLines={1}>{title}</Text>
   </HomeReadingRow>;

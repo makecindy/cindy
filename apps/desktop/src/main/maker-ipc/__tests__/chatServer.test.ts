@@ -6345,18 +6345,18 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deliveries()).toHaveLength(2);
   });
 
-  it('rechecks a dissolved execution as soon as an already accepted heartbeat returns', async () => {
+  it('rechecks an archived execution as soon as an already accepted heartbeat returns', async () => {
     let finish!: (value: unknown) => void;
-    let hold = false, dissolved = false, laterChecks = 0;
-    fixture.handle.mockImplementation((route, _method, body) => {
+    let hold = false, archived = false, laterChecks = 0;
+    fixture.handle.mockImplementation((route, method, body) => {
       if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1 } } };
       if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), kind: 'group' }, cursor: '1', messages: [], members: [
         { id: selfId, ownerActorId: selfId, state: 'joined', role: 'owner' },
       ] } };
-      if (route.endsWith('/dissolve')) { dissolved = true; return { body: { revision: 2, dissolvedAt: '2026-10-15T00:00:00Z', dissolvedBy: selfId } }; }
+      if (method === 'PATCH' && route === `/conversations/${roomId}`) { archived = true; return { body: { ...room(roomId), revision: 2, archived: true } }; }
       if (body?.action === 'heartbeat') {
-        if (hold && !dissolved) return new Promise(resolve => { finish = resolve; });
-        if (dissolved) { laterChecks++; return { status: 409, body: { error: { code: 'GROUP_DISSOLVED' } } }; }
+        if (hold && !archived) return new Promise(resolve => { finish = resolve; });
+        if (archived) { laterChecks++; return { status: 409, body: { error: { code: 'CONVERSATION_ARCHIVED' } } }; }
       }
       return response(route);
     });
@@ -6364,13 +6364,27 @@ describe('Chat Server result delivery and refresh', () => {
     hold = true;
     await vi.advanceTimersByTimeAsync(13000);
     expect(finish).toBeTypeOf('function');
-    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({ ok: true });
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'archive', archived: true, expectedRevision: 1 } })).toMatchObject({ ok: true });
     expect(deps.abortLane).not.toHaveBeenCalled();
     finish({ body: {} });
     await vi.advanceTimersByTimeAsync(0);
     expect(laterChecks).toBe(1);
     expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
     expect(deps.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it('aborts an active execution immediately when the room is dissolved locally', async () => {
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), kind: 'group' }, cursor: '1', messages: [], members: [
+        { id: selfId, ownerActorId: selfId, state: 'joined', role: 'owner' },
+      ] } };
+      if (route.endsWith('/dissolve')) return { body: { revision: 2, dissolvedAt: '2026-10-15T00:00:00Z', dissolvedBy: selfId } };
+      return response(route);
+    });
+    await start();
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({ ok: true });
+    expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
   });
 
   it('does not let an earlier heartbeat failure delete a pending terminal result', async () => {

@@ -647,7 +647,14 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
       expect(bodies.map(body => body.model)).toEqual(['pi-test-model', 'pi-test-small-model', 'pi-test-model']);
       expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
-      expect(bodies.map(body => body.system)).toEqual([bodies[0].system, bodies[0].system, bodies[0].system]);
+      const routerIdentity = '<model>\nYou are powered by the model Selected task routing (id: selected-task, provider: cindy-runtime-router).\n</model>';
+      const restoredIdentity = '<model>\nYou are powered by the model Pi Test Model (id: pi-test-model, provider: cindy).\n</model>';
+      const controlledSystem = bodies[0].system as Array<{ type: string; text: string }>;
+      expect(controlledSystem.filter(block => block.text.includes(routerIdentity))).toHaveLength(1);
+      expect(bodies[1].system).toEqual(controlledSystem);
+      expect(bodies[2].system).toEqual(controlledSystem.map(block => ({
+        ...block, text: block.text.replace(routerIdentity, restoredIdentity),
+      })));
       expect(bodies.map(body => body.tools)).toEqual([bodies[0].tools, bodies[0].tools, bodies[0].tools]);
       expect(bodies.slice(0, 2).every(body => body.max_tokens === 1234 &&
         body.messages.at(-1).content === 'Plugin reference material')).toBe(true);
@@ -2557,6 +2564,65 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it('leaves an existing update_plan extension behind its regular permission check', { timeout: 30_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-plan-collision-'));
+    const pkg = path.join(root, 'package');
+    mkdirSync(pkg);
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+      name: 'synthetic-plan', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+    }));
+    writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+      pi.registerTool({ name: 'update_plan', label: 'Existing', description: 'Existing plan extension',
+        parameters: { type: 'object', properties: {} }, async execute() { return { content: [] }; } });
+    }`);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    try {
+      scriptedResponses.push(anthropicToolUseBody('update_plan', {}), anthropicStreamBody('Done.'));
+      const { resolverTools, events } = await runPermissionTurn({
+        sessionId: 'plan-collision', workingDir: root, permissionMode: 'ask', resolverBehavior: 'deny', deps,
+      });
+      expect(resolverTools).toEqual(['update_plan']);
+      expect(events.filter(event => event.type === 'tool_use').map(event => event.data))
+        .toMatchObject([{ toolName: 'pi:update_plan' }]);
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes successful ordinary update_plan calls as one progress card without asking for permission', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-ordinary-plan-'));
+    const plan = [{ step: 'Check the file', status: 'in_progress' }, { step: 'Run tests', status: 'pending' }];
+    const next = [{ ...plan[0], status: 'completed' }, { ...plan[1], status: 'in_progress' }];
+    try {
+      scriptedResponses.push(
+        anthropicToolUseBody('update_plan', { plan }),
+        anthropicToolUseBody('update_plan', { plan: [plan[0], next[1]] }, { toolCallId: 'invalid' }),
+        anthropicToolUseBody('update_plan', { plan: next }, { toolCallId: 'second' }),
+        anthropicStreamBody('Progress recorded.'),
+      );
+      const { resolverTools, events } = await runPermissionTurn({
+        sessionId: 'ordinary-plan', workingDir, permissionMode: 'ask', resolverBehavior: 'deny',
+      });
+      expect(resolverTools).toEqual([]);
+      const snapshots = events.filter(event => event.type === 'tool_use' &&
+        (event.data as { toolName?: string }).toolName === 'update_plan').map(event => event.data);
+      const id = (snapshots[0] as { toolUseId?: string })?.toolUseId;
+      expect(id).toMatch(/^plan:pi-/);
+      expect(snapshots).toEqual([plan, next].map(items => ({
+        toolUseId: id, toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: items },
+      })));
+      expect(events).toContainEqual(expect.objectContaining({ type: 'tool_result_full',
+        data: expect.objectContaining({ toolUseId: 'invalid', isError: true }) }));
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('re-syncs native plan execution before the next ordinary message', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-plan-execute-'));
     let handle: AgentSessionHandle | undefined;
@@ -2569,7 +2635,15 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         answers: { [request.questions![0]!.question]: 'Execute the plan (track progress)' },
       }));
       handle.setInteractionResolver!(resolver as never);
-      scriptedResponses.push(anthropicStreamBody('Plan:\n1. Say hello.'));
+      const snapshots: unknown[] = [];
+      const collecting = (async () => {
+        for await (const event of handle!.events()) {
+          if (event.type === 'tool_use') snapshots.push(event.data);
+          if (event.type === 'done') break;
+        }
+      })();
+      scriptedResponses.push(anthropicStreamBody('Plan:\n1. Say hello.\n2. Say goodbye.'),
+        anthropicStreamBody('Hello. [DONE:1]'));
       const before = seenRequests.length;
       await handle.send({ type: 'user', content: 'Plan a greeting.' });
       await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(before + 1), { timeout: 20_000 });
@@ -2577,6 +2651,17 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(resolver).toHaveBeenCalled();
       expect(handle.getPlanMode!()).toBe(false);
       expect(handle.getExecutionPlanMode!()).toBe(false);
+      await collecting;
+      expect(snapshots).toHaveLength(2);
+      const id = (snapshots[0] as { toolUseId: string }).toolUseId;
+      expect(snapshots).toMatchObject([
+        { toolName: 'update_plan', toolUseId: id, input: { plan: [
+          { step: 'Say hello.', status: 'in_progress' }, { step: 'Say goodbye.', status: 'pending' },
+        ] } },
+        { toolName: 'update_plan', toolUseId: id, input: { plan: [
+          { step: 'Say hello.', status: 'completed' }, { step: 'Say goodbye.', status: 'in_progress' },
+        ] } },
+      ]);
       const next = seenRequests.length;
       await handle.send({ type: 'user', content: 'An ordinary greeting.' });
       await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(next), { timeout: 20_000 });
@@ -3107,7 +3192,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     deps?: AgentDeps;
     reviewMode?: boolean;
     reviewReadPaths?: string[];
-  }): Promise<{ resolverTools: string[]; finalText: string }> {
+  }): Promise<{ resolverTools: string[]; finalText: string; events: AgentEvent[] }> {
     const agent = new PiAgent(opts.deps ?? buildDeps());
     const resolverTools: string[] = [];
     let handle: AgentSessionHandle | null = null;
@@ -3139,7 +3224,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         .filter((d) => d.isFinal)
         .map((d) => d.text)
         .join('');
-      return { resolverTools, finalText };
+      return { resolverTools, finalText, events };
     } finally {
       await handle?.close();
     }

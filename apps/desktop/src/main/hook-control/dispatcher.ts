@@ -60,6 +60,7 @@ import {
 } from '@cindy/im';
 import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
+import { isSessionRunningError } from '../maker-ipc/compactDispatchReceiptCore.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
@@ -154,6 +155,7 @@ export interface HookRunRequest {
   title: string | null;
   prompt: string;
   attachments?: TaskAttachment[];
+  attachmentPreparationKey?: object;
   contextImages?: Array<{
     absPath: string;
     originalName: string;
@@ -298,6 +300,20 @@ export interface HookDispatcher {
 }
 
 export const HOOK_ROUTE_UNAVAILABLE_PREFIX = 'hook session route unavailable:';
+
+export const HOOK_SESSION_BUSY_BEFORE_DISPATCH = 'session-busy-before-dispatch';
+
+export const MAX_SESSION_BUSY_DEFERRALS = 30;
+
+export function sessionBusyBeforeDispatchOutcome(durationMs: number): HookRunOutcome {
+  return {
+    status: 'error',
+    finalText: '',
+    errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+    errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH,
+    durationMs,
+  };
+}
 
 const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
   ['orca_worker_archived_mid_turn', 'orca_worker_archived_mid_turn'],
@@ -448,6 +464,7 @@ interface PendingTask {
     baseDir: string;
     handle: PendingWorktreeHandle;
   };
+  sessionBusyDeferrals?: number;
 }
 
 interface PendingTurnEnd {
@@ -1732,6 +1749,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     let runnerThrew = false;
     let sessionPersisted = !task.run.isNew;
     let cancelledBeforeRun = false;
+    let providerAccepted = false;
     if (task.pendingWorktree) {
       const { baseDir, handle } = task.pendingWorktree;
       handle.rebindSignal(runningEntry.cancelAbort.signal);
@@ -1809,6 +1827,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       try {
         outcome = await runner.run({
           ...task.run,
+          ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
@@ -1848,25 +1867,24 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(notices ? { onQuestion: notices.open } : {}),
           onInteraction,
           onInteractionCancel,
-          ...(task.commitContextCursor
-            ? {
-                onProviderAccepted: async () => {
-                  if (pendingGroupAdmission?.cancelled) return;
-                  if (pendingGroupAdmission) pendingGroupAdmission.accepted = true;
-                  await commitTaskContextCursor(task);
-                },
-              }
-            : {}),
+          onProviderAccepted: async () => {
+            providerAccepted = true;
+            if (!task.commitContextCursor || pendingGroupAdmission?.cancelled) return;
+            if (pendingGroupAdmission) pendingGroupAdmission.accepted = true;
+            await commitTaskContextCursor(task);
+          },
           isDirAuthorized: (dir) => dirStillAllowed(task.connectionId, dir, task.run.sessionId),
         });
       } catch (err) {
         runnerThrew = true;
-        outcome = {
-          status: 'error',
-          finalText: '',
-          errorMessage: err instanceof Error ? err.message : String(err),
-          durationMs: 0,
-        };
+        outcome = isSessionRunningError(err)
+          ? sessionBusyBeforeDispatchOutcome(0)
+          : {
+              status: 'error',
+              finalText: '',
+              errorMessage: err instanceof Error ? err.message : String(err),
+              durationMs: 0,
+            };
       }
     }
     runningByRequest.delete(requestKey);
@@ -1876,6 +1894,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       cancelRequested.delete(requestKey);
       running.delete(sessionId);
       return;
+    }
+    if (
+      outcome.errorReason === HOOK_SESSION_BUSY_BEFORE_DISPATCH &&
+      !providerAccepted &&
+      !task.run.isNew &&
+      !cancelRequested.has(requestKey) &&
+      (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
+    ) {
+      turnCarrier?.close();
+      waitForIdleSession(task);
+      return;
+    }
+    if (outcome.errorReason === HOOK_SESSION_BUSY_BEFORE_DISPATCH) {
+      log.warn(
+        `hook task ${task.requestId} gave up waiting for session ${sessionId}: still busy after ${task.sessionBusyDeferrals ?? 0} attempts`,
+      );
     }
     const wasCancelled = cancelRequested.delete(requestKey);
     let closedByArchiveOrDelete = false;
@@ -2036,8 +2070,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       } else {
         awaitingPersist.delete(sessionId);
       }
-      running.add(sessionId);
-      startExecution(next);
+      if (runner.isBusy(sessionId)) {
+        queues.set(sessionId, [next, ...(queues.get(sessionId) ?? [])]);
+        scheduleDrainPoll(sessionId);
+      } else {
+        running.add(sessionId);
+        startExecution(next);
+      }
     } else {
       if (
         task.run.isNew &&
@@ -2064,10 +2103,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   function startExecution(task: PendingTask): void {
-    ackReactions.onStarted(ackTaskOf(task), sendFns.get(task.connectionId) ?? OFFLINE_SEND);
+    if (!task.sessionBusyDeferrals) {
+      ackReactions.onStarted(ackTaskOf(task), sendFns.get(task.connectionId) ?? OFFLINE_SEND);
+    }
     const promise = execute(task);
     executing.add(promise);
     void promise.finally(() => executing.delete(promise));
+  }
+
+  function waitForIdleSession(task: PendingTask): void {
+    const sessionId = task.run.sessionId;
+    task.sessionBusyDeferrals = (task.sessionBusyDeferrals ?? 0) + 1;
+    running.delete(sessionId);
+    queues.set(sessionId, [task, ...(queues.get(sessionId) ?? [])]);
+    scheduleDrainPoll(sessionId);
+    log.info(
+      `hook task ${task.requestId} waits for busy session ${sessionId} (attempt ${task.sessionBusyDeferrals}/${MAX_SESSION_BUSY_DEFERRALS})`,
+    );
   }
 
   async function commitTaskContextCursor(

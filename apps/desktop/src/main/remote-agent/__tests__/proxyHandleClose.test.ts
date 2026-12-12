@@ -4,14 +4,15 @@ import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
 import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
-import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink } from '../controller/proxyHandle';
+import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink, type SharedReconnectSendEvidence } from '../controller/proxyHandle';
 import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 
-function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error) {
+function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error,
+  sharedReconnectSendEvidence?: () => SharedReconnectSendEvidence) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
   const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
@@ -39,7 +40,7 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
   const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
     started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
-    recordApproval() {}, newId: randomUUID, dispose,
+    recordApproval() {}, newId: randomUUID, dispose, sharedReconnectSendEvidence,
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const session = new Session({ id: randomUUID(), agentKind, workDir: os.tmpdir(),
@@ -622,6 +623,93 @@ describe('remote stream close settles the product turn', () => {
       ]);
     } finally { await f.session.close(); }
   });
+});
+
+describe('live shared Claude subscription refusal', () => {
+  const paused = { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts' };
+  const removed = { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+    message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected' };
+  const frame = (failure = paused) => ({ t: 'event', event: { type: 'error', source: 'claude-code',
+    data: { ...failure, isTerminal: true } } });
+  const beginSend = async (f: ReturnType<typeof fixture>) => {
+    const written = Promise.withResolvers<string>();
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      written.resolve((args[0] as { callId: string }).callId);
+      return {};
+    });
+    const result = f.controller.handle.send({ type: 'user', content: 'once' }).catch(error => error);
+    return { callId: await written.promise, result };
+  };
+
+  it.each(['text', 'error'] as const)('delivers background %s without settling the foreground refusal', async type => {
+    const login = { code: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+      message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' };
+    const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+    const f = fixture('claude-code', undefined, () => evidence);
+    try {
+      const pending = await beginSend(f);
+      const foreground = frame(login);
+      const background = { type, source: 'claude-code', turnScope: 'background',
+        data: type === 'text' ? { text: 'background progress' } : { ...foreground.event.data, isTerminal: true } };
+      f.deliver(foreground);
+      f.deliver({ t: 'event', event: background });
+      f.deliver(foreground);
+      f.deliver({ t: 'result', callId: pending.callId, ok: false, error: login });
+      await pending.result;
+      await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining(background)));
+      expect(evidence.liveQuotaRejection).toMatchObject({ callId: pending.callId });
+      expect(f.seen.filter(event => event.type === 'error' && event.turnScope !== 'background')).toEqual([]);
+    } finally { await f.session.close(); }
+  });
+
+  it.each(['same-batch', 'lost-result', 'provider-start', 'stop', 'late-other-error', 'new-send'] as const)(
+    'tracks pre-dispatch refusal with %s', async scenario => {
+      const attempts: SharedReconnectSendEvidence[] = [];
+      const f = fixture('claude-code', undefined, () => {
+        const evidence: SharedReconnectSendEvidence = { handedToTransport: false, captureLiveQuota: 'initial' };
+        attempts.push(evidence);
+        return evidence;
+      });
+      try {
+        const first = await beginSend(f);
+        const current = scenario === 'new-send' ? await beginSend(f) : first;
+        if (scenario === 'new-send') {
+          f.deliver({ t: 'result', callId: first.callId, ok: false, error: paused });
+          await first.result;
+        }
+        if (scenario === 'stop') {
+          await f.controller.handle.abort();
+          f.deliver({ t: 'event', event: { type: 'done', data: { silentStop: true }, source: 'claude-code' } });
+        }
+        if (scenario === 'provider-start' || scenario === 'new-send') {
+          f.deliver({ t: 'event', event: { type: 'status', source: 'claude-code',
+            data: { isRunning: true, providerInitiatedTurn: true } } });
+        }
+        const frames = [frame(), frame()];
+        const settlement = scenario === 'lost-result' ? { t: 'closed', reason: 'unreachable',
+          error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'transport lost the result' } }
+          : { t: 'result', callId: current.callId, ok: false, error: scenario === 'late-other-error' ? removed : paused };
+        f.client.onData(Buffer.from([...frames, settlement].map(value => JSON.stringify(value) + '\n').join('')), false);
+        await current.result;
+        expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send'))
+          .toHaveLength(scenario === 'new-send' ? 2 : 1);
+        if (scenario === 'same-batch') {
+          expect(attempts[0].liveQuotaRejection).toMatchObject({ callId: first.callId });
+          expect(f.seen.filter(event => event.type === 'error')).toEqual([]);
+        } else {
+          expect(attempts.every(evidence => !evidence.liveQuotaRejection)).toBe(true);
+          if (scenario === 'lost-result') {
+            expect(attempts[0].failure?.kind).toBe('unconfirmed');
+            await vi.waitFor(() => expect(f.seen).toContainEqual(expect.objectContaining({
+              type: 'error', data: expect.objectContaining({ message: paused.message }),
+            })));
+          }
+        }
+      } finally { await f.session.close(); }
+    },
+  );
 });
 
 it('resends extraDirs after an unconfirmed write finishes behind its rollback', async () => {

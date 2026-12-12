@@ -201,6 +201,7 @@ export interface OrcaRemoteWorkerOpenRequest {
   permissionMode: OrcaRemoteWorkerPermissionMode;
   workingDir?: string;
   title: string;
+  hidden?: boolean;
   lead: {
     leadSessionId: string;
     leadTitle: string;
@@ -311,6 +312,9 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   if (raw.useCompanionModelDefaults !== undefined && typeof raw.useCompanionModelDefaults !== 'boolean') {
     throw new Error('[INVALID_PARAMS] useCompanionModelDefaults must be boolean');
   }
+  if (raw.hidden !== undefined && typeof raw.hidden !== 'boolean') {
+    throw new Error('[INVALID_PARAMS] hidden must be boolean');
+  }
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
@@ -325,6 +329,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     permissionMode: permissionMode as OrcaRemoteWorkerPermissionMode,
     ...(workingDir ? { workingDir } : {}),
     title: requiredString(raw.title, 'title'),
+    ...(raw.hidden === true ? { hidden: true } : {}),
     lead: {
       leadSessionId,
       leadTitle: optString(raw.lead.leadTitle) ?? '',

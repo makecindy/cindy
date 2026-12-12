@@ -49,8 +49,9 @@ export interface SessionTaskChrome {
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
-  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; focusClientId?: string; taskListEntry?: string }>();
+  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; resourceKind?: string; focusClientId?: string; taskListEntry?: string }>();
   const sessionId = readRouteParam(params.sessionId) ?? '';
+  const currentBotId = readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined;
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = useRemoteSessionLinkTarget(sessionId);
   const explicitlyLinked = useRemoteSessionDetail(linkedDeviceId ?? '', sessionId);
@@ -246,6 +247,8 @@ export function SessionTaskLayout({ children }: {
       column={
         <SessionListDrawer
           currentSessionId={sessionId}
+          currentDeviceId={deviceId || undefined}
+          currentBotId={currentBotId}
           newSessionActionRef={newSessionActionRef}
           sessionRemovalBridgeRef={sessionRemovalBridgeRef}
           newSessionInSystemBar={Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}

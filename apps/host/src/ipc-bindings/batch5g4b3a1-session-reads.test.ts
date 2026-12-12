@@ -222,7 +222,7 @@ test('a cold client gets full session details, references and the base summary i
   assert.deepEqual(await errorCode(await h.post(references, Array.from({ length: 201 }, (_, i) => `s${i}`))), [400, 'INVALID_PARAMS']);
   assert.deepEqual(await errorCode(await h.post(getMany, [' '])), [400, 'INVALID_PARAMS']);
   assert.equal(findHostIpcEntry(SESSION_DELETE_STATUS_CHANNEL), undefined);
-  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local'], ['local']]);
+  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local'], ['local'], ['local']]);
 });
 
 test('a local client reads only interruptions that were waiting for an answer', { timeout: 60_000 }, async t => {

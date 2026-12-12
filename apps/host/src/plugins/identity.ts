@@ -2,11 +2,13 @@ import { GhostManager } from '../../../desktop/src/main/cindy-brain/GhostManager
 import { loadGhostFirstPartyFactsLoader } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker, isTrustedPublicMarketPackage } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
 import { loadConnectionAudienceResolver } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
+import { createDebugIdentityConfirmationStore, DEBUG_IDENTITY_CONFIRMATIONS_FILE } from '../../../desktop/src/main/cindy-brain/debugIdentityConfirmations.js';
 import { PluginMarketLedger, type PluginMarketAuthorizationTarget } from '../../../desktop/src/main/plugin-market/ledger.js';
+import { assertMemberMayRemoveMarketPlugin } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { createOrganizationPrefixStore } from '../../../desktop/src/main/plugin-market/organizationPrefixStore.js';
 import { installedMarketManifestIdentity, verifyInstalledMarketManifest } from '../../../desktop/src/main/plugin-market/installedManifestIdentity.js';
 import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
-import { deliveryNamespaceFields, installedGhostPhysicalRelId, isValidPluginInstallRelId, parsePluginInstanceId, pluginInstallStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { deliveryNamespaceFields, installedGhostPhysicalRelId, installedGhostStoragePart, isValidPluginInstallRelId, parsePluginInstanceId, pluginInstallStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { GHOST_INSTALL_MANIFEST_MAX_BYTES, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { User as AuthUser } from '../../../desktop/src/shared/authUser.js';
 import type { GhostFirstPartyFactsPurpose } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyFacts.js';
@@ -61,8 +63,16 @@ export function createHostPluginIdentity(options: {
   };
   const firstParty = firstPartyLoader({ findGhost, findInstance: id => manager.findInstalledInstance(id),
     readMarketInstallation: record => ledger.installationForAuthorization(record) });
+  const debugConfirmations = createDebugIdentityConfirmationStore(() => {
+    assertCurrent(); return root('plugin-identity', DEBUG_IDENTITY_CONFIRMATIONS_FILE);
+  });
   const audience = loadConnectionAudienceResolver({ ...common,
     readMarketInstallation: id => ledger.lookupInstallationForOidc(target(id)),
+    readInstallApproval: id => findGhost(id)?.approval,
+    readDebugIdentityConfirmation: id => {
+      const ghost = findGhost(id);
+      return ghost ? debugConfirmations.read(installedGhostStoragePart(ghost)) : null;
+    },
     readInstalledManifestIdentity: id => {
       const ghost = findGhost(id); if (!ghost) return null;
       const snapshot = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
@@ -74,9 +84,9 @@ export function createHostPluginIdentity(options: {
     return { membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null };
   };
   return {
-    loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose) {
+    loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose, overrides?: Parameters<typeof firstParty.load>[3]) {
       assertCurrent();
-      return firstParty.load(id, purpose, membership());
+      return firstParty.load(id, purpose, membership(), overrides);
     },
     isVerifiedPublicMarket(id: string) {
       assertCurrent();
@@ -99,6 +109,7 @@ export function createHostPluginIdentity(options: {
       const ownerLedger = ledger.bind(root('plugin-market', 'ledger.v1.json'));
       const record = ownerLedger.installationForLocalUninstall({ ghostId: ghost.manifest.id, version: ghost.manifest.version, ...deliveryNamespaceFields(ghost) });
       if (!record) return;
+      assertMemberMayRemoveMarketPlugin(record);
       const manifest = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
       if (!manifest.ok || manifest.snapshot.manifest.id !== record.ghostId ||
           manifest.snapshot.manifest.version !== record.version || !verifyInstalledMarketManifest(record, installedMarketManifestIdentity(manifest.snapshot),
@@ -106,27 +117,33 @@ export function createHostPluginIdentity(options: {
       return (check: () => void, remove: (commit: () => void) => Promise<void>) =>
         ownerLedger.removeWithInstallation(record, ownerId, check, remove);
     },
-    brokerAuthorized(id: string) {
+    brokerAuthorized(id: string, brokerSlug?: string) {
       assertCurrent();
       const user = options.getUser();
       return authorizeGhostTokenBroker(id, firstParty.load(id, 'runtime', {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
-      }));
+      }), brokerSlug);
     },
-    brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null) {
+    brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null, brokerSlug?: string) {
       assertCurrent();
       const user = options.getUser();
       const loader = firstPartyLoader({ findGhost: lookup, findInstance: lookup,
         readMarketInstallation: record => ledger.installationForAuthorizationReadOnly(record) });
       return authorizeGhostTokenBroker(id, loader.load(id, 'runtime', {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
-      }));
+      }), brokerSlug);
     },
     connectionAudience(id: string) {
       assertCurrent();
       const user = options.getUser();
       return user ? audience.resolve(id, { membershipId: user.id, membershipKind: user.membershipKind,
         orgId: user.orgId, orgSlug: user.orgSlug }) : null;
+    },
+    connectionAudienceRejection(id: string) {
+      assertCurrent();
+      const user = options.getUser();
+      return user ? audience.explain(id, { membershipId: user.id, membershipKind: user.membershipKind,
+        orgId: user.orgId, orgSlug: user.orgSlug }) : audience.explain(id, null);
     },
   };
 }

@@ -46,12 +46,15 @@ import type {
   MobileSessionReferenceContext,
 } from "@/session/sessionReferences";
 import {
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   DEVICE_LINK_MEDIA_FETCH_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
   formatRemoteError,
+  type CreateSessionAndEnqueueRequest,
+  type CreateSessionAndEnqueueResult,
 } from "@cindy/maker-shared/device-link-contract";
 import {
   providerPickerListArgs,
@@ -458,6 +461,7 @@ export interface MobileMakerTransport {
     cacheOnly?: boolean;
   }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
+  createSessionAndEnqueue?(request: CreateSessionAndEnqueueRequest): Promise<CreateSessionAndEnqueueResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   listAvailableAgents(): Promise<MobileAgentKind[]>;
   listPluginEngines(): Promise<MobilePluginEngine[]>;
@@ -481,7 +485,10 @@ export interface MobileMakerTransport {
   }): Promise<unknown>;
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
-  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
+  getModelGroupSwitchOffer(
+    sessionId: string,
+    options?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
+  ): Promise<unknown | null>;
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
   navigateSessionTree(
@@ -1197,6 +1204,14 @@ export function createMobileMakerTransport({
   return {
     listComposerPlugins,
     createSession: (opts) => call("maker:create-session", [opts]),
+    createSessionAndEnqueue: async (request) => {
+      const expanded = await expandPluginItem(request.firstMessage as unknown as QueuedRemoteMessage);
+      if (!isCurrent()) throw new Error('Message enqueue superseded');
+      return call<CreateSessionAndEnqueueResult>(CREATE_SESSION_AND_ENQUEUE_CHANNEL, [{
+        ...request,
+        firstMessage: expanded as unknown as Record<string, unknown>,
+      }]);
+    },
     getCapabilities: (agentKind) => fetchAgentCapabilities(deviceId, agentKind, () => {
       if (!isCurrent()) throw new Error("Capabilities read superseded");
       return call("maker:get-capabilities", [agentKind]);
@@ -1237,6 +1252,7 @@ export function createMobileMakerTransport({
       call<unknown | null>("model-groups:switch-offer", [{
         sessionId,
         ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+        ...(options?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
       }])
         .catch((error: unknown) => {
           if (isPluginCatalogUnsupportedError(error)) return null;
@@ -1566,8 +1582,11 @@ export function createMobileMakerTransport({
         ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
-      createFromTemplate: (input) =>
-        call("maker:schedule:create-from-template", [input]),
+      createFromTemplate: (input) => {
+        if (input.overrides?.preRunHook !== null) return call("maker:schedule:create-from-template", [input]);
+        const { preRunHook: _empty, ...overrides } = input.overrides;
+        return call("maker:schedule:create-from-template", [{ ...input, overrides }]);
+      },
       create: (input) => call("maker:schedule:create", [input]),
       update: (id, patch) => call("maker:schedule:update", [id, patch]),
       listRuns: (id, limit) => call("maker:schedule:list-runs", [id, limit]),

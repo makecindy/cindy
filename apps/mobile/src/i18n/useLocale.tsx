@@ -13,7 +13,13 @@ import { clearSessionListCollator } from '@cindy/maker-shared/session-list';
 
 import { setManualLocaleOverride } from './appLanguage';
 import { clearPresentationDateFormatters } from './dateFormatters';
-import { i18n, detectSystemLocale, type LocalePreference, type SupportedLocale } from './index';
+import {
+  i18n,
+  detectSystemLocale,
+  ensureLocaleResources,
+  type LocalePreference,
+  type SupportedLocale,
+} from './index';
 import {
   classicalReplyStyleContextOf,
   defaultClassicalReplyStyleFor,
@@ -42,6 +48,7 @@ function effectiveOf(pref: LocalePreference): SupportedLocale {
 
 function applyLocale(pref: LocalePreference): SupportedLocale {
   const effective = effectiveOf(pref);
+  ensureLocaleResources?.(effective);
   void i18n.changeLanguage(effective);
   setManualLocaleOverride(pref === 'system' ? null : pref);
   return effective;

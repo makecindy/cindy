@@ -995,6 +995,7 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
       return true;
     });
     const onStopSettledLate = vi.fn();
+    const onUninstallCanResume = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       spawnProcess: () => child as unknown as NodeWorkerProcess,
@@ -1002,14 +1003,16 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     });
     await broker.startResident(ghost);
 
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow('插件 Node 进程停止超时');
+    const stopping = expect(broker.stopAndWait('node-ghost', undefined, undefined, onUninstallCanResume)).rejects.toThrow('插件 Node 进程停止超时');
     await vi.advanceTimersByTimeAsync(3_000);
     await stopping;
+    expect(onUninstallCanResume).not.toHaveBeenCalled();
     if (stoppedAgain) broker.stop('node-ghost');
 
     child.emit('exit', 0);
     await vi.advanceTimersByTimeAsync(0);
     expect(onStopSettledLate).toHaveBeenCalledTimes(stoppedAgain ? 0 : 1);
+    expect(onUninstallCanResume).toHaveBeenCalledTimes(stoppedAgain ? 0 : 1);
     if (!stoppedAgain) expect(onStopSettledLate).toHaveBeenCalledWith('node-ghost');
   });
 
@@ -3036,22 +3039,24 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'],
     networkRequest?: GhostNodeRuntimeBrokerDeps['networkRequest'],
     onActivity?: GhostNodeRuntimeBrokerDeps['onActivity'],
+    prepareLocalHarnessProxy?: GhostNodeRuntimeBrokerDeps['prepareLocalHarnessProxy'],
   ) {
     const worker = new FakeControlProcess((message) => {
       if (message.id !== undefined && typeof message.method === 'string') {
         queueMicrotask(() => worker.send({ jsonrpc: '2.0', id: message.id, result: null }));
       }
     });
-    const spawned: Array<{ entryPath: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean }> = [];
+    const spawned: Array<{ entryPath: string; args: string[]; child: FakeRawChild; inheritEnv?: boolean; harnessProxy?: string }> = [];
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       hostToolRequest,
       networkRequest,
       onActivity,
+      prepareLocalHarnessProxy,
       spawnProcess: () => worker as unknown as NodeWorkerProcess,
-      spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv, harnessProxy) => {
         const child = spawnChild?.() ?? new FakeRawChild();
-        spawned.push({ entryPath, args, child, inheritEnv });
+        spawned.push({ entryPath, args, child, inheritEnv, harnessProxy });
         if (autoSpawnChild) queueMicrotask(() => child.emit('spawn'));
         return child as unknown as NodeWorkerProcess;
       },
@@ -3071,6 +3076,181 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
+  it.each([
+    ['harness-declared', 'node/engine.cjs', true],
+    ['non-harness', 'node/utility.cjs', false],
+  ] as const)('injects the ACP harness proxy bridge only for harness-declared worker children: %s', async (_label, entry, expectProxy) => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs', 'node/utility.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(async () => 'http://127.0.0.1:8080');
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'proxy-child', entry });
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'proxy-child', ok: true }));
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBe(expectProxy ? 'http://127.0.0.1:8080' : undefined);
+      expect(prepareLocalHarnessProxy).toHaveBeenCalledTimes(expectProxy ? 1 : 0);
+    } finally { broker.destroyAll(); }
+  });
+
+  it('does not fork a harness child when the plugin stops while the proxy is pending', async () => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(resolve => { ready = resolve; }));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'proxy-child', entry: 'node/engine.cjs' });
+      await vi.waitFor(() => expect(prepareLocalHarnessProxy).toHaveBeenCalledOnce());
+      await broker.stopAndWait('node-ghost');
+      ready('http://127.0.0.1:8080');
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'proxy-child', ok: false }));
+      expect(spawned).toHaveLength(0);
+    } finally { broker.destroyAll(); }
+  });
+
+  it('keeps child launches valid when node secret binding labels are localized', async () => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.node!.secretBindings = [{ key: 'token', label: 'Token', methods: ['read'] }];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(async () => 'http://127.0.0.1:8080');
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      ghost.manifest.node!.secretBindings![0].label = 'Token (localized)';
+      ghost.manifest.node!.secretBindings![0].hint = 'localized hint';
+      worker.emitControl({ type: 'spawn-child', reqId: 'localized-child', entry: 'node/engine.cjs' });
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'localized-child', ok: true }));
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBe('http://127.0.0.1:8080');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('bounds child proxy preparation and forks without the bridge on timeout', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(() => {}));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'slow-proxy', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'slow-proxy', ok: true });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBeUndefined();
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the parent worker alive while the child proxy is pending', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.idleTimeoutSeconds = 30;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(resolve => { ready = resolve; }));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(29_500);
+      worker.emitControl({ type: 'spawn-child', reqId: 'late-spawn', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(worker.killed).toBe(false);
+      ready('http://127.0.0.1:8080');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'late-spawn', ok: true });
+      expect(spawned).toHaveLength(1);
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not count stopped workers pending reservations against the replacement worker quota', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let usePendingProxy = true;
+    const prepareLocalHarnessProxy = vi.fn(() => usePendingProxy
+      ? new Promise<string>(() => {})
+      : Promise.resolve('http://127.0.0.1:8080'));
+    const workers: FakeControlProcess[] = [];
+    const spawned: FakeRawChild[] = [];
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      prepareLocalHarnessProxy,
+      spawnProcess: () => {
+        const worker = new FakeControlProcess((message) => {
+          if (message.id !== undefined && typeof message.method === 'string') {
+            queueMicrotask(() => worker.send({ jsonrpc: '2.0', id: message.id, result: null }));
+          }
+        });
+        workers.push(worker);
+        return worker as unknown as NodeWorkerProcess;
+      },
+      spawnChildProcess: () => {
+        const child = new FakeRawChild();
+        spawned.push(child);
+        queueMicrotask(() => child.emit('spawn'));
+        return child as unknown as NodeWorkerProcess;
+      },
+    });
+    try {
+      await broker.handleRequest('node-ghost', rpcRequest());
+      const firstWorker = workers[0];
+      for (const reqId of ['a', 'b', 'c', 'd']) {
+        firstWorker.emitControl({ type: 'spawn-child', reqId, entry: 'node/engine.cjs' });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(prepareLocalHarnessProxy).toHaveBeenCalledTimes(4);
+      await broker.stopAndWait('node-ghost');
+      usePendingProxy = false;
+      await broker.handleRequest('node-ghost', rpcRequest());
+      const secondWorker = workers[1];
+      secondWorker.emitControl({ type: 'spawn-child', reqId: 'fresh', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(secondWorker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'fresh', ok: true });
+      expect(spawned).toHaveLength(1);
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
   it.each([false, true])('routes autonomous Host tools through the shared gateway and fences install changes: %s', async stale => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };

@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -16,7 +16,11 @@ import { useProviderBorrow } from '@/hooks/useProviderBorrow';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
-import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
+import { useDevicesPluginEngines, usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
+import { getCachedDeviceProviders, subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { useProviderOAuthDeviceCode } from '@/hooks/useProviderOAuthDeviceCode';
 import { useModelAccessCreditUsageResult } from '@/hooks/useModelAccessCreditUsage';
 import { useClaudeAccountUsageResult } from '@/hooks/useClaudeAccountUsage';
@@ -103,6 +107,7 @@ export interface ProvidersPageHooks {
   usePluginEngines: typeof usePluginEngines;
   usePluginEnginesSettled: typeof usePluginEnginesSettled;
   useProviderTasksInUse: typeof useProviderTasksInUse;
+  useSharedTaskCatalogues: typeof useSharedTaskCatalogues;
   useRemoteControlEnabled: typeof useRemoteControlEnabled;
   useCodexRateLimits: typeof useCodexRateLimits;
   useCodexRateLimitReset: typeof useCodexRateLimitReset;
@@ -147,6 +152,28 @@ const localSourceApi: ProvidersPageSourceApi = Object.assign(
   },
 );
 
+function useSharedTaskCatalogues(receivedShares: ReturnType<typeof useProviderShareReceived>['received']) {
+  const tasksWindowShown = useWindowShown();
+  const watchedTaskShares = useMemo(() => tasksWindowShown ? receivedShares : [], [tasksWindowShown, receivedShares]);
+  const taskProviderShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => !pluginEngineKeyFromProviderId(share.providerId))
+    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
+  const taskEngineShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => pluginEngineKeyFromProviderId(share.providerId))
+    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
+  const { catalogues: taskEngineShareCatalogues } = useDevicesPluginEngines(taskEngineShareDeviceIds, 'observe');
+  const [taskShareCatalogRevision, setTaskShareCatalogRevision] = useState(0);
+  const taskShareProviderCatalogues = useMemo(() => new Map(taskProviderShareDeviceIds.map(deviceId =>
+    [deviceId, getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })],
+  )), [taskProviderShareDeviceIds, taskShareCatalogRevision]);
+  useEffect(() => {
+    if (!taskProviderShareDeviceIds.length) return;
+    const stops = taskProviderShareDeviceIds.map(deviceId => subscribeDeviceProviders(deviceId,
+      () => setTaskShareCatalogRevision(revision => revision + 1), { observeOnly: true }));
+    setTaskShareCatalogRevision(revision => revision + 1);
+    return () => { for (const stop of stops) stop(); };
+  }, [taskProviderShareDeviceIds]);
+  return { taskShareProviderCatalogues, taskEngineShareCatalogues };
+}
+
 export const localProvidersPageSource: ProvidersPageSource = {
   target: { kind: 'local' },
   api: localSourceApi,
@@ -161,6 +188,7 @@ export const localProvidersPageSource: ProvidersPageSource = {
     usePluginEngines: atCall(() => usePluginEngines),
     usePluginEnginesSettled: atCall(() => usePluginEnginesSettled),
     useProviderTasksInUse: atCall(() => useProviderTasksInUse),
+    useSharedTaskCatalogues,
     useRemoteControlEnabled: atCall(() => useRemoteControlEnabled),
     useCodexRateLimits: atCall(() => useCodexRateLimits),
     useCodexRateLimitReset: atCall(() => useCodexRateLimitReset),

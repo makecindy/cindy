@@ -1799,6 +1799,18 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           && (mask === undefined || (mask === 'own' ? run.execution.mask_owner_id === ports.selfId : !!run.execution.mask_owner_id))) void checkLease(run);
       }
     },
+    async abortRoomRuns(roomId: string) {
+      forgetEmptyAssistantClaims(roomId);
+      for (const hints of queuedHints.values()) {
+        for (const [key, hint] of hints) if (hint.roomId === roomId) hints.delete(key);
+      }
+      const targets = [...running.values()].filter(run => run.execution.conversation_id === roomId);
+      for (const run of targets) {
+        running.delete(run.execution.id);
+        run.releaseToolAuthority?.();
+      }
+      await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
+    },
     failureSnapshot, readMessage, settleLaneTurn,
     ...plans,
     dispose() {

@@ -8,11 +8,14 @@ import { assertMemberFence } from '../../device-link/memberWriteFence.js';
 import { admitWorkerTransaction, startDbRequest } from '../client/DbTransport.js';
 import type { RpcRequest, RpcResponse, WorkerEvent } from '../client/DbTransport.js';
 import { dispatch, serializeWorkerError } from './dispatcher.js';
+import { clearStatementCache } from './statementCache.js';
 import { readLocalWorktreeReferences } from './worktreeReferences.js';
 import {
   createWorkerDatabase,
+  createWorkerOptimizeController,
   type DatabaseConstructor,
   type DbWorkerRuntimeOptions,
+  type WorkerOptimizeController,
 } from './runtime.js';
 
 interface DbWorkerStartupOptions extends DbWorkerRuntimeOptions {
@@ -28,10 +31,13 @@ const startupOptions = (workerData ?? {}) as DbWorkerStartupOptions;
 const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePath);
 
 let db: Database.Database | null = null;
+let optimizeController: WorkerOptimizeController | null = null;
 let corruptionError: unknown = null;
 let initError: { code: string; message: string; stack?: string } | null = null;
 
 setDatabase(startupOptions);
+
+const admittedWorkerTransaction = () => {};
 
 activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
@@ -43,13 +49,16 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
       if (corruptionError) throw createCorruptDbUnavailableError(corruptionError);
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id }));
       if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence);
-      const result = tx(requireReadyDb(), req.args);
+      const result = tx(requireReadyDb(), req.args, admittedWorkerTransaction);
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id, committing: true }));
       return result;
     }).immediate() : await dispatchRequest(req);
     activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {
-    if (isSqliteCorruption(err)) corruptionError = err;
+    if (isSqliteCorruption(err)) {
+      corruptionError = err;
+      optimizeController?.stop();
+    }
     activeWorkerPort.postMessage({
       id: req.id,
       ok: false,
@@ -69,12 +78,30 @@ function loadDatabaseConstructor(modulePath: string | undefined): DatabaseConstr
 }
 
 function setDatabase(opts: DbWorkerStartupOptions): void {
+  optimizeController?.stop();
+  optimizeController = null;
   try {
     db = createWorkerDatabase(DatabaseCtor, opts, {
       postLog: (payload) => postEvent('log', payload),
       postVecStatus: (payload) => postEvent('vec-status', payload),
     });
     initError = null;
+    if (typeof opts.dbPath === 'string' && opts.dbPath && opts.dbPath !== ':memory:') {
+      optimizeController = createWorkerOptimizeController(
+        db,
+        { postLog: (payload) => postEvent('log', payload) },
+        {
+          initialDelayMs: opts.optimizeInitialDelayMs,
+          isCorrupt: () => corruptionError !== null,
+          onCorruption: (err) => {
+            if (corruptionError) return;
+            corruptionError = err;
+            postEvent('corruption', serializeWorkerError(err));
+          },
+        },
+      );
+      optimizeController.start();
+    }
   } catch (err) {
     initError = serializeWorkerError(err);
     db = null;
@@ -108,11 +135,28 @@ async function dispatchRequest(req: RpcRequest): Promise<unknown> {
     await new Promise((resolve) => setTimeout(resolve, durationMs));
     return { slept: durationMs };
   }
-  const result = await dispatch(req.op, req.args, readyDb);
   if (req.op === 'closeDb') {
-    db = null;
+    const controller = optimizeController;
+    optimizeController = null;
+    const hadCorruptionBeforeClose = corruptionError !== null;
+    if (hadCorruptionBeforeClose) {
+      controller?.stop();
+    } else {
+      controller?.runBeforeClose();
+    }
+    clearStatementCache(readyDb);
+    let result: unknown;
+    try {
+      result = await dispatch(req.op, req.args, readyDb);
+    } finally {
+      db = null;
+    }
+    if (!hadCorruptionBeforeClose && corruptionError) {
+      throw corruptionError;
+    }
+    return result;
   }
-  return result;
+  return dispatch(req.op, req.args, readyDb);
 }
 
 function requireReadyDb(): Database.Database {

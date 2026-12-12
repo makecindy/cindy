@@ -10,6 +10,7 @@ import {
   type GhostHarnessAccountLoginResult,
   type GhostHarnessAccountMethod,
   type GhostHarnessAccountStatus,
+  type GhostHarnessAvailability,
   type GhostHarnessHostModelRouting,
   type GhostHarnessMode,
   type GhostHarnessModel,
@@ -18,7 +19,8 @@ import {
 } from '@cindy/plugin-protocol';
 import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 
-import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
+import { approvedGhostHarnesses, isByokAcpBridgeManifest, type InstalledGhost } from '../../shared/ghost.js';
+import { byokAcpBridgeHasExtraPermissions } from '../../shared/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { OTHER_PLUGIN, PLUGIN_SOURCE_RE } from '../product-token-usage/dimensions.js';
 import {
@@ -43,7 +45,7 @@ export interface PluginHarnessHostModelProxyConfig {
   profileDir?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
-  byokRelay?: { revoke(): void; current(): boolean };
+  byokRelay?: { revoke(): void; current(): boolean; bindingRemoved?(): boolean; administratorAuthorized?(): boolean };
 }
 
 export interface PluginHarnessSpawnOptions {
@@ -65,6 +67,7 @@ export interface PluginHarness {
   hostModelRoutingDeclared?: true;
   standaloneProvider?: true;
   byokModelRelay?: true;
+  boundByokModels?: Record<string, string[]>;
   key: string;
   ghostId: string;
   harnessId: string;
@@ -96,6 +99,7 @@ export interface PluginHarnessRegistry {
 export interface PluginHarnessRegistryDeps {
   listGhosts(): InstalledGhost[];
   canRelayByokModels?(ghostId: string): boolean;
+  boundByokModels?(ghostId: string): Record<string, string[]> | undefined;
   isAvailable(ghostId: string): boolean;
   readAvailability(ghostId: string): unknown;
   uiLocale(): string;
@@ -117,10 +121,11 @@ export interface PluginHarnessRegistryDeps {
 
 export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
+  onWorkerFailure?(): void;
   force?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
-  onProbeResult?(usage: GhostHarnessUsage | null): void;
+  onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void;
 }
 
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
@@ -133,6 +138,20 @@ export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry
   readPublished(key: string): PluginHarness | undefined;
   reconcile(ghosts?: InstalledGhost[]): void;
   invalidate(): void;
+}
+
+function publishedHarnessAccounts(ghost: InstalledGhost, status?: GhostHarnessAvailability) {
+  return ghost.manifest.node?.protocol === 'json-rpc-stdio' ? status?.accounts : undefined;
+}
+
+function publishesNativeRoute(ghost: InstalledGhost, status?: GhostHarnessAvailability): boolean {
+  return Boolean(status?.models?.length || publishedHarnessAccounts(ghost, status)
+    || status?.hostModelRouting?.providers?.some(provider => provider !== 'byok')
+    || status?.hostModelRouting?.protocols.some(protocol => protocol !== 'anthropic-messages'));
+}
+
+export function hasPublishedNativePluginRoute(ghost: InstalledGhost, statuses: readonly GhostHarnessAvailability[]): boolean {
+  return approvedGhostHarnesses(ghost).some(harness => publishesNativeRoute(ghost, statuses.find(status => status.id === harness.id)));
 }
 
 function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhost[]): PluginHarness[] {
@@ -159,10 +178,18 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ghostId, error: error instanceof Error ? error.message : String(error),
       });
     }
-    const canRelayByok = ghost.approvedByokModelRelay?.length
+    const boundByokModels = deps.boundByokModels?.(ghostId);
+    const canRelayByok = (boundByokModels !== undefined || ghost.approvedByokModelRelay?.length)
       && deps.canRelayByokModels?.(ghostId);
+    const bridge = isByokAcpBridgeManifest(ghost.manifest);
+    if (bridge && boundByokModels !== undefined && byokAcpBridgeHasExtraPermissions(ghost.manifest)) continue;
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
+      const accounts = publishedHarnessAccounts(ghost, status);
+      if (bridge && !publishesNativeRoute(ghost, status) && !ghost.approvedByokModelRelay?.includes(harness.id)
+        && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
+      const approvedRelay = ghost.approvedByokModelRelay?.includes(harness.id) === true;
+      const effectiveBindings = bridge || approvedRelay ? boundByokModels : undefined;
       const text = ghostHarnessText(harness, locale);
       const available = status?.available === true;
       const activeHostModelRouting = available ? (status.hostModelRouting ?? harness.hostModelRouting) : undefined;
@@ -187,13 +214,15 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           : { state: 'unknown' },
         ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
         ...(status?.reportsUsage && ghost.manifest.node?.protocol === 'json-rpc-stdio' ? { reportsUsage: true } : {}),
-        ...(status?.accounts && ghost.manifest.node?.protocol === 'json-rpc-stdio'
-          ? { accounts: { methods: status.accounts.methods.map((method) => ({ ...method })) } }
+        ...(accounts
+          ? { accounts: { methods: accounts.methods.map((method) => ({ ...method })) } }
           : {}),
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
+        ...(effectiveBindings !== undefined ? { boundByokModels: harness.byokModelRelay ? effectiveBindings : {} } : {}),
+        ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay
+          && (effectiveBindings !== undefined ? Object.values(effectiveBindings).some(models => models.length) : approvedRelay)
           ? { byokModelRelay: true as const } : {}),
         ...(activeHostModelRouting ? {
           hostModelRouting: {
@@ -230,17 +259,19 @@ type UsageFlightOutcome =
   | { kind: 'value'; value: GhostHarnessUsage | null; probeResult?: GhostHarnessUsage | null }
   | { kind: 'worker-failure'; timedOut?: boolean; fallbackValue: GhostHarnessUsage | null };
 
-function usageFromFlight(outcome: UsageFlightOutcome, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
+function usageFromFlight(outcome: UsageFlightOutcome, startedAtMs: number, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
   if (outcome.kind === 'worker-failure') {
+    options?.onWorkerFailure?.();
     if (outcome.timedOut) options?.onTimeout?.();
     if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
     return outcome.fallbackValue;
   }
-  if (outcome.probeResult !== undefined) options?.onProbeResult?.(outcome.probeResult);
+  if (outcome.probeResult !== undefined) options?.onProbeResult?.(outcome.probeResult, startedAtMs);
   return outcome.value;
 }
 
 interface UsageFlightRecord {
+  startedAtMs: number;
   generation: number;
   promise: Promise<UsageFlightOutcome>;
   preview: Promise<GhostHarnessUsage>;
@@ -433,7 +464,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         });
         const outcome = await existingFlight.promise;
         if (!isCurrent()) return null;
-        return usageFromFlight(outcome, options);
+        return usageFromFlight(outcome, existingFlight.startedAtMs, options);
       }
 
       const entry = usageCache.get(cacheKey);
@@ -449,6 +480,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             timing,
           });
       if (!shouldRefresh && entry) {
+        if (entry.workerFailure) options?.onWorkerFailure?.();
         if (entry.workerFailure === 'timeout') options?.onTimeout?.();
         if (entry.workerFailure && options?.reportWorkerFailure) {
           throw new Error('Plugin usage worker unavailable');
@@ -512,14 +544,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.backoffUntil = 0;
         return { kind: 'value', value: parsed, probeResult: parsed };
       })();
-      const flightRecord: UsageFlightRecord = { generation: startGen, promise: flight, preview: firstReading.promise };
+      const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };
       usageInFlight.set(cacheKey, flightRecord);
       try {
         const outcome = await flight;
         if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
           return null;
         }
-        return usageFromFlight(outcome, options);
+        return usageFromFlight(outcome, now, options);
       } catch (err) {
         if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
         const failedAt = nowFn();
@@ -601,6 +633,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             || !current.hostModelRouting?.protocols.includes('anthropic-messages') || !byokRelay.current())) {
             throw new AcpConnectionClosedError({
               reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+              ...(byokRelay.bindingRemoved?.() ? { byokBindingRemoved: true } as const : {}),
             });
           }
           if (!current.hostModelRouting?.protocols.includes(protocol)) {
@@ -649,6 +682,7 @@ let registryDeps: PluginHarnessRegistryDeps = UNCONFIGURED;
 const registry = createPluginHarnessRegistry({
   listGhosts: () => registryDeps.listGhosts(),
   canRelayByokModels: (ghostId) => registryDeps.canRelayByokModels?.(ghostId) === true,
+  boundByokModels: (ghostId) => registryDeps.boundByokModels?.(ghostId),
   isAvailable: (ghostId) => registryDeps.isAvailable(ghostId),
   readAvailability: (ghostId) => registryDeps.readAvailability(ghostId),
   uiLocale: () => registryDeps.uiLocale(),
@@ -688,6 +722,28 @@ export function recordPluginHarnessActivity(key: string, accountDir?: string): v
 
 export interface PluginEngineTurnProbe {
   isTurnRunning?(): boolean;
+}
+
+const revokedByokStops = new Map<string, Set<{ stop: Promise<void>; exited: Promise<void> }>>();
+
+export function trackRevokedByokEngineStop(ghostId: string, stop: Promise<void>, exited = stop): void {
+  const pending = revokedByokStops.get(ghostId) ?? new Set();
+  revokedByokStops.set(ghostId, pending);
+  const entry = { stop, exited };
+  pending.add(entry);
+  void exited.finally(() => {
+    pending.delete(entry);
+    if (!pending.size && revokedByokStops.get(ghostId) === pending) revokedByokStops.delete(ghostId);
+  }).catch(() => {});
+}
+
+export async function waitForRevokedByokEngineStops(ghostId: string): Promise<void> {
+  const pending = revokedByokStops.get(ghostId);
+  if (pending) await Promise.all([...pending].map(entry => entry.stop));
+}
+
+export function waitForRevokedByokEngineExits(ghostId: string): Promise<void> {
+  return Promise.all([...(revokedByokStops.get(ghostId) ?? [])].map(entry => entry.exited)).then(() => {});
 }
 
 const liveEngineSessions = new Map<string, Set<PluginEngineTurnProbe>>();

@@ -3,7 +3,7 @@
 本目录位于 `docs/legal/notices/`。`pnpm licenses:generate` 根据锁定依赖生成
 以下合规产物：
 
-- `desktop-win.txt`：Windows x64 桌面分发，包含安装包内的 Rust updater 与 ADB。
+- `desktop-win.txt`：Windows x64/arm64 桌面分发，包含安装包内的 Rust updater 与 ADB。
 - `desktop-macos.txt`：macOS x64/arm64 桌面分发。
 - `desktop-linux.txt`：Linux x64/arm64 glibc 桌面分发。
   三份桌面声明也覆盖启动后受管下载的 agent CLI；Claude Code、Codex 与 Pi

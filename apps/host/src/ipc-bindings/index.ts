@@ -6,7 +6,6 @@ import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectory
 import { BOT_IM_SETTINGS_RESULT_FIELDS, botImSettingsIpcBindings, type BotImSettingsDeps } from './bot-im-settings.js';
 import { BOT_PROFILES_RESULT_FIELDS, botProfilesIpcBindings, type BotProfilesDeps } from './bot-profiles.js';
 import { builtinApiKeyFamilyBindings, type BuiltinApiKeyFamilyDeps } from './builtin-api-key.js';
-import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
 import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import { DATABASE_SIZE_WARNING_RESULT_FIELDS, databaseSizeWarningIpcBindings, type DatabaseSizeWarningDeps } from './database-size-warning.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
@@ -41,6 +40,7 @@ type HostBindingContext = HostIpcHandlerContext & {
   readonly uiLocale?: SupportedLocale;
   readonly paging?: { connection: string; sequence: number; clientVersion: string };
   readonly registerReplyCheck?: (check: () => boolean) => void;
+  readonly platformClient?: Pick<ReturnType<typeof import('../platform/client-bridge.js').createPlatformClientBridge>, 'readPluginTransfer'>;
 };
 export type { HostBindingContext as HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostBindingContext) => unknown;
@@ -53,7 +53,6 @@ const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
-  ...CINDY_MEDIA_RESULT_FIELDS,
   ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
@@ -98,7 +97,6 @@ export type HostIpcBindingsDeps =
   & BotImSettingsDeps
   & BotProfilesDeps
   & BuiltinApiKeyFamilyDeps
-  & CindyMediaDeps
   & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
@@ -133,7 +131,6 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'bot-profiles': botProfilesIpcBindings(deps),
     'builtin-api-key': builtinApiKeyFamilyBindings(deps),
-    'cindy-media': cindyMediaIpcBindings(deps),
     'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),

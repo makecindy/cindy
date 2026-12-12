@@ -103,8 +103,11 @@ vi.mock('@/lib/sessionService', () => ({
 import { useCCSessions, useCCSessionsSummary } from '@/hooks/useCCSessions';
 import {
   __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { createWorkerDraft } from '@/features/cc-agent/workerFormDraft';
+import { readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from '@/features/cc-agent/workerTeamDraftMemory';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { emitRefresh } from '@/lib/sessionsBus';
 
@@ -132,6 +135,32 @@ function ageInFlightReads(): void {
 }
 
 describe('sessionsStore account boundaries', () => {
+  it.each(['archived', 'deleted'] as const)('clears only the matching Lead draft when its task is %s', (status) => {
+    setDataOwnerGeneration('team-draft-owner', 81);
+    const owner = getDataOwnerGeneration();
+    const scope = workerTeamDraftScope(owner, 'lead')!;
+    const otherScope = workerTeamDraftScope(owner, 'other')!;
+    const lead = renderHook(() => useWorkerTeamDraftMemory(scope));
+    const other = renderHook(() => useWorkerTeamDraftMemory(otherScope));
+    const draft = {
+      members: [{ id: 'worker', values: { ...createWorkerDraft(false), initialTask: 'Unsent task' } }],
+      customRoles: [],
+      pinnedDevices: [],
+    };
+    act(() => {
+      lead.result.current[1](() => ({ draft }));
+      other.result.current[1](() => ({ draft }));
+      mocks.emitSessionPatch({ sessionId: 'lead', patch: { status } }, { dataOwnerId: owner.dataOwnerId, ownerGeneration: 80 });
+    });
+    expect(readWorkerTeamDraftMemory(scope).draft).toBe(draft);
+    act(() => {
+      mocks.emitSessionPatch({ sessionId: 'lead', patch: { status } }, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+    });
+    expect(readWorkerTeamDraftMemory(scope)).toEqual({});
+    expect(readWorkerTeamDraftMemory(otherScope).draft).toBe(draft);
+    act(() => setDataOwnerGeneration(null));
+  });
+
   it('keeps the visible Host task list and fences a recovery that disconnected again', async () => {
     const a = session('a', { status: 'active' });
     mocks.list.mockResolvedValueOnce([a]);

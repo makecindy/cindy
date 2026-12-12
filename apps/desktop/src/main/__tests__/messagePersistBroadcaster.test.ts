@@ -133,6 +133,56 @@ it('persists native sampling uncertainty and releases exact accepted items witho
   clearSessionPersistState(sessionId);
 });
 
+it('flushes sampling metadata behind only its own session and unattributed durable writes', async () => {
+  const busy = 'sampling-flush-busy';
+  const idle = 'sampling-flush-idle';
+  for (const id of [busy, idle]) {
+    clearSessionPersistState(id);
+    noteSessionAgentKind(id, 'codex');
+  }
+  await drainPersistQueue();
+  let releaseBusy = () => {};
+  let releaseExternal = () => {};
+  const externalGate = new Promise<void>(resolve => { releaseExternal = resolve; });
+  const busyWriting = new Promise<void>(entered => {
+    vi.mocked(createMessage).mockImplementationOnce(() => new Promise(resolve => {
+      releaseBusy = () => resolve({} as never);
+      entered();
+    }));
+  });
+  try {
+    onAssistantTextEvent(busy, { agentMessageId: 'item', text: 'still writing', isFinal: true }, null);
+    await busyWriting;
+    const settled: string[] = [];
+    const track = (label: string, flush: Promise<boolean>) => flush.then(flushed => {
+      settled.push(label);
+      return flushed;
+    });
+    const idleFlush = track('idle', flushAssistantSamplingMetadata(idle));
+    const busyFlush = track('busy', flushAssistantSamplingMetadata(busy));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle']);
+    const external = enqueueDurableWrite('unattributed-write', () => externalGate);
+    const idleBehindExternal = track('idle-behind-external', flushAssistantSamplingMetadata(idle));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle']);
+    releaseBusy();
+    await busyFlush;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toEqual(['idle', 'busy']);
+    releaseExternal();
+    await external;
+    expect(await idleBehindExternal).toBe(true);
+    expect(await idleFlush).toBe(true);
+    expect(settled).toEqual(['idle', 'busy', 'idle-behind-external']);
+  } finally {
+    releaseBusy();
+    releaseExternal();
+    await drainPersistQueue();
+    for (const id of [busy, idle]) clearSessionPersistState(id);
+  }
+});
+
 it.each(['accepted', 'failed'])('retries a rejected %s metadata patch and retires its native runtime on close', async outcome => {
   const sessionId = `sampling-retry-${outcome}`;
   clearSessionPersistState(sessionId);

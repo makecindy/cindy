@@ -14,9 +14,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, options?: { value?: string }) => options?.value !== undefined ? `${options.value} ${key}` : key, i18n: { language: 'en' } }),
 }));
+const authUser = vi.hoisted(() => ({ value: null as { membershipKind: 'personal' | 'org' } | null }));
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
-  useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0 }),
+  useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0, user: authUser.value }),
 }));
 
 import { MarketPluginDetailView } from '../MarketPluginDetailView';
@@ -357,6 +358,35 @@ describe('More plugins', () => {
 });
 
 describe('MarketPluginDetailView', () => {
+  it('shows where the Cindy identity goes only for this computer and never for another device', () => {
+    const identityManifest: GhostManifest = { ...manifest, network: { hosts: ['api.example.com'], secrets: [{
+      key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
+      inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] },
+    }] } };
+    authUser.value = { membershipKind: 'personal' };
+    try {
+      const local = renderDetail({ manifest: identityManifest });
+      expect(screen.getByText('settings.ghosts.perm.identityUseTitle')).toBeTruthy();
+      expect(screen.getByText('settings.ghosts.perm.identityUsePersonal')).toBeTruthy();
+      local.unmount();
+      render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, manifest: identityManifest }}
+        busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+      expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
+    } finally {
+      authUser.value = null;
+    }
+  });
+
+  it('keeps the organization plugin detail without the Cindy identity block and with main\'s identity row', () => {
+    const identityManifest: GhostManifest = { ...manifest, network: { hosts: ['api.example.com'], secrets: [{
+      key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
+      inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] },
+    }] } };
+    renderDetail({ manifest: identityManifest, scope: 'organization', organizationId: 'org-1' });
+    expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
+    expect(screen.getAllByText('settings.ghosts.perm.networkSecretOrganizationIdentity').length).toBeGreaterThan(0);
+  });
+
   it('keeps the remote marketplace from offering a local review entry', () => {
     render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
       busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);

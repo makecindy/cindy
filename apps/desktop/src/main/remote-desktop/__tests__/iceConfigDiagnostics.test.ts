@@ -35,4 +35,19 @@ describe('recordIceConfigDiagnostic', () => {
     expect(recordTurnDiagnostic.mock.calls[1]?.[0]).toMatchObject({ invalidResponse: true });
     expect(recordTurnDiagnostic.mock.calls[2]?.[0]).toMatchObject({ emptyServers: true, serverCount: 0 });
   });
+
+  it('reports server API HTTP rejections as HTTP failures and keeps unreachable servers as network failures', async () => {
+    const { deviceLinkApiFetch } = await import('../../device-link/deviceLinkApi.desktop.js');
+    const { ServerApiError } = await import('../../serverApiClient');
+    const { loadDesktopIceServers } = await import('../iceConfig');
+    vi.mocked(deviceLinkApiFetch)
+      .mockRejectedValueOnce(new ServerApiError('UNAUTHORIZED', 401, 'Unauthorized'))
+      .mockRejectedValueOnce(new ServerApiError('NETWORK_ERROR', 0, 'Network error'));
+    await loadDesktopIceServers();
+    await loadDesktopIceServers();
+    expect(recordTurnDiagnostic.mock.calls.map(([event]) => [event.status, event.networkError])).toEqual([
+      [401, false],
+      [undefined, true],
+    ]);
+  });
 });

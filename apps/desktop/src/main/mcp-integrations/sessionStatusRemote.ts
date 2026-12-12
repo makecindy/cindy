@@ -2,7 +2,7 @@ import {
   confirmRemoteSessionDeletion, DeviceLinkError, isRemoteSessionDeletionUnknown,
   remoteSessionDeleteTargetRefusal, SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
 } from '@cindy/device-link';
-import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
+import type { ArchiveSessionsDeps, CompleteSessionItem, CompleteSessionsResult, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../localDb/archiveBusyGuard.js';
 
@@ -49,13 +49,22 @@ function failure(code: string, message: string, beforeSend = false): Failure {
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };
       }
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
     case 'NOT_FOUND':
       if (message.includes('[NOT_FOUND] Session 不存在')) {
         return { errorCode: 'NOT_FOUND', message: '目标任务不存在。' };
       }
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
     default:
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
   }
 }
@@ -98,6 +107,110 @@ function confirmsRemoteChange(row: Record<string, unknown>, change: RemoteChange
   if ('snoozedUntil' in change) return row.snoozedUntil === change.snoozedUntil;
   if (change.pinnedAt === null) return row.pinnedAt === null && row.summary === null;
   return typeof row.pinnedAt === 'string' && Number.isFinite(Date.parse(row.pinnedAt));
+}
+
+export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
+  return async (deviceId: string, sessionIds: string[]): Promise<CompleteSessionsResult> => {
+    const assertActionCurrent = captureTaskActionSyncGuard();
+    const changed: CompleteSessionItem[] = [];
+    const fail = (index: number, reason: Failure): CompleteSessionsResult => ({
+      ok: false,
+      ...reason,
+      changed,
+      failedSessionId: sessionIds[index],
+      remainingSessionIds: sessionIds.slice(index + 1),
+    });
+    let assertCurrent: () => void;
+    try {
+      assertCurrent = deps.captureAccess();
+    } catch {
+      return fail(0, { errorCode: 'HOST_NOT_READY', message: '账号正在切换，没有写入。' });
+    }
+    let actionExpiredBeforeSend = false;
+    const makeOptions = () => ({
+      preSend: () => {
+        assertCurrent();
+        try {
+          assertActionCurrent?.();
+        } catch (error) {
+          actionExpiredBeforeSend = true;
+          throw error;
+        }
+      },
+    });
+    for (const [index, sessionId] of sessionIds.entries()) {
+      actionExpiredBeforeSend = false;
+      try {
+        assertCurrent();
+      } catch {
+        changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        return fail(index, { errorCode: 'HOST_NOT_READY', message: '账号已切换，当前项及后续项未执行。' });
+      }
+      try {
+        await assertTaskActionCurrent();
+        assertCurrent();
+      } catch {
+        changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        return fail(index, {
+          errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+          message: '请求来源已失效，当前项及后续项未执行。',
+        });
+      }
+      try {
+        const reply = await deps.invoke(
+          deviceId,
+          'local-db:sessions:patch-meta',
+          [sessionId, { completeInbox: true }],
+          makeOptions(),
+        );
+        assertCurrent();
+        if (!reply.ok) {
+          if (reply.error.code === 'IPC_ERROR' && reply.error.message === '[OWNER_CHANGED] Host account changed before inbox completion') {
+            return fail(index, { errorCode: 'OWNER_CHANGED', message: '目标电脑已切换账号，当前项及后续项未执行。' });
+          }
+          if (reply.error.message.includes('field not allowed in patch-meta: completeInbox')) {
+            return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持完成任务。' });
+          }
+          return fail(index, failure(reply.error.code, reply.error.message));
+        }
+        const result = reply.result as Partial<CompleteSessionsResult> | null;
+        if (result?.ok === false && result.failedSessionId === sessionId &&
+            Array.isArray(result.changed) && result.changed.length === 0 &&
+            typeof result.errorCode === 'string' && typeof result.message === 'string') {
+          return fail(index, { errorCode: result.errorCode, message: result.message });
+        }
+        const item = Array.isArray(result?.changed) && result.changed.length === 1 ? result.changed[0] : null;
+        if (result?.ok !== true || item?.sessionId !== sessionId ||
+            (item.mode !== 'archived' && !(item.mode === 'handled' && typeof item.inboxHandledAt === 'string' &&
+              Number.isFinite(Date.parse(item.inboxHandledAt))))) {
+          return fail(index, unknownOutcome());
+        }
+        changed.push({
+          sessionId,
+          title: typeof item.title === 'string' ? item.title : null,
+          workingDir: typeof item.workingDir === 'string' ? item.workingDir : null,
+          mode: item.mode,
+          ...(item.mode === 'handled' ? { inboxHandledAt: item.inboxHandledAt } : {}),
+        });
+      } catch (error) {
+        if (actionExpiredBeforeSend) {
+          changed.forEach((item) => { item.title = null; item.workingDir = null; });
+          return fail(index, {
+            errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+            message: '请求来源已失效，当前项及后续项未执行。',
+          });
+        }
+        try { assertCurrent(); } catch {
+          changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        }
+        const reason = error instanceof DeviceLinkError
+          ? (error.inFlight ? unknownOutcome() : failure(error.code, error.message, true))
+          : failure('IPC_ERROR', error instanceof Error ? error.message : '');
+        return fail(index, reason);
+      }
+    }
+    return { ok: true, changed };
+  };
 }
 
 export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {

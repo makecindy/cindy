@@ -21,6 +21,7 @@ import {
   addBotImConnection,
   assertBotImConnectionAddable,
   findBotImConnectionByIdentity,
+  removeBotImConnection,
 } from './botImConnectionRuntime';
 import { clearPersonalChannelChoice, isPersonalChannel, type PersonalChannel } from './personalChannelStore';
 
@@ -224,7 +225,11 @@ export async function switchPersonalBotReplyTarget(
   }
 }
 
-export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promise<BotImConnectionAddResult> {
+export async function adoptPersonalBot(
+  input: BotImAdoptPersonalBotInput,
+  assertCurrent: () => void = () => {},
+  assertCommittedOwner?: () => void,
+): Promise<BotImConnectionAddResult> {
   assertDesktopImWritable(input.channel);
   const current = deps;
   if (!current?.isReady()) throwIpcError('PRECONDITION_FAILED', 'IM_NOT_READY');
@@ -235,17 +240,26 @@ export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promi
   inFlight = true;
   const ownerKey = activeOwnerScopeKey();
   const sameOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;
+  const assertLease = () => {
+    assertDesktopImWritable(input.channel);
+    assertCurrent();
+    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+  };
+  const leaseHeld = () => {
+    try { assertLease(); return true; } catch { return false; }
+  };
   try {
     await assertBotImConnectionAddable(credentials.input, { adoptingSettingsBot: true });
-    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+    assertLease();
     const snapshot = snapshotPersonalSecrets(input.channel);
     const personal = current.personal[input.channel];
     if (!personal) throwIpcError('PRECONDITION_FAILED', 'PERSONAL_BOT_NOT_CONFIGURED');
     await personal.stop();
-    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+    assertLease();
     let result: BotImConnectionAddResult;
     try {
       result = await addBotImConnection(credentials.input, {
+        shouldProceed: leaseHeld,
         adoptingSettingsBot: true,
         ...(credentials.carriedOwner ? { ownerUserId: credentials.carriedOwner } : {}),
         ...(carriedGroupActivation(input.channel) ? { groupActivation: carriedGroupActivation(input.channel) } : {}),
@@ -253,6 +267,10 @@ export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promi
     } catch (err) {
       if (!sameOwner()) {
         log.warn(`personal ${input.channel} bot adoption failed after the account changed; personal bot left untouched`);
+        throw err;
+      }
+      if (!leaseHeld()) {
+        log.warn(`personal ${input.channel} bot adoption failed after the write lease moved; personal bot left stopped`);
         throw err;
       }
       restorePersonalSecrets(snapshot);
@@ -270,6 +288,22 @@ export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promi
       );
       throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
     }
+    const canCleanUp = () => {
+      assertCommittedOwner?.();
+      try { assertLease(); return true; } catch (error) {
+        if (!assertCommittedOwner) throw error;
+        return false;
+      }
+    };
+    try {
+      if (!canCleanUp()) return result;
+    } catch (error) {
+      if (assertCommittedOwner) throw error;
+      await removeBotImConnection(result.connection.id).catch((err: unknown) => {
+        log.warn(`withdraw connection ${result.connection.id} after a lost write lease failed: ${String(err)}`);
+      });
+      throw error;
+    }
     purgePersonalSecrets(input.channel);
     if (isPersonalChannel(input.channel)) {
       try {
@@ -280,6 +314,8 @@ export async function adoptPersonalBot(input: BotImAdoptPersonalBotInput): Promi
         log.warn(`clear personal channel state after adoption failed: ${String(err)}`);
       }
     }
+    if (!sameOwner()) throwIpcError('PRECONDITION_FAILED', 'OWNER_SCOPE_CHANGED');
+    if (!canCleanUp()) return result;
     try {
       await personal.clear();
     } catch (err) {

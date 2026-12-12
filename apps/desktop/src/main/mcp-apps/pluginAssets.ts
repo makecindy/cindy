@@ -14,14 +14,20 @@ export const assetPrefix = '/__cindy/assets/';
 export function pluginAssetSource(directory: string, root: string) {
   const installParent = path.dirname(directory);
   const packageRoot = path.basename(directory) + '/' + root;
-  const expectedRoot = realpath(installParent).then(parent => path.join(parent, packageRoot), () => undefined);
+  const expectedRoot = realpath(installParent)
+    .then(async parent => {
+      const rootPath = await resolveGhostContentPath(parent, packageRoot, { expect: 'directory', label: 'plugin asset' });
+      const anchor = await realpath(rootPath);
+      return path.relative(path.join(parent, packageRoot), anchor) === '' ? anchor : undefined;
+    })
+    .catch(() => undefined);
   return {
     async resolve(relative: string, expect: 'directory' | 'file') {
       const anchor = await expectedRoot;
       if (!anchor) throw new Error('MCP_APP_ASSET_UNAVAILABLE');
       const file = await resolveGhostContentPath(installParent, relative ? packageRoot + '/' + relative : packageRoot,
         { expect, label: 'plugin asset' });
-      if (path.relative(anchor, await realpath(path.join(directory, root))) !== '')
+      if (anchor !== await realpath(path.join(directory, root)))
         throw new Error('MCP_APP_ASSET_UNAVAILABLE');
       return { file, anchor };
     },

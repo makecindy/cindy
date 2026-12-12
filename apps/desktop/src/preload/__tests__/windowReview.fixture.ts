@@ -71,7 +71,7 @@ export async function windowFixture(start?: (request: Record<string, unknown>) =
   return { api, click, send, request, actions, owner, peer, abort, parent, doc, event };
 }
 
-export async function checkWindowDelivery(click: (f: Awaited<ReturnType<typeof windowFixture>>, submit: (id:string) => Promise<void>) => Promise<void>, onCard: (card: { content: string; agentMeta: { reviewRun: Record<string, unknown> } }) => void, loseFirstObservation = false) {
+export async function checkWindowDelivery(click: (f: Awaited<ReturnType<typeof windowFixture>>, submit: (id:string) => Promise<void>) => Promise<void>, onCard: (card: { content: string; agentMeta: { reviewRun: Record<string, unknown> } }) => void, loseFirstObservation = false, focus?: 'only' | 'attachment') {
   const f = await windowFixture();
   ipc.decision.mockReset().mockResolvedValue(true);
   const cwd = path.resolve('../host');
@@ -122,7 +122,9 @@ export async function checkWindowDelivery(click: (f: Awaited<ReturnType<typeof w
       return result;
     }, () => 'peer'));
     await click(f, async id => {
-      const send = (key: string) => loseFirstObservation ? f.send(key) : startReviewOnDevice(f.request(key), null);
+      const send = (key: string) => loseFirstObservation ? f.send(key) : startReviewOnDevice({ ...f.request(key),
+        ...(focus ? { focus: path.join(root, 'finding.txt') } : {}),
+        ...(focus === 'only' ? { attachments: [] } : {}) }, null);
       try { await send(id); expect(loseFirstObservation).toBe(false); }
       catch (error) { await send(f.click()); if (!loseFirstObservation) throw error; }
     });
@@ -141,7 +143,8 @@ export async function checkWindowDelivery(click: (f: Awaited<ReturnType<typeof w
       expect(history.filter(item => item.threadId === wire[1].threadId).map(item => item.input)).toEqual([wire[1].input]);
       await expect.poll(() => latestDelivery, {timeout:15000}).toBe('delivered');
       expect(f.actions.filter(r => r.step === 'observe')).toHaveLength(loseFirstObservation ? 2 : 1);
-      for (const step of ['start', 'manifest', 'chunk']) expect(f.actions.filter(r => r.step === step)).toHaveLength(1);
+      for (const step of ['start', 'manifest']) expect(f.actions.filter(r => r.step === step)).toHaveLength(1);
+      expect(f.actions.filter(r => r.step === 'chunk')).toHaveLength(focus === 'only' ? 0 : 1);
       expect(ipc.decision).toHaveBeenCalledOnce();
       expect(ipc.decision.mock.calls[0][0]).toBe(f.parent);
     } finally { db.close(); }

@@ -32,6 +32,46 @@ describe("startup splash overlay", () => {
     expect(index).not.toContain('variant="splash"');
   });
 
+  it("defers non-first-screen bridges while keeping startup, auth, push, share, and outbox immediate", () => {
+    const layout = read("app/_layout.tsx");
+    const deferredStart = layout.indexOf("function DeferredStartupBridges()");
+    const rootAfterStart = layout.indexOf("function RootAfterUpdateChannel(");
+    const navGateStart = layout.indexOf("function NavigationGate()");
+    expect(deferredStart).toBeGreaterThan(-1);
+    expect(rootAfterStart).toBeGreaterThan(deferredStart);
+    const deferredSection = layout.slice(deferredStart, rootAfterStart);
+    const rootAfterSection = layout.slice(rootAfterStart, layout.indexOf("function RootAfterEndpoints()"));
+    const navGateSection = layout.slice(navGateStart, layout.indexOf("function EndpointHandoffBridge("));
+
+    for (const bridge of [
+      "<CarPlayCompanionBridge />",
+      "<WatchVoiceBridge />",
+      "<RemoteHistoryPrefetchBridge />",
+      "<UsageWidgetBridge />",
+      "<AgentActivityBridge />",
+      "<ShortcutsRuntimeBridge />",
+      "<HandheldModeBridge />",
+    ]) {
+      expect(deferredSection).toContain(bridge);
+      expect(rootAfterSection).not.toContain(bridge);
+    }
+
+    for (const critical of [
+      "<AuthProvider>",
+      "<AuthHandoffBridge />",
+      "<PushNotificationsBridge />",
+      "<DeviceLinkProvider>",
+      "<NotificationActionBridge />",
+      "<MobileOutboxBridge />",
+      "<DeferredStartupBridges />",
+    ]) {
+      expect(rootAfterSection).toContain(critical);
+    }
+
+    expect(navGateSection).toContain("<IncomingShareBridge />");
+    expect(navGateSection).toMatch(/<DeferredStartupMount waitForSplash=\{false\}>\s*<ShortcutsForegroundBridge \/>\s*<\/DeferredStartupMount>/);
+  });
+
   it("fades the Android native-frame bridge before releasing the outer overlay", () => {
     const overlay = read("src/components/StartupSplashOverlay.tsx");
 

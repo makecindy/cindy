@@ -9,6 +9,8 @@ import {
   fittedDisplayModes,
   findRememberedMode,
   RemoteDesktopViewerMedia,
+  RemoteDesktopAutoVideoRoute,
+  remoteDesktopAttemptEndReason,
   remoteDesktopFailureKey,
   isDesktopInput,
   isRemoteDesktopChannelRequest,
@@ -190,6 +192,7 @@ export class DesktopViewerController {
     code: string;
   } | null = null;
   private streaming = false;
+  private videoRoute = new RemoteDesktopAutoVideoRoute();
   private lastLoggedRoute: string | null = null;
   private clipboardQueue: Promise<void> = Promise.resolve();
   private clipboardQueued = 0;
@@ -250,11 +253,18 @@ export class DesktopViewerController {
                 ...this.state.settings,
                 audio: this.state.settings.audio && this.state.caps.systemAudio === true,
               },
-              route: this.state.preferences.connectionRoute,
+              route: this.state.preferences.connectionRoute === 'auto'
+                ? this.videoRoute.current ?? 'auto'
+                : this.state.preferences.connectionRoute,
             }
           : null,
+      onOfferRefused: (refusal) => log.info('remote-desktop offer refused', refusal),
       onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
-      onAttempt: () => this.clearVideoQuality(),
+      onAttempt: () => {
+        this.videoRoute.rebuild();
+        this.clearVideoQuality();
+      },
+      prepareRoute: (isCurrent) => this.prepareVideoRoute(isCurrent),
       onOfferStart: (lease) => {
         this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
         this.videoStream++;
@@ -401,6 +411,7 @@ export class DesktopViewerController {
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
     this.scope = scope;
+    this.videoRoute.restart();
     this.resuming = scope.resume === true;
     this.retryDelay = 1000;
     this.publish({
@@ -462,6 +473,7 @@ export class DesktopViewerController {
     this.lastLoggedRoute = null;
     this.abandonChannelRequests();
     this.media.reset();
+    this.videoRoute.rebuild();
     this.runtime?.receive({ type: 'releaseInput' });
     void this.session.stop(false, preserveLease).catch(() => {});
     this.runtime?.receive({ type: 'stop', preserveFrame });
@@ -599,7 +611,27 @@ export class DesktopViewerController {
     this.retryAt = Date.now() + this.retryDelay;
     this.retryDelay = Math.min(15000, this.retryDelay * 2);
   }
+  private async probeLink(): Promise<boolean> {
+    if (!this.api.linkDirect) return false;
+    try {
+      return (await this.api.linkDirect(this.scope.generation)) === true;
+    } catch {
+      return false;
+    }
+  }
+  private prepareVideoRoute(isCurrent: () => boolean): Promise<void> | undefined {
+    if (
+      !this.api.linkDirect ||
+      !this.videoRoute.needsLink(this.state.preferences.connectionRoute, this.state.caps)
+    )
+      return;
+    return this.probeLink().then((linkDirect) => {
+      if (!isCurrent()) return;
+      this.videoRoute.route(this.state.preferences.connectionRoute, () => linkDirect, this.state.caps);
+    });
+  }
   retry(): void {
+    this.videoRoute.restart();
     this.cancel(true);
     this.unlockAttempted = false;
     this.resuming = false;
@@ -722,6 +754,7 @@ export class DesktopViewerController {
     )
       return;
     this.cancel(true);
+    this.videoRoute.restart();
     this.resuming = false;
     this.publish({ displayId });
     void this.connect();
@@ -763,6 +796,7 @@ export class DesktopViewerController {
       ...(route === 'direct' ? { turnAvailable: null } : {}),
     });
     this.media.resetPlan();
+    this.videoRoute.rebuild();
     void this.preference({ connectionRoute: route });
     this.pendingSettings = true;
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
@@ -1293,6 +1327,11 @@ export class DesktopViewerController {
         break;
       case 'fallback':
         if (!this.media.fallback(message)) break;
+        if ((this.videoRoute.current ?? this.state.preferences.connectionRoute) === 'direct')
+          log.info('remote-desktop direct video attempt ended', {
+            reason: remoteDesktopAttemptEndReason(message.reason),
+          });
+        this.videoRoute.attemptEnded(message.reason);
         this.mediaChanging = false;
         this.streaming = false;
         this.lastLoggedRoute = null;

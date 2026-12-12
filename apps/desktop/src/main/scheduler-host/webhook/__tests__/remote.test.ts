@@ -20,7 +20,7 @@ vi.mock('../../../appSessionState.js', () => ({
 vi.mock('../../../plugin-oauth/identityStore.js', () => ({ oauthSecureStorageAvailable: () => true }));
 
 import { ScheduleWebhookHost } from '../index';
-import { ScheduleWebhookRemote } from '../remote';
+import { ScheduleWebhookRemote, type ScheduleWebhookRemoteDeps } from '../remote';
 import { beginGithubConnect } from '../githubConnect';
 import { matchingGithubPrs, type GithubPrRefresh } from '../github';
 
@@ -964,6 +964,104 @@ it('stops the endpoint sync on a rate-limited upsert and retries the pending wri
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect([...server.endpoints.keys()]).toEqual(['first', 'second']));
   } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
+it('cancels the receiver retry and ignores refreshes after its connection is replaced', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const existing = schedule('existing');
+  const pending = schedule('pending');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    await remote.sync([existing]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    const limitedRoute = 'PUT /api/v1/endpoints/by-schedule/pending';
+    server.rateLimit = { retryAfter: '120', route: limitedRoute };
+    await remote.sync([existing, pending]);
+    expect(server.requests.at(-1)).toBe(limitedRoute);
+    server.rateLimit = null;
+    server.sockets[0]?.close(4409, 'replaced');
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(false));
+
+    const requests = [...server.requests];
+    await vi.advanceTimersByTimeAsync(120_000);
+    await remote.refresh();
+    await remote.sync([pending]);
+    expect(server.requests).toEqual(requests);
+    expect([...server.endpoints.keys()]).toEqual([existing.id]);
+  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
+it.each(['PUT', 'DELETE'])('does not dispatch reconciliation %s after replacement during token lookup', async method => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const getAccessToken = vi.fn(async () => 'token-1');
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken,
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const existing = schedule('existing');
+  const changing = schedule('changing');
+  const original = method === 'PUT' ? [existing] : [existing, changing];
+  const next = method === 'PUT' ? [existing, changing] : [existing];
+  const lookupStarted = Promise.withResolvers<void>();
+  const token = Promise.withResolvers<string>();
+  try {
+    await remote.sync(original);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    const requests = [...server.requests];
+    getAccessToken.mockResolvedValueOnce('token-1').mockImplementationOnce(() => {
+      lookupStarted.resolve();
+      return token.promise;
+    });
+    const reconciling = remote.sync(next);
+    await lookupStarted.promise;
+    server.sockets[0]?.close(4409, 'replaced');
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(false));
+    token.resolve('token-1');
+    await reconciling;
+
+    expect(server.requests).toEqual(requests);
+    expect([...server.endpoints.keys()]).toEqual(original.map(entry => entry.id));
+  } finally { token.resolve('token-1'); remote.stop(); await server.close(); }
+});
+
+it.each(['PUT', 'DELETE'])('does not dispatch reconciliation %s after replacement during proxy resolution', async method => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const proxyResolving = Promise.withResolvers<void>();
+  const proxyResolved = Promise.withResolvers<void>();
+  let holdWrites = false;
+  const proxiedFetch: ScheduleWebhookRemoteDeps['fetch'] = async (input, init, beforeDispatch) => {
+    if (holdWrites && (init?.method === 'PUT' || init?.method === 'DELETE')) {
+      holdWrites = false;
+      proxyResolving.resolve();
+      await proxyResolved.promise;
+    }
+    beforeDispatch?.();
+    return fetch(input, init);
+  };
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch: proxiedFetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const existing = schedule('existing');
+  const changing = schedule('changing');
+  const original = method === 'PUT' ? [existing] : [existing, changing];
+  const next = method === 'PUT' ? [existing, changing] : [existing];
+  try {
+    await remote.sync(original);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    const requests = [...server.requests];
+    holdWrites = true;
+    const reconciling = remote.sync(next);
+    await proxyResolving.promise;
+    server.sockets[0]?.close(4409, 'replaced');
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(false));
+    proxyResolved.resolve();
+    await reconciling;
+
+    expect(server.requests).toEqual(requests);
+    expect([...server.endpoints.keys()]).toEqual(original.map(entry => entry.id));
+  } finally { proxyResolved.resolve(); remote.stop(); await server.close(); }
 });
 
 it.each(['PUT', 'DELETE'])('keeps the delivery grace period expired until endpoint %s succeeds', async method => {

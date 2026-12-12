@@ -16,9 +16,13 @@ export const fail = (kind: ExitKind, message: string): never => {
   throw new DriverError(kind, message);
 };
 
+export function failureKind(error: unknown): ExitKind {
+  if (error instanceof DriverError) return error.kind;
+  return error instanceof Error && error.name === 'AssertionError' ? 'assertion' : 'crash';
+}
+
 export function exitCodeOf(error: unknown) {
-  if (error instanceof DriverError) return EXIT[error.kind];
-  return error instanceof Error && error.name === 'AssertionError' ? EXIT.assertion : EXIT.crash;
+  return EXIT[failureKind(error)];
 }
 
 export const settleExit = (primary: number, cleanup: number) => (primary === EXIT.ok ? cleanup : primary);

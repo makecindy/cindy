@@ -164,7 +164,6 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     ['command-code', deps.readPlanUsage, commandCodeSource],
   ] as const;
   if (balance) sources.push(balanceSource(balance));
-  let hasBailianPersonalSource = false;
   const subscriptionReads = providers.map(async (provider): Promise<MenubarSourceInput | MenubarSourceInput[] | null> => {
     if (!provider.connected || provider.suspended || provider.removed) return null;
     if (provider.subscriptionPoolAlias && deps.readSubscriptionPool) return null;
@@ -218,9 +217,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isBailianPersonalUsageRoute(provider.routing?.[agent]))
       : undefined;
     if (bailianPersonalAgent) {
-      if (hasBailianPersonalSource) return withQianfan(displayedPlan ?? null);
-      hasBailianPersonalSource = true;
-      const result = await safe('bailian-personal', () => deps.readBailianPersonal!(provider.id, bailianPersonalAgent), null);
+      const result = await safe(`bailian-personal:${provider.id}`, () => deps.readBailianPersonal!(provider.id, bailianPersonalAgent), null);
       return withQianfan(bailianPersonalSource(provider, result, deps.nowMs) ?? displayedPlan ?? null);
     }
     if (displayedPlan || qianfan) return withQianfan(displayedPlan ?? null);
@@ -1427,7 +1424,7 @@ export function bailianPersonalSource(provider: ProviderView, result: ProviderAc
   if (quota.resetsAt !== null && quota.resetsAt <= nowMs) return null;
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'bailian-personal',
-    logoSvg: familyLogo('bailian-personal'), brand: 'Bailian Token Plan', account: null, plan: null,
+    logoSvg: familyLogo('bailian-personal'), brand: 'Bailian Token Plan', label: provider.name, account: null, plan: null,
     windows: [{ kind: 'period', label: 'monthly', usedPercent: quota.usedPercent, resetsAtMs: quota.resetsAt, windowMinutes: 0 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
   };

@@ -2,6 +2,8 @@
 import { GOOGLE_GEMINI_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { toast } from '@/lib/toast';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
@@ -38,11 +40,17 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.trigger.aria': `Select model. Current: ${o.model}`,
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.unresolved': 'Model details unavailable',
+        'pluginUi.settings': 'Plugin settings',
         'newChat.pluginEngines.group': 'Plugin engines',
         'newChat.pluginEngines.genericName': 'Plugin engine',
         'newChat.pluginEngines.defaultModel': 'Default model',
         'newChat.pluginEngines.defaultModelHint': 'Uses the engine’s own default',
         'newChat.pluginEngines.unavailable': 'Unavailable',
+        'newChat.pluginEngines.byokRetryInstall': 'Retry installation',
+        'newChat.pluginEngines.byokInstallFailed': 'Plugin installation failed',
+        'newChat.pluginEngines.byokReviewInstall': 'Review and install',
+        'newChat.pluginEngines.byokPermissionsBlocked': 'Unavailable: this plugin requests additional permissions.',
+        'newChat.pluginEngines.byokBindingUnconfirmed': 'Could not confirm the provider binding. Try again later.',
         'newChat.pluginEngines.engineMissing': 'The plugin that provides this engine is turned off or uninstalled.',
         'todaySpend.unit.day': 'd',
         'todaySpend.unit.hour': 'h',
@@ -73,13 +81,13 @@ vi.mock('@/hooks/useModelPricing', () => ({
   useGatewayModelPricing: () => null,
   useReferenceModelPricing: () => null,
 }));
-const catalog = vi.hoisted(() => [{
+const catalog = vi.hoisted((): ProviderView[] => [{
   id: 'anthropic',
   name: 'Anthropic',
   source: 'builtin',
   agents: ['claude-code'],
   auth: { method: 'oauth' },
-  routing: { 'claude-code': {} },
+  routing: { 'claude-code': { upstream: 'https://api.example.test', authStrategy: 'api-key-header' } },
   connected: true,
   models: {
     'claude-code': [{ id: 'claude-opus-5', name: 'Opus 5', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }],
@@ -93,8 +101,10 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({ providers: [], loading: false, error: null, unsupported: false }),
 }));
+const visibility = vi.hoisted(() => ({ hiddenModels: new Set<string>() }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
-  isModelEnabled: () => true,
+  isModelEnabled: (_agent: AgentKind, _providerId: string, model: Pick<CatalogModel, 'id' | 'defaultEnabled'>) =>
+    !visibility.hiddenModels.has(model.id) && model.defaultEnabled !== false,
   useModelVisibilityVersion: () => 0,
 }));
 vi.mock('@/state/deviceLinkModelMirror', () => ({ useDeviceLinkModelMirrorVersion: () => 0 }));
@@ -142,6 +152,11 @@ import {
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { matchingHostRoutedPluginHarnesses, PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { configurePluginHarnessRegistry } from '../../../../main/cindy-brain/pluginHarnesses';
+import { listPluginEngineViews } from '../../../../main/maker-ipc/pluginEnginesIpc';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
+import type { InstalledGhost } from '../../../../shared/ghost';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
@@ -1027,6 +1042,241 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(trigger.textContent).toBe(displayName);
   });
 
+  it('selects a plugin-only BYOK model through the picker without an invented built-in engine', async () => {
+    const secondId = 'droid-2';
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId, secondId, 'disabled-droid'] } };
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [row('normal', 'Built-in Sonnet')] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [
+        { ...row(sonnetId, 'Bound Sonnet'), sortOrder: 1 }, row(secondId, 'Second Droid'),
+        { ...row('disabled-droid', 'Disabled Droid'), disabled: true },
+      ].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    };
+    const onSelect = vi.fn();
+    render(React.createElement(ModelSelectorContent, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+      pluginEngines: { engines: [view], active: null, onSelect },
+    }));
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    const group = list.getByRole('group', { name: provider.name });
+    const options = within(group);
+    expect(options.getAllByRole('option')).toHaveLength(3);
+    expect(options.getByRole('option', { name: /Built-in Sonnet/ })).toBeTruthy();
+    expect(options.getByRole('option', { name: /Second Droid/ })).toBeTruthy();
+    expect(options.queryByRole('option', { name: /Disabled Droid/ })).toBeNull();
+    const bound = options.getByRole('option', { name: /Bound Sonnet/ });
+    expect(within(bound).getByText(sonnetId)).toBeTruthy();
+    fireEvent.keyDown(bound, { key: 'Enter' });
+    const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+    expect(flyout.queryByRole('button', { name: /Claude Code/ })).toBeNull();
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Factory Droid' })); });
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: pluginEngineHostRoutedProviderId(view.key, byok.id), modelId: sonnetId,
+    }));
+  });
+
+  it('does not restore hidden BYOK models as plugin-only rows', () => {
+    const memberHidden = row('member-hidden-sonnet', 'Member-hidden Sonnet');
+    const defaultHidden = { ...row('default-hidden-sonnet', 'Default-hidden Sonnet'), defaultEnabled: false };
+    const visible = row(sonnetId, 'Visible bound Sonnet');
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [memberHidden, defaultHidden] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [memberHidden, defaultHidden, {
+        ...row('plugin-only-default-hidden', 'Default-hidden plugin-only Sonnet'), defaultEnabled: false,
+      }, visible].map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    };
+    const view = { ...droid, boundByokModels: { [byok.id]: provider.byokPluginModels!.map(model => model.id) } };
+    catalog.push(provider);
+    visibility.hiddenModels.add(memberHidden.id);
+    try {
+      renderDraftPicker({ engines: [view], active: null, onSelect: vi.fn() });
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Visible bound Sonnet')).toBeTruthy();
+      expect(list.queryByText('Member-hidden Sonnet')).toBeNull();
+      expect(list.queryByText('Default-hidden Sonnet')).toBeNull();
+      expect(list.queryByText('Default-hidden plugin-only Sonnet')).toBeNull();
+    } finally {
+      visibility.hiddenModels.delete(memberHidden.id);
+      catalog.splice(catalog.indexOf(provider), 1);
+    }
+  });
+
+  it.each([
+    { reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。', settings: true },
+    { reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。 <a href="https://example.invalid">Login</a>', settings: false },
+    { reason: 'not-signed-in', message: '<b>Sign in</b> ' + 'x'.repeat(185), settings: true, builtIn: true },
+    { reason: 'not-signed-in', message: undefined, settings: true },
+    { reason: 'not-installed', message: 'Droid CLI missing', settings: true, failed: true },
+  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', async ({ reason, message, settings, failed, builtIn }) => {
+    const bindingModelId = builtIn ? 'claude-sonnet-5-5' : sonnetId;
+    const wrongScopeId = 'byok-unrelated';
+    const ghost: InstalledGhost = {
+      manifest: { schemaVersion: 3, id: 'droid', name: 'Factory Droid', version: '1.0.0', kind: 'chip',
+        entry: 'main.js', launch: 'resident',
+        node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+        ...(settings ? { settingsHtml: 'settings.html' } : {}),
+        harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+          byokModelRelay: { protocol: 'anthropic-messages' } }],
+      },
+      dir: 'plugins/_ns/acme/droid', namespace: 'acme', namespaceState: 'confirmed',
+      iconDataUrl: 'data:image/png;base64,ZmFrZS1kcm9pZC1pY29u',
+      enabled: true, approval: { state: 'approved', revision: 'droid' }, approvedHarnesses: ['droid'],
+    };
+    const decoy: InstalledGhost = { ...ghost, dir: 'plugins/_ns/other/droid', namespace: 'other',
+      manifest: { ...ghost.manifest, settingsHtml: 'settings.html' } };
+    const instanceId = installedGhostStoragePart(ghost);
+    const makeProvider = (id: string, models: CatalogModel[]): ProviderView => ({
+      ...byok, id, name: id,
+      ...(builtIn && id === byok.id
+        ? { models: { 'claude-code': models } }
+        : { agents: [], routing: {}, models: {} }),
+      byokPluginInstallState: failed && id === byok.id ? 'failed' : 'installed',
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: models.map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
+    });
+    const previous = window.electronAPI;
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [] }));
+    window.electronAPI = { ...previous, modelAccess: { ...previous?.modelAccess, retryByok }, ghosts: {
+      ...previous?.ghosts,
+      listSync: () => ({ ghosts: [decoy, ghost] }),
+      onChanged: () => () => {},
+    } } as typeof window.electronAPI;
+    __resetInstalledGhostsStoreForTest();
+    const readAvailability = (id: string) => ({ harnesses: [{ id: 'droid', available: false,
+      reason, message: id === instanceId ? message : 'Different instance', }] });
+    const registry = {
+      listGhosts: () => [decoy, ghost], isAvailable: () => true, uiLocale: () => 'en',
+      readAvailability, spawn: vi.fn(async () => { throw new Error('Unexpected engine spawn'); }),
+      boundByokModels: (id: string) => id === instanceId ? { [byok.id]: [bindingModelId] } : { [wrongScopeId]: ['other-model'] },
+    };
+    configurePluginHarnessRegistry(registry);
+    const onSelect = vi.fn();
+    function Location() {
+      const location = useLocation();
+      return <output aria-label="location">{location.pathname + location.search}</output>;
+    }
+    try {
+      const mounted = render(<MemoryRouter>
+        <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+          onModelChange={vi.fn()} onEffortChange={vi.fn()} remoteAgent={undefined}
+          providersOverride={[
+            makeProvider(byok.id, [row(bindingModelId, 'Bound Sonnet'), row('other-model', 'Other model')]),
+            makeProvider(wrongScopeId, [row(bindingModelId, 'Other provider')]),
+          ]}
+          pluginEngines={{ engines: listPluginEngineViews(), active: null, onSelect }}
+        />
+        <Location />
+      </MemoryRouter>);
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      expect(list.getByText('Bound Sonnet')).toBeTruthy();
+      const boundOption = list.getByRole('option', { name: /Bound Sonnet/ });
+      fireEvent.click(builtIn ? within(boundOption).getByRole('button', { name: 'Customize' }) : boundOption);
+      const scope = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+      if (failed) {
+        expect(scope.getByText('Factory Droid · Plugin installation failed')).toBeTruthy();
+        expect(list.queryByText(message!, { exact: false })).toBeNull();
+        await act(async () => { fireEvent.click(scope.getByRole('button', { name: 'Retry installation' })); });
+        expect(retryByok).toHaveBeenCalledExactlyOnceWith('c' + 'a'.repeat(24));
+      } else {
+        const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
+        const droidOption = within(droidRow).getByRole<HTMLButtonElement>('button', { name: 'Factory Droid' });
+        expect(droidOption.disabled).toBe(true);
+        const reasonText = within(droidRow).getByText(message?.slice(0, 200) ?? 'Unavailable');
+        expect(reasonText.id).toBe(droidOption.getAttribute('aria-describedby'));
+        expect(droidOption.querySelector('img')?.getAttribute('src')).toBe(ghost.iconDataUrl);
+        expect(droidRow.querySelector('a, b')).toBeNull();
+        if (builtIn) {
+          const claude = scope.getByRole('button', { name: /Claude Code/ });
+          expect(claude.getAttribute('aria-pressed')).toBe('true');
+          expect(claude.parentElement?.parentElement).toBe(droidRow.parentElement);
+          expect(claude.parentElement?.contains(droidRow)).toBe(false);
+        }
+        fireEvent.click(droidOption);
+        expect(scope.queryByRole('button', { name: 'Retry installation' })).toBeNull();
+      }
+      expect(list.getByText('Other model')).toBeTruthy();
+      expect(list.getByText('Other provider')).toBeTruthy();
+      expect(list.queryByText(/Different instance/)).toBeNull();
+      expect(list.queryByRole('link')).toBeNull();
+      expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
+      if (settings && !failed) {
+        const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
+        fireEvent.click(within(droidRow).getByRole('button', { name: 'Plugin settings' }));
+        expect(screen.getByLabelText('location').textContent).toBe(`/plugins?ghost=${instanceId}&section=settings&device=local`);
+      } else {
+        expect(scope.queryByRole('button', { name: 'Plugin settings' })).toBeNull();
+      }
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(registry.spawn).not.toHaveBeenCalled();
+      mounted.unmount();
+    } finally {
+      configurePluginHarnessRegistry({ ...registry, listGhosts: () => [] });
+      window.electronAPI = previous;
+      __resetInstalledGhostsStoreForTest();
+    }
+  });
+
+  it.each([true, false])('reviews the exact plugin binding from a BYOK model row (confirmed=%s)', async confirmed => {
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [],
+      ...(confirmed ? {} : { bindingRetry: 'unconfirmed' as const }),
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, modelAccess: { ...prevApi?.modelAccess, retryByok } } as typeof window.electronAPI;
+    const pluginId = 'c' + 'a'.repeat(24);
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'confirmation-required',
+      byokPluginEngine: { market: 'organization', pluginId, ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    try {
+      render(React.createElement(ModelSelectorContent, {
+        purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+        onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+        pluginEngines: { engines: [], active: null, onSelect: vi.fn() },
+      }));
+      showAllModels();
+      const list = within(screen.getByRole('listbox', { name: 'Models' }));
+      fireEvent.click(list.getByRole('option', { name: /Bound Sonnet/ }));
+      const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+      await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Review and install' })); });
+      expect(retryByok).toHaveBeenCalledExactlyOnceWith(pluginId);
+      if (confirmed) expect(warning).not.toHaveBeenCalled();
+      else expect(warning).toHaveBeenCalledExactlyOnceWith('Could not confirm the provider binding. Try again later.');
+    } finally {
+      warning.mockRestore();
+      window.electronAPI = prevApi;
+    }
+  });
+
+  it('explains a blocked bridge without offering member approval or selecting its engine', async () => {
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'permissions-blocked',
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    render(React.createElement(ModelSelectorContent, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+      pluginEngines: { engines: [], active: null, onSelect: vi.fn() },
+    }));
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    fireEvent.click(list.getByRole('option', { name: /Bound Sonnet/ }));
+    const flyout = within(await screen.findByRole('group', { name: 'Bound Sonnet Options' }));
+    expect(flyout.getByText(/Unavailable: this plugin requests additional permissions/)).toBeTruthy();
+    expect(flyout.queryByRole('button', { name: 'Review and install' })).toBeNull();
+    expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
+  });
+
   it('keeps the unavailable label when only another source knows the model', () => {
     const unrelated = source('other-source', 'claude-code', 'anthropic-messages', row(sonnetId, 'Wrong source name'), 'user');
     renderTrigger(droid, byok.id, sonnetId, [unrelated]);
@@ -1189,6 +1439,103 @@ describe('a task running on a plugin engine', () => {
   it('falls back to the generic engine label when the plugin is gone', () => {
     renderTaskTrigger(null);
     expect(screen.getByRole('button', { name: 'Select model. Current: Plugin engine · Model details unavailable' })).toBeTruthy();
+  });
+
+  it.each([
+    {
+      configurationEnabled: 'harness' as const,
+      purpose: 'route-source' as const,
+      showsEffort: false,
+    },
+    {
+      configurationEnabled: false as const,
+      purpose: 'model-only' as const,
+      showsEffort: false,
+    },
+    {
+      configurationEnabled: true as const,
+      purpose: 'chat' as const,
+      showsEffort: true,
+    },
+  ])('gates plugin engine default effort on trigger and official panel when configurationEnabled=$configurationEnabled', async ({
+    configurationEnabled,
+    purpose,
+    showsEffort,
+  }) => {
+    const neon = engine('_root__cindy-antigravity-acp:agy', 'Antigravity', {
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      ],
+    });
+    const mergedRouteId = 'src:google-gemini:gemini-4-neon';
+    const mergedConfig = {
+      routes: [{
+        id: mergedRouteId,
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring' as const,
+        effort: 'xhigh',
+        parent: { id: 'google-gemini', name: 'Google Gemini', model: 'gemini-4-neon' },
+        candidates: [{ agentKind: 'acp' as const, providerId: neon.providerId, model: 'gemini-4-neon' }],
+      }],
+      sourceRoutes: [{
+        id: 'google-gemini',
+        name: 'Google Gemini',
+        strategy: 'expiring' as const,
+        sources: [{ agentKind: 'acp' as const, providerId: neon.providerId }],
+      }],
+    };
+    render(
+      React.createElement(ModelSelector, {
+        purpose,
+        modelId: '',
+        effort: '',
+        onModelChange: () => false,
+        onEffortChange: () => undefined,
+        configurationEnabled,
+        unifiedSelectionPolicy: 'official',
+        triggerVariant: 'field',
+        remoteAgent: undefined,
+        pluginEngines: {
+          engines: [neon],
+          active: { providerId: neon.providerId, modelId: 'gemini-4-neon' },
+          onSelect: vi.fn(),
+        },
+        modelGroups: {
+          config: mergedConfig,
+          active: { type: 'route', id: mergedRouteId },
+          onSelect: () => undefined,
+          onPickMerged: vi.fn(),
+          listMembers: true,
+        },
+      }),
+    );
+
+    const trigger = screen.getByRole('button', { name: /Gemini 4 Neon/ });
+    if (showsEffort) {
+      expect(trigger.querySelector('[data-plugin-engine-trigger-effort]')?.textContent).toBe('High');
+      expect(trigger.getAttribute('title')).toContain('high');
+    } else {
+      expect(trigger.querySelector('[data-plugin-engine-trigger-effort]')).toBeNull();
+      expect(trigger.textContent).toBe('Gemini 4 Neon');
+      expect(trigger.getAttribute('title')).not.toContain('high');
+      expect(trigger.getAttribute('aria-label')).not.toContain('high');
+    }
+
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    showAllModels();
+    const rows = within(await screen.findByRole('listbox', { name: 'Models' })).getAllByRole('option', { name: /Gemini 4 Neon/ });
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    for (const row of rows) {
+      if (showsEffort) {
+        expect(levelOf(row)).toBe('high');
+        expect(row.querySelector('[data-row-customize]')).not.toBeNull();
+      } else {
+        expect(levelOf(row)).toBeNull();
+        expect(row.querySelector('[data-row-customize]')).toBeNull();
+      }
+    }
   });
 
   it.each([

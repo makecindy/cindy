@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { javaRuntimeDetail, resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
 
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
@@ -168,11 +169,17 @@ function checkMaestro() {
 }
 
 function checkExpoCli() {
-  const result = spawnSync(pnpmBin(), ['--filter', 'mobile', 'exec', 'expo', '--version'], {
+  const invocation = resolvePnpmInvocation(['--filter', 'mobile', 'exec', 'expo', '--version'], {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
+  const result = spawnSync(invocation.command, invocation.args, {
     cwd: repoRoot,
     encoding: 'utf8',
+    env: invocation.env ? { ...process.env, ...invocation.env } : process.env,
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
-  if (result.error) return { ok: false, detail: `${pnpmBin()} command not found` };
+  if (result.error) return { ok: false, detail: `${invocation.command} command not found` };
   if (result.status !== 0) {
     return { ok: false, detail: result.stderr?.trim() || result.stdout?.trim() || `exit ${result.status}` };
   }
@@ -301,10 +308,6 @@ function validatePlatform(value) {
 
 function normalizeBaseUrl(value) {
   return value?.trim().replace(/\/$/, '') || null;
-}
-
-function pnpmBin() {
-  return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 }
 
 function loadEnvFile(path) {

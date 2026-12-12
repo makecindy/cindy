@@ -72,7 +72,7 @@ describe('zodLocaleSideEffectsPlugin', () => {
       expect(withoutPlugin[0]).toMatchObject({
         code: 'unrecognized_keys',
         keys: ['dedicatedSession'],
-        message: 'Invalid input',
+        message: 'Unrecognized key: "dedicatedSession"',
       });
 
       const withPlugin = await bundleAndParseUnknownKey(path.join(tmpDir, 'with'), [

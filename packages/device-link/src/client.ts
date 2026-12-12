@@ -1,4 +1,3 @@
-import { supportsOrcaMemberWrites, isOrcaMemberWrite } from './orcaWorkerRoles.js';
 import { assertViewPackageActive, waitForViewPackagePressure } from './viewPackageTransfer.js';
 import {
   isPeerResetRetryableInvoke,
@@ -98,9 +97,13 @@ import {
   TRANSPORT_DELAYED_ACK_BYTES,
   TRANSPORT_DELAYED_ACK_MESSAGES,
   TRANSPORT_DELAYED_ACK_MS,
+  buildReliableFrames,
   encodeReliableFrames,
   isTransportSkipPayload,
+  prepareReliablePayload,
+  type PreparedReliablePayload,
   type ReliableTransportMeta,
+  type ReliableTransportPayload,
   makeTransportAck,
   makeTransportSkipPayload,
   parseTransportAck,
@@ -579,9 +582,31 @@ function isOutboundSendGuard(value: SendInvokeResultControl | undefined): value 
   return value !== undefined && typeof (value as OutboundSendGuard).isAuthorized === 'function';
 }
 
+interface SerializedReliableFrames {
+  totalBytes: number;
+  frameBytes: number[];
+  texts: string[];
+  encodedUnchanged: boolean[];
+}
+
+interface InitialReliableSend {
+  baseSeq: number;
+  deadlineMs?: number;
+  frames: Envelope[];
+  serialized: SerializedReliableFrames;
+}
+
+interface PreSerializedWireFrame {
+  scope: ScopeSupport;
+  sameAsRaw: boolean;
+  text: string;
+  bytes: number;
+}
+
 interface PendingReliableMessage {
   seq: number;
   envelope: Envelope;
+  preparedPayload?: PreparedReliablePayload;
   bytes: number;
   attempts: number;
   lastSentAt: number;
@@ -652,7 +677,6 @@ interface PeerTransportState {
   explicitlyClosed: boolean;
   linkAcceptedInbound: boolean;
   supportsGithubRead?: boolean;
-  supportsOrcaMemberWrite?: boolean;
   supportsViewPackages?: boolean;
   outboundExplicitlyClosed: boolean;
   supportsTransportTimeoutClose: boolean;
@@ -711,12 +735,23 @@ interface ReceiveAssembly {
   bytes: number;
 }
 
+interface ReadyReceiveEntry {
+  env: Envelope;
+  json: string;
+  bytes: number;
+  hasDecoded?: boolean;
+  decodedPayload?: unknown;
+  receivedAt: number;
+  readyAt: number;
+  readyDeadlineAt?: number;
+}
+
 interface ReceiveStreamState {
   lastDeliveredSeq: number;
   requestedBaseSeq: number;
   deliveringSeq: number | null;
   assemblies: Map<number, ReceiveAssembly>;
-  ready: Map<number, { env: Envelope; json: string; receivedAt: number; readyAt: number; readyDeadlineAt?: number }>;
+  ready: Map<number, ReadyReceiveEntry>;
   bufferedBytes: number;
   drain: Promise<void> | null;
   drainRequested: boolean;
@@ -1449,6 +1484,7 @@ export class DeviceLinkClient {
     const timer = setTimeout(() => this.expireSameAccountDirectGrace(deviceId), DIRECT_PATH_SIGNALING_GRACE_MS);
     (timer as { unref?: () => void }).unref?.();
     this.sameAccountDirectGrace.set(deviceId, { wallUntil, monotonicUntil, timer, peerOffline });
+    this.emitPeerPathChanged({ deviceId, path: 'direct' });
     return true;
   }
 
@@ -1834,8 +1870,6 @@ export class DeviceLinkClient {
         hooks.checkBeforeSend();
       }
       assertViewPackageActive(options?.cancelBeforeWrite);
-      if (isOrcaMemberWrite(wirePayload.channel) && !this.getPeerTransport(dst).supportsOrcaMemberWrite)
-        return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: '[UNSUPPORTED_CAPABILITY] Update the target to edit team members' } };
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -2761,9 +2795,11 @@ export class DeviceLinkClient {
 
   private replacePendingWithSkip(peer: PeerTransportState, seq: number, pending: PendingReliableMessage): void {
     const skipEnvelope: Envelope = { ...pending.envelope, payload: makeTransportSkipPayload() };
-    const skipBytes = this.measureReservedReliableBytes(skipEnvelope, peer.streamId, seq);
+    const prepared = prepareReliablePayload(skipEnvelope.payload);
+    const skipBytes = this.measureReservedReliableBytes(skipEnvelope, peer.streamId, seq, undefined, prepared);
     peer.pendingBytes += skipBytes - pending.bytes;
     pending.envelope = skipEnvelope;
+    pending.preparedPayload = prepared;
     pending.bytes = skipBytes;
     pending.sendGuard = undefined;
     pending.expiresAt = undefined;
@@ -2781,9 +2817,11 @@ export class DeviceLinkClient {
     payload: InvokeResultPayload,
   ): void {
     const nextEnvelope: Envelope = { ...pending.envelope, payload };
-    const nextBytes = this.measureReservedReliableBytes(nextEnvelope, peer.streamId, seq);
+    const prepared = prepareReliablePayload(nextEnvelope.payload);
+    const nextBytes = this.measureReservedReliableBytes(nextEnvelope, peer.streamId, seq, undefined, prepared);
     peer.pendingBytes += nextBytes - pending.bytes;
     pending.envelope = nextEnvelope;
+    pending.preparedPayload = prepared;
     pending.bytes = nextBytes;
     pending.sendGuard = undefined;
     pending.expiresAt = undefined;
@@ -4019,8 +4057,9 @@ export class DeviceLinkClient {
         this.sendTransportAck(env.src, meta.streamId, stream.lastDeliveredSeq);
         return { handled: true };
       }
+      let decodedPayload: unknown;
       try {
-        decodeTransportJson(parsed.data);
+        decodedPayload = decodeTransportJson(parsed.data);
       } catch {
         this.log.warn(`dropping invalid reliable payload seq=${meta.seq}`);
         return { handled: true };
@@ -4032,6 +4071,9 @@ export class DeviceLinkClient {
       stream.ready.set(meta.seq, {
         env,
         json: parsed.data,
+        bytes,
+        hasDecoded: true,
+        decodedPayload,
         receivedAt,
         readyAt: receivedAt,
         ...(readyDeadlineAt !== undefined ? { readyDeadlineAt } : {}),
@@ -4102,8 +4144,9 @@ export class DeviceLinkClient {
       if (assembly.chunks.size === assembly.total) {
         const json = Array.from({ length: assembly.total }, (_, index) => assembly.chunks.get(index) ?? '').join('');
         stream.assemblies.delete(meta.seq);
+        let decodedPayload: unknown;
         try {
-          decodeTransportJson(json, assembly.totalBytes);
+          decodedPayload = decodeTransportJson(json, assembly.totalBytes);
         } catch {
           stream.bufferedBytes -= assembly.bytes;
           this.log.warn(`dropping invalid reliable reassembly seq=${meta.seq}`);
@@ -4113,6 +4156,9 @@ export class DeviceLinkClient {
         stream.ready.set(meta.seq, {
           env,
           json,
+          bytes: assembly.bytes,
+          hasDecoded: true,
+          decodedPayload,
           receivedAt: assembly.receivedAt,
           readyAt: frameReceivedAt,
           ...(assembly.readyDeadlineAt !== undefined ? { readyDeadlineAt: assembly.readyDeadlineAt } : {}),
@@ -4166,10 +4212,12 @@ export class DeviceLinkClient {
           if (!this.isReceiveStreamActive(src, streamId, stream)) break;
           const nextSeq = stream.lastDeliveredSeq + 1;
           const ready = stream.ready.get(nextSeq)!;
-          const deliveredBytes = byteLength(ready.json);
+          const deliveredBytes = ready.bytes;
           let logical: Envelope;
           try {
-            const payload = decodeTransportJson(ready.json);
+            const payload = ready.hasDecoded ? ready.decodedPayload : decodeTransportJson(ready.json);
+            ready.hasDecoded = false;
+            ready.decodedPayload = undefined;
             logical = { ...ready.env, payload };
             if (logical.kind === 'invoke-result') this.receivedDiagnosticBytes.set(logical, deliveredBytes);
             if (logical.kind === 'invoke' && ready.readyDeadlineAt !== undefined) {
@@ -4520,7 +4568,7 @@ export class DeviceLinkClient {
     const ready = stream.ready.get(seq);
     if (ready) {
       stream.ready.delete(seq);
-      stream.bufferedBytes -= byteLength(ready.json);
+      stream.bufferedBytes -= ready.bytes;
     }
   }
 
@@ -4615,16 +4663,28 @@ export class DeviceLinkClient {
     this.trimStalledReliableQueue(env.dst, peer, diagChannel);
 
     const seq = peer.nextSeq;
+    const baseSeq = this.getTransportBaseSeq(peer);
+    let prepared: PreparedReliablePayload;
     let frames: Envelope[];
+    let serialized: SerializedReliableFrames;
     let reservedBytes: number;
     try {
-      frames = encodeReliableFrames(
+      prepared = prepareReliablePayload(routedEnv.payload);
+      frames = buildReliableFrames(
+        routedEnv,
+        prepared,
+        peer.streamId,
+        seq,
+        baseSeq,
+      );
+      serialized = this.serializeReliableFrames(frames);
+      reservedBytes = this.measurePendingReservation(
         routedEnv,
         peer.streamId,
         seq,
-        this.getTransportBaseSeq(peer),
+        frames,
+        serialized,
       );
-      reservedBytes = this.measurePendingReservation(routedEnv, peer.streamId, seq);
     } catch (err) {
       throw new DeviceLinkError(
         'PAYLOAD_TOO_LARGE',
@@ -4636,7 +4696,7 @@ export class DeviceLinkClient {
       && peer.pendingBytes + reservedBytes <= MAX_TRANSPORT_PENDING_BYTES
     );
     const additionalFrames = Math.max(1, frames.length);
-    const previousBaseSeq = this.getTransportBaseSeq(peer);
+    const previousBaseSeq = baseSeq;
     const viaDirect = this.directChannelForSend(env.dst, peer, sendGuard, resultOptions?.ephemeral === true) !== null;
     const burstBudget = this.relayBurstBudgetForSend();
     const burstAllowed = viaDirect || !burstBudget || burstBudget.canTake(
@@ -4659,7 +4719,7 @@ export class DeviceLinkClient {
       throw new DeviceLinkUnsentInvokeError();
     }
     if (willSendNow && !viaDirect) {
-      const bytes = this.measureReliableFrames(frames);
+      const bytes = serialized.totalBytes;
       if (canRerouteBeforeWrite && !this.canWriteReliableBytes(bytes) && canRerouteBeforeWrite()) throw new DeviceLinkUnsentInvokeError();
       this.assertWebSocketCapacity(bytes);
     }
@@ -4704,6 +4764,7 @@ export class DeviceLinkClient {
     const pending: PendingReliableMessage = {
       seq,
       envelope: routedEnv,
+      preparedPayload: prepared,
       bytes: reservedBytes,
       attempts: 0,
       lastSentAt: 0,
@@ -4732,7 +4793,10 @@ export class DeviceLinkClient {
     }
     if (willSendNow) {
       try {
-        const sentFrames = this.sendReliableFrames(peer, pending, { preSendVerified: true });
+        const sentFrames = this.sendReliableFrames(peer, pending, {
+          preSendVerified: true,
+          initialEncoded: { baseSeq, deadlineMs: undefined, frames, serialized },
+        });
         if (sentFrames === 0 && pending.ephemeral && !pending.sent && !isTransportSkipPayload(pending.envelope.payload)) {
           peer.pending.delete(seq);
           peer.pendingBytes -= pending.bytes;
@@ -4746,7 +4810,7 @@ export class DeviceLinkClient {
       } catch (err) {
         if (!pending.sent) {
           peer.pending.delete(seq);
-          peer.pendingBytes -= reservedBytes;
+          peer.pendingBytes -= pending.bytes;
           if (peer.nextSeq === seq + 1) peer.nextSeq = seq;
           throw err;
         }
@@ -4880,7 +4944,7 @@ export class DeviceLinkClient {
   private sendReliableFrames(
     peer: PeerTransportState,
     pending: PendingReliableMessage,
-    opts?: { preSendVerified?: boolean },
+    opts?: { preSendVerified?: boolean; initialEncoded?: InitialReliableSend },
   ): number {
     const frameAuth = this.opts.frameAuth?.(this.ws);
     if (pending.relaySigningSession !== frameAuth?.peerChallenge?.session) {
@@ -4946,7 +5010,9 @@ export class DeviceLinkClient {
         outboundDeadlineMs = Math.min(MAX_TRANSPORT_READ_DEADLINE_MS, Math.max(1, remaining));
       }
     }
+    let envelopeReplaced = false;
     if (pending.sendGuard && !pending.sendGuard.isAuthorized()) {
+      envelopeReplaced = true;
       if (pending.envelope.kind === 'invoke-result' && pending.sendGuard.revokedPayload) {
         this.replacePendingInvokeResultPayload(peer, pending.seq, pending, pending.sendGuard.revokedPayload);
       } else {
@@ -4954,13 +5020,23 @@ export class DeviceLinkClient {
       }
     }
     const baseSeq = this.getTransportBaseSeq(peer);
-    const frames = encodeReliableFrames(
-      pending.envelope,
-      peer.streamId,
-      pending.seq,
-      baseSeq,
-      outboundDeadlineMs,
-    );
+    const reusable =
+      !envelopeReplaced
+      && opts?.initialEncoded
+      && opts.initialEncoded.baseSeq === baseSeq
+      && opts.initialEncoded.deadlineMs === outboundDeadlineMs
+        ? opts.initialEncoded
+        : undefined;
+    const frames = reusable
+      ? reusable.frames
+      : buildReliableFrames(
+        pending.envelope,
+        pending.preparedPayload ??= prepareReliablePayload(pending.envelope.payload),
+        peer.streamId,
+        pending.seq,
+        baseSeq,
+        outboundDeadlineMs,
+      );
     let reliableReplacementFrame: Envelope | null | undefined;
     if (pending.sendGuard) {
       const replacementLogicalEnv: Envelope =
@@ -4975,10 +5051,11 @@ export class DeviceLinkClient {
       );
       reliableReplacementFrame = encodedReplacement.length === 1 ? encodedReplacement[0] : null;
     }
-    const wireBytes = this.measureReliableFrames(frames);
+    const serialized = reusable ? reusable.serialized : this.serializeReliableFrames(frames);
+    const wireBytes = serialized.totalBytes;
     const direct = this.directChannelForSend(pending.envelope.dst!, peer, pending.sendGuard, pending.ephemeral === true);
     if (direct) {
-      const sentDirect = this.sendReliableFramesDirect(peer, pending, frames, wireBytes, direct, opts);
+      const sentDirect = this.sendReliableFramesDirect(peer, pending, frames, serialized, direct, opts);
       if (sentDirect !== null) return sentDirect;
       const head = peer.pending.values().next().value;
       if (head && head !== pending && !head.sent) return 0;
@@ -5063,8 +5140,14 @@ export class DeviceLinkClient {
               replacementEnvelope: i === 0 ? (reliableReplacementFrame ?? null) : null,
             }
           : undefined;
-        this.sendRoutedEnvelope(frame, peer.linkGeneration, true, frameSendGuard);
-        writtenBytes += byteLength(JSON.stringify(encodeScopedEnvelope(frame, ALL_SCOPES)));
+        const frameBytes = serialized.frameBytes[i]!;
+        this.sendRoutedEnvelope(frame, peer.linkGeneration, true, frameSendGuard, {
+          scope: ALL_SCOPES,
+          sameAsRaw: serialized.encodedUnchanged[i]!,
+          text: serialized.texts[i]!,
+          bytes: frameBytes,
+        });
+        writtenBytes += frameBytes;
         pending.sent = true;
         sent += 1;
       }
@@ -5133,7 +5216,7 @@ export class DeviceLinkClient {
     peer: PeerTransportState,
     pending: PendingReliableMessage,
     frames: readonly Envelope[],
-    wireBytes: number,
+    serialized: SerializedReliableFrames,
     channel: DeviceLinkDirectChannel,
     opts?: { preSendVerified?: boolean },
   ): number | null {
@@ -5142,6 +5225,7 @@ export class DeviceLinkClient {
     }
     this.assertTransportAllowed();
     const dst = pending.envelope.dst!;
+    const wireBytes = serialized.totalBytes;
     const buffered = channel.bufferedAmount ?? 0;
     if (buffered > 0 && buffered + wireBytes > DIRECT_PATH_HIGH_WATER_BYTES) {
       const now = this.monotonicNow();
@@ -5163,7 +5247,8 @@ export class DeviceLinkClient {
       return 0;
     }
     let sent = 0;
-    for (const frame of frames) {
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i]!;
       if (
         pending.envelope.kind === 'invoke-result'
         && !isTransportSkipPayload(pending.envelope.payload)
@@ -5179,7 +5264,7 @@ export class DeviceLinkClient {
       }
       try {
         this.assertTransportAllowed();
-        channel.send(JSON.stringify(frame));
+        channel.send(serialized.encodedUnchanged[i] ? serialized.texts[i]! : JSON.stringify(frame));
       } catch (err) {
         this.log.debug(`device-link direct send failed dst=${shortDeviceRef(dst)} seq=${pending.seq} frames=${sent}`, err);
         break;
@@ -5407,6 +5492,24 @@ export class DeviceLinkClient {
     this.ensureRetryTimer(dst);
   }
 
+  private serializeReliableFrames(frames: readonly Envelope[]): SerializedReliableFrames {
+    const texts: string[] = new Array(frames.length);
+    const frameBytes: number[] = new Array(frames.length);
+    const encodedUnchanged: boolean[] = new Array(frames.length);
+    let totalBytes = 0;
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i]!;
+      const wire = encodeScopedEnvelope(frame, ALL_SCOPES);
+      const text = JSON.stringify(wire);
+      const bytes = byteLength(text);
+      texts[i] = text;
+      frameBytes[i] = bytes;
+      encodedUnchanged[i] = wire === frame;
+      totalBytes += bytes;
+    }
+    return { totalBytes, frameBytes, texts, encodedUnchanged };
+  }
+
   private measureReliableFrames(frames: readonly Envelope[]): number {
     return frames.reduce((sum, frame) => sum + byteLength(JSON.stringify(encodeScopedEnvelope(frame, ALL_SCOPES))), 0);
   }
@@ -5416,21 +5519,42 @@ export class DeviceLinkClient {
     streamId: string,
     seq: number,
     deadlineMs?: number,
+    prepared?: PreparedReliablePayload,
   ): number {
-    return this.measureReliableFrames(encodeReliableFrames(env, streamId, seq, seq, deadlineMs));
+    const frames = prepared
+      ? buildReliableFrames(env, prepared, streamId, seq, seq, deadlineMs)
+      : encodeReliableFrames(env, streamId, seq, seq, deadlineMs);
+    return this.measureReliableFrames(frames);
   }
 
-  private measurePendingReservation(env: Envelope, streamId: string, seq: number): number {
+  private measurePendingReservation(
+    env: Envelope,
+    streamId: string,
+    seq: number,
+    actualFrames: readonly Envelope[],
+    actualSerialized: SerializedReliableFrames,
+  ): number {
     const hasReadDeadline =
       env.kind === 'invoke'
       && typeof env.id === 'string'
       && this.pending.get(env.id)?.readDeadlineAfterWriteMs !== undefined;
-    const originalBytes = this.measureReservedReliableBytes(
-      env,
-      streamId,
-      seq,
-      hasReadDeadline ? MAX_TRANSPORT_READ_DEADLINE_MS : undefined,
-    );
+    const meta0 = (actualFrames[0]!.payload as ReliableTransportPayload).__cindyDeviceLinkTransport;
+    const reservedMeta0: ReliableTransportMeta = {
+      ...meta0,
+      ...(seq > 1 ? { baseSeq: seq } : {}),
+      ...(hasReadDeadline ? { deadlineMs: MAX_TRANSPORT_READ_DEADLINE_MS } : {}),
+    };
+    let deltaBytes = byteLength(JSON.stringify(reservedMeta0)) - byteLength(JSON.stringify(meta0));
+    if (actualFrames.length > 1) {
+      const meta1 = (actualFrames[1]!.payload as ReliableTransportPayload).__cindyDeviceLinkTransport;
+      const reservedMeta1: ReliableTransportMeta = {
+        ...meta1,
+        ...(seq > 1 ? { baseSeq: seq } : {}),
+      };
+      deltaBytes += (byteLength(JSON.stringify(reservedMeta1)) - byteLength(JSON.stringify(meta1)))
+        * (actualFrames.length - 1);
+    }
+    const originalBytes = actualSerialized.totalBytes + deltaBytes;
     if (env.kind !== 'invoke' || !env.id || !env.dst) return originalBytes;
     const skipBytes = this.measureReservedReliableBytes({
       v: PROTOCOL_VERSION,
@@ -5904,6 +6028,7 @@ export class DeviceLinkClient {
     env: Envelope,
     allowAuthenticationQueue = true,
     sendGuard?: WireFrameSendGuard,
+    preSerialized?: PreSerializedWireFrame,
   ): boolean {
     this.assertTransportAllowed();
     const resolveReplacementEnvelope = (guard: WireFrameSendGuard): Envelope | null => {
@@ -5914,25 +6039,37 @@ export class DeviceLinkClient {
       return null;
     };
     let handoffOnClose = sendGuard?.handoffOnClose === true;
+    let envReplaced = false;
     if (sendGuard && !sendGuard.isAuthorized()) {
       const replacementEnv = resolveReplacementEnvelope(sendGuard);
       if (replacementEnv) {
         env = replacementEnv;
         sendGuard = undefined;
         handoffOnClose = true;
+        envReplaced = true;
       } else {
         return false;
       }
     }
     const ws = this.ws;
     if (!ws) throw new DeviceLinkError('NOT_CONNECTED', 'no active connection');
-    let wire = encodeScopedEnvelope(env, this.scopeSupport());
+    const support = this.scopeSupport();
+    let wire = encodeScopedEnvelope(env, support);
+    let canReusePreSerialized = Boolean(
+      preSerialized
+      && !envReplaced
+      && (
+        (wire === env && preSerialized.sameAsRaw)
+        || (preSerialized.scope.sharedTask === support.sharedTask
+          && preSerialized.scope.providerShare === support.providerShare)
+      ),
+    );
     let frameAuthForReplacement: DeviceLinkFrameAuth | null | undefined;
     if (wire.dst && ROUTED_KINDS.has(wire.kind)) {
       const frameAuth = this.opts.frameAuth?.(ws);
       frameAuthForReplacement = frameAuth;
       if (frameAuth?.peerChallenge && !relayAuthHandshake(wire) && frameAuth.peerChallenge.state(wire.dst) !== 'ready') {
-        const bytes = byteLength(JSON.stringify(wire));
+        const bytes = canReusePreSerialized ? preSerialized!.bytes : byteLength(JSON.stringify(wire));
         if (bytes > MAX_FRAME_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'frame exceeds relay authentication budget');
         const queue = this.ensureRelayChallenge(wire.dst, frameAuth, !allowAuthenticationQueue ? { standaloneProbe: true } : undefined);
         if (!allowAuthenticationQueue) {
@@ -5963,10 +6100,13 @@ export class DeviceLinkClient {
         return false;
       }
       const auth = frameAuth?.sign(wire);
-      if (auth !== undefined) wire = { ...wire, auth } as Envelope;
+      if (auth !== undefined) {
+        wire = { ...wire, auth } as Envelope;
+        canReusePreSerialized = false;
+      }
     }
-    const text = JSON.stringify(wire);
-    const frameBytes = byteLength(text);
+    const text = canReusePreSerialized ? preSerialized!.text : JSON.stringify(wire);
+    const frameBytes = canReusePreSerialized ? preSerialized!.bytes : byteLength(text);
     if (frameBytes > MAX_FRAME_BYTES) {
       throw new DeviceLinkError('PAYLOAD_TOO_LARGE', `frame exceeds ${MAX_FRAME_BYTES} bytes`);
     }
@@ -6018,16 +6158,17 @@ export class DeviceLinkClient {
     linkGeneration?: number,
     requirePhysicalWrite = false,
     sendGuard?: WireFrameSendGuard,
+    preSerialized?: PreSerializedWireFrame,
   ): string | undefined {
     if (!env.dst) {
-      this.sendEnvelope(env, true, sendGuard);
+      this.sendEnvelope(env, true, sendGuard, preSerialized);
       return env.id;
     }
     const routed: Envelope = env.id ? env : { ...env, id: createRequestId() };
     const generation = linkGeneration ?? this.getPeerLinkGeneration(env.dst);
     this.rememberOutboundRouteGeneration(routed.id!, env.dst, generation);
     try {
-      const written = this.sendEnvelope(routed, !requirePhysicalWrite, sendGuard);
+      const written = this.sendEnvelope(routed, !requirePhysicalWrite, sendGuard, env.id ? preSerialized : undefined);
       if (written) this.pending.get(routed.id!)?.noteFirstWrite?.();
       else if (requirePhysicalWrite) throw new DeviceLinkError('BACKPRESSURE', 'awaiting relay authentication');
     } catch (err) {
@@ -6392,7 +6533,7 @@ export class DeviceLinkClient {
     for (const [seq, ready] of stream.ready) {
       if (seq >= baseSeq) continue;
       stream.ready.delete(seq);
-      stream.bufferedBytes -= byteLength(ready.json);
+      stream.bufferedBytes -= ready.bytes;
     }
     stream.lastDeliveredSeq = target;
   }
@@ -6417,7 +6558,6 @@ export class DeviceLinkClient {
     const peer = this.getPeerTransport(dst);
     this.clearSameAccountDirectGrace(dst);
     if (source === 'outbound-accept') {
-      peer.supportsOrcaMemberWrite = supportsOrcaMemberWrites(capabilities);
       peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
       peer.supportsViewPackages = capabilities?.includes('view-package-v1') === true;
     } else if (remoteStreamId && remoteStreamId !== peer.remoteStreamId) {

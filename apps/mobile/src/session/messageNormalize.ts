@@ -39,6 +39,7 @@ import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker
 import {
   answeredAsyncQuestionRequestId,
   asyncQuestionReplyDisplayText,
+  codexImportUserContentForDisplay,
   isAnsweredAsyncQuestionClientId,
   isAsyncQuestionReplyClientId,
   placeAnsweredAsyncQuestionsAtReplies,
@@ -619,7 +620,9 @@ export function normalizeRemoteMessages(
       });
       continue;
     }
-    const userContent = message.role === 'user' ? parseUserContent(message.content) : null;
+    const userContent = message.role === 'user'
+      ? parseUserContent(codexImportUserContentForDisplay(message.clientId, message.content))
+      : null;
     if (userContent && isSyntheticTriggerText(userContent.text)) {
       const handoffRecord = parseInputHandoffEndRecord(userContent.text);
       if (handoffRecord) {

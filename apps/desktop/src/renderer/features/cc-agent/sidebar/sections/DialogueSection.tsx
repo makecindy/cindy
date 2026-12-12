@@ -132,7 +132,7 @@ export function DialogueSection({
 
   return (
     <div className="flex flex-col gap-0.5 w-full">
-      <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
+      <div data-scroll-key="s:dialogues" className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <button
             type="button"

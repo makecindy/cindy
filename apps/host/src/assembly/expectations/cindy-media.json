@@ -1,1 +1,3 @@
-{}
+{
+  "replyChannels": ["image-cache:read-base64"]
+}

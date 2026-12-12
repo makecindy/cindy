@@ -35,11 +35,13 @@ import {
   projectImDefaultSettingsWithPorts,
   resolveImAutomaticDefaultsWithPorts,
 } from './defaultSettingsProjectionCore';
-import type { ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
+import type { ImDefaultResolutionOptions, ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
+import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
 
 const log = createLogger('im:defaults');
+const NO_AVAILABLE_CHAT_MODEL = 'im default session has no available chat model; connect or enable a model in settings';
 
 export async function resolveImAutomaticDefaults<T extends ImDefaultSettings>(
   raw: T,
@@ -139,10 +141,11 @@ export async function resolveImSessionDefaults(
   providerSnapshot?: ProviderView[] | null,
   channel?: ImDefaultSettingsChannel,
   routeOverride?: ImLaneRouteOverride | null,
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedImSessionDefaults> {
   const raw = applyImRouteOverride(readImDefaultSettings(channel), routeOverride);
   const groupBridge = raw.modelGroup ? getModelGroupStartBridge() : null;
+  let unavailableGroup: ModelGroupResolveResult | undefined;
   if (raw.modelGroup && groupBridge) {
     const keptModelName = activeImDefaultAgentSettings(raw).model || config.defaultModel;
     const rejectPi = Boolean(channel && isUnconditionalTurnPolicyChannel(channel));
@@ -193,11 +196,13 @@ export async function resolveImSessionDefaults(
           selection: { type: 'route', id: raw.modelGroup },
           dryRun: true,
         });
+        if (preview.outcome === 'unavailable') unavailableGroup = preview;
         if (preview.outcome === 'routed' && !(rejectPi && preview.route.agentKind === 'pi')) {
           return await materializeGroupRoute(preview.route);
         }
       } else {
         const prepared = await groupBridge.prepare(raw.modelGroup, { keptModelName });
+        unavailableGroup = prepared?.unavailable;
         const route = prepared?.route;
         if (prepared && route && !(rejectPi && route.agentKind === 'pi')) {
           return await materializeGroupRoute(route, prepared.token);
@@ -228,8 +233,12 @@ export async function resolveImSessionDefaults(
   }
   if (usesAutomaticImModel(raw)) {
     const resolved = await resolveImAutomaticDefaults(raw, channel, providerSnapshot);
-    if (!resolved) throw new Error('im default session has no available chat model; connect or enable a model in settings');
+    if (!resolved) throw new Error(NO_AVAILABLE_CHAT_MODEL);
     const resolvedSettings = activeImDefaultAgentSettings(resolved);
+    if (options?.newTask && !resolvedSettings.agentDeviceId &&
+      isCreditsExcludedFallback(unavailableGroup, { providerId: resolvedSettings.providerId })) {
+      throw new Error(NO_AVAILABLE_CHAT_MODEL);
+    }
     return {
       agentKind: resolved.agentKind,
       ...resolvedSettings,
@@ -264,6 +273,12 @@ export async function resolveImSessionDefaults(
     model.modelId,
     agentSettings.providerId,
   );
+  if (options?.newTask && unavailableGroup?.outcome === 'unavailable' && unavailableGroup.creditsExcludedSources) {
+    const effectiveProviderId = providerId ?? (providers && effectiveSourceIdForModel(providers, null, model.modelId, agentKind));
+    if (isCreditsExcludedFallback(unavailableGroup, { providerId: effectiveProviderId })) {
+      throw new Error(NO_AVAILABLE_CHAT_MODEL);
+    }
+  }
   const effort = resolveEffort(
     agentKind,
     model.modelId,
@@ -369,7 +384,7 @@ function pickModel(
     });
     return { agentKind: systemAgent, modelId: lenient.model };
   }
-  throw new Error('im default session has no available chat model; connect or enable a model in settings');
+  throw new Error(NO_AVAILABLE_CHAT_MODEL);
 }
 
 function hasModel(

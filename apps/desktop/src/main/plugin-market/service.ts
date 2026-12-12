@@ -1,5 +1,14 @@
+import { marketOperation } from './stage5MarketCatalogCore.js';
+import { marketPackageReads } from './stage5MarketShareCore.js';
+import { installedSourceProofOf, customSourceIdsOf, installedSourceIdFromProof, type CustomSourceIds } from './customMarketPackageCore.js';
+import { assertReviewedMarketDownload, recordFrom } from './marketReleaseCore.js';
+import { assertMemberMayRemoveMarketPlugin, installedGhostMatchingMarketPlugin, selectMarketRemoval } from './marketRemovalCore.js';
+import { ownerMarketSources } from './marketLifecycleCore.js';
 import { assertDetailMatchesSummary, createOfficialModelPager } from './officialModelPageCore.js';
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
+import type { ByokProvider } from '@cindy/model-providers';
+import { ServerApiError } from '../serverApiClient.js';
+import { readByokPluginDirectory, readByokPluginInstallState, setByokPluginInstallState, matchesByokBindingId, referencesByokBinding, hasUnidentifiedByokPluginBinding } from '../model-access/byokCredentials.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -38,11 +47,14 @@ import { app, dialog } from 'electron';
 
 import {
   GHOST_ICON_MAX_BYTES,
+  approvedGhostHarnesses,
+  declaredGhostHarnesses,
   ghostInstallApprovalToken,
   ghostIconMimeType,
   ghostReadmeLocale,
   isSafeGhostRelativePath,
   isOfficialGhostId,
+  isByokAcpBridgeManifest,
   isValidGhostId,
   validateNormalizedGhostManifest,
   type GhostManifest,
@@ -79,7 +91,6 @@ import {
   isPluginMarketSort,
   projectInstalledOperationAttribution,
   type InstalledInstanceFacts,
-  isPluginMarketSourceId,
   marketSourceKey,
   parseCustomMarketPluginId,
   PLUGIN_MARKET_CUSTOM_ICON_PROJECTION_TOKEN_LENGTH,
@@ -113,6 +124,9 @@ import {
 import {
   countRunningPluginEngineTurns,
   hasRunningPluginEngineTurn,
+  reconcilePluginHarnesses,
+  waitForRevokedByokEngineStops,
+  waitForRevokedByokEngineExits,
 } from '../cindy-brain/pluginHarnesses.js';
 import {
   hasCindyOfficialTrustMetadata,
@@ -129,8 +143,7 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
-  GHOST_MANIFEST_MAX_BYTES,
-  readBoundedFileNoFollowWithStat,
+  GHOST_MANIFEST_MAX_BYTES, readBoundedFileNoFollowWithStat,
 } from '../utils/readBoundedFile.js';
 import {
   readInstalledGhostManifestSnapshot,
@@ -144,7 +157,6 @@ import {
 import {
   createPluginLogicalIdentity,
   deliveryNamespaceFields,
-  downloadIdentityMatchesPlugin,
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
@@ -158,6 +170,8 @@ import {
 } from '../../shared/pluginIdentity.js';
 import { ghostBrokerRedirectPortInstallError } from '../cindy-brain/ghostBrokerRedirectPort.js';
 import {
+  assertByokAcpBridgePermissions,
+  ByokAcpBridgePermissionsError,
   isGhostInstallConsentRequiredError,
   obtainGhostInstallConsent,
   type GhostInstallConsentDecision,
@@ -192,18 +206,17 @@ import {
 } from './ledger.js';
 import {
   installedMarketManifestIdentity,
-  installedIdentityMatchesManifest,
+  installedIdentityMatchesEvidence,
   legacyManifestIdentityMatches,
   verifyInstalledMarketManifest,
   type InstalledMarketManifestIdentity,
 } from './installedManifestIdentity.js';
-import type { DiscoveredMarketPlugin } from './sources/discover.js';
+import { discoveredPackageReads, type DiscoveredMarketPlugin } from './sources/discover.js';
 import { checkGitPreflight, type GitPreflightResult } from './sources/preflight.js';
-import { MarketSourceManager } from './sources/index.js';
+import { MarketSourceManager, readOnlyMarketSources } from './sources/index.js';
 import {
   createMarketSourceIdOf,
   SOURCE_ID_KEY_DIR,
-  SOURCE_ID_KEY_ID_PATTERN,
   type MarketSourceIdOf,
 } from './sources/sourceId.js';
 import { MarketSourceStore } from './sources/store.js';
@@ -275,6 +288,7 @@ function requireSameMarketOwner(
   expected: ActiveAppSession,
   options: { allowPendingBoundary?: boolean } = {},
 ): void {
+  marketOperation()?.check();
   const current = getActiveAppSession();
   if (
     (!options.allowPendingBoundary && isAppSessionBoundaryPending()) ||
@@ -307,25 +321,6 @@ function requirePluginVisibleForOwner(
 async function yieldMarketReconciliation(owner: ActiveAppSession): Promise<void> {
   await yieldToEventLoop();
   requireSameMarketOwner(owner);
-}
-
-function installedGhostMatchingMarketPlugin(
-  plugin: { ghostId: string; namespace?: string | null; scope?: string },
-  ghosts: readonly InstalledGhost[],
-): InstalledGhost | undefined {
-  if (!isValidGhostId(plugin.ghostId)) {
-    return ghosts.find((ghost) => ghost.manifest.id === plugin.ghostId);
-  }
-  const installed = findInstalledGhostByIdentity(
-    ghosts,
-    createPluginLogicalIdentity(
-      hasDeliveryNamespace(plugin) ? plugin.namespace : null,
-      plugin.ghostId,
-    ),
-  );
-  return installed ?? (isSimulatorMigrationTarget(plugin)
-    ? findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, LEGACY_SIMULATOR_ID))
-    : isLegacySimulatorListing(plugin) ? findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, SIMULATOR_ID)) : undefined);
 }
 
 function findCachedMarketInstallation(
@@ -450,6 +445,16 @@ function trustedOrganizationNamespace(
   return auth.user.orgSlug;
 }
 
+function acceptsByokBinding(owner: ActiveAppSession, plugin: VisiblePluginSummary | VisiblePluginDetail, bindingId = plugin.id): boolean {
+  const directory = readByokPluginDirectory();
+  const namespace = trustedOrganizationNamespace(plugin, owner);
+  return directory.live && directory.authoritative && plugin.scope === 'organization' && namespace !== undefined
+    && (!hasDeliveryNamespace(plugin) || plugin.namespace === namespace)
+    && directory.organizationId === plugin.organizationId
+    && directory.providers.some(provider => !provider.invalidPluginEngine && provider.pluginEngine?.ghostId === plugin.ghostId
+      && matchesByokBindingId({ pluginId: plugin.id, byokBindingId: bindingId }, provider.pluginEngine.pluginId));
+}
+
 function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePluginDetail>(
   plugin: T,
   local: LocalInstallSnapshot,
@@ -466,31 +471,6 @@ function organizationDeliveryTarget<T extends VisiblePluginSummary | VisiblePlug
   const installed = snapshotGhost(local, resolved);
   if (installed && installedGhostPhysicalRelId(installed) === target.ghostId) return target;
   return resolved;
-}
-
-function recordFrom(
-  plugin: VisiblePluginSummary | VisiblePluginDetail,
-  source: PluginMarketInstallationRecord['source'],
-  identity: InstalledMarketManifestIdentity,
-): PluginMarketInstallationRecord {
-  return {
-    pluginId: plugin.id,
-    ghostId: plugin.ghostId,
-    releaseId: plugin.currentRelease.id,
-    version: plugin.currentRelease.version,
-    sha256: plugin.currentRelease.sha256,
-    scope: plugin.scope,
-    organizationId: plugin.organizationId,
-    source,
-    ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
-    ...(['market', 'legacy-adopted'].includes(source) && plugin.scope === 'public' && plugin.organizationAdopted === true
-      ? { organizationAdopted: true as const } : {}),
-    installed: true,
-    updatedAt: new Date().toISOString(),
-    manifestDigest: identity.legacyManifestDigest,
-    rawManifestSha256: identity.rawManifestSha256,
-    ...deliveryNamespaceFields(plugin),
-  };
 }
 
 type ServerSourceReplacementMode =
@@ -704,59 +684,6 @@ function stageRemoteOperationBinding(
   };
 }
 
-interface CustomSourceIds {
-  keyId: string | null;
-  localSourceIdOf: (sourceKey: string) => string | null;
-}
-
-function customSourceIdsOf(manager: MarketSourceManager): CustomSourceIds {
-  return { keyId: manager.sourceKeyId(), localSourceIdOf: (sourceKey) => manager.localSourceIdOf(sourceKey) };
-}
-
-type InstalledCustomSourceProof =
-  | { kind: 'verified'; sourceId: string }
-  | { kind: 'unverified'; localSourceId: string | null }
-  | { kind: 'receipt-mismatch' };
-
-function installedSourceIdFromProof(proof: InstalledCustomSourceProof): string | null {
-  if (proof.kind === 'verified') return proof.sourceId;
-  if (proof.kind === 'unverified') return proof.localSourceId;
-  return null;
-}
-
-function installedSourceProofOf(
-  record: PluginMarketInstallationRecord,
-  sourceIds: CustomSourceIds,
-  installed: Pick<InstalledGhost, 'approval'>,
-): InstalledCustomSourceProof {
-  const localFallback = (): string | null =>
-    record.source === 'local-market' && typeof record.sourceKey === 'string' && record.sourceKey
-      ? sourceIds.localSourceIdOf(record.sourceKey)
-      : null;
-  const binding: unknown = record.sourceIdBinding;
-  if (binding !== undefined) {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) {
-      return { kind: 'receipt-mismatch' };
-    }
-    const value = binding as Record<string, unknown>;
-    const currentApproval =
-      installed.approval?.state === 'approved' && installed.approval.revision
-        ? ghostInstallApprovalToken(installed.approval)
-        : null;
-    const bound = isPluginMarketSourceId(value.sourceId) &&
-      typeof value.keyId === 'string' && SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) &&
-      typeof record.sourceKey === 'string' && value.sourceKey === record.sourceKey &&
-      typeof record.rawManifestSha256 === 'string' && value.rawManifestSha256 === record.rawManifestSha256 &&
-      typeof value.approval === 'string' && currentApproval !== null && value.approval === currentApproval;
-    if (!bound) return { kind: 'receipt-mismatch' };
-    if (sourceIds.keyId && value.keyId === sourceIds.keyId) {
-      return { kind: 'verified', sourceId: value.sourceId as string };
-    }
-    return { kind: 'unverified', localSourceId: localFallback() };
-  }
-  return { kind: 'unverified', localSourceId: localFallback() };
-}
-
 interface CustomMarketEntry {
   config: MarketSourceConfig;
   plugin: DiscoveredMarketPlugin;
@@ -858,16 +785,18 @@ async function customMarketIconKey(
   let iconFingerprint: string;
   let projectionUncertain = false;
   try {
-    const realIconPath = await fs.promises.realpath(iconPath);
-    const relativeToPlugin = path.relative(plugin.dir, realIconPath);
-    if (
-      relativeToPlugin === '..' ||
-      relativeToPlugin.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relativeToPlugin)
-    ) {
-      return null;
+    const reads = discoveredPackageReads.get(plugin);
+    let stat: fs.BigIntStats;
+    if (reads) {
+      stat = reads.file(iconPath);
+    } else {
+      const realIconPath = await fs.promises.realpath(iconPath);
+      const relativeToPlugin = path.relative(plugin.dir, realIconPath);
+      if (relativeToPlugin === '..' || relativeToPlugin.startsWith(`..${path.sep}`) || path.isAbsolute(relativeToPlugin)) return null;
+      stat = openedIconStat ?? await fs.promises.lstat(iconPath, { bigint: true });
     }
-    const stat = openedIconStat ?? (await fs.promises.lstat(iconPath, { bigint: true }));
+    if (openedIconStat && (stat.dev !== openedIconStat.dev || stat.ino !== openedIconStat.ino ||
+        stat.ctimeNs !== openedIconStat.ctimeNs)) return null;
     iconFingerprint = `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   } catch (error) {
     projectionUncertain = !isDeterministicLocalIconReadFailure(error);
@@ -1089,6 +1018,12 @@ function marketOwnerKey(owner: ActiveAppSession): string {
 }
 
 function listMarketInstallations(): InstalledGhost[] {
+  if (marketOperation()) {
+    marketOperation()!.check();
+    const roster = readInitializedGhostUninstallRoster();
+    if (!roster) throwIpcError('PRECONDITION_FAILED', 'Plugin installation view is unavailable');
+    return roster;
+  }
   const manager = getGhostManager();
   let installed: InstalledGhost[];
   try {
@@ -1103,6 +1038,13 @@ function listMarketInstallations(): InstalledGhost[] {
 }
 
 function createMarketBackgroundRefresh(): GhostBackgroundRefresh {
+  if (marketOperation()) {
+    const ghosts = listMarketInstallations();
+    return {
+      async list() { marketOperation()?.check(); return ghosts; },
+      async registry() { throwIpcError('PRECONDITION_FAILED', 'Plugin maintenance requires the profile writer'); },
+    };
+  }
   const manager = getGhostManager();
   const refresh = manager.createBackgroundRefresh();
   return {
@@ -1282,6 +1224,10 @@ function removalNoticeKey(owner: ActiveAppSession): string {
 }
 
 export class PluginMarketService {
+  private byokBindingFlight: Promise<void> | null = null;
+  private byokBindingQueued = false;
+  private readonly byokInstallReviews = new Map<string, Promise<void>>();
+  private readonly pendingByokExitReconciliations = new Set<string>();
   private readonly snapshotFlights = new Map<string, MarketSnapshotFlight>();
   private readonly officialModelPage = createOfficialModelPager();
   private readonly catalogFlights = new Map<string, { promise: Promise<MarketCatalog>; generation: string }>();
@@ -1579,6 +1525,7 @@ export class PluginMarketService {
     error: unknown,
     fallbackBaseUrl: string,
   ): PluginMarketRateLimitEvent | null {
+    marketOperation()?.check();
     const info = extractPluginMarketRateLimitInfo(error);
     if (!info.isRateLimited) return null;
     if (info.suppressedByCooldown && info.retryAt !== undefined) {
@@ -1597,7 +1544,7 @@ export class PluginMarketService {
 
   private automaticUpgradeRetryKey(
     owner: ActiveAppSession,
-    source: 'server' | 'custom' | 'organization-default',
+    source: 'server' | 'custom' | 'organization-default' | 'byok-binding',
     pluginId: string,
   ): string {
     return [owner.mode, owner.dataOwnerId, source, pluginId].join('\u0000');
@@ -1659,6 +1606,11 @@ export class PluginMarketService {
     ledger: PluginMarketLedger,
     plugin: VisiblePluginSummary | VisiblePluginDetail,
   ): GhostInstallConsentPolicy {
+    const record = serverInstallation(ledger, plugin);
+    if (record?.installed && record.byokManaged) {
+      return acceptsByokBinding(owner, plugin, record.byokBindingId)
+        ? { mode: 'exempt', reason: 'byok-binding' } : { mode: 'automatic' };
+    }
     if (plugin.defaultInstall !== true) return { mode: 'automatic' };
     try {
       if (ledger.isDefaultInstallSuppressed(defaultInstallSubject(owner), plugin.id)) {
@@ -1719,6 +1671,7 @@ export class PluginMarketService {
   }
 
   private installGeneration(): string {
+    if (marketOperation() && !readInitializedGhostUninstallRoster()) return 'unavailable';
     let ghosts = 0;
     try {
       ghosts = (getGhostManager() as { installationRevision?: () => number }).installationRevision?.() ?? 0;
@@ -1736,7 +1689,7 @@ export class PluginMarketService {
   ): Promise<MarketCatalog> {
     const key = JSON.stringify([marketOwnerKey(owner), legacyCatalog]);
     const generation = this.installGeneration();
-    const existing = this.catalogFlights.get(key);
+    const existing = marketOperation() ? undefined : this.catalogFlights.get(key);
     if (existing && existing.generation === generation) return existing.promise;
     const endpoint = getClientEndpoint('pluginApiBaseUrl');
     if (enforceRateLimitCooldown) {
@@ -1761,7 +1714,7 @@ export class PluginMarketService {
       throw error;
     });
     const flight = { promise: request, generation };
-    this.catalogFlights.set(key, flight);
+    if (!marketOperation()) this.catalogFlights.set(key, flight);
     const clear = () => { if (this.catalogFlights.get(key) === flight) this.catalogFlights.delete(key); };
     void request.then(clear, clear);
     return request;
@@ -2156,7 +2109,7 @@ export class PluginMarketService {
     const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation,
       ...(options.legacyCatalog ? [true] : []), ...(options.customSourcesOnly ? ['custom-only'] : [])]);
     const generation = this.installGeneration();
-    const existing = this.snapshotFlights.get(key);
+    const existing = marketOperation() ? undefined : this.snapshotFlights.get(key);
     if (existing && (!options.discoveryOnly || existing.generation === generation)) {
       existing.listeners.add(options);
       if (existing.outcome) options.onDefaultReconciliationOutcome?.(existing.outcome);
@@ -2198,7 +2151,7 @@ export class PluginMarketService {
       if (!flight.deferredStarted || flight.deferredSettled) clear();
     });
     flight = { promise, generation, listeners: new Set([options]), outcome: null, rateLimited: null, deferredStarted: false, deferredSettled: false };
-    this.snapshotFlights.set(key, flight);
+    if (!marketOperation()) this.snapshotFlights.set(key, flight);
     void flight.promise.catch(clear);
     return flight.promise;
   }
@@ -2651,15 +2604,16 @@ export class PluginMarketService {
   private reviewContext(owner: ActiveAppSession, target?: PluginReviewTarget) {
     this.requireConfigured();
     const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
+    const revision = marketOperation() ? this.installGeneration() : undefined;
     const assertCurrent = () => {
       requireSameMarketOwner(owner);
-      if (getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot ||
+      if ((revision !== undefined && revision !== this.installGeneration()) || getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot ||
           (target && (target.serverRoot !== serverRoot || target.ownerKey !== this.reviewOwnerKey(owner)))) {
         throwIpcError('PRECONDITION_FAILED', 'Plugin review target changed');
       }
     };
     assertCurrent();
-    return { serverRoot, token: owner.mode === 'cloud' ? getAccessToken() : null, assertCurrent };
+    return { serverRoot, token: owner.mode === 'cloud' ? getAccessToken() : null, currentToken: getAccessToken, assertCurrent };
   }
 
   async reviewTarget(request: PluginReviewTargetRequest): Promise<PluginReviewTarget> {
@@ -2731,9 +2685,21 @@ export class PluginMarketService {
         throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
       }
       const writeContext = this.reviewContext(owner, target);
+      const ghost = binding.ghost;
+      const record = binding.record;
+      const revision = pluginMarketLedgerRevision();
+      const checkInstall = () => {
+        writeContext.assertCurrent();
+        const current = listMarketInstallations().find(item => installedGhostStoragePart(item) === installedGhostStoragePart(ghost));
+        if (revision !== pluginMarketLedgerRevision() || current?.dir !== ghost.dir || current.manifest.version !== ghost.manifest.version ||
+            JSON.stringify(current.approval) !== JSON.stringify(ghost.approval) ||
+            JSON.stringify(this.ledgerForOwner(owner).read().installations[pluginLedgerRecordKey(record)]) !== JSON.stringify(record)) {
+          throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed before submitting the review');
+        }
+      };
       return this.api.putMyReview(target.pluginId, { anonymous: draft.anonymous, stars: draft.stars, text: draft.text,
         installedVersion: binding.ghost.manifest.version,
-        ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, writeContext);
+        ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, { ...writeContext, assertCurrent: checkInstall });
     });
   }
 
@@ -2750,7 +2716,7 @@ export class PluginMarketService {
     requests: readonly PluginMarketLocalIconRequest[],
   ): Promise<PluginMarketLocalIconResult[]> {
     return this.runForOwner(async (owner) => {
-      const manager = this.sourceManagerForOwner(owner);
+      const manager = marketOperation() ? this.readOnlySources(owner) : this.sourceManagerForOwner(owner);
       const results = new Array<PluginMarketLocalIconResult>(requests.length);
       const groups = new Map<
         string,
@@ -2825,12 +2791,16 @@ export class PluginMarketService {
                 continue;
               }
               try {
-                const read = await readBoundedFileNoFollowWithStat(iconPath, GHOST_ICON_MAX_BYTES, {
-                  containWithin: plugin.dir,
-                  nonBlocking: true,
-                  rejectHardLinks: true,
-                  verifyContentStability: true,
-                });
+                const reads = discoveredPackageReads.get(plugin);
+                if (marketOperation() && !reads) {
+                  results[entry.index] = localIconRetryable(entry.request);
+                  continue;
+                }
+                const read = reads
+                  ? await reads.read(iconPath, GHOST_ICON_MAX_BYTES)
+                  : await readBoundedFileNoFollowWithStat(iconPath, GHOST_ICON_MAX_BYTES, {
+                    containWithin: plugin.dir, nonBlocking: true, rejectHardLinks: true, verifyContentStability: true,
+                  });
                 if (read === null) {
                   results[entry.index] =
                     discovered.result.marketplace.unreadableCount > 0
@@ -3028,6 +2998,297 @@ export class PluginMarketService {
     return result;
   }
 
+  reconcileByokBindings(): Promise<void> {
+    if (this.byokBindingFlight) {
+      this.byokBindingQueued = true;
+      return this.byokBindingFlight;
+    }
+    const run = (async () => {
+      do {
+        this.byokBindingQueued = false;
+        await this.reconcileByokBindingsOnce();
+      } while (this.byokBindingQueued);
+    })();
+    this.byokBindingFlight = run;
+    void run.finally(() => { if (this.byokBindingFlight === run) this.byokBindingFlight = null; }).catch(() => {});
+    return run;
+  }
+
+  async retryByokBinding(pluginId: string, prompt: GhostInstallConsentPrompt): Promise<void> {
+    if (!isValidPluginResourceId(pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+    if (!canCaptureMarketOwner()) return;
+    const owner = captureMarketOwner();
+    const key = this.automaticUpgradeRetryKey(owner, 'byok-binding', pluginId);
+    const pending = this.byokInstallReviews.get(key);
+    if (pending) return pending;
+    const review = this.reconcileByokBindingsOnce({ pluginId, prompt, owner });
+    this.byokInstallReviews.set(key, review);
+    try {
+      await review;
+    } finally {
+      this.byokInstallReviews.delete(key);
+    }
+  }
+
+  private async reconcileByokBindingsOnce(explicit?: { pluginId: string; prompt: GhostInstallConsentPrompt; owner: ActiveAppSession }): Promise<void> {
+    const directory = readByokPluginDirectory();
+    if (!directory.live || !directory.authoritative || !canCaptureMarketOwner()) return;
+    const owner = explicit?.owner ?? captureMarketOwner();
+    requireSameMarketOwner(owner);
+    const ledger = this.ledgerForOwner(owner);
+    const auth = getAuthState();
+    const namespace = auth.user?.orgSlug;
+    if (owner.mode !== 'cloud' || auth.user?.orgId !== directory.organizationId || !isValidPluginNamespace(namespace)) return;
+    const desired = new Map<string, ByokProvider[]>();
+    for (const provider of directory.providers) {
+      const pluginId = provider.pluginEngine?.pluginId;
+      if (!pluginId || provider.invalidPluginEngine) continue;
+      const group = desired.get(pluginId);
+      if (group) group.push(provider);
+      else desired.set(pluginId, [provider]);
+    }
+    const retryPrefix = this.automaticUpgradeRetryKey(owner, 'byok-binding', '');
+    for (const key of this.automaticUpgradeRetries.keys()) {
+      if (key.startsWith(retryPrefix) && !desired.has(key.slice(retryPrefix.length))) this.automaticUpgradeRetries.delete(key);
+    }
+    const currentRows = (pluginId: string, deliveryId = pluginId) => {
+      requireSameMarketOwner(owner);
+      const current = readByokPluginDirectory();
+      return current.live && current.authoritative && current.organizationId === directory.organizationId
+        ? current.providers.filter(p => !p.invalidPluginEngine
+            && matchesByokBindingId({ pluginId: deliveryId, byokBindingId: pluginId }, p.pluginEngine?.pluginId)) : [];
+    };
+    const mayRemove = (record: PluginMarketInstallationRecord) => {
+      const current = readByokPluginDirectory();
+      return current.authoritative && current.organizationId === directory.organizationId
+        && !hasUnidentifiedByokPluginBinding(current.providers)
+        && !referencesByokBinding(current.providers, record);
+    };
+    for (const record of explicit ? [] : Object.values(ledger.read().installations)) {
+      if (record.installed && !record.byokManaged && record.byokBindingProviderIds?.length
+        && record.organizationId === directory.organizationId && record.namespace === namespace
+        && !referencesByokBinding(directory.providers, record)) {
+        const removedAssociation = await this.withCapturedLedgerMutation(ledger, () => {
+          requireSameMarketOwner(owner);
+          const current = readByokPluginDirectory();
+          if (!current.live || !current.authoritative || current.organizationId !== directory.organizationId) return false;
+          const latest = ledger.installationForAuthorization(record);
+          if (!latest?.installed || latest.byokManaged || latest.pluginId !== record.pluginId || latest.sha256 !== record.sha256
+            || referencesByokBinding(current.providers, latest)) return false;
+          const { byokBindingProviderIds: _priorProviders, ...independent } = latest;
+          ledger.upsertInstallation(independent);
+          return true;
+        });
+        if (removedAssociation) reconcilePluginHarnesses();
+      }
+      if (!record.installed || !record.byokManaged || record.organizationId !== directory.organizationId
+        || record.namespace !== namespace || !mayRemove(record)) continue;
+      try {
+        await this.withMutation(record.pluginId, async () => {
+          requireSameMarketOwner(owner);
+          const current = ledger.installationForAuthorization(record);
+          if (!current?.installed || !current.byokManaged || current.pluginId !== record.pluginId || current.sha256 !== record.sha256) return;
+          const assertUnbound = () => {
+            requireSameMarketOwner(owner);
+            if (!mayRemove(current)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding removal is not authoritative');
+          };
+          assertUnbound();
+          const roster = readInitializedGhostUninstallRoster();
+          if (!roster) return;
+          const installed = installedGhostMatchingMarketPlugin(current, roster);
+          if (installed) {
+            if (!serverRecordMatchesInstalledGhost(record.pluginId, installed, current)) return;
+            const instanceId = installedGhostStoragePart(installed);
+            const approval = ghostInstallApprovalToken(installed.approval);
+            const reconcileAfterExit = async () => {
+              requireSameMarketOwner(owner);
+              const latest = ledger.installationForAuthorization(current);
+              if (!latest?.installed || !latest.byokManaged || !sameMarketInstallation(latest, current) || !mayRemove(latest)) return;
+              const latestRoster = readInitializedGhostUninstallRoster();
+              const stillInstalled = latestRoster && installedGhostMatchingMarketPlugin(latest, latestRoster);
+              if (!stillInstalled || installedGhostStoragePart(stillInstalled) !== instanceId
+                || ghostInstallApprovalToken(stillInstalled.approval) !== approval) return;
+              await this.reconcileByokBindings();
+            };
+            try {
+              await waitForRevokedByokEngineStops(instanceId);
+            } catch (error) {
+              const key = JSON.stringify([owner, instanceId, current.pluginId, approval]);
+              if (!this.pendingByokExitReconciliations.has(key)) {
+                this.pendingByokExitReconciliations.add(key);
+                void waitForRevokedByokEngineExits(instanceId).finally(() => {
+                  this.pendingByokExitReconciliations.delete(key);
+                }).then(reconcileAfterExit).catch(() => {});
+              }
+              throw error;
+            }
+            assertUnbound();
+            const physicalId = installedGhostPhysicalRelId(installed);
+            await uninstallGhostAndCleanup(physicalId, {
+              skipMarketLedger: true,
+              confirmed: {
+                owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+                physicalId, approval, version: installed.manifest.version,
+              },
+              assertCurrent: assertUnbound,
+              onNodeStopSettledLate: () => { void reconcileAfterExit().catch(() => {}); },
+            }, this.trackMarketRemoval(ledger, current, null, owner));
+          } else {
+            await ledger.removeWithInstallation(current, null, assertUnbound, async publish => publish());
+          }
+        });
+      } catch { log.warn('BYOK managed Plugin removal deferred', { ghostId: record.ghostId }); }
+    }
+    const endpoint = getClientEndpoint('pluginApiBaseUrl');
+    if (!endpoint) return;
+    for (const [pluginId, providers] of desired) {
+      if (explicit && pluginId !== explicit.pluginId) continue;
+      const retryKey = this.automaticUpgradeRetryKey(owner, 'byok-binding', pluginId);
+      const bindingKey = JSON.stringify(providers.map(p => [p.id, p.pluginEngine, p.models.filter(m => m.pluginEngine).map(m => m.id)]).sort(([a], [b]) => String(a).localeCompare(String(b))));
+      let verifiedGhostId: string | undefined;
+      const matchesIdentity = (ghostId: string) => {
+        const rows = currentRows(pluginId);
+        setByokPluginInstallState(rows.filter(p => p.pluginEngine?.ghostId !== ghostId), 'identity-mismatch');
+        return rows.filter(p => p.pluginEngine?.ghostId === ghostId);
+      };
+      try {
+        const installBinding = async () => {
+          if (!currentRows(pluginId).length) return;
+          const local = this.localInstallSnapshot(ledger);
+          const mappedRecord = Object.values(local.installations).find(record =>
+            record.installed && record.source === 'market' && record.scope === 'organization'
+            && record.organizationId === directory.organizationId && record.namespace === namespace
+            && matchesByokBindingId(record, pluginId));
+          const mappedGhost = mappedRecord && snapshotGhost(local, mappedRecord);
+          const rememberBinding = async (record: PluginMarketInstallationRecord) => {
+            const bindingId = pluginId === record.pluginId ? record.byokBindingId : pluginId;
+            const matchingProviderIds = () => currentRows(bindingId ?? record.pluginId, record.pluginId)
+              .filter(p => p.pluginEngine?.ghostId === record.ghostId).map(p => p.id).sort();
+            const providerIds = matchingProviderIds();
+            if (!providerIds.length || (record.byokBindingId === bindingId && JSON.stringify(record.byokBindingProviderIds) === JSON.stringify(providerIds))) return;
+            await this.withCapturedLedgerMutation(ledger, () => {
+              const currentIds = matchingProviderIds();
+              if (!currentIds.length) return;
+              const latest = ledger.installationForAuthorization(record);
+              if (latest?.installed && latest.pluginId === record.pluginId && latest.sha256 === record.sha256)
+                ledger.upsertInstallation({ ...latest, byokBindingId: bindingId, byokBindingProviderIds: currentIds });
+            });
+            republishGhostRoster();
+          };
+          const needsBindingReview = (ghost: InstalledGhost, record: PluginMarketInstallationRecord, rows: readonly ByokProvider[]) =>
+            (!isByokAcpBridgeManifest(ghost.manifest)
+              && !approvedGhostHarnesses(ghost).some(harness => harness.byokModelRelay
+                && ghost.approvedByokModelRelay?.includes(harness.id)))
+            || (record.byokManaged === true && rows.some(row => readByokPluginInstallState(row) === 'confirmation-required'));
+          const markInstalled = (rows: readonly ByokProvider[], ghost?: InstalledGhost) => {
+            setByokPluginInstallState(rows.filter(row => !ghost?.deferredDownloadHosts?.length ||
+              readByokPluginInstallState(row) !== 'confirmation-required'), 'installed');
+          };
+          const mappedReview = mappedGhost && mappedRecord && needsBindingReview(mappedGhost, mappedRecord, currentRows(pluginId));
+          if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord)) {
+            verifiedGhostId = mappedRecord.ghostId;
+            assertByokAcpBridgePermissions(mappedGhost.manifest);
+            if (!mappedReview) {
+              await rememberBinding(mappedRecord);
+              this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
+              markInstalled(matchesIdentity(mappedRecord.ghostId), mappedGhost);
+              return;
+            }
+            if (!explicit) {
+              setByokPluginInstallState(matchesIdentity(mappedRecord.ghostId), 'confirmation-required');
+              return;
+            }
+          }
+          if (this.getActiveRateLimitRetryAt(owner, endpoint) !== null
+            || (!explicit && (this.byokInstallReviews.has(retryKey) || this.shouldDeferAutomaticUpgrade(retryKey, bindingKey)))) return;
+          if (!mappedReview)
+            setByokPluginInstallState(currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch'), 'installing');
+          const detail = await this.api.detail(pluginId, { usage: 'none' });
+          requireSameMarketOwner(owner);
+          if (detail.scope !== 'organization' || detail.organizationId !== directory.organizationId
+            || trustedOrganizationNamespace(detail, owner) !== namespace
+            || (hasDeliveryNamespace(detail) && detail.namespace !== namespace)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding is no longer eligible');
+          verifiedGhostId = detail.ghostId;
+          const eligible = matchesIdentity(detail.ghostId);
+          if (!eligible.length) {
+            if (currentRows(pluginId).length) this.recordAutomaticUpgradeFailure(retryKey, bindingKey);
+            return;
+          }
+          const target = { ghostId: detail.ghostId, namespace, scope: 'organization' };
+          const existing = snapshotGhost(local, target);
+          const record = snapshotInstallation(local, target);
+          if (existing) {
+            if (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
+              || !serverRecordMatchesInstalledGhost(detail.id, existing, record)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding conflicts with an installed Plugin');
+            assertByokAcpBridgePermissions(existing.manifest);
+            if (needsBindingReview(existing, record, eligible)) {
+              if (!explicit) {
+                setByokPluginInstallState(eligible, 'confirmation-required');
+                return;
+              }
+              await this.installDetail(detail, {
+                consent: { mode: 'prompt', initiator: 'user', origin: 'market', prompt: explicit.prompt },
+                byokBindingId: pluginId,
+                byokBindingProviderIds: eligible.map(p => p.id).sort(),
+                grantByokNetwork: record.releaseId === detail.currentRelease.id,
+                installSource: 'organization_assignment',
+                expectedInstalled: true,
+                expectedInstalledApproval: ghostInstallApprovalToken(existing.approval),
+                acquireMutation: true,
+                assertCurrent: () => {
+                  if (!acceptsByokBinding(owner, detail, pluginId)) {
+                    throwIpcError('PRECONDITION_FAILED', 'BYOK binding changed during permission review');
+                  }
+                },
+              }, owner, ledger, local);
+            } else {
+              await rememberBinding(record);
+              markInstalled(eligible, existing);
+              return;
+            }
+          } else {
+            await this.installDetail(detail, {
+              consent: { mode: 'exempt', reason: 'byok-binding' },
+              byokBindingId: pluginId,
+              byokBindingProviderIds: eligible.map(p => p.id).sort(),
+              byokPrompt: explicit?.prompt,
+              installSource: 'organization_assignment',
+              expectedInstalled: false,
+              acquireMutation: Boolean(explicit),
+            }, owner, ledger, local);
+          }
+          const installedRows = matchesIdentity(detail.ghostId);
+          if (installedRows.length) {
+            this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
+            setByokPluginInstallState(installedRows, 'installed');
+          }
+        };
+        if (explicit) {
+          await this.mutations.get(pluginId)?.catch(() => {});
+          await installBinding();
+        } else {
+          await this.withMutation(pluginId, installBinding);
+        }
+      } catch (error) {
+        const retry = this.recordAutomaticUpgradeFailure(retryKey, bindingKey);
+        if (isGhostInstallConsentRequiredError(error)
+          || (isIpcError(error) && (error.code === 'GHOST_HOST_UNSUPPORTED' || error.code === 'MUTATION_CANCELLED'))) retry.retryAfter = Infinity;
+        else if (error instanceof ByokAcpBridgePermissionsError || (isIpcError(error) && error.code === 'NOT_FOUND') || (error instanceof ServerApiError && error.statusCode === 404)) retry.retryAfter = Date.now() + 30 * 60_000;
+        try {
+          const rows = verifiedGhostId === undefined
+            ? currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch')
+            : matchesIdentity(verifiedGhostId);
+          const state = error instanceof ByokAcpBridgePermissionsError ? 'permissions-blocked'
+            : isGhostInstallConsentRequiredError(error) || (explicit && isIpcError(error) && error.code === 'MUTATION_CANCELLED') ? 'confirmation-required'
+            : isIpcError(error) && error.code === 'GHOST_HOST_UNSUPPORTED' ? 'unsupported' : 'failed';
+          setByokPluginInstallState(rows, state);
+        } catch { }
+        log.warn('BYOK managed Plugin installation deferred', { pluginId });
+        if (this.recordCaughtRateLimit(owner, error, endpoint)) break;
+      }
+    }
+  }
+
   async uninstall(pluginId: string, confirmed?: ConfirmedGhostUninstall): Promise<{ ok: true }> {
     if (!parseCustomMarketPluginId(pluginId) && !isValidPluginResourceId(pluginId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
@@ -3041,29 +3302,9 @@ export class PluginMarketService {
       const roster = readInitializedGhostUninstallRoster();
       if (!roster) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
       const ledger = this.ledgerForOwner(owner);
-      const candidates = Object.values(ledger.read().installations).filter(
-        candidate => candidate.pluginId === pluginId && candidate.installed && (!confirmed || candidate.version === confirmed.version),
-      );
-      if (!candidates.length || (!confirmed && candidates.length > 1)) {
-        throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
-      }
-      const matching = confirmed && candidates.length > 1 ? candidates.filter(candidate => {
-        const installed = installedGhostMatchingMarketPlugin(candidate, roster);
-        return installed && installedGhostPhysicalRelId(installed) === confirmed.physicalId;
-      }) : candidates;
-      const record = matching.length === 1 ? ledger.installationForLocalUninstall({
-        ...matching[0]!, pluginId, version: confirmed?.version ?? matching[0]!.version,
-      }) : null;
-      if (!record) {
-        throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
-      }
+      const { record, installed } = selectMarketRemoval(ledger, roster, pluginId, confirmed);
       const installSubject = defaultInstallSubject(owner);
       requireSameMarketOwner(owner);
-      const installed = installedGhostMatchingMarketPlugin(record, roster);
-      if (confirmed && (!installed || installedGhostPhysicalRelId(installed) !== confirmed.physicalId ||
-          installed.manifest.version !== confirmed.version || ghostInstallApprovalToken(installed.approval) !== confirmed.approval)) {
-        throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
-      }
       if (installed) {
         await uninstallGhostAndCleanup(installedGhostPhysicalRelId(installed), {
           skipMarketLedger: true, ...(confirmed ? { confirmed } : {}),
@@ -3127,6 +3368,7 @@ export class PluginMarketService {
       ...deliveryNamespaceFields(ghost),
     });
     if (!record) return null;
+    assertMemberMayRemoveMarketPlugin(record);
     const identity = readInstalledMarketManifestIdentity(ghost.dir);
     if (!identity || identity.manifest.id !== record.ghostId || identity.manifest.version !== record.version ||
         !verifyInstalledMarketManifest(record, identity, {
@@ -3137,7 +3379,7 @@ export class PluginMarketService {
   }
 
   async listSources(): Promise<MarketSourceSummary[]> {
-    return this.runForOwner((owner) => this.sourceManagerForOwner(owner).listSources());
+    return this.runForOwner((owner) => this.readOnlySources(owner).listSources());
   }
 
   async addSource(input: {
@@ -3257,7 +3499,7 @@ export class PluginMarketService {
   ): Promise<PluginMarketDetail> {
     return this.runForOwner(async (owner) => {
       const iconProjectionGeneration = this.customIconProjectionGeneration;
-      const manager = this.sourceManagerForOwner(owner);
+      const manager = marketOperation() ? this.readOnlySources(owner) : this.sourceManagerForOwner(owner);
       return manager.withDiscoveredSource(ref.marketName, async (discovered) => {
         if (!discovered.result.ok) {
           throwIpcError(discovered.result.code, discovered.result.detail ?? discovered.result.code);
@@ -3290,7 +3532,7 @@ export class PluginMarketService {
           ...(includeReadme
             ? {
                 readme: plugin.manifest.readme
-                  ? await readGhostReadmeFromDir(plugin.dir, plugin.manifest, getResolvedMainLocale())
+                  ? await readGhostReadmeFromDir(plugin.dir, plugin.manifest, getResolvedMainLocale(), discoveredPackageReads.get(plugin))
                   : null,
               }
             : {}),
@@ -3688,7 +3930,7 @@ export class PluginMarketService {
       const store = owner
         ? this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'))
         : this.sourceStore;
-      return store.list().map((source) => source.name);
+      return store.list(marketOperation() ? { repair: false } : undefined).map((source) => source.name);
     } catch {
       return [];
     }
@@ -3748,7 +3990,7 @@ export class PluginMarketService {
     progress: CustomMarketDiscoveryProgress,
   ): Promise<CustomMarketDiscovery> {
     try {
-      const manager = this.sourceManagerForOwner(owner);
+      const manager = marketOperation() ? this.readOnlySources(owner) : this.sourceManagerForOwner(owner);
       await manager.forEachDiscoveredSource(async ({ config, result, sourceIdentity, sourceId }) => {
         if (!result.ok) {
           progress.unavailableSourceNames.add(config.name);
@@ -3877,19 +4119,28 @@ export class PluginMarketService {
     return result;
   }
 
+  private readOnlySources(owner: ActiveAppSession) {
+    const check = () => requireSameMarketOwner(owner);
+    check();
+    const directory = ownerScopedUserDataPath('plugin-market');
+    return readOnlyMarketSources(directory, check, root => marketPackageReads(root, check),
+      this.sourceStore.bind(path.join(directory, 'sources.v1.json')));
+  }
+
   private sourceManagerForOwner(owner: ActiveAppSession): MarketSourceManager {
     requireSameMarketOwner(owner);
-    return new MarketSourceManager({
-      store: this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')),
-      cloneRoot: ownerScopedUserDataPath('plugin-market', 'sources'),
-      sourceIdOf: createMarketSourceIdOf(ownerScopedUserDataPath('plugin-market', SOURCE_ID_KEY_DIR)),
-    });
+    return ownerMarketSources(ownerScopedUserDataPath('plugin-market'),
+      this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json')));
   }
 
   private async installDetail(
     plugin: VisiblePluginDetail,
     options: {
       consent: GhostInstallConsentPolicy;
+      byokBindingId?: string;
+      byokBindingProviderIds?: string[];
+      byokPrompt?: GhostInstallConsentPrompt;
+      grantByokNetwork?: boolean;
       installSource?: PluginInstallSource;
       expectedInstalledApproval?: string;
       sourceReplacementMode?: ServerSourceReplacementMode;
@@ -3923,7 +4174,9 @@ export class PluginMarketService {
     const assertInstallIdentityCurrent = (): void => {
       requireSameMarketOwner(owner);
       if (options.consent.mode === 'exempt' &&
-          (this.serverDefaultInstallUpdateConsent(owner, ledger, serverPlugin).mode !== 'exempt' ||
+          ((options.consent.reason === 'byok-binding'
+            ? !acceptsByokBinding(owner, serverPlugin, options.byokBindingId ?? serverInstallation(ledger, plugin)?.byokBindingId)
+            : this.serverDefaultInstallUpdateConsent(owner, ledger, serverPlugin).mode !== 'exempt') ||
            !isGhostAvailableForActiveSession(plugin.ghostId))) {
         throw new SilentDefaultInstallCancelledError('Default Plugin delivery is no longer eligible');
       }
@@ -3938,12 +4191,24 @@ export class PluginMarketService {
     if (!admissionManifest.ok) {
       throwIpcError('GHOST_FILE_INVALID', 'This Plugin manifest is not supported');
     }
+    if (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding' &&
+      !declaredGhostHarnesses(admissionManifest.manifest).some(harness => harness.byokModelRelay?.protocol === 'anthropic-messages')) {
+      throwIpcError('PRECONDITION_FAILED', 'Bound Plugin does not declare enterprise BYOK relay');
+    }
+    if (options.byokBindingId || (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding')) {
+      assertByokAcpBridgePermissions(admissionManifest.manifest);
+    }
     const brokerPortError = ghostBrokerRedirectPortInstallError(admissionManifest.manifest);
     if (brokerPortError) {
       throwIpcError(brokerPortError.code, brokerPortError.reason);
     }
     const existing = snapshotGhost(local, plugin);
     const currentRecord = serverInstallation(ledger, plugin);
+    if (currentRecord?.byokManaged && currentRecord.installed &&
+      !(options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding') &&
+      !(options.consent.mode === 'prompt' && currentRecord.pluginId === plugin.id && (options.sourceReplacementMode === undefined || options.sourceReplacementMode === 'preserve-existing-source'))) {
+      throwIpcError('PERMISSION_DENIED', 'This Plugin is managed by an enterprise BYOK supplier');
+    }
     if (isLegacySimulatorListing(plugin) && existing?.manifest.id === SIMULATOR_ID) {
       throwIpcError('PRECONDITION_FAILED', 'The migrated simulator cannot be replaced by a legacy-ID package');
     }
@@ -3976,6 +4241,7 @@ export class PluginMarketService {
       }
     }
 
+    assertInstallIdentityCurrent();
     options.progress?.expect(plugin.currentRelease.sizeBytes);
     const downloadServerRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
     const download = await this.api.download(plugin.id, plugin.currentRelease.id);
@@ -3983,17 +4249,7 @@ export class PluginMarketService {
     const verifiedServerRoot = downloadServerRoot === getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '')
       ? downloadServerRoot : undefined;
     requireSameMarketOwner(owner);
-    if (
-      download.sha256 !== plugin.currentRelease.sha256 ||
-      download.sizeBytes !== plugin.currentRelease.sizeBytes ||
-      !downloadIdentityMatchesPlugin(download, serverPlugin)
-    ) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin release metadata changed');
-    }
-    const expiresAt = Date.parse(download.expiresAt);
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      throwIpcError('GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED', 'Plugin download authorization expired');
-    }
+    assertReviewedMarketDownload(download, serverPlugin);
 
     const tempPath = path.join(
       app.getPath('temp'),
@@ -4033,23 +4289,37 @@ export class PluginMarketService {
         options.expectedInstalled &&
         Boolean(consentInstalled) &&
         !reviewSourceChanged;
+      const retainDownloads = currentRecord?.byokManaged && currentRecord.installed && consentInstalled
+        && sourceReplacementMode === 'preserve-existing-source' && !options.grantByokNetwork
+        ? { retainByokDownloadConfirmation: true as const } : {};
       const consent: GhostInstallConsentDecision = 'rejection' in inspected
           ? { mode: 'unprompted' }
           : await obtainGhostInstallConsent(
               options.consent.mode === 'prompt'
                 ? {
                     ...options.consent,
+                    ...retainDownloads,
                     trust: inspected.trust.level,
+                    ...(plugin.scope === 'public' || plugin.scope === 'organization' ? { pluginScope: plugin.scope } : {}),
                     ...(allowDeferAfterEngineTurns ? { allowDeferAfterEngineTurns: true as const } : {}),
                     ...(reviewSourceChanged ? { force: true, freshGrant: true, originSourceChanged: true as const } : {}),
                   }
-                : options.consent,
+                : options.consent.mode === 'exempt' ? { ...options.consent, ...retainDownloads } : options.consent,
               consentInstalled,
               inspected.manifest,
               inspected.packageSha256,
-            );
+            ).catch(async error => {
+              if (!options.byokBindingId || !options.byokPrompt || !isGhostInstallConsentRequiredError(error)) throw error;
+              assertInstallIdentityCurrent();
+              return obtainGhostInstallConsent({
+                mode: 'prompt', prompt: options.byokPrompt, initiator: 'user', origin: 'market', trust: inspected.trust.level,
+                ...retainDownloads,
+                target: { namespace: plugin.namespace ?? null, sourceChanged: false,
+                  otherCopies: local.ghosts.filter(ghost => ghost.manifest.id === plugin.ghostId && ghost !== consentInstalled).length },
+              }, consentInstalled, inspected.manifest, inspected.packageSha256);
+            });
       requireSameMarketOwner(owner);
-      const reclaimLegacyBareInstance = consent.mode === 'confirmed' && !options.expectedInstalled &&
+      const reclaimLegacyBareInstance = consent.mode === 'confirmed' && !options.byokBindingId && !options.expectedInstalled &&
         plugin.scope === 'organization' && typeof plugin.namespace === 'string' &&
         await confirmLegacyLibraryReattach({
           ghostId: plugin.ghostId,
@@ -4067,8 +4337,10 @@ export class PluginMarketService {
           plugin,
           {
             consent,
-            explicitInstall: options.consent.mode === 'prompt',
+            explicitInstall: options.consent.mode === 'prompt' && !options.byokBindingId,
             installSource: options.installSource,
+            byokBindingId: options.byokBindingId,
+            byokBindingProviderIds: options.byokBindingProviderIds,
             ...(reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
             expectedInstalled: options.expectedInstalled,
             verifiedServerRoot,
@@ -4135,6 +4407,8 @@ export class PluginMarketService {
     plugin: VisiblePluginSummary | VisiblePluginDetail,
     options: {
       consent: GhostInstallConsentDecision;
+      byokBindingId?: string;
+      byokBindingProviderIds?: string[];
       explicitInstall: boolean;
       installSource?: PluginInstallSource;
       reclaimLegacyBareInstance?: boolean;
@@ -4268,6 +4542,9 @@ export class PluginMarketService {
           };
           const next = await this.withCapturedLedgerMutation(ledger, () => {
             const next = { ...recordFrom(plugin, 'market', manifestIdentity),
+              ...((options.byokBindingId ?? (currentRecordNow?.installed && currentRecordNow.pluginId === plugin.id ? currentRecordNow.byokBindingId : undefined)) ? { byokBindingId: (options.byokBindingId ?? currentRecordNow?.byokBindingId)! } : {}),
+              ...((options.byokBindingProviderIds ?? (currentRecordNow?.installed ? currentRecordNow.byokBindingProviderIds : undefined)) ? { byokBindingProviderIds: (options.byokBindingProviderIds ?? currentRecordNow?.byokBindingProviderIds)! } : {}),
+              ...((!currentRecordNow?.installed && (options.byokBindingId || (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding'))) || (currentRecordNow?.installed && currentRecordNow.byokManaged) ? { byokManaged: true as const } : {}),
               ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
             stageRemoteOperationBinding(options.remoteOperation, ledger, next, committed);
             if (simulatorMigration) {
@@ -4435,7 +4712,7 @@ export class PluginMarketService {
       const evidence = manager.approvedInstallEvidence(physicalId);
       if (user?.membershipKind === 'org' && record.organizationId === user.orgId &&
           evidence && manager.readApprovedInstallOriginStrict(physicalId) !== 'agent-forge' &&
-          installedIdentityMatchesManifest(identity, evidence.approvedManifest)) {
+          installedIdentityMatchesEvidence(identity, evidence)) {
         needsSourceRecovery = evidence.packageSha256 === null
           ? evidence.legacyMigrated
           : record.source === 'legacy-adopted' && evidence.packageSha256 === record.sha256;
@@ -4559,7 +4836,7 @@ export class PluginMarketService {
         if (!migration || !evidence?.packageSha256 || migration.pluginId !== record.pluginId ||
             migration.previousPackageSha256 !== record.sha256) return;
         const identity = readInstalledMarketManifestIdentity(installed.dir);
-        if (!identity || !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return;
+        if (!identity || !installedIdentityMatchesEvidence(identity, evidence)) return;
         await this.withLedgerMutation(owner, () => ledger.migrateSimulatorInstallation(record, {
           ...record, ghostId: 'cindy-simulator', namespace: null,
           releaseId: migration.releaseId, version: evidence.approvedManifest.version,
@@ -4581,7 +4858,7 @@ export class PluginMarketService {
     const approvalEvidence = getGhostManager().approvedInstallEvidence?.(installedGhostPhysicalRelId(installed)) ?? null;
     if (isServerRecord && installed.approval.state === 'approved' && !approvalEvidence) return null;
     const approvedManifestMatches = Boolean(
-      approvalEvidence && installedIdentityMatchesManifest(identity, approvalEvidence.approvedManifest),
+      approvalEvidence && installedIdentityMatchesEvidence(identity, approvalEvidence),
     );
     if (isServerRecord && approvalEvidence) {
       if (!approvedManifestMatches) return null;
@@ -4639,7 +4916,7 @@ export class PluginMarketService {
           if (!evidence?.legacyMigrated || evidence.packageSha256 !== null) return;
           if (manager.readApprovedInstallOriginStrict(physicalId) === 'agent-forge') return;
           const identity = readInstalledMarketManifestIdentity(currentGhost.dir);
-          if (!identity || !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return;
+          if (!identity || !installedIdentityMatchesEvidence(identity, evidence)) return;
           const record = legacyRecordFrom(plugin, currentGhost, identity);
           const adopted = await this.withLedgerMutation(owner, () => {
             if (ledger.installationForPlugin(record)) return false;
@@ -4746,10 +5023,7 @@ export class PluginMarketService {
             }
             const identity = readInstalledMarketManifestIdentity(currentInstalled.dir);
             if (!identity) return;
-            const approvedManifestMatches = installedIdentityMatchesManifest(
-              identity,
-              approvalEvidence.approvedManifest,
-            );
+            const approvedManifestMatches = installedIdentityMatchesEvidence(identity, approvalEvidence);
             if (!approvedManifestMatches) {
               log.info('disconnected market recovery skipped', {
                 pluginId: record.pluginId,
@@ -5449,6 +5723,7 @@ export class PluginMarketService {
       this.automaticUpgradeConsentHolds.delete(retryKey);
     }
     if (
+      (record?.byokManaged === true && !acceptsByokBinding(owner, summary, record.byokBindingId)) ||
       (record?.source !== 'market' && record?.source !== 'legacy-adopted') ||
       (installState !== 'update-available' && !recoverUi) ||
       isPluginDowngrade(summary.currentRelease.version, binding.ghost) ||
@@ -5531,6 +5806,7 @@ export class PluginMarketService {
         requireSameMarketOwner(owner);
         assertDetailMatchesSummary(summary, detail);
         const consent = this.serverDefaultInstallUpdateConsent(owner, ledger, detail);
+        if (fresh.record?.byokManaged && (consent.mode !== 'exempt' || consent.reason !== 'byok-binding')) return;
         if (fresh.installState === 'installed' && consent.mode !== 'exempt') return;
         await this.installDetail(
           detail,
@@ -5576,6 +5852,13 @@ export class PluginMarketService {
       }
       if (isGhostInstallConsentRequiredError(error)) {
         this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey);
+        const record = serverInstallation(ledger, summary);
+        if (record?.byokManaged && acceptsByokBinding(owner, summary, record.byokBindingId)) {
+          const directory = readByokPluginDirectory();
+          setByokPluginInstallState(directory.providers.filter(row =>
+            row.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
+            && row.pluginEngine.ghostId === record.ghostId), 'confirmation-required');
+        }
         this.idleUpgradeCoordinator?.resolve(retryKey);
         log.info('automatic Plugin update awaits user confirmation of new permissions', {
           pluginId: summary.id,
@@ -5817,6 +6100,7 @@ export class PluginMarketService {
   }
 
   private readLocalInstallSnapshot(owner: ActiveAppSession, fresh = false): Promise<LocalInstallSnapshot> {
+    if (marketOperation()) return this.localInstallSnapshotAsync(owner, this.ledgerForOwner(owner), { installed: createMarketBackgroundRefresh() });
     const ownerKey = marketOwnerKey(owner);
     const key = ownerKey + (fresh ? ':fresh' : ':reuse');
     const generation = this.installGeneration();
@@ -5946,7 +6230,7 @@ export class PluginMarketService {
   private rememberCurrentOrganization(
     currentOrganization: PluginCurrentOrganization | null | undefined,
   ): void {
-    if (!currentOrganization) return;
+    if (!currentOrganization || marketOperation()) return;
     try {
       createOrganizationPrefixStore(
         ownerScopedUserDataPath('plugin-market', 'organization.v1.json'),

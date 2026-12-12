@@ -17,7 +17,7 @@ function expectBefore(source: string, registration: string, load: string): void 
 describe('utility window appearance bootstrap registration', () => {
   it('detached sidebar roots install the common appearance consumer before rendering', () => {
     const source = readMainSource('../renderer/sidebar-window-entry.tsx');
-    expectBefore(source, 'const disposeAppearancePresenter = installAppearancePresenter(', 'createRoot(rootElement).render(');
+    expectBefore(source, 'const disposeAppearancePresenter = installAppearancePresenter(', 'createRoot(appMount).render(');
     expect(source).toContain('import.meta.hot?.dispose(disposeAppearancePresenter)');
     expect(source).toContain('installAppearancePresenter(applyFontSettings, false, initialAppearance)');
     expect(source).toContain('onAppearanceChange={presentAppearance}');

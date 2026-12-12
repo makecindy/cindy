@@ -54,7 +54,7 @@ export async function handleGhostOauthRequest(args: {
   manager: GhostOauthEndpointManager;
   ghostId: string;
   isCurrent?: () => boolean;
-  isTokenBrokerAuthorized?: (instanceKey: string) => boolean;
+  isTokenBrokerAuthorized?: (instanceKey: string, brokerSlug?: string) => boolean;
   withMutationLock?: <T>(instanceKey: string, task: () => Promise<T> | T) => Promise<T>;
   onChanged?: (secretKey: string) => void;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -177,7 +177,7 @@ export async function handleGhostOauthRequest(args: {
   if (action === 'connect' && segments.length === 2) {
     if (method !== 'POST') return { status: 405 };
     const brokerAuthorized =
-      args.isTokenBrokerAuthorized?.(instanceKey) === true;
+      args.isTokenBrokerAuthorized?.(instanceKey, decl.tokenBroker) === true;
     if (decl.tokenBroker !== undefined && !brokerAuthorized) {
       return {
         status: 200,

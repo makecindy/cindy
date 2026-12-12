@@ -765,6 +765,59 @@ describe('orcaTeamStore', () => {
     await expect(isOrphanedTeamInit('team-orphan')).resolves.toBe(false);
   });
 
+  it('persists hidden_at and marks hidden flag registry for hidden local and remote proxy Workers', async () => {
+    const { addRemoteWorker } = await import('../orcaTeamStore.js');
+    const { OwnerSessionStorage } = await import('../sessionStorageAdapter.js');
+    const { isSessionHiddenSync, resetSessionFlagRegistryForTesting } = await import('../sessionFlagRegistry.js');
+    resetSessionFlagRegistryForTesting();
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner-hidden-workers');
+    await seedOrcaWorkers(client);
+    const hiddenAt = 1700000000123;
+    const storage = new OwnerSessionStorage({ db: () => client });
+    await storage.create({
+      id: 'local-hidden-worker',
+      agentKind: 'codex',
+      workDir: '/dialogues/lead/eval-runs/uuid-1',
+      title: 'Worker · developer · eval-1',
+      model: 'gpt-5.5',
+      workspaceKind: 'dialogue',
+      hiddenAt,
+    });
+    const localRow = await client.queryOne<{ hidden_at: number | null; workspace_kind: string }>(
+      'SELECT hidden_at, workspace_kind FROM sessions WHERE id = ?',
+      ['local-hidden-worker'],
+    );
+    expect(localRow).toEqual({ hidden_at: hiddenAt, workspace_kind: 'dialogue' });
+    expect(isSessionHiddenSync('local-hidden-worker')).toBe(true);
+
+    await addRemoteWorker({
+      workerId: 'remote-hidden-w',
+      teamId: 'team-1',
+      proxySessionId: 'proxy-hidden-worker',
+      deviceId: 'mac-mini',
+      remoteSessionId: 'remote-session-1',
+      label: 'remote-hidden',
+      role: 'developer',
+      proxySession: {
+        title: 'Worker · developer · remote-hidden',
+        agentKind: 'codex',
+        model: 'gpt-5.5',
+        effort: 'high',
+        permissionMode: 'auto',
+        fastMode: false,
+        hiddenAt,
+      },
+    });
+    const proxyRow = await client.queryOne<{ hidden_at: number | null }>(
+      'SELECT hidden_at FROM sessions WHERE id = ?',
+      ['proxy-hidden-worker'],
+    );
+    expect(proxyRow).toEqual({ hidden_at: hiddenAt });
+    expect(isSessionHiddenSync('proxy-hidden-worker')).toBe(true);
+    resetSessionFlagRegistryForTesting();
+  });
+
   function createTestDbClient(): DbClient {
     const dbHandle = new Database(':memory:');
     rawDb = dbHandle;

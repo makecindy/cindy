@@ -25,6 +25,7 @@ export * from "./remoteDesktopThumbnail.js";
 export * from "./remoteDesktopThumbnailWall.js";
 export * from "./remoteDesktopViewerSession.js";
 export * from "./remoteDesktopViewerMedia.js";
+export * from "./remoteDesktopVideoRoute.js";
 export * from "./deviceIdentity.js";
 export * from "./remoteCredentials.js";
 export * from "./remoteDesktopIce.js";

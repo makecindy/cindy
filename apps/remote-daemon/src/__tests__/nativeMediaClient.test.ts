@@ -72,3 +72,98 @@ it('does not send an offer canceled while the native child starts', async () => 
     client.dispose();
   }
 });
+
+it('ignores late exit of a timed-out startup child and signals video drain to listeners', async () => {
+  vi.useFakeTimers();
+  const makeChild = () => Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: vi.fn(),
+  });
+  const child1 = makeChild();
+  const child2 = makeChild();
+  vi.mocked(spawn).mockReset();
+  vi.mocked(spawn).mockReturnValueOnce(child1).mockReturnValueOnce(child2);
+
+  const onExit = vi.fn();
+  const client = new NativeMediaClient({ binaryPath: process.execPath, callbacks: { onExit } });
+  const commands2: Array<{ op: string; id?: string }> = [];
+  child2.stdin.on('data', (chunk: Buffer) => {
+    for (const line of chunk.toString().split('\n').filter(Boolean)) {
+      commands2.push(JSON.parse(line));
+    }
+  });
+  try {
+    const firstStart = client.ensureStarted();
+    const caught = firstStart.catch((err) => err);
+    await vi.advanceTimersByTimeAsync(8_001);
+    expect(await caught).toBeInstanceOf(Error);
+    expect(child1.kill).toHaveBeenCalledWith('SIGTERM');
+
+    const secondStart = client.ensureStarted();
+    child2.stdout.write('{"type":"ready"}\n');
+    await secondStart;
+
+    child1.emit('exit', 1, 'SIGTERM');
+    expect(onExit).not.toHaveBeenCalled();
+    expect(client.isRunning).toBe(true);
+    expect(client.canAcceptVideoUpdate()).toBe(true);
+
+    let drained = 0;
+    const offDrain = client.onVideoDrain(() => { drained += 1; });
+    expect(client.pushJpegFrame('lease-1', 'abc')).toBe(true);
+    expect(client.canAcceptVideoUpdate()).toBe(false);
+    const pingCmd = commands2.find((c) => c.op === 'ping');
+    expect(pingCmd?.id).toBeTruthy();
+
+    child2.stdout.write(JSON.stringify({ type: 'reply', id: pingCmd!.id, ok: true, value: 'pong' }) + '\n');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drained).toBe(1);
+    expect(client.canAcceptVideoUpdate()).toBe(true);
+    offDrain();
+
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(child1.kill).not.toHaveBeenCalledWith('SIGKILL');
+
+    client.dispose();
+    expect(child2.kill).toHaveBeenCalledWith('SIGTERM');
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(child2.kill).toHaveBeenCalledWith('SIGKILL');
+  } finally {
+    client.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('clears the SIGKILL escalation timer when a terminated child emits error without exit', async () => {
+  vi.useFakeTimers();
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockReset();
+  vi.mocked(spawn).mockReturnValueOnce(child);
+
+  const client = new NativeMediaClient({ binaryPath: process.execPath });
+  try {
+    const start = client.ensureStarted();
+    child.stdout.write('{"type":"ready"}\n');
+    await start;
+
+    client.dispose();
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect(child.kill).not.toHaveBeenCalledWith('SIGKILL');
+  } finally {
+    client.dispose();
+    vi.useRealTimers();
+  }
+});

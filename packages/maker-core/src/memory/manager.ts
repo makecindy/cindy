@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -204,7 +205,17 @@ const WITHHELD_USER_INDEX = [
   '',
 ].join('\n');
 
+type MemoryRequestAdmission = (directory?: string, opening?: boolean) => void;
+const requestAdmission = new AsyncLocalStorage<{ check?: MemoryRequestAdmission }>();
+
 export class MakerMemoryManager {
+  static async withRequestAdmission<T>(check: MemoryRequestAdmission, run: () => Promise<T>): Promise<T> {
+    const admission: { check?: typeof check } = { check };
+    check();
+    try { return await requestAdmission.run(admission, run); }
+    finally { admission.check = undefined; }
+  }
+
   getProjectMemoryDirectory(scopeKey: string): string | undefined {
     this.ensureOwnerScope();
     if (!path.isAbsolute(scopeKey)) return undefined;
@@ -424,6 +435,7 @@ export class MakerMemoryManager {
     if (!absWorkdir || absWorkdir.length === 0) {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
+    requestAdmission.getStore()?.check?.();
     const createIfMissing = opts?.createIfMissing !== false;
     this.ensureOwnerScope();
     const scopePath = normalizeLocalMemoryPath(absWorkdir);
@@ -466,6 +478,8 @@ export class MakerMemoryManager {
       ? null
       : this.deps.resolveStorageDir?.(scopePath, rootAtEntry);
     const storageDir = resolvedStorageDir?.trim() || legacyStorageDir;
+    const checkDirectory = (opening = false) => requestAdmission.getStore()?.check?.(storageDir, opening);
+    checkDirectory(true);
     const dbPath = path.join(storageDir, FTS_DB_FILENAME);
 
     const fs = await import('node:fs');
@@ -477,6 +491,7 @@ export class MakerMemoryManager {
       throw new MemoryError('not-ready', 'memory reset completed; retry against current state');
     }
 
+    checkDirectory();
     const storageDirExists = fs.existsSync(storageDir);
     const needsCustomMigration =
       storageDir !== legacyStorageDir
@@ -508,6 +523,9 @@ export class MakerMemoryManager {
       }
     }
 
+    checkDirectory(true);
+    if (needsCustomMigration) requestAdmission.getStore()?.check?.(legacyStorageDir, true);
+    for (const source of legacyMergePlan?.sources ?? []) requestAdmission.getStore()?.check?.(source, true);
     if (needsCustomMigration) {
       try {
         fs.mkdirSync(storageDir, { recursive: true });
@@ -545,12 +563,14 @@ export class MakerMemoryManager {
       ...(independentScope
         ? { config: { ...(this.deps.config ?? {}), hardIndexBytes: 0 } }
         : this.deps.config ? { config: this.deps.config } : {}),
-      ...(this.deps.ownerScopeKey
-        ? { scopeCheck: () => this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope) }
-        : {}),
+      scopeCheck: () => {
+        checkDirectory();
+        if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
+      },
     });
     try {
       await store.init();
+      checkDirectory();
     } catch (e) {
       try {
         db.close();
@@ -743,6 +763,7 @@ export class MakerMemoryManager {
     const onceKey = `${ownerRoot}\n${scopeIdentity}`;
     if (this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
+    requestAdmission.getStore()?.check?.(memoryRoot);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
@@ -755,6 +776,11 @@ export class MakerMemoryManager {
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
       if (localMemoryPathIdentity(dir) === storageIdentity) continue;
+      const admission = requestAdmission.getStore()?.check;
+      if (admission) {
+        if (fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
+        admission(dir);
+      }
       const absPath = await readUnmergedScopePath(dir);
       if (absPath === null || !path.isAbsolute(absPath)) continue;
       if (this.deps.isIndependentScope?.(absPath) === true || this.deps.isProjectlessScope?.(absPath) === true) continue;
@@ -787,6 +813,7 @@ export class MakerMemoryManager {
     const onceKey = `${ownerRoot}\n${USER_MEMORY_SCOPE_KEY}`;
     if (!isProjectless || this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
+    requestAdmission.getStore()?.check?.(memoryRoot);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
@@ -796,6 +823,11 @@ export class MakerMemoryManager {
     const sources: string[] = [];
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
+      const admission = requestAdmission.getStore()?.check;
+      if (admission) {
+        if (fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })?.isFile()) continue;
+        admission(dir);
+      }
       const absPath = await readUnmergedScopePath(dir);
       if (absPath !== null && isProjectless(absPath)) sources.push(dir);
     }

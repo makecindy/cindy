@@ -844,6 +844,41 @@ describe('model source second line', () => {
     }
   });
 
+  it('keeps Qianfan quota on its own runtime when the same connection uses Bailian Personal', async () => {
+    const mixed: ProviderView = {
+      ...provider('qianfan-and-bailian'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex', 'pi', 'claude-code'], routing: {
+        codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header',
+          catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+        'claude-code': { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => ({
+      status: 'ready', stale: false, snapshot: agent === 'codex'
+        ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
+        : { kind: 'bailian-personal-quota', usedPercent: 20, fetchedAt: now, resetsAt: now + 60_000 },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[mixed]} scope={local}>
+        <ModelSourceDetails providerId={mixed.id} label="Qianfan branch" modelId="ernie" agent="codex" />
+        <ModelSourceDetails providerId={mixed.id} label="Bailian branch" modelId="qwen" agent="pi" />
+        <ModelSourceDetails providerId={mixed.id} label="Unrelated endpoint" modelId="other" agent="claude-code" />
+      </ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
+      const [qianfan, bailian, other] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(qianfan?.textContent).toContain('75 / 100 credits');
+      expect(qianfan?.textContent).not.toContain('80%');
+      expect(bailian?.textContent).toContain('80%');
+      expect(other?.textContent).not.toMatch(/75%|80%/);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['no-credentials', 'invalid-response'] as const)('only falls back to the second MiMo route for missing credentials (%s)', async (error) => {
     const mixed: ProviderView = {
       ...provider('mixed-qianfan-mimo'), auth: { method: 'apiKey' }, access: { kind: 'api' },

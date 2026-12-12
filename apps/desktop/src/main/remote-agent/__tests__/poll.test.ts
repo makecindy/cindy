@@ -360,6 +360,44 @@ describe('multiplexed poll', () => {
     expect(attempts).toBeGreaterThan(5);
   });
 
+  it.each(['live', 'collected'] as const)('keeps the original reader past a three-minute outage when the run is %s', async remoteState => {
+    vi.useFakeTimers();
+    const host = fakeHost();
+    const sink = collector(randomUUID());
+    const log = host.add(sink.run.runId);
+    log.append({ text: 'before' });
+    const onInterrupted = vi.fn(() => true);
+    sink.run.onReadInterrupted = onInterrupted;
+    let online = true;
+    const poller = new RemoteAgentPoller(async args => {
+      if (!online) throw Object.assign(new Error('Offline'), { code: 'DEVICE_OFFLINE' });
+      return host.invoke(args);
+    });
+    try {
+      poller.register(sink.run);
+      await vi.advanceTimersByTimeAsync(1);
+      const cursor = Buffer.byteLength(sink.text());
+      online = false;
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(onInterrupted).toHaveBeenCalledOnce();
+      expect(onInterrupted).toHaveBeenCalledWith(cursor);
+      expect(sink.lost).toBeNull();
+      if (remoteState === 'collected') host.runs.delete(sink.run.runId);
+      else {
+        log.append({ text: 'after' });
+        log.end();
+      }
+      online = true;
+      poller.wake();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.calls.some(call => call.runs.some(run => run.runId === sink.run.runId && run.cursor === cursor))).toBe(true);
+      if (remoteState === 'collected') expect(sink.lost?.reason).toBe('missing');
+      else expect(sink.text()).toBe('{"text":"before"}\n{"text":"after"}\n');
+    } finally {
+      poller.unregister(sink.run.runId);
+    }
+  });
+
   it.each([
     { mode: 'enforce', path: 'reconnects', suspend: true, outcome: 'resume' },
     { mode: 'enforce', path: 'honors an expired run response after wake', suspend: true, outcome: 'missing' },

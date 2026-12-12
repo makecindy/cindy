@@ -1,6 +1,11 @@
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
 import Constants from 'expo-constants';
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
+import {
+  createDeviceLinkStateStore,
+  DeviceLinkStateStoreContext,
+  type DeviceLinkStateStore,
+} from './deviceLinkStateStore';
 import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
@@ -296,13 +301,13 @@ import {
 } from '@/session/messagePaging';
 import type { InputProjection, PendingInteraction, RemoteMessage } from '@/session/types';
 import { NO_DEVICE_CONNECTIONS, readDeviceConnections, type ReadDeviceConnections } from './deviceManagementConnection';
-import { prepareVisualMockDeviceLinkContext } from '@/debug/visualMock';
 import { meterDeviceLinkInvokes, recordDeviceLinkPush } from '@/debug/deviceLinkTraffic';
 import { decodeDeflateRawBase64TextBounded, decodeGzipBase64TextBounded } from '@/utils/gzipBase64';
 import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
+import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
 const UNKNOWN_IP_CHECK_MIN_INTERVAL_MS = 1_000;
 
@@ -394,7 +399,7 @@ export interface DeviceLinkContextValue {
   ) => () => void;
 }
 
-const DeviceLinkContext = createContext<DeviceLinkContextValue | null>(null);
+export const DeviceLinkContext = createContext<DeviceLinkContextValue | null>(null);
 const recoveryDiagnostics = new WeakMap<PeerLinks, ReturnType<typeof createRecoveryDiagnostics>>();
 const lowPriorityReadGates = new WeakMap<PeerLinks, LowPriorityReadGate>();
 function lowPriorityReadGateFor(client: PeerLinks): LowPriorityReadGate {
@@ -1941,11 +1946,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         void rehydrate(deviceId);
       }
     });
+    let foregroundRecoveryNetworkRevision: number | null = null;
     const offStatus = client.onStatusChange((next) => {
       setStatus(next);
       peerReconnectWaits.notify();
       syncSharedTaskAvailable();
       if (next !== 'online') {
+        foregroundRecoveryNetworkRevision = null;
         invalidateConnectionPeers(routed);
         return;
       }
@@ -2190,6 +2197,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       };
     };
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
+      connectionEpochFor,
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
         forgetMobilePrReadSupportForDevice(deviceId);
@@ -2390,18 +2398,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       noteAppLifecycleState(initialAppState);
       setMobileAppForegroundForPluginEngines(initialAppState === 'active');
     }
-    let refreshNetworkState = () => {};
+    let refreshNetworkState: () => number | null = () => null;
     const sub = subscribeAppForegroundState((next) => {
       noteAppLifecycleState(next);
       setMobileAppForegroundForPluginEngines(next === 'active');
       if (next === 'active') {
-        refreshNetworkState();
+        const refreshRevision = refreshNetworkState();
         diagnostics.foreground();
         const resumingFromBackground = backgroundReleaseInFlightRef.current;
         backgroundReleaseInFlightRef.current = false;
         setReadRecoveryForegroundVersion(version => version + 1);
         backgroundConnection.active();
-        if (client.getStatus() === 'online') recoverNetwork(true);
+        if (client.getStatus() === 'online') {
+          foregroundRecoveryNetworkRevision = refreshRevision;
+          recoverNetwork(true);
+        } else {
+          foregroundRecoveryNetworkRevision = null;
+        }
         if (sessionUpgrade && sessionLinks) {
           sessionUpgrade.noteForeground();
           for (const snap of routed.getPeerLinkSnapshots()) {
@@ -2429,6 +2442,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
     });
     function enterBackground() {
+      foregroundRecoveryNetworkRevision = null;
       diagnostics.background();
       backgroundReleaseInFlightRef.current = true;
       backgroundReleaseGenerationRef.current += 1;
@@ -2451,7 +2465,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     void import('expo-network').then(({ addNetworkStateListener, getNetworkStateAsync }) => {
       if (disposed) return;
       let networkRevision = 0;
-      const onNetworkState = (network: NetworkState, explicit = false) => {
+      const onNetworkState = (network: NetworkState, explicit = false, explicitRevision?: number) => {
         if (disposed) return;
         networkRevision += 1;
         const urgent = previousNetwork !== undefined && (
@@ -2467,6 +2481,16 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
           return;
         }
+        const matchedForegroundRevision = explicit
+          && explicitRevision !== undefined
+          && explicitRevision === foregroundRecoveryNetworkRevision;
+        if (matchedForegroundRevision) {
+          foregroundRecoveryNetworkRevision = null;
+        }
+        const recentlyRecoveredOnForeground = matchedForegroundRevision
+          && client.getStatus() === 'online'
+          && sameAsPrevious
+          && !networkPathChanged;
         lastNetworkHandledAt = now;
         localNetworkStore.update(network);
         if (localNetworkStore.getSnapshot().status === 'unavailable') {
@@ -2486,7 +2510,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           void reconcileForegroundStateFromNative('network-path');
         }
         if (!network.type || network.type === 'UNKNOWN') {
-          if (effectiveAppState === 'active') client.notifyNetworkChanged({ urgent });
+          if (effectiveAppState === 'active' && !recentlyRecoveredOnForeground) {
+            client.notifyNetworkChanged({ urgent });
+          }
           if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
             inspectLocalIpRoute({ triggerRecovery: true, force: explicit, now });
           }
@@ -2503,15 +2529,17 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
         }
         if (effectiveAppState !== 'active' || network.isConnected === false) return;
+        if (recentlyRecoveredOnForeground) return;
         recoverNetwork(urgent);
       };
       networkSubscription = addNetworkStateListener((network) => onNetworkState(network, false));
       refreshNetworkState = () => {
-        if (typeof getNetworkStateAsync !== 'function') return;
+        if (typeof getNetworkStateAsync !== 'function') return null;
         const revision = ++networkRevision;
         void getNetworkStateAsync().then((network) => {
-          if (!disposed && revision === networkRevision) onNetworkState(network, true);
+          if (!disposed && revision === networkRevision) onNetworkState(network, true, revision);
         }).catch(() => { });
+        return revision;
       };
       refreshNetworkState();
     }).catch(() => {
@@ -2912,7 +2940,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);
   useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
-    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]), openLink);
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
@@ -3019,36 +3047,81 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     subscriptionVersion,
   ]);
 
+  const [stateStore] = useState<DeviceLinkStateStore>(() => createDeviceLinkStateStore({
+    status,
+    connectionEpoch,
+    getConnectionState,
+    getPresenceAvailability,
+  }));
+  useLayoutEffect(() => {
+    stateStore.publish({
+      status,
+      connectionEpoch,
+      getConnectionState,
+      getPresenceAvailability,
+    });
+  }, [
+    stateStore,
+    status,
+    connectionEpoch,
+    crossAccountState,
+    getConnectionState,
+    getPresenceAvailability,
+    availabilityVersion,
+    presenceVersion,
+  ]);
+
   const retainedDirectActive = [...new Set([...registryRef.current.deviceIds(),
     ...openLinkInFlightRef.current.keys(), ...remoteSubscribedTopicsRef.current.keys()])]
     .some(deviceId => !revokedDevicesStore.has(deviceId)
       && presenceAvailableByDeviceRef.current.get(deviceId) !== false
       && clientRef.current?.connectionFor(deviceId).peekOfflineDirectPath(deviceId));
   return <DeviceLinkActionsContext.Provider value={actionsValue}>
-    <DeviceLinkContext.Provider value={value}>
-      <DirectLinkTransport key={`${auth.accountGeneration}:${relayRouteGeneration}:${agentNetPreferences.generation}`} bridge={directBridge}
-        owner={`${auth.accountGeneration}:${relayRouteGeneration}`} enabled={auth.isAuthenticated && mobileAgentNetAllowsLegacy() && (status === 'online' || retainedDirectActive)} />
-      {children}
-    </DeviceLinkContext.Provider>
+    <DeviceLinkStateStoreContext.Provider value={stateStore}>
+      <DeviceLinkContext.Provider value={value}>
+        <DirectLinkTransport key={`${auth.accountGeneration}:${relayRouteGeneration}:${agentNetPreferences.generation}`} bridge={directBridge}
+          owner={`${auth.accountGeneration}:${relayRouteGeneration}`} enabled={auth.isAuthenticated && mobileAgentNetAllowsLegacy() && (status === 'online' || retainedDirectActive)} />
+        {children}
+      </DeviceLinkContext.Provider>
+    </DeviceLinkStateStoreContext.Provider>
   </DeviceLinkActionsContext.Provider>;
 }
 
 function VisualMockDeviceLinkProvider({ children }: { children: ReactNode }) {
   const [value, setValue] = useState<DeviceLinkContextValue | null>(null);
+  const stateStore = useMemo<DeviceLinkStateStore | null>(() => (
+    value
+      ? createDeviceLinkStateStore({
+        status: value.status,
+        connectionEpoch: value.connectionEpoch,
+        getConnectionState: value.getConnectionState ?? (() => ({
+          status: value.status,
+          connectionEpoch: value.connectionEpoch,
+          connectionIssue: value.connectionIssue,
+        })),
+        getPresenceAvailability: value.getPresenceAvailability,
+      })
+      : null
+  ), [value]);
   useEffect(() => {
     let mounted = true;
-    void prepareVisualMockDeviceLinkContext().then((context) => {
-      if (mounted) setValue(context);
-    });
+    void import('@/debug/visualMock')
+      .then(({ prepareVisualMockDeviceLinkContext }) => prepareVisualMockDeviceLinkContext())
+      .then((context) => {
+        if (mounted) setValue(context);
+      });
     return () => { mounted = false; };
   }, []);
-  if (!value) return null;
+  if (!value || !stateStore) return null;
   return <DeviceLinkActionsContext.Provider value={value}>
-    <DeviceLinkContext.Provider value={value}>{children}</DeviceLinkContext.Provider>
+    <DeviceLinkStateStoreContext.Provider value={stateStore}>
+      <DeviceLinkContext.Provider value={value}>{children}</DeviceLinkContext.Provider>
+    </DeviceLinkStateStoreContext.Provider>
   </DeviceLinkActionsContext.Provider>;
 }
 
 type RouteFrameHandlers = {
+  connectionEpochFor?: (deviceId: string) => number;
   currentDataOwnerId?: string | null;
   onAccessRevoked?: (deviceId: string) => void;
   onLinkClosed?: (deviceId: string, reason?: string) => void;
@@ -3223,7 +3296,8 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     historyView?.applyWorkPatch(push.payload as HistoryWorkPatch);
     return;
   }
-  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload);
+  remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload,
+    push.channel === 'maker:input:projection' ? handlers.connectionEpochFor?.(env.src) : undefined);
   const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
@@ -3305,7 +3379,7 @@ async function rebuildSessionSnapshot(
       return remoteSessionStore.setInputProjectionIfCurrent(
         sessionId,
         value,
-        projectionEpochAtRequestStart,
+        projectionEpochAtRequestStart, { source: { deviceId, connectionEpoch } },
       );
     }
     return false;
@@ -3414,17 +3488,9 @@ async function rebuildSessionSnapshot(
   if (batchFailure.kind === 'reject') throw batchFailure.error;
 }
 
-const CONNECT_READY_TIMEOUT_MS = 1_500;
-
 function canUsePeerData(client: PeerLinks, deviceId: string): boolean {
   const connection = client.connectionFor(deviceId);
   return connection.getStatus() === 'online' || connection.hasOfflineDirectPath(deviceId);
-}
-
-function ensureOnlineForRequest(client: PeerLinks, deviceId?: string): Promise<void> {
-  const connection = deviceId ? client.connectionFor(deviceId) : client;
-  if (connection.getStatus() === 'online' || (deviceId && connection.hasOfflineDirectPath(deviceId))) return Promise.resolve();
-  return connection.waitUntilOnline(CONNECT_READY_TIMEOUT_MS);
 }
 
 function sendOpenLinkWithAccessHandling(
@@ -3508,8 +3574,12 @@ async function sendInvoke<T>(
   const slot = acquireDeviceSendSlot(deviceId, opts?.responsivenessCohort, {
     allowProbe: opts?.allowProbe,
   });
+  const requestTimeoutMs = opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args);
   try {
-    await ensureOnlineForRequest(client, deviceId);
+    await ensureOnlineForRequest(client, deviceId, {
+      cancelBeforeWrite: opts?.cancelBeforeWrite,
+      requestTimeoutMs,
+    });
     opts?.preSend?.();
   } catch (err) {
     settleDeviceSend(deviceId, slot, 'inconclusive');
@@ -3521,7 +3591,7 @@ async function sendInvoke<T>(
     const handOff = () => client.invoke(
       deviceId,
       { channel, args },
-      opts?.requestTimeoutMs ?? resolveMobileInvokeTimeoutMs(channel, args),
+      requestTimeoutMs,
       { cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();

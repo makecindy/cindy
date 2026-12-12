@@ -154,6 +154,7 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:usage-history': {
     'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
   },
+  'ghosts:task-archive-status': { result: { status: 'required', optedOut: 'optional', hasUnmergedPr: 'optional', humanRevision: 'optional' } },
   'ghosts:usage-history-summary': {
     result: { subjectId: 'required', deviceName: 'required', until: 'required', recordingStartedAt: 'required',
       lastUsedAt: 'required', totalCalls: 'required', callsLast7Days: 'required', recentTasks: 'required' } satisfies ResultFields<PluginUsageSummary>,
@@ -204,7 +205,7 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:file-opener:get': async ([ghostId]) =>
       service().getFileOpener(ghostId as string),
     'ghosts:file-opener:set': async ([ghostId, enabled], ctx) =>
-      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner),
+      service().setFileOpener(ghostId as string, enabled as boolean, ctx.owner, ctx.signal),
     'ghosts:mark-used': async ([id], ctx) =>
       service().markUsed(id as string, ctx.owner),
     'ghosts:models:list': async (_args, ctx) =>

@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { readBotMemoryOwner } from '../../../desktop/src/main/maker-ipc/botMemoryOwnerCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
@@ -15,8 +15,7 @@ import { listProjectAliases, upsertProjectAlias } from '../../../desktop/src/mai
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { BotDirectoryOwner } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
 import { emitProjectCatalogChanged } from '../../../desktop/src/main/projectCatalogEvents.js';
-import { botProfileDir, ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
-import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { ensureBotCanonicalSessionCore } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionEnsureCore.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { coordinateBotModelSelection } from '../../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
@@ -193,14 +192,8 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
   const memory = createBotMemoryService({
     async readBot(botId) {
       const owner = captureOwner();
-      const [row] = await owner.client.drizzle.select({ status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId })
-        .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-      owner.assertCurrent();
-      if (!row || row.status === 'deleting') return null;
-      const scopeKey = await readTeammateProjectMode(botId)
-        ? await resolveMemoryScopeKey(await ensureBotWorkspaceDir(owner.userDataDir, botId)) : undefined;
-      owner.assertCurrent();
-      return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, scopeKey };
+      return readBotMemoryOwner(botId, owner.client, owner.assertCurrent,
+        () => ensureBotWorkspaceDir(owner.userDataDir, botId));
     },
     async getStore(scopeKey) {
       const manager = ports.memory();

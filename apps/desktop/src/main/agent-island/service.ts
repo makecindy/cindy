@@ -2066,7 +2066,14 @@ export class AgentIslandService {
   }
 
   getSessionActivitySnapshots(): SessionActivitySnapshot[] {
-    return this.buildSessionActivityPayload().map(canonicalSessionActivity);
+    return this.buildSessionActivityPayload().map((activity) => this.inboxActivitySnapshot(activity));
+  }
+
+  private inboxActivitySnapshot(activity: AgentIslandSessionActivity): SessionActivitySnapshot {
+    const runId = this.silencedSessionRunIds.get(activity.sessionId);
+    const inflightSilenced = this.silencedRelayHolds.has(activity.sessionId)
+      || (runId !== undefined && !this.silencedRunClearTimers.has(runId));
+    return { ...canonicalSessionActivity(activity), ...(inflightSilenced && { inflightSilenced }) };
   }
 
   getSessionActivityFlags(ids: Iterable<string>) {
@@ -2159,7 +2166,7 @@ export class AgentIslandService {
   getSessionActivitySnapshot(sessionId: string): SessionActivitySnapshot | null {
     const activity = this.buildSessionActivityPayload()
       .find((item) => item.sessionId === sessionId);
-    return activity ? canonicalSessionActivity(activity) : null;
+    return activity ? this.inboxActivitySnapshot(activity) : null;
   }
 
   isToolCallInFlight(sessionId: string): boolean {

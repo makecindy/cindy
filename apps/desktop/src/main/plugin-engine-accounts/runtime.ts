@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
+import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
@@ -12,6 +13,7 @@ import {
   clearPluginEngineAccountCapacity,
   observePluginEngineCapacityQuota,
   readPluginEngineCapacityEstimates,
+  reconcilePluginCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   cancelPluginHarnessAccountLogin,
@@ -23,6 +25,7 @@ import {
   readPublishedPluginHarness,
   type PluginHarness,
 } from '../cindy-brain/pluginHarnesses.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { AccountServiceUnreachableError } from '../subscription-accounts/accountServiceError.js';
@@ -114,7 +117,9 @@ interface QuotaDispatch {
 interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   failed: boolean;
+  lastKnownSignedOut?: boolean;
   confirmedPlan?: { email: string; plan: string };
+  capacityPlan?: GoogleCapacityPlan;
   quotaLogin?: QuotaLogin;
   at: number;
   requestedAt: number;
@@ -583,6 +588,7 @@ async function readStatus(
     const previous = state.status.get(key);
     const status = snapshot.status;
     if (snapshot.failed) {
+      snapshot.lastKnownSignedOut = previous?.status?.state === 'signed-out' || previous?.lastKnownSignedOut;
       if (!hasActiveLogin(state, ref.engineKey, accountId)) snapshot.confirmedPlan = previous?.confirmedPlan;
     } else if (status?.state === 'signed-in' && !status.verification && status.plan && status.identity?.email?.trim()) {
       snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
@@ -595,11 +601,16 @@ async function readStatus(
     if (identityChanged && priorLogin) priorLogin.recent = undefined;
     state.status.set(key, snapshot);
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    if (!snapshot.failed && snapshot.confirmedPlan && poolAccount && signedInFor(snapshot, poolAccount)) {
+      const { email, plan } = snapshot.confirmedPlan;
+      snapshot.capacityPlan = reconcilePluginCapacityPlan(ref.engineKey, accountId, email, plan, snapshot.at);
+    }
     const admissibilityChanged = poolAccount
       ? admissibleFor(previous, poolAccount) !== admissibleFor(snapshot, poolAccount)
       : (previous ? previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed : snapshot.status?.state === 'signed-in');
     if (
       admissibilityChanged
+      || previous?.capacityPlan !== snapshot.capacityPlan
       || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
       || needsVerification(previous) !== needsVerification(snapshot)
       || !sameReportedModels(previous?.status, snapshot.status)
@@ -671,13 +682,17 @@ async function readUsage(
   const flight = state.usageFlights.get(key);
   if (flight) return firstReading ? flight.firstReading : flight.complete;
   const firstPreview = Promise.withResolvers<GhostHarnessUsage>();
+  const planAtRequest = state.status.get(key)?.capacityPlan;
   const read = (async () => {
     let timedOut = false;
+    let failed = false;
     let usage: GhostHarnessUsage | null = null;
     let probeResult: GhostHarnessUsage | null | undefined;
+    let probeStartedAtMs = 0;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
+        onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
           if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
@@ -687,9 +702,13 @@ async function readUsage(
           current.preview = value;
           firstPreview.resolve(value);
         },
-        onProbeResult: result => { probeResult = result; },
+        onProbeResult: (result, startedAtMs) => {
+          probeResult = result;
+          probeStartedAtMs = startedAtMs;
+        },
       });
     } catch {
+      failed = true;
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
@@ -713,11 +732,15 @@ async function readUsage(
     if (blocksUsage(state.status.get(key))) {
       usage = null;
       timedOut = false;
+      failed = false;
     }
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
-    state.usage.set(key, { usage, at: readAt, timedOut });
-    if (usage) observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt);
+    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
+    if (!failed && usage && state.status.get(key)?.capacityPlan === planAtRequest
+      && (!planAtRequest || (usage === probeResult && probeStartedAtMs > planAtRequest.changedAtMs))) {
+      observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, planAtRequest);
+    }
     if (!!cached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
@@ -882,6 +905,40 @@ function accountBlocked(state: AccountViewState, engineKey: string, account: Plu
   if (snapshot && !snapshot.failed
     && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
+}
+
+export async function checkBoundPluginAccountForNetworkRecovery(
+  sessionId: string,
+  row: { providerId: string | null; sdkSessionId?: string | null; model?: string | null },
+  connectivityCheckedAt: number,
+): Promise<boolean> {
+  const ref = parsePluginEngineProviderId(row.providerId);
+  if (!ref || ref.hostProviderId || !pluginEngineHasAccountPool(ref.engineKey)) return true;
+  const state = currentRuntime();
+  assertOwner(state);
+  const task = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
+  const native = row.sdkSessionId ? readPluginEngineBinding(ref.engineKey, `native:${row.sdkSessionId}`) : undefined;
+  const binding = task ?? native;
+  if (!binding || (native && native.accountId !== binding.accountId)) return true;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const account = pool.accounts.find(entry => entry.id === binding.accountId);
+  if (!account || account.paused || hasActiveLogin(state, ref.engineKey, account.id)
+    || ((binding.via ?? pluginEngineProviderId(ref.engineKey)) !== ref.providerId
+      && accountSuffix(pool, account.id) !== ref.suffix)) return true;
+  const key = accountKey(ref.engineKey, account.id);
+  const cached = state.status.get(key);
+  if (cached?.status?.state !== 'signed-out' && !cached?.lastKnownSignedOut) return true;
+  if (accountCooling(state, ref.engineKey, account.id, row.model ?? undefined)
+    || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now()).limited) return true;
+  const routed = await readModelGroupRoutedAccount(sessionId, ref.providerId);
+  assertOwner(state);
+  if (routed && routed !== binding.accountId) return true;
+  const prior = await (state.statusFlights.get(key) ?? state.status.get(key));
+  assertOwner(state);
+  if (prior && prior.requestedAt >= connectivityCheckedAt && isStatusFresh(prior, Date.now())) return !prior.failed;
+  const snapshot = await readStatus(state, ref, account.id, 'retry');
+  assertOwner(state);
+  return !snapshot.failed;
 }
 
 export async function refreshPluginEngineAccountForSend(engineKey: string, accountId: string): Promise<void> {

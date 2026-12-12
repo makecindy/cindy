@@ -462,6 +462,9 @@ test('usage-recording: ACP turn records model tokens and message turnUsageDetail
   assert.equal(meta.turnUsageDetails.durationMs, 3200);
   assert.equal(meta.turnUsageDetails.turnDurationMs, 4100);
   assert.deepEqual(meta.turnUsageDetails.trace, trace);
+  assert.equal(meta.turnCost.currency, 'USD');
+  assert.equal(meta.turnCost.kind, 'value-estimate');
+  assert.ok(Math.abs(meta.turnCost.amount - 0.00573) < 1e-10);
 });
 
 test('usage-recording: ACP turn and background manual compact receipts persist to the Host owner DB once per generation', async () => {

@@ -12,6 +12,13 @@ const optionalNumber = { ...number, optional: true } as const;
 const categories = ['user', 'assistant', 'tools', 'media'] as const;
 
 export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
+  { ...read, channel: 'local-db:messages:around', params: [{ type: 'string', nonBlank: true }, { type: 'string', nonBlank: true },
+    { type: 'object', nullable: true, optional: true, properties: { radius: optionalNumber } }],
+  result: { type: 'array', items: { type: 'object', properties: {
+    id: string, clientId: { ...string, nullable: true }, sessionId: string, role: string, content: { type: 'json' },
+    toolUseId: { ...string, nullable: true }, agentMeta: { type: 'json' }, agentKind: { ...string, nullable: true },
+    createdAt: string, rowid: { ...number, integer: true },
+  } } } },
   { ...read, channel: 'local-db:sessions:get-many', params: ids(32), result: { type: 'array', items: { type: 'json' } } },
   { ...read, channel: 'local-db:sessions:interrupted-awaiting-answer', params: [],
     result: { type: 'array', items: { type: 'object', properties: {

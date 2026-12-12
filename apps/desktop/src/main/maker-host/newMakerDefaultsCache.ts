@@ -1,3 +1,4 @@
+import { mergeProviderMemory } from '../maker-ipc/providerCredentialCommandsCore.js';
 import {
   sanitizeLocalCustomModelGroupSelection,
   sanitizeModelGroupSelection,
@@ -166,39 +167,10 @@ export function getWorkerPermissionOverrideMirror(owner: DataOwnerPushStamp): Or
 }
 
 export function setProviderModelMemoryCache(snapshot: ProviderModelMemorySnapshot): void {
-  providerMemoryCache = applyPinnedThinkingIntents(snapshot);
+  providerMemoryCache = mergeProviderMemory(snapshot, pinnedThinkingIntents);
 }
 
 const pinnedThinkingIntents = new Map<string, Map<string, boolean>>();
-
-function applyPinnedThinkingIntents(
-  snapshot: ProviderModelMemorySnapshot,
-): ProviderModelMemorySnapshot {
-  if (pinnedThinkingIntents.size === 0) return snapshot;
-  let next: ProviderModelMemorySnapshot | null = null;
-  for (const [key, pinned] of pinnedThinkingIntents) {
-    const incoming = snapshot[key]?.thinkingByModel ?? {};
-    let merged: Record<string, boolean> | null = null;
-    for (const [model, value] of pinned) {
-      if (incoming[model] === value) {
-        pinned.delete(model);
-        continue;
-      }
-      merged ??= { ...incoming };
-      merged[model] = value;
-    }
-    if (pinned.size === 0) pinnedThinkingIntents.delete(key);
-    if (merged) {
-      next ??= { ...snapshot };
-      next[key] = {
-        effortByModel: snapshot[key]?.effortByModel ?? {},
-        fastByModel: snapshot[key]?.fastByModel ?? {},
-        thinkingByModel: merged,
-      };
-    }
-  }
-  return next ?? snapshot;
-}
 
 export function setThinkingEnabledInMemory(
   agentKind: 'claude-code' | 'codex' | 'pi',
