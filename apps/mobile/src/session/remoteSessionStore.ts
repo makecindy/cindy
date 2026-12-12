@@ -3973,6 +3973,7 @@ export const remoteSessionStore = {
     const resolvedName = deviceName?.trim()
       || directoryDevices.find((device) => device.deviceId === raw)?.name
       || shards.get(raw)?.deviceName
+      || deviceList?.find(device => device.deviceId === raw)?.name
       || null;
     return resolveCanonicalDeviceId(raw, resolvedName, identity) ?? raw;
   },

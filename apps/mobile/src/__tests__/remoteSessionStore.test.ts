@@ -8254,6 +8254,13 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
     ], true);
     expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('unknown-id')).toBe('unknown-id');
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+      { deviceId: 'other-mac', name: 'Studio Mac', online: true },
+    ], true);
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id')).toBe('retired-mac-id');
     expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
   });
 });

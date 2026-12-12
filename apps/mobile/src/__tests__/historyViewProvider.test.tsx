@@ -641,6 +641,33 @@ it.each(scenarios)('$name', async info => {
 });
 
 it.each([
+  { name: 'ordinary message', params: { focusClientId: 'msg' }, listed: 'current', expected: 'current' },
+  { name: 'companion message', params: { resourceKind: 'bot', focusClientId: 'msg' }, listed: 'other', expected: 'current' },
+  { name: 'thread root session', params: { resourceThreadRootSessionId: 'root' }, listed: 'current', expected: 'current' },
+  { name: 'thread root client', params: { resourceThreadRootClientId: 'root' }, listed: 'other', expected: 'current' },
+  { name: 'unknown alias', params: { focusClientId: 'msg' }, listed: 'other', expected: 'retired', alias: null },
+  { name: 'shared message', params: { focusClientId: 'msg' }, linked: shared, listed: 'other', expected: shared },
+  { name: 'MCP execution', params: { deviceIdSource: 'mcp-app', focusClientId: 'msg' }, listed: 'current', expected: 'retired' },
+])('resolves a pinned $name consistently before the gate and in the session', ({ params, listed, expected, alias = 'current', linked = 'retired' }) => {
+  const route = { ...params, deviceId: linked };
+  const row = { id: 'pinned', deviceLinkDeviceId: listed, canonicalDeviceId: listed };
+  const store = {
+    getSessions: () => [row],
+    getSessionDeviceId: () => listed,
+    resolveCanonicalDeviceId: (id: string) => id === linked ? alias : id,
+    getCompanionHomeDeviceId: vi.fn(() => 'other'),
+  };
+  const read = (value: string | undefined) => value ?? null;
+  const layout = wireLayout(route, row.id, store, read, resolveSessionLinkDeviceId,
+    () => row, (device: string, id: string) => [device, id]);
+  const page = wirePage(route, row.id, store, read, resolveSessionLinkDeviceId,
+    (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke }), isScopedPeer);
+  expect(layout).toEqual({ deviceId: expected, session: [expected, row.id] });
+  expect(page.deviceId).toBe(expected);
+  expect(store.getCompanionHomeDeviceId).not.toHaveBeenCalled();
+});
+
+it.each([
   { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
   { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
   { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },

@@ -1271,6 +1271,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
     resourceKind: readRouteParam(params.resourceKind),
+    canonicalizeDeviceId: remoteSessionStore.resolveCanonicalDeviceId,
     preserveLinkedDevice: Boolean(
       readRouteParam(params.resourceThreadRootSessionId)
       || readRouteParam(params.resourceThreadRootClientId)

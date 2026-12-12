@@ -105,6 +105,7 @@ export function resolveSessionLinkDeviceId({
   companionHomeDeviceId,
   isCompanionThread,
   preserveLinkedDevice,
+  canonicalizeDeviceId,
 }: {
   listedDeviceId?: string | null;
   listedPhysicalDeviceId?: string | null;
@@ -115,13 +116,14 @@ export function resolveSessionLinkDeviceId({
   companionHomeDeviceId?: string | null;
   isCompanionThread?: boolean;
   preserveLinkedDevice?: boolean;
+  canonicalizeDeviceId?: (id: string) => string | null;
 }): string | null {
   if (linkedDeviceId && (deviceIdSource === 'mcp-app' || isSharedTaskPeer(linkedDeviceId))) return linkedDeviceId;
   if (isCompanionThread || preserveLinkedDevice) {
-    if (linkedDeviceId && (!listedPhysicalDeviceId || listedPhysicalDeviceId !== linkedDeviceId)) {
-      return linkedDeviceId;
-    }
-    return listedDeviceId || linkedDeviceId || currentDeviceId || null;
+    if (!linkedDeviceId) return listedDeviceId || currentDeviceId || null;
+    const canonical = canonicalizeDeviceId?.(linkedDeviceId);
+    if (canonical && canonical !== linkedDeviceId) return canonical;
+    return linkedDeviceId === listedPhysicalDeviceId ? listedDeviceId || linkedDeviceId : linkedDeviceId;
   }
   if (companionHomeDeviceId) return companionHomeDeviceId;
   if (
