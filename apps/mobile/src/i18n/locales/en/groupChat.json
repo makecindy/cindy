@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissolve group",
-    "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, and invitations will expire. Members keep access to the history they can already read.",
+    "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, invitations will expire, and the group will be removed from your list. History remains available in Hidden group chats or search.",
     "hide": "Remove from my list",
     "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
     "leave": "Leave group",
@@ -456,7 +456,9 @@
     "unavailable": "The current server or computer does not support this action yet.",
     "dissolved": "This group has been dissolved. You can still read the available history.",
     "failed": "Could not complete this action. Try again.",
-    "lastOwner": "Transfer ownership or dissolve this group before leaving."
+    "lastOwner": "Transfer ownership or dissolve this group before leaving.",
+    "leaveAndDissolve": "Leave and dissolve group",
+    "leaveAndDissolveNote": "No other members remain in this group. Leaving will dissolve it and remove it from your list. History remains available in Hidden group chats or search."
   },
   "thread": {
     "openFailed": "Could not open this thread. Try again.",
@@ -736,7 +738,14 @@
     "saveFailed": "Couldn't save. Try again.",
     "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
     "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
-    "yourTeammate": "Your buddy"
+    "yourTeammate": "Your buddy",
+    "leaveAndDissolveHint": "No other members remain; dissolves and removes from your list",
+    "transferLeaveTitle": "Transfer ownership and leave",
+    "transferLeaveDescription": "Choose a new group owner to take over before you leave. Your buddies will also leave this group.",
+    "transferLeaveLabel": "New group owner",
+    "transferLeaveConfirm": "Transfer and leave",
+    "transferLeaveRowHint": "Pick a new group owner and leave in one step",
+    "hideQuiet": "Hide from my list only"
   },
   "invitation": {
     "join": "Join group",

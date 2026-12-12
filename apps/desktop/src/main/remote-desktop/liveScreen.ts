@@ -48,19 +48,94 @@ const MODIFIERS: Record<string, string> = {
   MetaLeft: 'command',
 };
 
+const EMPTY_BUFFER = Buffer.alloc(0);
+
 export class LiveScreenFramer {
-  private buffer: Buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private headIndex = 0;
+  private headOffset = 0;
+  private bufferedBytes = 0;
+  private expectedLength: number | null = null;
+
+  reset(): void {
+    this.chunks.length = 0;
+    this.headIndex = 0;
+    this.headOffset = 0;
+    this.bufferedBytes = 0;
+    this.expectedLength = null;
+  }
+
   push(chunk: Buffer): Uint8Array[] {
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
+    if (chunk.length === 0) return [];
+    this.chunks.push(chunk);
+    this.bufferedBytes += chunk.length;
     const messages: Uint8Array[] = [];
-    while (this.buffer.length >= 4) {
-      const length = this.buffer.readUInt32BE(0);
-      if (length < 1 || length > MAX_MESSAGE_BYTES) throw new Error('DESKTOP_SCREEN_FRAME_INVALID');
-      if (this.buffer.length < 4 + length) break;
-      messages.push(new Uint8Array(this.buffer.subarray(4, 4 + length)));
-      this.buffer = this.buffer.subarray(4 + length);
+    while (true) {
+      if (this.expectedLength === null) {
+        if (this.bufferedBytes < 4) break;
+        const length = this.readHeaderLength();
+        if (length < 1 || length > MAX_MESSAGE_BYTES) {
+          this.reset();
+          throw new Error('DESKTOP_SCREEN_FRAME_INVALID');
+        }
+        this.expectedLength = length;
+      }
+      if (this.bufferedBytes < this.expectedLength) break;
+      const length = this.expectedLength;
+      this.expectedLength = null;
+      messages.push(this.readPayload(length));
     }
     return messages;
+  }
+
+  private readHeaderLength(): number {
+    const head = this.chunks[this.headIndex];
+    if (head.length - this.headOffset >= 4) {
+      const length = head.readUInt32BE(this.headOffset);
+      this.advance(4);
+      return length;
+    }
+    let length = 0;
+    for (let i = 0; i < 4; i++) {
+      const current = this.chunks[this.headIndex];
+      length = (length << 8) | current[this.headOffset];
+      this.advance(1);
+    }
+    return length >>> 0;
+  }
+
+  private readPayload(length: number): Uint8Array {
+    const payload = new Uint8Array(length);
+    let written = 0;
+    while (written < length) {
+      const head = this.chunks[this.headIndex];
+      const available = head.length - this.headOffset;
+      const take = Math.min(available, length - written);
+      head.copy(payload, written, this.headOffset, this.headOffset + take);
+      written += take;
+      this.advance(take);
+    }
+    return payload;
+  }
+
+  private advance(bytes: number): void {
+    this.headOffset += bytes;
+    this.bufferedBytes -= bytes;
+    if (this.bufferedBytes === 0) {
+      this.chunks.length = 0;
+      this.headIndex = 0;
+      this.headOffset = 0;
+      return;
+    }
+    if (this.headOffset === this.chunks[this.headIndex].length) {
+      this.chunks[this.headIndex] = EMPTY_BUFFER;
+      this.headIndex += 1;
+      this.headOffset = 0;
+      if (this.headIndex >= 64 && this.headIndex * 2 >= this.chunks.length) {
+        this.chunks = this.chunks.slice(this.headIndex);
+        this.headIndex = 0;
+      }
+    }
   }
 }
 

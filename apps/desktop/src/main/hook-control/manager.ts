@@ -1,3 +1,4 @@
+import { registerInboxHookBinding } from './inboxBinding.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
 import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
@@ -34,6 +35,7 @@ import {
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_SESSION_PICKER,
   HOOK_FEATURE_SESSION_NEW,
+  HOOK_FEATURE_SLACK_SEND_APPROVAL,
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TELEGRAM_CARD_OPS,
   HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
@@ -154,6 +156,7 @@ export interface HookControlManagerDeps {
   onSlackBindUpdate?(payload: BindUpdatePayload): void;
   store: SlackHookStore;
   isAvailable?: () => boolean;
+  hasRuntimeAdmission?: () => boolean;
   createTransport: (opts: HookTransportOpts) => HookTransport;
   onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   getTelegramUrl: () => string;
@@ -201,7 +204,7 @@ export interface HookControlManager {
   bindRevoke(): boolean;
   addBinding(): boolean;
   rebindTeam(teamId: string): boolean;
-  revokeTeam(teamId: string): boolean | Promise<boolean>;
+  revokeTeam(teamId: string, assertCurrent?: () => void): boolean | Promise<boolean>;
   setSlackCommunications(teamId: string, enabled: boolean): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
   revokeAndDisconnect(): void;
@@ -345,6 +348,7 @@ const DEFAULT_BIND_PENDING_TIMEOUT_MS = 180_000;
 const DEFAULT_INSTALL_WAIT_TIMEOUT_MS = 600_000;
 
 const DEFAULT_PROVIDER_BIND_TIMEOUT_MS = 600_000;
+const PROVIDER_BIND_EXPIRY_RETRY_MS = 1_000;
 
 const AUTO_BIND_DEFER_MS = 300;
 
@@ -461,6 +465,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const {
     store,
     isAvailable = () => true,
+    hasRuntimeAdmission = () => true,
     createTransport,
     onProviderIdentityRejected,
     getTelegramUrl,
@@ -900,8 +905,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return `${id}:${account}:${provider}`;
   }
 
-  const registerBoundTasks = () => registerOfficialBoundTasks(id =>
-    accountActive && !disposed && !!dispatcher?.hasBoundFeishuTask?.(dispatchId('feishu'), id));
+  let unregisterInboxBinding: (() => void) | undefined;
+  const registerBoundTasks = () => {
+    registerOfficialBoundTasks(id =>
+      accountActive && !disposed && !!dispatcher?.hasBoundFeishuTask?.(dispatchId('feishu'), id));
+    unregisterInboxBinding = registerInboxHookBinding((sessionId, location) => {
+      if (!accountActive || disposed || !dispatcher?.hasBoundFeishuTask) return false;
+      if (dispatcher.hasBoundFeishuTask(dispatchId('slack'), sessionId, location)) return true;
+      return lanes.some(lane =>
+        dispatcher.hasBoundFeishuTask?.(dispatchId(lane.config.provider), sessionId, location));
+    });
+  };
   if (accountActive) registerBoundTasks();
 
   function activateCurrentAccount(): void {
@@ -1355,9 +1369,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function armLaneBindWatchdog(lane: NeutralProviderLane, expiresAt: number): void {
     clearLaneBindWatchdog(lane);
     const delay = Math.min(DEFAULT_PROVIDER_BIND_TIMEOUT_MS, Math.max(0, expiresAt - Date.now()));
-    lane.bindWatchdog = setTimeout(() => {
+    function expire() {
       lane.bindWatchdog = null;
       if (lane.binding?.state !== 'pending' && lane.binding?.state !== 'awaiting_confirmation') {
+        return;
+      }
+      if (!hasRuntimeAdmission()) {
+        lane.bindWatchdog = setTimeout(expire, PROVIDER_BIND_EXPIRY_RETRY_MS);
+        lane.bindWatchdog.unref?.();
         return;
       }
       lane.localFeishuAttemptId = null;
@@ -1371,7 +1390,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         actions: ['retry'],
       };
       notifyStatus(toView());
-    }, delay);
+    }
+    lane.bindWatchdog = setTimeout(expire, delay);
     lane.bindWatchdog.unref?.();
   }
 
@@ -1946,6 +1966,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     HOOK_FEATURE_MULTI_TEAM,
     HOOK_FEATURE_IM_QUESTIONS,
     HOOK_FEATURE_SESSION_PICKER,
+    HOOK_FEATURE_SLACK_SEND_APPROVAL,
   ];
 
   function buildHello(
@@ -2878,6 +2899,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || transport !== created) return;
+        if (s === 'connected' && !hasRuntimeAdmission()) return;
         status = s;
         lastError = err;
         if (s !== 'connected') {
@@ -2972,8 +2994,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
+        const admitted = hasRuntimeAdmission();
+        if (!admitted && s === 'connected') return;
         const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
-        if (s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
+        if (admitted && s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
           invalidateLaneBindAttempt(lane, explicitDiscord || s === 'connecting' || s === 'error');
         }
         lane.status = s;
@@ -3069,12 +3093,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!serverMultiTeam()) return false;
       return initiateMultiBind(teamId);
     },
-    revokeTeam(teamId) {
+    revokeTeam(teamId, assertCurrent) {
+      assertCurrent?.();
       const idx = multiBindings.findIndex((b) => b.teamId === teamId);
       if (idx < 0) return true;
       if (multiBindings[idx].displaced && serverFeatures.includes('slack-communications')) {
         const target = multiBindings[idx];
         return this.callSlackTool('communications.remove', {}, teamId).then((result) => {
+          assertCurrent?.();
           if (!result.ok && result.error.code !== 'NOT_BOUND') return false;
           multiBindings = multiBindings.filter((b) => b.teamId !== teamId || !b.displaced || b.slackUserId !== target.slackUserId);
           persistBindingsCache();
@@ -3565,6 +3591,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     },
     async deactivateAccount() {
       accountActive = false;
+      unregisterInboxBinding?.();
       accountGeneration += 1;
       dispatcher?.settleAckReactions();
       resetTelegramEmojiReactions();
@@ -3641,6 +3668,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     },
     dispose() {
       disposed = true;
+      unregisterInboxBinding?.();
       stopAll();
       dispatcher?.dispose();
     },

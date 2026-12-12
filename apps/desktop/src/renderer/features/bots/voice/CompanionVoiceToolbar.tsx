@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
   ArrowUpRight,
   AudioLines,
@@ -25,10 +25,59 @@ import './voiceConversation.css';
 import { VoiceCallDuration, VoiceCallTranscript } from './VoiceCallTranscript';
 import { useFloatingVoiceSurfaceState } from './voiceCallStore';
 
+export type VoiceLevelSource = {
+  getLevel(): number;
+  subscribe(listener: () => void): () => void;
+};
+
+const METER_WEIGHTS = [0.45, 0.85, 1, 0.65] as const;
+
+function VoiceMeter({
+  compact,
+  levelSource,
+  fallbackLevel,
+}: {
+  compact: boolean;
+  levelSource?: VoiceLevelSource;
+  fallbackLevel: number;
+}) {
+  const barRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const effectiveFallback = levelSource ? 0 : fallbackLevel;
+  useLayoutEffect(() => {
+    const apply = (raw: number) => {
+      const level = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+      for (let i = 0; i < METER_WEIGHTS.length; i += 1) {
+        const bar = barRefs.current[i];
+        if (bar) bar.style.transform = `scaleY(${0.16 + level * METER_WEIGHTS[i]! * 0.84})`;
+      }
+    };
+    if (!levelSource) {
+      apply(effectiveFallback);
+      return undefined;
+    }
+    const unsubscribe = levelSource.subscribe(() => apply(levelSource.getLevel()));
+    apply(levelSource.getLevel());
+    return unsubscribe;
+  }, [levelSource, effectiveFallback]);
+  return (
+    <div className={compact ? 'companion-voice-meter companion-voice-meter-mini' : 'companion-voice-meter'}>
+      {METER_WEIGHTS.map((_weight, index) => (
+        <span
+          key={index}
+          ref={(node) => {
+            barRefs.current[index] = node;
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 type Props = {
   callOpen?: boolean;
   bot: VoiceCallBot;
   state: VoiceSnapshot;
+  levelSource?: VoiceLevelSource;
   loading: boolean;
   blocked: boolean;
   questionPending?: boolean;
@@ -199,14 +248,7 @@ export function CompanionVoiceToolbar(props: Props) {
   const ExpandChevron = popoverSide === 'bottom' ? ChevronDown : ChevronUp;
 
   const meterBars = (compact: boolean) => (
-    <div className={compact ? 'companion-voice-meter companion-voice-meter-mini' : 'companion-voice-meter'}>
-      {[0.45, 0.85, 1, 0.65].map((weight, index) => (
-        <span
-          key={index}
-          style={{ transform: `scaleY(${0.16 + state.level * weight * 0.84})` }}
-        />
-      ))}
-    </div>
+    <VoiceMeter compact={compact} levelSource={props.levelSource} fallbackLevel={state.level} />
   );
 
   return (

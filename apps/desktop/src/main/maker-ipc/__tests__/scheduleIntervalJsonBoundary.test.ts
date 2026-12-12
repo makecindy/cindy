@@ -33,8 +33,21 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 
 const invokeSource = vi.hoisted(() => vi.fn(() => true));
-vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: invokeSource }));
+vi.mock('../../device-link/invoke-context.js', () => ({ isDeviceLinkInvoke: invokeSource, getDeviceLinkInvokeContext: () => ({ controllerDeviceId: 'phone', channel: 'maker:schedule:create-from-template' }) }));
 
+import { captureTemplatePeer } from '../scheduleTemplateCreateCore';
+const device = captureTemplatePeer('phone', () => true, () => true, () => 'original');
+const originalDb = vi.hoisted(() => ({ userId: 'account' }));
+vi.mock('../../localDb/client/current.js', async original => ({
+  ...await original<typeof import('../../localDb/client/current.js')>(), getCurrentDbClientSnapshot: () => originalDb,
+}));
+vi.mock('../../appSessionState.js', async original => ({
+  ...await original<typeof import('../../appSessionState.js')>(), peekCommittedAppSession: () => ({ dataOwnerId: 'account', generation: 1 }),
+}));
+vi.mock('../../localDb/sessionDispatchSnapshot.js', async original => ({
+  ...await original<typeof import('../../localDb/sessionDispatchSnapshot.js')>(), getSessionRowSnapshotStrict: async (id: string) => id === 'bound' ? { id } : null,
+}));
+const invokeTemplate = (payload: unknown) => device.run(() => handlers.get('maker:schedule:create-from-template')!(null, payload));
 const updateLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock('../../logger.js', async (original) => {
   const logger = await original<typeof import('../../logger.js')>();
@@ -264,7 +277,7 @@ describe('scheduled model selection IPC compatibility', () => {
     setSchedulerReady({ create } as never, {} as never);
     registerScheduleHandlers();
     const wire = JSON.parse(JSON.stringify({ templateId: template.id, overrides: input }));
-    await handlers.get('maker:schedule:create-from-template')!(null, wire);
+    await invokeTemplate(wire);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionId: 'bound', agentKind: 'pi', modelAgentKind: 'pi', model: 'pi-model',
       providerId: 'pi-source', effort: 'high', fastMode,
@@ -279,12 +292,12 @@ describe('scheduled model selection IPC compatibility', () => {
       templateId: BUILTIN_TEMPLATES[0]!.id,
       overrides: { agentDeviceId, agentKind: 'codex', model: 'remote-only', providerId: 'remote-source' },
     }));
-    const result = await handlers.get('maker:schedule:create-from-template')!(null, wire);
+    const result = await invokeTemplate(wire);
     expect(result).toMatchObject({ agentKind: 'codex', model: 'remote-only', providerId: 'remote-source' });
-    expect((result as CreateScheduleInput).agentDeviceId).toBe(agentDeviceId);
+    expect((result as CreateScheduleInput).agentDeviceId).toBe(agentDeviceId ?? undefined);
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a template override whose pre-run hook has a shell syntax error', async () => {
+  it('rejects an external pre-run hook before checking its syntax', async () => {
     const create = vi.fn(async (input: CreateScheduleInput) => input);
     setSchedulerReady({ create } as never, {} as never);
     registerScheduleHandlers();
@@ -292,8 +305,8 @@ describe('scheduled model selection IPC compatibility', () => {
       templateId: BUILTIN_TEMPLATES[0]!.id,
       overrides: { preRunHook: { command: `node '/a b/x.mjs'//'` } },
     }));
-    await expect(handlers.get('maker:schedule:create-from-template')!(null, wire))
-      .rejects.toThrow(/shell syntax error/);
+    await expect(invokeTemplate(wire))
+      .rejects.toThrow(/Invalid schedule template request/);
     expect(create).not.toHaveBeenCalled();
   });
 });

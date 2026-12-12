@@ -1,4 +1,6 @@
 import { readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
+import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
+import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
@@ -7,6 +9,7 @@ import {
   type AutoResumeAgentSwitchCause,
   type AutoResumeGroupSwitch,
 } from '../../shared/agentInputQueue';
+import { APP_EXIT_INTERRUPTED_REASON } from '../../shared/interruptedTurn';
 import type { ChatMessage, ContinuationInFlightProjectionCapability } from './makerChatStore';
 
 export interface AutoResumeCardInfo {
@@ -21,6 +24,8 @@ export interface AutoResumeCardInfo {
   groupSwitchPending?: AutoResumeGroupSwitch;
   providerRestarting?: true;
   error?: string;
+  hasFoldedError?: true;
+  interruptionReason?: string;
   attempt?: number;
   maxAttempts?: number;
   sessionTotal?: number;
@@ -59,6 +64,10 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
       : {}),
     ...(data?.providerRestarting === true ? { providerRestarting: true as const } : {}),
     ...(typeof data?.error === 'string' && data.error.length > 0 ? { error: data.error } : {}),
+    ...(data?.hasFoldedError === true ? { hasFoldedError: true as const } : {}),
+    ...(typeof data?.interruptionReason === 'string' && data.interruptionReason.length > 0
+      ? { interruptionReason: data.interruptionReason.slice(0, 128) }
+      : {}),
     ...(num(data?.attempt) !== undefined ? { attempt: num(data?.attempt) } : {}),
     ...(num(data?.maxAttempts) !== undefined ? { maxAttempts: num(data?.maxAttempts) } : {}),
     ...(num(data?.sessionTotal) !== undefined ? { sessionTotal: num(data?.sessionTotal) } : {}),
@@ -142,4 +151,91 @@ export function findActiveReconnect(args: {
       return info;
   }
   return null;
+}
+
+const NOTES_BETWEEN_ERROR_AND_CONTINUATION = new Set([
+  'agent-switch',
+  'context-rebuild',
+  'session-import',
+  'task-move',
+  'compact',
+]);
+
+function isAutoContinuationRow(message: ChatMessage): boolean {
+  return (
+    (message.role === 'user' && message.systemCardType === 'auto-resume') ||
+    message.systemCardType === 'auto-resume-pending'
+  );
+}
+
+function isNoteBetweenErrorAndContinuation(message: ChatMessage): boolean {
+  return (
+    message.role === 'assistant' &&
+    message.systemCardType !== undefined &&
+    NOTES_BETWEEN_ERROR_AND_CONTINUATION.has(message.systemCardType)
+  );
+}
+
+function isShownInRow(error: ChatMessage): boolean {
+  return error.errorReason !== APP_EXIT_INTERRUPTED_REASON && error.diagnosticOnly !== true;
+}
+
+function withFoldedError(row: ChatMessage, error: ChatMessage | undefined): ChatMessage {
+  if (!error) return row;
+  const data = row.systemCardData ?? {};
+  const hasError = typeof data.error === 'string' && data.error.length > 0;
+  return {
+    ...row,
+    systemCardData: {
+      ...data,
+      hasFoldedError: true,
+      ...(!hasError && error.content ? { error: error.content } : {}),
+      ...(error.errorReason ? { interruptionReason: error.errorReason } : {}),
+    },
+  };
+}
+
+export function foldAutoResumedErrors(messages: ChatMessage[]): ChatMessage[] {
+  let folded: ChatMessage[] | null = null;
+  const dropped = new Set<number>();
+  let waiting: number[] = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]!;
+    if (message.role === 'error') {
+      waiting.push(index);
+      continue;
+    }
+    if (waiting.length === 0) continue;
+    if (isAutoContinuationRow(message)) {
+      folded ??= messages.slice();
+      for (const errorIndex of waiting) dropped.add(errorIndex);
+      const shown = waiting.map((errorIndex) => messages[errorIndex]!).filter(isShownInRow);
+      folded[index] = withFoldedError(message, shown[shown.length - 1]);
+      waiting = [];
+      continue;
+    }
+    if (!isNoteBetweenErrorAndContinuation(message)) waiting = [];
+  }
+  return folded ? folded.filter((_, index) => !dropped.has(index)) : messages;
+}
+
+export type AutoResumeInterruptionKind = 'stream' | 'no-response' | 'server' | 'empty' | 'network';
+
+const NO_RESPONSE_REASONS = new Set([
+  'turn_no_event_timeout',
+  'upstream_response_idle_timeout',
+  'codex_reconnect_stalled',
+]);
+
+const SERVER_ERROR_REASONS = new Set([UPSTREAM_SERVER_ERROR_REASON, 'provider_server_error']);
+
+export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResumeInterruptionKind {
+  const reason = info.interruptionReason;
+  if (reason === 'pi-gateway-drop' || isStreamInterruptedErrorMessage(info.error ?? '', reason)) {
+    return 'stream';
+  }
+  if (reason && NO_RESPONSE_REASONS.has(reason)) return 'no-response';
+  if (reason && SERVER_ERROR_REASONS.has(reason)) return 'server';
+  if (reason === 'empty-response') return 'empty';
+  return 'network';
 }

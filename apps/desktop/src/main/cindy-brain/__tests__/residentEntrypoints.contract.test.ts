@@ -55,13 +55,18 @@ it('keeps roster writes tied to the corresponding post-commit notification', () 
   const writes: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && ['manager.update', 'manager.install', 'provisionBuiltinGhosts',
-      'withPluginHeldForLibrarySwap', 'createDesktopGhostPackageInstaller'].includes(node.expression.getText())) {
+      'provisionManagedBuiltin', 'withPluginHeldForLibrarySwap', 'createDesktopGhostPackageInstaller'].includes(node.expression.getText())) {
       let scope: ts.Node = node;
       while (scope.parent && !ts.isFunctionDeclaration(scope) && !ts.isVariableDeclaration(scope)) scope = scope.parent;
       if (ts.isVariableDeclaration(scope) && !scope.getText().includes('createDesktopGhostPackageInstaller')) {
         while (scope.parent && !ts.isFunctionDeclaration(scope)) scope = scope.parent;
       }
       expect(scope.getText(), node.expression.getText()).toContain('notifyHostRosterChanged(');
+      if (node.expression.getText() === 'provisionManagedBuiltin') {
+        expect(ts.isAwaitExpression(node.parent)).toBe(true);
+        const notification = scope.getText().indexOf('notifyHostRosterChanged(reason, ids, dataOwnerId)');
+        expect(notification).toBeGreaterThan(node.getStart() - scope.getStart());
+      }
       writes.push(node.expression.getText());
     }
     if (ts.isPropertyAssignment(node) && node.name.getText() === 'onNamespaceCommitted') {
@@ -72,5 +77,12 @@ it('keeps roster writes tied to the corresponding post-commit notification', () 
   };
   visit(ast);
   expect(writes.sort()).toEqual(['createDesktopGhostPackageInstaller', 'manager.update', 'manager.update',
-    'onNamespaceCommitted', 'provisionBuiltinGhosts', 'withPluginHeldForLibrarySwap'].sort());
+    'onNamespaceCommitted', 'provisionManagedBuiltin', 'withPluginHeldForLibrarySwap'].sort());
+
+  const builtinCore = fs.readFileSync(path.join(root, 'cindy-brain/restoreBuiltinPluginCore.ts'), 'utf8');
+  const provision = builtinCore.indexOf('export function provisionManagedBuiltin(');
+  const provisionEnd = builtinCore.indexOf('\n}', provision);
+  expect(provision).toBeGreaterThanOrEqual(0);
+  expect(provisionEnd).toBeGreaterThan(provision);
+  expect(builtinCore.slice(provision, provisionEnd)).toContain('return provisionBuiltinGhosts({');
 });

@@ -135,13 +135,34 @@ describe('presentation helpers', () => {
   });
 
   it('lists a companion once, on its main computer, dropping old computers\' cached copies', () => {
-    const row = (deviceId: string, id = 'mia') => ({ id, deviceId, deviceName: deviceId, name: id, avatar: '', avatarColor: 'violet',
-      description: '', preview: '', activityAt: 0, sessionId: null, online: false, connectionKnown: true }) as const;
+    const row = (deviceId: string, id = 'mia', extra: Partial<import('../remoteBotRoster').RemoteBot> = {}) => ({
+      id, deviceId, deviceName: deviceId, name: id, avatar: '', avatarColor: 'violet',
+      description: '', preview: '', activityAt: 0, sessionId: null, online: false, connectionKnown: true, ...extra,
+    });
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('old-mac', 'ada')]).map((bot) => `${bot.deviceId}/${bot.id}`))
       .toEqual(['old-mac/ada', 'laptop/mia']);
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('laptop')]).map((bot) => bot.deviceId)).toEqual(['laptop']);
     expect(cloudRemoteBots(snapshot('desk'), [row('old-mac')])).toEqual([]);
     expect(cloudRemoteBots(snapshot('laptop', false), [row('old-mac')])).toHaveLength(1);
+    const deduped = cloudRemoteBots(snapshot('laptop', false), [
+      row('old-mac', 'tap', { sessionId: 'sess-shared', online: false, activityAt: 100 }),
+      row('new-mini', 'tap', { sessionId: 'sess-shared', online: true, activityAt: 200 }),
+      row('old-mac', 'cindy-default', { sessionId: 'sess-old', online: false, activityAt: 100 }),
+      row('new-mini', 'cindy-default', { sessionId: 'sess-new', online: true, activityAt: 200 }),
+    ]);
+    expect(deduped.map((bot) => `${bot.deviceId}/${bot.id}`)).toEqual([
+      'new-mini/tap',
+      'old-mac/cindy-default',
+      'new-mini/cindy-default',
+    ]);
+    const dualOnline = cloudRemoteBots(snapshot('laptop', false), [
+      row('host-a', 'tap', { sessionId: 'sess-shared', online: true, activityAt: 100 }),
+      row('host-b', 'tap', { sessionId: 'sess-shared', online: true, activityAt: 200 }),
+    ]);
+    expect(dualOnline.map((bot) => `${bot.deviceId}/${bot.id}`)).toEqual([
+      'host-a/tap',
+      'host-b/tap',
+    ]);
   });
 
   it('does not announce an unreachable main computer in the row status, like IM', () => {

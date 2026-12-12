@@ -1,3 +1,4 @@
+import { openMaintenanceDirectory } from '../../utils/maintenanceDirectory.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 
@@ -19,7 +20,8 @@ import {
   dbSlimmingTemporaryBytesRequired,
   dbVolumeFreeBytes,
   estimateDbFilesBytes,
-} from '../dbSlimmingMaintenance';
+} from '../dbSlimmingSpace.js';
+import { cancelDbSlimmingStartupProgress } from '../dbSlimmingStartupState.js';
 import {
   clearDbSlimmingResult,
   publicDbSlimmingResult,
@@ -46,6 +48,7 @@ interface DirectoryGrant {
   ownerId: string;
   scopeKey: string;
   directory: string;
+  directoryIdentity: string;
   expiresAt: number;
 }
 
@@ -72,7 +75,7 @@ export interface LocalDbMaintenanceIpcDeps {
   relaunch(requestId: string): void;
 }
 
-export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcDeps) {
+export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
   const scanGrants = new Map<string, ScanGrant>();
   const directoryGrants = new Map<string, DirectoryGrant>();
   const resultCache = new Map<string, DbSlimmingResultRecord>();
@@ -112,7 +115,13 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
     return stored;
   };
 
+  function cancelForCurrentOwner() {
+    const owner = deps.captureOwner();
+    return !!owner && deps.isOwnerCurrent(owner) && cancelDbSlimmingStartupProgress(owner.ownerId);
+  }
+
   return {
+    cancelStartup() { return { cancelled: cancelForCurrentOwner() }; },
     async scan(input: DbSlimmingScanInput): Promise<DbSlimmingScanResult> {
       const archiveAgeMonths = validateArchiveAge(input?.archiveAgeMonths);
       const includeActiveTasks = validateIncludeActiveTasks(input?.includeActiveTasks);
@@ -187,10 +196,13 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
       assertOwnerCurrent(owner);
       const grantId = randomUUID();
       pruneExpiredGrants();
+      const selected = openMaintenanceDirectory(directory);
+      const directoryIdentity = selected.identity;
+      selected.close();
       directoryGrants.set(grantId, {
         ownerId: owner.ownerId,
         scopeKey: owner.scopeKey,
-        directory,
+        directory, directoryIdentity,
         expiresAt: Date.now() + GRANT_TTL_MS,
       });
       return { selected: true, grantId, displayPath: directory };
@@ -316,7 +328,7 @@ export function createLocalDbMaintenanceIpcHandlers(deps: LocalDbMaintenanceIpcD
           estimatedMessageBytes: scan.estimatedMessageBytes,
           beforeBytes: scan.databaseBytes,
           backupEnabled: input.backupEnabled,
-          ...(backupDirectory ? { backupDirectory } : {}),
+          ...(directoryGrant ? { backupDirectory, backupDirectoryIdentity: directoryGrant.directoryIdentity } : {}),
           phase: 'scheduled',
         });
         scanGrants.delete(scan.scanId);

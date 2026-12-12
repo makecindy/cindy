@@ -67,19 +67,12 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
     const filter = resolvePullDownSubmenu(actions, ["filter"]);
     const filterSections = buildPullDownMenuSections(filter?.subactions ?? []);
     expect(filterSections.map((sec) => sec.rows.map((row) => row.id))).toEqual([
-      ["filter.showTeammates"],
-      ["filter.projects", "filter.vendor", "filter.lastActivity"],
+      ["filter.projects", "filter.teammates", "filter.vendor", "filter.lastActivity"],
       ["filter.reset"],
     ]);
-    expect(filterSections[0]?.rows[0]?.state).toBe("off");
-    const showingTeammates = buildHomeDisplayPullDownActions({
-      ...displayInput,
-      state: { ...displayInput.state, teammateFilter: "all" },
-    });
-    const enabledFilter = resolvePullDownSubmenu(showingTeammates, ["filter"]);
-    const enabledSections = buildPullDownMenuSections(enabledFilter?.subactions ?? []);
-    expect(enabledSections[0]?.rows[0]?.state).toBe("on");
-    expect(enabledSections[0]?.rows.map((row) => row.id)).toEqual(["filter.showTeammates", "filter.teammates"]);
+    const hide = resolvePullDownSubmenu(actions, ["hide"]);
+    const hideSections = buildPullDownMenuSections(hide?.subactions ?? []);
+    expect(hideSections.flatMap((sec) => sec.rows.map((row) => row.id))).toContain("hide.teammates");
     const projects = resolvePullDownSubmenu(actions, ["filter", "filter.projects"]);
     expect(buildPullDownMenuSections(projects?.subactions ?? []).map((section) => section.rows.map((row) => row.id)))
       .toEqual([["filter.projects.all"], ["filter.project:dialogue", "filter.project:p1"]]);

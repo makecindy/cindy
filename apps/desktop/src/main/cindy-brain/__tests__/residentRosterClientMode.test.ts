@@ -1,11 +1,26 @@
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { isResidentBrowserGhost } from '../residentGhost.js';
+import { withBuiltinChange, type provisionManagedBuiltin } from '../restoreBuiltinPluginCore.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { bindRosterCallback } from './rosterCallbackFixture.js';
 import fs from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+
+const bindManagedBuiltinProvision = createGhostProductionCallbacks<{
+  provisionManagedBuiltin: typeof provisionManagedBuiltin;
+}>({ source: new URL('../restoreBuiltinPluginCore.ts', import.meta.url), functions: ['provisionManagedBuiltin'] });
+
+const bindBuiltinReconcile = createGhostProductionCallbacks<{
+  reconcileBuiltinGhostsLocked(reason: string, owner: string, manager: unknown, mutation: unknown): Promise<boolean>;
+}>({ functions: ['reconcileBuiltinGhostsLocked', 'applyBuiltinGhostReconcile'] });
+
+function createBuiltinReconcile(deps: Record<string, unknown>) {
+  return bindBuiltinReconcile({ ...deps, withBuiltinChange, ...bindManagedBuiltinProvision({
+    provisionBuiltinGhosts: deps.provisionBuiltinGhosts,
+  }) });
+}
 
 it('leaves resident startup to Host in client mode and starts it locally in embedded mode', () => {
   const start = vi.fn();
@@ -38,9 +53,7 @@ it('completes client post-commit without provisioning locally, even with an acti
 
 it('notifies about both replaced and removed builtins after provisioning commits', async () => {
   const notify = vi.fn();
-  const { reconcileBuiltinGhostsLocked } = createGhostProductionCallbacks<{
-    reconcileBuiltinGhostsLocked(reason: string, owner: string, manager: unknown, mutation: unknown): Promise<boolean>;
-  }>({ functions: ['reconcileBuiltinGhostsLocked', 'applyBuiltinGhostReconcile'] })({
+  const { reconcileBuiltinGhostsLocked } = createBuiltinReconcile({
     notifyHostRosterChanged: notify, RENAMED_BUILTIN_GHOSTS: [], RETIRED_BUILTIN_GHOSTS: [],
     provisionBuiltinGhosts: async () => ({ installed: [], updated: [{ id: 'replace' }], removed: ['remove'], approved: [] }),
     builtinSeedRootDirs: () => [], brainRootDir: () => '', currentProvisionIdentity: () => ({}),
@@ -82,9 +95,7 @@ it('sends a namespace commit for the committing owner before scheduling its runt
 it('notifies the Host when only the builtin approval was repaired', async () => {
   const notify = vi.fn();
   const approve = vi.fn(async () => true);
-  const { reconcileBuiltinGhostsLocked } = createGhostProductionCallbacks<{
-    reconcileBuiltinGhostsLocked(reason: string, owner: string, manager: unknown, mutation: unknown): Promise<boolean>;
-  }>({ functions: ['reconcileBuiltinGhostsLocked', 'applyBuiltinGhostReconcile'] })({
+  const { reconcileBuiltinGhostsLocked } = createBuiltinReconcile({
     notifyHostRosterChanged: notify, RENAMED_BUILTIN_GHOSTS: [], RETIRED_BUILTIN_GHOSTS: [],
     provisionBuiltinGhosts: async () => ({ installed: [], updated: [], removed: [], approved: [{ id: 'fixed' }],
       approvedInstallRelIds: { fixed: 'fixed' }, approvedSourceDirs: { fixed: 'seed' } }),
@@ -171,9 +182,7 @@ it.each(['repair', 'replace', 'remove', 'unchanged', 'drain-error', 'approve-err
       ghost = { ...ghost!, approval: { state: 'approved', revision: 'new' } }; blocked(); return true;
     },
   };
-  const { reconcileBuiltinGhostsLocked } = createGhostProductionCallbacks<{
-    reconcileBuiltinGhostsLocked(reason: string, owner: string, manager: unknown, mutation: unknown): Promise<boolean>;
-  }>({ functions: ['reconcileBuiltinGhostsLocked', 'applyBuiltinGhostReconcile'] })({
+  const { reconcileBuiltinGhostsLocked } = createBuiltinReconcile({
     pluginRetirement: gate, RENAMED_BUILTIN_GHOSTS: [], RETIRED_BUILTIN_GHOSTS: [],
     provisionBuiltinGhosts: async (ports: { beforeReplace(id: string, rel: string): Promise<void>; beforeRemove(id: string, rel: string): Promise<void> }) => {
       if (kind === 'replace') await ports.beforeReplace('builtin', 'builtin');

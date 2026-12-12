@@ -617,6 +617,39 @@ describe('hashApprovedSkillContent · item.dir 路径段校验', () => {
 });
 
 describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => {
+  it('preserves an old page receipt when narrowing to local-only and asks before removing the restriction', async () => {
+    const makePage = (version: string, localOnly?: true) => makeCindy('local-view-' + version + '.cindy', {
+      schemaVersion: 3, minCindyVersion: '0.1.122', id: 'local-view', name: 'Local View', version, entry: 'main.js',
+      mcpApps: { ui: { resources: [{ uri: 'ui://report', file: 'page.html', ...(localOnly && { localOnly }) }], tools: {} } },
+    }, { 'main.js': '', 'page.html': '<p>Report</p>' });
+    const first = await manager.install(await makePage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+    if (!('ghost' in first)) throw new Error(first.rejection.reason);
+    const current = first.ghost;
+    const id = installedGhostStoragePart(current);
+    const oldReceipt = manager.readApprovedInstallReceipt(id);
+    expect(oldReceipt?.uiCapabilityApproved).toBe(true);
+    expect(getPluginToolUi(oldReceipt!.manifest)?.resources[0]).toEqual({ uri: 'ui://report', file: 'page.html' });
+
+    const file = await makePage('1.1.0', true);
+    const inspected = await manager.inspect(file);
+    if (!('manifest' in inspected)) throw new Error(inspected.rejection.reason);
+    const { manifest, packageSha256 } = inspected;
+    const decision = await obtainGhostInstallConsent({ mode: 'automatic' }, current, manifest, packageSha256);
+    expect(decision).toEqual({ mode: 'unprompted' });
+    const updated = await manager.update(file, { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(current.approval),
+      ...verifyGhostPackageApproval(decision, current, manifest, packageSha256) });
+    if (!('ghost' in updated)) throw new Error(updated.rejection.reason);
+    expect(updated.ghost).toMatchObject({ enabled: true, approval: { state: 'approved' }, uiCapabilityApproved: true });
+    const receipt = manager.readApprovedInstallReceipt(id);
+    expect(receipt?.uiCapabilityApproved).toBe(true);
+    expect(getPluginToolUi(receipt!.manifest)?.resources[0]?.localOnly).toBe(true);
+
+    const unrestricted = await manager.inspect(await makePage('1.2.0'));
+    if (!('manifest' in unrestricted)) throw new Error(unrestricted.rejection.reason);
+    await expect(obtainGhostInstallConsent({ mode: 'automatic' }, updated.ghost, unrestricted.manifest, unrestricted.packageSha256))
+      .rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError', facts: { added: [{ key: 'ui:pages' }] } });
+  });
+
   it('retains page approval and shows per-page compute declarations across automatic updates', async () => {
     const makePage = async (version: string, features?: ('worker' | 'wasm')[]) => {
       const resource = { uri: 'ui://report', file: 'page.html', ...(features && { browserFeatures: features }) };
@@ -7955,6 +7988,42 @@ describe('GhostManager · update(原位换版)', () => {
     expect(state.get(sourceKey)).toBe('old-data');
     expect(state.has(archiveId)).toBe(false);
     expect(store.readPendingMutationSync('_ns/_root/hello').state).toBe('missing');
+  });
+
+  it('defers committed market journal recovery until archive admission is configured', async () => {
+    const installed = await manager.install(await makeCindy('market.cindy', goodManifest()));
+    if (!('ghost' in installed)) throw new Error(installed.rejection.reason);
+    const id = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const approval = store.read(id);
+    if (approval.state !== 'approved') throw new Error('Expected an approved installation');
+    const { revision, packageSha256 } = approval.receipt;
+    if (!packageSha256) throw new Error('Expected a package digest');
+    const change = { previous: 'a'.repeat(64), next: null };
+    await store.writePendingMutation(id, { kind: 'install', receiptRevision: revision, packageSha256, marketRouteChange: change });
+
+    const error = vi.fn();
+    manager.disposeNotificationIndex();
+    manager = new GhostManager({ getRootDir: () => rootDir, log: { error, warn: vi.fn(), info: vi.fn() } });
+    expect(manager.hasPendingMutationRecovery()).toBe(true);
+    expect(manager.list()[0]?.approval.state).toBe('invalid');
+    expect(store.readPendingMutationSync(id).state).toBe('valid');
+    expect(error).not.toHaveBeenCalled();
+
+    const check = vi.fn();
+    const settle = vi.fn();
+    manager.configureSourceArchive({
+      captureArchiveAdmission: () => check,
+      settleMarketReplacement: settle,
+      onArchiveSourceState: vi.fn(async () => {}),
+      onCommittedSourceArchive: vi.fn(async () => {}),
+    });
+    await manager.retryInterruptedMutationsAfterDbReady();
+    expect(check).toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledExactlyOnceWith(id, change, revision, check);
+    expect(store.readPendingMutationSync(id).state).toBe('missing');
+    expect(manager.hasPendingMutationRecovery()).toBe(false);
+    expect(manager.list()[0]?.approval).toEqual(installed.ghost.approval);
   });
 
   it('recovers a committed source archive journal before allowing the new runtime', async () => {

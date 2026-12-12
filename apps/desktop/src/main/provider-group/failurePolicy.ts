@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
   isProviderSafetyRefusalError,
@@ -89,7 +90,7 @@ export function readRemoteProviderGroupUsageLimit(error: unknown): ProviderGroup
 }
 
 const REMOTE_AGENT_LOST_REASON = 'remote_agent_lost';
-const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
+export const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
 
 const CONNECTION_LOST_CODES = new Set(['REMOTE_AGENT_DEVICE_UNREACHABLE', 'REMOTE_AGENT_EXPIRED', 'REMOTE_AGENT_NOT_FOUND']);
 const CONNECTION_CHECK_CODES = new Set([
@@ -228,9 +229,11 @@ export function decideProviderGroupFailure(
     return { action: 'stay', why: 'no-signal' };
   }
 
+  if (reason === REMOTE_RUN_ENDED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return { action: 'stay', why: 'local' };
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return { action: 'stay', why: 'user' };
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return { action: 'stay', why: 'local' };
   const code = errorCodeOf(message);
+  if (code === 'REMOTE_AGENT_HISTORY_UNAVAILABLE') return { action: 'stay', why: 'local' };
   if (code === 'REMOTE_AGENT_GROUP_UNAVAILABLE' || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT') return { action: 'stay', why: 'group-unavailable' };
   if (phase !== 'run' && code && TASK_STATE_CODES.has(code)) return { action: 'stay', why: 'task-state' };
   const subscriptionCause = code ? SUBSCRIPTION_ACCOUNT_COOL_CAUSES.get(code) : undefined;

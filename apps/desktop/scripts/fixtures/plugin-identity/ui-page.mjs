@@ -17,11 +17,40 @@ export default {
     'market-detail': { about: 'Community detail explains its identity without publishing an author.' },
     'local-detail': { about: 'Installed local detail keeps a distinct source mark.' },
     'team-added': { about: 'Marketplace plugins the organization added keep their publisher and gain the team shared mark, in market and installed cards.' },
+    'byok-unbound': { about: 'An installed bridge explains that it needs an enterprise BYOK binding before use.' },
+    'byok-managed': { about: 'An enterprise-managed BYOK engine and a team tool in the installed list, then the managed engine detail.' },
     'team-added-detail': { about: 'The detail header of an organization-added marketplace plugin keeps its publisher next to the team shared mark.' },
   },
   async check(page, ui) {
     assert.equal(await page.getByText('PRIVATE_AUTHOR', { exact: true }).count(), 0);
-    if (ui.case.startsWith('detail-loading')) {
+    if (ui.case === 'byok-unbound') {
+      await page.getByRole('heading', { name: 'BYOK 联调插件', exact: true }).waitFor();
+      if (ui.role !== 'before') {
+        assert.equal(await page.getByText(await ui.t('newChat.pluginEngines.byokBindingRequired'), { exact: true }).isVisible(), true);
+      }
+    } else if (ui.case === 'byok-managed') {
+      const row = page.getByRole('button', { name: 'BYOK 联调插件', exact: true });
+      const teamRow = page.getByRole('button', { name: '团队查询工具', exact: true });
+      const managed = await ui.t('newChat.pluginEngines.byokEnterpriseManaged');
+      const team = await ui.t('settings.ghosts.page.origin.organization');
+      const agentInvoked = await ui.t('settings.ghosts.page.agentInvoked');
+      if (ui.role !== 'before') {
+        assert.equal(await row.getByText(managed, { exact: true }).isVisible(), true);
+        assert.equal(await row.getByText(team, { exact: true }).count(), 0);
+        assert.equal(await row.getByText(agentInvoked, { exact: true }).count(), 0);
+        assert.equal(await teamRow.getByText(team, { exact: true }).isVisible(), true);
+        assert.equal(await teamRow.getByText(agentInvoked, { exact: true }).isVisible(), true);
+      }
+      await row.click();
+      await page.getByRole('heading', { name: 'BYOK 联调插件', exact: true }).waitFor();
+      if (ui.role !== 'before') {
+        const header = page.locator('[data-v5-detail-header]');
+        assert.equal(await header.getByText(managed, { exact: true }).isVisible(), true);
+        assert.equal(await header.getByText(team, { exact: true }).count(), 0);
+        assert.equal(await page.getByText(await ui.t('newChat.pluginEngines.byokManaged', { name: 'Acme AI' }), { exact: true }).isVisible(), true);
+      }
+      await ui.capture('installed-detail');
+    } else if (ui.case.startsWith('detail-loading')) {
       await page.getByRole('heading', { level: 1, name: 'ntfy' }).waitFor();
       assert.equal(await page.locator('.plugin-detail-identity-actions > button').isDisabled(), true);
     } else if (ui.case === 'team-added') {

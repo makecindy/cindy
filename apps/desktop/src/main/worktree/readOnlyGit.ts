@@ -11,6 +11,7 @@ export interface ReadOnlyGitBudget {
   signal?: AbortSignal;
   timeoutMs?: number;
   deadlineAtMs?: number;
+  assertBeforeSpawn?: () => void;
 }
 
 export const READ_ONLY_GIT_TIMEOUT_MS = 10_000;
@@ -45,6 +46,7 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
     ...(budget.signal ? { signal: budget.signal } : {}),
     ...(budget.timeoutMs !== undefined ? { timeoutMs: budget.timeoutMs } : {}),
     ...(budget.deadlineAtMs !== undefined ? { deadlineAtMs: budget.deadlineAtMs } : {}),
+    ...(budget.assertBeforeSpawn ? { assertBeforeSpawn: budget.assertBeforeSpawn } : {}),
   };
 }
 

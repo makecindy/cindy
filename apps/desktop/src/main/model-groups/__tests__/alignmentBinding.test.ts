@@ -1,0 +1,254 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
+import {
+  bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, projectModelGroupSessionBinding,
+  readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
+} from '../sessionBindings.js';
+
+const owner = vi.hoisted(() => ({ file: '' }));
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => 'fixture-owner',
+  ownerScopedPath: () => owner.file,
+}));
+
+const now = 1_800_000_000_000;
+const selection = { type: 'route', id: 'route' } as const;
+const from: ModelGroupCandidate = { agentKind: 'codex', providerId: 'source-a', model: 'model' };
+const to: ModelGroupCandidate = { agentKind: 'codex', providerId: 'source-b', model: 'model' };
+const fromKey = modelGroupCandidateKey(from);
+const targetKey = modelGroupCandidateKey(to);
+const alignment = { id: 'a'.repeat(64), routeId: selection.id, targetKey };
+const config: ModelGroupsConfig = { routes: [{ id: selection.id, name: 'Group', strategy: 'weighted', candidates: [from, to] }] };
+const row = { ...from, source: 'desktop', agentDeviceId: null };
+
+function prepare(sessionId = 'session', boundSelection: Parameters<typeof bindModelGroupSession>[1] = selection) {
+  expect(bindModelGroupSession(sessionId, boundSelection, fromKey, now - 10)).toBe(true);
+  const binding = readModelGroupSessionBinding(sessionId)!;
+  expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
+}
+
+function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?: string, targetWindow = 128_000, targetAcceptsImage = true) {
+  const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => {
+    if (failedSwitch) throw new Error('target unavailable during apply');
+    return { effectiveProviderId: to.providerId };
+  });
+  const ports: RunModelGroupBeforeSendPorts = {
+    readSession: async () => ({ ...row, remoteHostId, contextTokens: 0, contextWindow: 128_000 }),
+    evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch,
+      clearAlignment: (sessionId, expected) => { clearModelGroupAlignments(expected.routeId, expected.id, sessionId); },
+      config: () => config,
+      now: () => now,
+      candidateFacts: async route => route.candidates.map(candidate => ({
+        available: true, modelName: candidate.model, sourceName: candidate.providerId, acceptsImage: candidate.providerId === to.providerId ? targetAcceptsImage : true,
+        contextWindow: candidate.providerId === to.providerId ? targetWindow : 128_000,
+        windows: candidate.providerId === to.providerId && !quotaAvailable ? [
+          { usedPercent: 100, resetAtMs: now + 3600_000, windowMs: 24 * 3600_000 },
+        ] : null,
+      })),
+    }, id, current, turn),
+    applySameEngineRoute,
+    performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    commitRoutePick: vi.fn(),
+  };
+  return { applySameEngineRoute, run: (options?: Parameters<typeof runModelGroupBeforeSend>[2]) => runModelGroupBeforeSend(ports, 'session', options) };
+}
+
+describe('persisted alignment', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-test-'));
+    owner.file = path.join(dir, 'bindings.json');
+  });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('reads the pending target after restarting and projects it without replacing the current route', async () => {
+    prepare();
+    // reset-modules: model a cold start without the in-memory dispatch binding index.
+    vi.resetModules();
+    const restarted = await import('../sessionBindings.js');
+    const binding = await restarted.readModelGroupBindingForDispatch('session');
+    expect(binding).toMatchObject({ alignment, pickedKey: fromKey });
+    expect(projectModelGroupSessionBinding({ binding, config, current: row, readTaskAccount: () => undefined }))
+      .toMatchObject({ alignmentTarget: to, autoSwitch: true });
+  });
+
+  it('uses the existing unattended same-engine selection and records completion only on success', async () => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(true);
+    expect(await run()).toMatchObject({ switched: true, decision: { cause: 'alignment', target: to } });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+      model: to.model, providerId: to.providerId, applyingUnattendedSelection: true,
+    }));
+    const next = readModelGroupSessionBinding('session');
+    expect(next).toMatchObject({ pickedKey: targetKey, alignedAt: expect.any(Number) });
+    expect(next?.alignment).toBeUndefined();
+    expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(0);
+  });
+
+  it.each(['limited', 'apply-failed'] as const)('clears the pending target and sends normally if it cannot switch (%s)', async reason => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(reason !== 'limited', reason === 'apply-failed');
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).toHaveBeenCalledTimes(reason === 'limited' ? 0 : 1);
+    const next = readModelGroupSessionBinding('session');
+    expect(next?.pickedKey).toBe(fromKey);
+    expect(next?.alignment).toBeUndefined();
+    expect(next?.alignedAt).toBeUndefined();
+  });
+
+  it('rechecks an unknown context size and drops a previously accepted move to a smaller window', async () => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(true, false, undefined, 24_000);
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')).toMatchObject({ pickedKey: fromKey });
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+  });
+
+  it('does not honor a pending alignment on a device-pinned selection', async () => {
+    prepare('session', { ...selection, deviceId: 'selected-device' });
+    const { run, applySameEngineRoute } = beforeSend(true);
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+  });
+
+  it('clears just the superseded task without marking alignment as applied', async () => {
+    prepare();
+    prepare('other-session');
+    const registry = createPendingAgentSwitchRegistry();
+    const intent = { targetAgentKind: 'codex' as const, model: from.model, providerId: from.providerId, sameAgentSelection: true };
+    await registry.set('session', { ...intent, configStaged: true });
+    expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+    await registry.set('session', intent);
+    expect(registry.get('session')).toEqual(intent);
+    const { run, applySameEngineRoute } = beforeSend(true);
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('session')?.alignedAt).toBeUndefined();
+    expect(readModelGroupSessionBinding('other-session')?.alignment).toEqual(alignment);
+  });
+
+  it('does not apply a locally planned alignment on an SSH session', async () => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(true, false, 'ssh-fixture');
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')).toMatchObject({ pickedKey: fromKey });
+    expect(readModelGroupSessionBinding('session')?.alignedAt).toBeUndefined();
+  });
+
+  it('does not invent an alignment when evaluating an unbound task with a route override', async () => {
+    const candidateFacts = vi.fn(async () => [from, to].map(item => ({
+      available: true, modelName: item.model, sourceName: item.providerId, windows: null,
+    })));
+    const clearAlignment = vi.fn();
+    expect(await evaluateModelGroupBeforeSend({
+      readBinding: () => null, config: () => config, now: () => now, candidateFacts, clearAlignment,
+    }, 'unbound', row, { overrideSelection: selection })).toMatchObject({ action: 'keep' });
+    expect(candidateFacts).toHaveBeenCalledTimes(1);
+    expect(clearAlignment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { storedWindow: undefined, currentWindow: 128_000 },
+    { storedWindow: 128_000, currentWindow: undefined },
+    { storedWindow: undefined, currentWindow: undefined },
+  ])('uses the available window or refuses a move if both are missing (%j)', async ({ storedWindow, currentWindow }) => {
+    prepare();
+    const clearAlignment = vi.fn();
+    const result = await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, config: () => config, now: () => now, clearAlignment,
+      candidateFacts: async () => [from, to].map(item => ({
+        available: true, modelName: item.model, sourceName: item.providerId, windows: null,
+        contextWindow: item === from ? currentWindow : 128_000,
+      })),
+    }, 'session', { ...row, contextTokens: 0, contextWindow: storedWindow });
+    if (storedWindow || currentWindow) {
+      expect(result).toMatchObject({ action: 'switch', cause: 'alignment', target: to });
+      expect(clearAlignment).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ action: 'keep' });
+      expect(clearAlignment).toHaveBeenCalledWith('session', alignment);
+    }
+  });
+
+  it.each(['excluded', 'expiring'] as const)('clears a stale alignment before retrying when the target is %s', async reason => {
+    prepare();
+    const clearAlignment = vi.fn();
+    const route = config.routes[0];
+    const replacement = { ...to, providerId: 'replacement' };
+    const result = await evaluateModelGroupBeforeSend({
+      readBinding: readModelGroupBindingForDispatch, clearAlignment, now: () => now,
+      config: () => ({ routes: [{
+        ...route, strategy: reason === 'expiring' ? 'expiring' : 'weighted',
+        candidates: [from, { ...to, tier: 'secondary' }, replacement],
+      }] }),
+      candidateFacts: async target => target.candidates.map(item => ({
+        available: item.providerId !== from.providerId, modelName: item.model, sourceName: item.providerId,
+        windows: null, contextWindow: 128_000,
+      })),
+    }, 'session', { ...row, contextTokens: 100 }, {
+      excludedCandidateKeys: reason === 'excluded' ? new Set([targetKey]) : undefined,
+    });
+    expect(clearAlignment).toHaveBeenCalledWith('session', alignment);
+    expect(result).toMatchObject({ action: 'switch', cause: 'preflight-unavailable', target: replacement });
+  });
+
+  it('clears an alignment to a text-only source on an image turn', async () => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(true, false, undefined, 128_000, false);
+    expect(await run({ hasImages: true })).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+  });
+
+  it.each(['autoResume', 'forceCurrentUnavailable'] as const)('leaves alignment alone for %s', async mode => {
+    prepare();
+    const { run, applySameEngineRoute } = beforeSend(false);
+    expect(await run({ [mode]: true })).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+  });
+
+  it('undoes only the requested route and plan', () => {
+    prepare();
+    const otherRoute = { ...selection, id: 'other-route' };
+    for (const [id, choice, marker] of [
+      ['other-route', otherRoute, { ...alignment, routeId: otherRoute.id }],
+      ['other-plan', selection, { ...alignment, id: 'b'.repeat(64) }],
+    ] as const) {
+      expect(bindModelGroupSession(id, choice, fromKey, now - 10)).toBe(true);
+      expect(setModelGroupAlignment([{ sessionId: id, from: readModelGroupSessionBinding(id)!, alignment: marker }])).toBe(true);
+    }
+    expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(1);
+    expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
+    expect(readModelGroupSessionBinding('other-route')?.alignment?.routeId).toBe(otherRoute.id);
+    expect(readModelGroupSessionBinding('other-plan')?.alignment?.id).toBe('b'.repeat(64));
+  });
+
+  it('undoes only moves that have not started or completed', async () => {
+    prepare();
+    prepare('other-session');
+    const release = claimModelGroupAlignment('session', alignment)!;
+    try {
+      expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(1);
+      expect(readModelGroupSessionBinding('other-session')?.alignment).toBeUndefined();
+      expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+    } finally {
+      release();
+    }
+    expect(clearModelGroupAlignments(selection.id, alignment.id)).toBe(1);
+    const { run, applySameEngineRoute } = beforeSend(true);
+    expect(await run()).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+  });
+});

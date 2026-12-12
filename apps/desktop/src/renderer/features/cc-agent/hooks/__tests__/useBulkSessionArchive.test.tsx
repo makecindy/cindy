@@ -89,7 +89,7 @@ describe('sidebar multi-selection archive', () => {
     expect(toast.warning).not.toHaveBeenCalled();
     expect(sessionService.setStatus).toHaveBeenCalledTimes(1);
     expect(sessionService.setStatus).toHaveBeenCalledWith('selected', 'archived', { kind: 'local' });
-    expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')]);
+    expect(summarizeWorktreesForRemoval).toHaveBeenCalledExactlyOnceWith([session('selected')], 'archive');
     expect(getOfflineInboxIntent('peer', 'other')?.kind).toBe('archive');
     expect(toast.success).toHaveBeenCalledWith(
       'ccAgent.sidebar.bulkSelection.archived ccAgent.sidebar.offlineArchive.queuedMany');

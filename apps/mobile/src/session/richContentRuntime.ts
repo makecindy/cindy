@@ -4,6 +4,8 @@ export class RichContentRuntime {
   private quietUntil = 0;
   private entries = new Map<string, string>();
   private bytes = 0;
+  private activeSlots = new Map<string, Set<string>>();
+  private waitingSlots = new Map<string, Map<string, { limit: number; grant: () => void }>>();
 
   constructor(private readonly maxBytes = 8 * 1024 * 1024) {}
 
@@ -20,6 +22,57 @@ export class RichContentRuntime {
     return () => { this.pending.delete(run); };
   }
 
+  requestSlot(pool: string, token: string, limit: number, onGrant: () => void): () => void {
+    let active = this.activeSlots.get(pool);
+    if (!active) {
+      active = new Set();
+      this.activeSlots.set(pool, active);
+    }
+    let cancelRequest: (() => void) | null = null;
+    const scheduleGrant = () => {
+      cancelRequest = this.request(() => {
+        cancelRequest = null;
+        onGrant();
+      });
+    };
+    if (active.has(token) || active.size < limit) {
+      active.add(token);
+      scheduleGrant();
+    } else {
+      let waiters = this.waitingSlots.get(pool);
+      if (!waiters) {
+        waiters = new Map();
+        this.waitingSlots.set(pool, waiters);
+      }
+      waiters.set(token, { limit, grant: scheduleGrant });
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      cancelRequest?.();
+      cancelRequest = null;
+      const waiters = this.waitingSlots.get(pool);
+      if (waiters?.delete(token) && waiters.size === 0) this.waitingSlots.delete(pool);
+      const currentActive = this.activeSlots.get(pool);
+      if (!currentActive?.delete(token)) return;
+      this.promoteWaiters(pool, currentActive);
+      if (currentActive.size === 0) this.activeSlots.delete(pool);
+    };
+  }
+
+  private promoteWaiters(pool: string, active: Set<string>) {
+    const waiters = this.waitingSlots.get(pool);
+    if (!waiters || waiters.size === 0) return;
+    for (const [token, waiter] of waiters) {
+      if (active.size >= waiter.limit) continue;
+      waiters.delete(token);
+      active.add(token);
+      waiter.grant();
+    }
+    if (waiters.size === 0) this.waitingSlots.delete(pool);
+  }
+
   private schedule() {
     if (this.timer !== undefined || !this.pending.size) return;
     this.timer = setTimeout(() => {
@@ -29,6 +82,13 @@ export class RichContentRuntime {
       this.quietUntil = Date.now() + 100;
       this.schedule();
     }, Math.max(40, this.quietUntil - Date.now()));
+  }
+
+  clearPending() {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending.clear();
+    this.quietUntil = 0;
   }
 
   get(key: string): string | undefined {
@@ -61,11 +121,10 @@ export class RichContentRuntime {
   }
 
   clear() {
-    if (this.timer !== undefined) clearTimeout(this.timer);
-    this.timer = undefined;
-    this.pending.clear();
+    this.clearPending();
+    this.activeSlots.clear();
+    this.waitingSlots.clear();
     this.entries.clear();
     this.bytes = 0;
-    this.quietUntil = 0;
   }
 }

@@ -432,7 +432,7 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId), host.isLocalPluginView(document.viewId)),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');

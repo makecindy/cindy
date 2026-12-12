@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBrowserWebview } from '../../hooks/useBrowserWebview';
+import { useBrowserWebviewSlotSync } from '../../hooks/useBrowserWebviewSlotSync';
 import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationIndicator';
 import { browserWebviewPool } from '../../lib/browserWebviewPool';
@@ -42,9 +43,9 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     goBack: browser.goBack,
     goForward: browser.goForward,
   });
+  useBrowserWebviewSlotSync(tabId, wrapper, host, active);
   useLayoutEffect(() => {
-    if (!host.current || !wrapper) return;
-    host.current.appendChild(wrapper);
+    if (!wrapper) return;
     return () => {
       if (browserWebviewPool.peek(tabId)?.wrapper === wrapper) browserWebviewPool.release(tabId);
     };
@@ -162,7 +163,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   return <div className="relative min-h-0 flex-1" data-swipe-nav-ignore="">
     <div ref={host} className="absolute inset-0" />
     <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
-    {!browser.crash && status !== 'ready' && <div role="status" className="absolute inset-0 grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
+    {!browser.crash && status !== 'ready' && <div role="status" className="absolute inset-0 z-raised grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
       {t(status === 'failed' ? 'ccAgent.common.openFailed' : 'ccAgent.workdirBrowse.treeLoading')}
     </div>}
     {(browser.crash || browser.resourceAlert) && (

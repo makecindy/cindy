@@ -4,6 +4,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+  ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpPluginUpdateInterruption,
@@ -58,6 +59,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'acp-overloaded': 'chat.errorBanner.overloadBusyNoRetry',
   'acp-auth-required': 'chat.subscriptionAccountError.loginRequired',
   [ACP_BYOK_MODEL_RELAY_REVOKED_REASON]: 'chat.errorBanner.byokModelRelayRevoked',
+  [ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON]: 'chat.errorBanner.byokPluginBindingRemoved',
   [UPSTREAM_SERVER_ERROR_REASON]: 'chat.errorBanner.upstreamServerError',
   [UPSTREAM_STREAM_INTERRUPTED_REASON]: 'chat.errorBanner.streamInterruptedNoRetry',
   [CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON]: 'chat.errorBanner.claudeGatewayOpusPlanMismatch',

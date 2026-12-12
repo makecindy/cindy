@@ -70,8 +70,16 @@ export type RpcResponse = (
   | { id: number; ok: true; result: unknown }
   | { id: number; ok: false; error: { code: string; message: string; stack?: string } }) & { timing?: RpcTiming };
 
+export type CorruptionEvent = {
+  code: string;
+  message: string;
+  stack?: string;
+};
+
 export type WorkerEvent =
-  { event: 'log'; payload: LogEvent } | { event: 'vec-status'; payload: VecStatusEvent };
+  | { event: 'log'; payload: LogEvent }
+  | { event: 'vec-status'; payload: VecStatusEvent }
+  | { event: 'corruption'; payload: CorruptionEvent };
 
 export type WorkerMessage = RpcResponse | WorkerEvent | { memberAdmission: number; committing?: boolean };
 

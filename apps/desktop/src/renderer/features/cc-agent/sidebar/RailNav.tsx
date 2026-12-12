@@ -178,7 +178,7 @@ export function RailNav({
     [sessions],
   );
 
-  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
   const aggregateSessions = useCallback(
     (rows: readonly RailLampSession[]) => aggregateRailActivity(

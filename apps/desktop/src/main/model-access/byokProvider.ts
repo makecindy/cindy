@@ -14,12 +14,41 @@ import {
   type CustomProviderConfig,
   type Provider,
 } from '@cindy/model-providers';
+import { readByokPluginInstallState } from './byokCredentials.js';
 import type { ByokConnection } from './byokSync.js';
 
 export function byokProviderPresentation(provider: ByokConnection['provider']) {
+  const invalid = provider.invalidPluginEngine;
+  const installState = readByokPluginInstallState(provider);
+  const displayBinding = provider.pluginEngine ?? (invalid ? { market: 'organization' as const, pluginId: invalid.pluginId ?? '', ghostId: invalid.ghostId ?? '', name: invalid.name ?? '' } : undefined);
   return {
     id: provider.id,
     name: provider.name,
+    ...(displayBinding ? {
+      byokPluginEngine: displayBinding,
+      ...(invalid || installState === 'identity-mismatch' ? { byokPluginBindingInvalid: true as const } : {}),
+      byokPluginInstallState: installState === 'identity-mismatch' ? undefined : installState,
+      byokPluginModels: provider.models.flatMap((model): CatalogModel[] => (model.pluginEngine || model.invalidPluginEngineModel) ? [{
+        id: model.id,
+        name: model.name ?? model.id,
+        byokPluginEngine: model.pluginEngine,
+        mode: 'chat',
+        description: model.description,
+        group: model.group,
+        icon: model.icon,
+        sortOrder: model.sortOrder,
+        contextWindow: model.contextWindow ?? 200_000,
+        contextWindowVerified: model.contextWindow !== undefined,
+        maxOutput: model.maxOutputTokens,
+        efforts: [...(model.efforts ?? [])],
+        defaultEffort: model.defaultEffort ?? null,
+        defaultEnabled: model.defaultEnabled ?? true,
+        modalities: model.modalities,
+        currency: model.currency,
+        cost: effectiveGatewayModelCost(model),
+        ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess } : {}),
+      }] : []),
+    } : {}),
     ...(provider.icon ? { customIcon: provider.icon } : {}),
   };
 }

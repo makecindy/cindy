@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { getUserDataDir } from './userDataPath.js';
 import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -121,7 +121,7 @@ const legacyGhostMigrationResults = new Map<
 const staleProcessProofRefreshes = new Map<string, Promise<void>>();
 
 const productionDeps: MigrationDeps = {
-  userDataDir: () => app.getPath('userData'),
+  userDataDir: () => getUserDataDir(),
   readFile: (file) => fs.readFile(file, 'utf-8'),
   writeFileExclusive: (file, text) => fs.writeFile(file, text, { encoding: 'utf-8', flag: 'wx' }),
   writeFile: (file, text) => fs.writeFile(file, text, 'utf-8'),
@@ -146,6 +146,20 @@ const productionDeps: MigrationDeps = {
   },
   readProcessIdentity: undefined,
 };
+
+export function scopedPluginMigrationDeps(profile: string, check: () => void): MigrationDeps {
+  const guard = <A extends string[], R>(op: (...args: A) => R) => (...args: A) => {
+    check();
+    return op(...args);
+  };
+  return {
+    ...productionDeps, userDataDir: () => profile,
+    rename: guard(productionDeps.rename), mkdir: guard(productionDeps.mkdir), rmdir: guard(productionDeps.rmdir),
+    writeFile: guard(productionDeps.writeFile), writeFileExclusive: guard(productionDeps.writeFileExclusive),
+    unlink: guard(productionDeps.unlink),
+  };
+}
+
 
 function verifiedCloudOwner(state: MigrationSessionState): string | null {
   if (state.mode !== 'cloud') return null;
@@ -303,7 +317,7 @@ function refreshStaleProcessProofs(userDataDir: string): void {
 }
 
 export async function warmStaleProcessProvenance(
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
 ): Promise<void> {
   try {
     await findConcurrentLiveInstancePids(productionDeps, userDataDir);
@@ -428,6 +442,7 @@ function invalidateClaimMarkerCache(userDataDir: string): void {
 function readRegistryRecordSync(
   recordPath: string,
   hasPrimary: boolean,
+  repair: boolean,
 ): { raw: string | null; usedFallbackRecovery: boolean } {
   if (hasPrimary) {
     try {
@@ -436,7 +451,7 @@ function readRegistryRecordSync(
       if (!isMissing(error)) throw error;
     }
   }
-  return { raw: readAtomicFileSync(recordPath), usedFallbackRecovery: true };
+  return { raw: readAtomicFileSync(recordPath, { repair }), usedFallbackRecovery: true };
 }
 
 function tryReadConcurrentInstanceCache(
@@ -511,11 +526,12 @@ function hasConcurrentLiveInstanceSync(
   userDataDir: string,
   isPidAlive: (pid: number) => boolean,
   readProcessIdentity?: ProcessIdentityReader,
+  readOnly = false,
 ): boolean {
   const selfPid = process.pid;
   const registryDir = path.join(userDataDir, '.dev-instances');
   const lockPath = path.join(userDataDir, 'SingletonLock');
-  const useCache = isPidAlive === isPidAliveDefault && readProcessIdentity === undefined;
+  const useCache = !readOnly && isPidAlive === isPidAliveDefault && readProcessIdentity === undefined;
   const cacheKey = useCache ? path.resolve(userDataDir) : '';
   const scanStartedAtMs = useCache ? Date.now() : 0;
 
@@ -565,7 +581,7 @@ function hasConcurrentLiveInstanceSync(
     let raw: string;
     let usedFallbackRecovery = false;
     try {
-      const readResult = readRegistryRecordSync(recordPath, hasPrimary);
+      const readResult = readRegistryRecordSync(recordPath, hasPrimary, !readOnly);
       if (readResult.raw === null) {
         hasSkippedLiveRecord = true;
         continue;
@@ -627,7 +643,7 @@ function hasConcurrentLiveInstanceSync(
         `${candidate.fileName}\u0000${candidate.raw}`,
       );
       if (!hasFreshStaleProcessProof(proofKey)) {
-        if (isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
+        if (!readOnly && isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
         if (
           cacheable &&
           registryDirBefore &&
@@ -704,7 +720,7 @@ function hasConcurrentLiveInstanceSync(
         const fingerprint = `${lockTarget}\u0000${lockMtimeMs}`;
         const proofKey = processProofKey(userDataDir, 'singleton-lock', fingerprint);
         if (!hasFreshStaleProcessProof(proofKey)) {
-          if (isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
+          if (!readOnly && isPidAlive === isPidAliveDefault) refreshStaleProcessProofs(userDataDir);
           if (cacheable && registryDirBefore && lockBefore?.exists && lockBefore.stamp) {
             setBoundedMapEntry(concurrentInstanceCache, cacheKey, {
               checkedAtMs: scanStartedAtMs,
@@ -746,7 +762,7 @@ function hasConcurrentLiveInstanceSync(
 }
 
 export function hasExclusiveSharedLegacyUserDataAccess(
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
   isPidAlive: (pid: number) => boolean = isPidAliveDefault,
   readProcessIdentity?: ProcessIdentityReader,
 ): boolean {
@@ -758,7 +774,7 @@ export function hasExclusiveSharedLegacyUserDataAccess(
 
 export function hasLegacyOwnerNamespaceClaim(
   ownerId: string,
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
   isPidAlive: (pid: number) => boolean = isPidAliveDefault,
   readProcessIdentity?: ProcessIdentityReader,
 ): boolean {
@@ -815,7 +831,7 @@ function readMarkerSync(
 
 export function isLegacyOwnerNamespaceClaimedByOtherOwner(
   ownerId: string,
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
 ): boolean {
   const { marker, invalid } = readMarkerSync(userDataDir);
   return !invalid && marker !== null && marker.ownerKey !== dataOwnerStorageKey(ownerId);
@@ -823,7 +839,7 @@ export function isLegacyOwnerNamespaceClaimedByOtherOwner(
 
 export function isLegacyOwnerNamespaceClaimOwnedBy(
   ownerId: string,
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
 ): boolean {
   const { marker, invalid } = readMarkerSync(userDataDir);
   return (
@@ -1089,7 +1105,7 @@ function listLegacyGhostDirs(
 }
 
 export function countLegacyGhostPlugins(
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
   ownerKey?: string,
 ): number {
   return listLegacyGhostDirs(userDataDir, ownerKey).length;
@@ -1097,7 +1113,7 @@ export function countLegacyGhostPlugins(
 
 export function listLegacyGhostPluginSources(
   ownerId: string,
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
 ): Array<{ id: string; dir: string }> {
   const ownerKey = dataOwnerStorageKey(ownerId);
   return listLegacyGhostDirs(userDataDir, ownerKey).map(({ id, dir }) => ({ id, dir }));
@@ -1105,7 +1121,7 @@ export function listLegacyGhostPluginSources(
 
 export function listLegacyGhostTombstoneRoots(
   ownerId: string,
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
 ): string[] {
   const ownerKey = dataOwnerStorageKey(ownerId);
   const targetRoot = path.join(userDataDir, 'owners', ownerKey, 'cindy-brain');
@@ -1168,7 +1184,7 @@ function hasSafeRecoveryTargetChainSync(userDataDir: string, targetRoot: string)
 export function recordLegacyGhostMigrationResult(
   ownerId: string,
   result: OwnerNamespaceMigrationResult,
-  userDataDir = app.getPath('userData'),
+  userDataDir = getUserDataDir(),
 ): void {
   const ownerKey = dataOwnerStorageKey(ownerId);
   let status = result.status;
@@ -1189,6 +1205,7 @@ export function getLegacyGhostRecoveryStatus(
   options: {
     reservedCommands?: ReadonlySet<string>;
     rejectReservedIds?: boolean;
+    readOnly?: boolean;
   } = {},
   isPidAlive: (pid: number) => boolean = isPidAliveDefault,
   readProcessIdentity?: ProcessIdentityReader,
@@ -1198,7 +1215,7 @@ export function getLegacyGhostRecoveryStatus(
   }
   if (session.user.id !== session.dataOwnerId) return NO_LEGACY_GHOST_RECOVERY;
 
-  const root = userDataDir ?? app.getPath('userData');
+  const root = userDataDir ?? getUserDataDir();
   const ownerKey = dataOwnerStorageKey(session.dataOwnerId);
   const sharedDiscovery = scanLegacyGhostDirsInRoots(sharedLegacyGhostRootDirs(root));
   const scopedDiscovery = scanLegacyGhostDirsInRoots([
@@ -1299,11 +1316,11 @@ export function getLegacyGhostRecoveryStatus(
   if (process.env.XDT_PASSIVE_SHARED_USER_DATA === '1') {
     return { state: 'deferred', legacyPluginCount, canRetry: false };
   }
-  if (hasConcurrentLiveInstanceSync(root, isPidAlive, readProcessIdentity)) {
+  if (hasConcurrentLiveInstanceSync(root, isPidAlive, readProcessIdentity, options.readOnly)) {
     return { state: 'deferred', legacyPluginCount, canRetry: false };
   }
   if (recoveredIds.length > 0) {
-    if (hasConcurrentLiveInstanceSync(root, isPidAlive, readProcessIdentity)) {
+    if (hasConcurrentLiveInstanceSync(root, isPidAlive, readProcessIdentity, options.readOnly)) {
       return { state: 'deferred', legacyPluginCount, canRetry: false };
     }
     return { state: 'partial', legacyPluginCount, canRetry: true };

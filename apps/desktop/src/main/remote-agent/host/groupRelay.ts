@@ -3,6 +3,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { parseProviderSharePeer, REMOTE_AGENT_GROUP_SWITCH_STATE_KEY, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
 
+export function isUnexpectedRelayClose(reason: string): boolean {
+  return reason !== 'superseded' && reason !== 'controller-disconnected';
+}
+
 export function relayKeyFor(guestController: string): string {
   return createHash('sha256').update(`provider-group-relay\0${guestController}`).digest('hex').slice(0, 32);
 }

@@ -17,6 +17,8 @@ import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ip
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
+import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
@@ -283,8 +285,36 @@ export function createHostToolService(options: Options) {
         const db = current() ? tryGetDbClient() : null;
         return db ? resolveHelperSurface(db, sessionId) : 'restricted';
       },
-      history: createHistoryToolCallbacks({ authorizeCall,
-        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }) }),
+      history: createHistoryToolCallbacks({
+        authorizeCall,
+        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        taskInbox: {
+          createActivityReader: (persisted, rows) => {
+            const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
+            return createSessionActivityReader({
+              getLiveSnapshot: (sessionId) => options.sessionControl?.getLiveActivity?.(sessionId) ?? null,
+              getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
+              getLatestTerminal: async (sessionId) => {
+                const createdAt = terminalErrors.get(sessionId);
+                return createdAt == null ? undefined : { status: 'error', createdAt };
+              },
+              isTurnRunning: (sessionId) => options.getSession(sessionId)?.isTurnRunning() === true,
+            });
+          },
+          getLiveSession: options.getSession,
+          isProjectMuted: isSessionProjectMutedSync,
+          listQueuedCounts: options.sessionControl?.listQueuedCounts
+            ? async (sessionIds) => {
+                try {
+                  return await options.sessionControl!.listQueuedCounts!(sessionIds);
+                } catch {
+                  return null;
+                }
+              }
+            : undefined,
+          getUserDataDir: () => ownerScopedPath(options.profileDir, options.ownerId),
+        },
+      }),
       ...(options.files ? { files: createFileToolExecutor(options.files, getPluginHostToolCaller) } : {}),
       ...(options.storage ? { storage: createStorageToolExecutor(options.storage, getPluginHostToolCaller) } : {}),
       terminal: createTerminalToolExecutor({ service: terminal, owner: options.owner,
