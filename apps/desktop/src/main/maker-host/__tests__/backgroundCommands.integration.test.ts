@@ -12,11 +12,19 @@ import {
 import { buildService, createTestLogDir, removeTestLogDir } from './backgroundCommandsTestHarness.js';
 import * as processTree from '../../scheduler-host/proc-util.js';
 import * as windowsProcess from '../../scheduler-host/windows-background-process.js';
+import * as posixProcess from '../../scheduler-host/posix-scoped-process.js';
 
 function interceptTermination() {
   const realKill = processTree.killProcessTree;
   const execute = vi.fn<typeof realKill>(realKill);
-  const posix = vi.spyOn(processTree, 'killProcessTree').mockImplementation(execute);
+  const realPosixSpawn = posixProcess.spawnPosixScopedProcess;
+  const posix = vi.spyOn(posixProcess, 'spawnPosixScopedProcess').mockImplementation((...args) => {
+    const owned = realPosixSpawn(...args);
+    return {
+      ...owned,
+      terminate: (settled) => execute(undefined, { kill: () => owned.terminate(settled) } as never, settled),
+    };
+  });
   const realSpawn = windowsProcess.spawnWindowsBackgroundProcess;
   const windows = vi.spyOn(windowsProcess, 'spawnWindowsBackgroundProcess').mockImplementation((...args) => {
     const owned = realSpawn(...args);
@@ -27,8 +35,7 @@ function interceptTermination() {
   });
   const restore = () => { posix.mockRestore(); windows.mockRestore(); };
   const real = (pid: Parameters<typeof realKill>[0], child: Parameters<typeof realKill>[1], callback: Parameters<typeof realKill>[2]) => {
-    if (process.platform === 'win32') child.kill();
-    else realKill(pid, child, callback);
+    child.kill();
   };
   execute.mockImplementation(real);
   return Object.assign(execute, { restore, real });

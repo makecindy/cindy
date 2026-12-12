@@ -2,10 +2,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { configurePreRunWindowsJobAddon, executePreRunHook } from '../pre-run-hook';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon, executePreRunHook } from '../pre-run-hook';
 import { SchedulerProcessScope } from '../proc-util';
 
 configurePreRunWindowsJobAddon(resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+configurePreRunPosixLauncher(resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
 
 it.each([
   ['node', 'ignore'], ['node', 'inherit'], ['shell', 'ignore'], ['shell', 'inherit'],

@@ -527,6 +527,9 @@ jobs:
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
 
+      - name: Build POSIX scope launcher
+        run: node apps/desktop/native/posix-scope-launcher/build.mjs
+
       - name: Run Desktop unit test shard
         # package script 会传递 npm_execpath，让子进程复用当前 pnpm 入口。
         # XDT_VITEST_FILE_TIMINGS 让 Desktop 额外写出每个测试文件的耗时，供按耗时分片。
@@ -629,6 +632,9 @@ jobs:
           )
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
+
+      - name: Build POSIX scope launcher
+        run: node apps/desktop/native/posix-scope-launcher/build.mjs
 
       - name: Run targeted Desktop unit tests
         run: pnpm run test:desktop:ci -- --mode targeted
@@ -826,6 +832,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
           node apps/desktop/native/windows-process-job/build.mjs x64
+      - name: Build POSIX scope launcher for Host tests
+        if: runner.os != 'Windows'
+        run: node apps/desktop/native/posix-scope-launcher/build.mjs
       - name: Run Host regressions
         run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4
       # Split acceptance work between shards. Each step still runs once on every

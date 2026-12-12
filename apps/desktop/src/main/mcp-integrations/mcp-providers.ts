@@ -351,6 +351,9 @@ function getBackgroundCommandService(): BackgroundCommandService {
       windowsProcessJobAddon: process.platform === 'win32' ? (app.isPackaged
         ? pathJoin(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
         : pathJoin(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node')) : undefined,
+      posixScopeLauncher: process.platform !== 'win32' ? (app.isPackaged
+        ? pathJoin(process.resourcesPath, 'posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
+        : pathJoin(app.getAppPath(), 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')) : undefined,
       logger: createLogger('mcp/background-commands'),
       enqueueReport: async (req) => {
         assertCurrent();

@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -24,6 +23,7 @@ import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarge
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
 import { spawnWindowsJobProcess } from './windows-background-process.js';
+import { spawnPosixScopedProcess } from './posix-scoped-process.js';
 import type { ObservedProcess } from '../utils/process-observation.js';
 import {
   SCRIPT_FRAME_CAP,
@@ -108,6 +108,7 @@ export interface ScriptScheduleRunnerDeps {
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
   windowsProcessJobAddon?: string;
+  posixScopeLauncher?: string;
   residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
@@ -354,12 +355,12 @@ export class ScriptScheduleRunner {
         child = handle.child;
         owner = ownProcess(handle);
       } else {
-        const spawned = spawn(config.command, {
-          shell: true, cwd: schedule.workingDir, windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'], env, detached: true,
-        });
-        child = spawned;
-        owner = ownProcess(spawned, { scoped: true });
+        const launcher = this.deps.posixScopeLauncher;
+        if (!launcher || !path.isAbsolute(launcher)) throw new Error('POSIX script process launcher is not configured');
+        const handle = spawnPosixScopedProcess({ file: '/bin/sh', args: ['-c', config.command],
+          cwd: schedule.workingDir, env, launcher });
+        child = handle.child;
+        owner = ownProcess(handle);
       }
     } catch (error) {
       throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);
@@ -542,6 +543,7 @@ export class ScriptScheduleRunner {
           spawnError: await formatSpawnCwdError(physical.error, schedule.workingDir, { signal: ctx.signal }),
         };
       }
+      if (process.platform !== 'win32') void owner.terminate(1_500);
       return await owner.drain(1_500) ?? { kind: 'close', code: physical.code, signal: physical.signal };
     });
     const exit = await Promise.race([

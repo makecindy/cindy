@@ -1,5 +1,6 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import {
   closeSync,
   existsSync,
@@ -13,7 +14,7 @@ import {
 import { access, readFile, readdir, rename, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { killProcessTree } from '../scheduler-host/proc-util.js';
+import { spawnPosixScopedProcess } from '../scheduler-host/posix-scoped-process.js';
 import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
 import { ownChildProcess, type ObservedProcess } from '../utils/process-observation.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
@@ -173,6 +174,7 @@ export interface BackgroundCommandServiceDeps {
   reconcileRecheckDelayMs?: number;
   startGraceMs?: number;
   windowsProcessJobAddon?: string;
+  posixScopeLauncher?: string;
   logger: {
     info?(message: string, data?: unknown): void;
     warn?(message: string, data?: unknown): void;
@@ -601,6 +603,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           message: `${SHELL_DESKTOP_INPUT_DENIAL_CODE}: ${SHELL_DESKTOP_INPUT_DENIAL_REASON}`,
         };
       }
+      if (process.platform !== 'win32' && !deps.posixScopeLauncher?.trim()) {
+        return { ok: false, errorCode: 'SPAWN_FAILED', message: 'POSIX scope launcher is not configured' };
+      }
       const activeCommands = activeCommandCount();
       if (activeCommands >= BACKGROUND_COMMAND_MAX_CONCURRENT) {
         return {
@@ -663,7 +668,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       }
 
       let child: ObservedProcess;
-      let posixChild: ChildProcess | undefined;
+      let posixSpawnError: Error | undefined;
+      let posixScope: ReturnType<typeof spawnPosixScopedProcess> | undefined;
       let windowsJob: ReturnType<typeof spawnWindowsBackgroundProcess> | undefined;
       const env = {
         ...process.env,
@@ -676,15 +682,38 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           child = windowsJob.child;
           closeHostFd();
         } else {
-          posixChild = spawn(invocation.file, invocation.args, {
+          posixScope = spawnPosixScopedProcess({
+            file: invocation.file,
+            args: invocation.args,
             cwd: input.cwd,
-            windowsHide: true,
             stdio: ['ignore', logFd, logFd],
-            detached: true,
             env,
+            launcher: deps.posixScopeLauncher!,
           });
-          child = posixChild;
-          posixChild.once('spawn', closeHostFd);
+          const scopedChild = posixScope.child;
+          let exited = false;
+          const observed = Object.assign(new EventEmitter(), {
+            pid: undefined as number | undefined,
+            stdin: scopedChild.stdin,
+            stdout: scopedChild.stdout,
+            stderr: scopedChild.stderr,
+          });
+          Object.defineProperty(observed, 'pid', { get: () => scopedChild.pid });
+          scopedChild.once('exit', (code, signal) => {
+            exited = true;
+            observed.emit('exit', code, signal);
+          });
+          scopedChild.once('close', (code, signal) => observed.emit('close', code, signal));
+          scopedChild.on('error', error => {
+            if (!exited && scopedChild.pid === undefined) {
+              posixSpawnError = error;
+              exited = true;
+              observed.emit('exit', null, null);
+            }
+            observed.emit('error', error);
+          });
+          child = observed;
+          closeHostFd();
         }
       } catch (error) {
         closeHostFd();
@@ -695,19 +724,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           message: error instanceof Error ? error.message : String(error),
         };
       }
-      const groupGone = (): boolean => {
-        if (!posixChild?.pid) return false;
-        try {
-          process.kill(-posixChild.pid, 0);
-          return false;
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ESRCH';
-        }
-      };
       const owner = ownChildProcess(child, {
-        scopeEmpty: windowsJob?.scopeEmpty ?? groupGone,
+        scopeEmpty: windowsJob?.scopeEmpty ?? posixScope!.scopeEmpty,
         terminate: (settled) => {
-          const deadline = Date.now() + TERMINATION_WAIT_MS;
           let finished = false;
           const finish = (confirmed: boolean) => {
             if (finished) return;
@@ -717,20 +736,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           };
           const deadlineTimer = setTimeout(() => finish(false), TERMINATION_WAIT_MS);
           deadlineTimer.unref?.();
-          if (windowsJob) { windowsJob.terminate(finish); return; }
-          const confirm = async (delivered: boolean) => {
-            if (finished) return;
-            if (!delivered && Date.now() >= deadline) return finish(false);
-            const physical = await owner.waitForPhysical(Math.max(0, deadline - Date.now()));
-            if (!physical) return finish(false);
-            if (physical.kind === 'spawn-failure') return finish(true);
-            while (delivered && !groupGone() && Date.now() < deadline) {
-              await new Promise(resolve => setTimeout(resolve, 100));
-            }
-            finish(groupGone());
-          };
-          if (groupGone()) void confirm(true);
-          else killProcessTree(posixChild!.pid, posixChild!, delivered => { void confirm(delivered); });
+          if (windowsJob) windowsJob.terminate(finish);
+          else posixScope!.terminate(finish);
         },
       });
 
@@ -887,9 +894,11 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         closeHostFd();
       });
       void owner.physicalCompletion.then(async (result) => {
-        const exit = result.kind === 'exit'
-          ? { code: result.code, signal: result.signal, timedOut, outputCapped }
-          : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
+        const exit = posixSpawnError
+          ? { code: null, signal: null, timedOut, outputCapped, spawnError: posixSpawnError.message }
+          : result.kind === 'exit'
+            ? { code: result.code, signal: result.signal, timedOut, outputCapped }
+            : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
         if (result.kind === 'exit' && result.code !== 0 && !owner.treeConfirmed) void requestTermination();
         await owner.ownershipReleased;
         await settle({ ...exit, timedOut, outputCapped });

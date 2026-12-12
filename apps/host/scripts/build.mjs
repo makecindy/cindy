@@ -221,6 +221,12 @@ try {
       '-o', path.join(helperRoot, 'cindy-windows-atomic-rename.exe'),
     ], { timeout: 180_000, windowsHide: true, stdio: 'inherit' });
   }
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    execFileSync(process.execPath, [
+      path.join(desktop, 'native/posix-scope-launcher/build.mjs'), process.platform, process.arch,
+      path.join(resources, 'posix-scope-launcher', platformKey, 'cindy-posix-scope-launcher'),
+    ], { stdio: 'inherit' });
+  }
   const browserExecutable = chromium.executablePath();
   const browserRoot = process.platform === 'darwin'
     ? path.resolve(browserExecutable, '../../../..') : path.dirname(browserExecutable);

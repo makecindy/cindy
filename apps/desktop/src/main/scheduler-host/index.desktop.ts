@@ -10,6 +10,7 @@ import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import './pre-run-hook-windows.desktop.js';
+import { configurePreRunPosixLauncher } from './pre-run-hook.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
 
@@ -99,6 +100,11 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
   feishuIm: FeishuIM;
 }
+
+const posixScopeLauncher = app.isPackaged
+  ? path.join(process.resourcesPath, 'posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
+  : path.join(app.getAppPath(), 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher');
+configurePreRunPosixLauncher(process.platform === 'win32' ? undefined : posixScopeLauncher);
 
 const quietRunLog = createLogger('scheduler-host');
 const sleepAwareLog = createLogger('sleep-aware');
@@ -257,7 +263,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         assertOwner();
         return blocked;
       },
-      createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: app.isPackaged
+      createExecutor: options => new ResidentScriptExecutor({ ...options, posixScopeLauncher, windowsProcessJobAddon: app.isPackaged
         ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
         : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node') }),
       leaseStore,
@@ -277,6 +283,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     });
     residentSupervisor = supervisor;
     const scriptRunner = new ScriptScheduleRunner({
+      posixScopeLauncher,
       windowsProcessJobAddon: app.isPackaged
         ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
         : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),

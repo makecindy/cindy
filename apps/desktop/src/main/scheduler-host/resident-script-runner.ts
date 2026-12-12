@@ -33,6 +33,7 @@ export interface ResidentStartEvent {
 export interface ResidentExecutorOptions {
   schedule: ResidentExecutorSchedule;
   windowsProcessJobAddon?: string;
+  posixScopeLauncher?: string;
   runId: string;
   firedAt: number;
   heartbeatIntervalMs: number;
@@ -149,7 +150,7 @@ export class ResidentScriptExecutor {
     if (!command) throw new Error('常驻脚本缺少可执行命令');
     let owned: ReturnType<typeof spawnResidentProcess>;
     try {
-      owned = spawnResidentProcess(command, this.options.schedule.workingDir?.trim() || undefined, buildScriptEnv(), this.options.windowsProcessJobAddon);
+      owned = spawnResidentProcess(command, this.options.schedule.workingDir?.trim() || undefined, buildScriptEnv(), this.options.windowsProcessJobAddon, this.options.posixScopeLauncher);
     } catch (error) {
       queueMicrotask(() => this.handleExit(null, null, error instanceof Error ? error : new Error(String(error))));
       return;

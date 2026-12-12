@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'apps/desktop/native/windows-process-job/**'
+      - 'apps/desktop/native/posix-process-group/**'
+      - 'apps/desktop/native/posix-scope-launcher/**'
+      - 'apps/desktop/src/main/cindy-brain/nodeRuntimeWorkerProcess*'
       - 'apps/desktop/src/main/scheduler-host/**'
       - 'apps/desktop/src/main/utils/process-observation.ts'
       - 'apps/desktop/src/main/utils/__tests__/processObservation.test.ts'
@@ -94,8 +97,7 @@ jobs:
     timeout-minutes: 30
     env:
       XDT_SKIP_AGENT_BIN_INSTALL: '1'
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-      ELECTRON_OVERRIDE_DIST_PATH: '${{ github.workspace }}/.electron-stub-dist'
+      CINDY_POSIX_ELECTRON_INTEGRATION: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -115,11 +117,16 @@ jobs:
           pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Run public lifecycle regressions
-        # Include the scheduler test directory so new POSIX lifecycle fixtures
-        # are picked up without maintaining an exact filename list.
-        run: >-
-          pnpm --filter desktop exec vitest run --project standard --maxWorkers=1
-          src/main/utils/__tests__/processObservation.test.ts
-          src/main/scheduler-host/__tests__/
-          src/main/maker-host/__tests__/backgroundCommands
+      - name: Build POSIX process group addon and scope launcher
+        run: |
+          node apps/desktop/native/posix-process-group/build.mjs
+          node apps/desktop/native/posix-scope-launcher/build.mjs
+          python3 apps/desktop/native/posix-scope-launcher/test.py
+          pnpm --filter desktop exec tsx --test native/posix-scope-launcher/adapter.integration.test.mjs
+      - name: Run public lifecycle regressions with real Electron
+        run: |
+          if [ "$(uname -s)" = Linux ]; then
+            xvfb-run -a pnpm --filter desktop exec vitest run --project standard --maxWorkers=1 src/main/utils/__tests__/processObservation.test.ts src/main/scheduler-host/__tests__/ src/main/maker-host/__tests__/backgroundCommands
+          else
+            pnpm --filter desktop exec vitest run --project standard --maxWorkers=1 src/main/utils/__tests__/processObservation.test.ts src/main/scheduler-host/__tests__/ src/main/maker-host/__tests__/backgroundCommands
+          fi

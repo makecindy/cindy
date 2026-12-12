@@ -102,7 +102,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return {
         notifier,
         promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
-        scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
+        scriptRunner: new ScriptScheduleRunner({ ...deps, notifier, windowsProcessJobAddon: layout.windowsProcessJobAddon ?? undefined,
+          posixScopeLauncher: layout.posixScopeLauncher ?? undefined,
           broker: new SchedulerScriptCapabilityBroker({}, {
             findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
             isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,

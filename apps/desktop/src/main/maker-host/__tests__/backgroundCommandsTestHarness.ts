@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
@@ -35,11 +37,17 @@ export function buildService(
       return { clientId: 'c1' };
     });
   }
+  const launcher = process.platform === 'win32' ? undefined : path.join(logDir, 'posix-scope-launcher');
+  if (launcher) {
+    const source = fileURLToPath(new URL('../../../../native/posix-scope-launcher/launcher.c', import.meta.url));
+    execFileSync('cc', ['-std=c11', '-O2', source, '-o', launcher]);
+  }
   const deps: BackgroundCommandServiceDeps = {
     enqueueReport: capture,
     resolveLogDir: () => logDir,
     logger: noopLogger,
     startGraceMs: 60,
+    posixScopeLauncher: launcher,
     ...depsOverride,
   };
   return createBackgroundCommandService(deps);

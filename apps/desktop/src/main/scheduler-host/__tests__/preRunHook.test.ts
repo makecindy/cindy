@@ -50,6 +50,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 import {
   assertPreRunHookCommandSyntax,
   configurePreRunWindowsJobAddon,
+  configurePreRunPosixLauncher,
   executePreRunHook,
   findShellSyntaxError,
   formatPreRunHookFailure,
@@ -63,6 +64,7 @@ import { installSleepAware } from '../../sleepAware.js';
 import { SchedulerProcessScope } from '../proc-util';
 
 configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',

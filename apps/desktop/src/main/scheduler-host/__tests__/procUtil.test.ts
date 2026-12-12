@@ -64,7 +64,8 @@ describe('SchedulerProcessScope', () => {
       await vi.advanceTimersByTimeAsync(100);
       expect(scope.hasChildren).toBe(true);
       const shutdown = scope.shutdown(200);
-      expect(kill).toHaveBeenCalledWith(-123, 'SIGKILL');
+      expect(kill.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
       empty = true;
       await vi.advanceTimersByTimeAsync(100);
       await shutdown;

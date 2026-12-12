@@ -3,12 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { configurePreRunWindowsJobAddon, executePreRunHook } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon, executePreRunHook } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { installHookScript } from '../../../desktop/src/main/scheduler-host/hook-script-generator.js';
 import { createSchedulePreRunCommands } from '../../../desktop/src/main/maker-ipc/schedulePreRunCommandsCore.js';
 
 test('initializes hook testing and installation before creating a Host scheduler', async () => {
   configurePreRunWindowsJobAddon(undefined);
+  configurePreRunPosixLauncher(undefined);
   await import('./scheduler.js');
   const root = await mkdtemp(path.join(os.tmpdir(), 'host-hook-early-'));
   const keepAlive = setInterval(() => {}, 1000);

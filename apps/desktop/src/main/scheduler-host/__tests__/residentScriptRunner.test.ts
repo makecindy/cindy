@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResidentScriptExecutor, type ResidentExecutorOptions } from '../resident-script-runner.js';
 import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.js';
 import * as residentProcess from '../resident-process.js';
+import { posixScopeLauncher } from './posix-launcher-fixture';
 
 const fixture = `
 const readline = require('node:readline');
@@ -185,6 +186,7 @@ function executor(command: string, overrides: Partial<ResidentExecutorOptions> =
   const onReady = vi.fn();
   const onExit = vi.fn();
   const options: ResidentExecutorOptions = {
+    posixScopeLauncher,
     schedule: { id: 's1', name: '常驻夹具', scriptConfig: { command }, workingDir: null },
     runId: 'run-1',
     firedAt: Date.now(),
@@ -326,6 +328,7 @@ rl.on('line', line => {
 `;
     const command = await fixtureCommand(source);
     const instance = new ResidentScriptExecutor({
+      posixScopeLauncher,
       schedule: { id: 's1', name: '旧名字', scriptConfig: { command }, workingDir: null },
       runId: 'run-1',
       firedAt: Date.now(),

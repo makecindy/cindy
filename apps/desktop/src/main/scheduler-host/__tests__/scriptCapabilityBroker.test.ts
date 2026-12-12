@@ -20,11 +20,34 @@ import { ResidentStateStore } from '../resident-state-store';
 import { desktopScriptGhostResolverRuntime } from '../script-capability-ghosts.desktop';
 import { resolveScriptCapabilityStatuses } from '../script-capability-status';
 import { ScriptScheduleRunner } from '../script-runner';
+import { posixScopeLauncher } from './posix-launcher-fixture';
 
 const spawnMock = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: (...args: unknown[]) => spawnMock(...args),
+}));
+vi.mock('../posix-scoped-process.js', () => ({
+  spawnPosixScopedProcess: (options: { file: string; args: string[]; launcher: string }) => {
+    expect(options.file).toBe('/bin/sh');
+    expect(options.args).toEqual(['-c', 'read']);
+    expect(options.launcher).toBe(posixScopeLauncher);
+    const child = spawnMock();
+    let empty = false;
+    return { child, scopeEmpty: () => empty, terminate: (settled: (confirmed: boolean) => void) => {
+      empty = true;
+      settled(true);
+    } };
+  },
+}));
+vi.mock('../windows-background-process.js', () => ({
+  spawnWindowsJobProcess: (options: { shellCommand: string }) => {
+    expect(options.shellCommand).toBe('read');
+    const child = spawnMock();
+    let empty = false;
+    child.once('exit', () => { empty = true; });
+    return { child, scopeEmpty: () => empty, terminate: (settled: (confirmed: boolean) => void) => settled(empty) };
+  },
 }));
 const sendToSessionMock = vi.hoisted(() => vi.fn());
 const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
@@ -317,15 +340,16 @@ describe('SchedulerScriptCapabilityBroker', () => {
         id: 'read', method, params })}\n`));
       return child;
     });
-    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {} }, {
+    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {}, posixScopeLauncher }, {
       isManagedScheduledTarget: () => false, restoreScheduledTarget: vi.fn(),
     });
     const result = runner.fire(schedule({ scriptConfig: { command: 'read', capabilities: ['settings.read', 'usage.read'] } }), {
       runId: 'read-errors', firedAt: 1, signal: new AbortController().signal,
     });
-    const frame = await response;
+    const frame = await Promise.race([response, result.then(() => { throw new Error('script ended before response'); })]);
     child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: 'handled' })}\n`);
-    child.emit('close', 0);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
     await result;
     expect(frame).toMatchObject({ type: 'call_result', id: 'read', ok: false, error: { code } });
     expect(JSON.stringify(frame)).not.toContain('private');

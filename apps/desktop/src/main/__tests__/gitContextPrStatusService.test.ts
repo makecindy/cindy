@@ -14,7 +14,7 @@ import {
   type ScheduleRun,
   type ScheduleStorage,
 } from '@cindy/maker-scheduler';
-import { configurePreRunWindowsJobAddon, executePreRunHook } from '../scheduler-host/pre-run-hook';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon, executePreRunHook } from '../scheduler-host/pre-run-hook';
 
 import {
   DEFAULT_CLOSED_TTL_MS,
@@ -1527,6 +1527,7 @@ describe('PR follow watch', () => {
     await scheduler.start();
     try {
       configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+      configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
       const follow = await scheduler.create({
         name: 'Follow PR #85',
         kind: 'cron',

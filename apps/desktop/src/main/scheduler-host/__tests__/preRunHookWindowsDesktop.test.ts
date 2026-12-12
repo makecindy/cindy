@@ -1,12 +1,13 @@
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
-const { app, configure } = vi.hoisted(() => ({
+const { app, configure, configurePosix } = vi.hoisted(() => ({
   app: { isPackaged: false, getAppPath: vi.fn() },
   configure: vi.fn(),
+  configurePosix: vi.fn(),
 }));
 vi.mock('electron', () => ({ app }));
-vi.mock('../pre-run-hook.js', () => ({ configurePreRunWindowsJobAddon: configure }));
+vi.mock('../pre-run-hook.js', () => ({ configurePreRunWindowsJobAddon: configure, configurePreRunPosixLauncher: configurePosix }));
 
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const resourcesPath = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
@@ -23,10 +24,11 @@ it('does not resolve Windows addon paths on Linux', async () => {
   vi.resetModules();
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
   app.isPackaged = true;
-  Reflect.deleteProperty(process, 'resourcesPath');
+  Object.defineProperty(process, 'resourcesPath', { value: '/resources', configurable: true });
   await import('../pre-run-hook-windows.desktop');
   expect(app.getAppPath).not.toHaveBeenCalled();
   expect(configure).not.toHaveBeenCalled();
+  expect(configurePosix).toHaveBeenCalledWith(path.join('/resources', 'posix-scope-launcher', `linux-${process.arch}`, 'cindy-posix-scope-launcher'));
 });
 
 it.each([false, true])('configures the Windows addon path (packaged=%s)', async (packaged) => {

@@ -21,7 +21,7 @@ import { ResidentScriptExecutor } from '../../../desktop/src/main/scheduler-host
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { DrizzleResidentLeaseStore } from '../../../desktop/src/main/scheduler-host/resident-lease-store.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
-import { assertPreRunHookCommandSyntax, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import { assertPreRunHookCommandSyntax, configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
@@ -154,6 +154,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
 }
 
 configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
+configurePreRunPosixLauncher(hostRuntimeLayout().posixScopeLauncher ?? undefined);
 
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
@@ -324,6 +325,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const scriptRunner = new ScriptScheduleRunner({
         ...deps, broker, residentSupervisor: { deliver: (schedule, ctx) => residentSupervisor!.deliver(schedule, ctx) }, notifier, hookEnv: buildHostScheduleHookEnv,
         windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+        posixScopeLauncher: hostRuntimeLayout().posixScopeLauncher ?? undefined,
       }, { isManagedScheduledTarget, restoreScheduledTarget });
       createResidentSupervisor = () => new ResidentSupervisor({
         async admitGeneration(schedule, signal) {
@@ -350,7 +352,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           signal.throwIfAborted();
           return blocked;
         },
-        createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined }),
+        createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+          posixScopeLauncher: hostRuntimeLayout().posixScopeLauncher ?? undefined }),
         leaseStore,
         logger: deps.logger,
         isPassive: () => stopping || !!ports.profileHold(),

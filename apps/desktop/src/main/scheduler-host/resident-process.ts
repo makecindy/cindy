@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnPosixScopedProcess } from './posix-scoped-process.js';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
@@ -20,33 +20,10 @@ interface ResidentProcess {
   terminate(settled: (confirmed: boolean) => void): void;
 }
 
-export function spawnResidentProcess(command: string, cwd: string | undefined, env: NodeJS.ProcessEnv, addon?: string): ResidentProcess {
+export function spawnResidentProcess(command: string, cwd: string | undefined, env: NodeJS.ProcessEnv, addon?: string, posixScopeLauncher?: string): ResidentProcess {
   if (process.platform !== 'win32') {
-    const child = spawn(command, { cwd, env, stdio: 'pipe', windowsHide: true, detached: true, shell: true });
-    let empty = false;
-    return {
-      child,
-      terminate(settled) {
-        if (empty) { settled(true); return; }
-        if (child.pid === undefined) { settled(false); return; }
-        const complete = (error: unknown) => {
-          empty = (error as NodeJS.ErrnoException).code === 'ESRCH';
-          settled(empty);
-        };
-        const group = -child.pid;
-        try { process.kill(group, 'SIGKILL'); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
-        }
-        const deadline = Date.now() + 2_000;
-        const poll = () => {
-          try { process.kill(group, 0); } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
-          }
-          setTimeout(poll, Date.now() < deadline ? 50 : 1_000);
-        };
-        poll();
-      },
-    };
+    if (!posixScopeLauncher?.trim()) throw new Error('POSIX scope launcher path is required');
+    return spawnPosixScopedProcess({ file: '/bin/sh', args: ['-c', command], cwd, env, launcher: posixScopeLauncher });
   }
   const requireNative = createRequire(resolve('package.json'));
   const { ProcessJob } = requireNative(addon ?? resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node')) as {

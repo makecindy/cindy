@@ -202,10 +202,14 @@ function createProcessOwner(child: ObservedProcess, options: SchedulerOwnerOptio
         };
         if (scopeEmpty && process.platform !== 'win32') {
           try { if (scopeEmpty()) { done(true); return; } } catch {}
-          killProcessTree(child.pid, child as ChildProcess, confirmScope, options);
+          killDirectChild(child as ChildProcess);
+          confirmScope();
+        } else if (process.platform !== 'win32') {
+          killDirectChild(child as ChildProcess);
+          done(false);
         } else {
-          killProcessTree(child.pid, child as ChildProcess, delivered => done(process.platform === 'win32' && delivered), options);
-          if (process.platform === 'win32' && options.requireWindowsIdentityBoundTermination) done(false);
+          killProcessTree(child.pid, child as ChildProcess, delivered => done(delivered), options);
+          if (options.requireWindowsIdentityBoundTermination) done(false);
         }
       });
       try { terminate(finish); } catch { finish(false); }

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "typecheck": "node ../../scripts/run-ts7-typecheck.mjs --mem-limit-mb 8192 --label host -- --noEmit -p tsconfig.json",
+    "prestart": "node ../desktop/native/posix-scope-launcher/build.mjs",
     "start": "node --import tsx --import ./src/loaders/register-raw.mjs src/main.ts",
     "test": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test \"src/**/*.test.mjs\" \"src/**/*.test.ts\"",
     "test:shard": "node --import tsx scripts/test-regressions.ts --test-shard",

@@ -8,6 +8,68 @@ function fakeChild(pid?: number) {
 }
 
 describe('ownChildProcess', () => {
+  it('retains a failed spawn until the scope is observed empty', async () => {
+    const child = fakeChild();
+    let empty = false;
+    const onError = vi.fn();
+    const onExit = vi.fn();
+    const owner = ownChildProcess(child as unknown as ChildProcess, {
+      scopeEmpty: () => empty, terminate: settled => settled(true), onError, onExit,
+    });
+    const error = new Error('launcher failed');
+    child.emit('error', error);
+    expect(await owner.physicalCompletion).toEqual({ kind: 'spawn-failure', error });
+    expect(await owner.completion).toEqual({ kind: 'error', code: null, spawnError: error.message });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(error, true);
+    expect(await owner.terminate(100)).toBe(false);
+    expect(owner.treeConfirmed).toBe(false);
+    expect(await owner.waitForRelease(0)).toBeUndefined();
+    child.emit('exit', 1, null);
+    expect(onExit).toHaveBeenCalledExactlyOnceWith({ code: 1, signal: null });
+    expect(await owner.completion).toEqual({ kind: 'error', code: null, spawnError: error.message });
+    empty = true;
+    owner.checkScopeRelease();
+    expect(await owner.ownershipReleased).toBe(true);
+    expect(owner.treeConfirmed).toBe(true);
+    child.emit('close', 1, null);
+  });
+
+  it('deduplicates failed-spawn termination across budgets and releases on confirmed callback', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild();
+      let callback!: (confirmed: boolean) => void;
+      const terminate = vi.fn((settled: (confirmed: boolean) => void) => { callback = settled; });
+      const owner = ownChildProcess(child as unknown as ChildProcess, { terminate, requireTreeConfirmation: true });
+      child.emit('error', new Error('launcher failed'));
+      const first = owner.terminate(50);
+      const second = owner.terminate(100);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await first).toBe(false);
+      expect(owner.treeConfirmed).toBe(false);
+      expect(terminate).toHaveBeenCalledOnce();
+      callback(true);
+      expect(await second).toBe(true);
+      expect(await owner.ownershipReleased).toBe(true);
+      expect(owner.treeConfirmed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      child.emit('close', 1, null);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('immediately releases an unscoped failed spawn', async () => {
+    const child = fakeChild();
+    const terminate = vi.fn();
+    const owner = ownChildProcess(child as unknown as ChildProcess, { terminate });
+    child.emit('error', new Error('spawn failed'));
+    expect(await owner.completion).toEqual({ kind: 'error', code: null, spawnError: 'spawn failed' });
+    expect(await owner.ownershipReleased).toBe(true);
+    expect(owner.treeConfirmed).toBe(true);
+    expect(await owner.terminate(100)).toBe(true);
+    expect(terminate).not.toHaveBeenCalled();
+    child.emit('close', 1, null);
+  });
+
   it('requires scope evidence even after root exit and successful termination request', async () => {
     const child = fakeChild(123);
     let empty = false;

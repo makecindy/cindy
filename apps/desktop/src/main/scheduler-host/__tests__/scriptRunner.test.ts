@@ -10,6 +10,7 @@ import { workingDirectoryRecovery } from '../../maker-ipc/workingDirectoryRecove
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 
 const spawnMock = vi.fn();
+const posixTerminate = vi.fn();
 const executePreRunHookMock = vi.hoisted(() => vi.fn());
 const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
 const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
@@ -40,6 +41,25 @@ vi.mock('node:child_process', async (importOriginal) => {
     spawn: (...args: unknown[]) => spawnMock(...args),
   };
 });
+
+vi.mock('../posix-scoped-process.js', () => ({
+  spawnPosixScopedProcess: (options: { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; launcher: string }) => {
+    expect(options.file).toBe('/bin/sh');
+    expect(options.args[0]).toBe('-c');
+    expect(options.launcher).toBe(posixScopeLauncher);
+    const child = spawnMock(options.args[1], { shell: true, cwd: options.cwd, windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'], env: options.env, detached: true });
+    let empty = false;
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    return { child, scopeEmpty: () => empty, terminate: (settled: (confirmed: boolean) => void) => {
+      posixTerminate();
+      if (!exited) child.kill('SIGKILL');
+      empty = true;
+      settled(true);
+    } };
+  },
+}));
 
 vi.mock('../windows-background-process.js', () => ({
   spawnWindowsJobProcess: (options: { shellCommand: string; cwd: string; env: NodeJS.ProcessEnv }) => {
@@ -78,7 +98,14 @@ vi.mock('../../localDb/schema', () => ({
 }));
 
 
-import { ScriptScheduleRunner, buildScriptEnv } from '../script-runner.desktop';
+import { ScriptScheduleRunner as DesktopScriptScheduleRunner, buildScriptEnv, type ScriptScheduleRunnerDeps } from '../script-runner.desktop';
+import { posixScopeLauncher } from './posix-launcher-fixture';
+
+class ScriptScheduleRunner extends DesktopScriptScheduleRunner {
+  constructor(deps: ScriptScheduleRunnerDeps) {
+    super({ ...deps, posixScopeLauncher });
+  }
+}
 import { ScheduleNotifier } from '../notifier';
 
 function childProcess() {
@@ -127,6 +154,7 @@ describe('ScriptScheduleRunner', () => {
   beforeEach(() => {
     configureUserDataDir(path.join(os.tmpdir(), 'cindy-script-runner-test'));
     spawnMock.mockReset();
+    posixTerminate.mockReset();
     executePreRunHookMock.mockReset();
     restoreArchivedSessionForSend.mockReset();
     getSessionRowSnapshotStrict.mockReset();
@@ -861,8 +889,8 @@ describe('ScriptScheduleRunner', () => {
 
     controller.abort();
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    if (process.platform === 'win32') expect(child.kill).not.toHaveBeenCalled();
-    else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(child.kill).not.toHaveBeenCalled();
+    if (process.platform !== 'win32') expect(posixTerminate).toHaveBeenCalledTimes(1);
 
     resolveCall({ ok: true });
   });
@@ -898,8 +926,8 @@ describe('ScriptScheduleRunner', () => {
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
-    if (process.platform === 'win32') expect(child.kill).not.toHaveBeenCalled();
-    else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(child.kill).not.toHaveBeenCalled();
+    if (process.platform !== 'win32') expect(posixTerminate).toHaveBeenCalledTimes(1);
 
     resolveCall({ ok: true });
   });
@@ -961,6 +989,7 @@ describe('ScriptScheduleRunner', () => {
       expect(child.stdout.destroyed).toBe(true);
       expect(child.stderr.destroyed).toBe(true);
       expect(child.kill).not.toHaveBeenCalled();
+      if (process.platform !== 'win32') expect(posixTerminate).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

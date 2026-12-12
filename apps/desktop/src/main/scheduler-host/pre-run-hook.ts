@@ -4,6 +4,7 @@ import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen, type SchedulerProcessHandle } from './proc-util';
 import { spawnWindowsJobProcess } from './windows-background-process.js';
+import { spawnPosixScopedProcess } from './posix-scoped-process.js';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
@@ -11,6 +12,13 @@ import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
 import { createSleepTimeoutGate } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
+
+let posixLauncher: string | undefined;
+export function configurePreRunPosixLauncher(launcher: string | undefined): void { posixLauncher = launcher; }
+function requirePosixLauncher(): string {
+  if (!posixLauncher || !path.isAbsolute(posixLauncher)) throw new Error('POSIX hook process launcher is not configured');
+  return posixLauncher;
+}
 
 let windowsJobAddon: string | undefined;
 export function configurePreRunWindowsJobAddon(addon: string | undefined): void { windowsJobAddon = addon; }
@@ -22,8 +30,7 @@ function requireWindowsJobAddon(): string {
 let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> | SchedulerProcessHandle => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
   if (process.platform === 'win32') return spawnWindowsJobProcess({ file: process.execPath, args: [script], cwd, env: env ?? process.env, addon: requireWindowsJobAddon() });
-  return spawn(process.execPath, [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-    env, windowsHide: true, detached: true });
+  return spawnPosixScopedProcess({ file: process.execPath, args: [script], cwd, env, launcher: requirePosixLauncher() });
 };
 export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript): void {
   spawnNodeScript = spawner;
@@ -563,14 +570,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript), effectiveCwd, nodeScriptEnv)
           : process.platform === 'win32'
             ? spawnWindowsJobProcess({ file: process.env.ComSpec || process.env.COMSPEC || path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe'), shellCommand: resolved, cwd: effectiveCwd, env: resolvedEnv.env, addon: requireWindowsJobAddon() })
-            : spawn(resolved, {
-              shell: true,
-              cwd: effectiveCwd,
-              windowsHide: true,
-              stdio: ['pipe', 'pipe', 'pipe'],
-              env: resolvedEnv.env,
-              detached: true,
-            });
+            : spawnPosixScopedProcess({ file: POSIX_SHELL, args: ['-c', resolved], cwd: effectiveCwd,
+              env: resolvedEnv.env, launcher: requirePosixLauncher() });
       } catch (err) {
         spawnErrorPending = true;
         void formatSpawnCwdError(err, effectiveCwd, {

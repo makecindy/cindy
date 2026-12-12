@@ -7,7 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { FireContext, Schedule, ScriptCapability } from '@cindy/maker-scheduler';
 
-import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../script-runner.desktop';
+import { ScriptScheduleRunner as DesktopScriptScheduleRunner, type ScriptCapabilityBroker, type ScriptScheduleRunnerDeps } from '../script-runner.desktop';
+import { posixScopeLauncher } from './posix-launcher-fixture';
+import { SchedulerProcessScope } from '../proc-util';
+
+class ScriptScheduleRunner extends DesktopScriptScheduleRunner {
+  constructor(deps: ScriptScheduleRunnerDeps) {
+    super({ ...deps, posixScopeLauncher });
+  }
+}
 
 const PYTHON_CLIENT_DIR = fileURLToPath(new URL('../python-client/', import.meta.url));
 
@@ -126,6 +134,29 @@ async function disposeChild(child: ChildProcess): Promise<void> {
     });
   });
 }
+
+describe.skipIf(!PYTHON || process.platform === 'win32')('POSIX one-shot scope lifecycle', () => {
+  it('cleans the scope after a successful root exit with an inherited-output descendant', async () => {
+    const marker = path.join(tmp, 'posix-normal-exit-descendant.pid');
+    const script = path.join(tmp, 'posix-normal-exit.py');
+    const descendant = `import os,time; open(${JSON.stringify(marker)},'w').write(str(os.getpid())); time.sleep(30)`;
+    writeFileSync(script, `import json,os,subprocess,sys,time\nsubprocess.Popen([sys.executable,'-c',${JSON.stringify(descendant)}],stdin=subprocess.DEVNULL,stdout=sys.stdout,stderr=sys.stderr)\nwhile not os.path.exists(${JSON.stringify(marker)}): time.sleep(.01)\nprint(json.dumps({'protocol':'cindy-script/1','type':'complete','resultText':'done'}),flush=True)\n`);
+    const runner = new ScriptScheduleRunner({ broker: stubBroker(), logger: {} });
+    const scope = new SchedulerProcessScope();
+    let pid = 0;
+    try {
+      const result = await scope.run(() => runner.fire(schedule(`"${PYTHON!.executable}" "${script}"`),
+        { runId: 'normal-exit', firedAt: 1, signal: new AbortController().signal }));
+      expect(result.resultText).toBe('done');
+      pid = Number(readFileSync(marker, 'utf8'));
+      await waitFor(() => !scope.hasChildren, 5_000);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(await scope.shutdown(5_000)).toBe(true);
+    } finally {
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
+  }, 15_000);
+});
 
 describe.skipIf(!PYTHON || process.platform !== 'win32')('Windows one-shot job lifecycle', () => {
   it.each([

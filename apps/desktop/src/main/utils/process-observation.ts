@@ -128,13 +128,15 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
   let attempt: ReturnType<typeof completionSignal<boolean>> | undefined;
   let confirmed = false;
   let streamsCleaned = false;
+  const needsTreeConfirmation = !!(options.requireTreeConfirmation || options.scopeEmpty);
+  const unscopedSpawnFailure = () => observation.spawnFailed && !needsTreeConfirmation;
   const checkRelease = () => {
-    if (observation.spawnFailed || (observation.exit && (!(options.requireTreeConfirmation || options.scopeEmpty) || confirmed))) {
+    if ((observation.spawnFailed || observation.exit) && (!needsTreeConfirmation || confirmed)) {
       released.settle(true);
     }
   };
   const confirmTree = () => {
-    if (options.scopeEmpty && !observation.spawnFailed) {
+    if (options.scopeEmpty) {
       try { if (!options.scopeEmpty()) return false; } catch { return false; }
     }
     confirmed = true;
@@ -144,12 +146,12 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
     return true;
   };
   const checkScopeRelease = () => {
-    if (options.scopeEmpty && observation.exit && !confirmed) confirmTree();
+    if (options.scopeEmpty && (observation.exit || observation.spawnFailed) && !confirmed) confirmTree();
     checkRelease();
   };
   void observation.physicalCompletion.then(checkScopeRelease);
   const terminate = (budgetMs: number): Promise<boolean> => {
-    if (confirmed || observation.spawnFailed) return Promise.resolve(true);
+    if (confirmed || unscopedSpawnFailure()) return Promise.resolve(true);
     if (!attempt) {
       const current = completionSignal<boolean>();
       attempt = current;
@@ -175,7 +177,7 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
     get exit() { return observation.exit; },
     get close() { return observation.close; },
     get spawnFailed() { return observation.spawnFailed; },
-    get treeConfirmed() { return confirmed || observation.spawnFailed; },
+    get treeConfirmed() { return confirmed || unscopedSpawnFailure(); },
     ownershipReleased: released.promise,
     waitForRelease: released.wait,
     confirmTree,
