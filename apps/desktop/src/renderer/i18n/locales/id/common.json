@@ -4911,7 +4911,8 @@
             "defaultBadge": "Default",
             "sliderAria": "Sesuaikan ambang pemadatan otomatis",
             "restoreAria": "Pulihkan rasio pemadatan otomatis default",
-            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan."
+            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "inheritedBadge": "Mengikuti global ({{pct}}%)"
           },
           "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat.",
           "contextLimitRoute": "Sekarang {{tokens}} token",
@@ -5455,6 +5456,14 @@
         "custom": "Lanjutkan dengan pengaturan kustom. Kamu bisa mengambil daftar model atau menambahkannya secara manual.",
         "configure": "Konfigurasikan penyedia",
         "keepCustom": "Lanjutkan dengan pengaturan kustom"
+      },
+      "globalCompaction": {
+        "title": "Pemadatan otomatis global",
+        "hint": "Model tanpa rasio pemadatan sendiri mengikuti nilai ini. Model individual dapat menggantinya di pengaturan lanjutan; berlaku pada eksekusi berikutnya.",
+        "sliderAria": "Sesuaikan ambang pemadatan otomatis global",
+        "restoreAria": "Kembalikan rasio pemadatan otomatis global ke bawaan",
+        "saveFailed": "Tidak dapat menyimpan rasio pemadatan otomatis global",
+        "defaultBadge": "Default"
       }
     },
     "experimental": {
@@ -20063,7 +20072,11 @@
       "breakdownCategoryUnattributed": "Belum teratribusi",
       "breakdownJumpHint": "Lompat ke pesan terkait dalam percakapan",
       "breakdownTruncatedBadge": "Terpotong",
-      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi."
+      "breakdownTruncatedNote": "Sebagian output alat dipotong saat disimpan sehingga hanya diestimasi sebagian; selisih runtime lainnya masuk ke Belum teratribusi.",      "compactionSource": {
+        "custom": "Konteks dipadatkan otomatis pada penggunaan {{pct}}% (disesuaikan untuk model ini).",
+        "global": "Konteks dipadatkan otomatis pada penggunaan {{pct}}% (mengikuti pengaturan global).",
+        "default": "Konteks dipadatkan otomatis pada penggunaan {{pct}}% (nilai bawaan)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "Jendela konteks tugas",

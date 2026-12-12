@@ -50,6 +50,7 @@ import type {
 } from '../../shared/modelPriceOverride.js';
 import type { MoneyCurrency } from '../../shared/regionalMoney.js';
 import {
+  MAX_GLOBAL_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
 } from '../../shared/modelContextLimit.js';
@@ -257,6 +258,8 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
   readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
   writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
+  readGlobalModelCompaction?(): { pct: number; source: 'global' | 'default' };
+  writeGlobalModelCompaction?(pct: number | null): Promise<void>;
 }
 
 export interface ModelContextLimitView {
@@ -1466,6 +1469,42 @@ export function registerProviderHandlers(
   registry.handle(MAKER_INVOKE.MODEL_COMPACTION_SET, async (event, input: unknown, pctInput: unknown, ownerInput: unknown) => {
     assertTrustedProviderMutationSender(event);
     return modelSettingsSetCompaction(input, pctInput, ownerInput);
+  });
+
+  const readGlobalModelCompactionView = (): { pct: number; source: 'global' | 'default' } => {
+    if (!deps.readGlobalModelCompaction) throwIpcError('INTERNAL', 'global model compaction settings unavailable');
+    return deps.readGlobalModelCompaction();
+  };
+  registry.handle(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET, async (event) => {
+    assertTrustedProviderMutationSender(event);
+    return readGlobalModelCompactionView();
+  });
+  const modelSettingsSetGlobalCompaction = async (pctInput: unknown, ownerInput: unknown) => {
+    assertContextOwner(ownerInput);
+    if (
+      pctInput !== null &&
+      (typeof pctInput !== 'number' ||
+        !Number.isInteger(pctInput) ||
+        pctInput < MIN_MODEL_COMPACTION_PCT ||
+        pctInput > MAX_GLOBAL_COMPACTION_PCT)
+    ) {
+      throwIpcError(
+        'INVALID_PARAMS',
+        `global compaction percentage must be ${MIN_MODEL_COMPACTION_PCT}–${MAX_GLOBAL_COMPACTION_PCT} or null`,
+      );
+    }
+    if (!deps.writeGlobalModelCompaction) throwIpcError('INTERNAL', 'global model compaction settings unavailable');
+    const ownerAtIngress = captureProviderOwnerSession();
+    return enqueuePriceMutation(async () => {
+      assertProviderMutationOwner(ownerAtIngress, 'active account changed before setting global compaction');
+      await deps.writeGlobalModelCompaction!(pctInput as number | null);
+      assertProviderMutationOwner(ownerAtIngress, 'active account changed after setting global compaction');
+      deps.broadcastChanged();
+    });
+  };
+  registry.handle(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, async (event, pctInput: unknown, ownerInput: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    return modelSettingsSetGlobalCompaction(pctInput, ownerInput);
   });
 
   const modelSettingsSetContext = async (targetInput: unknown, limitInput: unknown, ownerInput: unknown) => {

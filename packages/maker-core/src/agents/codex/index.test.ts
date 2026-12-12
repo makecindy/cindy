@@ -36800,6 +36800,23 @@ describe('CodexAgent custom provider context window override', () => {
     await handle.close();
   });
 
+  it('rebuilds when the resolved compaction percentage drifts from the thread build', async () => {
+    let compactionPct: number | null = 90;
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadContextWindow: () => 272_000,
+      resolveModelCompactionPct: () => compactionPct,
+    }));
+    installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'compaction-drift-rebuild', model: 'gpt-6.2-sol',
+      providerId: 'openai', workingDir: '/repo',
+    });
+    expect(await handle.requiresModelSwitchRebuild?.('gpt-6.2-sol', { providerId: 'openai' })).toBe(false);
+    compactionPct = 60;
+    expect(await handle.requiresModelSwitchRebuild?.('gpt-6.2-sol', { providerId: 'openai' })).toBe(true);
+    await handle.close();
+  });
+
   it('keeps the shared host when async catalog preflight rejects an unknown custom slug', async () => {
     const agent = new CodexAgent(createDeps({}, {
       resolveCodexThreadContextWindow: async () => null,

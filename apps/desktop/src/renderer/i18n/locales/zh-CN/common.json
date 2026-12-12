@@ -4864,7 +4864,8 @@
             "timing": "用于此来源下该模型的所有可用引擎。后续运行生效，不中断正在生成的内容。",
             "defaultBadge": "默认",
             "sliderAria": "调整自动压缩触发阈值",
-            "restoreAria": "恢复自动压缩比例的默认设置"
+            "restoreAria": "恢复自动压缩比例的默认设置",
+            "inheritedBadge": "继承全局 {{pct}}%"
           },
           "antigravityHydrogenDescription": "为日常编程和快速执行而设计。",
           "contextLimitRoute": "当前 {{tokens}} tokens",
@@ -5407,6 +5408,14 @@
         "custom": "继续自定义配置，可获取模型列表或手动添加。",
         "configure": "前往配置",
         "keepCustom": "继续自定义"
+      },
+      "globalCompaction": {
+        "title": "全局自动压缩",
+        "hint": "未单独设置压缩比例的模型都按此比例压缩。单个模型可在其高级设置里覆盖；后续运行生效。",
+        "sliderAria": "调整全局自动压缩触发阈值",
+        "restoreAria": "恢复全局自动压缩比例的默认设置",
+        "saveFailed": "未能保存全局自动压缩比例",
+        "defaultBadge": "默认"
       }
     },
     "experimental": {
@@ -19970,7 +19979,11 @@
       "breakdownCategoryUnattributed": "未归因",
       "breakdownTruncatedBadge": "已截断",
       "breakdownTruncatedNote": "部分工具输出在落库时已截断，仅按已保存片段估算；未计入部分归入「未归因」。",
-      "breakdownJumpHint": "定位到对话中的对应消息"
+      "breakdownJumpHint": "定位到对话中的对应消息",      "compactionSource": {
+        "custom": "上下文占用达到 {{pct}}% 时自动压缩（此模型自定义）。",
+        "global": "上下文占用达到 {{pct}}% 时自动压缩（跟随全局设置）。",
+        "default": "上下文占用达到 {{pct}}% 时自动压缩（内置默认）。"
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "任务上下文窗口",

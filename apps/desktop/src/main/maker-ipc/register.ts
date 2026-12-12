@@ -1698,11 +1698,13 @@ import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../share
 import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descriptors.js';
 import {
   isModelContextLimitCustomized,
+  readGlobalModelCompactionPolicy,
   readModelContextLimit,
   readModelContextLimits,
-  readModelCompactionPct,
+  readModelCompactionPolicy,
   stageProviderModelCompactionClear,
   resolveModelCompactionPct,
+  writeGlobalModelCompactionWithRefresh,
   writeModelCompactionWithRefresh,
   writeModelContextLimitsWithRefresh,
 } from '../maker-host/model-context-limit-store.js';
@@ -9357,9 +9359,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readModelCompaction: (target) => {
       const provider = getActiveCatalog().providers.find((entry) => entry.id === target.providerId);
       const identity = provider ? modelCompactionTarget(provider, target.agent, target.modelId) : target;
-      const pct = readModelCompactionPct(identity.providerId, identity.modelId);
-      return { pct: pct ?? DEFAULT_MODEL_COMPACTION_PCT, isCustomized: pct !== null };
+      return readModelCompactionPolicy(identity);
     },
+    readGlobalModelCompaction: () => readGlobalModelCompactionPolicy(),
+    writeGlobalModelCompaction: (pct) => writeGlobalModelCompactionWithRefresh(
+      pct, () => refreshContextSettings(), () => refreshContextSettings(),
+    ),
     writeModelCompaction: (targets, pct) => {
       const catalog = getActiveCatalog();
       const identities = targets.map((target) => {

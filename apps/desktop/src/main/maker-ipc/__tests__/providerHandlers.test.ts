@@ -5709,6 +5709,43 @@ describe('model context limit IPC', () => {
     expect(writeModelCompaction).toHaveBeenCalledTimes(3);
   });
 
+  it('reads and saves the global compaction pct with owner, range and wiring validation', async () => {
+    const harness = new IpcHarness();
+    const writeGlobalModelCompaction = vi.fn(async () => {});
+    const broadcastChanged = vi.fn(() => {});
+    let stored: { pct: number; source: 'global' | 'default' } = { pct: 90, source: 'default' };
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+      broadcastChanged,
+      readGlobalModelCompaction: () => stored,
+      writeGlobalModelCompaction: writeGlobalModelCompaction,
+    }));
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET))
+      .resolves.toEqual({ pct: 90, source: 'default' });
+    stored = { pct: 80, source: 'global' };
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 80, stamp))
+      .resolves.toBeUndefined();
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET))
+      .resolves.toEqual({ pct: 80, source: 'global' });
+    expect(writeGlobalModelCompaction).toHaveBeenCalledExactlyOnceWith(80);
+    expect(broadcastChanged).toHaveBeenCalledExactlyOnceWith();
+    await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, null, stamp);
+    await harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 90, stamp);
+    expect(writeGlobalModelCompaction).toHaveBeenNthCalledWith(2, null);
+    expect(writeGlobalModelCompaction).toHaveBeenNthCalledWith(3, 90);
+    expect(writeGlobalModelCompaction).toHaveBeenCalledTimes(3);
+    for (const invalid of [49, 91, 95, 80.5, '80', NaN]) {
+      await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, invalid, stamp)).rejects.toThrow();
+    }
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, { ...stamp, ownerGeneration: 0 })).rejects.toThrow();
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, null)).rejects.toThrow();
+    expect(writeGlobalModelCompaction).toHaveBeenCalledTimes(3);
+    const bare = new IpcHarness();
+    registerProviderHandlers(bare, makeDeps({}));
+    await expect(bare.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_GET)).rejects.toThrow('INTERNAL');
+    await expect(bare.invoke(MAKER_INVOKE.MODEL_COMPACTION_GLOBAL_SET, 70, stamp)).rejects.toThrow('INTERNAL');
+  });
+
   it('returns native facts separately from model preferences without writing or launching a task', async () => {
     const harness = new IpcHarness();
     const native = { contextWindow: 272_000, usableContextWindow: 258_400, autoCompactTokenLimit: 244_800,

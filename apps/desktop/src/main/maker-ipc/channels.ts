@@ -106,6 +106,8 @@ export const MAKER_INVOKE = {
   MODEL_IMAGE_INPUT_GET: 'maker:model-image-input:get',
   MODEL_IMAGE_INPUT_SET: 'maker:model-image-input:set',
   MODEL_COMPACTION_SET: 'maker:model-compaction:set',
+  MODEL_COMPACTION_GLOBAL_GET: 'maker:model-compaction:global:get',
+  MODEL_COMPACTION_GLOBAL_SET: 'maker:model-compaction:global:set',
   MODEL_CONTEXT_LIMIT_SET: 'maker:model-context-limit:set',
   MODEL_CONTEXT_LIMIT_RESET: 'maker:model-context-limit:reset',
   SET_EXTRA_DIRS: 'maker:set-extra-dirs',

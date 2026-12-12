@@ -5000,7 +5000,8 @@
             "timing": "Se aplica a todos los motores disponibles para este modelo y origen en ejecuciones posteriores, sin interrumpir una respuesta.",
             "defaultBadge": "Predeterminado",
             "sliderAria": "Ajustar el umbral de compactación automática",
-            "restoreAria": "Restaurar la proporción de compactación automática predeterminada"
+            "restoreAria": "Restaurar la proporción de compactación automática predeterminada",
+            "inheritedBadge": "Hereda global ({{pct}}%)"
           },
           "antigravityHydrogenDescription": "Diseñado para la programación diaria y la ejecución rápida.",
           "contextLimitRoute": "{{tokens}} tokens actuales",
@@ -5546,6 +5547,14 @@
         "custom": "Continúe con la configuración personalizada. Puede buscar modelos o agregarlos manualmente.",
         "configure": "Configurar proveedor",
         "keepCustom": "Continuar con la configuración personalizada"
+      },
+      "globalCompaction": {
+        "title": "Compactación automática global",
+        "hint": "Los modelos sin relación de compactación propia siguen este valor. Cada modelo puede anularlo en su configuración avanzada; se aplica en ejecuciones posteriores.",
+        "sliderAria": "Ajustar el umbral global de compactación automática",
+        "restoreAria": "Restaurar la relación global de compactación automática por defecto",
+        "saveFailed": "No se pudo guardar la relación global de compactación automática",
+        "defaultBadge": "Predeterminado"
       }
     },
     "experimental": {
@@ -20295,7 +20304,11 @@
       "breakdownCategoryUnattributed": "No atribuido",
       "breakdownTruncatedBadge": "Truncado",
       "breakdownTruncatedNote": "Algunas salidas de herramientas guardadas se truncaron y se estiman parcialmente; el uso restante en ejecución se muestra en No atribuido.",
-      "breakdownJumpHint": "Ir al mensaje en el chat"
+      "breakdownJumpHint": "Ir al mensaje en el chat",      "compactionSource": {
+        "custom": "El contexto se compacta automáticamente al {{pct}} % de uso (personalizado para este modelo).",
+        "global": "El contexto se compacta automáticamente al {{pct}} % de uso (sigue la configuración global).",
+        "default": "El contexto se compacta automáticamente al {{pct}} % de uso (valor predeterminado integrado)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "Ventana de contexto de la tarea",

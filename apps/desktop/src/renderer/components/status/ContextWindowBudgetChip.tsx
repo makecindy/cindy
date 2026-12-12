@@ -18,6 +18,7 @@ import {
 
 import { cn } from '@/lib/utils';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
+import { useModelCompactionSource } from '@/hooks/useModelCompactionSource';
 import { extractIpcError } from '@/utils/ipcError';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
@@ -196,6 +197,7 @@ export function ContextWindowBudgetChip({
     : (typeof modelLimitView.limit === 'number' && modelLimitView.limit > 0
       ? modelLimitView.limit
       : null);
+  const compactionSource = useModelCompactionSource(modelLimitView.compaction, !deviceId);
 
   const budgetScopeKey = `${deviceId ?? 'local'}|${sessionId}`;
   const [optimisticBudget, setOptimisticBudget] = useState<
@@ -410,6 +412,17 @@ export function ContextWindowBudgetChip({
             {details}
           </div>
         )}
+        {(() => {
+          const compaction = modelLimitView.compaction;
+          if (!compaction || compactionSource === null) return null;
+          return (
+            <div className="mt-4 border-t border-[var(--border-default)] pt-3" data-context-compaction-source>
+              <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                {t(`ccAgent.contextRingPanel.compactionSource.${compactionSource}`, { pct: compaction.pct })}
+              </p>
+            </div>
+          );
+        })()}
         {onCompact && (
           <div className="mt-4 border-t border-[var(--border-default)] pt-3">
             <button

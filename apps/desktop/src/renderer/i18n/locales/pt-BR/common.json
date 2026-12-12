@@ -5000,7 +5000,8 @@
             "timing": "Aplica-se a todos os mecanismos disponíveis para este modelo e fonte nas próximas execuções, sem interromper uma resposta.",
             "defaultBadge": "Padrão",
             "sliderAria": "Ajustar o limite de compactação automática",
-            "restoreAria": "Restaurar a proporção padrão de compactação automática"
+            "restoreAria": "Restaurar a proporção padrão de compactação automática",
+            "inheritedBadge": "Herdando o global ({{pct}}%)"
           },
           "antigravityHydrogenDescription": "Projetado para programação diária e execução rápida.",
           "contextLimitRoute": "Atual: {{tokens}} tokens",
@@ -5546,6 +5547,14 @@
         "custom": "Continue com configurações personalizadas. Você pode buscar modelos ou adicioná-los manualmente.",
         "configure": "Configurar provedor",
         "keepCustom": "Continuar com configurações personalizadas"
+      },
+      "globalCompaction": {
+        "title": "Compactação automática global",
+        "hint": "Modelos sem taxa de compactação própria seguem este valor. Cada modelo pode substituí-lo nas configurações avançadas; vale para execuções seguintes.",
+        "sliderAria": "Ajustar o limite global de compactação automática",
+        "restoreAria": "Restaurar a taxa global de compactação automática para o padrão",
+        "saveFailed": "Não foi possível salvar a taxa global de compactação automática",
+        "defaultBadge": "Padrão"
       }
     },
     "experimental": {
@@ -20295,7 +20304,11 @@
       "breakdownCategoryUnattributed": "Não atribuído",
       "breakdownTruncatedBadge": "Truncado",
       "breakdownTruncatedNote": "Algumas saídas de ferramentas salvas foram truncadas e são estimadas parcialmente; o uso restante em execução é exibido em Não atribuído.",
-      "breakdownJumpHint": "Ir para a mensagem no chat"
+      "breakdownJumpHint": "Ir para a mensagem no chat",      "compactionSource": {
+        "custom": "O contexto é compactado automaticamente ao atingir {{pct}}% de uso (personalizado para este modelo).",
+        "global": "O contexto é compactado automaticamente ao atingir {{pct}}% de uso (segue a configuração global).",
+        "default": "O contexto é compactado automaticamente ao atingir {{pct}}% de uso (padrão interno)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",

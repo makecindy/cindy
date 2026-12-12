@@ -4864,7 +4864,8 @@
             "timing": "이 공급 경로의 모델에서 사용 가능한 모든 엔진에 적용됩니다. 이후 실행부터 반영되며 생성 중인 응답은 중단하지 않습니다.",
             "defaultBadge": "기본값",
             "sliderAria": "자동 압축 임계값 조정",
-            "restoreAria": "자동 압축 비율을 기본값으로 복원"
+            "restoreAria": "자동 압축 비율을 기본값으로 복원",
+            "inheritedBadge": "전역 상속({{pct}}%)"
           },
           "antigravityHydrogenDescription": "일상적인 코딩과 빠른 실행에 적합합니다.",
           "contextLimitRoute": "현재 {{tokens}} tokens",
@@ -5407,6 +5408,14 @@
         "custom": "사용자 지정 설정을 계속합니다. 모델 목록을 가져오거나 직접 추가할 수 있습니다.",
         "configure": "설정으로 이동",
         "keepCustom": "사용자 지정 계속"
+      },
+      "globalCompaction": {
+        "title": "전역 자동 압축",
+        "hint": "별도로 설정하지 않은 모델은 이 비율로 압축됩니다. 각 모델의 고급 설정에서 재정의할 수 있으며 이후 실행에 적용됩니다.",
+        "sliderAria": "전역 자동 압축 트리거 임계값 조정",
+        "restoreAria": "전역 자동 압축 비율을 기본값으로 복원",
+        "saveFailed": "전역 자동 압축 비율을 저장하지 못했습니다",
+        "defaultBadge": "기본값"
       }
     },
     "experimental": {
@@ -19970,7 +19979,11 @@
       "breakdownCategoryUnattributed": "미분류",
       "breakdownTruncatedBadge": "잘림",
       "breakdownTruncatedNote": "일부 도구 출력이 저장 시 잘려 보존된 부분만으로 추정되었습니다. 미포함 사용량은 '미분류'에 반영됩니다.",
-      "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
+      "breakdownJumpHint": "채팅 내 해당 메시지로 이동",      "compactionSource": {
+        "custom": "사용량이 {{pct}}%에 도달하면 자동 압축(이 모델의 사용자 지정).",
+        "global": "사용량이 {{pct}}%에 도달하면 자동 압축(전역 설정 따름).",
+        "default": "사용량이 {{pct}}%에 도달하면 자동 압축(기본 제공 기본값)."
+      }
     },
     "contextWindowBudget": {
       "menuTitle": "이 작업의 컨텍스트 창",
