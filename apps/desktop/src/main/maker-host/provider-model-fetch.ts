@@ -72,7 +72,8 @@ const sharedModelReads = new WeakMap<typeof fetch, Map<string, {
 
 async function fetchModelsResponse(url: string, init: RequestInit, fetchImpl: typeof fetch): Promise<Response> {
   if (url !== 'https://inference.hinoki.security/v1/models'
-    && url !== 'https://tokenrhythm.studio/v1/models' && url !== COMMAND_CODE_MODELS_URL) return fetchImpl(url, init);
+    && url !== 'https://tokenrhythm.studio/v1/models' && url !== COMMAND_CODE_MODELS_URL
+    && url !== 'https://api.aimlapi.com/v1/models') return fetchImpl(url, init);
   const ownerKey = url === COMMAND_CODE_MODELS_URL ? activeOwnerScopeKey() : '';
   if (ownerKey && isAppSessionBoundaryPending()) return fetchImpl(url, init);
   let reads = sharedModelReads.get(fetchImpl);
