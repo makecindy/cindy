@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import {
-  activeOwnerScopeKey,
+  activeOwnerScopeKey, ownerScopedUserDataPath,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from './appSessionState.js';
@@ -17,6 +17,12 @@ import {
 import { assertSessionMovable, moveSessionProjectFromHost } from './mcp-integrations/moveSession.js';
 import { resolveProjectsRoot } from './mcp-integrations/projectManagement.js';
 import { writeProjectsRootDirectory } from './projects-root-settings.js';
+import { createProjectsRootStore, PROJECTS_ROOT_SETTINGS_FILE } from './ownerDirectorySettingsCore.js';
+import { createLogger } from './logger.js';
+import { upsertRecentWorkdir } from './localDb/ipc/recentWorkdirsCore.js';
+import { setProjectHidden } from './sidebarSettingsStoreCore.js';
+import { captureDataOwnerBroadcastScope } from './device-link/broadcast-tap.js';
+import { broadcastProjectAliasesChanged } from './localDb/ipc/projectAliases.js';
 import { setLocalProjectHidden } from './sidebarSettingsStore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { isIpcErrorCode } from '../shared/ipc-errors.js';
@@ -54,18 +60,38 @@ export function createLocalProjectFromTaskHandlers(deps: {
     },
     isManagedDialogueWorkspace,
     validateProjectDirectory: validateExistingLocalProjectDirectory,
-    registerProject: (sessionId, workingDir) => createProject({ callerSessionId: sessionId, workingDir }),
-    hideProject: async (directory) => {
-      await setLocalProjectHidden(directory, true, getActiveDataOwnerPushStamp());
+    registerProject: (sessionId, workingDir, guard) => guard
+      ? withLocalProjectContext<{ workingDir: string }>(sessionId, async ({ client, owner, assertCurrent }) => {
+        const recipient = captureDataOwnerBroadcastScope();
+        const check = () => { assertCurrent(); guard(); };
+        check();
+        if (!await upsertRecentWorkdir(workingDir, Date.now(), process.platform, client, check))
+          return { ok: false, errorCode: 'INTERNAL', message: 'Project registration failed' };
+        check();
+        await setProjectHidden({ ...owner, projectKey: workingDir, hidden: false }, { assertWritable: check });
+        check();
+        broadcastProjectAliasesChanged(recipient);
+        return { ok: true, workingDir };
+      })
+      : createProject({ callerSessionId: sessionId, workingDir }),
+    hideProject: async (directory, check) => {
+      const owner = getActiveDataOwnerPushStamp();
+      if (check) await setProjectHidden({ ...owner, projectKey: directory, hidden: true }, { assertWritable: check });
+      else await setLocalProjectHidden(directory, true, owner);
     },
-    moveTask: (sessionId, directory) =>
-      moveSessionProjectFromHost(deps.isSessionBusy, sessionId, directory, () => {}),
+    moveTask: (sessionId, directory, check) =>
+      moveSessionProjectFromHost(deps.isSessionBusy, sessionId, directory, check ?? (() => {})),
   };
   return createProjectFromTaskHandlers({
     service,
     resolveRoot: resolveCurrentProjectsRoot,
     chooseDirectory: deps.chooseDirectory,
-    writeRoot: writeProjectsRootDirectory,
+    async writeRoot(directory, check) {
+      if (!check) return writeProjectsRootDirectory(directory);
+      const store = createProjectsRootStore({ filePath: () => ownerScopedUserDataPath(PROJECTS_ROOT_SETTINGS_FILE),
+        scopeKey: activeOwnerScopeKey, log: createLogger('projects-root-settings') });
+      await store.updateAtomic(() => ({ directory }), { assertWritable: check });
+    },
   });
 }
 

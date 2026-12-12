@@ -1589,9 +1589,10 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
+import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
+import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
@@ -2170,6 +2171,8 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
     }
   };
+  const applySessionPreference = createSessionPreferenceWindow(ipcMain, () => mainWindowRef, () =>
+    isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp());
   const imTaskDefaults = createWindowImTaskDefaults(() =>
     authManager.getAuthState().ownerBoundaryPending ? null : readImOwner());
   registerWindowImTaskDefaults(ipcMain, () => mainWindowRef, imTaskDefaults.receive);
@@ -2183,7 +2186,7 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults); platformOwner = owner;
+        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef, imTaskDefaults, applySessionPreference); platformOwner = owner;
       }
     });
     return platformTransition;
@@ -2212,12 +2215,21 @@ function installHostClientMode(): boolean {
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      if (shouldResetMigrationAttachment({ status: 'connected', pinnedInstanceId: delegation.instanceId,
+        currentInstanceId: connectedInstance, nextInstanceId: instanceId })) {
+        migrationAttachment.abort();
+        migrationAttachment = new AbortController();
+      }
+      const attachment = migrationAttachment.signal;
       confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
       if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
       ipcProxy.invalidate();
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
-      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
-      if (!signal.aborted) {
+      const hostAuth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      if (!signal.aborted && !attachment.aborted && attachment === migrationAttachment.signal
+        && confirmedMigrationClient?.() === eventClient) {
+        const auth = bindDelegatedMigrationAttachmentAuth(hostAuth, eventClient,
+          () => confirmedMigrationClient?.(), attachment);
         connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2235,8 +2247,10 @@ function installHostClientMode(): boolean {
     onConnectionState: (state) => {
       if (state.status !== 'connected') {
         confirmedMigrationClient = undefined;
-        migrationAttachment.abort();
-        migrationAttachment = new AbortController();
+        if (shouldResetMigrationAttachment({ status: 'disconnected', pinnedInstanceId: delegation.instanceId })) {
+          migrationAttachment.abort();
+          migrationAttachment = new AbortController();
+        }
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
@@ -2332,7 +2346,8 @@ function installHostClientMode(): boolean {
         forwardSkillhubRefresh(channel, ownerStamp);
         return;
       }
-      if (channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
+      if (channel === 'maker:remote-ssh:status-changed' || channel === 'maker:remote-ssh:cc-mgr-upgrade-available'
+        || channel === 'git-context:github-connected' || channel === 'git-context:changed' || channel === 'git-context:pr-refs-changed') {
         const current = projectWindowOwnerStamp();
         if (current.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, current)
           && !isAppSessionBoundaryPending() && !authManager.getAuthState().ownerBoundaryPending) {
@@ -10115,10 +10130,7 @@ const registerIpcHandlers = () => {
       params: { url: string },
     ): Promise<{ base64: string; mimeType: string }> => {
       assertTrustedAppRendererEvent(event);
-      return readCachedImage(params, {
-        readBlob: cindyMediaBlobStore.readFile,
-        readLegacy: imageCacheStore.readAsBase64,
-      });
+      return readCachedImage(params, app.getPath('userData'));
     },
   );
 

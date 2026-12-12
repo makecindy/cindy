@@ -139,6 +139,7 @@ import {
   subscribeHostComposerDraftChanges,
 } from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
+import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
 import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import { stampDirectSendSourceDevice } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
 import type { MainOwnedInputBoundaryStamp } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
@@ -182,6 +183,7 @@ import {
   parsePeerAppUpdateRequest,
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
+import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberNotification: 'unbound',
@@ -306,6 +308,7 @@ export interface HostDeviceLinkPorts {
   withInputAttempt?<T>(action: () => Promise<T>): Promise<T>;
   captureNewInput?: () => () => void;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
+  applySessionModelPreference?: ReturnType<typeof import('../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js').createSessionPreferenceWriter>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
   publish?(event: any): void;
   isSessionClaimed(sessionId: string): Promise<boolean>;
@@ -487,7 +490,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       assertAccess();
       return companionControl.active(assertAccess);
     },
-    mergeSupported: false,
     inactiveFailure: { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' },
   });
   registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {
@@ -826,10 +828,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     refuseWhileHeld();
     assertCurrent();
     const caller = assertSameAccountDraftCaller();
+    const authorize = caller ? captureControllerAccess(caller.controllerDeviceId, true) : assertCurrent;
     const result = await mutateHostComposerDraft(mutation, {
       caller: caller ? 'remote' : 'local',
       sourceDeviceId: caller?.controllerDeviceId,
-    });
+    }, authorize);
     assertCurrent();
     return result;
   });
@@ -1347,6 +1350,17 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const publishDefaults = async () => {
     deps.publish?.({ type: 'new_maker_defaults_changed', defaults: await getHostNewMakerDefaultsByVendor() });
   };
+  registry.register(MAKER_INVOKE.SET_SESSION_MODEL_PREF, async ([pref]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    const caller = assertSameAccountDraftCaller();
+    if (!caller) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    if (!deps.applySessionModelPreference) throwIpcError('UNSUPPORTED_CAPABILITY', 'Preference writer unavailable');
+    const assertAccess = captureControllerAccess(caller.controllerDeviceId, false);
+    await deps.applySessionModelPreference(pref, {
+      owner: getActiveDataOwnerPushStamp(), signal: AbortSignal.timeout(10_000), assertAccess,
+    });
+  });
   registry.register(MAKER_INVOKE.APPLY_NEW_MAKER_DRAFT_PREF, async ([pref]) => {
     refuseWhileHeld();
     const result = await applyHostNewMakerDraftPref(pref);
@@ -1371,9 +1385,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return preference;
     },
     applyPreference: async input => {
-      refuseWhileHeld();
-      assertCurrent();
-      const snapshot = await applyNewMakerWorktreeBranchPreference(input);
+      const admission = captureHostTaskWriteAdmission({
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+        assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
+      });
+      admission();
+      const snapshot = await applyNewMakerWorktreeBranchPreference(input, admission);
       assertCurrent();
       return snapshot;
     },
@@ -1985,6 +2004,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     }
   };
+  dispatch.setCloudPrivateInvokeHandler(
+    createModelGroupsChannel({
+      isInstanceOwner: () => current(),
+      owner: currentHostOwnerStamp,
+      read: async () => (await call('/api/model-groups/settings-read')) ?? null,
+      async save(update, options) {
+        options.assertCurrent();
+        const saved = await call('/api/model-groups/settings-save', { update, revision: options.expectedRevision });
+        options.assertCurrent();
+        return saved;
+      },
+      changed: () => emitScoped(MAKER_PUSH.PROVIDER_CHANGED, {}),
+    }),
+  );
   const usageAndPlugins = registerHostUsageAndPluginChannels({
     registry,
     current,
@@ -2459,6 +2492,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           emit('local-db:messages:created', { sessionId: id, message: event.message });
         }
         break;
+      case 'session_model_pref_changed':
+        if (scope.ownerStamp && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp))
+          emit(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, event.pref);
+        break;
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
         break;
@@ -2596,6 +2633,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   sync();
   void sshAccess?.activate();
   return {
+    sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
     async listCompanionDevices() {
       assertCurrent();

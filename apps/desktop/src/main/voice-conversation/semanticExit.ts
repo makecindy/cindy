@@ -1,3 +1,4 @@
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { VoiceExitDecision } from '../../shared/voiceConversation.js';
 import type { AgentKind } from '@cindy/maker-core';
 import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
@@ -49,6 +50,7 @@ type CompanionBindingRow = {
 
 async function readVoiceSessionBindingRow(
   sessionId: string,
+  allowProviderShare = false,
 ): Promise<SessionBindingRow | null> {
   const row = await getDbClient().queryOne<SessionBindingRow>(
     `SELECT s.provider_id AS providerId, s.agent_kind AS agentKind, s.model, s.source,
@@ -65,7 +67,7 @@ async function readVoiceSessionBindingRow(
     row.source === 'bot' ||
     row.source === 'shared' ||
     row.remoteHostId ||
-    row.agentDeviceId ||
+    (row.agentDeviceId && !(allowProviderShare && isProviderShareAgentDeviceId(row.agentDeviceId))) ||
     row.orcaRole === 'worker'
   ) {
     return null;
@@ -73,8 +75,8 @@ async function readVoiceSessionBindingRow(
   return row;
 }
 
-export async function isVoiceSessionBindingValid(sessionId: string): Promise<boolean> {
-  const row = await readVoiceSessionBindingRow(sessionId);
+export async function isVoiceSessionBindingValid(sessionId: string, allowProviderShare = false): Promise<boolean> {
+  const row = await readVoiceSessionBindingRow(sessionId, allowProviderShare);
   return Boolean(row);
 }
 

@@ -1554,12 +1554,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-groups:unbind-session', request),
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
-    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
       ipcRenderer.invoke('model-groups:switch-offer', request),
     applySwitchOffer: (request: {
       sessionId: string;
       offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
       providerGroupExhausted?: boolean;
+      excludeCurrentModel?: boolean;
     }): Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult> =>
       ipcRenderer.invoke('model-groups:apply-switch-offer', request),
   },
@@ -3296,14 +3297,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     >,
   ): void => ipcRenderer.send('maker:sync-provider-model-memory', snapshot),
 
-  syncSessionModelPref: (pref: {
-    sessionId: string;
-    agent: 'claude-code' | 'codex';
-    providerId: string;
-    model: string;
-    effort?: string;
-    fast?: boolean | 'ultrafast';
-  }): void => ipcRenderer.send('maker:sync-session-model-pref', pref),
+  setSessionModelPref: (pref: import('../shared/sessionModelPreference').SessionModelPreference): Promise<void> =>
+    ipcRenderer.invoke('maker:set-session-model-pref', pref),
+  syncSessionModelPref: (receipt: import('../shared/sessionModelPreference').SessionPreferenceReceipt,
+    result: import('../shared/sessionModelPreference').SessionPreferenceAck): void =>
+    ipcRenderer.send('maker:sync-session-model-pref', receipt, result),
 
   onMakerDraftPrefApply: fanOutMakerDraftPrefApply,
   onMakerWorktreePrefApply: fanOutMakerWorktreePrefApply,
@@ -5165,8 +5163,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:composer-draft:list'),
     mutate: (
       mutation: import('@cindy/device-link').ComposerDraftMutation,
+      owner?: DataOwnerPushStamp,
     ): Promise<import('@cindy/device-link').ComposerDraftMutateResult> =>
-      ipcRenderer.invoke('maker:composer-draft:mutate', mutation),
+      ipcRenderer.invoke('maker:composer-draft:mutate', mutation, owner),
     onChanged: (
       callback: (
         event: import('@cindy/device-link').ComposerDraftChangedEvent,
@@ -7151,8 +7150,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:companion-cloud:set-sync', botId, enabled, options),
     listCindyCopies: (): Promise<import('../shared/companionCloud').CompanionCindyCopy[]> =>
       ipcRenderer.invoke('maker:companion-cloud:cindy-copies'),
-    mergeCindy: (keepBotId: string, fromBotIds: string[]): Promise<import('../shared/companionCloud').CompanionMergeResult> =>
-      ipcRenderer.invoke('maker:companion-cloud:merge-cindy', keepBotId, fromBotIds),
     getCompanionAttachment: (botId: string, mediaId: string): Promise<import('../shared/botGroupChat').BotGroupAttachment> =>
       ipcRenderer.invoke('maker:companion-cloud:attachment', botId, mediaId),
     dismissCompanionArrivalNotices: (botId: string): Promise<void> =>

@@ -1,3 +1,4 @@
+import { captureTemplatePeer, templateCreateChannel } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
 import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
 import { createHash } from 'node:crypto';
@@ -201,7 +202,7 @@ import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatfo
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { memberWriter, type MemberAccess } from './memberWriteFence.js';
-import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
+import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_GET, ORCA_WORKER_ROLES_APPLY, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -1084,6 +1085,7 @@ function projectCompactScheduleSidebarIndexRun(item: unknown): unknown {
       ...(status === 'failed' ? {
         ...(row.preRunBlocked === true ? { preRunBlocked: true as const } : {}),
         ...(errorMsg !== undefined ? { errorMsg } : {}),
+        ...(row.preRunBlocked === true && row.precheckContext !== undefined ? { precheckContext: row.precheckContext } : {}),
         ...(row.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: row.prCheckDiagnosis } : {}),
         ...(row.missingPlugin !== undefined ? { missingPlugin: row.missingPlugin } : {}),
       } : {}),
@@ -1640,6 +1642,17 @@ function clearAcceptedControllerLinks(): void {
   acceptedLinkControllers.clear();
 }
 
+function templatePeerAtIngress(channel: string | undefined, peer: string, connection = activeClient) {
+  if (channel !== templateCreateChannel) return;
+  const owner = broadcastTap.captureDataOwnerBroadcastScope();
+  const link = captureInboundController(peer);
+  const accepted = acceptedLinkControllers.get(peer);
+  const access = ports.captureMemberAccess?.(peer, false);
+  return captureTemplatePeer(peer, () => { access?.(); return !!access && connection === activeClient && link(); }, () => !!accepted && isSameAccountController(peer) && !isScopedPeer(peer) &&
+    !isControllerRevoked(peer) && readDeviceLinkSettings().remoteControlEnabled &&
+    broadcastTap.isDataOwnerBroadcastScopeCurrent(owner), () =>
+    [remoteInvokeEpoch(peer), accepted?.connection.getPeerLinkGeneration(peer), syncRemoteControlAccessGeneration()].join(':'));
+}
 function captureInboundController(peer: string): () => boolean {
   const link = acceptedLinkControllers.get(peer);
   return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
@@ -3799,6 +3812,7 @@ async function handleInvoke(
 ): Promise<void> {
   if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
+  const templatePeer = templatePeerAtIngress(payload?.channel, src, client);
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
   const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || (catalog && !!workerCatalogShareId(payload.args?.[0])));
@@ -3830,7 +3844,7 @@ async function handleInvoke(
       catch { return false; }
     },
   };
-  let memberGuard = member ? replyGuard : undefined;
+  let memberGuard = member ? replyGuard : templatePeer && { isAuthorized: templatePeer.current, isLinkCurrent: templatePeer.current };
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -4110,7 +4124,7 @@ async function handleInvoke(
         checkProject();
       }
       return result;
-    }) : executeInvoke(src, payload, timing))
+    }) : templatePeer ? templatePeer.run(() => executeInvoke(src, payload, timing)) : executeInvoke(src, payload, timing))
     .catch((err): InvokeResultPayload => {
       const message = err instanceof Error ? err.message : String(err);
       log.error(`remote invoke escaped execution boundary from ${shortId(src)}: ${message}`);
@@ -5751,6 +5765,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
         'viewPackage' in operation && operation.viewPackage === 1))
       throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
   }
+  const templatePeer = templatePeerAtIngress(channel, src);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
   const payload = { channel, args };
@@ -5804,7 +5819,8 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
         };
       }
     } else {
-      result ??= await runInvoke(src, payload);
+      result ??= await (templatePeer ? templatePeer.run(() => runInvoke(src, payload)) : runInvoke(src, payload));
+      if (templatePeer && !templatePeer.current()) throw new DeviceLinkError('ACCESS_REVOKED', 'Controller link changed');
     }
     if (!ownerIsCurrent()) {
       throw new Error('[NOT_FOUND] Session does not exist');
@@ -6887,7 +6903,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
       ? ports.captureMessageDeleteAccess?.(src) : undefined;
-    const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
+    const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE ||
+      payload.channel === ORCA_WORKER_ROLES_GET || payload.channel === ORCA_WORKER_ROLES_APPLY
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
       && acceptedLinkControllers.get(src)?.githubPluginOrigin ? captureInboundController(src) : undefined;

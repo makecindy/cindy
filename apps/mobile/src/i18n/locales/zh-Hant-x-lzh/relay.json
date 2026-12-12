@@ -10,7 +10,13 @@
     "refused": "Agent-Net 拒此機，今姑不用 Agent-Net 連線。重新加入，則復連 Agent-Net。",
     "rejoin": "重新加入 Agent-Net",
     "rejoining": "正重新加入 Agent-Net…",
-    "rejoinFailed": "未能重新加入 Agent-Net，請察網路，再試一次。"
+    "rejoinFailed": "未能重新加入 Agent-Net，請察網路，再試一次。",
+    "refusedNeedsApproval": "此機之 Agent-Net 身分與雲籍不符，今暫退 Device Link，餘啟 Agent-Net 者皆不得連。可試下方重入；若須先除籍，請於他器「我的裝置」中除之，再歸此重入。",
+    "refusedRejoinRequiresRemoval": "雲端尚存此機舊籍。請先於他器「我的裝置」中移除此機，再歸此點「重新加入 Agent-Net」。",
+    "bannerTitle": "Agent-Net 身分未驗",
+    "bannerHint": "他器或拒連線，往設定重新加入 Agent-Net",
+    "bannerNeedsApprovalHint": "與雲籍不符，往設定重入或先除舊籍",
+    "openSettings": "往設定"
   },
   "settings": {
     "sectionTitle": "中繼",
