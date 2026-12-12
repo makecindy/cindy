@@ -92,6 +92,8 @@ vi.mock('react-i18next', () => ({
         'quotaCard.modelWeeklyLabel': '{{model}} 周限',
         'quotaCard.usedPercent': '已用 {{percent}}%',
         'quotaCard.waiting': '等待额度数据',
+        'modelGroups.overview.balance.creditsLeft': '{{left}}% · {{credits}} credits',
+        'modelGroups.overview.balance.creditsUnlimited': '{{left}}% · credits 不限',
       };
       return (templates[key] ?? key).replace(/{{(\w+)}}/g, (_, name: string) =>
         String(options[name] ?? ''),
@@ -840,6 +842,47 @@ describe('TodaySpendChip on a subscription account pool', () => {
     fireEvent.mouseEnter(screen.getAllByRole('button')[0]);
     act(() => vi.advanceTimersByTime(300));
     expect(screen.getByTestId('quota-hover-card').textContent).toContain('second@example.test');
+  });
+
+  it.each([
+    ['depleted', 100, '32000', false, false, null, '0% · 3.2万 credits'],
+    ['routed', 100, '32000', false, false, 0, '0% · 3.2万 credits'],
+    ['routed with remaining quota', 100, '32000', false, false, 20, '0% · 3.2万 credits'],
+    ['unlimited', 100, null, true, false, null, '0% · credits 不限'],
+    ['paused', 100, '32000', false, true, null, null],
+    ['empty balance', 100, '0', false, false, 0, null],
+    ['quota remaining', 60, '32000', false, false, null, null],
+  ] as const)('shows credits only for an exhausted local account: %s', async (name, usedPercent, balance, unlimited, paused, routeRemaining, label) => {
+    const sessionAccount = async () => ({
+      providerId: 'openai', state: 'bound',
+      account: {
+        isDefault: false, number: 2, kind: 'subscription', paused, status: 'limited',
+        usage: { codex: {
+          buckets: { codex: {
+            primary: { usedPercent, windowMinutes: 300, resetsAt: null }, secondary: null,
+          } },
+          credits: { balance, hasCredits: true, unlimited },
+        } },
+      },
+    });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      subscriptionAccounts: { sessionAccount, onChanged: () => () => {} },
+    } });
+    const { container } = render(
+      <SessionSubscriptionAccountProvider providerId="openai" deviceId={null} sessionId={name} nativeSessionId={null}>
+        <TodaySpendChip vendorKey="codex" providerId="openai" modelId="gpt-6.1-sol" sessionId={name}
+          mixedBalance={routeRemaining === null ? null : { name: 'OpenAI', left: routeRemaining, usageCard: null, resetSoon: [] }} />
+      </SessionSubscriptionAccountProvider>,
+    );
+    await act(async () => {});
+    const trigger = within(container).getByTestId('task-usage-trigger');
+    if (label) {
+      expect(within(trigger).getByText(label).className).toContain('text-[var(--quota-bar-warn)]');
+      expect(trigger.querySelector('[class*="quota-bar-crit"]')).toBeNull();
+    } else {
+      expect(trigger.textContent).not.toContain('credits');
+      if (usedPercent === 100) expect(trigger.querySelector('[class*="quota-bar-crit"]')).not.toBeNull();
+    }
   });
 
   it.each([
