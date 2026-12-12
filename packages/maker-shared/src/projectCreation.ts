@@ -335,3 +335,32 @@ export function mergeProjectImportJobState(
   if (incoming.finishedAt !== undefined && existing.finishedAt === undefined) return incoming;
   return existing;
 }
+
+export type ProjectSettingsSaveErrorKey =
+  | "importErrors.tooManyImports"
+  | "importErrors.directoryNotEmpty"
+  | "importErrors.stalledTimeout"
+  | "importErrors.timeout"
+  | "createFailed"
+  | "failed";
+
+export function classifyProjectSettingsSaveErrorKey(
+  message: string,
+  options: { create: boolean; isRepositoryImport: boolean },
+): ProjectSettingsSaveErrorKey {
+  if (options.isRepositoryImport) {
+    if (/too many (?:project|repository) imports/i.test(message)) {
+      return "importErrors.tooManyImports";
+    }
+    if (/directory already exists and is not empty|empty directory/i.test(message)) {
+      return "importErrors.directoryNotEmpty";
+    }
+    if (/clone stalled|no clone progress/i.test(message)) {
+      return "importErrors.stalledTimeout";
+    }
+    if (/clone timed out/i.test(message)) {
+      return "importErrors.timeout";
+    }
+  }
+  return options.create ? "createFailed" : "failed";
+}

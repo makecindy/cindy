@@ -699,4 +699,57 @@ describe('project import job schema parsing', () => {
     expect(mergeProjectImportJobState(cloning, failed)).toBe(failed);
     expect(mergeProjectImportJobState(cloning, completed)).toBe(completed);
   });
+
+  it('classifies clone errors only for repository imports and does not mislabel generic timeouts or edits', async () => {
+    const { classifyProjectSettingsSaveErrorKey } = await import('../projectCreation');
+
+    expect(
+      classifyProjectSettingsSaveErrorKey('Device link invoke timed out', {
+        create: false,
+        isRepositoryImport: false,
+      }),
+    ).toBe('failed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Choose an empty directory for cloning', {
+        create: false,
+        isRepositoryImport: false,
+      }),
+    ).toBe('failed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Request timed out', {
+        create: true,
+        isRepositoryImport: false,
+      }),
+    ).toBe('createFailed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Device link invoke timed out', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('createFailed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Repository clone timed out after 60 minutes.', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.timeout');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Git reported no clone progress for 5 minutes. The clone timed out.', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.stalledTimeout');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Too many repository imports are already running', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.tooManyImports');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Choose an empty directory for cloning', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.directoryNotEmpty');
+  });
 });

@@ -4926,6 +4926,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [applyDraftTarget, dataOwnerId, draft.deviceLinkDeviceId, draft.deviceLinkDeviceName],
   );
   useEffect(() => {
+    pendingImportRef.current = null;
+  }, [effectiveDeviceLinkDeviceId, effectiveRemoteHostId]);
+
+  useEffect(() => {
     return subscribeProjectImportCompletion((event) => {
       const pending = pendingImportRef.current;
       if (!pending || pending.id !== event.job.id || pending.deviceId !== event.deviceId) return;

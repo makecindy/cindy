@@ -1,6 +1,7 @@
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  classifyProjectSettingsSaveErrorKey,
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
   projectCreationDirectoryPreview,
@@ -346,6 +347,7 @@ export function ProjectSettingsDialog({
       JSON.stringify(directories) !== JSON.stringify(initialDirectories)
     )
       value.directories = directories;
+    const isRepositoryImport = create && repositoryExpanded && !!repositoryUrl.trim();
     try {
       if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
         const epoch = formEpoch.current;
@@ -363,8 +365,7 @@ export function ProjectSettingsDialog({
           return;
         }
       }
-      const isAsyncRepositoryImport =
-        create && repositoryExpanded && !!repositoryUrl.trim() && supportsAsyncImport;
+      const isAsyncRepositoryImport = isRepositoryImport && supportsAsyncImport;
       const request = {
         create,
         ...(create && repositoryUrl.trim() ? { repositoryUrl: repositoryUrl.trim() } : {}),
@@ -416,18 +417,14 @@ export function ProjectSettingsDialog({
     } catch (error) {
       const parsedError = extractIpcError(error);
       if (parsedError?.code !== 'MUTATION_CANCELLED') {
-        const message = parsedError?.message ?? '';
-        if (create && /Too many repository imports/i.test(message)) {
-          setError(label('importErrors.tooManyImports'));
-        } else if (create && /empty directory/i.test(message)) {
-          setError(label('importErrors.directoryNotEmpty'));
-        } else if (create && /no clone progress/i.test(message)) {
-          setError(label('importErrors.stalledTimeout'));
-        } else if (create && /clone timed out/i.test(message)) {
-          setError(label('importErrors.timeout'));
-        } else {
-          setError(label(create ? 'createFailed' : 'failed'));
-        }
+        setError(
+          label(
+            classifyProjectSettingsSaveErrorKey(parsedError?.message ?? '', {
+              create,
+              isRepositoryImport,
+            }),
+          ),
+        );
       }
     } finally {
       lock.current = false;

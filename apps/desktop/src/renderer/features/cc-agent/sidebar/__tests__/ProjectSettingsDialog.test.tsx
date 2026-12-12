@@ -398,6 +398,27 @@ describe('ProjectSettingsDialog', () => {
     expect(await view.findByText('projectSettings.importErrors.tooManyImports')).toBeTruthy();
   });
 
+  it('keeps generic edit timeouts labeled as ordinary save failures rather than clone timeouts', async () => {
+    const snap = makeSnapshot([]);
+    invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === PROJECT_ALIASES_GET_CHANNEL) return snap;
+      if (channel === PROJECT_SETTINGS_SET_CHANNEL) {
+        throw new Error('Device link request timed out');
+      }
+      return null;
+    });
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+
+    const view = await renderDialog(makeProject(), vi.fn());
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: 'smg-renamed' } });
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.save' }));
+
+    expect(await view.findByText('projectSettings.failed')).toBeTruthy();
+    expect(view.queryByText('projectSettings.importErrors.timeout')).toBeNull();
+  });
+
   it('calls onCreated directly instead of onImportStarted when fast completion push arrives before the create reply', async () => {
     const snapV12: HostProjectAliasesSnapshot = {
       ...makeSnapshot([]),

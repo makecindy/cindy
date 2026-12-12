@@ -2479,6 +2479,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setAttachedSourceRouteChoice(null);
       setPinnedSourceDeviceId(null);
       initialWorkspaceKeyRef.current = null;
+      pendingImportRef.current = null;
     }
     selectedDeviceIdRef.current = option.deviceId;
     setSelectedDeviceId(option.deviceId);
@@ -2934,6 +2935,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
   }, [selectedDeviceId, maker, openLink]);
 
+  const clearPendingImport = useCallback(() => {
+    pendingImportRef.current = null;
+  }, []);
+
   const {
     selectWorkingDir,
     rememberWorkingDirForDevice,
@@ -2956,7 +2961,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
+    onUserWorkspaceChange: clearPendingImport,
   });
+
+  useEffect(() => {
+    pendingImportRef.current = null;
+  }, [selectedDeviceId]);
 
   useEffect(() => subscribeMobileProjectImportCompletion((event) => {
     const pending = pendingImportRef.current;

@@ -1,4 +1,5 @@
 import {
+  classifyProjectSettingsSaveErrorKey,
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
   projectCreationDirectoryPreview,
@@ -412,6 +413,8 @@ export function ProjectSettingsSheet({
       JSON.stringify(directories) !== JSON.stringify(initialDirectories)
     )
       value.directories = directories;
+    const isRepositoryImport =
+      create && repositoryExpanded && Boolean(repositoryUrl.trim());
     try {
       if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
         const epoch = formEpoch.current;
@@ -472,17 +475,14 @@ export function ProjectSettingsSheet({
     } catch (caughtError) {
       if (mounted.current) {
         const message = caughtError instanceof Error ? caughtError.message : "";
-        if (/too many (?:project|repository) imports/i.test(message)) {
-          setError(label("importErrors.tooManyImports"));
-        } else if (/directory already exists and is not empty|empty directory/i.test(message)) {
-          setError(label("importErrors.directoryNotEmpty"));
-        } else if (/clone stalled|no clone progress/i.test(message)) {
-          setError(label("importErrors.stalledTimeout"));
-        } else if (/timed out/i.test(message)) {
-          setError(label("importErrors.timeout"));
-        } else {
-          setError(label(create ? "createFailed" : "failed"));
-        }
+        setError(
+          label(
+            classifyProjectSettingsSaveErrorKey(message, {
+              create,
+              isRepositoryImport,
+            }),
+          ),
+        );
       }
     } finally {
       lock.current = false;
