@@ -575,6 +575,29 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
 
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
 
+async function resolveExplicitReplyTarget(
+  userId: string,
+  messageId: string,
+  opts?: { threadTs?: string },
+): Promise<SendTarget> {
+  const lane = decodeLaneUserId(userId);
+  const topic = userId.startsWith('feishu-topic:') || opts?.threadTs?.startsWith('feishu-topic:')
+    ? resolveSendTarget(userId, opts) : undefined;
+  const expectedThread = lane?.threadId
+    ? { chatId: lane.chatId, threadId: lane.threadId }
+    : topic?.kind === 'reply' ? topic.expectedThread : undefined;
+  if (!expectedThread) return { kind: 'reply', messageId };
+
+  const res = await ensureClient().im.v1.message.get({ path: { message_id: messageId } });
+  ensureClient();
+  const message = res.data?.items?.find(item => item.message_id === messageId && !item.deleted);
+  if ((res.code && res.code !== 0) || message?.chat_id !== expectedThread.chatId ||
+      message.thread_id !== expectedThread.threadId) {
+    throw new Error('[feishu/outbound] reply message does not belong to the requested topic');
+  }
+  return { kind: 'reply', messageId, replyInThread: true, requireThread: true, expectedThread };
+}
+
 function responseBusinessCode(res: { code?: number }): number | undefined {
   return typeof res.code === 'number' ? res.code : undefined;
 }
@@ -846,8 +869,8 @@ export async function sendProactiveText(
   const send = (target: SendTarget) => createMessage(target, msgType, content, undefined, opts.assertCurrent);
   const replyToMessageId = opts.replyToMessageId;
   if (replyToMessageId) {
-    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
-      send({ kind: 'reply', messageId: replyToMessageId }),
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () =>
+      send(await resolveExplicitReplyTarget(userId, replyToMessageId)),
     );
   }
   return withSendTarget(userId, undefined, async (target) => {
@@ -1462,8 +1485,8 @@ export async function sendFile(
       sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
     const replyToMessageId = opts?.replyToMessageId;
     if (replyToMessageId) {
-      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
-        send({ kind: 'reply', messageId: replyToMessageId }),
+      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () =>
+        send(await resolveExplicitReplyTarget(userId, replyToMessageId, opts)),
       );
     }
     return await withSendTarget(userId, opts, send);

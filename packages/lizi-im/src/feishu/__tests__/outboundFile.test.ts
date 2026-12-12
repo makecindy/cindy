@@ -169,6 +169,59 @@ describe('Feishu parent-chat file reuse', () => {
     expect(mocks.replyMessage).not.toHaveBeenCalled();
   });
 
+  it.each(['report.txt', 'image.png'])('rejects explicit topic replies before uploading %s to another topic', async filename => {
+    const absPath = await fileFixture(filename, 'attachment body');
+    stubWindowsPathHelper(fsSync.realpathSync.native(absPath));
+    mocks.getMessage.mockResolvedValueOnce({ data: { items: [
+      { message_id: 'om_other', chat_id: 'oc_original', thread_id: 'omt_other' },
+    ] } });
+    const result = await outbound.sendFile('g/oc_original/omt_topic', absPath, filename, {
+      replyToMessageId: 'om_other',
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'SEND_FAIL' });
+    expect(mocks.createFile).not.toHaveBeenCalled();
+    expect(mocks.createImage).not.toHaveBeenCalled();
+    expect(mocks.replyMessage).not.toHaveBeenCalled();
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['report.txt', 'lane', 'receipt'], ['image.png', 'lane', 'receipt'],
+    ['report.txt', 'topic', 'receipt'], ['image.png', 'topic', 'receipt'],
+    ['report.txt', 'threadTs', 'receipt'], ['image.png', 'threadTs', 'receipt'],
+    ['report.txt', 'lane', 'wrong-topic'], ['image.png', 'lane', 'wrong-topic'],
+    ['report.txt', 'lane', 'unsupported'], ['image.png', 'lane', 'unsupported'],
+  ] as const)('verifies explicit same-topic %s replies (%s, %s)', async (filename, targetKind, receipt) => {
+    const stored = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { stored.set(key, value); return true; },
+    } } as IMHost;
+    const absPath = await fileFixture(filename, 'attachment body');
+    stubWindowsPathHelper(fsSync.realpathSync.native(absPath));
+    const location = { chat_id: 'oc_original', thread_id: 'omt_topic' };
+    mocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    mocks.replyMessage.mockResolvedValueOnce({ code: receipt === 'unsupported' ? 230072 : 0,
+      data: receipt === 'unsupported' ? { message_id: '' } : { ...location, message_id: 'om_answer',
+        ...(receipt === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) } });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_topic_file', appSecret: 'test', service: 'feishu' });
+      const topic = 'feishu-topic:om_root:omt_topic:oc_original';
+      const target = targetKind === 'lane' ? 'g/oc_original/omt_topic' : targetKind === 'topic' ? topic : 'ou_owner';
+      const result = await outbound.sendFile(target, absPath, filename, {
+        replyToMessageId: 'om_anchor', ...(targetKind === 'threadTs' ? { threadTs: topic } : {}),
+      });
+      if (receipt === 'receipt') expect(result).toMatchObject({ ok: true, messageId: 'om_answer' });
+      else expect(result).toMatchObject({ ok: false,
+        reason: receipt === 'unsupported' ? 'SEND_REJECTED:230072' : 'SEND_FAIL' });
+      expect(mocks.replyMessage).toHaveBeenCalledExactlyOnceWith({
+        path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+      });
+      expect(mocks.createMessage).not.toHaveBeenCalled();
+      outbound.unbindClient();
+    });
+  });
+
   it('background file is delivered to the original group once and rejects escaped paths', async () => {
     const secrets = new Map<string, string>();
     const scope = createFeishuScope({ host: { secrets: {
