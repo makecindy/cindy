@@ -27,8 +27,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-11
-verifiedRevision: d88bd4fb49245705cb898ba4dc1045258f974420
+verified: 2026-12-12
+verifiedRevision: f3051af932a536a14cb5d70f06c1ad002ca9da67
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。

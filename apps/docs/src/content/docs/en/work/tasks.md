@@ -27,8 +27,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-11
-verifiedRevision: d88bd4fb49245705cb898ba4dc1045258f974420
+verified: 2026-12-12
+verifiedRevision: f3051af932a536a14cb5d70f06c1ad002ca9da67
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
