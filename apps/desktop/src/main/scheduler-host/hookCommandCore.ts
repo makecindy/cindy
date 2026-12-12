@@ -8,6 +8,7 @@ import {
   PLUGIN_ROOT_INSTALL_DIR,
   type PluginLogicalIdentity,
 } from '../../shared/pluginIdentity.js';
+import { parseCindyNodeScriptPath } from './pre-run-hook-protocol.js';
 
 interface ParsedSingleFileHookCommand {
   prefix: string;
@@ -74,8 +75,11 @@ function parseSingleFileHookCommand(command: string): ParsedSingleFileHookComman
 }
 
 export function hookScriptName(command: string): string | undefined {
-  const parsed = parseSingleFileHookCommand(command);
-  if (!parsed || !parsed.extensions.has(path.extname(parsed.scriptPath).toLowerCase())) return;
+  const managedPath = parseCindyNodeScriptPath(command);
+  const parsed = managedPath
+    ? { scriptPath: managedPath, extensions: NODE_SCRIPT_EXTENSIONS }
+    : parseSingleFileHookCommand(command);
+  if (!parsed || !parsed.extensions.has(path.win32.extname(parsed.scriptPath).toLowerCase())) return;
   const name = path.win32.basename(parsed.scriptPath);
   return /^[\p{L}\p{N}_. -]{1,128}$/u.test(name) ? name : undefined;
 }
