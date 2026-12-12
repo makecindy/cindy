@@ -4,7 +4,7 @@ import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen, type SchedulerProcessHandle } from './proc-util';
 import { spawnWindowsJobProcess } from './windows-background-process.js';
-import { PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
+import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -242,8 +242,6 @@ function stderrFailureReason(stderr: string, truncated: boolean): string {
 const POSIX_SHELL = '/bin/sh';
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 
-const NODE_SCRIPT_COMMAND = /^cindy-node-script\s+"([^"\r\n]+)"\s*$/;
-
 const SYNTAX_CACHE_MAX = 128;
 const shellSyntaxCache = new Map<string, string | null>();
 
@@ -261,6 +259,7 @@ export function findShellSyntaxError(
   options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string | undefined> {
   if (process.platform === 'win32' || options.signal?.aborted) return Promise.resolve(undefined);
+  assertSchedulerProcessScopeOpen();
   const cached = shellSyntaxCache.get(command);
   if (cached !== undefined) {
     rememberSyntaxVerdict(command, cached);
@@ -268,13 +267,14 @@ export function findShellSyntaxError(
   }
   return new Promise((resolve) => {
     try {
-      execFile(
+      const execOptions = {
+        timeout: Math.min(SYNTAX_CHECK_TIMEOUT_MS, options.timeoutMs ?? SYNTAX_CHECK_TIMEOUT_MS),
+        signal: options.signal,
+      };
+      const child = execFile(
         POSIX_SHELL,
         ['-n', '-c', command],
-        {
-          timeout: Math.min(SYNTAX_CHECK_TIMEOUT_MS, options.timeoutMs ?? SYNTAX_CHECK_TIMEOUT_MS),
-          signal: options.signal,
-        },
+        execOptions,
         (err, _stdout, stderr) => {
           if (!err) {
             rememberSyntaxVerdict(command, null);
@@ -290,6 +290,13 @@ export function findShellSyntaxError(
           resolve(error);
         },
       );
+      if (child) {
+        const owner = ownProcess(child);
+        const onAbort = (): void => { void owner.terminate(1_000); };
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+        void owner.ownershipReleased.then(() => options.signal?.removeEventListener('abort', onAbort));
+        if (options.signal?.aborted) onAbort();
+      }
     } catch {
       resolve(undefined);
     }
@@ -297,7 +304,7 @@ export function findShellSyntaxError(
 }
 
 export async function assertPreRunHookCommandSyntax(command: string): Promise<void> {
-  if (NODE_SCRIPT_COMMAND.test(command.trim())) return;
+  if (parseCindyNodeScriptPath(command)) return;
   const syntaxError = await findShellSyntaxError(resolveHookCommand(command));
   if (syntaxError) {
     throw new Error(
@@ -394,7 +401,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const resolved = resolveHookCommand(input.command);
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
-  const nodeScript = NODE_SCRIPT_COMMAND.exec(input.command.trim());
+  const nodeScript = parseCindyNodeScriptPath(input.command);
   const syntaxError = nodeScript
     ? undefined
     : await findShellSyntaxError(resolved, {
@@ -402,6 +409,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         timeoutMs,
       });
   if (input.signal?.aborted) return abortedResult();
+  input.assertCurrent?.();
+  assertSchedulerProcessScopeOpen();
   const remainingTimeoutMs = currentRemainingMs();
   if (remainingTimeoutMs !== undefined && remainingTimeoutMs <= 0) {
     return {
@@ -551,7 +560,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
           : input.env;
         spawned = nodeScript
-          ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript[1]), effectiveCwd, nodeScriptEnv)
+          ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript), effectiveCwd, nodeScriptEnv)
           : process.platform === 'win32'
             ? spawnWindowsJobProcess({ file: process.env.ComSpec || process.env.COMSPEC || path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe'), shellCommand: resolved, cwd: effectiveCwd, env: resolvedEnv.env, addon: requireWindowsJobAddon() })
             : spawn(resolved, {

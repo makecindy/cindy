@@ -36,3 +36,7 @@ export function buildPreRunHookPayload(
     ...(webhookHealthy ? { webhookHealthy: true } : {}),
   };
 }
+
+export function parseCindyNodeScriptPath(command: string): string | undefined {
+  return /^cindy-node-script\s+"([^"\r\n]+)"\s*$/.exec(command.trim())?.[1];
+}

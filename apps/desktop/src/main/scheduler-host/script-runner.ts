@@ -274,6 +274,9 @@ export class ScriptScheduleRunner {
         stdinPayload: buildPreRunHookPayload(schedule, ctx, schedule.workingDir, webhookHealthy),
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       hookState.preRunHookResult = hook;
       if (isPreRunHookAborted(hook, ctx.signal)) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {

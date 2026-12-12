@@ -8,11 +8,13 @@ export const CLOUD_SETTINGS_GROUPS = {
     'collaboration',
     'agentResource',
     'gitSafety',
+    'gitSafetyMode',
     'lsp',
   ],
   personalization: [
     'personalization',
     'memory',
+    'codexCompaction',
     'subagentModel',
     'auxiliaryModel',
     'chatEmbedding',
@@ -34,7 +36,7 @@ export const CLOUD_SETTINGS_GROUPS = {
   ],
   ghosts: [],
   'builtin-tools': ['builtinTools', 'browserTools'],
-  'computer-use': ['browserTools', 'browserBackend', 'computerTools'],
+  'computer-use': ['browserTools', 'browserBackend', 'computerTools', 'androidTools'],
   storage: ['databaseWarning'],
   about: ['privacy', 'desktopNotifications', 'diagnostics'],
 } as const;

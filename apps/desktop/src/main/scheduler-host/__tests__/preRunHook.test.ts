@@ -7,6 +7,7 @@
  * @vitest-environment node
  */
 
+import { withPreRunHookDiagnosis } from '../pre-run-hook-diagnosis';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,6 +60,7 @@ import {
 } from '../pre-run-hook';
 import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 import { installSleepAware } from '../../sleepAware.js';
+import { SchedulerProcessScope } from '../proc-util';
 
 configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
 
@@ -544,6 +546,61 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
   });
 });
 
+describe('syntax check process ownership', () => {
+  it.each(['shutdown', 'abort'] as const)('owns a running check during %s', async mode => {
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    const scope = new SchedulerProcessScope();
+    const controller = new AbortController();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    let pid: number | undefined;
+    execFileOverride.fn = ((...args: Parameters<typeof actual.execFile>) => {
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string, stderr: string) => void;
+      const child = actual.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true });
+      pid = child.pid;
+      child.once('close', () => callback(Object.assign(new Error('terminated'), { code: 'ABORT_ERR' }), '', ''));
+      if (mode === 'abort') controller.abort();
+      return child;
+    }) as typeof actual.execFile;
+    try {
+      const running = scope.run(() => executePreRunHook({
+        command: `echo ownership-${Math.random()}`, signal: controller.signal, stdinPayload: payload,
+      }));
+      expect(pid).toBeDefined();
+      expect(scope.hasChildren).toBe(true);
+      if (mode === 'shutdown') {
+        const rejected = expect(running).rejects.toThrow('scope is closed');
+        expect(await scope.shutdown(5000)).toBe(true);
+        await rejected;
+      } else {
+        expect((await running).status).toBe('aborted');
+        expect(await scope.shutdown(5000)).toBe(true);
+      }
+      expect(() => process.kill(pid!, 0)).toThrow();
+      expect(scope.hasChildren).toBe(false);
+    } finally {
+      await scope.shutdown(5000);
+      execFileOverride.fn = null;
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
+  it('does not launch a check in a closed scope', async () => {
+    const scope = new SchedulerProcessScope();
+    await scope.shutdown();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      const baseline = shellCheckCalls.count;
+      await expect(scope.run(() => executePreRunHook({ command: `echo closed-${Math.random()}`, stdinPayload: payload })))
+        .rejects.toThrow('scope is closed');
+      expect(shellCheckCalls.count).toBe(baseline);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓存)', () => {
   it('cindy-node-script 全程不起 sh:执行走真实脚本进程,退出码协议不变;保存校验同样跳过', async () => {
     const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
@@ -790,4 +847,30 @@ describe('probeSpawnWorkingDir bounded concurrency', () => {
       client.dispose();
     }
   });
+});
+
+it('keeps the check filename and HTTP error even when the first 200 characters omit the cause', async () => {
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, durationMs: 1,
+    stdout: '', stderr: 'x'.repeat(220) + ' (HTTP 404)', stdoutTruncated: false,
+    stderrTruncated: false, timedOut: false, aborted: false } as const;
+  for (const command of ["node '/private/path/watch.mjs'", 'node "C:\\local path\\watch.mjs"']) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'cindy-node-script "../.memory-review-check-v1.cjs"',
+    'cindy-node-script "C:\\local path\\.memory-review-check-v1.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ script: '.memory-review-check-v1.cjs', code: 'HTTP 404' });
+  }
+  for (const command of [
+    'node watch.mjs --extra private',
+    'cindy-node-script "watch.cjs" --extra private',
+    'cindy-node-script "private.txt"',
+    'cindy-node-script "private$secret.cjs"',
+  ]) {
+    expect((await withPreRunHookDiagnosis(hook, command, undefined)).precheckContext)
+      .toEqual({ code: 'HTTP 404' });
+  }
 });

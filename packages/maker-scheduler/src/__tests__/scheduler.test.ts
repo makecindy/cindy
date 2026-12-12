@@ -6806,6 +6806,25 @@ describe('Scheduler preRunHook results', () => {
     });
   });
 
+  it('includes the blocked check in the count for both immediate notifications and stored diagnosis', async () => {
+    const storage = Object.assign(new InMemoryStorage(), { previousPrecheckFailures: async () => 3 });
+    let notified: number | undefined;
+    const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+      const outcome = await ctx.onPreRunHookCompleted?.({
+        status: 'failed', decision: 'block', exitCode: 1, durationMs: 1, stdout: '', stderr: 'HTTP 404',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        precheckContext: { script: 'watch.mjs', code: 'HTTP 404' },
+      });
+      notified = outcome?.precheckFailures;
+      throw new Error('pre-run hook failed');
+    } });
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.runNow(sch.id);
+    expect(notified).toBe(4);
+    expect((await h.scheduler.listRuns(sch.id))[0]?.preRunHookResult?.precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404', failures: 4 });
+  });
+
   it('runNow fail-closed:检查结果在无 session 时仍落库，run 记 failed 且未读', async () => {
     const preRunHookResult: NonNullable<ScheduleRun['preRunHookResult']> = {
       status: 'failed',

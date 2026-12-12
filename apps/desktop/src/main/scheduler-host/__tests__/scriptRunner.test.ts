@@ -675,7 +675,7 @@ describe('ScriptScheduleRunner', () => {
         expect.objectContaining({
           id: 'run-hook-escalated',
           status: 'failed',
-          preRunHookResult: rateLimitHook,
+          preRunHookResult: { ...rateLimitHook, precheckContext: { script: 'check.mjs', code: 'exit 1' } },
         }),
       );
     }

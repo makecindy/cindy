@@ -36,6 +36,7 @@ export interface ScheduleStorage {
   listRunningRunSessionIds?(): Promise<Array<string | null>>;
   hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean>;
   hasUnfinishedRuns(scheduleId: string): Promise<boolean>;
+  previousPrecheckFailures?(scheduleId: string, firedAt: number): Promise<number | undefined>;
   getTransientPrecheckOutageState?(
     scheduleId: string,
     excludeRunId: string,
