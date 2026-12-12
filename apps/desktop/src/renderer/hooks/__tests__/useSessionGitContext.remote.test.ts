@@ -1355,4 +1355,131 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
       }
     },
   );
+
+  it('keeps local-control, access-revoked, and remote-disabled refusals isolated from routine presence and unrelated events', async () => {
+    vi.useFakeTimers();
+    const gitContext = makeGitContext();
+    const harness = makeRemoteEventHarness();
+    let mode: 'ok' | 'control-disabled' | 'access-revoked' | 'remote-disabled' = 'ok';
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel !== 'git-context:get-for-session') return [];
+      if (mode === 'control-disabled') {
+        throw new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally');
+      }
+      if (mode === 'access-revoked') {
+        throw new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked');
+      }
+      if (mode === 'remote-disabled') {
+        throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control off');
+      }
+      return {
+        workdir: '/controlled/repo',
+        head: { kind: 'branch', branch: 'isolated-refusal', shortSha: null },
+        source: 'remote',
+      };
+    });
+    window.electronAPI = {
+      gitContext,
+      onWindowHiddenChange: harness.onWindowHiddenChange,
+      deviceLink: { invoke, ...harness.deviceLinkEvents },
+    } as never;
+
+    const getForSessionCalls = () =>
+      invoke.mock.calls.filter((call) => call[1] === 'git-context:get-for-session');
+    const deviceId = 'dev-refusal-isolation';
+    const session = { ...sessionBase, id: 'poll-refusal-iso', deviceLinkDeviceId: deviceId };
+
+    const { unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(1);
+
+      await act(async () => {
+        harness.emitControlTargetChanged(deviceId, false);
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPresence({ deviceId, online: true, busy: false });
+        harness.emitPresence({ deviceId, online: false });
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: true });
+        harness.emitPeerReopened(deviceId);
+        harness.emitPeerReset(deviceId, false);
+        window.dispatchEvent(new Event('focus'));
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(1);
+
+      await act(async () => {
+        harness.emitControlTargetChanged(deviceId, true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(2);
+
+      mode = 'control-disabled';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(3);
+
+      mode = 'ok';
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPeerReopened(deviceId);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(3);
+
+      await act(async () => {
+        harness.emitControlTargetChanged(deviceId, true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(4);
+
+      mode = 'access-revoked';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(5);
+
+      mode = 'ok';
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPresence({ deviceId, online: false });
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: true });
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(5);
+
+      await act(async () => {
+        harness.emitPeerReopened(deviceId);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(6);
+
+      mode = 'remote-disabled';
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(7);
+
+      mode = 'ok';
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, busy: true });
+        harness.emitPresence({ deviceId, online: true, busy: false });
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      });
+      expect(getForSessionCalls()).toHaveLength(7);
+
+      await act(async () => {
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: false });
+        harness.emitPresence({ deviceId, online: true, remoteControlEnabled: true });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(getForSessionCalls()).toHaveLength(8);
+    } finally {
+      unmount();
+      setDocumentVisibility('visible');
+      vi.useRealTimers();
+    }
+  });
 });

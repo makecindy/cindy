@@ -1,5 +1,9 @@
 import { useEffect, useId, useMemo, useState } from 'react';
-import { isDeterministicRemoteRefusalError, isSharedTaskPeer } from '@cindy/device-link';
+import {
+  isDeterministicRemoteRefusalError,
+  isRemoteDisabledError,
+  isSharedTaskPeer,
+} from '@cindy/device-link';
 
 import type { Session } from '@/lib/ccAgent.types';
 import type {
@@ -22,7 +26,7 @@ import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate
 import { MAX_STATUS_QUERIES, PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '@/lib/prStatus';
 import { createLogger } from '@/lib/logger';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
-import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
+import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('useSessionGitContext');
 
@@ -32,6 +36,20 @@ const DIR_RERESOLVE_INTERVAL_MS = 60_000;
 const MAX_FAILURE_BACKOFF_MS = 15 * 60_000;
 
 const GET_FOR_SESSION_CHANNEL = 'git-context:get-for-session';
+
+function classifyDeterministicRemoteRefusal(
+  err: unknown,
+): 'local-control' | 'access-revoked' | 'remote-disabled' | null {
+  if (!isDeterministicRemoteRefusalError(err)) return null;
+  const code = extractIpcError(err)?.code;
+  if (code === 'DEVICE_LINK_CONTROL_DISABLED') return 'local-control';
+  if (code === 'DEVICE_LINK_ACCESS_REVOKED') return 'access-revoked';
+  if (code === 'DEVICE_LINK_REMOTE_DISABLED' || isRemoteDisabledError(err)) return 'remote-disabled';
+  const text = err instanceof Error ? err.message : String(err ?? '');
+  if (text.includes('CONTROL_DISABLED')) return 'local-control';
+  if (text.includes('ACCESS_REVOKED')) return 'access-revoked';
+  return 'remote-disabled';
+}
 
 function nextPollDelayMs(consecutiveFailures: number): number {
   if (consecutiveFailures <= 0) return DIR_RERESOLVE_INTERVAL_MS;
@@ -122,12 +140,15 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     let nextRetryAt = 0;
     let hasAttempted = false;
     let channelUnsupported = false;
-    let peerRefused = false;
+    let localControlDisabled = false;
+    let accessRevoked = false;
+    let remoteControlDisabled = false;
     let peerKnownOffline = false;
     let peerKnownUnresponsive = false;
     let relayKnownOffline = false;
     let ownershipStandby = false;
     let lastPresenceOnline: boolean | null = null;
+    let lastPresenceRemoteControlEnabled: boolean | null = null;
     let lastPresenceVersion: string | undefined;
     let lastRelayStatus: 'stopped' | 'connecting' | 'online' | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -152,7 +173,9 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       if (!isDeviceLinkSession || !deviceLinkDeviceId) return true;
       if (
         channelUnsupported ||
-        peerRefused ||
+        localControlDisabled ||
+        accessRevoked ||
+        remoteControlDisabled ||
         peerKnownOffline ||
         peerKnownUnresponsive ||
         relayKnownOffline ||
@@ -252,8 +275,13 @@ export function useSessionGitContext(session: Session): SessionGitContext {
           log.debug('git context resolve failed', 'channel unsupported by peer', GET_FOR_SESSION_CHANNEL);
         } else {
           if (isDeviceLinkSession) {
-            if (isDeterministicRemoteRefusalError(err)) {
-              peerRefused = true;
+            const refusal = classifyDeterministicRemoteRefusal(err);
+            if (refusal === 'local-control') {
+              localControlDisabled = true;
+            } else if (refusal === 'access-revoked') {
+              accessRevoked = true;
+            } else if (refusal === 'remote-disabled') {
+              remoteControlDisabled = true;
             } else {
               consecutiveFailures += 1;
               nextRetryAt = Date.now() + nextPollDelayMs(consecutiveFailures);
@@ -353,11 +381,22 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       remoteCleanups.push(
         link?.onPresenceChanged?.((snapshot) => {
           if (cancelled || snapshot.deviceId !== deviceLinkDeviceId) return;
-          const online = snapshot.online && snapshot.remoteControlEnabled !== false;
-          if (!online) {
+          const prevOnline = lastPresenceOnline;
+          const prevRemoteControlEnabled = lastPresenceRemoteControlEnabled;
+          const presenceRemoteControlEnabled = snapshot.remoteControlEnabled !== false;
+          if (!snapshot.online) {
             lastPresenceOnline = false;
+            lastPresenceRemoteControlEnabled = presenceRemoteControlEnabled;
             lastPresenceVersion = undefined;
             peerKnownOffline = true;
+            clearTimer();
+            return;
+          }
+          if (!presenceRemoteControlEnabled) {
+            lastPresenceOnline = true;
+            lastPresenceRemoteControlEnabled = false;
+            peerKnownOffline = false;
+            remoteControlDisabled = true;
             clearTimer();
             return;
           }
@@ -368,13 +407,20 @@ export function useSessionGitContext(session: Session): SessionGitContext {
           if (typeof snapshot.appVersion === 'string') {
             lastPresenceVersion = snapshot.appVersion;
           }
-          const wasOnline = lastPresenceOnline;
           lastPresenceOnline = true;
-          const recoveredFromUnavailable = peerKnownOffline || peerRefused || wasOnline === false;
+          lastPresenceRemoteControlEnabled = true;
+          const recoveredOffline = peerKnownOffline || prevOnline === false;
+          const recoveredRemoteControl =
+            remoteControlDisabled &&
+            (prevRemoteControlEnabled === false || prevOnline === false);
           peerKnownOffline = false;
-          peerRefused = false;
-          if (recoveredFromUnavailable || versionChanged || !hasAttempted) {
-            handlePeerRecovered({ clearUnsupported: recoveredFromUnavailable || versionChanged });
+          if (recoveredRemoteControl) {
+            remoteControlDisabled = false;
+          }
+          if (recoveredOffline || recoveredRemoteControl || versionChanged || !hasAttempted) {
+            handlePeerRecovered({
+              clearUnsupported: recoveredOffline || recoveredRemoteControl || versionChanged,
+            });
           }
         }),
       );
@@ -408,7 +454,8 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         link?.onPeerLinkReopened?.((event) => {
           if (cancelled || event.deviceId !== deviceLinkDeviceId) return;
           peerKnownOffline = false;
-          peerRefused = false;
+          accessRevoked = false;
+          remoteControlDisabled = false;
           handlePeerRecovered({ clearUnsupported: true });
         }),
       );
@@ -422,7 +469,8 @@ export function useSessionGitContext(session: Session): SessionGitContext {
             clearTimer();
           } else {
             peerKnownOffline = false;
-            peerRefused = false;
+            accessRevoked = false;
+            remoteControlDisabled = false;
             handlePeerRecovered({ clearUnsupported: true });
           }
         }),
@@ -450,7 +498,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       remoteCleanups.push(
         link?.onAccessRevoked?.((event) => {
           if (cancelled || event.deviceId !== deviceLinkDeviceId) return;
-          peerRefused = true;
+          accessRevoked = true;
           channelUnsupported = false;
           clearTimer();
         }),
@@ -460,12 +508,15 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         link?.onControlTargetChanged?.((event) => {
           if (cancelled || event.deviceId !== deviceLinkDeviceId) return;
           if (event.enabled === false) {
-            peerRefused = true;
+            localControlDisabled = true;
             clearTimer();
             return;
           }
-          peerRefused = false;
-          handlePeerRecovered({ clearUnsupported: true });
+          const wasLocalControlDisabled = localControlDisabled;
+          localControlDisabled = false;
+          if (wasLocalControlDisabled) {
+            handlePeerRecovered({ clearUnsupported: true });
+          }
         }),
       );
 
