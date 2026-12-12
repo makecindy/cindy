@@ -325,6 +325,9 @@
       "routineEvents": "自动化之事",
       "mcpUi": "可于言谈中示交互之页",
       "mcpUiDomains": "页可连之网域：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "后台线程",
+      "pageWasm": "WASM",
       "uiPageAccess": "页：{{pages}}\n页可连之网域：{{domains}}\n页可唤之工具：{{tools}}",
       "nodeSecretCount": "本机 Node 程序可得已存之凭证 {{count}} 件",
       "nodeSecretOne": "本机 Node 程序可得已存之凭证一件"

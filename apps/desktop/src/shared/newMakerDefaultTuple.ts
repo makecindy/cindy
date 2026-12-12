@@ -37,7 +37,7 @@ const DEFAULT_POLICIES: readonly ProviderDefaultPolicy[] = [
     providerId: 'openai',
     accessKind: 'subscription',
     agents: ['codex'],
-    modelIds: ['gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
+    modelIds: ['gpt-6.3-astra', 'chatgpt/gpt-6.3-astra', 'gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
   },
   {
     providerId: 'anthropic',
@@ -54,12 +54,6 @@ const DEFAULT_POLICIES: readonly ProviderDefaultPolicy[] = [
     serverMarkedAuto: true,
     followsSilentSwitch: true,
   },
-  {
-    providerId: 'xai',
-    accessKind: 'subscription',
-    agents: ['pi', 'codex', 'claude-code'],
-    modelIds: ['grok-4.6', 'xai/grok-4.6'],
-  },
 ];
 
 function vendorForAgent(agent: AgentKind): NewMakerDefaultTuple['vendor'] {
@@ -72,12 +66,14 @@ export function isKnownProductDefaultTupleIdentity(args: {
   model: string;
 }): boolean {
   const legacyPolicies: readonly ProviderDefaultPolicy[] = [
+    { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6-sol', 'chatgpt/gpt-6-sol'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex'], modelIds: ['gpt-6-astra', 'chatgpt/gpt-6-astra'] },
     { providerId: 'xd', accessKind: 'managed', agents: ['pi'], modelIds: ['z-ai/glm-5.3-flash', 'glm-5.3-flash'] },
     { providerId: 'openai', accessKind: 'subscription', agents: ['codex', 'claude-code', 'pi'], modelIds: ['chatgpt/gpt-5.6-sol', 'gpt-5.6-sol'] },
     { providerId: 'anthropic', accessKind: 'subscription', agents: ['claude-code', 'codex', 'pi'], modelIds: ['claude-opus-5', 'anthropic/claude-opus-5'] },
+    { providerId: 'xai', accessKind: 'subscription', agents: ['pi', 'codex', 'claude-code'], modelIds: ['grok-4.6', 'xai/grok-4.6'] },
   ];
   return [...DEFAULT_POLICIES, ...legacyPolicies].some(
     (policy) =>

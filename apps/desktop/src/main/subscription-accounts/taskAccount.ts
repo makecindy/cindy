@@ -3,6 +3,11 @@ import { readAccountBinding } from './store.js';
 import { accountProviderId, pinnedOwnAccount, resolveSubscriptionPoolProvider } from './placement.js';
 import { legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
+export function readSessionBoundSubscriptionAccount(sessionId: string, providerId: string): string | undefined {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  return ref ? readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId : undefined;
+}
+
 export interface TaskAccountSession {
   status: string;
   providerId: string | null;

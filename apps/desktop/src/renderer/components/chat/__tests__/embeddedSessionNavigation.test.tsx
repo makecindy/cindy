@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   remoteSessions: [] as Array<{ id: string; title: string; deviceLinkDeviceId: string; orcaRole: 'lead' | 'worker' | null }>,
   pinSessionOrigin: vi.fn(),
+  canRebindCompanionSessionOrigin: vi.fn<(sessionId: string, deviceId: string) => boolean>(() => false),
+  remoteBots: [] as Array<{ id: string; deviceId: string; sessionId: string | null; online?: boolean }>,
   readOnDevice: vi.fn(async (id: string) => ({ id })),
   merge: vi.fn(),
   getSessionDeviceId: vi.fn<(sessionId: string) => string | undefined>(() => undefined),
@@ -64,11 +66,16 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     getSessionDeviceId: mocks.getSessionDeviceId,
     getVisibleMergedRemoteSessions: () => mocks.remoteSessions,
     pinSessionOrigin: mocks.pinSessionOrigin,
+    canRebindCompanionSessionOrigin: mocks.canRebindCompanionSessionOrigin,
     getDeviceSessions: (device: string) => mocks.remoteSessions.filter(row => row.deviceLinkDeviceId === device),
     captureSessionRead: () => Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
     getDeviceName: () => 'Host',
     addSessionDetail: mocks.merge,
   },
+}));
+vi.mock('@/features/bots/useRemoteBots', async (original) => ({
+  ...await original<object>(),
+  readRemoteBots: () => mocks.remoteBots,
 }));
 vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof import('@/lib/makerTransport')>(), getSessionOnDevice: mocks.readOnDevice, orcaWorkflowsFor: () => ({ switchFocus: hostSwitchFocus }) }));
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession, list: mocks.listSessions,
@@ -174,7 +181,7 @@ describe('sidebar-embedded session navigation boundary', () => {
     } else {
       expect(mocks.pinSessionOrigin).not.toHaveBeenCalled();
     }
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('task-a', remote ? { id: 'task-a' } : null, { remote });
+    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('task-a', expect.objectContaining({ id: 'task-a' }), { remote });
   });
 
   it('keeps same-device qualified receipts local and preserves embedded navigation boundaries', async () => {
@@ -542,7 +549,11 @@ describe('sidebar-embedded session navigation boundary', () => {
     );
 
     fireEvent.click(screen.getByRole('button'));
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-target', null, { remote: false });
+    await waitFor(() =>
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+        'session-target', expect.objectContaining({ id: 'session-target' }), { remote: false },
+      ),
+    );
     view.unmount();
 
     await act(async () => {
@@ -813,11 +824,14 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(source).toContain('[navigationMode, sessionId],');
   });
 
-  it('keeps route-owner session links interactive', async () => {
+  it('opens a local task in the current window using the validated session', async () => {
     render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
     fireEvent.click(screen.getByRole('button'));
 
-    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-d', null, { remote: false }));
+    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+      'session-d', expect.objectContaining({ id: 'session-d' }), { remote: false },
+    ));
+    expect(mocks.getSession).toHaveBeenCalledExactlyOnceWith('session-d');
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined);
   });
 
@@ -840,7 +854,9 @@ describe('sidebar-embedded session navigation boundary', () => {
 
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() =>
-      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-message', null, { remote: false }),
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false },
+      ),
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-message', {
       state: {
@@ -954,4 +970,61 @@ it.each(['link', 'fallback'] as const)('opens the original task from an inert ca
   mocks.navigate.mockClear();
   fireEvent.click(element);
   expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+it.each(['deleted', 'not-found'] as const)('blocks navigating to a %s local task from card and chat links', async (reason) => {
+  mocks.navigate.mockClear();
+  mocks.openSessionInNewWindow.mockClear();
+  mocks.resolveSessionRoute.mockClear();
+  mocks.error.mockClear();
+  mocks.getSession.mockImplementation(async (id: string) => {
+    if (reason === 'deleted') return { id, title: '', status: 'deleted' };
+    throw new Error('[NOT_FOUND] Session 不存在');
+  });
+
+  const element = document.createElement('button');
+  element.dataset.ghostAction = 'pr:open-task';
+  element.dataset.ghostSessionLink = 'cindy://session/deleted-task';
+  const cardView = render(<GhostCardSessionLink element={element} />);
+  fireEvent.click(element);
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('ccAgent.jumpSession.notFound'));
+  expect(mocks.error).toHaveBeenCalledTimes(1);
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(mocks.resolveSessionRoute).not.toHaveBeenCalled();
+  expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  cardView.unmount();
+
+  mocks.error.mockClear();
+  const chipView = render(<SessionLinkChip href="cindy://session/deleted-task" label="Deleted task" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Deleted task' }), { shiftKey: true });
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('ccAgent.jumpSession.notFound'));
+  expect(mocks.error).toHaveBeenCalledTimes(1);
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  chipView.unmount();
+});
+
+it('routes a migrated companion session deep link to the target home while rejecting non-bot cross-device conflicts', async () => {
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.error.mockClear();
+  mocks.getSessionDeviceId.mockImplementation((id: string) => (id === 'bot-chat' || id === 'ordinary-chat' ? 'old-mac' : undefined));
+  mocks.canRebindCompanionSessionOrigin.mockImplementation((id: string) => id === 'bot-chat');
+  mocks.remoteBots = [{ id: 'tap', deviceId: 'new-mini', sessionId: 'bot-chat', online: true }];
+
+  const movedView = render(<SessionLinkChip href="cindy://session/bot-chat?device=new-mini" label="Moved companion" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Moved companion' }));
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/new-mini/tap/session/bot-chat?companionChat=1', undefined));
+  movedView.unmount();
+
+  mocks.navigate.mockClear();
+  mocks.error.mockClear();
+  const conflictView = render(<SessionLinkChip href="cindy://session/ordinary-chat?device=new-mini" label="Ordinary conflict" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ordinary conflict' }));
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledTimes(1));
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  conflictView.unmount();
+
+  mocks.remoteBots = [];
+  mocks.canRebindCompanionSessionOrigin.mockReturnValue(false);
 });

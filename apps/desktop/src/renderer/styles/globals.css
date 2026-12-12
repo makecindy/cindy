@@ -1070,6 +1070,10 @@ html:lang(ko) {
   display: none;
 }
 
+[data-pool-tab-id][data-pool-presentation='visible'] {
+  pointer-events: auto;
+}
+
 body.resizing-pane #browser-webview-pool,
 body.resizing-pane [data-pool-tab-id],
 body.resizing-pane [data-ghost-webview] {
@@ -2496,6 +2500,7 @@ body.resizing-pane [data-ghost-webview] {
 .folder-picker-fade-top {
   mask-image: linear-gradient(to bottom, transparent, currentColor 24px);
 }
+.folded-body-fade-bottom,
 .folder-picker-fade-bottom {
   mask-image: linear-gradient(to bottom, currentColor calc(100% - 24px), transparent);
 }

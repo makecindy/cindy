@@ -19,7 +19,7 @@ const head = object({
   branch: nullable(text),
   shortSha: nullable(text),
 });
-const prRef = object({
+export const hostSessionPrRef = object({
   id: text,
   sessionId: text,
   firstSeenAt: number,
@@ -50,6 +50,7 @@ const worktreeMeta = object({
   quarantinePath: optional(text),
   backgroundCheckoutPending: optional(boolean),
   ephemeral: optional(boolean),
+  sparseProfile: optional(text),
   multibox: optional(boolean),
   multiboxEnv: optional(environment),
   pendingSessionTransfer: optional(object({ sessionId: text, delegationId: text, requestingBotId: text })),
@@ -131,8 +132,8 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     head: nullable(head),
     source: nullable(choice('telemetry', 'worktree', 'workingDir', 'remote')),
   }) },
-  { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(prRef) },
-  { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(prRef)) },
+  { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(hostSessionPrRef) },
+  { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(hostSessionPrRef)) },
   { ...read, channel: 'worktree:branch-sync-status', params: [object({
     baseRepo: absolutePath,
     branch: bounded(1024),
@@ -144,6 +145,11 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     totalIdleBytes: number,
     safeReclaimableBytes: number,
     isMacOs: boolean,
+    usesMultibox: optional(boolean),
+    diskFreeBytes: optional(number),
+    diskTotalBytes: optional(number),
+    mainBranch: optional(text),
+    defaultBranch: optional(text),
   }) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
@@ -160,6 +166,15 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     branches: array(text),
     current: text,
     remoteDefaultBranch: optional(text),
+  }) },
+  { ...read, channel: 'worktree:list-sparse-profiles', params: [object({ baseRepo: absolutePath })], result: object({
+    profiles: array(object({
+      id: text,
+      label: optional(text),
+      summary: optional(text),
+      pathCount: number,
+    })),
+    defaultProfile: optional(text),
   }) },
   { ...read, channel: 'worktree:provisioning:list', params: [], result: array(object({
     sessionId: text,
@@ -211,6 +226,7 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     sessionId: bounded(256), baseRepo: absolutePath,
     name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
     recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
+    sparseProfile: optional(bounded(64)),
   })], result: { type: 'oneOf', variants: [
     object({ ok: yes, meta: createdWorktreeMeta, temporaryLocation: optional(yes) }),
     object({ ok: no, error: object({

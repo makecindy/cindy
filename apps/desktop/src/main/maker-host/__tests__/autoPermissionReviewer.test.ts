@@ -621,3 +621,59 @@ it('keeps registered plugin scope separate from actual user restrictions', () =>
  expect(prompt).toContain('Actual user restrictions and revocations in userIntent always win');
  expect(prompt).not.toContain('host-revision');
 });
+
+describe('createAutoPermissionReviewer · guest memory calls', () => {
+  const memoryAction = (toolName: string, input: unknown): AutoReviewRequest['action'] => ({
+    kind: 'other',
+    description: JSON.stringify({ toolName, input }),
+  });
+  const read = memoryAction('mcp__cindy_memory__call_tool', { name: 'memory_read', args: { filename: 'user_tone.md' } });
+  const allowing = () => vi.fn(async () => '{"verdict":"allow"}');
+
+  it.each([
+    ['a guest in a group', { requesterAuthority: 'guest', source: 'group' }],
+    ['a guest in a private chat', { requesterAuthority: 'guest', source: 'direct' }],
+    ['an unidentified speaker in a group', { requesterAuthority: 'unknown', source: 'group' }],
+  ] as const)('asks the owner without consulting the model when %s reads memory', async (_label, authorizationContext) => {
+    const requestText = allowing();
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+
+    const decision = await reviewer(request({ authorizationContext, action: read }));
+
+    expect(decision?.verdict).toBe('ask');
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it('covers the Codex call shape too', async () => {
+    const requestText = allowing();
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const action = memoryAction('mcp:cindy_memory', {
+      toolParams: { name: 'call_tool', args: { name: 'memory_search', args: { query: 'address' } } },
+    });
+
+    await expect(reviewer(request({ authorizationContext: { requesterAuthority: 'guest', source: 'group' }, action })))
+      .resolves.toMatchObject({ verdict: 'ask' });
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the owner', { requesterAuthority: 'owner', source: 'group' }],
+    ['a private chat with an unverified sender', { requesterAuthority: 'unknown', source: 'direct' }],
+  ] as const)('leaves the decision to the normal review for %s', async (_label, authorizationContext) => {
+    const requestText = allowing();
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+
+    await expect(reviewer(request({ authorizationContext, action: read }))).resolves.toEqual({ verdict: 'allow' });
+    expect(requestText).toHaveBeenCalledOnce();
+  });
+
+  it('does not change how a guest\'s other tool calls are reviewed', async () => {
+    const requestText = allowing();
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const action = memoryAction('mcp__cindy_scheduler__call_tool', { name: 'schedule_list', args: {} });
+
+    await expect(reviewer(request({ authorizationContext: { requesterAuthority: 'guest', source: 'group' }, action })))
+      .resolves.toEqual({ verdict: 'allow' });
+    expect(requestText).toHaveBeenCalledOnce();
+  });
+});

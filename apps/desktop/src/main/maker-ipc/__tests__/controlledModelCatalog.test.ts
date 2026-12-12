@@ -17,7 +17,7 @@ function fixture() {
   const isAccessRevokedByPeer = vi.fn((_id: string) => false);
   const retryShareDirectory = vi.fn<ControlledModelCatalogDeps['retryShareDirectory']>(async () => ({ receivedChangeSequence: 4 }));
   return { locations, invoke, assertOwner, assertCaller, isAccessRevokedByPeer, retryShareDirectory,
-    read: createControlledModelCatalogReader({ locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
+    read: createControlledModelCatalogReader({ assertReceivedShareNotRemoved: null, locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
 }
 const request = (agentDeviceId = 'device-a') => ({
   op: 'read', agentDeviceId, channel: 'maker:provider:list', args: [],
@@ -258,6 +258,7 @@ describe('controlled model catalogs', () => {
       const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>(() =>
         new Promise((resolve) => setTimeout(() => resolve({ ok: true, result: { providers: [] } }), 100)));
       const read = createControlledModelCatalogReader({
+        assertReceivedShareNotRemoved: null,
         locations, invoke, retryShareDirectory: vi.fn(), assertCaller: vi.fn(), captureOwner: () => vi.fn(),
       });
       const timed = async (size: number) => {
@@ -292,6 +293,7 @@ describe('controlled model catalogs', () => {
       const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [] } });
       let account = 1;
       const read = createControlledModelCatalogReader({
+        assertReceivedShareNotRemoved: null,
         locations, invoke, assertCaller: vi.fn(),
         retryShareDirectory: vi.fn(async () => ({})),
         captureOwner: () => {

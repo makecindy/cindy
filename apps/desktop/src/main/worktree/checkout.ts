@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import fsSync, { type BigIntStats } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { gitExec, GitExecError } from './gitExec';
+import { CONSECUTIVE_STATUS_TIMEOUT_LIMIT, createConsecutiveTimeoutBreaker } from './gitProbeBreaker';
 import { fetchCheckoutSource, withBranchMutation } from './branchSync';
 import type {
   CheckoutStatus,
@@ -40,6 +41,7 @@ const LINKED_WORKTREE_DIRTY_TIMEOUT_MS = 1_500;
 const readOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
 const linkedDirtyOpts = {
   timeoutMs: LINKED_WORKTREE_DIRTY_TIMEOUT_MS,
+  disableFsMonitor: true,
   extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
 };
 const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
@@ -417,21 +419,27 @@ export function createCheckoutService(
       const dirtyCounts = new Map<string, number>();
       if (!target) {
         const probeTargets = linkedTreeCandidates.slice(0, LINKED_WORKTREE_DIRTY_MAX_COUNT);
+        const dirtyProbeBreaker = createConsecutiveTimeoutBreaker(CONSECUTIVE_STATUS_TIMEOUT_LIMIT);
         let cursor = 0;
         const workers = Array.from(
           { length: Math.min(LINKED_WORKTREE_DIRTY_CONCURRENCY, probeTargets.length) },
           async () => {
             while (cursor < probeTargets.length) {
+              if (dirtyProbeBreaker.tripped) break;
               const item = probeTargets[cursor++];
               try {
                 const stat = await fs.lstat(item.dir);
                 if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
-                const res = await gitExec(
-                  ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
-                  item.dir,
-                  linkedDirtyOpts,
+                const outcome = await dirtyProbeBreaker.run(() =>
+                  gitExec(
+                    ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
+                    item.dir,
+                    linkedDirtyOpts,
+                  ),
                 );
-                dirtyCounts.set(item.dir, countPorcelainEntries(res.stdout));
+                if (!outcome.skipped) {
+                  dirtyCounts.set(item.dir, countPorcelainEntries(outcome.value.stdout));
+                }
               } catch {
               }
             }

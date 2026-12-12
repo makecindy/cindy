@@ -230,6 +230,7 @@ export function createLiziMcpProviders(
       name: 'cindy_slack',
       isEnabled: (ctx) => {
         if ((ctx.agentKind === 'codex' || ctx.agentKind === 'pi') && !ctx.workingDir) return true;
+        if (opts.slackHook!.isSupersededByPlugin?.(ctx.workingDir)) return false;
         const bridge = opts.slackHook!.getBridge();
         if (bridge === null) return false;
         const a = bridge.availability();
@@ -375,6 +376,7 @@ export function createLiziMcpProviders(
           workdir: ctx.workingDir,
           getSessionContext: () => resolveLiziMcpSessionContext(ctx),
           beginWrite: opts.memory!.beginWrite,
+          beginRead: opts.memory!.beginRead,
           ...(opts.memory!.searchProviders ? { searchProviders: opts.memory!.searchProviders } : {}),
           ...(opts.memory!.searchSessions ? { searchSessions: opts.memory!.searchSessions } : {}),
           ...(opts.memory!.logger ? { logger: opts.memory!.logger } : {}),

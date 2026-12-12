@@ -328,6 +328,107 @@ describe('RemoteVoiceCallBridge', () => {
     await vi.waitFor(() => expect(service.isBusy()).toBe(false));
   });
 
+  it.each(['late-bounded', 'late-service-bounded', 'unknown-new', 'early-bounded', 'unbounded', 'end', 'disconnect'] as const)(
+    'keeps realtime pump ownership across %s cancellation with the real service and socket', async (action) => {
+      const endpoint = await startMockRealtimeServer();
+      const pushed: RemoteVoiceCallPushPayload['event'][] = [];
+      const deferredInterrupts: VoiceConversationEvent[] = [];
+      let bridge!: RemoteVoiceCallBridge;
+      const service = new VoiceConversationService({
+        owner: () => 'owner-1', hasDictation: () => false,
+        assertCompanion: async () => undefined, models: () => [],
+        createDialogue: () => fakeDialogue(),
+        realtimeConnection: () => ({ url: endpoint.url, headers: {}, protocol: 'openai-realtime' }),
+        createProvider: async () => { throw new Error('unused sidecar'); },
+        connection: () => { throw new Error('unused speech'); },
+        fetch: globalThis.fetch,
+        emit: (sender, event) => {
+          if (action === 'late-service-bounded' && event.event.type === 'realtime-interrupt') {
+            deferredInterrupts.push(event);
+          } else bridge.handleServiceEvent(sender, event);
+        },
+      });
+      bridge = new RemoteVoiceCallBridge({
+        service, assertCompanion: async () => undefined, isChangingAccount: () => false,
+        readPreference: () => ({ selection: null, sentencePlayback: true, customized: false }),
+        realtimeModels: () => [gatewayModel()], idleTimeoutMs: 60_000,
+      });
+      bridges.push(bridge);
+      const sendPush = (_channel: string, payload: RemoteVoiceCallPushPayload) => pushed.push(payload.event);
+      await bridge.handleInvoke('controller', {
+        op: 'start', callId: 'boundary', botId: 'bot', sessionId: 'task', locale: 'en',
+      }, sendPush);
+      if (action === 'unknown-new') {
+        const sequence = service.realtimeOutputSequence.bind(service);
+        vi.spyOn(service, 'realtimeOutputSequence').mockImplementation((sender, callId, itemId) =>
+          itemId === 'item-new' ? undefined : sequence(sender, callId, itemId));
+      }
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const read = service.readSpeech.bind(service);
+      const readItems: string[] = [];
+      const completedReads: string[] = [];
+      vi.spyOn(service, 'readSpeech').mockImplementation(async (sender, callId, itemId) => {
+        const chunk = await read(sender, callId, itemId);
+        readItems.push(itemId);
+        await gate;
+        completedReads.push(itemId);
+        return chunk;
+      });
+      const begin = (response: string, item: string) => {
+        endpoint.sendToClient({ type: 'response.created', response: { id: response } });
+        endpoint.sendToClient({ type: 'response.audio.delta', response_id: response,
+          item_id: item, delta: Buffer.alloc(4_800, 2).toString('base64') });
+      };
+      const boundedInterrupt = () => bridge.handleInvoke('controller', {
+        op: 'interrupt', callId: 'boundary', throughResponse: 1,
+      }, sendPush);
+      try {
+        begin('response-old', 'item-old');
+        await vi.waitFor(() => expect(readItems).toContain('item-old'));
+        endpoint.sendToClient({ type: 'response.done', response: { id: 'response-old' } });
+        if (action === 'late-service-bounded') {
+          endpoint.sendToClient({ type: 'input_audio_buffer.speech_started', item_id: 'user-input' });
+          await vi.waitFor(() => expect(deferredInterrupts).toHaveLength(1));
+          expect(deferredInterrupts[0].event).toMatchObject({ throughResponse: 1 });
+        }
+        if (action === 'early-bounded') await boundedInterrupt();
+        begin('response-new', 'item-new');
+        await vi.waitFor(() => expect(readItems).toContain('item-new'));
+        expect(pushed.filter((e) => e.type === 'realtime-audio-chunk')).toHaveLength(0);
+        if (action === 'late-bounded' || action === 'unknown-new') await boundedInterrupt();
+        else if (action === 'late-service-bounded') {
+          bridge.handleServiceEvent('remote:controller', deferredInterrupts[0]);
+          await boundedInterrupt();
+        }
+        else if (action === 'unbounded') await bridge.handleInvoke('controller', {
+          op: 'interrupt', callId: 'boundary',
+        }, sendPush);
+        else if (action === 'end') await bridge.handleInvoke('controller', {
+          op: 'end', callId: 'boundary',
+        }, sendPush);
+        else if (action === 'disconnect') bridge.controllerGone('controller');
+        release();
+        await vi.waitFor(() => expect(completedReads).toEqual(['item-old', 'item-new']));
+        const survives = ['late-bounded', 'late-service-bounded', 'unknown-new', 'early-bounded'].includes(action);
+        if (survives) {
+          endpoint.sendToClient({ type: 'response.done', response: { id: 'response-new' } });
+          await vi.waitFor(() => expect(pushed.some((e) =>
+            e.type === 'realtime-audio-chunk' && e.itemId === 'item-new' && e.done)).toBe(true));
+        }
+        const chunks = pushed.filter((e) => e.type === 'realtime-audio-chunk');
+        expect(chunks.filter((e) => e.itemId === 'item-old')).toHaveLength(0);
+        expect(chunks.filter((e) => e.itemId === 'item-new').reduce((sum, e) =>
+          sum + Buffer.from(e.pcmBase64, 'base64').length, 0)).toBe(survives ? 4_800 : 0);
+        if (action === 'end' || action === 'disconnect') {
+          await vi.waitFor(() => expect(service.isBusy()).toBe(false));
+        }
+      } finally {
+        release();
+      }
+    },
+  );
+
   it('auto-ends an abandoned remote call when idle watchdog expires', async () => {
     const mockServer = await startMockRealtimeServer();
     let bridge!: RemoteVoiceCallBridge;

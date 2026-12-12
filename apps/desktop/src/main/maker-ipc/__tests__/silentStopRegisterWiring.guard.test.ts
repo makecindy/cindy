@@ -12,6 +12,7 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../localDb/client/current';
 import * as markers from '../../localDb/sessionActiveTurn';
 import * as schema from '../../localDb/schema';
+import { holdSleepDecision } from '../../sleepAware';
 import { bindSessionUsageAccount } from '../../usage/sessionUsageOwner';
 import { SilentStopAutoResumeGuard } from '../silentStopAutoResume';
 import { handleDesktopSilentStopTurnEnd } from '../silentStopTurnEnd.desktop';
@@ -117,6 +118,7 @@ it.each([
   let persistBarrier = Promise.resolve();
   const register = compileRegister({
     getActiveAppSession, getCurrentDbClientSnapshot, log,
+    holdSleepDecision,
     handleDesktopSilentStopTurnEnd,
     bindSessionUsageAccount,
     sessionTurnObserverDependencies: {}, installSessionTurnObserver: () => noop,
@@ -150,6 +152,7 @@ it.each([
     settleSilentStopDone: () => { throw new Error('fixture should resume'); },
     surfaceSilentStopExhaustedBanner: () => { throw new Error('fixture should not show a failure banner'); },
     drainPersistQueue: () => persistBarrier, markSessionTurnEndedAfterBarrier: markers.markSessionTurnEndedAfterBarrier,
+    clearHeldTurnEndForAutoResume: noop,
     handleSessionEvent(deps: SessionEventDependencies, _session: Session, event: AgentEvent) {
       if (event.type === 'done') eventReceived.resolve({ deps, event });
     },

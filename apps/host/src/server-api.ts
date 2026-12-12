@@ -36,6 +36,7 @@ export function createHostServerApi(options: {
   return async function request<T>(path: string, init: ApiFetchOptions & {
     maxResponseBytes?: number;
     settleGithubRotation?: (receipt: GithubRotationReceipt) => void;
+    authAdmission?: () => boolean;
   }): Promise<T> {
     const settle = init.settleGithubRotation;
     if (settle && (path !== '/api/v1/github/user-token/refresh' || init.method !== 'POST'
@@ -62,8 +63,14 @@ export function createHostServerApi(options: {
       },
       auth: {
         getAccessToken: () => { check(); return options.token(); },
-        refresh: async (refreshOptions) => { check(); const refreshed = await options.refresh(refreshOptions); check(); return refreshed; },
-        invalidateSession: async reason => { check(); await options.invalidate(reason); },
+        refresh: async (refreshOptions) => {
+          check();
+          if (init.authAdmission?.() === false) return false;
+          const refreshed = await options.refresh(refreshOptions);
+          check();
+          return refreshed;
+        },
+        invalidateSession: async reason => { check(); if (init.authAdmission?.() === false) return; await options.invalidate(reason); },
       },
     });
     const settleReceipt = (receipt: GithubRotationReceipt) => {

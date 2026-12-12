@@ -118,12 +118,14 @@ function renderScopeHeader(filter: Partial<UseSidebarFilterReturn> = {}, route =
 }
 
 describe('MainListScopeHeader actions visibility', () => {
-  it.each([
+  it.each<readonly [string, 'tasks' | 'inbox', Partial<UseSidebarFilterReturn>, boolean]>([
     ['the task list showing archived tasks', 'tasks', { status: 'archived' }, true],
     ['the inbox without a filter', 'inbox', {}, true],
     ['the inbox hiding automation tasks', 'inbox', { hideAutomations: true }, false],
-    ['the inbox hiding teammates', 'inbox', { creators: 'none' }, false],
-  ] as const)('in %s the settings button hides until hover: %s', (_name, mode, filter, hidden) => {
+    ['the inbox hiding teammates explicitly', 'inbox', { creators: 'none' }, false],
+    ['the inbox showing all teammates by default', 'inbox', { creators: 'all' }, true],
+    ['the inbox narrowed to a specific teammate', 'inbox', { creators: ['bot-a'] }, false],
+  ])('in %s the settings button hides until hover: %s', (_name, mode, filter, hidden) => {
     const { settings, fold } = renderHeader(mode, filter);
     expect(hiddenUntilHover(settings)).toBe(hidden);
     expect(hiddenUntilHover(fold)).toBe(true);

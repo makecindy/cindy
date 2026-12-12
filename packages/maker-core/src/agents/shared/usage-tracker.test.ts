@@ -3,6 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { UsageTracker } from './usage-tracker';
 
 describe('UsageTracker.getTurnUsage', () => {
+  it('completes context cache buckets without changing request metering or the known prompt input', () => {
+    const tracker = new UsageTracker();
+    tracker.ingestApiCallUsage({ inputTokens: 277, outputTokens: 1, cacheCreateTokens: 100 });
+    const metering = tracker.getRequestMetering();
+    const snapshot = tracker.endTurn({
+      inputTokens: 999999, outputTokens: 10, cacheReadTokens: 800000, cacheCreateTokens: 200,
+      replaceLastApi: false,
+      lastApiCacheCompletion: { inputTokens: 277, cacheReadTokens: 497792, cacheCreateTokens: 100 },
+    });
+    expect(snapshot.contextTokens).toBe(498169);
+    expect(snapshot.tokenUsage).toBe(1000009);
+    expect(tracker.getRequestMetering()).toEqual(metering);
+  });
+
   it('accumulates across multiple API calls within a turn', () => {
     const tracker = new UsageTracker();
     tracker.ingestApiCallUsage({ inputTokens: 100, outputTokens: 50, cacheReadTokens: 1000, cacheCreateTokens: 0 });
@@ -136,6 +150,22 @@ describe('UsageTracker.getTurnUsage', () => {
       inputTokens: 100,
       outputTokens: 25,
     });
+  });
+
+  it('settles an interrupted stream once and keeps the newest main request as context', () => {
+    const tracker = new UsageTracker();
+    const estimate = { model: 'model', inputTokens: 500, outputTokens: 0 };
+    const final = { model: 'model', inputTokens: 5, cacheReadTokens: 30, outputTokens: 10 };
+    tracker.upsertApiCallUsage('older', estimate, { streamPrompt: 'provisional' });
+    tracker.upsertApiCallUsage('current', { ...estimate, inputTokens: 80 }, { streamPrompt: 'provisional' });
+    tracker.upsertApiCallUsage('older', final, { streamPrompt: 'final' });
+    tracker.upsertApiCallUsage('child', estimate, { updateContext: false, streamPrompt: 'provisional' });
+    tracker.upsertApiCallUsage('child', final, { updateContext: false, streamPrompt: 'final' });
+    expect(tracker.snapshot().contextTokens).toBe(80);
+    expect(tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 10, cacheReadTokens: 60, outputTokens: 20 });
+    tracker.beginTurn();
+    tracker.endTurn();
+    expect(tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 90, cacheReadTokens: 60, outputTokens: 20 });
   });
 
   it('clears request segments at both beginTurn and endTurn boundaries', () => {

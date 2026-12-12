@@ -4,17 +4,18 @@ import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
-import type { ProviderShareInsights } from '../../../shared/providerShareInsights.js';
+import type { ProviderShareInsights, ProviderShareQuotaAccount } from '../../../shared/providerShareInsights.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
 import { pluginEngineSource } from '../../menubar/collect.js';
-import { sharedSubscription } from '../../menubar/sharedSubscriptions.js';
+import { SharedQuotaReader, sharedSubscription } from '../../menubar/sharedSubscriptions.js';
 import type { MenubarSubscriptionInput, QuotaRoutingSnapshot } from '../../menubar/snapshot.js';
 import type { LocalPluginEngineAccountSource } from '../../plugin-engine-accounts/runtime.js';
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
-import { desktopModelGroupRuntime, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
+import { createModelGroupSessionStart } from '../sessionStart.js';
 import type { ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const sources = ['first-source', 'second-source'] as const;
@@ -31,6 +32,7 @@ const host = vi.hoisted(() => ({
   extraLocalProviders: [] as ProviderView[],
   accounts: [] as LocalSubscriptionAccountSource[],
   coolingAccounts: new Set<string>(),
+  creditAccounts: new Set<string>(),
   coolingAccountScopes: new Map<string, Record<string, number>>(),
   cachedPoolUsage: new Map<string, SubscriptionAccountUsage>(),
   poolScheduling: vi.fn<(...args: unknown[]) => Promise<{ accounts: number; full: boolean } | null>>()
@@ -52,6 +54,8 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
+  pluginTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
+  subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
   providerGroupChangedListeners: new Set<(providerId: string) => void>(),
 }));
@@ -61,6 +65,7 @@ vi.mock('../../agent-island/service.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'load-test-owner' }));
 vi.mock('../../device-link/index.js', () => ({
+  getSelfDeviceId: () => null,
   remoteBackgroundInvoke: vi.fn().mockResolvedValue({ ok: true, result: { binaryReady: true } }),
 }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
@@ -105,7 +110,13 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({}));
 vi.mock('../../provider-group/localOpenAiAccounts.js', () => ({
   isOpenAiGroupAccountUnavailable: () => false,
 }));
-vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupRouter: () => ({ pick: host.providerGroupPick }) }));
+vi.mock('../../provider-group/bindings.desktop.js', () => ({
+  readProviderGroupBinding: () => null,
+}));
+vi.mock('../../provider-group/runtime.js', () => ({
+  getProviderGroupRouter: () => ({ pick: host.providerGroupPick }),
+  getProviderGroupRemoteGroups: () => ({ readGroup: async () => null }),
+}));
 vi.mock('../../provider-group/store.js', () => ({
   readProviderGroup: (providerId: string) => providerId === 'openai'
     ? host.openAiGroup
@@ -154,7 +165,7 @@ vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   listPluginEnginePoolSources: (providerId: string) =>
     host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null,
   onPluginEngineAccountsChanged: () => () => {},
-  readSessionBoundPluginEngineAccount: () => undefined,
+  readSessionBoundPluginEngineAccount: host.pluginTaskAccount,
   warmPluginEnginePoolAccounts: async () => undefined,
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
@@ -165,7 +176,9 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
   listSubscriptionPoolSources: (providerId: string) => (providerId === 'openai' ? host.accounts : null),
   readCachedSubscriptionPoolUsage: (providerId: string, accountId: string) =>
     host.cachedPoolUsage.get(`${providerId}:${accountId}`) ?? null,
-  readSessionBoundSubscriptionAccount: () => null,
+  readSessionBoundSubscriptionAccount: host.subscriptionTaskAccount,
+  readSubscriptionAccountCreditsAvailable: (providerId: string, accountId: string) =>
+    host.creditAccounts.has(`${providerId}:${accountId}`),
   onSubscriptionAccountsChanged: () => {},
   readSubscriptionPool: async () => null,
   readSubscriptionPoolScheduling: (...args: unknown[]) => host.poolScheduling(...args),
@@ -210,6 +223,7 @@ afterEach(() => {
   host.extraLocalProviders = [];
   host.accounts = [];
   host.coolingAccounts.clear();
+  host.creditAccounts.clear();
   host.coolingAccountScopes.clear();
   host.cachedPoolUsage.clear();
   host.poolScheduling.mockReset().mockResolvedValue(null);
@@ -231,7 +245,58 @@ afterEach(() => {
   host.sessionRow = null;
   host.providerGroups.clear();
   host.activities.mockReset().mockReturnValue([]);
+  host.pluginTaskAccount.mockReset();
+  host.subscriptionTaskAccount.mockReset();
   desktopModelGroupRuntime.dispose();
+});
+
+it.each([
+  { agentKind: 'acp', providerId: 'acp-plugin:fixture:engine', source: 'pluginTaskAccount' },
+  { agentKind: 'codex', providerId: 'openai', source: 'subscriptionTaskAccount' },
+] as const)('projects the actual $agentKind account from the store used before sending', async ({ agentKind, providerId, source }) => {
+  const { projectModelGroupSessionBinding } = await vi.importActual<typeof import('../sessionBindings.js')>('../sessionBindings.js');
+  const sessionId = 'account-projection';
+  const target = { agentKind, providerId, model: 'gpt-6' };
+  const autoRoute = { ...route, parent: { id: 'auto:fixture', name: 'Fixture' }, candidates: [
+    { ...target, accountId: 'recorded' }, { ...target, accountId: 'active', off: true },
+  ] };
+  const params = {
+    binding: { selection: { type: 'route' as const, id: autoRoute.id },
+      pickedKey: modelGroupCandidateKey({ ...target, accountId: 'recorded' }), at: 1 },
+    config: { routes: [autoRoute] },
+    current: target,
+    readTaskAccount: (id: string) => readDesktopModelGroupTaskAccount(sessionId, id),
+  };
+  const reader = host[source];
+  reader.mockReturnValueOnce('active');
+  expect(projectModelGroupSessionBinding(params)?.currentAccountId).toBe('active');
+  expect(reader).toHaveBeenCalledExactlyOnceWith(sessionId, providerId);
+  expect(projectModelGroupSessionBinding(params)?.currentAccountId).toBe('recorded');
+});
+
+it('goes on with credits that the local Codex usage shows once every source is out of quota', async () => {
+  const now = Date.now();
+  host.route = { ...route, strategy: 'order' };
+  const spent = (providerId: string, resetInMs: number, credits: number | null): MenubarSubscriptionInput => ({
+    kind: 'subscription', id: providerId, providerId,
+    family: 'codex', brand: 'Codex', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + resetInMs, windowMinutes: 10_080 }],
+    credits, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  });
+  const setQuota = (inputs: MenubarSubscriptionInput[]) => {
+    host.quotaSources = inputs;
+  };
+  const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
+
+  setQuota([spent(sources[0], 3_600_000, 32_884.07), spent(sources[1], 86_400_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+
+  host.route = { ...host.route, candidates: host.route.candidates.map(candidate =>
+    candidate.providerId === sources[0] ? { ...candidate, allowCredits: true } : candidate) };
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'creditsFallback' });
+
+  setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
 });
 
 it.each([
@@ -302,6 +367,33 @@ it('keeps flattened accounts independent and keeps a merged API key in reserve',
 
   host.accounts[1].running = 0;
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { accountId: 'default' } });
+});
+
+it('marks only local subscription accounts that still have credits, never a merged API key', async () => {
+  host.accounts = [
+    { id: 'paid', label: 'API Key', paused: false, usable: true, running: 0, apiConnectionId: 'test-api' },
+    { id: 'default', label: 'First subscription', paused: false, usable: true, running: 0 },
+    { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
+  ];
+  host.creditAccounts = new Set(['openai:paid', 'openai:default']);
+  host.route = {
+    ...route,
+    id: 'flat-credits-test',
+    parent: { id: 'source-route', name: 'OpenAI' },
+    candidates: host.accounts.map(({ id: accountId }) => ({
+      agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6', allowCredits: true,
+    })),
+  };
+  const facts = await resolver.candidateFacts(host.route);
+  expect(facts.map((fact) => fact.credits ?? false)).toEqual([false, true, false]);
+
+  const whole: ModelGroupRoute = { ...route, id: 'whole-provider-credits',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] };
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  whole.candidates[0].allowCredits = true;
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  host.accounts = [host.accounts[1]];
+  expect((await resolver.candidateFacts(whole))[0].credits).toBe(true);
 });
 
 it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {
@@ -1285,4 +1377,135 @@ it('does not skip shared Antigravity Gemini in auto routing when only Claude & G
   const routedExplicitClaude = await resolver.resolve({ selection: { type: 'route', id: claudeRoute.id } });
   expect(routedExplicitClaude).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
   expect(routedExplicitClaude.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+});
+
+it.each([false, true])('routes a shared Antigravity pool by the requested model regardless of account order (reversed=%s)', async (reversed) => {
+  const now = Date.now();
+  const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const gemini = 'gemini-4-neon';
+  const opus = 'claude-opus-4-6-thinking';
+  const shareId = 'qa-multi-account';
+  const deviceId = `share:${shareId}`;
+  const share: ProviderShareReceived = {
+    shareId, memberId: 'qa-member', providerId, providerLabel: 'Google Gemini', deviceName: 'QA host', hostDeviceId: 'not-disclosed',
+    owner: { displayName: 'QA friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+  };
+  const engine: PluginEngineView = {
+    key: '_root__cindy-antigravity-acp:agy', providerId, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+    name: 'Google Gemini', availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+    models: [{ id: gemini, displayName: 'Gemini 4 Neon' }, { id: opus, displayName: 'Claude Opus 4.6' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const accounts: ProviderShareQuotaAccount[] = (reversed ? [gemini, opus] : [opus, gemini]).map(depleted => ({
+    state: 'ready' as const, updatedAt: now, balance: null,
+    routing: { models: [gemini, opus], coolingScopes: {} as Record<string, number> },
+    windows: [gemini, opus].flatMap(model => [300, 10080].map(windowMinutes => ({
+      kind: windowMinutes === 300 ? 'session' as const : 'week' as const,
+      label: `${model === gemini ? 'Gemini Models' : 'Claude and GPT models'} · ${windowMinutes === 300 ? '5h' : 'weekly'}`,
+      remainingPercent: model === depleted ? 0 : windowMinutes === 300 ? 98 : 90,
+      resetsAt: now + (windowMinutes === 300 ? 4 * 3_600_000 : 4 * 86_400_000), windowMinutes, models: [model],
+    }))),
+  }));
+  const insights: ProviderShareInsights = { version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: true, partial: false, accounts } };
+  host.locations = [{ agentDeviceId: deviceId }];
+  host.remotePluginEngines.set(deviceId, [engine]);
+  const reader = new SharedQuotaReader({ scope: () => 'qa', shares: () => [share], accessEpoch: () => 0, read: async () => insights,
+    subscribe: () => () => {}, publish: (subscriptions, pools) => { host.quotaRouting = { subscriptions, pools }; }, pollMs: () => 60_000 });
+  try {
+    reader.setOpen(true);
+    await reader.settled();
+    expect(host.quotaRouting?.subscriptions[0]?.windows.find(w => w.models?.includes(gemini))?.usedPercent).toBe(2);
+    const select = async (model: string, available: boolean, usedPercent: number | null = available ? 10 : 100) => {
+      const candidate = { agentKind: 'acp' as const, providerId, model, agentDeviceId: deviceId };
+      host.route = { id: 'qa-shared-pool', name: 'Ordered share route', strategy: 'order', candidates: [candidate, route.candidates[0]!] };
+      const selection = { type: 'route', id: host.route.id } as const;
+      const expected = available ? candidate : route.candidates[0]!;
+      const resolved = await resolver.resolve({ selection, dryRun: true });
+      expect(resolved).toMatchObject({ outcome: 'routed', route: expected });
+      expect(resolved.trace[0]).toMatchObject({
+        ...(available ? { state: 'picked' } : { state: 'skipped', why: 'limited' }),
+        quota: usedPercent === null ? null : { usedPercent },
+      });
+      const start = createModelGroupSessionStart({ resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(), t: key => key,
+        locale: () => 'en', locationName: id => id, now: () => now, createToken: () => 'qa' });
+      const prepared = await start.prepare(selection.id, { keptModelName: 'fallback', throwOnResolveError: true });
+      expect(prepared?.route).toMatchObject(expected);
+      start.attach('qa-task', prepared!.token);
+      start.dispatched('qa-task', 'qa-request');
+    };
+    await select(gemini, true);
+    await select(opus, true);
+    const primary = accounts[reversed ? 1 : 0]!;
+    const other = accounts[reversed ? 0 : 1]!;
+    const originalRouting = other.routing;
+    other.routing = { models: [gemini, opus], coolingScopes: { '': now + 60_000 } };
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, true);
+    await select(opus, false, 10);
+    other.routing = { models: [gemini, opus], coolingScopes: { 'claude:opus': now + 60_000 } };
+    reader.refresh();
+    await reader.settled();
+    await select(opus, false, 10);
+    other.routing = originalRouting;
+    primary.routing = { models: [gemini, opus], coolingScopes: { [`model:${gemini}`]: now + 60_000 } };
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, false, 10);
+    await select(opus, true);
+    primary.routing = originalRouting;
+    const originalWindows = accounts.map(account => account.windows);
+    other.windows = other.windows.map(window => ({ ...window, models: undefined }));
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(opus, false);
+    for (const account of accounts) {
+      account.windows = account.windows.map(window => ({ ...window, models: undefined }));
+    }
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(gemini, true);
+    await select(opus, false);
+    for (const [index, account] of accounts.entries()) account.windows = originalWindows[index]!;
+    delete other.routing;
+    reader.refresh();
+    await reader.settled();
+    expect(host.quotaRouting?.pools).toHaveLength(0);
+    await select(opus, false);
+    other.routing = originalRouting;
+    reader.refresh();
+    await reader.settled();
+    await select(opus, true);
+    for (const account of insights.quota!.accounts) {
+      for (const window of account.windows) if (window.models?.includes(opus)) window.remainingPercent = 0;
+    }
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, true);
+    await select(opus, false);
+
+    const allWindows = primary.windows;
+    for (const depleted of [opus, gemini]) {
+      const healthy = depleted === opus ? gemini : opus;
+      primary.windows = allWindows.map(window => ({
+        ...window,
+        remainingPercent: window.models?.includes(depleted) ? 0 : window.kind === 'session' ? 98 : 90,
+      }));
+      other.windows = allWindows.filter(window => window.models?.includes(healthy))
+        .map(window => ({ ...window, remainingPercent: 50 }));
+      other.routing = { models: [healthy], coolingScopes: {} };
+      reader.refresh();
+      await reader.settled();
+      await select(healthy, true);
+      await select(depleted, false);
+    }
+
+    primary.windows = primary.windows.filter(window => window.models?.includes(opus));
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, true, null);
+  } finally { reader.setOpen(false); }
 });

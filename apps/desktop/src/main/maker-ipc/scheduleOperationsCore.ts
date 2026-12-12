@@ -1,4 +1,5 @@
-import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, UpdateScheduleInput } from '@cindy/maker-scheduler';
+import { prepareTemplate, withTemplateWrite, type TemplateAuthority, type TemplateResources } from './scheduleTemplateCreateCore.js';
+import type { CreateScheduleInput, ListFilter, Schedule, Scheduler, SchedulerEvent, SchedulerRuntimeSnapshot, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { stabilizePreRunHookForCreate, stabilizePreRunHookForUpdate } from '@cindy/maker-scheduler';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -28,6 +29,14 @@ export interface ScheduleServices {
   scheduler: Scheduler;
   storage: DrizzleScheduleStorage;
   broadcast?(event: SchedulerEvent): void;
+}
+
+function toIpcRuntimeSnapshot({ prechecksInUse: _prechecks, maxConcurrentPrechecks: _precheckLimit, ...snapshot }: SchedulerRuntimeSnapshot) {
+  return {
+    ...snapshot,
+    inFlightRuns: snapshot.inFlightRuns.map((run) =>
+      run.phase === 'precheck' ? { ...run, phase: 'persisting' as const } : run),
+  };
 }
 
 export interface ScheduleOperationEvents {
@@ -163,6 +172,18 @@ export async function createSchedule(
   });
 }
 
+export async function createFromScheduleTemplate(raw: unknown, authority: TemplateAuthority, resources: TemplateResources,
+  withScheduler: WithScheduler, desktopNotifications = true) {
+  const { input, check } = await prepareTemplate(raw, authority, resources);
+  check();
+  if (!desktopNotifications) input.notify = { ...input.notify, desktop: false };
+  return withScheduler(async ({ scheduler }) => {
+    const result = await withTemplateWrite(check, authority.deliver, () => scheduler.create(input));
+    authority.deliver();
+    return result;
+  });
+}
+
 export function createScheduleOperations(options: ScheduleOperationEvents & ScheduleCreateContext) {
   const { withScheduler, isRemoteInvoke, hookPathDeps, ...events } = options;
   return {
@@ -266,7 +287,7 @@ export function createScheduleOperations(options: ScheduleOperationEvents & Sche
     },
 
     [MAKER_INVOKE.SCHEDULE_GET_RUNTIME_STATE]: async () =>
-      withScheduler(({ scheduler }) => Promise.resolve(scheduler.getRuntimeSnapshot())),
+      withScheduler(async ({ scheduler }) => toIpcRuntimeSnapshot(scheduler.getRuntimeSnapshot())),
 
     [MAKER_INVOKE.SCHEDULE_GET_UNREAD_COUNT]: async () =>
       withScheduler(({ storage }) => storage.getUnreadRunCount()),
@@ -333,5 +354,5 @@ export function subscribeSchedulerEvents(scheduler: Scheduler, listener: (event:
       () => publish(null),
     );
   });
-  scheduler.on('runtime-state', listener);
+  scheduler.on('runtime-state', (event) => listener({ ...event, snapshot: toIpcRuntimeSnapshot(event.snapshot) }));
 }

@@ -12,13 +12,19 @@ import {
   type StartSessionOptions,
 } from '@cindy/maker-core';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
-import { observePluginEngineContextWindow, observePluginEngineModelDetails, rememberPluginHarnessModels } from './pluginEngineModelCache.js';
+import {
+  observePluginEngineContextWindow,
+  observePluginEngineModelDetails,
+  rememberPluginHarnessModels,
+  rememberPluginHarnessResumeSupport,
+} from './pluginEngineModelCache.js';
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
   getPluginHarnessRegistry,
   notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
+  trackRevokedByokEngineStop,
   type PluginHarness,
   type PluginHarnessSpawnOptions,
 } from '../cindy-brain/pluginHarnesses.js';
@@ -112,7 +118,7 @@ function withPluginHarnessActivityTracking(
             ? managed.configDir
             : undefined;
           const handle = await target.startSession(options);
-          if (!ref) return handle;
+          if (!ref || ref.hostProviderId) return handle;
           onActivity(ref.engineKey, accountDir);
           return wrapHandle(handle, ref.engineKey, accountDir);
         };
@@ -157,7 +163,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             throw new AgentStartupStoppedError(new Error('Enterprise BYOK model relay is not supported on this host'));
           }
           try {
-            modelProxy = options.hostModelRoute.providerId.startsWith('byok-')
+            modelProxy = options.sessionId
               ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
               : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {
@@ -178,6 +184,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.profileDir ? { profileDir: modelProxy.profileDir } : {}),
                 ...(modelProxy.contextWindow !== undefined ? { contextWindow: modelProxy.contextWindow } : {}),
                 ...(modelProxy.maxOutputTokens !== undefined ? { maxOutputTokens: modelProxy.maxOutputTokens } : {}),
                 ...(modelProxy.byokRelay ? { byokRelay: modelProxy.byokRelay } : {}),
@@ -199,7 +206,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
               : registerAgentProcess(info.pid, 'acp', 'task-host', info.sessionId, undefined, info.label);
             if (dispose) proc.once('exit', dispose);
           }
-          transport = createAcpProcessTransport(proc, logger);
+          transport = createAcpProcessTransport(proc, logger, key);
         } catch (error) {
           if (modelProxy) await modelProxy.close().catch(() => {});
           throw error;
@@ -212,8 +219,15 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
-          if (activeProxy.byokRelay) proc.hostStopReason = 'byok-model-relay-revoked';
-          void transport.close().catch(() => {});
+          if (activeProxy.byokRelay) {
+            proc.hostStopReason = 'byok-model-relay-revoked';
+            if (activeProxy.byokRelay.bindingRemoved?.()) proc.byokBindingRemoved = true;
+            const ref = parsePluginEngineProviderId(`acp-plugin:${key}`);
+            const exited = new Promise<void>(resolve => { transport.onClose(() => resolve()); });
+            const stop = transport.close();
+            if (ref) trackRevokedByokEngineStop(ref.ghostId, stop, exited);
+            void stop.catch(() => {});
+          } else void transport.close().catch(() => {});
         });
         transport.onClose(() => {
           detachRevoked?.();
@@ -235,6 +249,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
     onSessionCapabilities: rememberCapabilities,
+    observeResumeSupport: rememberPluginHarnessResumeSupport,
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,
     observeTurnStart: opts.observeEngineTurn && ((key, sessionId) => {

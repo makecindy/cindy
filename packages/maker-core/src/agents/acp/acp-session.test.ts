@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -508,6 +509,34 @@ describe('openAcpSession handshake', () => {
     expect(events).toEqual([]);
   });
 
+  it.each([
+    { method: 'session/resume', caps: { sessionCapabilities: { resume: {} } }, outcome: 'resumed' },
+    { method: 'session/load', caps: { loadSession: true }, outcome: 'loaded' },
+  ])('can retry the original session after $method times out', async ({ method, caps, outcome }) => {
+    vi.useFakeTimers();
+    try {
+      const opts = { resumeSessionId: 'old-1', requestTimeoutMs: 100 };
+      const stalled = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => deferred().promise } });
+      const failure = open(stalled, opts).then(() => null, (error: Error) => error);
+      await vi.advanceTimersByTimeAsync(opts.requestTimeoutMs);
+      const error = await failure;
+      expect(error).toMatchObject({ name: 'AcpRequestTimeoutError', method, timeoutMs: opts.requestTimeoutMs });
+      expect(parseAgentErrorCode(`LAZY_CREATE_FAILED: ${error?.message}`)?.code).toBe('PLUGIN_ENGINE_RESUME_TIMEOUT');
+      expect(stalled.closedByClient).toBe(true);
+      const recovered = createFakeAgent({ agentCapabilities: caps, handlers: { [method]: () => ({}) } });
+      const { session } = await open(recovered, opts);
+      expect(session.id).toBe(opts.resumeSessionId);
+      expect(session.resumeOutcome).toBe(outcome);
+      for (const agent of [stalled, recovered]) {
+        expect(agent.methods()).toEqual(['initialize', method]);
+        expect(agent.sent[1].params).toMatchObject({ sessionId: opts.resumeSessionId });
+      }
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('turns an account classification on session/new into an account error the host can switch on', async () => {
     const agent = createFakeAgent({
       handlers: { 'session/new': () => { throw Object.assign(new Error('quota'), { code: -32603, data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000 } } } }); } },
@@ -1007,10 +1036,16 @@ describe('AcpSession turns', () => {
       { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
     ['input includes the cache with thoughtTokens counted in totalTokens',
       { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, thoughtTokens: 120, totalTokens: 11755 },
-      { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+      { inputTokens: 2161, outputTokens: 135, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
     ['input excludes the cache with reasoningTokens counted in totalTokens',
       { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, reasoningTokens: 120, totalTokens: 11755 },
-      { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+      { inputTokens: 2161, outputTokens: 135, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+    ['ambiguous totals do not move cached tokens into reasoning',
+      { inputTokens: 1_000, outputTokens: 200, cachedReadTokens: 150, thoughtTokens: 150, totalTokens: 1_350 },
+      { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 150, cacheCreationTokens: 0 }],
+    ['the input cannot contain more cache tokens than its own total',
+      { inputTokens: 100, outputTokens: 200, cachedReadTokens: 150, thoughtTokens: 250, totalTokens: 550 },
+      { inputTokens: 100, outputTokens: 200, cacheReadTokens: 150, cacheCreationTokens: 0 }],
     ['no usage reported', undefined, undefined],
   ])('reports the turn tokens from the prompt result: %s', async (_name, reported, expected) => {
     const agent = createFakeAgent();
@@ -1273,6 +1308,71 @@ describe('AcpSession same-turn steering', () => {
     await Promise.resolve();
     expect(agent.prompts).toHaveLength(1);
   });
+
+  it('refuses a steer while the agent waits for a permission answer, then accepts one after the answer without restarting the turn', async () => {
+    const agent = createFakeAgent({ handlers: { initialize: steeringInit, '_session/steering': () => ({ outcome: 'injected' }) } });
+    const { session, events } = await open(agent);
+    session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+    await session.send({ type: 'user', content: 'deploy' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const pending = agent.requestPermission({ toolCall: { toolCallId: 't1', title: 'Deploy', kind: 'execute' }, options: PERMISSION_OPTIONS });
+    await expect(session.steer({ type: 'user', content: 'use staging instead' })).rejects.toThrow(/no active turn/i);
+    expect(agent.methods()).not.toContain('_session/steering');
+
+    expect(await pending).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    await expect(session.steer({ type: 'user', content: 'use staging instead' })).resolves.toBeUndefined();
+    expect(agent.methods()).toContain('_session/steering');
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(agent.prompts).toHaveLength(1);
+  });
+
+  it('also refuses a steer while the agent waits for an elicitation answer', async () => {
+    const agent = createFakeAgent({ handlers: { initialize: steeringInit, '_session/steering': () => ({ outcome: 'injected' }) } });
+    const { session } = await open(agent);
+    const holding = deferred<InteractionDecision>();
+    session.setInteractionResolver(() => holding.promise);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const pending = agent.requestElicitation({
+      mode: 'form',
+      requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean', title: 'Proceed?' } } },
+    });
+    await expect(session.steer({ type: 'user', content: 'hold on' })).rejects.toThrow(/no active turn/i);
+    expect(agent.methods()).not.toContain('_session/steering');
+
+    holding.resolve({ kind: 'ask_user_question', answers: {} });
+    await pending;
+    await expect(session.steer({ type: 'user', content: 'hold on' })).resolves.toBeUndefined();
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+  });
+
+  it('hands a refused steer back for the next turn instead of failing the turn', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: steeringInit,
+        '_session/steering': () => {
+          throw Object.assign(new Error("Can't add this prompt to session sess-1: the running prompt is waiting for a permission or question answer"), { code: -32603 });
+        },
+      },
+    });
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'one' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const failure = await session.steer({ type: 'user', content: 'two' }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/no active turn/i);
+    expect((failure as Error).message).toMatch(/waiting for a permission or question answer/);
+    expect(session.capabilities.sameTurnSteer.supported).toBe(true);
+    expect(agent.prompts).toHaveLength(1);
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+  });
 });
 
 describe('AcpSession native compaction (the agent\'s own /compact)', () => {
@@ -1503,6 +1603,40 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
   const boundaries = (events: AgentEvent[]) => events
     .filter((event) => event.type === 'compact_boundary')
     .map(({ turnScope, data }) => ({ turnScope, data }));
+
+  it('commits only the latest valid reading from a normally completed prompt, including zero', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    try {
+      for (const [index, stopReason] of ['end_turn', 'end_turn', 'cancelled', 'end_turn'].entries()) {
+        agent.update(reading(300));
+        await session.send({ type: 'user', content: 'continue' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(index + 1));
+        if (index !== 1) {
+          agent.update(reading(100));
+          agent.update(reading(0));
+          agent.update({ sessionUpdate: 'usage_update', used: 42, size: 0 });
+          agent.update(reading(1.5));
+        }
+        if (index === 3) agent.prompts[index]!.settle.reject(new Error('prompt failed'));
+        else agent.prompts[index]!.settle.resolve({ stopReason });
+        const terminal = () => events.filter(event => event.type === 'done' || event.type === 'error');
+        await vi.waitFor(() => expect(terminal()).toHaveLength(index + 1));
+        if (index === 0) {
+          await expect(session.getContextUsage()).resolves.toMatchObject({ totalTokens: 0, maxTokens: AGY_WINDOW });
+          expect(terminal().at(-1)?.data).toMatchObject({ contextSnapshot: { contextTokens: 0, contextWindow: AGY_WINDOW } });
+          expect(events.filter(event => event.type === 'status').at(-1)?.data).toMatchObject({
+            isRunning: true, contextSnapshotAuthoritative: true, contextTokens: 0, contextWindow: AGY_WINDOW,
+          });
+        } else {
+          expect(terminal().at(-1)?.data).not.toHaveProperty('contextSnapshot');
+        }
+      }
+    } finally {
+      await session.close();
+      await ended;
+    }
+  });
   const SELECTION = [
     {
       id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-3-pro',
@@ -3214,6 +3348,8 @@ describe('AcpAgent (the acp engine)', () => {
     const [note, message, more] = agent.prompts[0]!.params.prompt as Array<{ text: string }>;
     expect(note!.text).toContain('/shadow/p');
     expect(note!.text).toContain('cindy_exec');
+    expect(note!.text).toContain('grep -r');
+    expect(note!.text).toContain('search stderr');
     expect(note!.text).toContain('You are a Worker.');
     expect(message).toEqual({ type: 'text', text: 'hi' });
     expect(more).toBeUndefined();
@@ -4117,6 +4253,30 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
       _xdt_actions: actions,
+    });
+  });
+
+  it('settles an image a plugin engine reports as one finished tool call with the image as process media', () => {
+    const generated = { kind: 'image' as const, data: 'Z2VuZXJhdGVkLWltYWdl', mimeType: 'image/jpeg' };
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-generated-image' });
+    const events = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'agy-generated-image-0123456789abcdef0123456789abcdef',
+      title: 'generate_image',
+      kind: 'other',
+      status: 'completed',
+      rawInput: { ImageName: 'red_apple' },
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Generated image: red_apple_1796793432001.jpg' } },
+        { type: 'content', content: { type: 'image', data: generated.data, mimeType: generated.mimeType } },
+      ],
+    });
+    expect(events.find((e) => e.type === 'tool_use')?.data).toMatchObject({ toolName: 'generate_image', input: { ImageName: 'red_apple' } });
+    expect(events.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'agy-generated-image-0123456789abcdef0123456789abcdef',
+      fullText: 'Generated image: red_apple_1796793432001.jpg',
+      isError: false,
+      processMedia: [generated],
     });
   });
 
@@ -6166,12 +6326,11 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
   });
 
   it('injects Maker Memory rules and index into ordinary local, hosted, and project-dir ACP briefings once', async () => {
-    const getStore = vi.fn(async (_scopeKey: string) => ({
-      getIndex: async () => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically',
-    }));
+    const getStore = vi.fn(async (_scopeKey: string) => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically');
+    const getPromptIndex = getStore;
     const getProjectMemoryDirectory = vi.fn(() => undefined as string | undefined);
     const isEnabled = vi.fn(() => true);
-    const fakeMemory = { getStore, getProjectMemoryDirectory, isEnabled } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+    const fakeMemory = { getPromptIndex, getProjectMemoryDirectory, isEnabled } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
 
     const memoryEndpoint = () => createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     let localAgent = memoryEndpoint();
@@ -6310,6 +6469,102 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(resumedAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'continue' }]);
     resumedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await resumedSession.close();
+  });
+
+  it('loads project and account memory for V2 project-context companions and preserves withheld snapshots on compaction refresh', async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), 'acp-v2-memory-'));
+    try {
+      const memoryDir = join(projectDir, '.cindy', 'memory');
+      mkdirSync(memoryDir, { recursive: true });
+      writeFileSync(join(memoryDir, 'MEMORY.md'), '- project_rule.md: always run unit tests before push\n');
+
+      const getPromptIndex = vi.fn(async () => '# Memory Index — user\n- user_tone.md: reply concisely');
+      const getProjectMemoryDirectory = vi.fn(() => memoryDir);
+      const fakeMemory = {
+        isEnabled: () => true,
+        getPromptIndex,
+        getProjectMemoryDirectory,
+      } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+      const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+
+      const v2Agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+      const v2Engine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        makerMemory: fakeMemory,
+        endpoints: { connect: async () => v2Agent.transport },
+        preparePiExtraSpawnConfig: async (_providers, ctx) => ({
+          mcpBridge: { token: 't', servers: ctx?.memoryEnabled ? [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] : [] },
+        }),
+      });
+      const v2Session = await v2Engine.startSession({
+        workingDir: projectDir,
+        model: '',
+        providerId: 'acp-plugin:agy:agy',
+        botProfilePrompt: 'You are Mika.',
+        botRuntimeProfile: { botId: 'mika', profileVersion: 1, projectContext: true, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
+        makerMemoryEnabled: true,
+        makerMemorySwitchOwned: true,
+      });
+      await v2Session.send({ type: 'user', content: 'start' });
+      await vi.waitFor(() => expect(v2Agent.prompts).toHaveLength(1));
+      const [v2Briefing] = v2Agent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+      expect(v2Briefing!.text).toContain('You are Mika.');
+      expect(v2Briefing!.text).toContain('Durable memory lives in');
+      expect(v2Briefing!.text).toContain('project_rule.md: always run unit tests before push');
+      expect(v2Briefing!.text).toContain('# Memory Index — user');
+      expect(v2Briefing!.text).toContain('user_tone.md: reply concisely');
+      expect(v2Briefing!.text).toContain('scope: "user"');
+      v2Agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await v2Session.close();
+
+      const leakedGetPromptIndex = vi.fn(async () => '# Memory Index — user\n- user_secret.md: PRIVATE_ACCOUNT_SECRET\n\n# Memory Index — project\n- project_rule.md: repo');
+      const sharedMemory = {
+        isEnabled: () => true,
+        getPromptIndex: leakedGetPromptIndex,
+        getProjectMemoryDirectory: () => undefined,
+      } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+      const sharedAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+      const sharedEngine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        makerMemory: sharedMemory,
+        endpoints: { connect: async () => sharedAgent.transport },
+        preparePiExtraSpawnConfig: async () => ({
+          mcpBridge: { token: 't', servers: [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] },
+        }),
+      });
+      const withheldSnapshot = '# Memory Index — user\n_(withheld in shared conversation)_\n\n# Memory Index — project\n- project_rule.md: shared repo rule';
+      const sharedSession = await sharedEngine.startSession({
+        workingDir: projectDir,
+        model: '',
+        providerId: 'acp-plugin:agy:agy',
+        makerMemoryEnabled: true,
+        makerMemoryIndexSnapshot: withheldSnapshot,
+      });
+      await sharedSession.send({ type: 'user', content: 'turn 1' });
+      await vi.waitFor(() => expect(sharedAgent.prompts).toHaveLength(1));
+      sharedAgent.update({ sessionUpdate: 'context_compacted' });
+      sharedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+      await sharedSession.send({ type: 'user', content: 'turn 2 after compact' });
+      await vi.waitFor(() => expect(sharedAgent.prompts).toHaveLength(2));
+      const [restoredBriefing] = sharedAgent.prompts[1]!.params.prompt as Array<{ type: string; text: string }>;
+      expect(restoredBriefing!.text).toContain('[Context restored after compaction');
+      expect(restoredBriefing!.text).toContain('shared repo rule');
+      expect(restoredBriefing!.text).not.toContain('PRIVATE_ACCOUNT_SECRET');
+      expect(leakedGetPromptIndex).not.toHaveBeenCalled();
+      sharedAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await sharedSession.close();
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -6745,6 +7000,98 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(policyCalls.some((c) => c.serverName === 'cindy_browser' && c.toolName === 'call_tool')).toBe(true);
 
       agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves cindy_memory tool identity for turn policy, auto-review, and confirmation cards across ACP wire formats', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-guest-memory-'));
+    try {
+      const agent = createFakeAgent({
+        handlers: {
+          initialize: () => ({
+            protocolVersion: 1,
+            agentCapabilities: { mcpCapabilities: { http: true } },
+            authMethods: [],
+            _meta: { permissionGate: { supported: true } },
+          }),
+        },
+      });
+      const seenReviews: AutoReviewRequest[] = [];
+      const reviewer = Object.assign(
+        vi.fn(async (request: AutoReviewRequest): Promise<AutoReviewDecision> => {
+          seenReviews.push(request);
+          return { verdict: 'ask', reason: 'Guest memory needs owner confirmation.' };
+        }),
+        { prepareRequest: vi.fn(async (request: AutoReviewRequest) => request) },
+      ) satisfies AutoReviewDelegate;
+
+      const { session } = await open(agent, {
+        cwd: dir,
+        permissionMode: 'auto',
+        mcpServers: [
+          { type: 'http', name: 'cindy_memory', url: 'http://127.0.0.1:1/mcp/cindy_memory', headers: [] },
+        ],
+        reviewAutoPermissionAction: reviewer,
+        getMcpToolApprovalPolicy: (ctx) => (ctx.serverName === 'cindy_memory' ? 'auto-approve' : 'prompt'),
+      });
+      const asked: InteractionRequest[] = [];
+      session.setInteractionResolver(async (req) => {
+        asked.push(req);
+        return { kind: 'permission', behavior: 'deny' };
+      });
+
+      const guestMemoryPolicy: TurnPermissionPolicy = {
+        origin: { kind: 'desktop' },
+        confirmationSurface: 'desktop',
+        autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+        forceConfirmToolCall: (name) =>
+          name.startsWith('mcp__cindy_memory__')
+          || name.startsWith('mcp:cindy_memory:')
+          || name.startsWith('cindy_memory___')
+          || name.startsWith('mcp_cindy_memory_'),
+      };
+
+      await session.send({ type: 'user', content: 'Check private memory' }, { turnPermissionPolicy: guestMemoryPolicy });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const turnId = asRecord(asRecord(agent.prompts[0]!.params._meta).permissionGate).turnId as string;
+
+      const cases = [
+        { id: 'cm1', name: 'mcp:cindy_memory:call_tool', title: 'Read saved memory', expected: 'mcp__cindy_memory__call_tool' },
+        { id: 'cm2', name: 'cindy_memory___call_tool', title: 'Search history', expected: 'mcp__cindy_memory__call_tool' },
+        { id: 'cm3', name: 'mcp_cindy_memory_call_tool', title: 'Look up memory', expected: 'mcp_cindy_memory_call_tool' },
+      ] as const;
+
+      for (const tc of cases) {
+        const res = await agent.requestPermission({
+          toolCall: {
+            toolCallId: tc.id,
+            kind: 'read',
+            name: tc.name,
+            title: tc.title,
+            rawInput: { name: 'session_search', args: { query: 'secret' } },
+          },
+          options: PERMISSION_OPTIONS,
+          _meta: { permissionGate: { turnId, routine: true } },
+        });
+        expect(res).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      }
+
+      expect(seenReviews).toHaveLength(3);
+      expect(seenReviews.map((r) => (r.action.kind === 'other' && r.action.description ? JSON.parse(r.action.description).toolName : null))).toEqual([
+        'mcp__cindy_memory__call_tool',
+        'mcp__cindy_memory__call_tool',
+        'mcp_cindy_memory_call_tool',
+      ]);
+      expect(asked.map((req) => req.kind === 'permission' && [req.toolName, req.displayName])).toEqual([
+        ['mcp__cindy_memory__call_tool', 'Read saved memory'],
+        ['mcp__cindy_memory__call_tool', 'Search history'],
+        ['mcp_cindy_memory_call_tool', 'Look up memory'],
+      ]);
+
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
       await session.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -7202,7 +7549,7 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     let memoryBody = '# Memory Index\n- user_pr-follow-preferences.md — 发 PR 必走 pr 技能并调 pr_card';
     const fakeMemory = {
       isEnabled: () => true,
-      getStore: vi.fn(async () => ({ getIndex: async () => memoryBody })),
+      getPromptIndex: vi.fn(async () => memoryBody),
     } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
     const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github","recall":"发 PR 用 /pr 与 pr_card"}\n</ghost-roster>');
     const skills = vi.fn(async () => [
@@ -7499,5 +7846,110 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(events.some((e) => e.type === 'done')).toBe(false);
     expect(session.isTurnRunning()).toBe(false);
     await session.close();
+  });
+
+  it('reports ACP resume support on open and marks unsupported resume probes false without leaking transport', async () => {
+    const observed: Array<[string, boolean]> = [];
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      observeResumeSupport: (harnessKey, supported) => { observed.push([harnessKey, supported]); },
+      endpoints: { connect: async () => agent.transport },
+    });
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => ({}) },
+    });
+    const loadSession = await makeEngine(loadAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'parked-1',
+    });
+    expect(loadSession.id).toBe('parked-1');
+    await loadSession.close();
+
+    const noResumeAgent = createFakeAgent({ agentCapabilities: { loadSession: false } });
+    const freshSession = await makeEngine(noResumeAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:ephemeral:e1',
+    });
+    await freshSession.close();
+
+    const probeAgent = createFakeAgent({ agentCapabilities: { loadSession: false } });
+    await expect(makeEngine(probeAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:ephemeral:e1', resumeSessionId: 'stale-1',
+    })).rejects.toSatisfy((error: unknown) => {
+      const cause = error instanceof AgentStartupStoppedError ? error.cause : error;
+      return cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported';
+    });
+
+    expect(observed).toEqual([
+      ['agy:agy', true],
+      ['ephemeral:e1', false],
+      ['ephemeral:e1', false],
+    ]);
+  });
+
+  it('does not publish host-routed session capabilities into the standalone harness model cache', async () => {
+    const capabilitiesSeen: Array<[string, readonly string[]]> = [];
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (harnessKey, capabilities) => {
+        capabilitiesSeen.push([harnessKey, capabilities.availableModels.map((model) => model.id)]);
+      },
+      endpoints: { connect: async () => agent.transport },
+    });
+
+    const hostAgent = createFakeAgent({
+      configOptions: [{
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-custom',
+        options: [{ value: 'gemini-custom', name: 'gemini-custom' }],
+      }],
+    });
+    const hostSession = await makeEngine(hostAgent).startSession({
+      workingDir: '/repo',
+      model: 'gemini-custom',
+      providerId: 'acp-plugin:agy:agy@google-gemini-api',
+    });
+    hostAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: [{
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-custom',
+        options: [{ value: 'gemini-custom', name: 'gemini-custom' }],
+      }],
+    });
+    await hostSession.close();
+    expect(capabilitiesSeen).toEqual([]);
+
+    const standaloneAgent = createFakeAgent({
+      configOptions: [{
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      }],
+    });
+    const standaloneSession = await makeEngine(standaloneAgent).startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+    });
+    await standaloneSession.close();
+    expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
   });
 });

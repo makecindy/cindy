@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 
 import type { DbClient } from '../client/DbClient.js';
+import type { DbTransport } from '../client/DbTransport.js';
+import { createDrizzleProxy } from '../client/drizzleProxy.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
 import { listErrorTailPendingRows } from '../sessionActiveTurn.js';
@@ -316,6 +318,29 @@ describe('sessionActiveTurn', () => {
     expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
   });
 
+  it('markSessionTurnEndedDurable confirms the write through the worker-backed drizzle proxy', async () => {
+    const { markSessionTurnStarted, markSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const transport: Pick<DbTransport, 'send'> = {
+      async send<R>(op: string, args: unknown): Promise<R> {
+        const { sql, params } = args as { sql: string; params: unknown[] };
+        const statement = rawDb!.prepare(sql);
+        if (op === 'run') return statement.run(...params) as R;
+        if (op === 'rawAll') return statement.raw().all(...params) as R;
+        if (op === 'rawGet') return statement.raw().get(...params) as R;
+        throw new Error(`unexpected op ${op}`);
+      },
+    };
+    client.drizzle = createDrizzleProxy(transport) as DbClient['drizzle'];
+    await seedSession(client, 's-proxy-durable');
+    markSessionTurnStarted('s-proxy-durable');
+
+    await expect(markSessionTurnEndedDurable('s-proxy-durable', Date.now(), () => undefined)).resolves.toBe(true);
+    const row = await readMarks(client, 's-proxy-durable');
+    expect(row?.last_turn_ended_at).not.toBeNull();
+    expect(row!.last_turn_ended_at!).toBeGreaterThanOrEqual(row!.active_turn_started_at!);
+  });
+
   it('ackSessionTurnEndedDurable preserves a pre-dispatch override below a newer turn start', async () => {
     const { markSessionTurnStarted, ackSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();
@@ -364,6 +389,44 @@ describe('sessionActiveTurn', () => {
     markSessionTurnEndedAfterBarrier('s-barrier-frozen', Promise.resolve());
     await new Promise((r) => setTimeout(r, 20));
     expect((await readMarks(client, 's-barrier-frozen'))?.last_turn_ended_at).toBeNull();
+  });
+
+  it('markSessionTurnEndedAfterBarrier ignores a stale barrier when a newer turn starts before it resolves', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEndedAfterBarrier,
+      drainSessionActiveTurnWrites,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-barrier-superseded');
+    await seedSession(client, 's-barrier-restored', { startedAt: 40_000 });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(50_000);
+    try {
+      markSessionTurnStarted('s-barrier-superseded');
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
+      markSessionTurnEndedAfterBarrier('s-barrier-superseded', barrier);
+      markSessionTurnStarted('s-barrier-superseded');
+      releaseBarrier();
+      await barrier;
+      await drainSessionActiveTurnWrites('s-barrier-superseded');
+      const row = await readMarks(client, 's-barrier-superseded');
+      expect(row?.active_turn_started_at).toBe(50_000);
+      expect(row?.last_turn_ended_at).toBeNull();
+
+      let releaseRestoredBarrier!: () => void;
+      const restoredBarrier = new Promise<void>((resolve) => { releaseRestoredBarrier = resolve; });
+      markSessionTurnEndedAfterBarrier('s-barrier-restored', restoredBarrier);
+      markSessionTurnStarted('s-barrier-restored');
+      releaseRestoredBarrier();
+      await restoredBarrier;
+      await drainSessionActiveTurnWrites('s-barrier-restored');
+      const restoredRow = await readMarks(client, 's-barrier-restored');
+      expect(restoredRow?.active_turn_started_at).toBe(50_000);
+      expect(restoredRow?.last_turn_ended_at).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('quit freeze blocks new ended writes so a graceful quit mid-turn still counts as interrupted', async () => {
@@ -1194,8 +1257,71 @@ describe('sessionActiveTurn', () => {
     ]);
   });
 
+  it('leaves turns interrupted on an unanswered question out of resume candidates', async () => {
+    const { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } =
+      await import('../interruptedResumeCandidates.js');
+    const client = createTestDbClient();
+    const startedAt = Date.now() - 10_000;
+    const insert = (
+      id: string, sid: string, role: string, content: unknown, createdAt: number,
+      extra: { rewindAt?: number; resolvedAt?: number } = {},
+    ) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          id, id, sid, role, JSON.stringify(content),
+          extra.resolvedAt === undefined ? null : JSON.stringify({ autoReviewUserText: { acceptedAt: extra.resolvedAt, text: '' } }),
+          createdAt, extra.rewindAt ?? null,
+        ],
+      );
+    const ask = (status: string, withdrawalReason?: string) =>
+      ({ requestId: 'r', questions: [{ question: 'a or b?' }], status, answers: null, ...(withdrawalReason ? { withdrawalReason } : {}) });
+    const askTool = { toolName: 'dynamic:cindy__ask_user_question', input: {} };
+    const ids = [
+      's-pending', 's-waiting-line', 's-closed-by-exit', 's-closed-by-user', 's-answered',
+      's-withdrawn', 's-old-question', 's-no-question', 's-async-pending', 's-async-closed',
+      's-legacy-async', 's-legacy-codex-async', 's-blocking-with-async',
+    ];
+    for (const id of ids) await seedSession(client, id, { startedAt });
+    await insert('p-1', 's-pending', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('p-2', 's-pending', 'tool_use', askTool, startedAt + 100);
+    await insert('w-1', 's-waiting-line', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('w-2', 's-waiting-line', 'assistant', 'sent the question, waiting for your choice', startedAt + 200);
+    await insert('e-1', 's-closed-by-exit', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('e-2', 's-closed-by-exit', 'assistant', 'waiting for your choice', startedAt + 200);
+    await insert('u-1', 's-closed-by-user', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('u-2', 's-closed-by-user', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 600);
+    await insert('a-1', 's-answered', 'ask_user', ask('answered'), startedAt + 100);
+    await insert('x-1', 's-withdrawn', 'ask_user', ask('cancelled', 'superseded'), startedAt + 100);
+    await insert('o-1', 's-old-question', 'ask_user', ask('pending'), startedAt - 1);
+    await insert('n-1', 's-no-question', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 100);
+    await insert('ap-1', 's-async-pending', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 100);
+    await insert('ap-2', 's-async-pending', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 200);
+    await insert('ac-1', 's-async-closed', 'ask_user', { ...ask('cancelled'), delivery: 'async' }, startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('la-1', 's-legacy-async', 'ask_user', { ...ask('pending'), requestId: 'async-question:id' }, startedAt + 100);
+    await insert('lc-1', 's-legacy-codex-async', 'ask_user', { ...ask('pending'), requestId: 'codex:connection:async:turn:item' }, startedAt + 100);
+    await insert('ba-1', 's-blocking-with-async', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('ba-2', 's-blocking-with-async', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 200);
+
+    expect(await findInterruptedAwaitingAnswerCards(ids.map((sessionId) => ({ sessionId, startedAt })))).toEqual(new Map([
+      ['s-pending', 'p-1'], ['s-waiting-line', 'w-1'], ['s-closed-by-exit', 'e-1'], ['s-blocking-with-async', 'ba-1'],
+    ]));
+    expect((await listInterruptedResumeCandidateRows(() => true)).map((row) => row.sessionId).sort()).toEqual([
+      's-answered',
+      's-async-closed',
+      's-async-pending',
+      's-closed-by-user',
+      's-legacy-async',
+      's-legacy-codex-async',
+      's-no-question',
+      's-old-question',
+      's-withdrawn',
+    ]);
+  });
+
   it('offers interrupted companion tasks for resume but keeps hidden lanes and red dots out', async () => {
-    const { listInterruptedResumeCandidateRows } = await import('../interruptedResumeCandidates.js');
+    const { listInterruptedAwaitingAnswer, listInterruptedResumeCandidateRows } =
+      await import('../interruptedResumeCandidates.js');
     const { listInterruptedPendingSessionIds } = await import('../sessionActiveTurn.js');
     const { botSessionInputBlockReason, isShadowedCompanionSession } = await import('../../maker-ipc/botSessionInputGuard.js');
     const canResume = ({ botId, role, profileStatus }: { botId: string; role: string; profileStatus: string }) =>
@@ -1223,13 +1349,24 @@ describe('sessionActiveTurn', () => {
       ['link-shadowed', 'bot-shadowed', 'bot-shadowed-canonical', 'canonical', startedAt],
     );
     await seedSession(client, 'bot-unlinked', { startedAt, source: 'bot' });
+    await seedSession(client, 'bot-hidden', { startedAt, source: 'bot' });
+    await client.exec("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link-hidden', 'bot-1', 'bot-hidden', 'routine', ?)", [startedAt]);
+    await client.exec("UPDATE sessions SET hidden_at = ? WHERE id = 'bot-hidden'", [startedAt + 1]);
+    for (const sessionId of ['bot-channel', 'bot-history', 'bot-hidden', 'bot-unlinked']) {
+      await client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [`card-${sessionId}`, `card-${sessionId}`, sessionId, 'ask_user', '{"status":"pending"}', startedAt + 100],
+      );
+    }
 
     expect((await listInterruptedResumeCandidateRows(canResume)).map((r) => r.sessionId).sort()).toEqual([
       'bot-canonical',
-      'bot-channel',
       'bot-delegation',
       'bot-routine',
       's-desktop',
+    ]);
+    expect(await listInterruptedAwaitingAnswer(client)).toEqual([
+      { sessionId: 'bot-channel', askClientId: 'card-bot-channel' },
     ]);
     expect(await listInterruptedPendingSessionIds()).toEqual(['s-desktop']);
   });
@@ -1515,17 +1652,18 @@ describe('sessionActiveTurn', () => {
 
   it('listErrorTailPendingRows looks up message rowids instead of scanning global candidates', async () => {
     const client = createTestDbClient();
+    const now = Date.now();
     await seedSession(client, 's-plan');
     await client.exec(
       'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      ['m-plan', 'c-plan', 's-plan', 'error', '{}', 1],
+      ['m-plan', 'c-plan', 's-plan', 'error', '{}', now],
     );
     const prepare = vi.spyOn(rawDb!, 'prepare');
-    expect(await listErrorTailPendingRows()).toEqual([{ sessionId: 's-plan', clientId: 'c-plan' }]);
+    expect(await listErrorTailPendingRows(now)).toEqual([{ sessionId: 's-plan', clientId: 'c-plan' }]);
     const executedSql = prepare.mock.calls.at(-1)![0];
     prepare.mockRestore();
     const plan = await client.query<{ detail: string }>('EXPLAIN QUERY PLAN ' + executedSql, [
-      'active', ...DESKTOP_TASK_LIST_SESSION_SOURCES, 'error',
+      'active', ...DESKTOP_TASK_LIST_SESSION_SOURCES, 'error', now - 4 * 60 * 60 * 1_000,
     ]);
     expect(plan.some(({ detail }) =>
       /SEARCH messages USING INTEGER PRIMARY KEY \(rowid=\?\)/.test(detail),
@@ -1534,6 +1672,52 @@ describe('sessionActiveTurn', () => {
       /SEARCH tail USING INDEX idx_messages_session_created \(session_id=\? AND created_at>\?\)/.test(detail),
     )).toBe(true);
     expect(plan.some(({ detail }) => /SCAN (messages|tail)(\s|$)/.test(detail))).toBe(false);
+  });
+
+  it('expires persisted ordinary and Make error tails once they reach the 4-hour TTL', async () => {
+    const { listErrorTailPendingSessionIds } = await import('../sessionActiveTurn.js');
+    const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+    feature.enabled = true;
+    const client = createTestDbClient();
+    const now = Date.now();
+    const insert = (sessionId: string, id: string, role: string, content: string, createdAt: number, agentMeta: string | null = null) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, `c-${id}`, sessionId, role, content, agentMeta, createdAt],
+      );
+
+    await seedSession(client, 's-fresh');
+    await insert('s-fresh', 'm-fresh', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS + 1);
+
+    await seedSession(client, 's-at-boundary');
+    await insert('s-at-boundary', 'm-boundary', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS);
+
+    await seedSession(client, 's-expired');
+    await insert('s-expired', 'm-expired', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
+    await seedSession(client, 's-fresh-old-tail');
+    await insert('s-fresh-old-tail', 'm-fresh-old-tail', 'error',
+      JSON.stringify({ message: 'boom', occurredAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS + 1 }),
+      now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
+    const freshMakeMeta = JSON.stringify({
+      cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS + 1, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
+    });
+    const expiredMakeMeta = JSON.stringify({
+      cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
+    });
+    await seedSession(client, 'make-fresh', { source: 'cindy-make' });
+    await insert('make-fresh', 'mm-fresh', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS + 1, freshMakeMeta);
+
+    await seedSession(client, 'make-updated-in-place', { source: 'cindy-make' });
+    await insert('make-updated-in-place', 'mm-updated', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000, freshMakeMeta);
+
+    await seedSession(client, 'make-expired', { source: 'cindy-make' });
+    await insert('make-expired', 'mm-expired', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS, expiredMakeMeta);
+
+    expect((await listErrorTailPendingRows(now)).map((r) => r.sessionId).sort()).toEqual(['s-fresh', 's-fresh-old-tail']);
+    expect((await listErrorTailPendingSessionIds(now)).sort()).toEqual(['make-fresh', 'make-updated-in-place', 's-fresh', 's-fresh-old-tail']);
+    expect(await listErrorTailPendingSessionIds(now + 1)).toEqual([]);
   });
 
   it('ackSessionTurnEndedIfUnchanged skips the write when a new turn already started', async () => {

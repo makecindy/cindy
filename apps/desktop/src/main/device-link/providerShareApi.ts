@@ -14,9 +14,10 @@ import { getAuthState, getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
+import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+import { PROVIDER_SHARE_ACTIONABLE_CODES as ACTIONABLE_CODES } from './providerShareListAuthority.js';
 import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
@@ -30,21 +31,6 @@ import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grant
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 
-const ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {
-  NOT_FOUND: 'NOT_FOUND',
-  CONFLICT: 'PRECONDITION_FAILED',
-  PERMISSION_DENIED: 'PERMISSION_DENIED',
-  INVALID_PARAMS: 'INVALID_PARAMS',
-  BAD_REQUEST: 'INVALID_PARAMS',
-  RATE_LIMITED: 'PRECONDITION_FAILED',
-  PROVIDER_SHARE_LINK_USED: 'PROVIDER_SHARE_LINK_USED',
-  PROVIDER_SHARE_LINK_EXPIRED: 'PROVIDER_SHARE_LINK_EXPIRED',
-  PROVIDER_SHARE_SELF: 'PROVIDER_SHARE_SELF',
-  PROVIDER_SHARE_ALREADY_MEMBER: 'PROVIDER_SHARE_ALREADY_MEMBER',
-  PROVIDER_SHARE_IDENTITY_INVALID: 'PROVIDER_SHARE_IDENTITY_INVALID',
-  PROVIDER_SHARE_NOT_HOST_DEVICE: 'PROVIDER_SHARE_NOT_HOST_DEVICE',
-  PROVIDER_SHARE_CROSS_REGION_DISABLED: 'PROVIDER_SHARE_CROSS_REGION_DISABLED',
-};
 const ALLOWED_REDACTED_CODES = Object.keys(ACTIONABLE_CODES);
 const PRIVATE_IDENTITY_CARD = 'private-device';
 
@@ -270,7 +256,12 @@ export function resolveAgentNetProviderShareLink(input: string): { invitation: s
   const api = scopedApi(parsed.route);
   return { invitation: parsed.invitation, ...(parsed.route.v === 3 ? { identityCard: PRIVATE_IDENTITY_CARD } : {}), api: { ...api,
     async preview(invitation) {
-      const result = await api.preview(invitation);
+      const result = await api.preview(invitation).catch((error: unknown) => {
+        if (isIpcError(error) && error.code === 'PROVIDER_SHARE_ALREADY_MEMBER') {
+          try { rememberAgentNetSharingGuest(parsed.route); } catch { }
+        }
+        throw error;
+      });
       if (result.shareId !== parsed.route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       const route = rememberAgentNetSharingGuest(parsed.route);
       addAlias(route, 'invitations', sha256Hex(invitation)); return result;

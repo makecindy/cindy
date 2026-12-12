@@ -1053,6 +1053,12 @@ describe('host model group strategies', () => {
       sessionId: 'sess-acc',
       providerGroupExhausted: true,
     }]);
+
+    await maker.getModelGroupSwitchOffer('sess-acc', { excludeCurrentModel: true });
+    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:switch-offer', [{
+      sessionId: 'sess-acc',
+      excludeCurrentModel: true,
+    }]);
   });
 
   it('merges plugin engine source routes, honors sameModelsOnly/hidden parents, and resolves stored sroute identity', () => {
@@ -1217,6 +1223,9 @@ it.each([
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
+    noteSafetyRefusalModelSwitched: vi.fn(),
+    safetySwitchInFlightCountRef: { current: 0 },
+    setSafetySwitchSettledSeq: vi.fn(),
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   expect(await pick('r')).toBe(true);
@@ -1262,4 +1271,128 @@ it('formats mobile switch-offer labels with remote computer or share location na
     t,
     deviceName,
   )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+});
+
+it('preserves custom automatic smart provider names on mobile without scrubbing suffixes', () => {
+  const payload = parseHostModelGroupsPayload({
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: '主力池 (2)',
+      customName: true,
+      sources: [{ providerId: 'openai' }],
+    }],
+    expandedRoutes: [{
+      id: 'src:gpt-6',
+      name: 'GPT-6',
+      parent: { id: 'auto:openai', name: '主力池 (2)' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }],
+    }],
+  });
+  expect(payload?.sourceRoutes[0]?.customName).toBe(true);
+  const listed = withMobileSourceRouteProviders([
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      logoKind: 'openai',
+      agents: ['codex'],
+      connected: true,
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['high'] }] },
+      routing: { codex: {} },
+    } as never,
+  ], payload);
+  expect(listed.providers.find((item) => item.id === 'sroute:auto:openai')?.name).toBe('主力池 (2)');
+});
+
+it('clears staged safety-refusal model state when detaching a mobile Smart Routing route', async () => {
+  const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
+  const stageStart = source.indexOf('  const switchSessionByModelGroup = useCallback(');
+  const detachStart = source.indexOf('  const detachSessionModelGroup = useCallback(');
+  const detachEnd = source.indexOf('  const updatePendingRouteDeferredEffort =', detachStart);
+  const snippet = [
+    source.slice(stageStart, detachStart),
+    source.slice(detachStart, detachEnd),
+    'return { switchSessionByModelGroup, detachSessionModelGroup };',
+  ].join('\n');
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+
+  let stagedState: {
+    sessionId: string;
+    errorKey: string;
+    model: string;
+    source?: 'staged-model-group';
+    selectionKey?: string;
+  } | null = null;
+  const noteSafetyRefusalModelSwitched = (
+    modelId: string,
+    options?: { source?: 'staged-model-group'; selectionKey?: string },
+  ) => {
+    stagedState = {
+      sessionId: 'task',
+      errorKey: 'live:err',
+      model: modelId,
+      ...(options?.source ? { source: options.source } : {}),
+      ...(options?.selectionKey ? { selectionKey: options.selectionKey } : {}),
+    };
+  };
+  const clearStagedSafetyRefusalModelSwitch = () => {
+    if (stagedState?.source === 'staged-model-group') stagedState = null;
+  };
+  const maker = {
+    bindModelGroupSession: vi.fn(async () => ({ deferred: true })),
+    commitModelGroupDecision: vi.fn(async () => {}),
+    unbindModelGroupSession: vi.fn(async () => ({ unbound: true })),
+  };
+  const deps = {
+    ...modelRoute,
+    useCallback: (fn: unknown) => fn,
+    currentSession: { agentKind: 'codex', providerId: 'openai', agentDeviceId: null, model: 'gpt-5.4' },
+    pluginEngineTask: false,
+    currentPluginEngineIsRemote: false,
+    canUseRemoteSessionControls: true,
+    controlBusy: false,
+    sessionHostModelGroups: [],
+    deviceId: 'desk',
+    maker,
+    nextAgentDeviceId: null,
+    agentLocationMovable: true,
+    selectComposerPluginEngine: vi.fn(),
+    selectUnifiedComposerModel: vi.fn(),
+    sessionId: 'task',
+    showTransientNotice: vi.fn(),
+    t: (key: string) => key,
+    deviceIdRef: { current: 'desk' },
+    resolveHostModelGroup: async () => ({
+      ...routed,
+      supportsDeferredSessionSelection: true,
+      route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-6' },
+    }),
+    isPluginEngineEffort: () => false,
+    stageHostSessionModelGroup,
+    applyHostModelGroupResult,
+    remoteAgentCatalogs: [],
+    hostModelGroupUnavailableText,
+    isHostModelGroupTaskMissing,
+    humanizeRemoteError: String,
+    noteSafetyRefusalModelSwitched,
+    clearStagedSafetyRefusalModelSwitch,
+    safetySwitchInFlightCountRef: { current: 0 },
+    setSafetySwitchSettledSeq: vi.fn(),
+    remoteSessionStore: { applySessionPatch: vi.fn() },
+  };
+  const { switchSessionByModelGroup, detachSessionModelGroup } = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+
+  expect(await switchSessionByModelGroup('r')).toBe(true);
+  expect(stagedState).toEqual({
+    sessionId: 'task',
+    errorKey: 'live:err',
+    model: 'claude-opus-4-6',
+    source: 'staged-model-group',
+    selectionKey: 'route:r',
+  });
+
+  expect(await detachSessionModelGroup()).toBe(true);
+  expect(stagedState).toBeNull();
 });

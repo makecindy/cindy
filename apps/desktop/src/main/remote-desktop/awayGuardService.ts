@@ -20,15 +20,18 @@ import {
 import { watchAwayGuardInput, type AwayGuardInputMonitor } from './privacyInput';
 import { keepAwakeController } from '../device-link/power-blocker';
 import { PrivacyScreen } from './privacyScreen';
+import { installAwayGuardShortcut, type AwayGuardShortcut } from './awayGuardShortcut';
+import { answerLockKey, installAwayGuardLockKeys, type AwayGuardLockKeys } from './awayGuardLockKeys';
+import { holdSystemLockShortcut } from './systemLockShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
-  AWAY_GUARD_PREVIEW_DELAY_MS,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
   isAwayGuardDelaySeconds,
+  isAwayGuardSupportedPlatform,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
@@ -54,11 +57,7 @@ export interface AwayGuardServiceDeps {
 }
 
 export function supportsAwayGuard(): boolean {
-  if (process.platform === 'darwin')
-    return (
-      typeof process.getSystemVersion === 'function' &&
-      Number(process.getSystemVersion().split('.')[0]) >= 14
-    );
+  if (process.platform === 'darwin') return isAwayGuardSupportedPlatform(process.platform, osRelease());
   return (
     WINDOWS_PRIVACY_SCREEN_ENABLED &&
     process.platform === 'win32' &&
@@ -73,8 +72,13 @@ export function supportsRemoteExitPrivacy(): boolean {
 }
 
 let linuxPrivacyReady = false;
-export function setLinuxPrivacyAvailable(available: boolean): void {
+let linuxPrivacyLock: (() => Promise<void>) | null = null;
+export function setLinuxPrivacyAvailable(
+  available: boolean,
+  lockCover: (() => Promise<void>) | null = null,
+): void {
   linuxPrivacyReady = available && process.platform === 'linux';
+  linuxPrivacyLock = linuxPrivacyReady ? lockCover : null;
   keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
 }
 
@@ -118,9 +122,12 @@ export function isAwayCoverUp(): boolean {
 
 export async function coverRemoteDesktopExit(): Promise<void> {
   if (!controller) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+  if (!privacyScreenEnabled()) throw new Error('DESKTOP_PRIVACY_DISABLED');
   await controller.coverRemoteExit();
 }
 
+let lockKeys: AwayGuardLockKeys | null = null;
+let shortcut: AwayGuardShortcut | null = null;
 let holdLockFailure: (() => void) | null = null;
 export async function coverDesktopLockFailure(): Promise<void> {
   const target = controller;
@@ -222,6 +229,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
 
   let heldUntilLocked = false;
+  let releaseHeldShortcut: (() => void) | null = null;
   let verifying = false;
   const verifyOwnerOrRetry = async () => {
     if (verifying || !heldUntilLocked) return;
@@ -235,6 +243,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       log.info('away guard owner verification', { result });
       if (result === 'verified') {
         heldUntilLocked = false;
+        releaseHeldShortcut?.();
+        releaseHeldShortcut = null;
         masks.stop();
         controller?.masksEnded();
         restoreFront();
@@ -247,6 +257,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const holdUntilLocked = () => {
     heldUntilLocked = true;
+    if (process.platform === 'darwin') releaseHeldShortcut ??= holdSystemLockShortcut();
     masks.holdInput();
     void masks
       .replacePage(privacyScreenHtml(
@@ -258,6 +269,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   };
   const releaseHeld = () => {
     lockTransition++;
+    releaseHeldShortcut?.();
+    releaseHeldShortcut = null;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
     stopMasksUnderLockScreen();
@@ -384,10 +397,60 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     log: (event, detail) => log.info(event, detail ?? {}),
   });
 
+  const coverNow = async (): Promise<void> => {
+    const target = controller;
+    if (!target || target.masked || deps.screenLocked()) return;
+    if ((await prepareAwayGuardPermission()) !== 'granted') {
+      deps.notifyFailure('permission');
+      return;
+    }
+    try {
+      await target.activate();
+    } catch (error) {
+      log.warn('manual away cover failed', error);
+      deps.notifyFailure(awayGuardFailure(error));
+    }
+  };
+  shortcut = installAwayGuardShortcut(() => supportsAwayGuard() && deps.enabled(), coverNow);
+
+  lockKeys = installAwayGuardLockKeys(
+    () => process.platform === 'darwin' && supportsAwayGuard() && deps.enabled(),
+    (source) => {
+      const target = controller;
+      if (!target) return;
+      return answerLockKey({
+        screenLocked: deps.screenLocked,
+        covered: () => target.masked,
+        lockCover: () => target.lockCover('lock-key'),
+        canCover: async () => (await readDesktopInputPermission()) !== 'missing',
+        cover: () => target.activate(),
+        lockScreen: lockNow,
+      })
+        .then((outcome) => {
+          log.info('lock key answered', { source, outcome });
+          return outcome;
+        })
+        .catch(async (error) => {
+          log.warn('lock key answer failed; locking instead', error);
+          return (await lockNow()) ? 'locked' : 'failed';
+        });
+    },
+  );
+
   screen.on('display-added', () => void controller?.displaysChanged());
-  const timer = setInterval(() => void controller?.tick(), TICK_MS);
+  const timer = setInterval(() => {
+    void controller?.tick();
+    shortcut?.sync();
+    lockKeys?.sync();
+  }, TICK_MS);
   timer.unref();
   onQuit('away-guard', () => {
+    shortcut?.stop();
+    shortcut = null;
+    lockKeys?.stop();
+    lockKeys = null;
+    releaseHeldShortcut?.();
+    releaseHeldShortcut = null;
     clearInterval(timer);
     stopUnlockScreen();
     stopLockScreen();
@@ -447,7 +510,20 @@ export function registerAwayGuardIpc(settings: {
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
+    if (!next) {
+      if (controller?.masked) {
+        void controller
+          .lockCover('disabled')
+          .catch((error) => log.warn('privacy disable lock failed', error));
+      } else if (process.platform === 'linux') {
+        void linuxPrivacyLock?.().catch((error) =>
+          log.warn('privacy disable lock failed', error),
+        );
+      }
+    }
     void controller?.tick();
+    shortcut?.sync();
+    lockKeys?.sync();
     return readAwayGuardState(settings.read(), permission);
   });
   ipcMain.handle(AWAY_GUARD_SET_DELAY_CHANNEL, async (event, delaySeconds: unknown) => {
@@ -464,7 +540,6 @@ export function registerAwayGuardIpc(settings: {
     if (permission === 'missing') return { ok: false, reason: 'permission' };
     if (permission === 'unknown') return { ok: false, reason: 'checkFailed' };
     const target = controller;
-    await new Promise<void>((resolve) => setTimeout(resolve, AWAY_GUARD_PREVIEW_DELAY_MS));
     try {
       return await target.preview() ? { ok: true } : { ok: false, reason: 'unavailable' };
     } catch (error) {

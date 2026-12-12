@@ -3,11 +3,14 @@ import { validateCspDomains } from './appCsp.js';
 import { parseGhostHostUi, parseStoredGhostHostUi, type GhostHostUi } from './hostUi.js';
 import { GHOST_TOOLS_MAX } from './internal/toolsLimit.js';
 export const PLUGIN_UI_MIN_CINDY_VERSION = '0.1.122-beta';
+export type GhostUiBrowserFeature = 'worker' | 'wasm';
 export interface GhostUiResource {
   uri: string;
   file: string;
   assetRoot?: string;
+  localOnly?: boolean;
   csp?: { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
+  browserFeatures?: GhostUiBrowserFeature[];
   prefersBorder?: boolean;
   hostFullscreenButton?: boolean;
   initialHeight?: number;
@@ -26,6 +29,8 @@ export function ghostMcpAppsValidationError(raw: unknown): string {
   if (object(raw) && object(raw.ui) && Array.isArray(raw.ui.resources) && raw.ui.resources.length <= 16) {
     const index = raw.ui.resources.findIndex(resource => object(resource) && invalidInitialHeight(resource.initialHeight));
     if (index >= 0) return `mcpApps.ui.resources[${index}].initialHeight 必须是有限数字（CSS px）`;
+    const localOnlyIndex = raw.ui.resources.findIndex(resource => object(resource) && resource.localOnly !== undefined && typeof resource.localOnly !== 'boolean');
+    if (localOnlyIndex >= 0) return `mcpApps.ui.resources[${localOnlyIndex}].localOnly 必须是布尔值`;
   }
   return 'mcpApps.ui 页面或工具声明无效，页面域名必须在 network.hosts 内';
 }
@@ -64,6 +69,20 @@ export function parseGhostUi(
       if (source === 'package') return null;
       if (resources === raw.resources) resources = raw.resources.slice();
       const { initialHeight: _ignored, ...page } = resources[index];
+      resources[index] = page;
+    }
+    if (resource.localOnly !== undefined && typeof resource.localOnly !== 'boolean') {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { localOnly: _ignored, ...page } = resources[index];
+      resources[index] = page;
+    }
+    const features = resource.browserFeatures;
+    if (features !== undefined && (!Array.isArray(features) || features.length > 2 ||
+        features.some(feature => feature !== 'worker' && feature !== 'wasm') || new Set(features).size !== features.length)) {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { browserFeatures: _ignored, ...page } = resources[index];
       resources[index] = page;
     }
     uris.add(resource.uri);
@@ -142,7 +161,8 @@ export function pluginUiPermissionsExpand(previous: UiManifest, next: UiManifest
     let index = remaining.findIndex(old => old.uri === resource.uri);
     if (index < 0) index = remaining.findIndex(old => old.file === resource.file);
     const before = remaining[index];
-    if (!before || cspKeys.some(key => resource.csp?.[key]?.some(domain => !before.csp?.[key]?.includes(domain)))) return true;
+    if (!before || (before.localOnly === true && resource.localOnly !== true) ||
+      cspKeys.some(key => resource.csp?.[key]?.some(domain => !before.csp?.[key]?.includes(domain)))) return true;
     remaining.splice(index, 1);
   }
   return Object.keys(nextUi?.tools ?? {}).some(name => pluginToolVisible(next, name, 'app') && !pluginToolVisible(previous, name, 'app'));

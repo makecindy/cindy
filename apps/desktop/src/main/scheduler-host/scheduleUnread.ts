@@ -1,11 +1,30 @@
 import { sql, type SQLWrapper } from 'drizzle-orm';
+import {
+  ALL_PRS_MERGED_FOLLOW_END_PREFIX,
+  PR_MERGED_FOLLOW_END_PREFIX,
+} from '@cindy/maker-shared/schedule-model';
 
 type RunTable = 'failed' | 'schedule_runs';
+type RecoveryRunAlias = 'recovered' | 'r';
 
 export const publicSchedule = sql`schedules.source IS NOT 'bot'`;
 
 export const unreadTerminalRunWhere = () =>
   sql`schedule_runs.read_at IS NULL AND schedule_runs.status IN ('success', 'failed', 'aborted', 'interrupted')`;
+
+export function mergedPrFollowEndedRunSql(alias: RecoveryRunAlias) {
+  const row = sql.raw(alias);
+  return sql`(${row}.status = 'skipped'
+    AND (${row}.pre_run_hook_result IS NULL
+      OR (json_valid(${row}.pre_run_hook_result)
+        AND json_extract(${row}.pre_run_hook_result, '$.automationHost.hostOnly') = 1
+        AND json_extract(${row}.pre_run_hook_result, '$.decision') = 'run'))
+    AND ${row}.result_text IS NOT NULL
+    AND (
+      substr(${row}.result_text, 1, ${PR_MERGED_FOLLOW_END_PREFIX.length}) = ${PR_MERGED_FOLLOW_END_PREFIX}
+      OR substr(${row}.result_text, 1, ${ALL_PRS_MERGED_FOLLOW_END_PREFIX.length}) = ${ALL_PRS_MERGED_FOLLOW_END_PREFIX}
+    ))`;
+}
 
 function precheckSourceSql(alias: RunTable) {
   const row = sql.raw(alias);
@@ -34,9 +53,12 @@ export function failureRecoveredSql(alias: RunTable) {
       AND (recovered.fired_at > ${row}.fired_at
         OR (recovered.fired_at = ${row}.fired_at AND recovered.id > ${row}.id))
       AND (recovered.status = 'success' OR (
-        recovered.status IN ('skipped', 'failed')
-        AND CASE WHEN json_valid(recovered.pre_run_hook_result)
-          THEN json_extract(recovered.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END
+        (
+          (recovered.status IN ('skipped', 'failed')
+            AND CASE WHEN json_valid(recovered.pre_run_hook_result)
+              THEN json_extract(recovered.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
+          OR ${mergedPrFollowEndedRunSql('recovered')}
+        )
         AND (${precheckSourceSql(alias)} IS NOT NULL OR (
           ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
           AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')

@@ -244,6 +244,47 @@ describe('snapshot helper failure isolation', () => {
       });
       linuxChild.stdout.write(JSON.stringify({ id: 3, ok: true }) + '\n');
       await expect(scrollPromise).resolves.toBe(true);
+
+      const framePromise = linuxHelper.capture({ x: 20, y: 40, width: 2, height: 2 }, 960);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'frame',
+        x: 20,
+        y: 40,
+        width: 2,
+        height: 2,
+        edge: 960,
+        encoding: 'bgra',
+      });
+      const pixels = Buffer.from([0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff, 0x99, 0x66, 0x33, 0xff]);
+      linuxChild.stdout.write(
+        Buffer.concat([
+          Buffer.from(JSON.stringify({ id: 4, width: 2, height: 2, encoding: 'bgra', byteLength: 16 }) + '\n'),
+          pixels,
+        ]),
+      );
+      const frame = await framePromise;
+      expect(frame).toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
+      expect(frame?.data.byteOffset).toBe(0);
+      expect(frame?.data.buffer.byteLength).toBe(16);
+
+      const evenPromise = linuxHelper.capture({ x: 20, y: 40, width: 65, height: 33 }, 1920, false, { even: true });
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'frame',
+        x: 20,
+        y: 40,
+        width: 65,
+        height: 33,
+        edge: 1920,
+        encoding: 'bgra',
+        even: true,
+      });
+      linuxChild.stdout.write(
+        Buffer.concat([
+          Buffer.from(JSON.stringify({ id: 5, width: 2, height: 2, encoding: 'bgra', byteLength: 16 }) + '\n'),
+          pixels,
+        ]),
+      );
+      await expect(evenPromise).resolves.toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
     } finally {
       linuxHelper.dispose();
     }
@@ -253,7 +294,10 @@ describe('snapshot helper failure isolation', () => {
     const rect = { x: -100, y: 20, width: 2, height: 2 };
     const good = helper.capture(rect, 960);
     child.stdout.write(JSON.stringify({ id: 1, width: 2, height: 2, pixels: Buffer.alloc(16, 255).toString('base64') }) + '\n');
-    await expect(good).resolves.toEqual({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+    const goodFrame = await good;
+    expect(goodFrame).toEqual({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+    expect(goodFrame?.data.byteOffset).toBe(0);
+    expect(goodFrame?.data.buffer.byteLength).toBe(16);
     const short = helper.capture(rect, 960);
     child.stdout.write(JSON.stringify({ id: 2, width: 2, height: 2, pixels: 'AAAA' }) + '\n');
     await expect(short).resolves.toBeNull();

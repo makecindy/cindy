@@ -4,6 +4,7 @@ import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { HostAssemblyContext, HostReplyScopeClaim } from '../assembly/context.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from './index.js';
+import { GIT_WORKTREE_RESULT_FIELDS } from './git-worktree.js';
 type Github = ReturnType<typeof import('../git-context/github.js').createHostGithubService>;
 export interface GitGithubDeps { github: Github }
 
@@ -16,6 +17,7 @@ export function gitGithubReplyClaim(github: (ctx: HostAssemblyContext) => Github
       'git-context:github-app:install', 'git-context:github-app:status', 'git-context:github-setup:cancel',
       'git-context:github-setup:connection', 'git-context:github-setup:start', 'git-context:github-setup:status',
       'git-context:github-star:add', 'git-context:github-star:check',
+      'git-context:pr-refs:manage', 'git-context:unwatch', 'git-context:watch',
     ],
     replyScope: (ctx, channel) => github(ctx).captureReplyScope(channel),
   };
@@ -40,6 +42,9 @@ export function gitGithubIpcBindings({ github }: GitGithubDeps): Record<string, 
       github.pulls.resolve(ctx, repository as string, number as number)),
     'git-context:pr-status': call((ctx, [queries, options]) => github.pulls.statuses(ctx, queries, options)),
     'git-context:mr-status': call((ctx, [queries, options]) => github.pulls.statuses(ctx, queries, options)),
+    'git-context:pr-refs:manage': call((ctx, [input]) => github.manageRefs(ctx, input as Parameters<Github['manageRefs']>[1])),
+    'git-context:unwatch': call((ctx, [directory, stream]) => github.watch(ctx, stream as string, directory as string, false)),
+    'git-context:watch': call((ctx, [directory, stream]) => github.watch(ctx, stream as string, directory as string, true)),
     'git-context:github-app:access': call(ctx => github.appAccess(ctx)),
     'git-context:github-app:connect': call(ctx => github.appConnect(ctx)),
     'git-context:github-app:disconnect': call(ctx => github.appDisconnect(ctx)),
@@ -70,6 +75,7 @@ const STATUS_FIELDS = { available: 'required', login: 'optional', repositories: 
 const OPENED_FIELDS = { opened: 'required' } as const;
 
 export const GIT_GITHUB_RESULT_FIELDS: HostIpcResultFields = {
+  'git-context:pr-refs:manage': GIT_WORKTREE_RESULT_FIELDS['git-context:pr-refs:list'],
   'git-context:github-app:access': {
     'result|0': ACCESS_FIELDS,
     'result|0.installations[]': INSTALLATION_FIELDS,

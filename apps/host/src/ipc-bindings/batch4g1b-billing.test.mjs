@@ -148,7 +148,7 @@ test('billing reads use the Host bearer, match the Desktop core, and stay within
     now: () => Date.now(),
   } });
   const bindings = billingFamily.bind(assembly);
-  assert.deepEqual(Object.keys(bindings).sort(), READS.map(([channel]) => channel).sort());
+  assert.deepEqual(Object.keys(bindings).filter(channel => findHostIpcEntry(channel).access === 'read').sort(), READS.map(([channel]) => channel).sort());
   const routeLogs = [];
   const ipcRoute = createHostIpcRoute({
     entries: HOST_IPC_FAMILIES.billing, bindings, instanceId: '4g1b-host',
