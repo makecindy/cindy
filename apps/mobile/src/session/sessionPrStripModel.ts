@@ -7,7 +7,16 @@ import {
   type PrStatusResult,
   type SessionPrRef,
 } from '@cindy/maker-shared';
-import { expireHomeSessionPr, homeSessionPrCacheKey, latestPrRef, type HomeSessionPrInfo } from './homeSessionPrStore';
+import {
+  homeSessionPrCacheKey,
+  latestPrRef,
+  notifyHomeSessionPrInvalidation,
+  orderPrStripCards,
+  subscribeHomeSessionPrInvalidation,
+  type HomeSessionPrInfo,
+} from './homeSessionPrStore';
+
+export { orderPrStripCards };
 
 export const MAX_PR_STRIP_CARDS = 10;
 export const MAX_PR_CAPSULE_BEADS = 3;
@@ -83,24 +92,16 @@ const RING_MIN_ARC_LENGTH = 0.6;
 
 type Invoke = <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-const editListeners = new Map<string, () => void>();
-
 export function sessionPrStripCacheKey(scope: string, deviceId: string, sessionId: string): string {
   return homeSessionPrCacheKey(scope, deviceId, sessionId) + ':strip';
 }
 
 export function subscribeSessionPrStripEdits(key: string, listener: () => void): () => void {
-  editListeners.set(key, listener);
-  return () => {
-    if (editListeners.get(key) === listener) editListeners.delete(key);
-  };
+  return subscribeHomeSessionPrInvalidation(key, listener);
 }
 
 export function notifySessionPrStripEdit(scope: string, deviceId: string, sessionId: string): void {
-  const key = sessionPrStripCacheKey(scope, deviceId, sessionId);
-  const listener = editListeners.get(key);
-  if (listener) listener();
-  else expireHomeSessionPr(key);
+  notifyHomeSessionPrInvalidation(scope, deviceId, sessionId);
 }
 
 function selectPrStripRefs(value: unknown): SessionPrRef[] {
@@ -116,16 +117,6 @@ function selectPrStripRefs(value: unknown): SessionPrRef[] {
     refs.push(ref);
   }
   return refs;
-}
-
-export function orderPrStripCards(rows: HomeSessionPrInfo[]): HomeSessionPrInfo[] {
-  return [...rows].sort((a, b) => {
-    const explicit = Number(!!b.ref.pinned) - Number(!!a.ref.pinned)
-      || (b.ref.priority ?? 0) - (a.ref.priority ?? 0);
-    if (explicit) return explicit;
-    return Number(isSettled(a)) - Number(isSettled(b))
-      || (b.ref.lastSeenAt ?? 0) - (a.ref.lastSeenAt ?? 0);
-  });
 }
 
 function isSettledStatus(status: PrStripStatus | null | undefined): boolean {

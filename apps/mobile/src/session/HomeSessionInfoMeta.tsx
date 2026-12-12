@@ -24,6 +24,7 @@ import {
   type HomeTaskInfoField,
 } from './homeDisplaySettings';
 import {
+  expireHomeSessionPr,
   guardPrReads,
   homeSessionPrCacheKey,
   hydrateHomeSessionPr,
@@ -32,6 +33,7 @@ import {
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
+  subscribeHomeSessionPrInvalidation,
   type HomeSessionPrInfo,
 } from './homeSessionPrStore';
 import { prStatusVisual } from './prStatusVisual';
@@ -188,23 +190,65 @@ export function useHomeSessionPr(
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDeadline = Number.POSITIVE_INFINITY;
+    let retryEventful = false;
+    let retryReuseRecent = false;
+    let retryForce = false;
     const invoke = guardPrReads(link.invoke, linkGeneration);
-    const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false) => {
+    const refresh = (eventful = false, periodic = false, reuseRecentStatuses = false, force = false) => {
       if (AppState.currentState !== 'active' || (!foreground && !isActive())) return;
-      const retryIn = refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic), {
-        eventful,
-        now: Date.now(),
+      const now = Date.now();
+      let started = false;
+      const retryIn = refreshHomeSessionPr(key, (previous, load) => {
+        started = true;
+        return loadHomeSessionPr(invoke, deviceId, sessionId, previous, includeRelated, load?.reuseStatuses, periodic);
+      }, {
+        eventful: eventful || force,
+        now,
         persist: userId ? { deviceId, related: includeRelated, scope, sessionId, userId } : undefined,
         refreshKey,
-        ...(reuseRecentStatuses ? { reuseRecentStatuses: true } : {}),
+        ...(reuseRecentStatuses && !force ? { reuseRecentStatuses: true } : {}),
+        ...(force ? { bypassMinRefetch: true } : {}),
       });
-      if (retryIn > 0 && retry === undefined) {
-        retry = setTimeout(() => {
+      if (retryIn > 0) {
+        const nextEventful = eventful || force;
+        retryEventful = retryEventful || nextEventful;
+        retryForce = retryForce || force;
+        retryReuseRecent = retryForce ? false : (retry === undefined ? reuseRecentStatuses : retryReuseRecent && reuseRecentStatuses);
+        const deadline = now + retryIn;
+        if (retry === undefined || deadline < retryDeadline) {
+          if (retry !== undefined) clearTimeout(retry);
+          retryDeadline = deadline;
+          retry = setTimeout(() => {
+            const scheduledEventful = retryEventful;
+            const scheduledReuseRecent = retryReuseRecent;
+            const scheduledForce = retryForce;
+            retryEventful = false;
+            retryReuseRecent = false;
+            retryForce = false;
+            retryDeadline = Number.POSITIVE_INFINITY;
+            retry = undefined;
+            refresh(scheduledEventful, false, scheduledReuseRecent, scheduledForce);
+          }, retryIn);
+        }
+      } else if (started) {
+        if (retry !== undefined) {
+          clearTimeout(retry);
           retry = undefined;
-          refresh(eventful, false, reuseRecentStatuses);
-        }, retryIn);
+        }
+        retryDeadline = Number.POSITIVE_INFINITY;
+        retryEventful = false;
+        retryReuseRecent = false;
+        retryForce = false;
       }
     };
+    const stopInvalidation = subscribeHomeSessionPrInvalidation(key, () => {
+      if (AppState.currentState === 'active' && (foreground || isActive())) {
+        refresh(true, false, false, true);
+      } else {
+        expireHomeSessionPr(key);
+      }
+    });
     refresh();
     const timer = setInterval(() => refresh(false, true), PR_STATUS_REFRESH_INTERVAL_MS);
     const stopResume = onResume(() => refresh(true, false, true));
@@ -214,6 +258,7 @@ export function useHomeSessionPr(
     return () => {
       clearInterval(timer);
       if (retry !== undefined) clearTimeout(retry);
+      stopInvalidation();
       stopResume();
       appState.remove();
     };

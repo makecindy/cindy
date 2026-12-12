@@ -124,6 +124,8 @@ import {
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -2858,7 +2860,8 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   const topic = topicForPush(channel, payload);
   if (!topic) return;
   const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
-  if (recentWorkdirsChanged) {
+  const prContextChanged = channel === PR_STATUS_CHANGED_CHANNEL || channel === PR_REFS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged || prContextChanged) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
     if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
       || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
@@ -2919,7 +2922,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
-    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
+    if (recentWorkdirsChanged || prContextChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);

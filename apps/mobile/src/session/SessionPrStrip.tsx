@@ -146,14 +146,22 @@ export function useSessionPrStrip(
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDeadline = Number.POSITIVE_INFINITY;
     let pending: ReturnType<typeof loadSessionPrStrip> | undefined;
     let editPending = false;
+    let retryEventful = false;
+    let retryForce = false;
     const invoke = guardPrReads(link.invoke, linkGeneration);
-    const refresh = (eventful = false) => {
+    const refresh = (eventful = false, force = false) => {
       if (AppState.currentState !== 'active') return;
+      const isForce = force || editPending;
+      const isEventful = eventful || isForce;
+      const now = Date.now();
+      let started = false;
       const retryIn = refreshHomeSessionPr(
         key,
         (previous, load) => {
+          started = true;
           editPending = false;
           const next = loadSessionPrStrip(invoke, deviceId, sessionId, previous, load?.reuseStatuses);
           pending = next;
@@ -161,25 +169,54 @@ export function useSessionPrStrip(
           void next.then(clearPending, clearPending);
           return next;
         },
-        { eventful: eventful || editPending, now: Date.now(), refreshKey: getRefreshKey() },
+        {
+          eventful: isEventful,
+          now,
+          refreshKey: getRefreshKey(),
+          reuseTaskStatuses: false,
+          ...(isForce ? { bypassMinRefetch: true } : {}),
+        },
       );
-      if (retryIn > 0 && retry === undefined) {
-        retry = setTimeout(() => {
+      if (retryIn > 0) {
+        retryEventful = retryEventful || isEventful;
+        retryForce = retryForce || isForce;
+        const deadline = now + retryIn;
+        if (retry === undefined || deadline < retryDeadline) {
+          if (retry !== undefined) clearTimeout(retry);
+          retryDeadline = deadline;
+          retry = setTimeout(() => {
+            const nextEventful = retryEventful;
+            const nextForce = retryForce;
+            retryEventful = false;
+            retryForce = false;
+            retryDeadline = Number.POSITIVE_INFINITY;
+            retry = undefined;
+            refresh(nextEventful, nextForce);
+          }, retryIn);
+        }
+      } else if (started) {
+        if (retry !== undefined) {
+          clearTimeout(retry);
           retry = undefined;
-          refresh(eventful);
-        }, retryIn);
+        }
+        retryDeadline = Number.POSITIVE_INFINITY;
+        retryEventful = false;
+        retryForce = false;
       }
     };
     const stopInFlight = () => {
       if (retry !== undefined) clearTimeout(retry);
       retry = undefined;
+      retryDeadline = Number.POSITIVE_INFINITY;
+      retryEventful = false;
+      retryForce = false;
       if (pending || editPending) expireHomeSessionPr(key);
       pending = undefined;
     };
     refreshCurrent.current = refresh;
     const unsubscribe = subscribeSessionPrStripEdits(key, () => {
       editPending = true;
-      if (AppState.currentState === 'active') refresh();
+      if (AppState.currentState === 'active') refresh(true, true);
       else expireHomeSessionPr(key);
     });
     refresh();

@@ -20,6 +20,7 @@ export interface HostGithubAssemblyPorts extends Pick<GithubHostDeps,
 const connectedChannel = 'git-context:github-connected';
 const headChangedChannel = 'git-context:changed';
 const refsChangedChannel = 'git-context:pr-refs-changed';
+const statusChangedChannel = 'git-context:pr-status-changed';
 const services = new WeakMap<HostAssemblyContext, ReturnType<typeof createHostGithubService>>();
 
 function githubFor(ctx: HostAssemblyContext) {
@@ -39,16 +40,18 @@ function githubFor(ctx: HostAssemblyContext) {
     changed: ownerStamp => ctx.publish({ type: 'plugin_push', channel: connectedChannel, ownerStamp }),
     headChanged: (gitWatchStream, ownerStamp, payload) =>
       ctx.publish({ type: 'plugin_push', channel: headChangedChannel, gitWatchStream, ownerStamp, payload }),
+    statusChanged: (ownerStamp, payload) =>
+      ctx.publish({ type: 'plugin_push', channel: statusChangedChannel, ownerStamp, payload }),
   });
   setPrRefsChangedListener((sessionId, client) => {
     const ownerStamp = ports.owner();
     const current = getCurrentDbClientSnapshot();
-    if (current?.client === client && current.userId === ownerStamp.dataOwnerId && !ports.isBoundaryPending()) {
+    if (current?.client === client && current.userId === ownerStamp.dataOwnerId && !ports.isBoundaryPending() && !ports.held()) {
       ctx.publish({ type: 'plugin_push', channel: refsChangedChannel, ownerStamp, payload: { sessionId } });
     }
   });
-  ports.onHold(() => { github.cancelBackground(); github.watches.pause(); });
-  ports.onOwnerStop(() => { github.cancelBackground(); github.watches.clear(); });
+  ports.onHold(() => { github.cancelBackground(); github.pulls.invalidateStatuses(); github.watches.pause(); });
+  ports.onOwnerStop(() => { github.cancelBackground(); github.pulls.invalidateStatuses(); github.watches.clear(); });
   services.set(ctx, github);
   return github;
 }
@@ -62,7 +65,7 @@ export const gitGithubFamily = {
   ...gitGithubReplyClaim(githubFor),
   resultFields: GIT_GITHUB_RESULT_FIELDS,
   bind: ctx => gitGithubIpcBindings({ github: githubFor(ctx) }),
-  nativeOwnerPushChannels: [connectedChannel, headChangedChannel, refsChangedChannel],
+  nativeOwnerPushChannels: [connectedChannel, headChangedChannel, refsChangedChannel, statusChangedChannel],
 } satisfies HostFamilyAssembly;
 
 export const connectAssembledGitWatch = (ctx: HostAssemblyContext, stream: string, owner: HostIpcOwnerStamp) =>

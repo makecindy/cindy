@@ -1,11 +1,20 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createPrReadSupport, remotePrStatuses, prStatusQuery } from '@cindy/maker-shared';
+import {
+  cardPrLinkKey,
+  createPrReadSupport,
+  parsePushedPrStatusResult,
+  prStatusQuery,
+  qualifiedCardPrKey,
+  remotePrStatuses,
+} from '@cindy/maker-shared';
+import type { RemoteResourceBlock } from '@cindy/device-link';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { utf8ByteLength } from './mobileHomeListCache';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
   MAX_STATUS_QUERIES,
   prStatusKey,
+  type PrStatusKind,
   type PrStatusResult,
   type SessionPrRef,
 } from '@cindy/maker-shared';
@@ -64,8 +73,112 @@ const MIN_REFETCH_MS = 10_000;
 const HOST_STATUS_CACHE_MS = 60_000;
 const IN_FLIGHT_RETRY_MS = 1_000;
 const MAX_ENTRIES = 300;
+const MAX_PUSH_SEQ_ENTRIES = 1_000;
+const MAX_CARD_SYNC_ENTRIES = 300;
 const entries = new Map<string, Entry>();
 const listeners = new Map<string, Set<() => void>>();
+const invalidationListeners = new Map<string, Set<() => void>>();
+const deviceStatusListeners = new Map<string, Set<(status: PrStatusResult) => void>>();
+const lastPushSeq = new Map<string, number>();
+const latestDeviceStatuses = new Map<string, PrStatusResult>();
+const lastCardSyncTrigger = new Map<string, string>();
+const remotePrPushOwnerGen = new Map<string, { dataOwnerId: string; ownerGeneration: number }>();
+let pushSeq = 0;
+
+interface ParsedPrCacheKey {
+  scope: string;
+  deviceId: string;
+  sessionId: string;
+  kind: 'single' | 'related' | 'strip';
+}
+
+function parseHomeSessionPrCacheKey(key: string): ParsedPrCacheKey | null {
+  let raw = key;
+  let kind: ParsedPrCacheKey['kind'] = 'single';
+  if (raw.endsWith(':strip')) {
+    raw = raw.slice(0, -':strip'.length);
+    kind = 'strip';
+  } else if (raw.endsWith(':related')) {
+    raw = raw.slice(0, -':related'.length);
+    kind = 'related';
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      Array.isArray(parsed)
+      && parsed.length === 3
+      && typeof parsed[0] === 'string'
+      && typeof parsed[1] === 'string'
+      && typeof parsed[2] === 'string'
+    ) {
+      return { scope: parsed[0], deviceId: parsed[1], sessionId: parsed[2], kind };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function deviceStatusScopeKey(scope: string, deviceId: string): string {
+  return JSON.stringify([scope, deviceId]);
+}
+
+function statusPushSeqKey(scope: string, deviceId: string, prKey: string): string {
+  return JSON.stringify([scope, deviceId, prKey]);
+}
+
+function samePrStatus(a: PrStatusResult | null | undefined, b: PrStatusResult | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function isStaleByObservedAt(prev: PrStatusResult | null | undefined, next: PrStatusResult): boolean {
+  return (
+    prev?.ok === true
+    && next.ok === true
+    && typeof prev.observedAt === 'number'
+    && typeof next.observedAt === 'number'
+    && next.observedAt < prev.observedAt
+  );
+}
+
+function isSettledRow(row: HomeSessionPrInfo): boolean {
+  return row.status?.ok === true && (row.status.status === 'merged' || row.status.status === 'closed');
+}
+
+export function orderPrStripCards(rows: HomeSessionPrInfo[]): HomeSessionPrInfo[] {
+  return [...rows].sort((a, b) => {
+    const explicit = Number(!!b.ref.pinned) - Number(!!a.ref.pinned)
+      || (b.ref.priority ?? 0) - (a.ref.priority ?? 0);
+    if (explicit) return explicit;
+    return Number(isSettledRow(a)) - Number(isSettledRow(b))
+      || (b.ref.lastSeenAt ?? 0) - (a.ref.lastSeenAt ?? 0);
+  });
+}
+
+function entryRows(value: HomeSessionPrInfo | null): HomeSessionPrInfo[] {
+  if (!value) return [];
+  return [{ ref: value.ref, status: value.status }, ...(value.additional ?? [])];
+}
+
+function rebuildEntryValue(rows: HomeSessionPrInfo[], kind: ParsedPrCacheKey['kind'] | undefined, preserveAdditional: boolean): HomeSessionPrInfo | null {
+  if (rows.length === 0) return null;
+  const ordered = kind === 'strip' ? orderPrStripCards(rows) : rows;
+  const [first, ...rest] = ordered;
+  if (!preserveAdditional && kind === 'single' && rest.length === 0) return first;
+  return { ...first, additional: rest };
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) return;
+    map.delete(oldest);
+  }
+}
 
 export function homeSessionPrCacheKey(scope: string, deviceId: string, sessionId: string, related = false): string {
   return JSON.stringify([scope, deviceId, sessionId]) + (related ? ':related' : '');
@@ -95,6 +208,267 @@ export function subscribeHomeSessionPr(key: string, listener: () => void): () =>
   };
 }
 
+export function subscribeHomeSessionPrInvalidation(key: string, listener: () => void): () => void {
+  let set = invalidationListeners.get(key);
+  if (!set) {
+    set = new Set();
+    invalidationListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) invalidationListeners.delete(key);
+  };
+}
+
+export function notifyHomeSessionPrInvalidation(scope: string, deviceId: string, sessionId: string): void {
+  const baseKey = homeSessionPrCacheKey(scope, deviceId, sessionId, false);
+  const targets = [
+    baseKey,
+    homeSessionPrCacheKey(scope, deviceId, sessionId, true),
+    `${baseKey}:strip`,
+  ];
+  for (const key of targets) {
+    const active = invalidationListeners.get(key);
+    if (active && active.size > 0) {
+      active.forEach((listener) => listener());
+    } else {
+      expireHomeSessionPr(key);
+    }
+  }
+}
+
+export function subscribeDevicePrStatusChanges(
+  scope: string,
+  deviceId: string,
+  listener: (status: PrStatusResult) => void,
+): () => void {
+  const key = deviceStatusScopeKey(scope, deviceId);
+  let set = deviceStatusListeners.get(key);
+  if (!set) {
+    set = new Set();
+    deviceStatusListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) deviceStatusListeners.delete(key);
+  };
+}
+
+function notifyDeviceStatusListeners(scope: string, deviceId: string, status: PrStatusResult): void {
+  deviceStatusListeners.get(deviceStatusScopeKey(scope, deviceId))?.forEach((listener) => listener(status));
+}
+
+export function acceptMobilePrPushOwnerStamp(
+  deviceId: string,
+  ownerStamp: unknown,
+  controllerDataOwnerId: string | null | undefined,
+): boolean {
+  if (typeof controllerDataOwnerId !== 'string' || controllerDataOwnerId.length === 0) return false;
+  if (!isRecord(ownerStamp)) return false;
+  const dataOwnerId = ownerStamp.dataOwnerId;
+  const ownerGeneration = ownerStamp.ownerGeneration;
+  if (
+    typeof dataOwnerId !== 'string'
+    || dataOwnerId.length === 0
+    || dataOwnerId !== controllerDataOwnerId
+    || typeof ownerGeneration !== 'number'
+    || !Number.isInteger(ownerGeneration)
+    || ownerGeneration < 0
+  ) {
+    return false;
+  }
+  const previous = remotePrPushOwnerGen.get(deviceId);
+  if (
+    previous
+    && previous.dataOwnerId === dataOwnerId
+    && ownerGeneration < previous.ownerGeneration
+  ) {
+    return false;
+  }
+  setBoundedMap(remotePrPushOwnerGen, deviceId, { dataOwnerId, ownerGeneration }, MAX_ENTRIES);
+  return true;
+}
+
+export function resetMobilePrPushOwnerFence(deviceId?: string): void {
+  if (deviceId !== undefined) {
+    remotePrPushOwnerGen.delete(deviceId);
+    return;
+  }
+  remotePrPushOwnerGen.clear();
+}
+
+export function readLatestDevicePrStatus(scope: string, deviceId: string, prKey: string): PrStatusResult | undefined {
+  return latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
+}
+
+function recordLatestDeviceStatus(scope: string, deviceId: string, status: PrStatusResult): boolean {
+  if (!status.ok && status.reason !== 'not-found') return false;
+  const seqKey = statusPushSeqKey(scope, deviceId, prStatusKey(status));
+  const existing = latestDeviceStatuses.get(seqKey);
+  if (isStaleByObservedAt(existing, status)) return false;
+  const changed = !samePrStatus(existing, status);
+  setBoundedMap(latestDeviceStatuses, seqKey, status, MAX_PUSH_SEQ_ENTRIES);
+  return changed;
+}
+
+function updateEntriesWithStatus(
+  scope: string,
+  deviceId: string,
+  status: PrStatusResult,
+  options?: { excludeKey?: string; recordPush?: 'always' | 'if-changed' | false },
+): boolean {
+  if (!status.ok && status.reason !== 'not-found') return false;
+  const prKey = prStatusKey(status);
+  const latestChanged = recordLatestDeviceStatus(scope, deviceId, status);
+  if (status.ok && status.status === 'merged') {
+    confirmedMergedStatuses.add(status);
+  }
+  let anyChanged = false;
+  for (const [entryKey, entry] of entries) {
+    if (entryKey === options?.excludeKey || !entry.value) continue;
+    const parsed = parseHomeSessionPrCacheKey(entryKey);
+    if (!parsed || parsed.scope !== scope || parsed.deviceId !== deviceId) continue;
+    const rows = entryRows(entry.value);
+    let entryChanged = false;
+    const nextRows = rows.map((row) => {
+      if (prStatusKey(row.ref) !== prKey) return row;
+      if (isStaleByObservedAt(row.status, status) || samePrStatus(row.status, status)) return row;
+      entryChanged = true;
+      return { ...row, status };
+    });
+    if (!entryChanged) continue;
+    entry.value = rebuildEntryValue(nextRows, parsed.kind, entry.value.additional !== undefined);
+    if (entry.persist) schedulePersist(entry.persist.scope, entry.persist.userId);
+    listeners.get(entryKey)?.forEach((listener) => listener());
+    anyChanged = true;
+  }
+  if (options?.recordPush === 'always' || (options?.recordPush === 'if-changed' && (anyChanged || latestChanged))) {
+    pushSeq += 1;
+    setBoundedMap(lastPushSeq, statusPushSeqKey(scope, deviceId, prKey), pushSeq, MAX_PUSH_SEQ_ENTRIES);
+  }
+  return anyChanged;
+}
+
+function isStaleAgainstTrackedEntries(
+  scope: string,
+  deviceId: string,
+  prKey: string,
+  status: PrStatusResult,
+): boolean {
+  if (!status.ok || typeof status.observedAt !== 'number') return false;
+  const latest = latestDeviceStatuses.get(statusPushSeqKey(scope, deviceId, prKey));
+  if (isStaleByObservedAt(latest, status)) return true;
+  for (const [entryKey, entry] of entries) {
+    if (!entry.value) continue;
+    const parsed = parseHomeSessionPrCacheKey(entryKey);
+    if (!parsed || parsed.scope !== scope || parsed.deviceId !== deviceId) continue;
+    for (const row of entryRows(entry.value)) {
+      if (prStatusKey(row.ref) !== prKey) continue;
+      if (isStaleByObservedAt(row.status, status)) return true;
+    }
+  }
+  return false;
+}
+
+export function applyHomeSessionPrStatus(
+  scope: string,
+  deviceId: string,
+  status: PrStatusResult,
+  options?: { notifyDeviceListeners?: boolean; source?: 'push' | 'card' },
+): boolean {
+  if (!status.ok && status.reason !== 'not-found') return false;
+  const prKey = prStatusKey(status);
+  if (isStaleAgainstTrackedEntries(scope, deviceId, prKey, status)) return false;
+  const changed = updateEntriesWithStatus(scope, deviceId, status, {
+    recordPush: options?.source === 'card' ? 'if-changed' : 'always',
+  });
+  if (options?.notifyDeviceListeners !== false) {
+    notifyDeviceStatusListeners(scope, deviceId, status);
+  }
+  return changed;
+}
+
+const VALID_CARD_PR_STATES: ReadonlySet<string> = new Set(['open', 'draft', 'merged', 'closed']);
+
+export function syncPluginCardPrStatuses(
+  scope: string,
+  deviceId: string,
+  sessionId: string,
+  blocks: readonly RemoteResourceBlock[] | undefined,
+): void {
+  if (!blocks || blocks.length === 0) return;
+  const observedStates: Array<{ key: string; state: PrStatusKind }> = [];
+  const appliedKeys = new Set<string>();
+  let needsRefresh = false;
+  const baseKey = homeSessionPrCacheKey(scope, deviceId, sessionId, false);
+  const stripKey = `${baseKey}:strip`;
+  const sessionKeys = [stripKey, baseKey, homeSessionPrCacheKey(scope, deviceId, sessionId, true)];
+  const stripTracked = entries.get(stripKey)?.confirmed === true
+    || (listeners.get(stripKey)?.size ?? 0) > 0
+    || (invalidationListeners.get(stripKey)?.size ?? 0) > 0;
+  const stripHasPr = (prKey: string): boolean => {
+    const value = entries.get(stripKey)?.value;
+    return !!value && entryRows(value).some((row) => prStatusKey(row.ref) === prKey);
+  };
+
+  for (const block of blocks) {
+    if (block.primitive !== 'plugin-card-actions' || !isRecord(block.data)) continue;
+    if (typeof block.data.supersededBy === 'string') continue;
+    if (Array.isArray(block.data.prStatus)) {
+      for (const slot of block.data.prStatus) {
+        if (!isRecord(slot) || !slot.status) continue;
+        const parsed = parsePushedPrStatusResult(slot.status);
+        if (!parsed) continue;
+        const prKey = prStatusKey(parsed);
+        appliedKeys.add(prKey);
+        applyHomeSessionPrStatus(scope, deviceId, parsed, { source: 'card' });
+        if (stripTracked && !stripHasPr(prKey)) {
+          needsRefresh = true;
+          observedStates.push({ key: prKey, state: parsed.ok ? parsed.status : 'open' });
+        }
+      }
+    }
+    if (Array.isArray(block.data.items)) {
+      for (const item of block.data.items) {
+        if (!isRecord(item) || typeof item.url !== 'string' || typeof item.prState !== 'string') continue;
+        if (!VALID_CARD_PR_STATES.has(item.prState)) continue;
+        const prKey = qualifiedCardPrKey(cardPrLinkKey(item.url) ?? null);
+        if (!prKey || appliedKeys.has(prKey)) continue;
+        const prState = item.prState as PrStatusKind;
+        observedStates.push({ key: prKey, state: prState });
+        let matchedKnown = false;
+        for (const targetKey of sessionKeys) {
+          const value = entries.get(targetKey)?.value;
+          if (!value) continue;
+          const row = entryRows(value).find((itemRow) => prStatusKey(itemRow.ref) === prKey);
+          if (!row) continue;
+          matchedKnown = true;
+          const currentState = row.status?.ok ? row.status.status : null;
+          if (currentState !== prState && !(currentState === 'merged' && (prState === 'open' || prState === 'draft'))) {
+            needsRefresh = true;
+          }
+        }
+        if (!matchedKnown && stripTracked && !stripHasPr(prKey)) {
+          needsRefresh = true;
+        }
+      }
+    }
+  }
+
+  if (!needsRefresh || observedStates.length === 0) return;
+  let anyNewTrigger = false;
+  for (const { key, state } of observedStates) {
+    const triggerKey = JSON.stringify([scope, deviceId, sessionId, key]);
+    if (lastCardSyncTrigger.get(triggerKey) === state) continue;
+    setBoundedMap(lastCardSyncTrigger, triggerKey, state, MAX_CARD_SYNC_ENTRIES);
+    anyNewTrigger = true;
+  }
+  if (!anyNewTrigger) return;
+  notifyHomeSessionPrInvalidation(scope, deviceId, sessionId);
+}
+
 export function refreshHomeSessionPr(
   key: string,
   load: (
@@ -106,6 +480,8 @@ export function refreshHomeSessionPr(
     refreshKey?: string;
     eventful?: boolean;
     reuseRecentStatuses?: boolean;
+    reuseTaskStatuses?: boolean;
+    bypassMinRefetch?: boolean;
     persist?: HomeSessionPrPersistTarget;
   },
 ): number {
@@ -114,27 +490,40 @@ export function refreshHomeSessionPr(
   if (entry) {
     const age = options.now - entry.fetchedAt;
     const taskChanged = entry.refreshKey !== options.refreshKey;
-    const homeResumeOnly = options.eventful === true && options.reuseRecentStatuses === true && !taskChanged;
-    const eventful = options.eventful === true || taskChanged;
+    const forceImmediate = options.bypassMinRefetch === true;
+    const homeResumeOnly = !forceImmediate && options.eventful === true && options.reuseRecentStatuses === true && !taskChanged;
+    const eventful = forceImmediate || options.eventful === true || taskChanged;
     const statusAt = entry.value ? entry.statusAt : entry.confirmed ? entry.fetchedAt : undefined;
     if (homeResumeOnly && age < HOST_STATUS_CACHE_MS
       && statusAt !== undefined && options.now - statusAt < HOST_STATUS_CACHE_MS) {
       return 0;
     }
-    if (entry.inflight) return eventful ? Math.max(MIN_REFETCH_MS - age, IN_FLIGHT_RETRY_MS) : 0;
-    if (age < (eventful ? MIN_REFETCH_MS : PR_STATUS_REFRESH_INTERVAL_MS)) {
-      return eventful ? MIN_REFETCH_MS - age : 0;
+    if (entry.inflight) {
+      if (forceImmediate) return IN_FLIGHT_RETRY_MS;
+      return eventful ? Math.max(MIN_REFETCH_MS - age, IN_FLIGHT_RETRY_MS) : 0;
     }
-    reuseStatuses = (options.eventful !== true || options.reuseRecentStatuses === true)
-      && (taskChanged || options.reuseRecentStatuses === true)
-      && entry.statusAt !== undefined
-      && options.now - entry.statusAt < HOST_STATUS_CACHE_MS;
+    if (!forceImmediate) {
+      const periodicAge = !eventful && entry.value && entry.statusAt !== undefined
+        ? Math.max(age, options.now - entry.statusAt)
+        : age;
+      if (periodicAge < (eventful ? MIN_REFETCH_MS : PR_STATUS_REFRESH_INTERVAL_MS)) {
+        return eventful ? MIN_REFETCH_MS - age : 0;
+      }
+      reuseStatuses = options.reuseTaskStatuses !== false
+        && (options.eventful !== true || options.reuseRecentStatuses === true)
+        && (taskChanged || options.reuseRecentStatuses === true)
+        && entry.statusAt !== undefined
+        && options.now - entry.statusAt < HOST_STATUS_CACHE_MS;
+    }
   }
+  const previousSnapshot = entry?.value ?? null;
+  const startedPushSeq = pushSeq;
+  const parsedKey = parseHomeSessionPrCacheKey(key);
   const next: Entry = {
     fetchedAt: options.now,
     inflight: true,
     refreshKey: options.refreshKey,
-    value: entry?.value ?? null,
+    value: previousSnapshot,
     persist: options.persist ?? entry?.persist,
     confirmed: entry?.confirmed,
     statusAt: reuseStatuses ? entry?.statusAt : options.now,
@@ -147,9 +536,29 @@ export function refreshHomeSessionPr(
   void pending
     .then((value) => {
       if (entries.get(key) !== next) return;
-      next.value = keepKnownStatus(value, next.value);
+      const knownBeforeMerge = next.value;
+      const merged = keepKnownStatus(value, knownBeforeMerge, parsedKey, startedPushSeq);
+      next.value = parsedKey?.kind === 'strip' && merged
+        ? rebuildEntryValue(entryRows(merged), 'strip', merged.additional !== undefined)
+        : merged;
       next.confirmed = true;
       if (next.persist) schedulePersist(next.persist.scope, next.persist.userId);
+      if (parsedKey && next.value && !reuseStatuses) {
+        const knownByKey = new Map(
+          entryRows(knownBeforeMerge).map((row) => [prStatusKey(row.ref), row.status] as const),
+        );
+        for (const row of entryRows(next.value)) {
+          if (!row.status?.ok) continue;
+          const prKey = prStatusKey(row.ref);
+          if (isStaleAgainstTrackedEntries(parsedKey.scope, parsedKey.deviceId, prKey, row.status)) continue;
+          const prevStatus = knownByKey.get(prKey);
+          const latestBefore = latestDeviceStatuses.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey));
+          recordLatestDeviceStatus(parsedKey.scope, parsedKey.deviceId, row.status);
+          if (samePrStatus(prevStatus, row.status) || samePrStatus(latestBefore, row.status)) continue;
+          updateEntriesWithStatus(parsedKey.scope, parsedKey.deviceId, row.status, { excludeKey: key });
+          notifyDeviceStatusListeners(parsedKey.scope, parsedKey.deviceId, row.status);
+        }
+      }
     })
     .catch(() => undefined)
     .finally(() => {
@@ -160,13 +569,38 @@ export function refreshHomeSessionPr(
   return 0;
 }
 
-function keepKnownStatus(value: HomeSessionPrInfo | null, known: HomeSessionPrInfo | null): HomeSessionPrInfo | null {
-  if (!value || !known) return value;
-  const knownRows = [known, ...(known.additional ?? [])];
+function fresherKnownStatus(a: PrStatusResult | null, b: PrStatusResult | null): PrStatusResult | null {
+  if (!a) return b;
+  if (!b) return a;
+  if (isStaleByObservedAt(b, a)) return b;
+  if (isStaleByObservedAt(a, b)) return a;
+  return b;
+}
+
+function keepKnownStatus(
+  value: HomeSessionPrInfo | null,
+  known: HomeSessionPrInfo | null,
+  parsedKey: ParsedPrCacheKey | null,
+  startedPushSeq: number,
+): HomeSessionPrInfo | null {
+  if (!value) return value;
+  const knownRows = known ? [known, ...(known.additional ?? [])] : [];
   const fill = (row: HomeSessionPrInfo): HomeSessionPrInfo => {
-    if (row.status) return row;
-    const status = knownRows.find((item) => prStatusKey(item.ref) === prStatusKey(row.ref))?.status ?? null;
-    return status ? { ...row, status } : row;
+    const prKey = prStatusKey(row.ref);
+    const entryKnown = knownRows.find((item) => prStatusKey(item.ref) === prKey)?.status ?? null;
+    const deviceKnown = parsedKey
+      ? latestDeviceStatuses.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey)) ?? null
+      : null;
+    const knownStatus = fresherKnownStatus(entryKnown, deviceKnown);
+    if (!row.status) return knownStatus ? { ...row, status: knownStatus } : row;
+    if (knownStatus && parsedKey) {
+      const pushedSeq = lastPushSeq.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey)) ?? 0;
+      const pollIsNewer = isStaleByObservedAt(row.status, knownStatus);
+      if ((pushedSeq > startedPushSeq && !pollIsNewer) || isStaleByObservedAt(knownStatus, row.status)) {
+        return { ...row, status: knownStatus };
+      }
+    }
+    return row;
   };
   const filled = fill(value);
   if (!value.additional) return filled;
@@ -355,6 +789,11 @@ export async function clearHomeSessionPrCache(): Promise<void> {
   pendingPersist = null;
   hydrations.clear();
   entries.clear();
+  lastPushSeq.clear();
+  latestDeviceStatuses.clear();
+  lastCardSyncTrigger.clear();
+  remotePrPushOwnerGen.clear();
+  pushSeq = 0;
   prReadSupport.forget();
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
@@ -408,6 +847,13 @@ export const __testing = {
   reset(): void {
     entries.clear();
     listeners.clear();
+    invalidationListeners.clear();
+    deviceStatusListeners.clear();
+    lastPushSeq.clear();
+    latestDeviceStatuses.clear();
+    lastCardSyncTrigger.clear();
+    remotePrPushOwnerGen.clear();
+    pushSeq = 0;
     hydrations.clear();
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
