@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
+import { MemoryRouter, useLocation, useSearchParams } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ImBotSection } from '../ImBotSection';
@@ -336,6 +337,43 @@ describe('ImBotSection', () => {
 
     expect(screen.getByTestId('official-feishu')).toBeTruthy();
     expect(onConsumeTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes the one-shot deep-link target when the settings route first mounts', async () => {
+    function UrlProbe() {
+      const location = useLocation();
+      return <span data-testid="settings-url">{location.search}</span>;
+    }
+
+    function DeepLinkHost() {
+      const [searchParams, setSearchParams] = useSearchParams();
+      const consumeTarget = useCallback(() => {
+        const next = new URLSearchParams(searchParams);
+        next.delete('imApp');
+        next.delete('imGroup');
+        setSearchParams(next, { replace: true });
+      }, [searchParams, setSearchParams]);
+      const targetApp = searchParams.get('imApp') === 'feishu' ? 'feishu' as const : null;
+      const targetGroup = searchParams.get('imGroup') === 'cindy' ? 'cindy' as const : null;
+      return (
+        <>
+          <UrlProbe />
+          <ImBotSection targetGroup={targetGroup} targetApp={targetApp} onConsumeTarget={consumeTarget} />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=im-bot&imGroup=cindy&imApp=feishu']}>
+        <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+          <DeepLinkHost />
+        </SettingsSearchNavigationContext.Provider>
+      </MemoryRouter>,
+    );
+    await act(async () => {});
+
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(screen.getByTestId('settings-url').textContent).toBe('?tab=im-bot');
   });
 
   it('falls back to the Feishu platform page when official Feishu is unavailable for the deep-link target', async () => {

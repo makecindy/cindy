@@ -240,7 +240,7 @@ function ImBotPages({
     const target = navForDeepLink(targetApp, targetGroup, cindyGroupAvailable);
     if (!target) return;
     setNav(target);
-    onConsumeTarget?.();
+    if (onConsumeTarget) queueMicrotask(onConsumeTarget);
   }, [targetApp, targetGroup, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
 
   useEffect(() => {
