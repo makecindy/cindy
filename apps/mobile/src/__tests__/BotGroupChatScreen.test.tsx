@@ -3785,7 +3785,7 @@ describe('mobile group threads', () => {
   });
 
   it('localizes the unresolved source retry and reloads the group', async () => {
-    const { i18n, SUPPORTED_LOCALES } = await import('@/i18n');
+    const { ensureLocaleResources, i18n, SUPPORTED_LOCALES } = await import('@/i18n');
     h.chat.server = true;
     await render(threadGroup({ messages: [message('posted-loading', 2, { threadShare: {
       messageId: 'source', threadRootId: rootId, status: 'loading', authorKind: 'user', authorBotId: null,
@@ -3794,6 +3794,7 @@ describe('mobile group threads', () => {
     const retry = byId('botGroup.thread.share')!.querySelector('button')!;
     expect(retry).not.toBeNull();
     for (const lng of SUPPORTED_LOCALES) {
+      ensureLocaleResources(lng);
       expect(i18n.getResource(lng, 'common', retry.textContent!)).toBeTruthy();
       expect(i18n.getFixedT(lng)(retry.textContent!)).not.toBe(retry.textContent);
     }

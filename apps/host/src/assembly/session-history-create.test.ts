@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +14,7 @@ import { openHostForkRequests } from '../agent/fork-request-recovery.js';
 import { HistoryWriteIsolation } from '../agent/history-write-isolation.js';
 import { createTurnExecutor } from '../agent/turn-executor.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
-import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { openForkDatabase, openForkFixture } from '../test-support/fork-receipt-fixture.js';
 import { restoredAcp } from '../test-support/session-history-create-fixture.js';
 
@@ -102,7 +103,7 @@ test('original Host admission follows the compact command through the façade to
   const unexpected = async (): Promise<never> => { throw new Error('unexpected fixture operation'); };
   const profile = fs.realpathSync.native(root);
   const commands = createSessionHistoryCommands({ profile, ownerDatabase: () => fixture.raw, receipts: fixture.requests, forkExecution: () => fixture.ports,
-    branches: { createSideChat: unexpected }, enqueue: (_, run) => run(), drain: async () => {},
+    branches: { createSideChat: unexpected, forkSessionStripEncrypted: unexpected }, enqueue: (_, run) => run(), drain: async () => {},
     publish: () => { projections++; }, pendingHandoff: { readGeneration: () => 0, set: () => { handoffs++; return true; } },
     runtime: () => ({ session: () => active, hasPending: () => false, binding: () => active,
       restore: unexpected, close: unexpected, beforeMutation: async () => {}, log: logger,
@@ -330,3 +331,114 @@ for (const [scenario, expected] of [
     assert.deepEqual(result, expected);
   });
 }
+
+for (const mode of ['current', 'dispatch', 'created', 'staging', 'publish', 'commit', 'owner-commit', 'admission-change', 'replacement', 'unknown', 'reply'] as const) {
+  test('strip fork through local Codex and SQLite: ' + mode, async t => {
+    const { createSessionHistoryCommands } = await import('./session-history-create.js');
+    const { stripForkNativeFixture } = await import('../test-support/session-history-create-fixture.js');
+    const root = directory();
+    const f = await openForkFixture(root);
+    t.after(() => f.close());
+    f.raw.exec("UPDATE sessions SET agent_kind='codex'");
+    let valid = true;
+    const native = await stripForkNativeFixture(root, at => {
+      if (at === mode || (mode === 'staging' && at === 'closed')) valid = false;
+    });
+    t.after(() => native.close());
+    const count = () => Number(f.raw.prepare("SELECT count(*) FROM sessions WHERE parent_session_id='source'").pluck().get());
+    if (mode === 'owner-commit') {
+      f.raw.function('switch_owner', () => { setCurrentDbClient(f.ports.db, 'another-owner'); return 0; });
+      f.raw.exec('CREATE TEMP TRIGGER switch_after_child AFTER INSERT ON sessions BEGIN SELECT switch_owner(); END;');
+    }
+    const assertWriter = () => {
+      if (mode === 'admission-change' && f.raw.inTransaction && count() === 1) setCurrentDbClient(f.ports.db, 'another-owner');
+      if (mode === 'publish' && fs.readdirSync(native.dir).some(name => name.endsWith('.tmp'))) valid = false;
+      if ((mode === 'commit' || mode === 'replacement') && f.raw.inTransaction && count() === 1) {
+        valid = false;
+        if (mode === 'replacement') {
+          fs.renameSync(native.child, native.child + '.original');
+          fs.writeFileSync(native.child, 'successor');
+        }
+      }
+      if (!valid) throw new Error('test lease retired');
+    };
+    const client = f.ports.db;
+    if (mode === 'unknown') {
+      const transaction = client.tx.bind(client);
+      t.mock.method(client, 'tx', async (...args: Parameters<typeof client.tx>) => {
+        await transaction(...args);
+        throw Object.assign(new Error('reply lost'), { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+      });
+    }
+    const unexpected = (): never => { throw new Error('Unexpected Host operation'); };
+    const commands = createSessionHistoryCommands({
+      profile: fs.realpathSync.native(root), ownerDatabase: () => f.raw, branches: native.branches,
+      receipts: f.requests, forkExecution: unexpected, drain: unexpected, runtime: unexpected, publish: unexpected,
+      pendingHandoff: { readGeneration: unexpected, set: unexpected },
+      async enqueue(id, run) {
+        assert.equal(id, 'source');
+        const result = await run();
+        if (mode === 'reply') setCurrentDbClient(client, 'another-owner');
+        return result;
+      },
+    });
+    const request = { lease: { profile: fs.realpathSync.native(root), assertCurrent: assertWriter },
+      assertReply() {}, assertOwner() {}, assertHistoryWriter() {} };
+    const opening = t.mock.method(fs, 'openSync');
+    syncBuiltinESMExports();
+    t.after(() => { opening.mock.restore(); syncBuiltinESMExports(); });
+    const run = commands.forkStripEncrypted('source', request);
+    if (mode === 'current' || mode === 'unknown') {
+      const result = await run;
+      assert.equal(result.parentSessionId, 'source');
+    } else await assert.rejects(run, mode === 'reply' || mode === 'owner-commit' || mode === 'admission-change' ? /owner changed/ : /test lease retired/);
+    const committed = mode === 'current' || mode === 'unknown' || mode === 'reply';
+    assert.equal(native.sends(), mode === 'dispatch' ? 0 : 1);
+    assert.equal(count(), committed ? 1 : 0);
+    assert.equal(f.raw.prepare("SELECT count(*) FROM messages WHERE session_id <> 'source'").pluck().get(), committed ? 2 : 0);
+    assert.equal(fs.readFileSync(native.source, 'utf8').includes('fixture-secret'), true);
+    assert.deepEqual(fs.readdirSync(native.dir).filter(p => p.endsWith('.tmp')), []);
+    if (mode === 'staging' || mode === 'current') {
+      const opens = opening.mock.calls.filter(call => String(call.arguments[0]).endsWith('.tmp') && call.arguments[1] === 'wx');
+      assert.equal(opens.length, mode === 'staging' ? 0 : 1);
+    }
+    if (mode === 'replacement') assert.equal(fs.readFileSync(native.child, 'utf8'), 'successor');
+    else if (committed) {
+      const text = fs.readFileSync(native.child, 'utf8');
+      assert.match(text, /question/);
+      assert.doesNotMatch(text, /fixture-secret/);
+    } else assert.equal(fs.existsSync(native.child), false);
+  });
+}
+
+test('strip fork maps source errors before sending native work', async t => {
+  const { createSessionHistoryCommands } = await import('./session-history-create.js');
+  const { stripForkNativeFixture } = await import('../test-support/session-history-create-fixture.js');
+  const root = directory();
+  const f = await openForkFixture(root);
+  t.after(() => f.close());
+  const native = await stripForkNativeFixture(root, phase => {
+    if (phase === 'dispatch') throw new Error('Codex unavailable');
+  });
+  t.after(() => native.close());
+  const unexpected = (): never => { throw new Error('Unexpected Host operation'); };
+  const profile = fs.realpathSync.native(root);
+  const commands = createSessionHistoryCommands({ profile, ownerDatabase: () => f.raw, branches: native.branches,
+    receipts: f.requests, forkExecution: unexpected, drain: unexpected, runtime: unexpected, publish: unexpected,
+    pendingHandoff: { readGeneration: unexpected, set: unexpected }, enqueue: (_, run) => run() });
+  const request = { lease: { profile, assertCurrent() {} }, assertOwner() {}, assertReply() {}, assertHistoryWriter() {} };
+  for (const [id, kind, remote, sdk, code] of [
+    ['missing', 'codex', null, 'source-native', 'NOT_FOUND'],
+    ['source', 'pi', null, 'source-native', 'INVALID_PARAMS'],
+    ['source', 'codex', 'remote', 'source-native', 'INVALID_PARAMS'],
+    ['source', 'codex', null, null, 'SOURCE_NEVER_RAN'],
+  ] as const) {
+    f.raw.prepare('UPDATE sessions SET agent_kind=?, remote_host_id=?, sdk_session_id=?').run(kind, remote, sdk);
+    await assert.rejects(commands.forkStripEncrypted(id, request), { code });
+  }
+  f.raw.exec("UPDATE sessions SET sdk_session_id='source-native'; UPDATE messages SET role='agent_switch' WHERE id='q'");
+  await assert.rejects(commands.forkStripEncrypted('source', request), { code: 'FORK_UNSUPPORTED_HISTORY' });
+  f.raw.exec("UPDATE messages SET role='user' WHERE id='q'");
+  await assert.rejects(commands.forkStripEncrypted('source', request), { code: 'CODEX_FORK_STATE_UNAVAILABLE' });
+  assert.equal(native.sends(), 0);
+});
