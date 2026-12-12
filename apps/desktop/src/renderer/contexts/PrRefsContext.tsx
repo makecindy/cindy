@@ -160,13 +160,7 @@ function createPrCacheStore(): PrCacheStore {
           typeof opts?.asOfPushSeq === 'number'
             ? opts.asOfPushSeq
             : opts?.asOfPushSeq?.[i];
-        const pollIsNewer =
-          prev?.ok &&
-          result.ok &&
-          typeof prev.observedAt === 'number' &&
-          typeof result.observedAt === 'number' &&
-          result.observedAt > prev.observedAt;
-        if (readSeq !== undefined && (lastPushSeq.get(seqKey) ?? 0) > readSeq && !pollIsNewer) continue;
+        if (readSeq !== undefined && (lastPushSeq.get(seqKey) ?? 0) > readSeq) continue;
       }
       if (sameStatus(prev, result)) continue;
       map.set(key, result);
@@ -565,12 +559,6 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
       const key = prStatusKey(result);
       const existing = bucket.get(key);
-      const pollIsNewer =
-        existing?.result.ok &&
-        result.ok &&
-        typeof existing.result.observedAt === 'number' &&
-        typeof result.observedAt === 'number' &&
-        result.observedAt > existing.result.observedAt;
       if (
         existing &&
         existing.gen === gen &&
@@ -579,7 +567,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           typeof existing.result.observedAt === 'number' &&
           typeof result.observedAt === 'number' &&
           result.observedAt < existing.result.observedAt) ||
-          (existing.sourceSessionId === '' && existing.pushSeq > readPushSeq && !pollIsNewer))
+          (existing.sourceSessionId === '' && existing.pushSeq > readPushSeq))
       ) {
         return;
       }

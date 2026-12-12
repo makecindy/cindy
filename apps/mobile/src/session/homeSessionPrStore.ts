@@ -397,6 +397,7 @@ export function syncPluginCardPrStatuses(
   deviceId: string,
   sessionId: string,
   blocks: readonly RemoteResourceBlock[] | undefined,
+  skipPrKeys?: ReadonlySet<string>,
 ): void {
   if (!blocks || blocks.length === 0) return;
   const observedStates: Array<{ key: string; state: PrStatusKind }> = [];
@@ -423,6 +424,7 @@ export function syncPluginCardPrStatuses(
         if (!parsed) continue;
         const prKey = prStatusKey(parsed);
         appliedKeys.add(prKey);
+        if (skipPrKeys?.has(prKey)) continue;
         applyHomeSessionPrStatus(scope, deviceId, parsed, { source: 'card' });
         if (stripTracked && !stripHasPr(prKey)) {
           needsRefresh = true;
@@ -435,7 +437,7 @@ export function syncPluginCardPrStatuses(
         if (!isRecord(item) || typeof item.url !== 'string' || typeof item.prState !== 'string') continue;
         if (!VALID_CARD_PR_STATES.has(item.prState)) continue;
         const prKey = qualifiedCardPrKey(cardPrLinkKey(item.url) ?? null);
-        if (!prKey || appliedKeys.has(prKey)) continue;
+        if (!prKey || appliedKeys.has(prKey) || skipPrKeys?.has(prKey)) continue;
         const prState = item.prState as PrStatusKind;
         observedStates.push({ key: prKey, state: prState });
         let matchedKnown = false;
@@ -595,8 +597,7 @@ function keepKnownStatus(
     if (!row.status) return knownStatus ? { ...row, status: knownStatus } : row;
     if (knownStatus && parsedKey) {
       const pushedSeq = lastPushSeq.get(statusPushSeqKey(parsedKey.scope, parsedKey.deviceId, prKey)) ?? 0;
-      const pollIsNewer = isStaleByObservedAt(row.status, knownStatus);
-      if ((pushedSeq > startedPushSeq && !pollIsNewer) || isStaleByObservedAt(knownStatus, row.status)) {
+      if (pushedSeq > startedPushSeq || isStaleByObservedAt(knownStatus, row.status)) {
         return { ...row, status: knownStatus };
       }
     }

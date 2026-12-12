@@ -361,6 +361,44 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     expect(readHomeSessionPr(stripKey)?.status).toEqual(mergedNoTs);
   });
 
+  it('does not let a late in-flight poll with a higher observedAt revert a newer PR status push', async () => {
+    const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-late')}:strip`;
+    const ref136 = makeRef(136, 20);
+    const open1000 = makeStatus(136, 'open', { observedAt: 1000 });
+    const merged2000 = makeStatus(136, 'merged', { observedAt: 2000 });
+    const lateOpen3000 = makeStatus(136, 'open', { observedAt: 3000 });
+    const closed4000 = makeStatus(136, 'closed', { observedAt: 4000 });
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({ ref: ref136, status: open1000, additional: [] }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await flush();
+
+    let resolveLatePoll!: (value: HomeSessionPrInfo) => void;
+    refreshHomeSessionPr(
+      stripKey,
+      () => new Promise<HomeSessionPrInfo>((resolve) => { resolveLatePoll = resolve; }),
+      { now: 20_000, refreshKey: 'v2', reuseTaskStatuses: false },
+    );
+
+    applyHomeSessionPrStatus('1', 'mac', merged2000);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(merged2000);
+
+    resolveLatePoll({ ref: ref136, status: lateOpen3000, additional: [] });
+    await flush();
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(merged2000);
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({ ref: ref136, status: closed4000, additional: [] }),
+      { now: 120_000, refreshKey: 'v3', reuseTaskStatuses: false },
+    );
+    await flush();
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(closed4000);
+  });
+
   it('deduplicates card invalidation per PR so sibling untracked cards do not alternate loops', async () => {
     const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-1')}:strip`;
     const ref136 = makeRef(136, 20);

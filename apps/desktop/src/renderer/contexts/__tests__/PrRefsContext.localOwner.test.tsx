@@ -1297,7 +1297,7 @@ it('applies remote device-link PR status and refs pushes while rejecting stale o
     expect(screen.getByRole('button').textContent).toBe('refs:1|status:merged');
 
     await act(async () => {
-      resolveSlowPoll([{ ...baseStatus, status: 'open', observedAt: 1200 }]);
+      resolveSlowPoll([{ ...baseStatus, status: 'open', observedAt: 3000 }]);
     });
     expect(screen.getByRole('button').textContent).toBe('refs:1|status:merged');
 
