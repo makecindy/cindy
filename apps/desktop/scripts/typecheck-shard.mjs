@@ -1,9 +1,7 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { acquireConcurrencySlot, resolveLocalConcurrency, runTs7Typecheck } from '../../../scripts/run-ts7-typecheck.mjs';
+import { runTs7Typecheck } from '../../../scripts/run-ts7-typecheck.mjs';
 
 export const HEAP_LIMIT_MB = 12288;
 export const WARN_RATIO = 0.85;
@@ -21,35 +19,15 @@ export function memoryReport(tsconfig, usedMb, limitMb = HEAP_LIMIT_MB) {
   return { line, overBudget: ratio > WARN_RATIO };
 }
 
-export async function checkDesktopShard(desktop, tsconfig, env = process.env) {
-  const label = 'desktop:' + tsconfig;
-  const diagnostics = ['--noEmit', '--extendedDiagnostics'];
-  let writer;
-  if (resolveLocalConcurrency(env) > 0) {
-    const project = path.resolve(fs.realpathSync(desktop), tsconfig);
-    const key = createHash('sha256').update(project).digest('hex').slice(0, 24);
-    const cache = path.join(desktop, 'node_modules', '.cache', 'cindy-typecheck', key);
-    try {
-      writer = acquireConcurrencySlot({
-        maxSlots: 1,
-        lockDir: cache,
-        label,
-        onWait: () => console.error('[typecheck] 正在等待当前工作树的同一分片完成，以复用增量检查结果…'),
-      });
-    } catch (error) {
-      if (!['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR'].includes(error?.code)) throw error;
-    }
-  }
-  try {
-    const tscArgs = writer
-      ? ['--build', tsconfig, '--incremental', ...diagnostics]
-      : ['-p', tsconfig, ...diagnostics];
-    return await runTs7Typecheck({
-      cwd: desktop, tscArgs, env, limitMb: HEAP_LIMIT_MB, label, captureStdout: true,
-    });
-  } finally {
-    writer?.release();
-  }
+export function checkDesktopShard(desktop, tsconfig, env = process.env) {
+  return runTs7Typecheck({
+    cwd: desktop,
+    tscArgs: ['--noEmit', '-p', tsconfig, '--extendedDiagnostics'],
+    env,
+    limitMb: HEAP_LIMIT_MB,
+    label: `desktop:${tsconfig}`,
+    captureStdout: true,
+  });
 }
 
 async function main() {
@@ -63,9 +41,7 @@ async function main() {
   process.stdout.write(run.stdout);
 
   const usedMb = parseMemoryUsedMb(run.stdout);
-  if (run.status === 0 && /^Files:\s+0\s*$/m.test(run.stdout)) {
-    console.log(`[typecheck-shard] ${tsconfig}: 输入未变，复用已有类型检查结果`);
-  } else if (usedMb !== null) {
+  if (usedMb !== null) {
     const { line, overBudget } = memoryReport(tsconfig, usedMb);
     console.log(line);
     if (overBudget && process.env.GITHUB_ACTIONS === 'true') {
