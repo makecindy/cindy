@@ -386,6 +386,7 @@ import {
   getActiveCodexBridgeServerNames,
   getCodexExtraSpawnConfig,
   registerCodexMcpThreadContext,
+  registerCodexDescendantMcpProbe,
   prepareCodexMcpToolCancellation,
   setCodexEnvironmentShutdownHook,
   unregisterCodexMcpThreadContext,
@@ -1716,6 +1717,7 @@ export function getMaker(): Maker {
           },
         });
       },
+      registerCodexDescendantMcpProbe,
       unregisterCodexMcpThreadContext,
       closeCodexMcpSessionInstance,
       prepareCodexMcpToolCancellation,

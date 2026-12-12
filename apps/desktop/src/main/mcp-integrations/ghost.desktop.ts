@@ -72,4 +72,4 @@ const gateway = createGhostGateway({
   readGithubConnection: (...args) => readGithubConnection(...args),
   startGithubDeviceFlow: (...args) => startGithubDeviceFlow(...args),
 });
-export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;
+export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance } = gateway;

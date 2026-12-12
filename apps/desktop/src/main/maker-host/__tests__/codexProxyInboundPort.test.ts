@@ -139,6 +139,46 @@ it('runs the model request policy for registered collab children without grantin
   }
 });
 
+it('gates other child types on attested context and gateway availability', async () => {
+  const calls: string[] = [];
+  const identities: Array<Parameters<NonNullable<CodexProxyHostPorts['withRuntimeModelRequestPolicy']>>[1]> = [];
+  let allowed = true;
+  const host = createCodexProxyHost({ ...ports(),
+    hasAttestedCodexDescendantMcpContext: (thread, root, session) => allowed && thread === 'verified-child' && root === 'verified-root' && session === 'verified-session',
+    canCodexDescendantCallGhost: async () => allowed,
+    canCodexDescendantReadback: async (_thread, _root, _session, instance, tool) => allowed && instance === 'folder' && tool === 'read_original',
+    isCodexDescendantReadbackCurrent: (_thread, _root, _session, instance, tool) => allowed && instance === 'folder' && tool === 'read_original',
+    withRuntimeModelRequestPolicy: (decision, identity) => { calls.push(identity.sessionId!); identities.push(identity); return decision; },
+  });
+  current.kind = 'verified-unknown-policy';
+  host.registerComposed('verified-session', 'verified-root', '');
+  host.registerChildThread('verified-root', 'verified-child');
+  try {
+    await host.ensureCodexProxyReady();
+    const route = captured.find(entry => entry.kind === current.kind)!.options.routingTransform as RoutingTransform;
+    const send = (thread: string, kind: string, tools: unknown[]) => route({ model: 'gpt-5', input: [], tools }, {
+      reqId: 1, method: 'POST', url: '/v1/responses', headers: {
+        'thread-id': thread, 'x-openai-subagent': kind, 'x-codex-parent-thread-id': 'verified-root',
+      },
+    });
+    const tools = [{ type: 'function', name: 'mcp__cindy__ghost_call' }];
+    await send('verified-child', 'future-kind', tools);
+    await send('verified-child', 'guardian', tools);
+    await send('verified-child', 'future-kind', []);
+    expect(await identities[2]!.isReadbackAvailable!('other-folder', 'read_original')).toBe(false);
+    expect(await identities[2]!.isReadbackAvailable!('folder', 'read_original')).toBe(true);
+    expect(identities[2]!.requestEligible!()).toBe(true);
+    await send('other-child', 'future-kind', tools);
+    allowed = false;
+    expect(identities[2]!.requestEligible!()).toBe(false);
+    await send('verified-child', 'future-kind', tools);
+    expect(calls).toEqual(['verified-session', 'verified-session', 'verified-session']);
+  } finally {
+    host.unregister('verified-session');
+    await host.disposeCodexProxy();
+  }
+});
+
 it.each(['codex', 'claude-code'] as const)('passes the selected provider to image compression for %s without Pi headers', async engine => {
   const recovery = createAttachmentRecoveryService({
     getUserDataDir: () => { throw new Error('Provider-only test must not touch storage'); },

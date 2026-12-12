@@ -52,6 +52,7 @@ type HookVerdict = {
   entries?: GhostMemoryEntry[];
   route?: GhostModelRoute;
   request?: Record<string, unknown>;
+  readbackTool?: string;
   reason?: string;
   text?: string;
   html?: string;
@@ -620,7 +621,7 @@ export class GhostSubscriptionGateway {
     }
     if (point === 'will-model-request' && verdict.action === 'transform' && verdict.request
       && 'phase' in data && data.phase === 'payload') {
-      return checked({ action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request });
+      return checked({ action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request, ...(verdict.readbackTool ? { readbackTool: verdict.readbackTool } : {}) });
     }
     if (point === 'will-compose-context' && verdict.action === 'context' && verdict.blocks) {
       return checked({ action: 'context', ghostId, ghostName: ghost.manifest.name, blocks: verdict.blocks });
@@ -915,6 +916,7 @@ export class GhostSubscriptionGateway {
       ...(typeof p.height === 'number' ? { height: p.height } : {}),
       ...(route ? { route } : {}),
       ...(request ? { request } : {}),
+      ...(p.action === 'transform' && typeof p.readbackTool === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(p.readbackTool) ? { readbackTool: p.readbackTool } : {}),
       ...(p.action === 'tool' ? { tool: parseToolLifecycleVerdict(p.tool) } : {}),
       ...(p.action === 'context' ? { blocks: parseGhostContextBlocks(p.blocks) } : {}),
       ...(p.action === 'memories' ? { entries: parseGhostMemoryEntries(p.entries) } : {}),

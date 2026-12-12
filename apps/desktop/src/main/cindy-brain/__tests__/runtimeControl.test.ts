@@ -697,6 +697,48 @@ describe('task runtime plugin control', () => {
     },
   );
 
+  it.each(['HTTP', 'WebSocket'] as const)('keeps the original %s request when child eligibility is revoked during transformation', async transport => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const request = { model: 'm1', input: 'original' };
+    const raw = Buffer.from(JSON.stringify(request));
+    const ctx = { reqId: 1, method: 'POST', url: '/v1/responses', headers: {} };
+    const f = fixture(settings);
+    let eligible = true;
+    f.screen.mockImplementationOnce(async () => {
+      eligible = false;
+      return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...request, input: 'folded' } };
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const identity = { sessionId: 'main', agentKind: 'codex' as const, requestEligible: () => eligible };
+    if (transport === 'WebSocket') {
+      expect(await policy.transformWebSocketModelRequest(raw, request, identity)).toBe(raw);
+    } else {
+      const decision = await policy.withScopedRuntimeModelRequestPolicy(null, identity, ctx);
+      expect((await decision!.transformRequestBody!(raw, ctx)).body).toBe(raw);
+    }
+    expect(f.screen).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an unknown child transform only after checking its declared readback tool and plugin instance', async () => {
+    const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'allow' }] };
+    const request = { model: 'm1', input: 'original' };
+    const rewritten = { ...request, input: 'folded' };
+    const raw = Buffer.from(JSON.stringify(request));
+    const f = fixture(settings);
+    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const check = vi.fn(async (instance: string, tool: string) => instance === 'folder-instance' && tool === 'read_original');
+    const identity = { sessionId: 'main', agentKind: 'codex' as const, isReadbackAvailable: check };
+    const send = () => policy.transformWebSocketModelRequest(raw, request, identity);
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder-instance', ghostName: 'Folder', request: rewritten });
+    expect(await send()).toBe(raw);
+    expect(check).not.toHaveBeenCalled();
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'other-instance', ghostName: 'Folder', request: rewritten, readbackTool: 'read_original' });
+    expect(await send()).toBe(raw);
+    f.screen.mockResolvedValueOnce({ action: 'transform', ghostId: 'folder-instance', ghostName: 'Folder', request: rewritten, readbackTool: 'read_original' });
+    expect(JSON.parse((await send()).toString())).toEqual(rewritten);
+    expect(check.mock.calls).toEqual([['other-instance', 'read_original'], ['folder-instance', 'read_original']]);
+  });
+
   it('skips inherited defaults before and during managed ACP request preparation', async () => {
     const settings: RuntimePluginSettings = { 'will-model-request': [{ pluginId: 'default-plugin', onFailure: 'skip-optimization' }] };
     const request = { model: 'm1', input: 'original' };

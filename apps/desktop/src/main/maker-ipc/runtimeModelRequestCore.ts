@@ -55,6 +55,7 @@ export interface ModelRequestPayloadRunInput {
   companionPayloadTargets?: readonly CompanionPayloadTarget[];
   explicitTaskSelection?: boolean;
   independentTurnBudget?: boolean;
+  isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
   onCompanionDispatch?(): void;
   onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
   signal?: AbortSignal;
@@ -295,6 +296,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       async () => initialData,
       async (verdict, data) => {
         if (verdict.action === 'transform') {
+          if (input.isReadbackAvailable && (!verdict.readbackTool ||
+            !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
           assertRuntimeRequestShape(data.request!, verdict.request);
           deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
           return { ...data, request: verdict.request };
@@ -380,6 +383,8 @@ interface RuntimeModelRequestCompanionScope {
 }
 
 export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
+  requestEligible?(): boolean;
+  isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
@@ -440,7 +445,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     companionPayloadTargets?: readonly CompanionPayloadTarget[],
     onCompanionRewrite?: ModelRequestPayloadRunInput['onCompanionRewrite'],
   ): Promise<Record<string, unknown> | null> {
-    if (!identity.sessionId || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!identity.sessionId || identity.requestEligible?.() === false || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
     const outcome = await runner.runPayload({
@@ -452,10 +457,12 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       },
       request: bodyObj,
       independentTurnBudget: identity.independentTurnBudget,
+      isReadbackAvailable: identity.isReadbackAvailable,
       signal,
       companionPayloadTargets,
       onCompanionRewrite,
     });
+    if (identity.requestEligible?.() === false) return null;
     if (outcome.kind === 'transformed') return outcome.request;
     if (outcome.kind === 'skip' || outcome.kind === 'block') {
       throw new ProxyPluginAbortError(outcome.kind, outcome.reason);
@@ -557,6 +564,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
           try {
             const encoded = await reencode(bytes);
             if (companionRewriteCurrent && !await companionRewriteCurrent()) return upstream;
+            if (identity.requestEligible?.() === false) return upstream;
             return { ...upstream, body: encoded };
           } catch { }
           return upstream;

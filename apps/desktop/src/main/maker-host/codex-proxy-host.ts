@@ -214,6 +214,10 @@ interface CodexImageGenerationLogParams {
 
 export interface CodexProxyHostPorts {
   diagnoseLocalResponsesLifecycle?: boolean;
+  hasAttestedCodexDescendantMcpContext?(threadId: string, rootThreadId: string, sessionId: string): boolean;
+  canCodexDescendantCallGhost?(threadId: string, rootThreadId: string, sessionId: string): Promise<boolean>;
+  canCodexDescendantReadback?(threadId: string, rootThreadId: string, sessionId: string, instance: string, tool: string): Promise<boolean>;
+  isCodexDescendantReadbackCurrent?(threadId: string, rootThreadId: string, sessionId: string, instance: string, tool: string): boolean;
   bearerKeyFromHeaders: typeof import('../model-access/gatewayKeyRejection.js').bearerKeyFromHeaders;
   reportCindyGatewayKeyRejected: typeof import('../model-access/gatewayKeyRejection.js').reportCindyGatewayKeyRejected;
   createAttachmentRecovery: typeof import('./oversized-attachment-recovery.js').createAttachmentRecovery;
@@ -3997,6 +4001,14 @@ async function createCodexProxyHandle(
   const lateReplayRequests = new WeakSet<Readonly<Record<string, string>>>();
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
   const settleResponsesAttempt = new Map<number, () => void>();
+  const unknownChildCanRead = (_body: unknown, headers: Readonly<Record<string, string>>, sessionId: string): boolean => {
+    const kind = headerValue(headers, 'x-openai-subagent');
+    if (!kind || isCollabSpawnRequest(headers)) return false;
+    const rootThreadId = sessionToThread.get(sessionId);
+    const threadId = selectedThreadIdFromHeaders(headers);
+    return !!rootThreadId && threadId !== rootThreadId && threadToSession.get(threadId) === sessionId
+      && ports.hasAttestedCodexDescendantMcpContext?.(threadId, rootThreadId, sessionId) === true;
+  };
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
     if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
       const threadId = selectedThreadIdFromHeaders(ctx.headers);
@@ -4056,18 +4068,40 @@ async function createCodexProxyHandle(
       if (ports.withRuntimeModelRequestPolicy && context.sessionId && !guestProviderId
         && !hasHostedSessionModelAccess(context.sessionId)
         && !guestProviderRouteForSession(context.sessionId)
-        && (!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers))
-        && (!context.subagentRoute || isCollabSpawnRequest(ctx.headers))) {
+        && (!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers)
+          || unknownChildCanRead(body, ctx.headers, context.sessionId))
+        && (!context.subagentRoute || isCollabSpawnRequest(ctx.headers) || unknownChildCanRead(body, ctx.headers, context.sessionId))) {
         const sessionId = context.sessionId;
-        const adjusted = ports.withRuntimeModelRequestPolicy(decision, {
+        const rootThreadId = sessionToThread.get(sessionId);
+        const threadId = selectedThreadIdFromHeaders(ctx.headers);
+        const verifiedReadbacks: Array<{ instance: string; tool: string }> = [];
+        const readbacksCurrent = () => !!rootThreadId && verifiedReadbacks.every(({ instance, tool }) =>
+          ports.isCodexDescendantReadbackCurrent?.(threadId, rootThreadId, sessionId, instance, tool) === true);
+        const applyPolicy = () => ports.withRuntimeModelRequestPolicy!(decision, {
           sessionId,
           agentKind: 'codex',
-          independentTurnBudget: isCollabSpawnRequest(ctx.headers),
+          independentTurnBudget: !!headerValue(ctx.headers, 'x-openai-subagent'),
+          ...(!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers) ? {} :
+            { requestEligible: () => unknownChildCanRead(body, ctx.headers, sessionId) && readbacksCurrent(),
+              isReadbackAvailable: async (instance: string, tool: string) => {
+                if (!rootThreadId || !ports.canCodexDescendantReadback ||
+                  !await ports.canCodexDescendantReadback(threadId, rootThreadId, sessionId, instance, tool)) return false;
+                verifiedReadbacks.push({ instance, tool });
+                return unknownChildCanRead(body, ctx.headers, sessionId) && readbacksCurrent();
+              } }),
           providerId: customProviderId ?? context.providerId,
           companionEligible: () => sessionToThread.get(sessionId) === selectedThreadIdFromHeaders(ctx.headers)
             && !hasHostedSessionModelAccess(sessionId) && !guestProviderRouteForSession(sessionId),
         }, ctx);
-        return adjusted instanceof Promise ? adjusted.then(finishForward) : finishForward(adjusted);
+        const finishPolicy = (adjusted: RoutingDecision | null | Promise<RoutingDecision | null>) =>
+          adjusted instanceof Promise ? adjusted.then(finishForward) : finishForward(adjusted);
+        if (headerValue(ctx.headers, 'x-openai-subagent') && !isCollabSpawnRequest(ctx.headers)) {
+          if (!rootThreadId || !ports.canCodexDescendantCallGhost) return finishForward(decision);
+          return ports.canCodexDescendantCallGhost(threadId, rootThreadId, sessionId)
+            .then(available => available && unknownChildCanRead(body, ctx.headers, sessionId)
+              ? finishPolicy(applyPolicy()) : finishForward(decision), () => finishForward(decision));
+        }
+        return finishPolicy(applyPolicy());
       }
       return finishForward(decision);
     };
@@ -4086,29 +4120,51 @@ async function createCodexProxyHandle(
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
   ): Promise<Buffer> => {
-    if (ports.transformWebSocketModelRequest && !guestProviderId
-      && (!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers))) {
+    if (ports.transformWebSocketModelRequest && !guestProviderId) {
       const wsSessionId = sessionIdFromHeaders(ctx.headers);
-      if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
+      if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)
+        && (!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers)
+          || unknownChildCanRead(parsed, ctx.headers, wsSessionId))) {
         const wsModel = isPlainObject(parsed) && typeof parsed.model === 'string' ? parsed.model : '';
         const wsCtx = providerContextForRequest(ctx.headers, wsModel);
-        if (!wsCtx.subagentRoute || isCollabSpawnRequest(ctx.headers)) {
-          const next = await ports.transformWebSocketModelRequest(
-            request,
-            parsed,
-            {
-              sessionId: wsSessionId,
-              agentKind: 'codex',
-              independentTurnBudget: isCollabSpawnRequest(ctx.headers),
-              providerId: wsCtx.providerId,
-              companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
-                && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId),
-            },
-            signal,
-          );
-          if (next !== request) {
-            request = next;
-            try { parsed = JSON.parse(request.toString('utf8')); } catch { }
+        if (!wsCtx.subagentRoute || isCollabSpawnRequest(ctx.headers) || unknownChildCanRead(parsed, ctx.headers, wsSessionId)) {
+          let eligible = true;
+          const rootThreadId = sessionToThread.get(wsSessionId);
+          const threadId = selectedThreadIdFromHeaders(ctx.headers);
+          const verifiedReadbacks: Array<{ instance: string; tool: string }> = [];
+          const readbacksCurrent = () => !!rootThreadId && verifiedReadbacks.every(({ instance, tool }) =>
+            ports.isCodexDescendantReadbackCurrent?.(threadId, rootThreadId, wsSessionId, instance, tool) === true);
+          if (headerValue(ctx.headers, 'x-openai-subagent') && !isCollabSpawnRequest(ctx.headers)) {
+            eligible = !!rootThreadId && !!ports.canCodexDescendantCallGhost &&
+              await ports.canCodexDescendantCallGhost(threadId, rootThreadId, wsSessionId).catch(() => false) &&
+              unknownChildCanRead(parsed, ctx.headers, wsSessionId);
+          }
+          if (eligible) {
+            const next = await ports.transformWebSocketModelRequest(
+              request,
+              parsed,
+              {
+                sessionId: wsSessionId,
+                agentKind: 'codex',
+                independentTurnBudget: !!headerValue(ctx.headers, 'x-openai-subagent'),
+                ...(!headerValue(ctx.headers, 'x-openai-subagent') || isCollabSpawnRequest(ctx.headers) ? {} :
+                  { requestEligible: () => unknownChildCanRead(parsed, ctx.headers, wsSessionId) && readbacksCurrent(),
+                  isReadbackAvailable: async (instance: string, tool: string) => {
+                    if (!rootThreadId || !ports.canCodexDescendantReadback ||
+                      !await ports.canCodexDescendantReadback(threadId, rootThreadId, wsSessionId, instance, tool)) return false;
+                    verifiedReadbacks.push({ instance, tool });
+                    return unknownChildCanRead(parsed, ctx.headers, wsSessionId) && readbacksCurrent();
+                  } }),
+                providerId: wsCtx.providerId,
+                companionEligible: () => sessionToThread.get(wsSessionId) === selectedThreadIdFromHeaders(ctx.headers)
+                  && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId),
+              },
+              signal,
+            );
+            if (next !== request) {
+              request = next;
+              try { parsed = JSON.parse(request.toString('utf8')); } catch { }
+            }
           }
         }
       }
