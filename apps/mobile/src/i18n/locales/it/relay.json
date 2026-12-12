@@ -10,7 +10,13 @@
     "refused": "Agent-Net ha rifiutato questo telefono, che per ora si sta connettendo senza Agent-Net. Collegati di nuovo per connetterti tramite Agent-Net.",
     "rejoin": "Ricollegati ad Agent-Net",
     "rejoining": "Ricollegamento ad Agent-Net…",
-    "rejoinFailed": "Impossibile ricollegarsi ad Agent-Net. Controlla la rete e riprova."
+    "rejoinFailed": "Impossibile ricollegarsi ad Agent-Net. Controlla la rete e riprova.",
+    "refusedNeedsApproval": "L’identità Agent-Net di questo telefono non corrisponde a quella registrata nel cloud. Il telefono è passato a Device Link e gli altri dispositivi Agent-Net non possono collegarsi. Prova a ricollegarti qui sotto oppure rimuovi prima il telefono da “I miei dispositivi” su un altro dispositivo, quindi ricollegati qui.",
+    "refusedRejoinRequiresRemoval": "Una precedente identità Agent-Net di questo telefono è ancora attiva. Rimuovi il telefono da “I miei dispositivi” su un altro dispositivo, poi seleziona “Ricollegati ad Agent-Net” qui.",
+    "bannerTitle": "Impossibile verificare l’identità Agent-Net",
+    "bannerHint": "Gli altri dispositivi potrebbero rifiutare la connessione. Apri le impostazioni per ricollegarti ad Agent-Net.",
+    "bannerNeedsApprovalHint": "L’identità non corrisponde a quella registrata nel cloud. Apri le impostazioni per ricollegarti o rimuovere prima il vecchio dispositivo.",
+    "openSettings": "Impostazioni"
   },
   "settings": {
     "sectionTitle": "Servizio relay",

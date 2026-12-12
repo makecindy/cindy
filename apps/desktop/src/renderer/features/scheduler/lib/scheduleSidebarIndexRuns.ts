@@ -22,6 +22,7 @@ export interface ScheduleSidebarIndexRun {
   errorMsg?: string;
   failureRecovered?: boolean;
   missingPlugin?: ScheduleMissingPlugin;
+  precheckContext?: unknown;
   prCheckDiagnosis?: PrCheckDiagnosis;
 }
 

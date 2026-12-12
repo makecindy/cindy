@@ -174,6 +174,8 @@
     "prCheck_auth": "Accedi di nuovo a GitHub su {{device}}. Errori consecutivi: {{failures}}. I controlli programmati possono riprovare a partire da {{retry}}.",
     "prCheck_rate-limit": "GitHub ha limitato la frequenza delle richieste da {{device}}. Errori consecutivi: {{failures}}. I controlli programmati possono riprovare a partire da {{retry}}.",
     "prCheck_unknown": "Il controllo della PR non è riuscito su {{device}}. Consulta i dettagli dell'esecuzione. Errori consecutivi: {{failures}}. I controlli pianificati possono riprovare a partire da {{retry}}.",
+    "preRunBlocked": "Il controllo preliminare non è riuscito. L’esecuzione non è stata avviata.",
+    "checkStreak": "Controlli consecutivi non riusciti: {{failures}}",
     "precheck": "I controlli automatici sono temporaneamente bloccati.",
     "rateLimited": "I controlli automatici sono temporaneamente bloccati da un limite alla frequenza delle richieste.",
     "pluginMissing": "I controlli automatici sono bloccati: il plugin {{name}} non è installato. Riprenderanno quando lo installerai sul tuo computer.",

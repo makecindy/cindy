@@ -197,6 +197,7 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
     entries: {
       'id': [
         'settings.ghosts.forgeOidcInstallConfirm.hostsLabel',
+        'settings.ghosts.forgeOidcInstallConfirm.debugHostsLabel',
       ],
     },
   },

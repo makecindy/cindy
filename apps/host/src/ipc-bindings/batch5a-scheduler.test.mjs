@@ -558,6 +558,26 @@ test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread chan
   h.assertNoResultMismatch();
 });
 
+test('maker-schedule: only the negotiated sidebar contract exposes blocked check details', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch5aHarness(t);
+  const created = await h.invoke('maker:schedule:create', CREATE_INPUT);
+  const channel = 'maker:schedule:list-sidebar-index-runs';
+  const precheckContext = { script: 'check.cjs', code: 'HTTP 404', failures: 3 };
+  const hook = { status: 'failed', decision: 'block', exitCode: 1, precheckContext };
+  h.sqlite.prepare(
+    'INSERT INTO schedule_runs (id, schedule_id, fired_at, status, cost_attribution, pre_run_hook_result) VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('blocked', created.id, Date.now(), 'failed', 'unavailable', JSON.stringify(hook));
+
+  const current = await h.invoke(channel);
+  assert.equal(current.runs[0].preRunBlocked, true);
+  assert.deepEqual(current.runs[0].precheckContext, precheckContext);
+  const legacy = await h.invokeRaw(channel, []);
+  assert.equal(legacy.status, 200);
+  assert.equal(Object.hasOwn(legacy.body.result.runs[0], 'precheckContext'), false);
+  assert.deepEqual(current, { ...legacy.body.result, runs: [{ ...legacy.body.result.runs[0], precheckContext }] });
+  h.assertNoResultMismatch();
+});
+
 test('maker-schedule: runtime reads and pushes both preserve the existing wire shape during a precheck', { timeout: TEST_TIMEOUT_MS }, async t => {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();

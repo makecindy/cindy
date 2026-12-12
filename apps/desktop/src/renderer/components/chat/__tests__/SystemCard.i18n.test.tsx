@@ -136,3 +136,17 @@ it.each(SUPPORTED_LOCALES)('localizes providerRestarting auto-resume-pending row
   expect(screen.getByText(expected)).toBeTruthy();
   expect(container.textContent).not.toContain('chat.systemCard.');
 });
+
+it.each(SUPPORTED_LOCALES)('shows progress before the technical handoff when resuming (%s)', async locale => {
+  await i18n.changeLanguage(locale);
+  const { container } = render(<SystemCard cardType="agent-switch" data={{
+    fromAgentKind: 'cc', toAgentKind: 'codex', resumed: true, handoffCoverage: 'condensed',
+    handoffWorkLedgerCount: 4, handoff: 'technical preview',
+  }} />);
+  const status = i18n.t('chat.systemCard.agentSwitch.resumedCondensed');
+  expect(screen.getByText(status)).toBeTruthy();
+  act(() => screen.getByRole('button').click());
+  expect(screen.getByText(i18n.t('chat.systemCard.agentSwitch.workLogSize', { total: 4 }))).toBeTruthy();
+  expect(container.querySelector('details')?.open).toBe(false);
+  expect(container.querySelector('details pre')?.textContent).toBe('technical preview');
+});

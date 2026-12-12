@@ -1,6 +1,6 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
-  "count": 627,
+  "count": 631,
   "colors": [
     {
       "id": "surface",
@@ -3136,6 +3136,26 @@
       "id": "remote-agent-net-accent",
       "light": "#7C5CFF",
       "dark": "#A993FF"
+    },
+    {
+      "id": "companion-black-cat-body",
+      "light": "#111114",
+      "dark": "#1d1e23"
+    },
+    {
+      "id": "companion-black-cat-collar",
+      "light": "#f4132d",
+      "dark": "#f4132d"
+    },
+    {
+      "id": "companion-black-cat-eyes",
+      "light": "#ffffff",
+      "dark": "#ffffff"
+    },
+    {
+      "id": "companion-black-cat-outline",
+      "light": "#ebe1d4",
+      "dark": "#ebe1d4"
     }
   ]
 }

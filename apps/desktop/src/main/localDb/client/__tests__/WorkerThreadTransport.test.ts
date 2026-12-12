@@ -61,6 +61,32 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it.each(['file', 'inline'])('commits an admitted history-writer rewind through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-rewind-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+    });
+    try {
+      await transport.send('exec', { sql: `CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, user_send_at INTEGER,
+        updated_at INTEGER, context_tokens INTEGER, context_window INTEGER, codex_plan_json TEXT, list_preview TEXT, list_preview_role TEXT)` });
+      await transport.send('exec', { sql: `CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER)` });
+      await transport.send('exec', { sql: "INSERT INTO sessions (id) VALUES ('s')" });
+      await transport.send('exec', { sql: `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        VALUES ('q', 'q', 's', 'user', '"question"', 1), ('a', 'a', 's', 'assistant', '"answer"', 2)` });
+      const call = { name: 'rewind.commit', args: { sessionId: 's', targetMessageId: 'q', targetClientId: 'q', targetCreatedAt: 1,
+        expectedClearedAt: null, requireHistoryWriter: true, now: 10 } };
+      await expect(transport.send('tx', call)).rejects.toThrow('History writer is unavailable');
+      await expect(transport.send('tx', call, undefined, () => {})).resolves.toEqual(['q', 'a']);
+      await expect(transport.send('query', { sql: 'SELECT id FROM messages WHERE rewind_at = 10 ORDER BY id' }))
+        .resolves.toEqual([{ id: 'a' }, { id: 'q' }]);
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('round-trips RPC messages', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true });
     try {
