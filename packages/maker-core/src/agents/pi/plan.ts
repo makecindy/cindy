@@ -12,17 +12,17 @@ export function isPiPlan(plan: unknown): plan is Step[] {
 }
 
 export function todoWritePlan(todos: unknown): Step[] | null {
-  if (!Array.isArray(todos) || todos.length > 100) return null;
+  if (!Array.isArray(todos)) return null;
   const plan: Step[] = [];
   for (const item of todos) {
-    if (!item || typeof item !== 'object') return null;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const content = (item as { content?: unknown }).content;
     const status = (item as { status?: unknown }).status;
-    if (typeof content !== 'string' || !content.trim() || content.length > 1024) return null;
+    if (typeof content !== 'string' || !content.trim()) return null;
     if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') return null;
     plan.push({ step: content.trim(), status });
   }
-  return isPiPlan(plan) ? plan : null;
+  return plan;
 }
 
 function widgetSteps(lines: unknown): Step[] | null {

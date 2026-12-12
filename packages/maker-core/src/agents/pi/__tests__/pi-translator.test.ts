@@ -159,6 +159,33 @@ describe('pi translator', () => {
     ]);
     disposePiTranslateContext(ctx);
   });
+  it('projects accepted TodoWrite lists and keeps rejected ones off the plan surface', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const finish = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
+      const tool = { toolName: 'TodoWrite', toolCallId, args: { todos } };
+      send('tool_execution_start', tool);
+      send('tool_execution_end', { ...tool, result: {} });
+    };
+    const rows = () => events.filter(event => event.type === 'tool_use').map(event => event.data);
+    send('agent_start');
+    finish('todo-1', [
+      { content: 'First', status: 'in_progress' },
+      { content: 'Second', status: 'in_progress' },
+    ]);
+    expect(rows().at(-1)).toMatchObject({
+      toolName: 'update_plan',
+      input: { plan: [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'in_progress' }] },
+    });
+    finish('todo-2', [{ content: '   ', status: 'pending' }]);
+    expect(rows().at(-1)).toMatchObject({
+      toolName: 'pi:todo_write',
+      input: { todos: [{ content: '   ', status: 'pending' }] },
+    });
+    disposePiTranslateContext(ctx);
+  });
+
   it('publishes an explicit clear for an empty TodoWrite list across turns', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
