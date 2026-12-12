@@ -1372,3 +1372,98 @@ fn standby_measure_response_survives_faster_active_path() {
         assert!(!pair.nodes[side].next_wake().is_some_and(|at| at <= pair.now), "spurious wake on side {side}");
     }
 }
+
+#[test]
+fn fallback_upgrades_in_progress_standby_measure_and_switches_after_two_silent_rtos() {
+    let mut pair = Pair::new(901, Config::default(), b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    assert!(pair.initiator.is_established());
+    let responder = pair.responder.as_mut().expect("responder");
+    assert!(responder.is_established());
+
+    let direct_path = 0u64;
+    let relay_path = 1u64;
+    let new_direct_path = 2u64;
+    pair.initiator.set_path_cost(direct_path, 0);
+    pair.initiator.set_path_cost(relay_path, 1);
+    pair.initiator.set_path_cost(new_direct_path, 0);
+    responder.set_path_cost(direct_path, 0);
+    responder.set_path_cost(relay_path, 1);
+    responder.set_path_cost(new_direct_path, 0);
+
+    assert!(pair.initiator.probe_path(pair.now, relay_path));
+    let mut buffer = vec![0u8; pair.config.max_packet_size];
+    let step_via = |pair: &mut Pair, buffer: &mut [u8], drop_path: Option<u64>, duration_us: u64| {
+        let until = pair.now + duration_us;
+        while pair.now < until {
+            pair.now += 5_000;
+            pair.initiator.tick(pair.now);
+            if let Some(resp) = pair.responder.as_mut() {
+                resp.tick(pair.now);
+            }
+            while let Some((size, path)) = pair.initiator.poll_transmit_via(pair.now, buffer) {
+                if drop_path != Some(path) {
+                    let _ = pair.responder.as_mut().expect("responder").on_packet_via(pair.now, path, &buffer[..size]);
+                }
+            }
+            while let Some((size, path)) = pair.responder.as_mut().expect("responder").poll_transmit_via(pair.now, buffer) {
+                if drop_path != Some(path) {
+                    let _ = pair.initiator.on_packet_via(pair.now, path, &buffer[..size]);
+                }
+            }
+        }
+    };
+
+    step_via(&mut pair, &mut buffer, None, 200_000);
+    assert_eq!(pair.initiator.path(), direct_path);
+
+    assert!(pair.initiator.measure_path(pair.now, relay_path));
+    pair.initiator.send(pair.now, b"blackhole over direct while relay measure active");
+    step_via(&mut pair, &mut buffer, Some(direct_path), 100_000);
+    assert_eq!(pair.initiator.path(), direct_path);
+
+    step_via(&mut pair, &mut buffer, Some(direct_path), 2_500_000);
+    assert_eq!(pair.initiator.path(), relay_path, "fallback must upgrade passive measure_path relay candidate");
+    assert!(pair.initiator.security_stats().fallback_probes >= 1);
+
+    let mut received = [0u8; 128];
+    let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut received);
+    assert_eq!(&received[..n], b"blackhole over direct while relay measure active");
+
+    assert!(pair.initiator.probe_path(pair.now, new_direct_path));
+    step_via(&mut pair, &mut buffer, None, 100_000);
+    assert_eq!(pair.initiator.path(), new_direct_path);
+
+    let fallbacks_before = pair.initiator.security_stats().fallback_probes;
+    pair.initiator.send(pair.now, b"immediately silent direct path");
+    let mut switched_with_two_rtos = false;
+    let start = pair.now;
+    while pair.now < start + 2_000_000 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some((size, path)) = pair.initiator.poll_transmit_via(pair.now, &mut buffer) {
+            if path != new_direct_path {
+                let _ = pair.responder.as_mut().expect("responder").on_packet_via(pair.now, path, &buffer[..size]);
+            }
+        }
+        while let Some((size, path)) = pair.responder.as_mut().expect("responder").poll_transmit_via(pair.now, &mut buffer) {
+            if path != new_direct_path {
+                let _ = pair.initiator.on_packet_via(pair.now, path, &buffer[..size]);
+            }
+        }
+        if pair.initiator.security_stats().fallback_probes > fallbacks_before {
+            switched_with_two_rtos = true;
+            break;
+        }
+    }
+    assert!(switched_with_two_rtos, "silent post-switch direct path must trigger fallback within 2 RTOs");
+    step_via(&mut pair, &mut buffer, Some(new_direct_path), 200_000);
+    assert_eq!(pair.initiator.path(), relay_path);
+    let n2 = pair.responder.as_mut().expect("responder").recv(pair.now, &mut received);
+    assert_eq!(&received[..n2], b"immediately silent direct path");
+}

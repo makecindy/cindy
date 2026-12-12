@@ -46,6 +46,7 @@ export interface PeerChannel {
   path?(): 'direct' | 'relay' | null;
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   setPathPreference?(preference: PathPreference): void;
+  directStalled?(): void;
   directAddress?(): { address: string; port: number } | null;
   onPathChange?(handler: (path: 'direct' | 'relay' | null) => void): void;
   onAdopted?(): void;

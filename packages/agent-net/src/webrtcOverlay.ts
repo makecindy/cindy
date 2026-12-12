@@ -83,6 +83,7 @@ export interface AgentNetWebRtcOverlayOptions {
   retryMaxMs?: number;
   slowerRetryMs?: number;
   stableResetMs?: number;
+  verifySamples?: number;
   now?: () => number;
   onLog?: (level: 'info' | 'warn', message: string) => void;
 }
@@ -258,6 +259,8 @@ interface ActiveAttempt {
   closed: boolean;
   route: AgentNetRtcRoute;
   verified: boolean;
+  verifySamplesCollected: number;
+  verifyBestRttMs: number | null;
   negotiationTimer: ReturnType<typeof setTimeout> | null;
   probeRetryTimer: ReturnType<typeof setTimeout> | null;
   activeEchoTimer: ReturnType<typeof setTimeout> | null;
@@ -296,6 +299,7 @@ export class AgentNetWebRtcOverlay {
   private readonly retryMaxMs: number;
   private readonly slowerRetryMs: number;
   private readonly stableResetMs: number;
+  private readonly verifySamples: number;
   private readonly now: () => number;
   private readonly offAvailability: (() => void) | null;
   private closed = false;
@@ -308,12 +312,16 @@ export class AgentNetWebRtcOverlay {
     this.pingIntervalMs = options.pingIntervalMs ?? 5_000;
     this.pingTimeoutMs = options.pingTimeoutMs ?? 3_500;
     this.retryBaseMs = options.retryBaseMs ?? 5_000;
-    this.retryMaxMs = options.retryMaxMs ?? 60_000;
+    this.retryMaxMs = options.retryMaxMs ?? 300_000;
     this.slowerRetryMs = options.slowerRetryMs ?? 60_000;
     this.stableResetMs =
       typeof options.stableResetMs === 'number' && Number.isFinite(options.stableResetMs)
         ? Math.max(0, options.stableResetMs)
         : 30_000;
+    this.verifySamples =
+      typeof options.verifySamples === 'number' && Number.isInteger(options.verifySamples) && options.verifySamples >= 1
+        ? options.verifySamples
+        : 3;
     this.now = options.now ?? (() => performance.now());
     this.offAvailability = options.runtime.onAvailabilityChanged?.((available) => {
       this.handleAvailabilityChanged(available);
@@ -495,6 +503,15 @@ export class AgentNetWebRtcOverlay {
       if (!signal) return;
       this.handleSignal(peer, signal);
     }
+  }
+
+  noteDirectStall(deviceId: string): boolean {
+    if (this.closed) return false;
+    const peer = this.peers.get(deviceId);
+    const attempt = peer?.attempt;
+    if (!peer || !attempt || !peer.active || attempt.route !== 'direct') return false;
+    this.failAttempt(peer, attempt, 'direct-stall');
+    return true;
   }
 
   networkChanged(): void {
@@ -739,6 +756,8 @@ export class AgentNetWebRtcOverlay {
       closed: false,
       route: 'direct',
       verified: false,
+      verifySamplesCollected: 0,
+      verifyBestRttMs: null,
       negotiationTimer: null,
       probeRetryTimer: null,
       activeEchoTimer: null,
@@ -871,42 +890,55 @@ export class AgentNetWebRtcOverlay {
       const rttMs = Math.max(1, Math.round(nowMs - pending.sentAt));
 
       if (!attempt.verified && this.options.role === 'initiator') {
-        attempt.verified = true;
-        peer.negotiationFailures = 0;
-        this.clearNegotiationTimers(attempt);
         if (peer.relayPreferred || peer.port.isRelayPreferred?.()) {
+          attempt.verified = true;
+          this.clearNegotiationTimers(attempt);
           this.sendActiveAdvisory(attempt, false);
           this.teardownAttempt(peer, attempt, true);
           return;
         }
+        attempt.verifySamplesCollected += 1;
+        attempt.verifyBestRttMs =
+          attempt.verifyBestRttMs === null ? rttMs : Math.min(attempt.verifyBestRttMs, rttMs);
+        const bestRttMs = attempt.verifyBestRttMs;
         const baseline = peer.port.relayRttMs();
         attempt.baselineRelayRttMs = baseline;
         const directPreferred = peer.port.isDirectPreferred?.() === true;
         const shouldActivate =
           (directPreferred && attempt.route === 'direct') ||
           baseline === null ||
-          rttMs <= baseline + this.rttHysteresisMs;
+          bestRttMs <= baseline + this.rttHysteresisMs;
         if (shouldActivate) {
+          attempt.verified = true;
+          peer.negotiationFailures = 0;
+          this.clearNegotiationTimers(attempt);
           attempt.activatedAt = nowMs;
           if (this.stableResetMs === 0) {
             peer.failures = 0;
           }
-          this.setPeerActive(peer, true, rttMs, attempt.route);
+          this.setPeerActive(peer, true, bestRttMs, attempt.route);
           this.sendActiveAdvisory(attempt, true);
           this.startKeepalive(peer, attempt);
           this.options.onLog?.(
             'info',
-            `agent-net webrtc(${attempt.route}) active peer=${peer.deviceId.slice(0, 8)} rtt=${rttMs}ms baselineRelay=${baseline === null ? 'n/a' : `${Math.round(baseline)}ms`}`,
+            `agent-net webrtc(${attempt.route}) active peer=${peer.deviceId.slice(0, 8)} rtt=${bestRttMs}ms baselineRelay=${baseline === null ? 'n/a' : `${Math.round(baseline)}ms`}`,
           );
-        } else {
-          this.options.onLog?.(
-            'info',
-            `agent-net webrtc(${attempt.route}) skipped (slower than relay) peer=${peer.deviceId.slice(0, 8)} rtcRtt=${rttMs}ms relayRtt=${Math.round(baseline)}ms`,
-          );
-          this.sendActiveAdvisory(attempt, false);
-          this.teardownAttempt(peer, attempt, true);
-          this.scheduleRetry(peer, this.slowerRetryMs);
+          return;
         }
+        if (attempt.verifySamplesCollected < this.verifySamples) {
+          this.sendPing(peer, attempt);
+          return;
+        }
+        attempt.verified = true;
+        peer.negotiationFailures = 0;
+        this.clearNegotiationTimers(attempt);
+        this.options.onLog?.(
+          'info',
+          `agent-net webrtc(${attempt.route}) skipped (slower than relay) peer=${peer.deviceId.slice(0, 8)} rtcRtt=${bestRttMs}ms relayRtt=${Math.round(baseline!)}ms samples=${attempt.verifySamplesCollected}`,
+        );
+        this.sendActiveAdvisory(attempt, false);
+        this.teardownAttempt(peer, attempt, true);
+        this.scheduleRetry(peer, this.slowerRetryMs);
         return;
       }
 
@@ -1121,7 +1153,7 @@ export class AgentNetWebRtcOverlay {
       !peer.port.isRelayPreferred?.()
     ) {
       peer.failures += 1;
-      const delay = Math.min(this.retryMaxMs, this.retryBaseMs * (2 ** Math.min(peer.failures - 1, 4)));
+      const delay = Math.min(this.retryMaxMs, this.retryBaseMs * (2 ** Math.min(peer.failures - 1, 6)));
       this.scheduleRetry(peer, delay);
     }
   }
