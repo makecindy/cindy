@@ -42,7 +42,10 @@ import {
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
 import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
-import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { buildOutboxItem, createOutboxClientId, outboxItemAttachments, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
 import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreationDraft';
 import { noteLocalSend } from '@/session/localSendMotion';
@@ -571,6 +574,9 @@ const cachedAvailableAgentKindsByDevice = new Map<string, ReadonlySet<NewSession
 subscribeMobileAuthOwner(() => {
   cachedAvailableAgentKindsByDevice.clear();
 });
+subscribeSelfHostedRelayRoute(() => {
+  cachedAvailableAgentKindsByDevice.clear();
+});
 
 function availableAgentsCacheKey(deviceId: string): string {
   return `${getMobileAuthOwner().accountKey}\u0000${getSelfHostedRelayRouteGeneration()}\u0000${deviceId}`;
@@ -678,6 +684,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const nativeSelectionSheet = Platform.OS === 'ios' || Platform.OS === 'android';
   const auth = useAuth();
   const outboxOwner = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner, getMobileAuthOwner);
+  const selfHostedRelayRouteGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
   const {
     getConnectionEpoch,
     getDevicePresenceEpoch,
@@ -2566,8 +2577,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const cacheKey = availableAgentsCacheKey(selectedDeviceId);
     const cached = cachedAvailableAgentKindsByDevice.get(cacheKey);
     setAvailableAgentKinds(cached ?? null);
-    const owner = getMobileAuthOwner();
-    const relayGeneration = getSelfHostedRelayRouteGeneration();
+    const owner = outboxOwner;
+    const relayGeneration = selfHostedRelayRouteGeneration;
     let cancelled = false;
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
@@ -2592,7 +2603,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     return () => {
       cancelled = true;
     };
-  }, [selectedDeviceId, maker, openLink, availableAgentRosterRefreshNonce]);
+  }, [selectedDeviceId, maker, openLink, availableAgentRosterRefreshNonce, outboxOwner, selfHostedRelayRouteGeneration]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
@@ -5219,15 +5230,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   routeName: modelRouteIntent.isSourceRoute
                     ? (activeDraftSourceRoute?.name ?? modelRouteIntent.routeId)
                     : (effectiveModelGroupName ?? modelRouteIntent.routeId),
-                  ...(modelRouteIntent.isSourceRoute
-                    ? { isSourceRoute: true as const }
-                    : { pendingSwitch: true as const }),
+                  ...(modelRouteIntent.isSourceRoute ? { isSourceRoute: true as const } : {}),
                   autoSwitch: false,
                   ...(modelRouteIntent.taskEffort
                     ? {
                         taskEffort: true as const,
                         taskEffortLevel: modelRouteIntent.taskEffort,
-                        ...(!modelRouteIntent.isSourceRoute ? { deferredEffort: modelRouteIntent.taskEffort } : {}),
                       }
                     : {}),
                 },
