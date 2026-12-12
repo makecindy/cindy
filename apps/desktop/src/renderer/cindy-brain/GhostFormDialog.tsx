@@ -726,3 +726,4 @@ export function GhostFormDialog({ request, onDone }: { request: GhostFormRequest
     </Dialog.Root>
   );
 }
+

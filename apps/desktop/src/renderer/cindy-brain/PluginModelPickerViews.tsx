@@ -487,3 +487,4 @@ export function PluginModelPickerPresentationView(
     <PluginModelPickerDialog {...props} />
   );
 }
+
