@@ -253,10 +253,12 @@ describe('ResidentSupervisor', () => {
   it('responds to an aborted wait by cancelling the event and returning to ready', async () => {
     const leaseStore = new MemoryLeaseStore();
     let cancels = 0;
+    const generations: ResidentExecutorOptions[] = [];
     const supervisor = new ResidentSupervisor({
       leaseStore,
-      callCapability: async () => null,
+      callCapability: async ({ generation }) => generation,
       createExecutor: options => {
+        generations.push(options);
         const fake = fakeExecutor({ onOptions: () => {}, exitOnStop: true, sendEvent: () => new Promise(() => {}) });
         fake.setOptions(options);
         fake.executor.sendCancel = () => {
@@ -274,6 +276,9 @@ describe('ResidentSupervisor', () => {
     await expect(pending).rejects.toThrow('aborted');
     expect(cancels).toBe(1);
     expect(supervisor.statusFor(input.id).state).toBe('ready');
+    await supervisor.restart(input);
+    await expect(generations[1].handleCall('state.get', {})).resolves.toBe(2);
+    await expect(generations[0].handleCall('state.get', {})).rejects.toMatchObject({ code: 'STALE_GENERATION' });
   });
 
   it('starts a fresh executor after release so a resumed schedule is not stuck stopping', async () => {

@@ -632,6 +632,7 @@ export class ResidentSupervisor {
       inst.state = 'starting';
       inst.everReady = false;
       inst.startTimedOut = false;
+      inst.eventCancelled = false;
       inst.consecutiveMemoryOver = 0;
       inst.lastActivityAt = this.now();
       inst.startedAt = null;
