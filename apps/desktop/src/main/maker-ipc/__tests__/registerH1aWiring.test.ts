@@ -1,0 +1,293 @@
+import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const userData = mkdtempSync(join(tmpdir(), 'h1a-desktop-'));
+afterAll(() => rmSync(userData, { recursive: true, force: true, maxRetries: 3 }));
+const sockets: Array<EventEmitter & { send: ReturnType<typeof vi.fn> }> = [];
+type Handler = (event: Electron.IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
+const handlers = new Map<string, Handler>();
+const session = new EventEmitter();
+let realm = 'cn';
+let owner = 'alice:1';
+let win: Electron.BrowserWindow;
+vi.mock('electron', () => ({
+  app: Object.assign(new EventEmitter(), { getPath: () => userData, isPackaged: true, getVersion: () => '1.0.0' }),
+  ipcMain: Object.assign(new EventEmitter(), { handle: (key: string, handler: Handler) => handlers.set(key, handler) }),
+  BrowserWindow: { getAllWindows: () => [win] }, net: {},
+}));
+vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => realm, getAccessToken: () => 'fixture', getAuthState: () => ({}) }));
+
+vi.mock('../../device-link/agentNetSharing.js', () => ({}));
+vi.mock('../../cindy-brain/index.js', () => ({
+  executeGhostSetupInlineAction: vi.fn(), bindGhostSetupConnectionAction: vi.fn(), remotePluginSettings: {},
+  ghostInstallMutationTargetFor: vi.fn(), isGhostAvailableForActiveSession: vi.fn(), setPluginPageActivityCleaner: vi.fn(),
+  setGhostLibraryExtraDirSync: vi.fn(),
+}));
+vi.mock('../../device-link/providerShareApi.js', () => ({}));
+vi.mock('../../device-link/agentNetRuntime.js', () => ({}));
+vi.mock('../../device-link/deviceLinkApi.desktop.js', () => ({}));
+vi.mock('../../device-link/index.js', () => ({
+  isDeviceLinkPeerOnline: vi.fn(), isPeerLocallyOffline: vi.fn(), isPeerRestarting: vi.fn(), getSelfDeviceId: vi.fn(),
+  onPeerRestartRecovered: vi.fn(), onRemotePushChannel: vi.fn(), getPeerAccessRevision: vi.fn(), remoteInvoke: vi.fn(),
+  remoteBackgroundInvoke: vi.fn(), getDeviceLinkStatus: vi.fn(), getHostSourceDevice: vi.fn(), getRemoteLinkCloseEpoch: vi.fn(),
+  setRemoteInputPeerReadyListener: vi.fn(),
+}));
+vi.mock('../../agent-island/service.js', () => ({}));
+vi.mock('../../companion-cloud/avatarCacheHost.js', () => ({}));
+vi.mock('../../deepLink.js', () => ({ getDeepLinkMainWindow: () => win }));
+vi.mock('../../input-handoff/askpass/githubRecoveryHost.js', () => ({ resolveGithubAuthRecovery: vi.fn() }));
+vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn(), guardTrustedAppRendererIpcOnEvent: () => true }));
+vi.mock('../../clientEndpointsService.js', async original => ({
+  ...await original<typeof import('../../clientEndpointsService.js')>(),
+  getClientEndpoint: () => 'https://chat.example.test',
+}));
+vi.mock('../chatServerTransport.js', () => ({ performChatHttpRequest: vi.fn(), isTransientGetTransportReset: () => false }));
+vi.mock('ws', async () => {
+  const { EventEmitter } = await import('node:events');
+  return { default: class extends EventEmitter {
+    static OPEN = 1;
+    readyState = 1;
+    send = vi.fn();
+    close = vi.fn();
+    constructor() { super(); sockets.push(this); }
+  } };
+});
+
+const { registerMakerDocuments, registerTaskWriteRecovery } = await import('../register.js');
+const { app, ipcMain } = await import('electron');
+const { MAKER_SEND } = await import('../channels.js');
+const state = await import('../../appSessionState.js');
+const db = await import('../../localDb/client/current.js');
+const { PluginWriteAccessGate } = await import('../pluginWriteAccessGate.js');
+const { withChatServer } = await import('../chatServer.js');
+const { performChatHttpRequest } = await import('../chatServerTransport.js');
+const { createCompanionAvatarCache } = await import('../../companion-cloud/avatarCache.js');
+const roomId = '10000000-0000-4000-8000-000000000001';
+const self = '30000000-0000-4000-8000-000000000001';
+const request = vi.mocked(performChatHttpRequest);
+let root: string;
+let service: BotGroupChatService | undefined;
+let receipt: { operation: string; pluginId: string; revision: number; payload: string };
+
+function documentFixture() {
+  const frame = { parent: null };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, isLoadingMainFrame: () => false, isCrashed: () => false });
+  win = { webContents: sender, isDestroyed: () => false } as unknown as Electron.BrowserWindow;
+  const event = { sender, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent;
+  const write = vi.fn(), notify = vi.fn();
+  const documents = registerMakerDocuments(write, notify);
+  const navigate = () => {
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    sender.emit('did-navigate');
+  };
+  return { event, documents, write, notify, navigate };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'h1a-'));
+  owner = 'alice:1';
+  realm = 'cn';
+  receipt = { operation: 'create', pluginId: 'plugin', revision: 1, payload: '{}' };
+  vi.spyOn(state, 'onAppSessionCommitted').mockImplementation(listener => {
+    session.on('commit', listener);
+    return () => { session.off('commit', listener); };
+  });
+  vi.spyOn(state, 'activeOwnerScopeKey').mockImplementation(() => owner);
+  vi.spyOn(state, 'ownerScopedUserDataPath').mockImplementation((...parts) => join(root, ...parts));
+  const client = { drizzle: { select: () => ({ from: () => ({ where: () =>
+    Object.assign(Promise.resolve([]), { limit: async () => [receipt] }) }) }) } } as unknown as ReturnType<typeof db.getDbClient>;
+  vi.spyOn(db, 'getCurrentDbClientSnapshot').mockReturnValue({ client, userId: 'alice', clientEpoch: 1 });
+  vi.spyOn(db, 'getDbClient').mockReturnValue(client);
+});
+afterEach(() => {
+  service?.dispose();
+  service = undefined;
+  sockets.length = 0;
+  session.removeAllListeners();
+  app.removeAllListeners('browser-window-created');
+  ipcMain.removeAllListeners(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY);
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+});
+
+describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_, i) => i + 1))('maker wiring round %i', () => {
+  it('publishes one memory update and rejects replay on the same frame after navigation', () => {
+    const { event, documents, write, notify, navigate } = documentFixture();
+    const sync = (e: unknown) => ipcMain.emit(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, e, {});
+    sync(event);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    write.mockClear();
+    notify.mockClear();
+    navigate();
+    sync(event);
+    realm = 'global';
+    sync({ ...event });
+    realm = 'cn';
+    owner = 'alice:3';
+    sync({ ...event });
+    expect(write).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    navigate();
+    sync({ ...event });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const pending = documents.capture({ ...event });
+    event.sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    sync({ ...event });
+    event.sender.emit('did-stop-loading');
+    expect(pending.assertCurrent).toThrow();
+    sync({ ...event });
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('renews the same document on login and account commit without accepting old memory events', () => {
+    owner = 'signed-out:none:0';
+    const { event, documents, write, notify } = documentFixture();
+    const sync = (e: unknown, model: string) => ipcMain.emit(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, e,
+      { 'pi:fixture': { effortByModel: { [model]: 'high' }, fastByModel: {} } });
+    sync(event, 'guest');
+    const alice = { ...event };
+    owner = 'cloud:alice:1';
+    session.emit('commit');
+    write.mockClear();
+    notify.mockClear();
+    sync(event, 'guest');
+    expect(write).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    sync(alice, 'alice');
+    expect(write).toHaveBeenCalledExactlyOnceWith({ 'pi:fixture': { effortByModel: { alice: 'high' }, fastByModel: {} } });
+    expect(notify).toHaveBeenCalledTimes(1);
+    const pending = documents.capture(alice);
+    owner = 'cloud:bob:2';
+    realm = 'global';
+    session.emit('commit');
+    expect(pending.assertCurrent).toThrow();
+    write.mockClear();
+    notify.mockClear();
+    sync(alice, 'alice');
+    expect(write).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    sync({ ...event }, 'bob');
+    expect(write).toHaveBeenCalledExactlyOnceWith({ 'pi:fixture': { effortByModel: { bob: 'high' }, fastByModel: {} } });
+    expect(notify).toHaveBeenCalledTimes(1);
+    event.sender.emit('destroyed');
+    expect(session.listenerCount('commit')).toBe(0);
+  });
+
+  it.each(['install', 'document', 'owner', 'receipt', 'window', 'db', 'stable'])('rechecks %s at task approval', async change => {
+    const { event, navigate, documents } = documentFixture();
+    let identity = 'installed';
+    const gate = new PluginWriteAccessGate();
+    const key = JSON.stringify(['plugin', 'task']);
+    await gate.request(key, identity, 'auto', false, async () => ({ granted: false }));
+    const grant = vi.fn();
+    const get = vi.fn(async () => ({ revision: 1 } as never));
+    const confirm = vi.fn(async () => {
+      const response = join(root, 'h1a-confirm');
+      writeFileSync(response, 'confirmed');
+      if (change === 'document') navigate();
+      if (change === 'owner') owner = 'alice:3';
+      if (change === 'install') identity = 'reinstalled';
+      if (change === 'receipt') receipt.revision++;
+      if (change === 'window') win = Object.create(win) as Electron.BrowserWindow;
+      if (change === 'db') vi.mocked(db.getCurrentDbClientSnapshot).mockReturnValue(null);
+      return readFileSync(response, 'utf8') === 'confirmed';
+    });
+    registerTaskWriteRecovery(documents, gate, () => identity, () => ({ get }), async (id, input, explicit, check) => {
+      expect(input).toMatchObject({ kind: 'requestWriteAccess', taskId: 'task', mode: 'auto' });
+      expect(id).toBe('plugin');
+      expect(explicit).toBe(true);
+      return gate.request(key, identity, 'auto', explicit, async () => {
+        if (!await confirm()) return { granted: false };
+        await check.verifyReceipt!(1);
+        check();
+        grant();
+        return { granted: true };
+      });
+    });
+    await expect(handlers.get('maker:get-plugin-write-access-recovery')!(event, 'task')).resolves.toEqual({ granted: false, available: true });
+    expect(confirm).not.toHaveBeenCalled();
+    const retry = handlers.get('maker:retry-plugin-write-access')!({ ...event }, 'task');
+    if (change === 'stable') await expect(retry).resolves.toMatchObject({ granted: true });
+    else await expect(retry).rejects.toThrow();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(grant).toHaveBeenCalledTimes(change === 'stable' ? 1 : 0);
+  });
+
+  it('stops the avatar cache write after document navigation', async () => {
+    const { documents, event, navigate } = documentFixture();
+    const put = vi.fn(async () => 'saved');
+    const avatar = createCompanionAvatarCache({
+      scope: (_, access) => ({ key: access!.key, assertCurrent: access!.assertCurrent, get: async () => null, put }),
+      localBlob: vi.fn(), fetchFromDevice: vi.fn(), sniff: () => 'image/png',
+      fetchPublic: async () => { navigate(); return { buffer: Buffer.from('image') }; },
+    });
+    await expect(avatar.resolve({ avatar: 'https://example.test/image', fetch: true }, documents.capture(event))).rejects.toThrow();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it.each(['left', 'removed', 'banned', 'document', 'owner', 'stable'])('checks %s before management PATCH', async change => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) =>
+      schedule(AsyncLocalStorage.bind(fn), delay)) as typeof setTimeout);
+    const { event, documents, navigate } = documentFixture();
+    const writes = vi.fn(), onChanged = vi.fn();
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    request.mockImplementation(async ({ url, method }) => {
+      const route = url.pathname;
+      if (method === 'PATCH') writes(route);
+      if (route.endsWith('/snapshot')) { entered.resolve(); await release.promise; }
+      const body = route.endsWith('/me') ? { actor: { id: self } } : route.endsWith('/snapshot') ? {
+        room: { id: roomId, name: 'Room', kind: 'group', archived: false, revision: 1 },
+        members: [{ id: self, kind: 'human', ownerActorId: self, role: 'owner', state: 'joined' }], messages: [], cursor: '1',
+      } : [];
+      return { status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify(body)) };
+    });
+    const local = { dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService;
+    service = withChatServer(local, { onChanged, abortLane: vi.fn() } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = sockets[0]!;
+    expect(socket).toBeDefined();
+    const chat = service.chatServer!;
+    const pending = documents.room(event, roomId, () => chat.manage!({ groupId: roomId,
+      action: { type: 'update', name: 'new', topic: '', description: '', expectedRevision: 1 } }));
+    await entered.promise;
+    if (change === 'document') navigate();
+    else if (change === 'owner') owner = 'bob:2';
+    else if (change !== 'stable') {
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
+        changes: [{ type: 'membership.changed', entityId: roomId, data: { actorId: self, state: change } }] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socket.send).toHaveBeenCalledWith(expect.stringContaining('"ack"'));
+      expect(onChanged).toHaveBeenCalledExactlyOnceWith({ groupId: roomId, change: 'messages' }, undefined);
+    }
+    release.resolve();
+    if (change === 'stable') {
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(writes).toHaveBeenCalledExactlyOnceWith('/v1/conversations/' + roomId);
+      navigate();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+      onChanged.mockClear();
+      await expect(documents.room({ ...event }, roomId, async () => {
+        navigate();
+        socket.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '3',
+          changes: [{ type: 'conversation.updated', entityId: roomId }] }));
+      })).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(onChanged).toHaveBeenCalledWith({ groupId: roomId, change: 'messages' }, undefined);
+    } else {
+      await expect(pending).rejects.toThrow(change === 'owner' || change === 'document' ? 'Document changed' : 'ROOM_ACCESS_REVOKED');
+      expect(writes).not.toHaveBeenCalled();
+    }
+  });
+});

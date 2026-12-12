@@ -195,26 +195,16 @@ export function splitChatMessageText(text: string, max = CHAT_MESSAGE_TEXT_MAX):
   return pieces;
 }
 type ChatRequestAuthority = Pick<RoomAuthority, 'assertReadable' | 'assertWritable'>;
-type RoomOperation = { authority: ChatRequestAuthority; room?: string };
+type RoomOperation = { authority: ChatRequestAuthority; room?: string; revision: number; checkMembership?: () => void };
+let membershipRevision = 0;
 const roomOperation = new AsyncLocalStorage<RoomOperation | undefined>();
 
 export async function withChatRoomAuthority<T>(authority: ChatRequestAuthority, room: string | undefined, execute: () => Promise<T>): Promise<T> {
   authority.assertReadable(room);
-  return roomOperation.run({ authority, room }, async () => {
-    try { return await execute(); } finally { authority.assertReadable(room); }
+  const operation: RoomOperation = { authority, room, revision: membershipRevision };
+  return roomOperation.run(operation, async () => {
+    try { return await execute(); } finally { authority.assertReadable(room); operation.checkMembership?.(); }
   });
-}
-
-function checkRoomAccess(write: boolean, room?: string) {
-  const operation = roomOperation.getStore();
-  if (!operation) return;
-  operation.authority.assertReadable(operation.room);
-  if (room && room !== operation.room) operation.authority.assertReadable(room);
-  if (write) operation.authority.assertWritable(room ?? operation.room);
-}
-
-function canWriteRoom(room?: string): boolean {
-  try { checkRoomAccess(true, room); return true; } catch { return false; }
 }
 
 export function withChatServer(local: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
@@ -228,13 +218,13 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
   };
   let baseUrl = endpoint();
   let activeScope = deps.captureOwnerScope?.();
-  let active = createChatServer(local, deps, { baseUrl });
+  let active = roomOperation.exit(() => createChatServer(local, deps, { baseUrl }));
   const service = () => {
     if (baseUrl !== endpoint() || (activeScope && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(activeScope))) {
       active.dispose();
       baseUrl = endpoint();
       activeScope = deps.captureOwnerScope?.();
-      active = createChatServer(local, deps, { baseUrl });
+      active = roomOperation.exit(() => createChatServer(local, deps, { baseUrl }));
     }
     return active;
   };
@@ -268,6 +258,24 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   if (deps.companionCloud?.shadows) deps.companionCloud.homes.setPersistedShadows(deps.companionCloud.shadows.read());
   let savedShadows = JSON.stringify(deps.companionCloud?.homes.persistedShadows() ?? []);
   let connected = false;
+  const revokedAt = new Map<string, number>();
+  function checkRoomAccess(write: boolean, room?: string) {
+    const operation = roomOperation.getStore();
+    if (!operation) return;
+    operation.checkMembership ??= () => {
+      if (operation.room && (revokedAt.get(operation.room) ?? 0) > operation.revision) throw new Error('ROOM_ACCESS_REVOKED');
+    };
+    operation.checkMembership();
+    if (room && (revokedAt.get(room) ?? 0) > operation.revision) throw new Error('ROOM_ACCESS_REVOKED');
+    operation.authority.assertReadable(operation.room);
+    if (room && room !== operation.room) operation.authority.assertReadable(room);
+    if (write) operation.authority.assertWritable(room ?? operation.room);
+  }
+
+  function canWriteRoom(room?: string): boolean {
+    try { checkRoomAccess(true, room); return true; } catch { return false; }
+  }
+
   const ownerCurrent = () => !disposed && (!scope || !deps.isOwnerScopeCurrent || deps.isOwnerScopeCurrent(scope));
   const current = () => {
     if (!ownerCurrent()) return false;
@@ -831,7 +839,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!synchronized) history()?.invalidate(roomId);
     if (roomId && refreshAttention) pendingChangeAttention.add(roomId);
     if (pendingChanges.has(roomId)) return;
-    pendingChanges.set(roomId, setTimeout(() => {
+    pendingChanges.set(roomId, roomOperation.exit(() => setTimeout(() => {
       pendingChanges.delete(roomId);
       const shouldRefreshAttention = roomId ? pendingChangeAttention.delete(roomId) : false;
       if (!current()) return;
@@ -840,7 +848,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       deps.onChanged?.({ groupId: roomId, change: 'messages' }, scope);
       for (const [sourceId, targetId] of upgradedGroups)
         if (targetId === roomId) deps.onChanged?.({ groupId: sourceId, change: 'messages' }, scope);
-    }, CHANGE_COALESCE_MS));
+    }, CHANGE_COALESCE_MS)));
   };
   const membershipChanged = (roomId: string) => {
     history()?.invalidate(roomId, true);
@@ -1457,8 +1465,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (fresh && connected && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'subscribe', scope: `conversation:${roomId}`, after: cursor }));
     if (fresh) autoContinuePlans(roomId);
   }
-  function connect() {
+  function connect(): void {
     if (!current()) return;
+    if (roomOperation.getStore()) return roomOperation.exit(connect);
     const url = new URL(`${config.baseUrl}/v1/ws`);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(url, { handshakeTimeout: CHAT_SOCKET_HANDSHAKE_TIMEOUT_MS }); socket = ws;
@@ -1528,7 +1537,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         listRetry.unref?.();
       });
     };
-    ws.on('message', raw => { frames = frames.then(async () => {
+    ws.on('message', raw => roomOperation.exit(() => { frames = frames.then(async () => {
       if (!current() || socket !== ws) return;
       try {
         const event = JSON.parse(String(raw));
@@ -1670,6 +1679,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   ?? (change.data as { action?: unknown } | undefined)?.action;
                 if (typeof change.entityId === 'string' && changeActorId === selfId) {
                   if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) {
+                    revokedAt.set(change.entityId, ++membershipRevision);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
                 }
@@ -1747,7 +1757,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           }
         }
       } catch { ws.close(); }
-    }).catch(() => ws.close()); });
+    }).catch(() => ws.close()); }));
     ws.on('error', () => ws.close());
     ws.on('close', () => {
       liveness?.dispose();
