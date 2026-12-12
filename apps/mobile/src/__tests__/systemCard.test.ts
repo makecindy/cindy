@@ -322,3 +322,11 @@ describe('commandNeedsRemoteSession', () => {
       .toEqual(['context', 'cost', 'help', 'pwd', 'status']);
   });
 });
+
+it.each([
+  ['complete', 'Session resumed with intervening history'],
+  ['condensed', 'Session resumed with condensed updates'],
+])('distinguishes resumed history from a fresh handoff (%s)', (handoffCoverage, value) => {
+  const card = formatMobileSystemCard('agent-switch', { resumed: true, handoffCoverage });
+  expect(card.rows.map(row => row.value)).toContain(value);
+});

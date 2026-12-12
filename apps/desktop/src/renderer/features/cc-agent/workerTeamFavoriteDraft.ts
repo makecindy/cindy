@@ -6,11 +6,12 @@ import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../sh
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue } from './workerFormDraft';
+import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
+import type { WorkerTeamDraftMemory } from './workerTeamDraftMemory';
 
 export interface WorkerTeamFavoritesContext {
-  leadSessionId: string;
+  leadSessionId?: string;
   leadIsOnCurrentComputer: boolean;
   leadHostDeviceId?: string;
   capabilities: Pick<AgentCapabilities, 'supportsOrcaWorkerProject' | 'supportsOrcaWorkerDialogue'> | null;
@@ -22,6 +23,24 @@ export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | 
 
 type ProjectField = WorkerFavoriteProjectIssue['field'];
 export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | ProjectField;
+
+export const workerTeamDraftSignature = (members: readonly WorkerMemberDraft[], withTasks = true) => JSON.stringify(members.map(({ values }) => [
+  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
+]));
+
+export function parkWorkerTeamDraft(
+  memory: WorkerTeamDraftMemory,
+  members: readonly WorkerMemberDraft[],
+  baselineSignature = memory.selection?.signature,
+): WorkerTeamDraftMemory {
+  if (!members.length || workerTeamDraftSignature(members) === baselineSignature) return memory;
+  const selection = memory.selection;
+  return selection?.favoriteId != null
+    ? { ...memory, favoriteDrafts: new Map(memory.favoriteDrafts).set(selection.favoriteId, {
+      members, revision: selection.revision, signature: selection.signature, justSavedSignature: selection.justSavedSignature,
+    }) }
+    : { ...memory, unsavedDraft: members };
+}
 
 export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;
@@ -121,18 +140,20 @@ export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectFiel
 }
 
 export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) {
+  const { leadSessionId } = context;
   const projects = new Map<string | undefined, Promise<WorkerProjectContext | null>>();
   const remoteDirectories = new Map<string, Promise<boolean>>();
   const branches = new Map<string, Promise<readonly string[]>>();
   const branchPreferences = new Map<string, Promise<string | undefined>>();
   const readProject = (directory?: string): Promise<WorkerProjectContext | null> => {
+    if (!leadSessionId) return Promise.resolve(null);
     const existing = projects.get(directory);
     if (existing) return existing;
     const workflows = context.leadHostDeviceId
       ? orcaWorkflowsForDevice(context.leadHostDeviceId) : window.electronAPI.localDb.orcaWorkflows;
     const request = (directory === undefined
-      ? workflows.projectContext(context.leadSessionId)
-      : Promise.all([readProject(), workflows.projectContext(context.leadSessionId, directory)]).then(([base, selected]) =>
+      ? workflows.projectContext(leadSessionId)
+      : Promise.all([readProject(), workflows.projectContext(leadSessionId, directory)]).then(([base, selected]) =>
         base && { ...base, selected },
       )).catch(() => null);
     projects.set(directory, request);
