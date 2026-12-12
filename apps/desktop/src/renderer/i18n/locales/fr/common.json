@@ -27999,15 +27999,15 @@
       "deviceLoading": "Lecture des réglages de cet ordinateur…",
       "contextWindow": {
         "title": "Limite de fenêtre de contexte",
-        "description": "Tous les compagnons utilisent cette fenêtre par défaut ; ceux qui ont leur propre réglage gardent le leur. Une tâche peut toujours la remplacer.",
+        "description": "Tous les amis utilisent cette fenêtre par défaut ; ceux qui ont leur propre réglage gardent le leur. Une tâche peut toujours la remplacer.",
         "defaultLabel": "Fenêtre de contexte par défaut",
-        "defaultHint": "Tous les compagnons l’utilisent par défaut, y compris les nouveaux et ceux repris d’un autre ordinateur. Une tâche peut toujours la remplacer.",
-        "ownTitle": "Compagnons avec leur propre fenêtre",
-        "ownTitleWithRest_many": "Compagnons avec leur propre fenêtre · {{count}} autres utilisent le défaut",
-        "ownTitleWithRest_one": "Compagnons avec leur propre fenêtre · {{count}} autre utilise le défaut",
-        "ownTitleWithRest_other": "Compagnons avec leur propre fenêtre · {{count}} autres utilisent le défaut",
-        "addOwn": "Donner à un compagnon sa propre fenêtre",
-        "allFollow": "Tous les compagnons utilisent la fenêtre de contexte par défaut."
+        "defaultHint": "Tous les amis l’utilisent par défaut, y compris les nouveaux et ceux repris d’un autre ordinateur. Une tâche peut toujours la remplacer.",
+        "ownTitle": "Amis avec leur propre fenêtre",
+        "ownTitleWithRest_many": "Amis avec leur propre fenêtre · {{count}} autres utilisent le défaut",
+        "ownTitleWithRest_one": "Amis avec leur propre fenêtre · {{count}} autre utilise le défaut",
+        "ownTitleWithRest_other": "Amis avec leur propre fenêtre · {{count}} autres utilisent le défaut",
+        "addOwn": "Donner à un ami sa propre fenêtre",
+        "allFollow": "Tous les amis utilisent la fenêtre de contexte par défaut."
       }
     },
     "turnSwitch": {

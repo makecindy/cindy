@@ -27670,14 +27670,14 @@
       "deviceLoading": "Einstellungen dieses Computers werden gelesen …",
       "contextWindow": {
         "title": "Kontextfenster-Limit",
-        "description": "Standard-Kontextfenster für alle Buddies ohne eigene Einstellung; Buddies mit eigenem Fenster behalten ihres. Eine einzelne Aufgabe kann es weiterhin überschreiben.",
+        "description": "Standard-Kontextfenster für alle Freunde ohne eigene Einstellung; Freunde mit eigenem Fenster behalten ihres. Eine einzelne Aufgabe kann es weiterhin überschreiben.",
         "defaultLabel": "Standard-Kontextfenster",
-        "defaultHint": "Alle Buddies nutzen es standardmäßig, auch neue und von einem anderen Computer übernommene. Eine einzelne Aufgabe kann es weiterhin überschreiben.",
-        "ownTitle": "Buddies mit eigenem Fenster",
-        "ownTitleWithRest_one": "Buddies mit eigenem Fenster · {{count}} weiterer nutzt den Standard",
-        "ownTitleWithRest_other": "Buddies mit eigenem Fenster · {{count}} weitere nutzen den Standard",
-        "addOwn": "Einem Buddy ein eigenes Fenster geben",
-        "allFollow": "Alle Buddies nutzen das Standard-Kontextfenster."
+        "defaultHint": "Alle Freunde nutzen es standardmäßig, auch neue und von einem anderen Computer übernommene. Eine einzelne Aufgabe kann es weiterhin überschreiben.",
+        "ownTitle": "Freunde mit eigenem Fenster",
+        "ownTitleWithRest_one": "Freunde mit eigenem Fenster · {{count}} weiterer nutzt den Standard",
+        "ownTitleWithRest_other": "Freunde mit eigenem Fenster · {{count}} weitere nutzen den Standard",
+        "addOwn": "Einem Freund ein eigenes Fenster geben",
+        "allFollow": "Alle Freunde nutzen das Standard-Kontextfenster."
       }
     },
     "turnSwitch": {

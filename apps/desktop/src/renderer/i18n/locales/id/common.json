@@ -13798,7 +13798,7 @@
       "contextWindow": {
         "title": "Batas jendela konteks",
         "followDefault": "Ikuti model default",
-        "hint": "Setiap tugas yang dimulai buddy ini memakai jendela ini secara default; satu tugas tetap bisa disesuaikan."
+        "hint": "Setiap tugas yang dimulai rekan ini memakai jendela ini secara default; satu tugas tetap bisa disesuaikan."
       }
     },
     "modelChain": {
@@ -27631,14 +27631,14 @@
       "deviceLoading": "Membaca pengaturan komputer itu…",
       "contextWindow": {
         "title": "Batas jendela konteks",
-        "description": "Semua buddy memakai jendela ini secara default; buddy yang punya pengaturan sendiri tetap memakainya. Satu tugas tetap bisa menimpanya.",
+        "description": "Semua rekan memakai jendela ini secara default; rekan yang punya pengaturan sendiri tetap memakainya. Satu tugas tetap bisa menimpanya.",
         "defaultLabel": "Jendela konteks default",
-        "defaultHint": "Semua buddy memakainya secara default, termasuk buddy baru dan buddy yang dialihkan dari komputer lain. Satu tugas tetap bisa menimpanya.",
-        "ownTitle": "Buddy dengan jendela sendiri",
-        "ownTitleWithRest_one": "Buddy dengan jendela sendiri · {{count}} lainnya memakai default",
-        "ownTitleWithRest_other": "Buddy dengan jendela sendiri · {{count}} lainnya memakai default",
-        "addOwn": "Beri buddy jendela sendiri",
-        "allFollow": "Semua buddy memakai jendela konteks default."
+        "defaultHint": "Semua rekan memakainya secara default, termasuk rekan baru dan rekan yang dialihkan dari komputer lain. Satu tugas tetap bisa menimpanya.",
+        "ownTitle": "Rekan dengan jendela sendiri",
+        "ownTitleWithRest_one": "Rekan dengan jendela sendiri · {{count}} lainnya memakai default",
+        "ownTitleWithRest_other": "Rekan dengan jendela sendiri · {{count}} lainnya memakai default",
+        "addOwn": "Beri rekan jendela sendiri",
+        "allFollow": "Semua rekan memakai jendela konteks default."
       }
     },
     "turnSwitch": {

@@ -27511,13 +27511,13 @@
       "deviceLoading": "方讀彼機之設…",
       "contextWindow": {
         "title": "上下文上限",
-        "description": "夥伴皆以此窗為常，單設者從其己；單務之中仍可別調。",
+        "description": "同伴皆以此窗為常，單設者從其己；單務之中仍可別調。",
         "defaultLabel": "預設上下文上限",
-        "defaultHint": "夥伴皆以此為常，新立與自他機接來者亦從之；單務之中仍可別調。",
-        "ownTitle": "單設之夥伴",
-        "ownTitleWithRest_other": "單設之夥伴 · 餘 {{count}} 位用預設",
-        "addOwn": "為一夥伴單設",
-        "allFollow": "今夥伴皆從預設上限。"
+        "defaultHint": "同伴皆以此為常，新立與自他機接來者亦從之；單務之中仍可別調。",
+        "ownTitle": "單設之同伴",
+        "ownTitleWithRest_other": "單設之同伴 · 餘 {{count}} 位用預設",
+        "addOwn": "為一同伴單設",
+        "allFollow": "今同伴皆從預設上限。"
       }
     },
     "turnSwitch": {

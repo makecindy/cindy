@@ -13813,7 +13813,7 @@
       "contextWindow": {
         "title": "Context limit",
         "followDefault": "Follow model default",
-        "hint": "Every task this buddy starts uses this window by default; a single task can still be adjusted."
+        "hint": "Every session this buddy starts uses this window by default; a single session can still be adjusted."
       }
     },
     "modelChain": {
@@ -27668,9 +27668,9 @@
       "deviceLoading": "Reading that computer’s settings…",
       "contextWindow": {
         "title": "Context window limit",
-        "description": "All buddies use this window by default; buddies with their own setting keep theirs. A single task can still override.",
+        "description": "All buddies use this window by default; buddies with their own setting keep theirs. A single session can still override.",
         "defaultLabel": "Default context window",
-        "defaultHint": "All buddies use it by default, including new ones and ones handed over from another computer. A single task can still override.",
+        "defaultHint": "All buddies use it by default, including new ones and ones handed over from another computer. A single session can still override.",
         "ownTitle": "Buddies with their own window",
         "ownTitleWithRest_one": "Buddies with their own window · {{count}} other uses the default",
         "ownTitleWithRest_other": "Buddies with their own window · {{count}} others use the default",
