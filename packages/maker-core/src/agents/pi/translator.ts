@@ -1496,6 +1496,8 @@ function translatePiEventInternal(
     }
 
     case 'queue_update':
+    case 'entry_appended':
+    case 'session_info_changed':
     case 'thinking_level_changed':
     case 'summarization_retry_scheduled':
     case 'summarization_retry_attempt_start':
