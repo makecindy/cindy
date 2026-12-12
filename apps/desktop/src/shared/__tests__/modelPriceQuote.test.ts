@@ -327,7 +327,7 @@ describe('vendor prefix resolution for gateway quotes and catalog reference pric
     expect(getModelPriceQuote(pricing, 'xd', 'x-ai/grok-4.7')).toBeUndefined();
   });
 
-  it('normalizes vendor prefixes for catalog reference lookup and prices single-request banded turns', () => {
+  it('normalizes vendor prefixes for catalog reference lookup and leaves banded input above the base tier unpriced', () => {
     const registry = BUNDLED_CATALOG.modelRegistry!;
     const at = new Date('2026-12-10T00:00:00Z');
     expect(catalogReferenceModelKey('openai-codex/gpt-6.2-sol', registry)).toBe('openai/gpt-6.2-sol');
@@ -342,11 +342,8 @@ describe('vendor prefix resolution for gateway quotes and catalog reference pric
     expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
       at, aggregateInputTokens: 300_000,
     })).toBeUndefined();
-    expect(resolveCatalogModelReferencePrice('openai-codex/gpt-6.2-sol', registry, {
-      at, aggregateInputTokens: 300_000, singleRequest: true,
-    })).toMatchObject({ currency: 'USD', inputPerMtok: 4, outputPerMtok: 15 });
     expect(resolveCatalogModelReferencePrice('gemini-3.1-pro-preview', registry, {
-      at, aggregateInputTokens: 250_000, singleRequest: true,
-    })).toMatchObject({ currency: 'USD', inputPerMtok: 4, outputPerMtok: 18 });
+      at, aggregateInputTokens: 250_000,
+    })).toBeUndefined();
   });
 });
