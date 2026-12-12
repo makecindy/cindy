@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const CACHE_SCHEMA_VERSION = 1;
+const DEFAULT_MAX_CACHE_ENTRIES = 8;
+const CACHE_KEY_DIR_RE = /^[a-f0-9]{64}$/i;
 const NO_CACHE_ENV = 'CINDY_WINDOWS_DIRECTORY_PIN_NO_CACHE';
 const CACHE_DIR_ENV = 'CINDY_WINDOWS_DIRECTORY_PIN_CACHE_DIR';
 const ADDON_FILENAME = 'directory_pin.node';
@@ -42,6 +44,14 @@ function resolveNodeGypVersion() {
   } catch {
     return 'unknown';
   }
+}
+
+function resolveMaxCacheEntries(options = {}) {
+  const raw = options.maxCacheEntries;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_MAX_CACHE_ENTRIES;
 }
 
 function resolveCacheRootCandidates(options = {}) {
@@ -137,6 +147,67 @@ function purgeCacheEntryFiles(binaryPath, shaPath) {
     } catch {
     }
   }
+  try {
+    fs.rmdirSync(path.dirname(binaryPath));
+  } catch {
+  }
+}
+
+function touchCacheEntry(entryDir, binaryPath, shaPath) {
+  const now = new Date();
+  for (const target of [binaryPath, shaPath, entryDir]) {
+    try {
+      fs.utimesSync(target, now, now);
+    } catch {
+    }
+  }
+}
+
+function readCacheEntryMtimeMs(entryDir) {
+  let latest = -1;
+  for (const target of [
+    entryDir,
+    path.join(entryDir, ADDON_FILENAME),
+    path.join(entryDir, SHA256_FILENAME),
+  ]) {
+    try {
+      const stat = fs.statSync(target);
+      if (stat.mtimeMs > latest) latest = stat.mtimeMs;
+    } catch {
+    }
+  }
+  return latest;
+}
+
+function pruneCacheEntries(cacheRoot, activeCacheKey, maxEntries) {
+  let dirents;
+  try {
+    dirents = fs.readdirSync(cacheRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const normalizedActive = String(activeCacheKey).toLowerCase();
+  const candidates = [];
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue;
+    if (!CACHE_KEY_DIR_RE.test(dirent.name)) continue;
+    if (dirent.name.toLowerCase() === normalizedActive) continue;
+    const entryDir = path.join(cacheRoot, dirent.name);
+    candidates.push({
+      name: dirent.name,
+      entryDir,
+      mtimeMs: readCacheEntryMtimeMs(entryDir),
+    });
+  }
+  const keepOtherCount = Math.max(0, maxEntries - 1);
+  if (candidates.length <= keepOtherCount) return;
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+  for (const stale of candidates.slice(keepOtherCount)) {
+    try {
+      fs.rmSync(stale.entryDir, { recursive: true, force: true });
+    } catch {
+    }
+  }
 }
 
 function readValidatedCacheEntry(cacheRoot, cacheKey, normalizedArch) {
@@ -162,6 +233,7 @@ function readValidatedCacheEntry(cacheRoot, cacheKey, normalizedArch) {
       return null;
     }
     assertWindowsPeAddon(bytes, normalizedArch);
+    touchCacheEntry(entryDir, binaryPath, shaPath);
     return { bytes, binaryPath };
   } catch {
     purgeCacheEntryFiles(binaryPath, shaPath);
@@ -169,7 +241,7 @@ function readValidatedCacheEntry(cacheRoot, cacheKey, normalizedArch) {
   }
 }
 
-function persistCacheEntry(cacheRoots, cacheKey, bytes, logger) {
+function persistCacheEntry(cacheRoots, cacheKey, bytes, logger, maxEntries = DEFAULT_MAX_CACHE_ENTRIES) {
   const digest = sha256Buffer(bytes);
   let lastError = null;
   for (const cacheRoot of cacheRoots) {
@@ -184,6 +256,7 @@ function persistCacheEntry(cacheRoots, cacheKey, bytes, logger) {
         purgeCacheEntryFiles(binaryPath, shaPath);
         throw shaError;
       }
+      pruneCacheEntries(cacheRoot, cacheKey, maxEntries);
       return binaryPath;
     } catch (error) {
       lastError = error;
@@ -257,7 +330,13 @@ function buildWindowsDirectoryPin(destination, arch = process.arch, options = {}
 
   const cachePath = cacheDisabled
     ? null
-    : persistCacheEntry(cacheRoots, cacheKey, builtBytes, logger);
+    : persistCacheEntry(
+        cacheRoots,
+        cacheKey,
+        builtBytes,
+        logger,
+        resolveMaxCacheEntries(options),
+      );
 
   return {
     cacheHit: false,
@@ -270,6 +349,7 @@ function buildWindowsDirectoryPin(destination, arch = process.arch, options = {}
 
 module.exports = {
   CACHE_SCHEMA_VERSION,
+  DEFAULT_MAX_CACHE_ENTRIES,
   NO_CACHE_ENV,
   CACHE_DIR_ENV,
   DEFAULT_CACHE_DIR,

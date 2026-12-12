@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const require = createRequire(import.meta.url);
 const {
   CACHE_DIR_ENV,
+  DEFAULT_MAX_CACHE_ENTRIES,
   NO_CACHE_ENV,
   PE_MACHINE_BY_ARCH,
   assertWindowsPeAddon,
@@ -404,5 +405,109 @@ describe('windows-directory-pin build cache', () => {
     expect(result).toBeUndefined();
     expect(builder.calls).toHaveLength(0);
     expect(fs.existsSync(dest)).toBe(false);
+  });
+
+  it('prunes oldest cache entries beyond maxCacheEntries while preserving recent hits and unrelated paths', () => {
+    const f = createFixture();
+    const builder = createMockBuilder((_, count) =>
+      createSyntheticPeBuffer(PE_MACHINE_BY_ARCH.arm64, `bounded-${count}`),
+    );
+    const setEntryMtime = (cacheDir, cacheKey, epochMs) => {
+      const stamp = new Date(epochMs);
+      const entryDir = path.join(cacheDir, cacheKey);
+      fs.utimesSync(path.join(entryDir, 'directory_pin.node'), stamp, stamp);
+      fs.utimesSync(path.join(entryDir, 'directory_pin.node.sha256'), stamp, stamp);
+      fs.utimesSync(entryDir, stamp, stamp);
+    };
+    const buildRevision = (rev, tag) => {
+      fs.writeFileSync(path.join(f.sourceDir, 'pin.cc'), `int pin_rev_${rev}() { return ${rev}; }\n`);
+      return buildWindowsDirectoryPin(path.join(f.outDir, `${tag}.node`), 'arm64', {
+        platform: 'win32',
+        sourceDir: f.sourceDir,
+        cacheDir: f.cacheDir,
+        maxCacheEntries: 2,
+        versions: { napi: '10', modules: '147' },
+        nodeGypVersion: '12.4.0',
+        runBuild: builder.runBuild,
+      });
+    };
+
+    const r1 = buildRevision(1, 'r1');
+    setEntryMtime(f.cacheDir, r1.cacheKey, 1_700_000_000_000);
+    const unrelatedDir = path.join(f.cacheDir, 'keep-unrelated-dir');
+    const unrelatedFile = path.join(f.cacheDir, 'keep-unrelated-file.txt');
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    fs.writeFileSync(unrelatedFile, 'preserve');
+
+    const r2 = buildRevision(2, 'r2');
+    setEntryMtime(f.cacheDir, r2.cacheKey, 1_700_000_060_000);
+
+    fs.writeFileSync(path.join(f.sourceDir, 'pin.cc'), 'int pin_rev_1() { return 1; }\n');
+    const r1Hit = buildWindowsDirectoryPin(path.join(f.outDir, 'r1-hit.node'), 'arm64', {
+      platform: 'win32',
+      sourceDir: f.sourceDir,
+      cacheDir: f.cacheDir,
+      maxCacheEntries: 2,
+      versions: { napi: '10', modules: '147' },
+      nodeGypVersion: '12.4.0',
+      runBuild: builder.runBuild,
+    });
+    expect(r1Hit.cacheHit).toBe(true);
+    expect(builder.calls).toHaveLength(2);
+
+    const r3 = buildRevision(3, 'r3');
+    expect(r3.cacheHit).toBe(false);
+    expect(builder.calls).toHaveLength(3);
+
+    const hashDirs = fs
+      .readdirSync(f.cacheDir)
+      .filter((name) => /^[a-f0-9]{64}$/i.test(name))
+      .sort();
+    expect(hashDirs).toEqual([r1.cacheKey, r3.cacheKey].sort());
+    expect(fs.existsSync(path.join(f.cacheDir, r2.cacheKey))).toBe(false);
+    expect(fs.existsSync(unrelatedDir)).toBe(true);
+    expect(fs.existsSync(unrelatedFile)).toBe(true);
+  });
+
+  it('bounds fallback temporary cache directories and enforces the default entry limit', () => {
+    const f = createFixture();
+    const blockedPrimary = path.join(f.base, 'primary-blocked');
+    fs.writeFileSync(blockedPrimary, 'not-a-directory');
+    const fallbackCacheDir = path.join(f.base, 'fallback-bounded');
+    const builder = createMockBuilder((_, count) =>
+      createSyntheticPeBuffer(PE_MACHINE_BY_ARCH.arm64, `fb-bounded-${count}`),
+    );
+
+    const keys = [];
+    for (let index = 0; index < DEFAULT_MAX_CACHE_ENTRIES + 2; index += 1) {
+      fs.writeFileSync(
+        path.join(f.sourceDir, 'pin.cc'),
+        `int pin_fb_${index}() { return ${index}; }\n`,
+      );
+      const built = buildWindowsDirectoryPin(path.join(f.outDir, `fb-${index}.node`), 'arm64', {
+        platform: 'win32',
+        sourceDir: f.sourceDir,
+        env: {},
+        defaultCacheDir: path.join(blockedPrimary, 'nested'),
+        fallbackCacheDir,
+        versions: { napi: '10', modules: '147' },
+        nodeGypVersion: '12.4.0',
+        runBuild: builder.runBuild,
+      });
+      keys.push(built.cacheKey);
+      const stamp = new Date(1_700_000_000_000 + index * 60_000);
+      const entryDir = path.join(fallbackCacheDir, built.cacheKey);
+      fs.utimesSync(path.join(entryDir, 'directory_pin.node'), stamp, stamp);
+      fs.utimesSync(path.join(entryDir, 'directory_pin.node.sha256'), stamp, stamp);
+      fs.utimesSync(entryDir, stamp, stamp);
+    }
+
+    expect(DEFAULT_MAX_CACHE_ENTRIES).toBeGreaterThanOrEqual(1);
+    const remaining = fs
+      .readdirSync(fallbackCacheDir)
+      .filter((name) => /^[a-f0-9]{64}$/i.test(name))
+      .sort();
+    expect(remaining).toHaveLength(DEFAULT_MAX_CACHE_ENTRIES);
+    expect(remaining).toEqual(keys.slice(-DEFAULT_MAX_CACHE_ENTRIES).sort());
   });
 });
