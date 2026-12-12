@@ -7169,6 +7169,58 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(lockHeld).toBe(false);
   });
 
+  it('emits localized source switch progress after pre-dispatch acquirePendingAgentSwitch recovery', async () => {
+    setMainLocale('zh-CN');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    let attempt = 0;
+    h.acquirePendingAgentSwitch.mockImplementation(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
+      }
+      return () => {};
+    });
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' },
+    });
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: 'anthropic',
+      agentDeviceId: null,
+    } as never);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'claude-opus-4-7',
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+      sdkSessionId: 'sdk-predispatch-notice',
+      agentDeviceId: undefined,
+    });
+    const localSession = makeManualSession('sess-predispatch-notice');
+    fakeMaker.createSession.mockResolvedValueOnce(localSession);
+
+    const progressUpdates: string[] = [];
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({
+      isNew: false,
+      sessionId: 'sess-predispatch-notice',
+      source: { im: 'telegram', userText: '帮我搞' } as never,
+      onProgress: (text: string) => {
+        progressUpdates.push(text);
+      },
+    }));
+    await vi.waitFor(() => expect(progressUpdates.some((text) => text.includes('已换到 Claude · Mac Studio 继续'))).toBe(true));
+
+    h.eventCbs.get('sess-predispatch-notice')!({ type: 'text', data: { text: '预派发切源完成。', isFinal: true } });
+    h.eventCbs.get('sess-predispatch-notice')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('预派发切源完成。');
+    expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
+  });
+
   it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
