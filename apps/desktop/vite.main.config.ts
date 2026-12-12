@@ -207,7 +207,6 @@ export default defineConfig(({ mode }) => {
           'protobufjs/minimal',
           '@parcel/watcher',
           'sharp',
-          'loudness',
           'ssh2',
           'cpu-features',
           'ssh-config',

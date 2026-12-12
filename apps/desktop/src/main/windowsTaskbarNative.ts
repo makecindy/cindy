@@ -21,6 +21,9 @@ export interface WindowsTaskbarNative extends WindowsDeepLinkNative {
   moveWindowAtCursor(handle: Buffer, offsetX: number, offsetY: number): boolean;
   excludePrivacyMaskFromCapture(handle: Buffer): boolean;
   setWindowDarkMode(handle: Buffer, dark: boolean): boolean;
+  getSystemOutputMuted(): boolean;
+  setSystemOutputMuted(muted: boolean): void;
+  muteSystemOutputAndReadPrevious(): boolean;
 }
 
 let loading: Promise<WindowsTaskbarNative> | undefined;
@@ -36,6 +39,38 @@ export function loadWindowsTaskbarNative(): Promise<WindowsTaskbarNative> {
   ));
 }
 
+async function loadWindowsSystemAudioNative(): Promise<WindowsTaskbarNative> {
+  let native: WindowsTaskbarNative;
+  try {
+    native = await loadWindowsTaskbarNative();
+  } catch (error) {
+    throw new Error('SYSTEM_AUDIO_UNAVAILABLE', { cause: error });
+  }
+  if (
+    typeof native.getSystemOutputMuted !== 'function' ||
+    typeof native.setSystemOutputMuted !== 'function' ||
+    typeof native.muteSystemOutputAndReadPrevious !== 'function'
+  ) {
+    throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
+  }
+  return native;
+}
+
+export async function getSystemOutputMuted(): Promise<boolean> {
+  const native = await loadWindowsSystemAudioNative();
+  return native.getSystemOutputMuted();
+}
+
+export async function setSystemOutputMuted(muted: boolean): Promise<void> {
+  const native = await loadWindowsSystemAudioNative();
+  native.setSystemOutputMuted(muted);
+}
+
+export async function muteSystemOutputAndReadPrevious(): Promise<boolean> {
+  const native = await loadWindowsSystemAudioNative();
+  return native.muteSystemOutputAndReadPrevious();
+}
+
 async function resolveBinary(): Promise<string> {
   if (process.platform !== 'win32') throw new Error('Windows taskbar is Windows-only');
   if (app.isPackaged)
@@ -49,7 +84,14 @@ async function resolveBinary(): Promise<string> {
   if (!target) throw new Error('Unsupported Windows taskbar architecture');
   const source = path.join(app.getAppPath(), 'native', 'windows-taskbar');
   const digest = createHash('sha256').update(target);
-  for (const file of ['Cargo.toml', 'Cargo.lock', 'build.rs', path.join('src', 'lib.rs'), path.join('src', 'deep_link.rs')]) {
+  for (const file of [
+    'Cargo.toml',
+    'Cargo.lock',
+    'build.rs',
+    path.join('src', 'lib.rs'),
+    path.join('src', 'audio_mute.rs'),
+    path.join('src', 'deep_link.rs'),
+  ]) {
     digest.update(await fs.readFile(path.join(source, file)));
   }
   const directory = path.join(app.getPath('userData'), 'windows-taskbar', digest.digest('hex'));
