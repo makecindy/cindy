@@ -694,6 +694,9 @@
   "sharing": {
     "title": "Berbagi & Kartu Hadiah"
   },
+  "entryWidget": {
+    "cindyTask": "Tugas Cindy"
+  },
   "community": {
     "sectionTitle": "Komunitas",
     "officialGroupLabel": "Komunitas Cindy",

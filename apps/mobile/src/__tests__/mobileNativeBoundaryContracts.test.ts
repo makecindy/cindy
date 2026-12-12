@@ -479,6 +479,35 @@ describe('mobile native boundary contracts', () => {
     expect(config).toContain("resolveManifestBaseUrl('cn')");
     expect(config).not.toContain('xdtProductionEnv: mobileBundleEnv');
   });
+  it('keeps every entry widget layout carrying the view ids the provider updates', () => {
+    const xml = (path: string) => readFileSync(
+      resolve(process.cwd(), 'modules/cindy-entry-widget/android/src/main/res', path),
+      'utf8',
+    );
+    const shared = ['cindy_entry_widget_root', 'cindy_entry_widget_icon', 'cindy_entry_widget_title'];
+    for (const name of ['cindy_entry_widget', 'cindy_entry_widget_compact', 'cindy_entry_widget_row']) {
+      const layout = xml(`layout/${name}.xml`);
+      for (const id of shared) expect(layout).toContain(`@+id/${id}`);
+      if (name === 'cindy_entry_widget') expect(layout).toContain('@+id/cindy_entry_widget_subtitle');
+      else expect(layout).not.toContain('cindy_entry_widget_subtitle');
+    }
+  });
+  it('defines every entry widget colour, with night only overriding', () => {
+    const dir = 'modules/cindy-entry-widget/android/src/main/res';
+    const read = (path: string) => readFileSync(resolve(process.cwd(), dir, path), 'utf8');
+    const names = (xml: string, pattern: RegExp) => [...xml.matchAll(pattern)].map((match) => match[1]);
+    const referenced = ['layout/cindy_entry_widget.xml', 'layout/cindy_entry_widget_compact.xml',
+      'layout/cindy_entry_widget_row.xml', 'drawable/cindy_entry_widget_card.xml']
+      .flatMap((file) => names(read(file), /@color\/([a-z0-9_]+)/g));
+    const day = names(read('values/colors.xml'), /<color name="([a-z0-9_]+)"/g);
+    const night = names(read('values-night/colors.xml'), /<color name="([a-z0-9_]+)"/g);
+    expect(referenced.length).toBeGreaterThan(0);
+    for (const colour of new Set(referenced)) expect(day).toContain(colour);
+    for (const colour of ['cindy_entry_widget_card', 'cindy_entry_widget_text', 'cindy_entry_widget_text_secondary']) {
+      expect(night).toContain(colour);
+    }
+    for (const colour of night) expect(day).toContain(colour);
+  });
 });
 
 it('keeps content OTA independent while suppressing website APK checks on Google Play installs', () => {

@@ -694,6 +694,9 @@
   "sharing": {
     "title": "Partage et cartes cadeaux"
   },
+  "entryWidget": {
+    "cindyTask": "Tâche Cindy"
+  },
   "community": {
     "sectionTitle": "Communauté",
     "officialGroupLabel": "Communauté Cindy",

@@ -694,6 +694,9 @@
   "sharing": {
     "title": "Teilen & Geschenkkarten"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy-Aufgabe"
+  },
   "community": {
     "sectionTitle": "Community",
     "officialGroupLabel": "Cindy-Community",
@@ -733,6 +736,5 @@
       "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
       "failed": "Senden fehlgeschlagen. Versuche es später erneut."
     }
-
   }
 }

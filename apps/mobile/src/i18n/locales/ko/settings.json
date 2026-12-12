@@ -694,6 +694,9 @@
   "sharing": {
     "title": "공유 및 기프트 카드"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy 작업"
+  },
   "community": {
     "sectionTitle": "커뮤니티",
     "officialGroupLabel": "Cindy 공식 커뮤니티",

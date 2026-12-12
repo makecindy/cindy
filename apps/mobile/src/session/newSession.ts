@@ -261,6 +261,21 @@ export function parseNewSessionDeviceOptions(
   ]);
 }
 
+export function resolveNewSessionDeviceOptions(input: {
+  routeOptions?: readonly NewSessionDeviceOption[];
+  routeDevice?: NewSessionDeviceOption | null;
+  discoveredOptions?: readonly NewSessionDeviceOption[];
+  rememberedDevice?: NewSessionDeviceOption | null;
+}): NewSessionDeviceOption[] {
+  const merged = normalizeNewSessionDeviceOptions([
+    ...(input.routeOptions ?? []),
+    ...(input.routeDevice ? [input.routeDevice] : []),
+    ...(input.discoveredOptions ?? []),
+  ]);
+  if (merged.length > 0) return merged;
+  return normalizeNewSessionDeviceOptions(input.rememberedDevice ? [input.rememberedDevice] : []);
+}
+
 export function mergeLiveNewSessionDeviceOptions(input: {
   routeOptions: readonly NewSessionDeviceOption[];
   presenceSnapshots: readonly PresenceSnapshot[];

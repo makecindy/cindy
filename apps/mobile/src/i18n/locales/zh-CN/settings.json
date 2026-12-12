@@ -694,6 +694,9 @@
   "sharing": {
     "title": "分享与礼品卡"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy 任务"
+  },
   "community": {
     "sectionTitle": "社区",
     "officialGroupLabel": "Cindy 反馈交流群",

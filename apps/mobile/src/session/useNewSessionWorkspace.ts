@@ -9,7 +9,6 @@ import {
   type SetStateAction,
 } from "react";
 import {
-  pickInitialNewSessionWorkspace,
   resolveInitialNewSessionWorkspaceKind,
   type NewSessionDeviceOption,
   type NewSessionDraft,
@@ -29,6 +28,13 @@ import { isHostProjectOrderChannelMissing } from "@cindy/maker-shared/project-or
 import { isWorktreeChannelNotAllowedError } from "./newSessionWorktree";
 import { isRemoteRecentWorkdirRow, type RemoteRecentWorkdirRow } from "./remoteRecentWorkdirs";
 import { workspacePathsEqual } from "./workspaceSelection";
+import { readNewSessionDefaults } from "./newSessionDefaultsStore";
+import {
+  DEFAULT_NEW_SESSION_DEFAULTS,
+  resolveNewSessionDefaultWorkspace,
+  type NewSessionDefaultProfileKey,
+  type NewSessionDefaults,
+} from "./newSessionDefaults";
 import {
   canAutoRefreshProjectCatalog,
   canManuallyRetryProjectCatalog,
@@ -102,8 +108,10 @@ interface WorkspaceIdentity {
   >;
   newSessionPreferences: NewSessionStoredPreferences | null;
   newSessionPreferencesLoaded: boolean;
+  newSessionDefaults: NewSessionDefaults | null;
   preferredDefaultDevice: NewSessionDeviceOption | null;
   setNewSessionPreferences: Setter<NewSessionStoredPreferences | null>;
+  setNewSessionDefaults: Setter<NewSessionDefaults | null>;
   setBrowseOpen: Setter<boolean>;
   loadBrowsePath: (path: string) => Promise<void>;
 }
@@ -148,12 +156,14 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   | "initialWorkingDir"
   | "newSessionPreferences"
   | "newSessionPreferencesLoaded"
+  | "newSessionDefaults"
   | "workingDirPreferenceOverridesRef"
   | "workspaceKindPreferenceOverridesRef"
   | "userTouchedWorkspaceRef"
   | "userTouchedDeviceRef"
   | "preferredDefaultDevice"
   | "setNewSessionPreferences"
+  | "setNewSessionDefaults"
 > {
   setNewSessionPreferencesLoaded: Setter<boolean>;
   deferDefaultDevice?: boolean;
@@ -165,6 +175,8 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   appliedDefaultDeviceKeyRef: RefObject<string | null>;
   setSelectedDeviceId: Setter<string>;
   setSelectedDeviceName: Setter<string>;
+  defaultsEditedRef?: RefObject<boolean>;
+  originProfile?: NewSessionDefaultProfileKey;
 }
 
 export function useNewSessionWorkspacePreferences(
@@ -180,8 +192,10 @@ export function useNewSessionWorkspacePreferences(
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
     initialWorkingDir,
-    userTouchedWorkspaceRef,
+    newSessionDefaults,
+    setNewSessionDefaults,
     setDraft,
+    userTouchedWorkspaceRef,
     userTouchedDeviceRef,
     routeDeviceId,
     routeDeviceName,
@@ -191,13 +205,14 @@ export function useNewSessionWorkspacePreferences(
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
+    originProfile,
   } = input;
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
     setNewSessionPreferencesLoaded(false);
-    void readNewSessionPreferences()
-      .then((preferences) => {
+    void Promise.all([readNewSessionPreferences(), readNewSessionDefaults()])
+      .then(([preferences, defaults]) => {
         if (cancelled) return;
         setNewSessionPreferences({
           ...preferences,
@@ -210,6 +225,7 @@ export function useNewSessionWorkspacePreferences(
             ...(workspaceKindPreferenceOverridesRef?.current ?? {}),
           },
         });
+        if (!input.defaultsEditedRef?.current) setNewSessionDefaults(defaults);
       })
       .finally(() => {
         if (!cancelled) setNewSessionPreferencesLoaded(true);
@@ -218,9 +234,21 @@ export function useNewSessionWorkspacePreferences(
       cancelled = true;
     };
   }, []);
+  const appliedDeviceDefaultsRef = useRef<string | null>(null);
   useEffect(() => {
     if (!newSessionPreferencesLoaded || deferDefaultDevice || devicePickerOpen) return;
     if (userTouchedDeviceRef.current) return;
+    const defaultsKey = JSON.stringify(newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS);
+    const previousDefaults = appliedDeviceDefaultsRef.current;
+    if (
+      previousDefaults !== null
+      && previousDefaults !== defaultsKey
+      && userTouchedWorkspaceRef.current
+    ) {
+      appliedDeviceDefaultsRef.current = defaultsKey;
+      return;
+    }
+    appliedDeviceDefaultsRef.current = defaultsKey;
     const key = [
       routeDeviceId,
       routeDeviceName,
@@ -240,6 +268,7 @@ export function useNewSessionWorkspacePreferences(
     devicePickerOpen,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,
+    newSessionDefaults,
     newSessionPreferencesLoaded,
     preferredDefaultDevice?.deviceId,
     preferredDefaultDevice?.name,
@@ -257,6 +286,11 @@ export function useNewSessionWorkspacePreferences(
     if (!userTouchedDeviceRef.current && selectedDeviceId !== targetDeviceId) {
       return;
     }
+    const profileWorkspaceKind = newSessionDefaults?.[originProfile ?? 'app']?.workspace.kind;
+    const effectiveDefaultKind = profileWorkspaceKind === 'follow-app'
+      ? newSessionDefaults?.app.workspace.kind
+      : profileWorkspaceKind;
+    if (effectiveDefaultKind === 'dialogue' || effectiveDefaultKind === 'project') return;
     appliedInitialWorkspaceKindRef.current = true;
     if (initialWorkingDir || userTouchedWorkspaceRef.current) return;
     const workspaceKind = resolveInitialNewSessionWorkspaceKind({
@@ -276,6 +310,8 @@ export function useNewSessionWorkspacePreferences(
     newSessionPreferencesLoaded,
     preferredDefaultDevice?.deviceId,
     selectedDeviceId,
+    newSessionDefaults,
+    originProfile,
   ]);
 }
 
@@ -442,18 +478,25 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
   | "selectedDeviceId"
   | "draft"
   | "newSessionPreferencesLoaded"
+  | "userTouchedWorkspaceRef"
   | "userTouchedDeviceRef"
   | "preferredDefaultDevice"
   | "initialWorkingDir"
   | "initialWorkspaceKeyRef"
   | "newSessionPreferences"
+  | "newSessionDefaults"
+  | "workingDirPreferenceOverridesRef"
+  | "workspaceKindPreferenceOverridesRef"
   | "setBrowseOpen"
   | "loadBrowsePath"
 > {
+  browseOpen: boolean;
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
   registeredProjectsSettled: boolean;
   explicitSelectionOpen?: boolean;
   selectWorkingDir: (path: string) => void;
+  originProfile: NewSessionDefaultProfileKey;
+  patchDraft: (patch: Partial<NewSessionDraft>) => void;
 }
 
 const REGISTERED_PROJECTS_CHANNEL = "local-db:recent-workdirs:list";
@@ -795,7 +838,13 @@ export function useNewSessionInitialWorkspace(
     registeredProjectsSettled,
     explicitSelectionOpen = false,
     newSessionPreferences,
+    newSessionDefaults,
+    workingDirPreferenceOverridesRef,
+    workspaceKindPreferenceOverridesRef,
+    originProfile,
+    patchDraft,
     selectWorkingDir,
+    browseOpen,
     setBrowseOpen,
     loadBrowsePath,
   } = input;
@@ -812,16 +861,16 @@ export function useNewSessionInitialWorkspace(
   useEffect(() => () => {
     clearWaitTimer();
   }, [clearWaitTimer]);
+  const workspaceTriggerRef = useRef<{ deviceId: string; defaultsKey: string } | null>(null);
   useEffect(() => {
-    if (
-      !selectedDeviceId ||
-      draft.workspaceKind !== "project" ||
-      draft.workingDir.trim()
-    ) {
+    if (!selectedDeviceId || !newSessionPreferencesLoaded) {
       clearWaitTimer();
       return;
     }
-    if (!newSessionPreferencesLoaded) {
+    if (
+      input.userTouchedWorkspaceRef.current
+      && (browseOpen || draft.workspaceKind === 'dialogue' || draft.workingDir.trim())
+    ) {
       clearWaitTimer();
       return;
     }
@@ -833,23 +882,57 @@ export function useNewSessionInitialWorkspace(
       return;
     }
 
-    const key = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
+    const defaults = newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS;
+    const defaultsKey = JSON.stringify(defaults);
+    const previousTrigger = workspaceTriggerRef.current;
+    const deviceChanged = !previousTrigger || previousTrigger.deviceId !== selectedDeviceId;
+    const defaultsChanged = !previousTrigger || previousTrigger.defaultsKey !== defaultsKey;
+    if (!deviceChanged && defaultsChanged && userTouchedDeviceRef.current) {
+      workspaceTriggerRef.current = { deviceId: selectedDeviceId, defaultsKey };
+      clearWaitTimer();
+      return;
+    }
+    workspaceTriggerRef.current = { deviceId: selectedDeviceId, defaultsKey };
+    const decision = resolveNewSessionDefaultWorkspace({
+      defaults,
+      profile: originProfile,
+      deviceId: selectedDeviceId,
+      initialWorkingDir,
+      followLastKind: newSessionPreferences?.workspaceKind ?? null,
+      rememberedKind: workspaceKindPreferenceOverridesRef?.current?.[selectedDeviceId]
+        ?? newSessionPreferences?.workspaceKindByDevice?.[selectedDeviceId]
+        ?? null,
+      initialKind: draft.workspaceKind,
+      rememberedWorkingDir: workingDirPreferenceOverridesRef?.current?.[selectedDeviceId]
+        ?? newSessionPreferences?.workingDirByDevice?.[selectedDeviceId]
+        ?? null,
+      recentWorkspaces,
+    });
+    const key = [
+      selectedDeviceId,
+      initialWorkingDir ?? "",
+      originProfile,
+      defaultsKey,
+      draft.workspaceKind,
+    ].join("\u0000");
     if (initialWorkspaceKeyRef.current === key) {
       clearWaitTimer();
       return;
     }
     if (waitTimerRef.current?.key !== key) clearWaitTimer();
-    const rememberedWorkingDir =
-      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
-    const initialWorkspace = pickInitialNewSessionWorkspace(
-      draft.workingDir,
-      recentWorkspaces,
-      rememberedWorkingDir,
-    );
-    if (initialWorkspace) {
+
+    if (!decision.needsBrowse) {
       clearWaitTimer();
       initialWorkspaceKeyRef.current = key;
-      selectWorkingDir(initialWorkspace);
+      if (decision.kind === "project" && decision.workingDir) {
+        if (draft.workspaceKind !== "project") patchDraft({ workspaceKind: "project" });
+        if (draft.workingDir !== decision.workingDir) selectWorkingDir(decision.workingDir);
+      } else if (
+        draft.workspaceKind !== decision.kind ||
+        draft.workingDir !== decision.workingDir
+      ) {
+        patchDraft({ workspaceKind: decision.kind, workingDir: decision.workingDir });
+      }
       return;
     }
 
@@ -879,15 +962,23 @@ export function useNewSessionInitialWorkspace(
     selectedDeviceId,
     draft.workspaceKind,
     draft.workingDir,
+    browseOpen,
     initialWorkingDir,
     loadBrowsePath,
     recentWorkspaces,
     registeredProjectsSettled,
     explicitSelectionOpen,
+    patchDraft,
     selectWorkingDir,
+    setBrowseOpen,
     newSessionPreferencesLoaded,
     newSessionPreferences?.workingDirByDevice,
+    newSessionPreferences?.workspaceKind,
+    newSessionPreferences?.workspaceKindByDevice,
+    newSessionDefaults,
+    originProfile,
     preferredDefaultDevice?.deviceId,
     clearWaitTimer,
+    input.userTouchedWorkspaceRef,
   ]);
 }

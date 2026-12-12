@@ -694,6 +694,9 @@
   "sharing": {
     "title": "Partilha e cartões-oferta"
   },
+  "entryWidget": {
+    "cindyTask": "Tarefa Cindy"
+  },
   "community": {
     "sectionTitle": "Comunidade",
     "officialGroupLabel": "Comunidade Cindy",

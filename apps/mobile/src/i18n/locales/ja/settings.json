@@ -694,6 +694,9 @@
   "sharing": {
     "title": "共有とギフトカード"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy タスク"
+  },
   "community": {
     "sectionTitle": "コミュニティ",
     "officialGroupLabel": "Cindy 公式コミュニティ",

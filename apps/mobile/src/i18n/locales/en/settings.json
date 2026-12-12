@@ -694,6 +694,9 @@
   "sharing": {
     "title": "Sharing & Gift Cards"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy session"
+  },
   "community": {
     "sectionTitle": "Community",
     "officialGroupLabel": "Cindy Community",

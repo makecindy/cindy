@@ -694,6 +694,9 @@
   "sharing": {
     "title": "Compartilhamento e vales-presente"
   },
+  "entryWidget": {
+    "cindyTask": "Tarefa Cindy"
+  },
   "community": {
     "sectionTitle": "Comunidade",
     "officialGroupLabel": "Comunidade Cindy",

@@ -160,6 +160,7 @@ export interface ContextSheetRowProps {
   dismissBeforePress?: boolean;
   icon?: ReactNode;
   label: string;
+  accessibilityLabel?: string;
   value?: string;
   valueTone?: 'secondary' | 'error';
   valueTestID?: string;
@@ -181,6 +182,7 @@ export function ContextSheetRow({
   dismissBeforePress = false,
   icon,
   label,
+  accessibilityLabel,
   value,
   valueTone,
   valueTestID,
@@ -203,7 +205,7 @@ export function ContextSheetRow({
   return (
     <Pressable
       accessibilityHint={accessibilityHint}
-      accessibilityLabel={label}
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityRole="button"
       accessibilityState={{ disabled: disabled || busy }}
       disabled={disabled || busy}
