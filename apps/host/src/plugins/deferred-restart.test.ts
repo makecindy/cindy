@@ -1795,3 +1795,58 @@ for (const change of ['current', 'revoked', 'wrong organization'] as const) {
     }
   });
 }
+
+test('market compatibility updates an organization plugin installed in its namespaced directory without server namespace', bounded, async t => {
+  const user: User = { id: 'org-member', name: 'Member', avatar: null, email: null,
+    defaultModel: '', defaultEffort: '', membershipKind: 'org', membershipRole: 'member', orgId: 'org-1',
+    orgName: 'Company', orgSlug: 'company', orgLogoUrl: null, passportId: 'passport' };
+  const cleanup = lifoCleanup(t);
+  const { f, domain } = await sourceUpdateFixture(cleanup, user);
+  const id = 'c' + '4'.repeat(24), ghostId = 'compat-namespaced';
+  const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const ledger = new PluginMarketLedger(f.runtime.root('plugin-market', 'ledger.v1.json'));
+  const install = async (version: string, releaseDigit: string, approval?: InstalledGhost['approval'],
+    options?: { prompt?: Parameters<typeof domain.installMarket>[2]; extra?: Record<string, unknown> }) => {
+    const releaseId = 'c' + releaseDigit.repeat(24);
+    const meta = { id: ghostId, ...options?.extra };
+    const bytes = await fs.readFile(await f.writePackage(version, meta));
+    const sha256 = digest(bytes);
+    const detail = { id, ghostId, scope: 'organization', organizationId: 'org-1', defaultInstall: false,
+      currentRelease: { id: releaseId, version, sha256, sizeBytes: bytes.length, manifest: manifest(version, meta) } };
+    const access = { api: { resolve: async () => ({ results: [{ key: 'selected', status: 'available', plugin: detail }] }),
+      detail: async () => detail, download: async () => ({ pluginId: id, ghostId, releaseId, sha256, sizeBytes: bytes.length,
+        expiresAt: new Date(Date.now() + 60000).toISOString(), url: 'https://objects.invalid/compat-ns' }) },
+      endpoint: () => 'https://market.invalid', fetch: async () => new Response(new Uint8Array(bytes)) } as unknown as Parameters<typeof domain.installMarket>[3];
+    return domain.installMarket(id, { expectedReleaseId: releaseId, allowSourceReplacement: false,
+      ...(approval ? { expectedInstalledApproval: ghostInstallApprovalToken(approval) } : {}) },
+    options?.prompt ?? Object.assign(async () => true, { uiCapabilityApproval: true }), access);
+  };
+  const first = await install('1.0.0', '5');
+  assert.equal(first.ghost.namespace, 'company');
+  assert.equal(installedGhostPhysicalRelId(first.ghost), pluginNewInstallRelId({ ghostId, namespace: 'company' }));
+  const updated = await install('2.0.0', '6', first.ghost.approval);
+  assert.equal(updated.ghost.namespace, 'company');
+  assert.equal(updated.ghost.manifest.version, '2.0.0');
+  assert.equal(installedGhostPhysicalRelId(updated.ghost), pluginNewInstallRelId({ ghostId, namespace: 'company' }));
+  const row = ledger.installationForPlugin({ ghostId, namespace: 'company' });
+  assert.equal(row?.version, '2.0.0');
+
+  for (const mutation of [{ rawManifestSha256: 'b'.repeat(64) }, { organizationId: 'other-org' }, { pluginId: 'c' + '9'.repeat(24) }, { installed: false }]) {
+    ledger.upsertInstallation({ ...row!, ...mutation });
+    await assert.rejects(install('3.0.0', '7', updated.ghost.approval), /PRECONDITION_FAILED/);
+  }
+  ledger.upsertInstallation(row!);
+  let prompted = 0;
+  const concurrentSibling = Object.assign(async () => {
+    prompted += 1;
+    const other = await f.manager.install(await f.writePackage('1.0.0', { id: ghostId }), { namespace: 'other-org' });
+    assert.ok('ghost' in other);
+    return true;
+  }, { uiCapabilityApproval: true });
+  await assert.rejects(install('3.0.0', '7', updated.ghost.approval, {
+    prompt: concurrentSibling, extra: { confirm: true, network: { hosts: ['example.invalid'] } },
+  }), /PRECONDITION_FAILED/);
+  assert.equal(prompted, 1);
+  await assert.rejects(install('3.0.0', '7', updated.ghost.approval), /PRECONDITION_FAILED/);
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: 'company' })?.version, '2.0.0');
+});

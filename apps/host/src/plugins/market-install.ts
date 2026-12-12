@@ -5,7 +5,7 @@ import path from 'node:path';
 import { isValidPluginNamespace, isValidPluginResourceId, type VisiblePluginDetail, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
 import { confirmHostMarketInstance, marketSeedRoots } from '../plugins-installed.js';
 import { buildUnconfirmedConfirmationEvidence } from '../../../desktop/src/main/cindy-brain/pluginInstanceConfirmation.js';
-import { hasDeliveryNamespace, installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.js';
+import { hasDeliveryNamespace, installedGhostPhysicalRelId, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { LEGACY_SIMULATOR_ID, isSimulatorMigrationTarget } from '../../../desktop/src/shared/simulatorIdentityMigration.js';
 import { isTrustedBuiltinSeedSource, readBuiltinSeededIds, readBuiltinSeedVersion, seedIsNewerThanStore } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
 import * as compat from '../../../desktop/src/main/plugin-market/marketInstallCompatCore.js';
@@ -126,6 +126,7 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
     }, existing, inspected.manifest, inspected.packageSha256);
     function checkRoute() {
       assertCurrent();
+      verifyTarget?.();
       const row = ledger.installationForPlugin(target);
       if ((row ? marketRouteDigest(row) : null) !== previous) changed();
       if (rename && prior) {
@@ -173,7 +174,6 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
       { assertMutationCurrent: assertCurrent, market: { change, sourceChanged, trustOverride, simulator, seededMarketRecovery, publishLocked }, manifestSource })
       : await withPluginDeliveryInstallLock(target, async () => {
         checkRoute();
-        verifyTarget?.();
         if (current()) changed();
         const release = runtime.acquireMutationLease(owner);
         try {
@@ -237,8 +237,17 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
     const records = ledger.installationsForGhost(detail.ghostId).filter(row => row.installed);
     const proven = compat.legacyOrganizationDeliveryTarget(detail, ghosts, records, manifestIdentity);
     if (proven !== detail) return proven;
-    if (ghosts.length || records.length) changed();
-    return compat.organizationDeliveryTarget(detail, ghosts, () => runtime.marketUser()?.orgSlug ?? undefined);
+    const target = compat.organizationDeliveryTarget(detail, ghosts, () => runtime.marketUser()?.orgSlug ?? undefined);
+    if (!ghosts.length && !records.length) return target;
+    if (hasDeliveryNamespace(target) && target.namespace !== null && ghosts.length === 1 && records.length === 1) {
+      const [ghost] = ghosts, [record] = records;
+      if (ghost && record && ghost.namespace === target.namespace && record.namespace === target.namespace &&
+          installedGhostPhysicalRelId(ghost) === pluginNewInstallRelId({ ghostId: detail.ghostId, namespace: target.namespace }) &&
+          (record.rawManifestSha256 !== undefined || record.manifestDigest !== undefined) &&
+          compat.serverRecordMatchesSummaryRoute(target, record) &&
+          compat.serverRecordMatchesInstalledGhost(detail.id, ghost, record, manifestIdentity(ghost))) return target;
+    }
+    changed();
   };
   const originalSlug = runtime.marketUser()?.orgSlug;
   const resolvedTarget = resolveTarget();
