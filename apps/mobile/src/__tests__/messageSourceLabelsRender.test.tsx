@@ -798,6 +798,70 @@ describe("message delete entry", () => {
     }
   });
 
+  it("skips MarkdownBody documentRevision JSON.stringify for non-table and streaming messages", () => {
+    const layout = buildMessageContentLayout({ screenWidth: 390 });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const originalOS = Platform.OS;
+    const tableMarkdown = "| A | B |\n|---|---|\n| 1 | 2 |";
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+    const countRevisionCalls = (key: string) =>
+      stringifySpy.mock.calls.filter(
+        ([arg]) => Array.isArray(arg) && arg[0] === key,
+      ).length;
+    try {
+      Object.defineProperty(Platform, "OS", { value: "android", configurable: true });
+      stringifySpy.mockClear();
+      for (let i = 0; i < 6; i += 1) {
+        act(() =>
+          root.render(
+            <MarkdownBody
+              layout={layout}
+              richStateKey="doc-stream"
+              text={`${tableMarkdown}\nchunk ${i}`}
+              selectable
+              androidTableSelection
+              streaming
+            />,
+          ),
+        );
+      }
+      expect(countRevisionCalls("doc-stream")).toBe(0);
+
+      act(() =>
+        root.render(
+          <MarkdownBody
+            layout={layout}
+            richStateKey="doc-plain"
+            text="plain paragraph without table"
+            selectable
+            androidTableSelection
+            streaming={false}
+          />,
+        ),
+      );
+      expect(countRevisionCalls("doc-plain")).toBe(0);
+
+      act(() =>
+        root.render(
+          <MarkdownBody
+            layout={layout}
+            richStateKey="doc-table"
+            text={tableMarkdown}
+            selectable
+            androidTableSelection
+            streaming={false}
+          />,
+        ),
+      );
+      expect(countRevisionCalls("doc-table")).toBe(1);
+    } finally {
+      stringifySpy.mockRestore();
+      Object.defineProperty(Platform, "OS", { value: originalOS, configurable: true });
+      act(() => root.unmount());
+    }
+  });
+
   it("is absent when the screen offers no delete action (shared task guest)", () => {
     const items = menus(
       render([msg("u1", "first", null)], { isSessionStreaming: false }),

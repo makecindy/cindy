@@ -72,6 +72,36 @@ function formerCopyFirst() {
   remoteProjectsStore.mergeDeviceSessions('new-home', 'New home', [session('Current copy')]);
 }
 
+it('tracks a visible session across hidden rows, unrelated edits and origin changes', () => {
+  const store = remoteProjectsStore;
+  store.setDeviceSessions('new-home', 'New home', [
+    { ...session('Hidden'), id: 'hidden', source: 'cindy-make' },
+    { ...session('Other'), id: 'other' },
+    session('Current copy'),
+  ]);
+  const { result } = renderHook(() => useRemoteProjectSessionById('migrated-canonical'));
+  const selected = result.current;
+  expect(selected?.title).toBe('Current copy');
+  const scan = vi.spyOn(store.getVisibleMergedRemoteSessions(), 'find');
+  try {
+    act(() => store.applyPatch('new-home', 'other', { title: 'Other' }));
+    expect(result.current).toBe(selected);
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    scan.mockRestore();
+  }
+  act(() => store.applyPatch('new-home', 'other', { title: 'Edited' }));
+  expect(result.current).toBe(selected);
+  act(() => store.applyPatch('new-home', 'migrated-canonical', { title: 'Updated' }));
+  expect(result.current?.title).toBe('Updated');
+  act(() => store.applyPatch('new-home', 'other', { status: 'deleted' }));
+  expect(result.current?.title).toBe('Updated');
+  act(() => store.pinSessionOrigin('former-home', 'migrated-canonical'));
+  expect(result.current).toBeNull();
+  act(() => store.setDeviceSessions('former-home', 'Former home', [session('Former copy')]));
+  expect(result.current?.title).toBe('Former copy');
+});
+
 it('updates mounted session selection with the confirmed origin and retains source history', () => {
   formerCopyFirst();
   const { result } = renderHook(() => useRemoteProjectSessionById('migrated-canonical'));

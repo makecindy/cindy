@@ -33,6 +33,17 @@ describe('historical schedule failure notice', () => {
     expect(info?.latestFailedRun).toBeUndefined();
     expect(info?.hasUnreadFailedRun).toBe(false);
   });
+  it('keeps quiet hook failures out of the task notice without treating them as recovery', () => {
+    const base = { sessionId: 's', scheduleId: 'a', status: 'failed' as const, errorMsg: 'pre-run hook failed: gh: HTTP 504' };
+    const quiet = { ...base, id: 'quiet', firedAt: 2, preRunHookResult: { decision: 'block', transientQuiet: true } };
+    const info = buildSessionScheduleIndex([], new Map([['a', [quiet]]])).get('s');
+    expect(info?.latestFailedRun).toBeUndefined();
+    expect(info?.unreadCount).toBe(0);
+    expect(info?.latestRunAt).toBe(2);
+    const escalated = { ...base, id: 'escalated', firedAt: 1, readAt: 1, preRunHookResult: { decision: 'block' } };
+    expect(buildSessionScheduleIndex([], new Map([['a', [quiet, escalated]]])).get('s')?.latestFailedRun?.runId)
+      .toBe('escalated');
+  });
   it('recovers only the same schedule, regardless of input order, and preserves new failures', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'old-a', scheduleId: 'a', status: 'failed', firedAt: 1 },

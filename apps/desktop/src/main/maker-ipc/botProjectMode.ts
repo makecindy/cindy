@@ -1,3 +1,4 @@
+import type { ProjectAliasScope } from '../localDb/ipc/projectAliasesCore.js';
 import { createHash } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -394,6 +395,7 @@ export interface BotProjectPreparation {
 }
 
 export interface BotProjectWorkspaceInput {
+  aliasScope?: ProjectAliasScope;
   botId: string;
   displayName: string;
   ownerRoot: string;
@@ -441,7 +443,8 @@ export async function prepareBotProjectWorkspace(
   const projectDir = normalizeRecentWorkdirPath(workspace);
   if (projectDir) {
     assertWritable?.();
-    await nameBotProject(input.botId, projectDir, input.displayName);
+    if (input.aliasScope) await nameBotProject(input.botId, projectDir, input.displayName, undefined, input.aliasScope);
+    else await nameBotProject(input.botId, projectDir, input.displayName);
   }
   return { workingDir: workspace, repository, registered: false, memoriesCopied, skillsCopied: skills.copied, skippedSkillLinks: skills.skippedLinks };
 }
@@ -451,18 +454,25 @@ export function botProjectName(displayName: string): string {
 }
 
 export function createBotProjectNamer(aliases: {
-  list(): Promise<readonly { projectKey: string; alias: string }[]>;
-  upsert(projectKey: string, alias: string): Promise<unknown>;
+  list(client?: ProjectAliasScope['client']): Promise<readonly { projectKey: string; alias: string }[]>;
+  upsert(projectKey: string, alias: string, platform?: NodeJS.Platform, scope?: ProjectAliasScope): Promise<unknown>;
 }) {
-  return async function nameBotProject(botId: string, projectDir: string, displayName: string, previousName?: string): Promise<void> {
+  return async function nameBotProject(botId: string, projectDir: string, displayName: string, previousName?: string, scope?: ProjectAliasScope): Promise<void> {
     const name = displayName.trim();
     if (!name) return;
     const projectKey = `local:${projectDir}`;
-    const current = (await aliases.list().catch(() => []))
-      .find((row) => row.projectKey === projectKey)?.alias?.trim() ?? '';
+    scope?.assertCurrent();
+    const entries = scope ? await aliases.list(scope.client) : await aliases.list().catch(() => []);
+    scope?.assertCurrent();
+    const current = entries.find((row) => row.projectKey === projectKey)?.alias?.trim() ?? '';
     const replaceable = new Set(['', name, `Teammate ${name}`,
       ...(previousName?.trim() ? [previousName.trim(), botProjectName(previousName), `Teammate ${previousName.trim()}`] : [])]);
     if (!replaceable.has(current) || current === botProjectName(name)) return;
+    if (scope) {
+      await aliases.upsert(projectKey, botProjectName(name), undefined, scope);
+      scope.assertCurrent();
+      return;
+    }
     await aliases.upsert(projectKey, botProjectName(name)).catch((error) => {
       log.warn('teammate project name failed', { botId, error: String(error) });
     });

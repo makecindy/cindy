@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 
 import JSZip from 'jszip';
 import { migrationNativeContext } from './migrationNativeContext';
@@ -14,6 +15,7 @@ import {
 } from '@cindy/maker-core';
 import { app } from 'electron';
 
+import type { ShareDraftAuthorityPorts } from './shareDraftAuthorityCore.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type {
@@ -81,6 +83,18 @@ interface ShareDraft {
   zip: JSZip | null;
   manifest: XdtshareManifest | null;
   encrypted: boolean;
+  submission?:
+    | { phase: 'in-flight' }
+    | {
+        phase: 'unknown';
+        expiresAt: number;
+        reconcile?: {
+          dbClient: DbClient;
+          intent: ShareChoices;
+          receipt: CommitShareImportInternalResult;
+          sessionIds: string[];
+        };
+      };
   createdAt: number;
 }
 
@@ -89,7 +103,11 @@ const drafts = new Map<string, ShareDraft>();
 function sweepExpiredDrafts(): void {
   const now = Date.now();
   for (const [id, draft] of drafts) {
-    if (now - draft.createdAt > DRAFT_TTL_MS) drafts.delete(id);
+    if (draft.submission?.phase === 'in-flight') continue;
+    const expired = draft.submission
+      ? draft.submission.expiresAt <= now
+      : now - draft.createdAt > DRAFT_TTL_MS;
+    if (expired) drafts.delete(id);
   }
 }
 
@@ -218,21 +236,36 @@ export async function inspectShareBytes(fileBytes: Buffer, filePath: string, hos
   return { draftId, encrypted: false, preview: toPreview(manifest) };
 }
 
-export async function unlockShareDraft(draftId: string, password: string): Promise<SharePreview> {
+export async function prepareShareDraftUnlock(draftId: string, password: string, check: () => void) {
+  check();
   sweepExpiredDrafts();
   const draft = drafts.get(draftId);
   if (!draft) throw codedError('NOT_FOUND', 'draft expired or not found');
+  if (draft.submission) throw codedError('PRECONDITION_FAILED', 'Share draft busy');
   if (!draft.encrypted || !draft.lockedBytes) {
-    if (draft.manifest) return toPreview(draft.manifest);
+    if (draft.manifest) {
+      const preview = toPreview(draft.manifest);
+      return () => { check(); return preview; };
+    }
     throw codedError('SHARE_FILE_INVALID', 'draft is in an invalid state');
   }
   const { zipBytes } = openPayload(draft.lockedBytes, password);
   const { zip, manifest } = await loadZipAndManifest(zipBytes);
-  draft.lockedBytes = null;
-  draft.zip = zip;
-  draft.manifest = manifest;
-  draft.createdAt = Date.now();
-  return toPreview(manifest);
+  return () => {
+    check();
+    if (drafts.get(draftId) !== draft || draft.submission || Date.now() - draft.createdAt > DRAFT_TTL_MS)
+      throw codedError('NOT_FOUND', 'draft expired or not found');
+    draft.lockedBytes = null;
+    draft.zip = zip;
+    draft.manifest = manifest;
+    draft.createdAt = Date.now();
+    return toPreview(manifest);
+  };
+}
+
+export async function unlockShareDraft(draftId: string, password: string): Promise<SharePreview> {
+  const apply = await prepareShareDraftUnlock(draftId, password, () => {});
+  return apply();
 }
 
 export function cancelShareDraft(draftId: string): void {
@@ -261,6 +294,7 @@ export interface CommitShareImportOptions {
 
 export interface CommitShareImportRuntimeScope {
   dbClient: DbClient;
+  onSubmitting?: (submission: CommitShareImportSubmission) => void;
   migration?: {
     sessionId: string;
     workingDir: string;
@@ -286,6 +320,149 @@ export interface CommitShareImportResult {
 
 export interface CommitShareImportInternalResult extends CommitShareImportResult {
   replacedSessions: Array<{ id: string; status: 'active' | 'archived' }>;
+}
+
+export interface CommitShareImportSubmission {
+  receipt: CommitShareImportInternalResult;
+  sessionIds: string[];
+}
+
+function toPublicShareImportResult(receipt: CommitShareImportResult): CommitShareImportResult {
+  return {
+    sessionId: receipt.sessionId,
+    fidelity: receipt.fidelity,
+    notes: [...receipt.notes],
+    orcaWorkers: receipt.orcaWorkers,
+  };
+}
+
+type ShareChoices = Pick<CommitShareImportOptions, 'workingDir' | 'draftPrefs' | 'overwrite' | 'useWorktree'>;
+type ShareSubmit = (
+  options: CommitShareImportOptions,
+  guard: () => void,
+  submitting: (
+    submission: CommitShareImportSubmission,
+    finalize?: (check: () => void) => Promise<void>,
+  ) => void,
+) => Promise<CommitShareImportResult>;
+
+function shareChoicesFromOptions(opts: CommitShareImportOptions): ShareChoices {
+  return structuredClone({
+    workingDir: opts.workingDir ?? null,
+    draftPrefs: opts.draftPrefs ?? null,
+    overwrite: opts.overwrite === true,
+    useWorktree: opts.useWorktree === true,
+  });
+}
+
+async function closeReplacedSharedTasks(
+  replacedSessions: ReadonlyArray<{ id: string }>,
+  dbClient: DbClient,
+  check?: () => void,
+): Promise<void> {
+  if (replacedSessions.length === 0) return;
+  const { closeSharedTaskForTask } = await import('../device-link/sharedTaskRuntime.js');
+  for (const replaced of replacedSessions) {
+    check?.();
+    try { await closeSharedTaskForTask(replaced.id, dbClient); }
+    catch { log.warn('shared task runtime cleanup pending after committed import'); }
+  }
+}
+
+async function finalizeCommittedShareImport(
+  submission: CommitShareImportSubmission,
+  dbClient: DbClient,
+  assertStillValid: () => void,
+  guardedPrRefs: boolean,
+): Promise<void> {
+  await closeReplacedSharedTasks(
+    submission.receipt.replacedSessions,
+    dbClient,
+    guardedPrRefs ? assertStillValid : undefined,
+  );
+  assertStillValid();
+  for (const sessionId of submission.sessionIds) {
+    assertStillValid();
+    await recordPrRefsForImportedMessages(
+      sessionId,
+      guardedPrRefs ? { dbClient, preSend: assertStillValid } : undefined,
+    );
+    assertStillValid();
+  }
+}
+
+export function createShareImportExecutors(
+  db: DbClient,
+  submit: ShareSubmit,
+  assertDbCurrent?: () => void,
+):
+  ShareDraftAuthorityPorts<ShareChoices, SharePreview, CommitShareImportResult> {
+  const pending = new Map<
+    string,
+    {
+      submission: CommitShareImportSubmission;
+      finalize?: (check: () => void) => Promise<void>;
+      expires: number;
+    }
+  >();
+  return {
+    prepareUnlock: prepareShareDraftUnlock,
+    cancel: cancelShareDraft,
+    async commit(id, options, beforeEffect) {
+      for (const [key, item] of pending) if (item.expires <= Date.now()) pending.delete(key);
+      if (pending.has(id)) throw codedError('SHARE_IMPORT_FAILED', 'Original import awaiting confirmation');
+      const draft = drafts.get(id);
+      if (!draft) return { outcome: 'not-applied', error: codedError('NOT_FOUND', 'Original draft expired') };
+      try {
+        const receipt = await submit({ ...options, draftId: id }, beforeEffect, (value, finalize) => {
+          beforeEffect();
+          pending.set(id, { submission: structuredClone(value), finalize, expires: Infinity });
+        });
+        drafts.delete(id);
+        pending.delete(id);
+        return { outcome: 'committed', receipt };
+      } catch (error) {
+        if (draft.submission) {
+          const expires = Date.now() + DRAFT_TTL_MS;
+          if (draft.submission.phase === 'in-flight') {
+            draft.submission = { phase: 'unknown', expiresAt: expires };
+          }
+          const attempt = pending.get(id);
+          if (attempt) attempt.expires = expires;
+          throw error;
+        }
+        pending.delete(id);
+        return { outcome: 'not-applied', error };
+      }
+    },
+    async observeCommitted(id, _options, check, checkWrite = check) {
+      const verifyRead = () => {
+        check();
+        assertDbCurrent?.();
+      };
+      const verifyWrite = () => {
+        checkWrite();
+        assertDbCurrent?.();
+      };
+      verifyRead();
+      const attempt = pending.get(id);
+      if (!attempt || attempt.expires <= Date.now()) return null;
+      const row = await db.queryOne<{ id: string }>('SELECT id FROM sessions WHERE id = ?', [
+        attempt.submission.receipt.sessionId,
+      ]);
+      verifyRead();
+      if (row?.id !== attempt.submission.receipt.sessionId) return null;
+      verifyWrite();
+      await finalizeCommittedShareImport(attempt.submission, db, verifyWrite, true);
+      if (attempt.finalize) {
+        await attempt.finalize(verifyWrite);
+      }
+      verifyWrite();
+      drafts.delete(id);
+      pending.delete(id);
+      return toPublicShareImportResult(attempt.submission.receipt);
+    },
+  };
 }
 
 interface BundleMessageRow {
@@ -316,8 +493,10 @@ interface WorkerImportPlan {
 export async function cleanupReplacedSessionMediaRefs(
   sessions: ReadonlyArray<{ id: string }>,
   db: LedgerDb,
+  guard?: () => void,
 ): Promise<void> {
   for (const session of sessions) {
+    guard?.();
     try {
       const removed = await removeSessionRefsIfDeleted(session.id, db);
       if (removed > 0) {
@@ -352,6 +531,29 @@ export async function commitShareImport(
   sweepExpiredDrafts();
   const draft = drafts.get(opts.draftId);
   if (!draft) throw codedError('NOT_FOUND', 'draft expired or not found');
+  if (draft.submission) {
+    const reconcile =
+      !runtimeScope.onSubmitting && draft.submission.phase === 'unknown'
+        ? draft.submission.reconcile
+        : undefined;
+    if (!reconcile || reconcile.dbClient !== dbClient) {
+      throw codedError('SHARE_IMPORT_FAILED', 'Original import awaiting confirmation');
+    }
+    if (!isDeepStrictEqual(reconcile.intent, shareChoicesFromOptions(opts))) {
+      throw codedError('PRECONDITION_FAILED', 'Import intent changed');
+    }
+    const row = await guarded(() =>
+      dbClient.queryOne<{ id: string }>('SELECT id FROM sessions WHERE id = ? LIMIT 1', [
+        reconcile.receipt.sessionId,
+      ]),
+    );
+    if (row?.id !== reconcile.receipt.sessionId) {
+      throw codedError('PRECONDITION_FAILED', 'Import outcome unknown');
+    }
+    await finalizeCommittedShareImport(reconcile, dbClient, assertStillValid, false);
+    if (drafts.get(opts.draftId) === draft) drafts.delete(opts.draftId);
+    return structuredClone(reconcile.receipt);
+  }
   if (!draft.zip || !draft.manifest) {
     throw codedError('SHARE_PASSWORD_REQUIRED', 'draft is still locked');
   }
@@ -629,6 +831,12 @@ export async function commitShareImport(
   const finalTxState: {
     outcome: 'not-started' | 'in-flight' | 'committed';
   } = { outcome: 'not-started' };
+  let pendingReconcile: {
+    dbClient: DbClient;
+    intent: ShareChoices;
+    receipt: CommitShareImportInternalResult;
+    sessionIds: string[];
+  } | null = null;
 
   try {
 
@@ -1028,6 +1236,17 @@ export async function commitShareImport(
         member.agentKind !== 'acp' &&
         member.transcripts.some((transcript) => transcript.path === null),
     );
+    const bundledKeys = new Set(
+      restorePlans.flatMap((restore) =>
+        restore.bundled.map((transcript) => `${restore.agentKind}:${transcript.sdkSessionId}`),
+      ),
+    );
+    const fidelity = resolveFinalFidelity({
+      exportFidelity: manifest.exportFidelity,
+      bundledCount: bundledKeys.size,
+      transcriptsWritten,
+    });
+    if (!transcriptsPlaceable) notes.push('workdirKeyInexact');
     await withSessionRouteLocks(
       conflictExisting.map((session) => session.id),
       async () => {
@@ -1048,41 +1267,52 @@ export async function commitShareImport(
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
         }
         runtimeScope.migration?.beforeCommit?.();
-        finalTxState.outcome = 'in-flight';
-        await dbClient.tx('session.importShare', {
+        const input = {
           session: leadSessionRow,
           messages: dbMessages,
           ...(conflictExisting.length > 0 ? { replaceSessions: conflictExisting } : {}),
           ...(orcaTxArgs ? { orca: orcaTxArgs } : {}),
-        });
-        finalTxState.outcome = 'committed';
-        drafts.delete(opts.draftId);
-        if (conflictExisting.length > 0) {
-          const { closeSharedTaskForTask } = await import('../device-link/sharedTaskRuntime.js');
-          for (const replaced of conflictExisting) {
-            try { await closeSharedTaskForTask(replaced.id, dbClient); }
-            catch { log.warn('shared task runtime cleanup pending after committed import'); }
-          }
+        };
+        if (drafts.get(opts.draftId) !== draft || draft.submission) throw codedError('SHARE_IMPORT_FAILED', 'Original draft retired');
+        const pendingReceipt: CommitShareImportInternalResult = {
+          sessionId: newId,
+          fidelity,
+          notes: [...notes],
+          orcaWorkers: workerPlans.length,
+          replacedSessions: conflictExisting,
+        };
+        const submissionPayload: CommitShareImportSubmission = {
+          receipt: structuredClone(pendingReceipt),
+          sessionIds: [newId, ...workerPlans.map((plan) => plan.newId)],
+        };
+        if (runtimeScope.onSubmitting) {
+          runtimeScope.onSubmitting(submissionPayload);
+        } else {
+          pendingReconcile = {
+            dbClient,
+            intent: shareChoicesFromOptions(opts),
+            receipt: submissionPayload.receipt,
+            sessionIds: submissionPayload.sessionIds,
+          };
         }
+        draft.submission = { phase: 'in-flight' };
+        finalTxState.outcome = 'in-flight';
+        await dbClient.tx('session.importShare', input, undefined, assertStillValid);
+        finalTxState.outcome = 'committed';
+        if (!runtimeScope.onSubmitting) drafts.delete(opts.draftId);
+        await closeReplacedSharedTasks(
+          conflictExisting,
+          dbClient,
+          runtimeScope.onSubmitting ? assertStillValid : undefined,
+        );
         assertStillValid();
       },
     );
 
     for (const sessionId of [newId, ...workerPlans.map((plan) => plan.newId)]) {
-      await guarded(() => recordPrRefsForImportedMessages(sessionId));
+      await guarded(() => recordPrRefsForImportedMessages(sessionId, runtimeScope.onSubmitting ? { dbClient, preSend: assertStillValid } : undefined));
     }
 
-    const bundledKeys = new Set(
-      restorePlans.flatMap((restore) =>
-        restore.bundled.map((transcript) => `${restore.agentKind}:${transcript.sdkSessionId}`),
-      ),
-    );
-    const fidelity = resolveFinalFidelity({
-      exportFidelity: manifest.exportFidelity,
-      bundledCount: bundledKeys.size,
-      transcriptsWritten,
-    });
-    if (!transcriptsPlaceable) notes.push('workdirKeyInexact');
     log.info('session share imported', {
       newId,
       agentKind: manifest.agentKind,
@@ -1103,12 +1333,18 @@ export async function commitShareImport(
     const preserveStagedArtifacts =
       finalTxState.outcome === 'in-flight' && isDbTransportOutcomeUnknown(err);
     if (preserveStagedArtifacts) {
+      draft.submission = {
+        phase: 'unknown',
+        expiresAt: Date.now() + DRAFT_TTL_MS,
+        ...(pendingReconcile ? { reconcile: pendingReconcile } : {}),
+      };
       log.warn('share import final transaction outcome is unknown; preserving staged artifacts', {
         sessionId: newId,
         error: err instanceof Error ? err.message : String(err),
       });
     } else if (finalTxState.outcome !== 'committed') {
       await rollback();
+      if (finalTxState.outcome === 'in-flight') delete draft.submission;
     }
     const code = (err as { code?: unknown }).code;
     if (typeof code === 'string' && code !== 'ALREADY_EXISTS') throw err;

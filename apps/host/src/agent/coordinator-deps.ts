@@ -75,7 +75,7 @@ export interface HostCoordinatorQueueDeps {
 export interface HostCoordinatorExecutor {
   send: Deps['sendToAgent'];
   steer: Deps['steerToAgent'];
-  abort(sessionId: string): Promise<void>;
+  abort(sessionId: string, exclusiveReservation?: undefined, allowProfileHold?: false, assertAuthority?: () => void): Promise<void>;
   isRunning(sessionId: string): boolean;
   isSettling(sessionId: string): boolean;
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
@@ -122,13 +122,17 @@ export interface HostCoordinatorContext {
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
 
-export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoordinatorDeps {
+type HostCoordinatorDeps = Omit<AgentInputCoordinatorDeps, 'abortSession'> & {
+  abortSession(sessionId: string, assertAuthority?: () => void): Promise<void>;
+};
+
+export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinatorDeps {
   const { deps, executor } = ctx;
   const finalizeUndispatchedClaimedRetry = (id: string, item: AgentInputQueuedMessage, disposition: 'cancelled' | 'failed') =>
     disposition === 'failed'
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
-  return explicitPorts<AgentInputCoordinatorDeps>({
+  return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
     mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
@@ -184,9 +188,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       }
     },
     steerToAgent: executor.steer,
-    abortSession: id => {
+    abortSession: (id, assertAuthority) => {
       ctx.autoResume.resetForExplicitStop(id);
-      const promise = executor.abort(id);
+      const promise = executor.abort(id, undefined, false, assertAuthority);
       ctx.noteAborting(id, promise);
       return promise;
     },
@@ -322,6 +326,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         ctx.turnNotificationRegistry.clearSession(id);
       }
       ctx.autoResume.onRejectedUserTurn(id, item);
+    },
+    onUndispatchedInputFailure: (id, item, error, location) => {
+      if (item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
+        deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
+      }
     },
     onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
       if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id, preVendorDispatchAt);
