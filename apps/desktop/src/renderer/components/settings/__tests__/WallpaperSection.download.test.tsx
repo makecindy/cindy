@@ -23,6 +23,7 @@ vi.mock('@/hooks/useWallpaperSettings', () => ({
     wallpaperId: state.id,
     singleWallpaperUrlDuringPlaylist: state.playlist ? '' : undefined,
     visibility: 1,
+    parallaxIntensity: 1,
     downloadPending: state.pending,
     downloadFailed: state.failed,
     downloadProgress: state.progress,
@@ -33,6 +34,8 @@ vi.mock('@/hooks/useWallpaperSettings', () => ({
     previewVisibility: vi.fn(),
     setBlur: vi.fn(),
     previewBlur: vi.fn(),
+    setParallaxIntensity: vi.fn(),
+    previewParallaxIntensity: vi.fn(),
     setMotion: vi.fn(),
     resetWallpaper: vi.fn(),
   }),
@@ -76,8 +79,10 @@ describe('wallpaper download feedback', () => {
       expect(tile.getAttribute('aria-checked')).toBe('true');
       expect(tile.getAttribute('aria-busy')).toBe('true');
       expect(screen.getAllByRole('progressbar')).toEqual([status]);
-      if (id === 'night-launch')
-        expect(screen.queryByText('settings.appearance.wallpaper.motionLabel')).toBeNull();
+      if (id === 'night-launch') {
+        expect(screen.queryByText('settings.appearance.wallpaper.motionDynamic')).toBeNull();
+        expect(screen.getByText('settings.appearance.wallpaper.motionParallax')).toBeTruthy();
+      }
       expect(status.getAttribute('aria-valuenow')).toBe('0');
       for (const progress of [0.25, 0.75, 1]) {
         state.progress = progress;
@@ -146,7 +151,12 @@ describe('wallpaper download feedback', () => {
     await user.keyboard(' ');
     expect(state.retry).toHaveBeenCalledTimes(2);
     expect(state.select).not.toHaveBeenCalled();
-    expect(screen.getAllByRole('radio').filter((radio) => radio.tabIndex === 0)).toEqual([tile]);
+    const gallery = screen.getByRole('radiogroup', {
+      name: 'settings.appearance.wallpaper.aria',
+    });
+    expect(within(gallery).getAllByRole('radio').filter((radio) => radio.tabIndex === 0)).toEqual([
+      tile,
+    ]);
   });
 
   it('retries the playing playlist asset by pointer or keyboard without selecting a single wallpaper', async () => {

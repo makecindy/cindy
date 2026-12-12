@@ -2776,7 +2776,10 @@
         "customFailed": "Impossible d'enregistrer le fond d'écran. Veuillez réessayer.",
         "downloading": "Téléchargement du fond d'écran…",
         "downloadFailed": "Certaines ressources du fond d'écran sont indisponibles. L'arrière-plan disponible est utilisé.",
-        "retryDownload": "Réessayer le téléchargement"
+        "retryDownload": "Réessayer le téléchargement",
+        "motionParallax": "Parallaxe",
+        "parallaxIntensityLabel": "Amplitude de mouvement",
+        "parallaxIntensityHint": "Règle l’amplitude du décalage 2,5D. 0 % reste fixe, 100 % par défaut, jusqu’à 200 %."
       },
       "layout": {
         "label": "Disposition des panneaux",

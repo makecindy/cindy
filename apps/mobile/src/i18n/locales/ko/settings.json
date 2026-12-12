@@ -87,7 +87,9 @@
       },
       "followApp": "앱 따르기",
       "followAppHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 현재 앱 배경화면을 따르는 중: {{name}}.",
-      "companionHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 앱 따르기를 선택하면 앱 배경화면으로 돌아갑니다."
+      "companionHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 앱 따르기를 선택하면 앱 배경화면으로 돌아갑니다.",
+      "parallax": "시차",
+      "parallaxIntensityLabel": "움직임 폭"
     },
     "userBubble": {
       "title": "내 메시지 말풍선 색상",

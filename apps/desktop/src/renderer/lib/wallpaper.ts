@@ -54,6 +54,15 @@ export function getBuiltinWallpaperBackground(id: WallpaperId): string | undefin
   return BUILTIN_WALLPAPER_BACKGROUNDS[id];
 }
 
+export function hasBuiltinParallaxWallpaper(id: WallpaperId): boolean {
+  if (!Object.hasOwn(wallpaperManifest, id)) return false;
+  const entry = wallpaperManifest[id as keyof typeof wallpaperManifest];
+  return (
+    'parallax' in entry &&
+    Boolean(entry.parallax && Array.isArray(entry.parallax.layers) && entry.parallax.layers.length > 0)
+  );
+}
+
 export function getBuiltinWallpaperPreview(id: WallpaperId): string | undefined {
   return getBuiltinWallpaperBackground(id);
 }

@@ -2690,7 +2690,10 @@
         "customFailed": "未能保存壁纸，请重试。",
         "downloading": "正在下载壁纸…",
         "downloadFailed": "部分壁纸资源不可用，暂时使用可用的背景",
-        "retryDownload": "重试下载"
+        "retryDownload": "重试下载",
+        "motionParallax": "视差",
+        "parallaxIntensityLabel": "移动幅度",
+        "parallaxIntensityHint": "调节 2.5D 视差的移动幅度，0% 为静止，100% 为默认，最高 200%。"
       },
       "layout": {
         "label": "面板布局",

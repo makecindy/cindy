@@ -127,10 +127,15 @@ export function createMediaIngest(ports: MediaIngestPorts) {
 
   async function ingestClientWallpaper(params: {
     buffer: Uint8Array;
-    mimeType: 'image/webp' | 'video/mp4';
+    mimeType: 'image/webp' | 'video/mp4' | 'application/json';
   }): Promise<blobStore.WrittenBlob> {
-    if (params.mimeType !== 'image/webp' && params.mimeType !== 'video/mp4')
+    if (
+      params.mimeType !== 'image/webp' &&
+      params.mimeType !== 'video/mp4' &&
+      params.mimeType !== 'application/json'
+    ) {
       throw new Error('cindy-media: unsupported client wallpaper type');
+    }
     return blobStore.writeBlob({ ...params, scope: 'client-wallpaper' });
   }
 

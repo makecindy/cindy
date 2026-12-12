@@ -1,0 +1,177 @@
+{
+  "cindy-whisper": {
+    "width": 1600,
+    "height": 900,
+    "focus": 1080,
+    "focalLength": 1400,
+    "baseZoom": 1.05,
+    "camera": {
+      "maxOffsetX": 34,
+      "maxOffsetY": 18,
+      "maxTiltDeg": 0.5,
+      "dollyZ": 14,
+      "breatheAmplitude": 0.1,
+      "breathePeriodSec": 16
+    },
+    "bytes": 169042,
+    "layers": [
+      {
+        "sha256": "17fc6ae28c59734f1e2a9d855841fd1f7251fbc8ef9e04b8b29284a4f8fb3bc0",
+        "bytes": 3286,
+        "z": 2800
+      },
+      {
+        "sha256": "ab98d5efea97ad1036d0c2847b0e556d1e3f844172d897b37081c78ce333a783",
+        "bytes": 38340,
+        "z": 1750
+      },
+      {
+        "sha256": "569e1c02851c8453c51648fb31e4982550c3540f303b347d93fa0bfe1794d1ff",
+        "bytes": 127416,
+        "z": 880
+      }
+    ]
+  },
+  "cindy-neon": {
+    "width": 1600,
+    "height": 900,
+    "focus": 1080,
+    "focalLength": 1400,
+    "baseZoom": 1.05,
+    "camera": {
+      "maxOffsetX": 34,
+      "maxOffsetY": 18,
+      "maxTiltDeg": 0.5,
+      "dollyZ": 15,
+      "breatheAmplitude": 0.1,
+      "breathePeriodSec": 16
+    },
+    "bytes": 112664,
+    "layers": [
+      {
+        "sha256": "6b58c421f5e365da6fc03d4e3ebc8bc66404a3f3edcc5864d27cb61ddfbeb7f6",
+        "bytes": 2674,
+        "z": 2800
+      },
+      {
+        "sha256": "32680795b7b7264910d763be64169ebad3f1159d01479900b0ed613c0e923306",
+        "bytes": 2962,
+        "z": 1800
+      },
+      {
+        "sha256": "a6aabd35d96571b8365b39b163dcf74811a93f4123adaadfb4b9a8558597d091",
+        "bytes": 107028,
+        "z": 880
+      }
+    ]
+  },
+  "cindy-prism": {
+    "width": 1600,
+    "height": 900,
+    "focus": 1100,
+    "focalLength": 1400,
+    "baseZoom": 1.06,
+    "camera": {
+      "maxOffsetX": 34,
+      "maxOffsetY": 18,
+      "maxTiltDeg": 0.5,
+      "dollyZ": 16,
+      "breatheAmplitude": 0.12,
+      "breathePeriodSec": 15
+    },
+    "bytes": 294066,
+    "layers": [
+      {
+        "sha256": "9fb3c7c2f2401548f64b88b7f3cd961fb1dff1bf94cf3e3cf9d0ed59035cba8f",
+        "bytes": 2658,
+        "z": 2800
+      },
+      {
+        "sha256": "7db2c191588e896a3870f8537a7d604a39cd8a5eab5e6d13cfccf597e9ff2f5a",
+        "bytes": 50610,
+        "z": 1800
+      },
+      {
+        "sha256": "0f96bf692d99a47529a76bd6d556c866f801d9139b7d7d46e0e102f00e6816d9",
+        "bytes": 212294,
+        "z": 1080
+      },
+      {
+        "sha256": "ac79ae70219df40ea36dadf43ab23eb7c51e5903eacd916aaf9c840a9a89b58a",
+        "bytes": 28504,
+        "z": 660
+      }
+    ]
+  },
+  "cindy-night-glance": {
+    "width": 1600,
+    "height": 900,
+    "focus": 1100,
+    "focalLength": 1400,
+    "baseZoom": 1.06,
+    "camera": {
+      "maxOffsetX": 34,
+      "maxOffsetY": 18,
+      "maxTiltDeg": 0.5,
+      "dollyZ": 16,
+      "breatheAmplitude": 0.12,
+      "breathePeriodSec": 16
+    },
+    "bytes": 496308,
+    "layers": [
+      {
+        "sha256": "d409fac8598aaf8f31efd960a8bbb770439160fd217c70202a3742dc8a5e9701",
+        "bytes": 5376,
+        "z": 2800
+      },
+      {
+        "sha256": "c7aa15fbf75a3ad90619e79ca8d2f47c575001c093de76bc0ee64f383e057e6e",
+        "bytes": 415478,
+        "z": 1700
+      },
+      {
+        "sha256": "d4f39d509d3949cda5d9396b3b0d73c86b0638a9375f1b9b9bbf320257f242ab",
+        "bytes": 75454,
+        "z": 880
+      }
+    ]
+  },
+  "cindy-scarlet-stroll": {
+    "width": 1600,
+    "height": 900,
+    "focus": 1150,
+    "focalLength": 1400,
+    "baseZoom": 1.06,
+    "camera": {
+      "maxOffsetX": 32,
+      "maxOffsetY": 16,
+      "maxTiltDeg": 0.45,
+      "dollyZ": 14,
+      "breatheAmplitude": 0.1,
+      "breathePeriodSec": 16
+    },
+    "bytes": 456476,
+    "layers": [
+      {
+        "sha256": "6d9c34d13549f32058fd71e15e9459330cb63a923a0376e32ff3254db618bf13",
+        "bytes": 81194,
+        "z": 2600
+      },
+      {
+        "sha256": "e1e7e0d15a3a5a0c0c331f5e588b96e412690b0c7a4ae45e3075518446e10d8a",
+        "bytes": 310914,
+        "z": 1750
+      },
+      {
+        "sha256": "7331f371664ce70eef8a17a427862d557dcb768946ec9e42c84a1c1dcfef9d8e",
+        "bytes": 46448,
+        "z": 1080
+      },
+      {
+        "sha256": "ece3fe414664ccc4ea4b98228c5e36c70ecbc5c378a26bf7b4c26f0ca61786e9",
+        "bytes": 17920,
+        "z": 860
+      }
+    ]
+  }
+}

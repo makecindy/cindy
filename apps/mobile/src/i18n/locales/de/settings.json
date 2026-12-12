@@ -87,7 +87,9 @@
       },
       "followApp": "Wie App",
       "followAppHint": "Gilt für die gesamte App mit diesem Freund. Folgt derzeit dem App-Hintergrundbild: {{name}}.",
-      "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren."
+      "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren.",
+      "parallax": "Parallaxe",
+      "parallaxIntensityLabel": "Bewegungsumfang"
     },
     "userBubble": {
       "title": "Farbe meiner Nachrichtenblasen",
@@ -733,6 +735,5 @@
       "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
       "failed": "Senden fehlgeschlagen. Versuche es später erneut."
     }
-
   }
 }

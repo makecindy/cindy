@@ -67,8 +67,8 @@ import { SetupMigrationSection } from './SetupMigrationSection';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLocale } from '@/hooks/useLocale';
 import { useWallpaperSettings } from '@/hooks/useWallpaperSettings';
-import { isSceneWallpaper } from '@/lib/wallpaper';
-import { isCustomWallpaperVideo } from '../../../shared/appearanceSettings';
+import { hasBuiltinParallaxWallpaper, isSceneWallpaper } from '@/lib/wallpaper';
+import { isCustomWallpaperAnimated } from '../../../shared/appearanceSettings';
 import { getLastWorkingDir, subscribeToLastWorkingDir } from '@/state/lastWorkingDir';
 import { BotsGlobalSettingsSection } from '@/features/bots/BotsGlobalSettingsSection';
 import { canAccessBillingSettings } from './billingVisibility';
@@ -134,7 +134,8 @@ function SettingsViewContent() {
   const { locale } = useLocale();
   const { wallpaperId, customWallpaperUrl } = useWallpaperSettings();
   const wallpaperMotionAvailable = isSceneWallpaper(wallpaperId) ||
-    (wallpaperId === 'custom' && isCustomWallpaperVideo(customWallpaperUrl));
+    hasBuiltinParallaxWallpaper(wallpaperId) ||
+    (wallpaperId === 'custom' && isCustomWallpaperAnimated(customWallpaperUrl));
   const voiceModelSelection = useVoiceInputModelSelection();
   const { status: speakerFilterStatus } = useVoiceSpeakerFilterStatus(
     Boolean(window.electronAPI?.voiceInput?.speakerFilter),

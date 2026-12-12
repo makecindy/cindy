@@ -2690,7 +2690,10 @@
         "customFailed": "桌布無法儲存，請再試。",
         "downloading": "方取桌布…",
         "downloadFailed": "桌布資源未盡取下，暫用可用之背景",
-        "retryDownload": "再取"
+        "retryDownload": "再取",
+        "motionParallax": "視差",
+        "parallaxIntensityLabel": "移幅",
+        "parallaxIntensityHint": "調 2.5D 視差之移幅，零則靜，百為常，至多倍之。"
       },
       "layout": {
         "label": "面板之陳",

@@ -87,7 +87,9 @@
       },
       "followApp": "从应用",
       "followAppHint": "入此同伴时，全应用易为此壁纸；今从应用壁纸：{{name}}。",
-      "companionHint": "入此同伴时，全应用易为此壁纸；择「从应用」即可复旧。"
+      "companionHint": "入此同伴时，全应用易为此壁纸；择「从应用」即可复旧。",
+      "parallax": "视差",
+      "parallaxIntensityLabel": "移幅"
     },
     "userBubble": {
       "title": "君讯气泡之色",

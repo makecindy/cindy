@@ -2776,7 +2776,10 @@
         "customFailed": "Não foi possível salvar o papel de parede. Tente novamente.",
         "downloading": "Baixando papel de parede…",
         "downloadFailed": "Alguns recursos do papel de parede estão indisponíveis. Usando o fundo disponível.",
-        "retryDownload": "Tentar baixar novamente"
+        "retryDownload": "Tentar baixar novamente",
+        "motionParallax": "Paralaxe",
+        "parallaxIntensityLabel": "Amplitude de movimento",
+        "parallaxIntensityHint": "Ajusta o quanto as camadas 2.5D se deslocam. 0% fica parado, 100% é o padrão, até 200%."
       },
       "layout": {
         "label": "Layout dos painéis",

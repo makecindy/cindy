@@ -11,38 +11,82 @@ import {
   defaultWallpaperAppearance,
   type WallpaperAppearance,
   defaultWallpaper,
+  hasCustomWallpaperMotion,
   isValidCompanionWallpaperKey,
   resolveEffectiveWallpaperChoice,
+  resolveWallpaperMotionMode,
+  wallpaperParallaxIntensity,
   wallpaperSources,
   type CompanionWallpaperEntry,
   type CompanionWallpaperMap,
   type CustomWallpaperFile,
   type WallpaperChoice,
   type WallpaperId,
+  type WallpaperMotionMode,
 } from './wallpaper';
 
 const key = 'cindy.mobile.wallpaper.v1';
 const companionsKey = 'cindy.mobile.companion-wallpapers.v1';
 const motionPrefix = 'dynamic:';
+const parallaxPrefix = 'parallax:';
 
-function selection(id: unknown, dynamic: boolean, custom: WallpaperChoice['custom']): WallpaperChoice {
-  if (id === 'custom' && custom) return { selected: id, dynamic: !!custom.video && dynamic, custom };
+function normalizeMotionArg(
+  motion: boolean | WallpaperMotionMode | undefined,
+  fallback: WallpaperMotionMode,
+): WallpaperMotionMode {
+  if (motion === undefined) return fallback;
+  if (typeof motion === 'boolean') return motion ? 'dynamic' : 'static';
+  return motion === 'parallax' || motion === 'dynamic' ? motion : 'static';
+}
+
+function selection(
+  id: unknown,
+  motion: WallpaperMotionMode,
+  custom: WallpaperChoice['custom'],
+): WallpaperChoice {
+  if (id === 'custom' && custom) {
+    const allowed = hasCustomWallpaperMotion(custom);
+    const effective: WallpaperMotionMode = allowed ? motion : 'static';
+    return {
+      selected: id,
+      dynamic: effective === 'dynamic',
+      ...(effective === 'parallax' ? { motion: 'parallax' } : {}),
+      custom,
+    };
+  }
   if (typeof id === 'string' && Object.hasOwn(wallpaperSources, id)) {
-    return { selected: id as WallpaperId, dynamic, custom };
+    return {
+      selected: id as WallpaperId,
+      dynamic: motion === 'dynamic',
+      ...(motion === 'parallax' ? { motion: 'parallax' } : {}),
+      custom,
+    };
   }
   return { ...defaultWallpaper, custom };
 }
 
 function companionSelection(
   id: unknown,
-  dynamic: boolean,
+  motion: WallpaperMotionMode,
   custom: CompanionWallpaperEntry['custom'],
 ): CompanionWallpaperEntry | null {
   if (id === 'custom' && custom) {
-    return { selected: 'custom', dynamic: !!custom.video && dynamic, custom };
+    const allowed = hasCustomWallpaperMotion(custom);
+    const effective: WallpaperMotionMode = allowed ? motion : 'static';
+    return {
+      selected: 'custom',
+      dynamic: effective === 'dynamic',
+      ...(effective === 'parallax' ? { motion: 'parallax' } : {}),
+      custom,
+    };
   }
   if (typeof id === 'string' && Object.hasOwn(wallpaperSources, id)) {
-    return { selected: id as WallpaperId, dynamic, custom };
+    return {
+      selected: id as WallpaperId,
+      dynamic: motion === 'dynamic',
+      ...(motion === 'parallax' ? { motion: 'parallax' } : {}),
+      custom,
+    };
   }
   if (id === 'none') {
     return { selected: 'none', dynamic: false, custom };
@@ -52,8 +96,8 @@ function companionSelection(
 
 function serializeCustom(custom: WallpaperChoice['custom']): CustomWallpaperFile | null {
   if (!custom) return null;
-  const { id, width, height, video } = custom;
-  return { id, width, height, video };
+  const { id, width, height, video, parallax } = custom;
+  return { id, width, height, video, ...(parallax ? { parallax: true } : {}) };
 }
 
 async function readChoice(): Promise<WallpaperChoice> {
@@ -63,18 +107,33 @@ async function readChoice(): Promise<WallpaperChoice> {
     let data;
     try { data = JSON.parse(stored); } catch { return defaultWallpaper; }
     const custom = data.custom ? await (await import('./customWallpaper')).restoreCustomWallpaper(data.custom) : null;
-    const choice = selection(data.selected, data.dynamic === true, custom);
+    const motion: WallpaperMotionMode =
+      data.motion === 'parallax' || data.motion === 'dynamic' || data.motion === 'static'
+        ? data.motion
+        : data.dynamic === true
+          ? 'dynamic'
+          : 'static';
+    const choice = selection(data.selected, motion, custom);
     if (data.appearance) {
-      const { visibility, blur } = data.appearance;
+      const { visibility, blur, parallaxIntensity } = data.appearance;
       choice.appearance = {
         visibility: Number.isInteger(visibility) && visibility >= 0 && visibility <= 100 ? visibility : null,
         blur: Number.isInteger(blur) && blur >= 0 && blur <= 20 ? blur : 0,
+        ...(Number.isInteger(parallaxIntensity) &&
+        parallaxIntensity >= 0 &&
+        parallaxIntensity <= 200 &&
+        parallaxIntensity !== 100
+          ? { parallaxIntensity }
+          : {}),
       };
     }
     return choice;
   }
+  if (stored.startsWith(parallaxPrefix)) {
+    return selection(stored.slice(parallaxPrefix.length), 'parallax', null);
+  }
   const dynamic = stored.startsWith(motionPrefix);
-  return selection(dynamic ? stored.slice(motionPrefix.length) : stored, dynamic, null);
+  return selection(dynamic ? stored.slice(motionPrefix.length) : stored, dynamic ? 'dynamic' : 'static', null);
 }
 
 async function readCompanions(): Promise<CompanionWallpaperMap> {
@@ -89,40 +148,64 @@ async function readCompanions(): Promise<CompanionWallpaperMap> {
     if (!isValidCompanionWallpaperKey(buddyKey)) continue;
     if (Object.keys(entries).length >= MAX_COMPANION_WALLPAPER_ENTRIES) break;
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const record = item as { selected?: unknown; dynamic?: unknown; custom?: unknown };
+    const record = item as { selected?: unknown; dynamic?: unknown; motion?: unknown; custom?: unknown };
     let custom: CompanionWallpaperEntry['custom'] = null;
     if (record.custom && typeof record.custom === 'object') {
       restoreFn ??= (await import('./customWallpaper')).restoreCustomWallpaper;
       custom = await restoreFn(record.custom as Partial<CustomWallpaperFile>);
     }
-    const normalized = companionSelection(record.selected, record.dynamic === true, custom);
+    const motion: WallpaperMotionMode =
+      record.motion === 'parallax' || record.motion === 'dynamic' || record.motion === 'static'
+        ? record.motion
+        : record.dynamic === true
+          ? 'dynamic'
+          : 'static';
+    const normalized = companionSelection(record.selected, motion, custom);
     if (normalized) entries[buddyKey] = normalized;
   }
   return entries;
 }
 
-function writeChoice({ selected, dynamic, custom, appearance }: WallpaperChoice) {
-  if (custom || (appearance && (appearance.visibility !== null || appearance.blur !== 0))) {
+function writeChoice({ selected, dynamic, motion, custom, appearance }: WallpaperChoice) {
+  const resolvedMotion = resolveWallpaperMotionMode({ dynamic, motion });
+  const hasAppearanceOverride = Boolean(
+    appearance &&
+      (appearance.visibility !== null ||
+        appearance.blur !== 0 ||
+        wallpaperParallaxIntensity(appearance.parallaxIntensity) !== 100),
+  );
+  if (custom || hasAppearanceOverride) {
     return AsyncStorage.setItem(
       key,
-      JSON.stringify({ selected, dynamic, custom: serializeCustom(custom), appearance }),
+      JSON.stringify({
+        selected,
+        dynamic: resolvedMotion === 'dynamic',
+        ...(resolvedMotion === 'parallax' ? { motion: 'parallax' } : {}),
+        custom: serializeCustom(custom),
+        appearance,
+      }),
     );
   }
-  return selected === 'none'
-    ? AsyncStorage.removeItem(key)
-    : AsyncStorage.setItem(key, dynamic ? motionPrefix + selected : selected);
+  if (selected === 'none') return AsyncStorage.removeItem(key);
+  if (resolvedMotion === 'parallax') return AsyncStorage.setItem(key, parallaxPrefix + selected);
+  return AsyncStorage.setItem(key, resolvedMotion === 'dynamic' ? motionPrefix + selected : selected);
 }
 
 function writeCompanions(map: CompanionWallpaperMap) {
   const keys = Object.keys(map);
   if (keys.length === 0) return AsyncStorage.removeItem(companionsKey);
-  const serialized: Record<string, { selected: WallpaperId | null; dynamic: boolean; custom: CustomWallpaperFile | null }> = {};
+  const serialized: Record<
+    string,
+    { selected: WallpaperId | null; dynamic: boolean; motion?: WallpaperMotionMode; custom: CustomWallpaperFile | null }
+  > = {};
   for (const buddyKey of keys) {
     const entry = map[buddyKey];
     if (!entry) continue;
+    const resolvedMotion = resolveWallpaperMotionMode(entry);
     serialized[buddyKey] = {
       selected: entry.selected,
-      dynamic: entry.dynamic,
+      dynamic: resolvedMotion === 'dynamic',
+      ...(resolvedMotion === 'parallax' ? { motion: 'parallax' } : {}),
       custom: serializeCustom(entry.custom),
     };
   }
@@ -263,15 +346,28 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
   );
 
   const setAppearance = useCallback(
-    (change: Partial<WallpaperAppearance>) => changeApp(previous => ({
-      ...previous,
-      appearance: { ...(previous.appearance ?? defaultWallpaperAppearance), ...change },
-    })),
+    (change: Partial<WallpaperAppearance>) =>
+      changeApp((previous) => {
+        const merged: WallpaperAppearance = {
+          ...(previous.appearance ?? defaultWallpaperAppearance),
+          ...change,
+        };
+        if (
+          change === defaultWallpaperAppearance ||
+          merged.parallaxIntensity === undefined ||
+          merged.parallaxIntensity === 100
+        ) {
+          delete merged.parallaxIntensity;
+        }
+        return { ...previous, appearance: merged };
+      }),
     [changeApp],
   );
   const select = useCallback(
-    (id: WallpaperId, motion?: boolean) =>
-      changeApp((previous) => selection(id, motion ?? previous.dynamic, previous.custom)),
+    (id: WallpaperId, motion?: boolean | WallpaperMotionMode) =>
+      changeApp((previous) =>
+        selection(id, normalizeMotionArg(motion, resolveWallpaperMotionMode(previous)), previous.custom),
+      ),
     [changeApp],
   );
   const importCustom = useCallback(
@@ -282,29 +378,35 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
           collectReferencedCustomIds(previous, currentCompanions.current),
         ).catch(() => undefined);
         const custom = await prepareCustomWallpaper(asset);
-        return selection('custom', !!custom.video, custom);
+        return selection('custom', custom.video ? 'dynamic' : 'static', custom);
       }),
     [changeApp],
   );
   const removeCustom = useCallback(
     () =>
       changeApp((previous) =>
-        previous.custom ? selection(previous.selected, previous.dynamic, null) : previous,
+        previous.custom
+          ? selection(previous.selected, resolveWallpaperMotionMode(previous), null)
+          : previous,
       ),
     [changeApp],
   );
 
   const selectCompanion = useCallback(
-    (buddyKey: string, id: WallpaperId, motion?: boolean) =>
+    (buddyKey: string, id: WallpaperId, motion?: boolean | WallpaperMotionMode) =>
       changeCompanion(buddyKey, (previous) =>
-        companionSelection(id, motion ?? previous.dynamic, previous.custom),
+        companionSelection(
+          id,
+          normalizeMotionArg(motion, resolveWallpaperMotionMode(previous)),
+          previous.custom,
+        ),
       ),
     [changeCompanion],
   );
   const followAppCompanion = useCallback(
     (buddyKey: string) =>
       changeCompanion(buddyKey, (previous) =>
-        previous.selected === null ? previous : companionSelection(null, false, previous.custom),
+        previous.selected === null ? previous : companionSelection(null, 'static', previous.custom),
       ),
     [changeCompanion],
   );
@@ -316,7 +418,7 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
           collectReferencedCustomIds(currentApp.current, currentCompanions.current),
         ).catch(() => undefined);
         const custom = await prepareCustomWallpaper(asset);
-        return companionSelection('custom', !!custom.video, custom);
+        return companionSelection('custom', custom.video ? 'dynamic' : 'static', custom);
       }),
     [changeCompanion],
   );
@@ -325,7 +427,7 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
       changeCompanion(buddyKey, (previous) => {
         if (!previous.custom) return previous;
         const nextId = previous.selected === 'custom' ? null : previous.selected;
-        return companionSelection(nextId, previous.dynamic, null);
+        return companionSelection(nextId, resolveWallpaperMotionMode(previous), null);
       }),
     [changeCompanion],
   );

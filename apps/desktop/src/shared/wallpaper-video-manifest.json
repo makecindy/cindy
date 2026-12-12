@@ -10,6 +10,39 @@
     "image": {
       "sha256": "bfbb37f4a710e110d39596943bc5d68dfaf88d6989c1bc4e5adfbb2e48612d00",
       "bytes": 1101332
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1220,
+      "focalLength": 1400,
+      "baseZoom": 1.05,
+      "camera": {
+        "maxOffsetX": 30,
+        "maxOffsetY": 16,
+        "maxTiltDeg": 0.45,
+        "dollyZ": 14,
+        "breatheAmplitude": 0.1,
+        "breathePeriodSec": 16
+      },
+      "bytes": 545682,
+      "layers": [
+        {
+          "sha256": "6a82856b09b3d38473cfb41b32e307eaca0f19b9e4ae1d3c1972486c739e4175",
+          "bytes": 207644,
+          "z": 2800
+        },
+        {
+          "sha256": "20726a67b55ee5e38657c61769c75f5e4176c15bb2f29ddd6a6302d93ca12155",
+          "bytes": 311548,
+          "z": 1220
+        },
+        {
+          "sha256": "6f7451d7ce8db9cd6b73fdaf651579ba1141fb82803413556c403968c1f23444",
+          "bytes": 26490,
+          "z": 720
+        }
+      ]
     }
   },
   "cindy-studio": {
@@ -23,6 +56,39 @@
     "image": {
       "sha256": "7d2af2acb2df6b7fcbb40030299b3518c8de81e138f638b95ca563521f374319",
       "bytes": 1649522
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1220,
+      "focalLength": 1400,
+      "baseZoom": 1.05,
+      "camera": {
+        "maxOffsetX": 30,
+        "maxOffsetY": 16,
+        "maxTiltDeg": 0.45,
+        "dollyZ": 14,
+        "breatheAmplitude": 0.1,
+        "breathePeriodSec": 16
+      },
+      "bytes": 702884,
+      "layers": [
+        {
+          "sha256": "201e70c04e396d8356207e9e95626bdf43af97bb38af285e5d83d0f8e2df2ed3",
+          "bytes": 327142,
+          "z": 2800
+        },
+        {
+          "sha256": "ab5ba523c88e2651871c0fab33885777e777d4a747bd9e410e9f47fb91eff096",
+          "bytes": 336026,
+          "z": 1220
+        },
+        {
+          "sha256": "2b2bb3dbc0f540f3bbaa2603b9ce2823b6d0b312a5ccad3fe1e5cf6040932639",
+          "bytes": 39716,
+          "z": 700
+        }
+      ]
     }
   },
   "cindy-dream": {
@@ -36,6 +102,39 @@
     "image": {
       "sha256": "2a2043b9207c7dfaaed5951b567eba1eb24aeb192c3eb78a3c0ee9a46a732361",
       "bytes": 1790734
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1200,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 32,
+        "maxOffsetY": 16,
+        "maxTiltDeg": 0.45,
+        "dollyZ": 15,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 16
+      },
+      "bytes": 523178,
+      "layers": [
+        {
+          "sha256": "890aadbe32334bb7d9adc348c10573f9dc3cbf1442fe0aa869344ab23835b812",
+          "bytes": 269148,
+          "z": 2800
+        },
+        {
+          "sha256": "a03fcd65649213734fd800ba6d3d0cdaa5dc706d60ed25fda2c64ac4c1244d94",
+          "bytes": 215500,
+          "z": 1200
+        },
+        {
+          "sha256": "c5adeda449e9b2e7be6733fe13f3ac2da9fe8c5e7e1f2c183f808e07277fda02",
+          "bytes": 38530,
+          "z": 680
+        }
+      ]
     }
   },
   "cindy-whisper": {
@@ -49,6 +148,39 @@
     "image": {
       "sha256": "20c6046e462d514b7fc7d4d5b30351c510f395915bb91fdbd23d8e3cd61ba24d",
       "bytes": 570506
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1080,
+      "focalLength": 1400,
+      "baseZoom": 1.05,
+      "camera": {
+        "maxOffsetX": 34,
+        "maxOffsetY": 18,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 14,
+        "breatheAmplitude": 0.1,
+        "breathePeriodSec": 16
+      },
+      "bytes": 169042,
+      "layers": [
+        {
+          "sha256": "17fc6ae28c59734f1e2a9d855841fd1f7251fbc8ef9e04b8b29284a4f8fb3bc0",
+          "bytes": 3286,
+          "z": 2800
+        },
+        {
+          "sha256": "ab98d5efea97ad1036d0c2847b0e556d1e3f844172d897b37081c78ce333a783",
+          "bytes": 38340,
+          "z": 1750
+        },
+        {
+          "sha256": "569e1c02851c8453c51648fb31e4982550c3540f303b347d93fa0bfe1794d1ff",
+          "bytes": 127416,
+          "z": 880
+        }
+      ]
     }
   },
   "cindy-neon": {
@@ -62,6 +194,39 @@
     "image": {
       "sha256": "e8a38fc4e291e7f3930d1cafd6d0cf73c141be150ffac783754ec83fd28e2069",
       "bytes": 192046
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1080,
+      "focalLength": 1400,
+      "baseZoom": 1.05,
+      "camera": {
+        "maxOffsetX": 34,
+        "maxOffsetY": 18,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 15,
+        "breatheAmplitude": 0.1,
+        "breathePeriodSec": 16
+      },
+      "bytes": 112664,
+      "layers": [
+        {
+          "sha256": "6b58c421f5e365da6fc03d4e3ebc8bc66404a3f3edcc5864d27cb61ddfbeb7f6",
+          "bytes": 2674,
+          "z": 2800
+        },
+        {
+          "sha256": "32680795b7b7264910d763be64169ebad3f1159d01479900b0ed613c0e923306",
+          "bytes": 2962,
+          "z": 1800
+        },
+        {
+          "sha256": "a6aabd35d96571b8365b39b163dcf74811a93f4123adaadfb4b9a8558597d091",
+          "bytes": 107028,
+          "z": 880
+        }
+      ]
     }
   },
   "cindy-prism": {
@@ -75,6 +240,44 @@
     "image": {
       "sha256": "84c73fc02a1232e7178ad22a6034c003f5d657c79f3db2199ae25a1a3b1c5d83",
       "bytes": 369734
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1100,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 34,
+        "maxOffsetY": 18,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 15
+      },
+      "bytes": 294066,
+      "layers": [
+        {
+          "sha256": "9fb3c7c2f2401548f64b88b7f3cd961fb1dff1bf94cf3e3cf9d0ed59035cba8f",
+          "bytes": 2658,
+          "z": 2800
+        },
+        {
+          "sha256": "7db2c191588e896a3870f8537a7d604a39cd8a5eab5e6d13cfccf597e9ff2f5a",
+          "bytes": 50610,
+          "z": 1800
+        },
+        {
+          "sha256": "0f96bf692d99a47529a76bd6d556c866f801d9139b7d7d46e0e102f00e6816d9",
+          "bytes": 212294,
+          "z": 1080
+        },
+        {
+          "sha256": "ac79ae70219df40ea36dadf43ab23eb7c51e5903eacd916aaf9c840a9a89b58a",
+          "bytes": 28504,
+          "z": 660
+        }
+      ]
     }
   },
   "cindy-night-glance": {
@@ -88,6 +291,39 @@
     "image": {
       "sha256": "091d6d0ad4c64c6d658cce219f35fe72021e3af849512d2cb8c50bdeeb37315d",
       "bytes": 799156
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1100,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 34,
+        "maxOffsetY": 18,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 16
+      },
+      "bytes": 496308,
+      "layers": [
+        {
+          "sha256": "d409fac8598aaf8f31efd960a8bbb770439160fd217c70202a3742dc8a5e9701",
+          "bytes": 5376,
+          "z": 2800
+        },
+        {
+          "sha256": "c7aa15fbf75a3ad90619e79ca8d2f47c575001c093de76bc0ee64f383e057e6e",
+          "bytes": 415478,
+          "z": 1700
+        },
+        {
+          "sha256": "d4f39d509d3949cda5d9396b3b0d73c86b0638a9375f1b9b9bbf320257f242ab",
+          "bytes": 75454,
+          "z": 880
+        }
+      ]
     }
   },
   "cindy-scarlet-stroll": {
@@ -101,6 +337,44 @@
     "image": {
       "sha256": "4cecd5b6ebefdc298c881eb17f56445565eea45ebb189dac8b8dc1ed01bb5c7c",
       "bytes": 677244
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1150,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 32,
+        "maxOffsetY": 16,
+        "maxTiltDeg": 0.45,
+        "dollyZ": 14,
+        "breatheAmplitude": 0.1,
+        "breathePeriodSec": 16
+      },
+      "bytes": 456476,
+      "layers": [
+        {
+          "sha256": "6d9c34d13549f32058fd71e15e9459330cb63a923a0376e32ff3254db618bf13",
+          "bytes": 81194,
+          "z": 2600
+        },
+        {
+          "sha256": "e1e7e0d15a3a5a0c0c331f5e588b96e412690b0c7a4ae45e3075518446e10d8a",
+          "bytes": 310914,
+          "z": 1750
+        },
+        {
+          "sha256": "7331f371664ce70eef8a17a427862d557dcb768946ec9e42c84a1c1dcfef9d8e",
+          "bytes": 46448,
+          "z": 1080
+        },
+        {
+          "sha256": "ece3fe414664ccc4ea4b98228c5e36c70ecbc5c378a26bf7b4c26f0ca61786e9",
+          "bytes": 17920,
+          "z": 860
+        }
+      ]
     }
   },
   "night-launch": {
@@ -108,6 +382,44 @@
     "image": {
       "sha256": "81b6f3807eea9cb989b8873c6daea2345d2fcfb7b6ad03dfdc0f9d73bdeef82f",
       "bytes": 406080
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1220,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 32,
+        "maxOffsetY": 18,
+        "maxTiltDeg": 0.45,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 16
+      },
+      "bytes": 1065820,
+      "layers": [
+        {
+          "sha256": "f2e517a1e9ef00bb08819e91859ed657843b58a8c88524f1361f6765f9697c30",
+          "bytes": 2796,
+          "z": 2800
+        },
+        {
+          "sha256": "2c56f30e769743a1a08cf5a8464854c41079ec737201da148d9cb6ee95c4a36b",
+          "bytes": 547002,
+          "z": 1880
+        },
+        {
+          "sha256": "a473af87639d1c2f2a30aca61f82b68ad36cfd586fa2c90da2d068b01f549f46",
+          "bytes": 337842,
+          "z": 1220
+        },
+        {
+          "sha256": "94fc94354be8bd0b603a465be03b58f2caef449653deeba5b70b9438a7f554d2",
+          "bytes": 178180,
+          "z": 780
+        }
+      ]
     }
   },
   "silent-orbits": {
@@ -115,6 +427,44 @@
     "image": {
       "sha256": "21a4135ae41e7f75f7e4829dce467041bab8c733cdbf588cb76b7605adcc1e75",
       "bytes": 710060
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1250,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 34,
+        "maxOffsetY": 20,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.14,
+        "breathePeriodSec": 18
+      },
+      "bytes": 337330,
+      "layers": [
+        {
+          "sha256": "8eb0388ec4bb70cac44117c3310c3b203db0ab1ab0ebf265ef23adaf7777d98e",
+          "bytes": 303906,
+          "z": 2800
+        },
+        {
+          "sha256": "c4cad0cbad59aa82a3c32d9a82982170f9929324dc58ead652dc5c6ad27b2cae",
+          "bytes": 8528,
+          "z": 1950
+        },
+        {
+          "sha256": "6edcc41b1300780efb1fe9f8d99a6fa7c401450a8b6916e8a6d36e064cf8dfcc",
+          "bytes": 11982,
+          "z": 1250
+        },
+        {
+          "sha256": "b278b35a66497640b4a2380fa25fb52414530bbb13917bf97825f38b91110911",
+          "bytes": 12914,
+          "z": 720
+        }
+      ]
     }
   },
   "dune-dawn": {
@@ -122,6 +472,44 @@
     "image": {
       "sha256": "070c9dc925c3a71eb8623db363a3c60d625dae5067446c99c7a179deacecdeee",
       "bytes": 282116
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 0.5,
+      "focalLength": 1400,
+      "baseZoom": 1.09,
+      "camera": {
+        "maxOffsetX": 36,
+        "maxOffsetY": 20,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 16
+      },
+      "bytes": 124486,
+      "layers": [
+        {
+          "sha256": "f055745eafbf3690d4d65792d99890eb706d9ffe78678035309cf254158bd38e",
+          "bytes": 9608,
+          "z": 2800
+        },
+        {
+          "sha256": "8b20908efb3b5ec1e0bd21e466b178fc3b8e56b8744ffe57e10487f2aacfa20d",
+          "bytes": 26272,
+          "z": 1850
+        },
+        {
+          "sha256": "d8af3e7de0195d10735bb9f6d3edeabfa3fe37c30b1c315cd5790c39dee56626",
+          "bytes": 39380,
+          "z": 1150
+        },
+        {
+          "sha256": "0182436ef5464f10cf1814c33fd706aa8c1e676f467d936db8a28ce42ebc9410",
+          "bytes": 49226,
+          "z": 640
+        }
+      ]
     }
   },
   "planet-dawn": {
@@ -129,6 +517,53 @@
     "image": {
       "sha256": "5c0034d6e9e0d341b737568600d70cb8511dfe45aca232b5ad5676d93310a76b",
       "bytes": 404226
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 0.5,
+      "focalLength": 1400,
+      "baseZoom": 1.1,
+      "camera": {
+        "maxOffsetX": 38,
+        "maxOffsetY": 22,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 18,
+        "breatheAmplitude": 0.14,
+        "breathePeriodSec": 16
+      },
+      "bytes": 338596,
+      "layers": [
+        {
+          "sha256": "28347a95f8d6bf236326154b3fd492d8eee27b89d920152837f0e8cb27b8fc9f",
+          "bytes": 69968,
+          "z": 2800
+        },
+        {
+          "sha256": "f8fe11ae3bd0c4adfaba956ff9eddfeb5275a049ffb4937fd3fc7d110fd16d9d",
+          "bytes": 14498,
+          "z": 1950,
+          "motion": {
+            "bobY": 3,
+            "bobYFreq": 1
+          }
+        },
+        {
+          "sha256": "05a4840c7b6ce0a38230bc500fcfde99d277c7024f37f0446c025d62cac1821d",
+          "bytes": 228314,
+          "z": 1350,
+          "motion": {
+            "bobY": 2,
+            "bobYFreq": 1,
+            "phase": 1.2
+          }
+        },
+        {
+          "sha256": "877e3beb814ae8bbb193b7673739fde4eb8053ea211840cda773127333c362f9",
+          "bytes": 25816,
+          "z": 620
+        }
+      ]
     }
   },
   "indigo-folds": {
@@ -136,6 +571,44 @@
     "image": {
       "sha256": "21cb022d1a492809e1c3e2de99e0f4ec697174846c00d3d2a39c04e1643ae2f9",
       "bytes": 323432
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 0.5,
+      "focalLength": 1400,
+      "baseZoom": 1.09,
+      "camera": {
+        "maxOffsetX": 36,
+        "maxOffsetY": 20,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 16
+      },
+      "bytes": 139884,
+      "layers": [
+        {
+          "sha256": "83a82dbf020b7303d6228dd7216519650b8bef958e07fc993913e085d3314c82",
+          "bytes": 41830,
+          "z": 2800
+        },
+        {
+          "sha256": "62ba190ac546ae0b37e8584d587d8ce73f030f4a159a61d3727264a0e51519bc",
+          "bytes": 27214,
+          "z": 1850
+        },
+        {
+          "sha256": "e850cc42b27a61fb2bb9cc432a3e1fea87a8a47f458b08b7655d0414b76e79d2",
+          "bytes": 33858,
+          "z": 1150
+        },
+        {
+          "sha256": "9d25e69bc3e146c041ffd4b68934e9c38d419977f77eaad43039e065e4159bb7",
+          "bytes": 36982,
+          "z": 640
+        }
+      ]
     }
   },
   "dune-sphere": {
@@ -143,6 +616,44 @@
     "image": {
       "sha256": "5ebc0912b68fd41d4908fc0364841d8a468a401498d3adc7ea2ebd90e0a38eb6",
       "bytes": 381164
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1150,
+      "focalLength": 1400,
+      "baseZoom": 1.06,
+      "camera": {
+        "maxOffsetX": 34,
+        "maxOffsetY": 20,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 16,
+        "breatheAmplitude": 0.12,
+        "breathePeriodSec": 16
+      },
+      "bytes": 483542,
+      "layers": [
+        {
+          "sha256": "9ef3975dd341dcb0a007c020650445d359093665a8eec6f4716457811207fec4",
+          "bytes": 27578,
+          "z": 2800
+        },
+        {
+          "sha256": "0fbc6ca372cbef8207b89d96049ca26a4bb85181414da509607008c7a985f72b",
+          "bytes": 190888,
+          "z": 1800
+        },
+        {
+          "sha256": "3cc0442d3883943f92cf1bd0b80b0ed01e19dd2edc8fe12d1396b783660d31e5",
+          "bytes": 243586,
+          "z": 1150
+        },
+        {
+          "sha256": "fe2f36db29b2a181badfa41a9cf12dd3c23e06b74f439a8f0c4a4738a026e19a",
+          "bytes": 21490,
+          "z": 680
+        }
+      ]
     }
   },
   "ocean-clouds": {
@@ -150,6 +661,59 @@
     "image": {
       "sha256": "d7852f5046786e9d7f7bf7b28cf5f7bd4c92731a21a2bc8513591c71c09ebc94",
       "bytes": 261362
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 0.5,
+      "focalLength": 1400,
+      "baseZoom": 1.09,
+      "camera": {
+        "maxOffsetX": 36,
+        "maxOffsetY": 22,
+        "maxTiltDeg": 0.5,
+        "dollyZ": 18,
+        "breatheAmplitude": 0.16,
+        "breathePeriodSec": 16
+      },
+      "bytes": 758456,
+      "layers": [
+        {
+          "sha256": "df5c5babcb9fa45b541e369188386389de664ab17ee2a4aaf4d51e1d5c68989c",
+          "bytes": 16822,
+          "z": 2800
+        },
+        {
+          "sha256": "6b14c6e6605ca11383cd49dc4113e6e1a75794d6a2723e0a6fb750e0b63efa62",
+          "bytes": 309290,
+          "z": 1850,
+          "motion": {
+            "bobX": 4,
+            "bobXFreq": 1
+          }
+        },
+        {
+          "sha256": "f6714e5c0e5135752672b9df0511d2798db42af91ed870bff24bb071668941f8",
+          "bytes": 281196,
+          "z": 1150,
+          "motion": {
+            "bobX": -5,
+            "bobXFreq": 1,
+            "phase": 1.1
+          }
+        },
+        {
+          "sha256": "c201ebda94907b8c46b8400d5cfa7c21e35585a42b2bd82c68be0ae4a0616e04",
+          "bytes": 151148,
+          "z": 660,
+          "motion": {
+            "bobX": 6,
+            "bobY": 2.5,
+            "bobXFreq": 1,
+            "phase": 2.2
+          }
+        }
+      ]
     }
   },
   "rose-quartz": {
@@ -157,6 +721,44 @@
     "image": {
       "sha256": "c627ee2ae28c87f19d19cedf4c89002c1a69864d5982e1173fa730eebe41346a",
       "bytes": 622300
+    },
+    "parallax": {
+      "width": 1600,
+      "height": 900,
+      "focus": 1220,
+      "focalLength": 1400,
+      "baseZoom": 1.05,
+      "camera": {
+        "maxOffsetX": 26,
+        "maxOffsetY": 14,
+        "maxTiltDeg": 0.4,
+        "dollyZ": 14,
+        "breatheAmplitude": 0.08,
+        "breathePeriodSec": 18
+      },
+      "bytes": 632508,
+      "layers": [
+        {
+          "sha256": "528f7b8b43572fc49153d863a944683cef4a4e55c562e0d55a948e051828e16f",
+          "bytes": 95042,
+          "z": 2800
+        },
+        {
+          "sha256": "95a970b92661454197e30da619850546a86866d859e26bfd5a4656a796d2515d",
+          "bytes": 175724,
+          "z": 1750
+        },
+        {
+          "sha256": "fc966d6780d5eb649028cd12f77cd094b4c19cc711b72b600830cf46ff2ba96a",
+          "bytes": 265364,
+          "z": 1140
+        },
+        {
+          "sha256": "72bf681de8539505495fc1f6eed7af4f326d516f1f8b67c77ea12fdc582de74d",
+          "bytes": 96378,
+          "z": 740
+        }
+      ]
     }
   }
 }

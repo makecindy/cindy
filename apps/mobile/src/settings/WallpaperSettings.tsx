@@ -11,10 +11,14 @@ import { NativePullDownMenu, SimpleStackHeader, simpleScrollInsetProps, simpleSc
 import { ActionInfoRow, SettingsCardFill, SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { iconSize, radius, spacing, useTheme } from '@/theme';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { hasBuiltinMobileParallax } from '@/theme/parallaxCdnCache';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
 import {
   defaultWallpaperAppearance,
+  hasCustomWallpaperMotion,
   isWallpaperActive,
+  resolveWallpaperMotionMode,
+  wallpaperParallaxIntensity,
   wallpaperVisibility,
   useAppWallpaper,
   useCompanionWallpaper,
@@ -23,6 +27,7 @@ import {
   type SceneId,
   type WallpaperChoice,
   type WallpaperId,
+  type WallpaperMotionMode,
 } from '@/theme/wallpaper';
 import { useWallpaperAdjustment } from './useWallpaperAdjustment';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -52,7 +57,9 @@ export function WallpaperSettings({
 
   const isFollowingApp = isBuddyMode && buddyController.isFollowingApp;
   const selected: WallpaperId | null = isBuddyMode ? buddyController.selected : appController.selected;
-  const dynamic = isBuddyMode ? buddyController.dynamic : appController.dynamic;
+  const currentMotion: WallpaperMotionMode = resolveWallpaperMotionMode(
+    isBuddyMode ? buddyController : appController,
+  );
   const custom = isBuddyMode ? buddyController.custom : appController.custom;
   const { appearance, setDraft, adjust } = useWallpaperAdjustment(appController, () =>
     Alert.alert(t('settings.appearance.wallpaper.title'), t('settings.appearance.wallpaper.saveFailed')));
@@ -76,7 +83,36 @@ export function WallpaperSettings({
   const chooseLabel = t('settings.appearance.wallpaper.choose');
   const replaceLabel = t('settings.appearance.wallpaper.replace');
   const removeLabel = t('settings.appearance.wallpaper.remove');
-  const hasMotion = !isFollowingApp && selected !== null && (selected === 'custom' ? !!custom?.video : selected !== 'none');
+  const hasMotion = !isFollowingApp && selected !== null && (selected === 'custom' ? hasCustomWallpaperMotion(custom) : selected !== 'none');
+  const supportsParallax =
+    !isFollowingApp &&
+    selected !== null &&
+    (selected === 'custom'
+      ? Boolean(custom?.parallaxScene)
+      : selected !== 'none' &&
+        (Boolean(wallpaperSources[selected].parallax) || hasBuiltinMobileParallax(selected)));
+  const supportsVideo =
+    !isFollowingApp &&
+    selected !== null &&
+    (selected === 'custom' ? Boolean(custom?.videoUri) : selected !== 'none');
+  const motionOptions: WallpaperMotionMode[] = [
+    'static',
+    ...(supportsParallax ? (['parallax'] as const) : []),
+    ...(supportsVideo ? (['dynamic'] as const) : []),
+  ];
+  const activeMotion: WallpaperMotionMode =
+    currentMotion === 'parallax'
+      ? supportsParallax
+        ? 'parallax'
+        : 'static'
+      : currentMotion === 'dynamic'
+        ? supportsVideo
+          ? 'dynamic'
+          : supportsParallax
+            ? 'parallax'
+            : 'static'
+        : 'static';
+  const parallaxSelected = supportsParallax && activeMotion === 'parallax';
   const appWallpaperName = name(appController.selected);
   const buddyFooter = isBuddyMode
     ? isFollowingApp
@@ -97,7 +133,7 @@ export function WallpaperSettings({
         ? t('settings.appearance.wallpaper.tooLarge') : t('settings.appearance.wallpaper.importFailed'));
     } finally { picking.current = false; setBusy(false); }
   };
-  const apply = (id: WallpaperId, motion?: boolean) => {
+  const apply = (id: WallpaperId, motion?: boolean | WallpaperMotionMode) => {
     void select(id, motion).catch(() => Alert.alert(title, t('settings.appearance.wallpaper.saveFailed')));
   };
   const applyFollowApp = () => {
@@ -192,15 +228,19 @@ export function WallpaperSettings({
           <View style={[row.row, styles.motion]} accessibilityRole="radiogroup" accessibilityLabel={t('settings.appearance.wallpaper.motionLabel')}>
             <Text style={[row.rowLabel, styles.motionLabel]}>{t('settings.appearance.wallpaper.motionLabel')}</Text>
             <View style={styles.modes}>
-              {(['static', 'dynamic'] as const).map(option => <MainWindowOptionButton key={option}
+              {motionOptions.map(option => <MainWindowOptionButton key={option}
                 label={t(`settings.appearance.wallpaper.${option}`)} accessibilityRole="radio"
-                accessibilityState={{ checked: dynamic === (option === 'dynamic') }} variant="segmented"
-                disabled={busy} selected={dynamic === (option === 'dynamic')} onPress={() => apply(selected, option === 'dynamic')}
+                accessibilityState={{ checked: activeMotion === option }} variant="segmented"
+                disabled={busy} selected={activeMotion === option} onPress={() => apply(selected, option)}
                 testID={`settings.wallpaper.${option}`} />)}
             </View>
           </View>
         </SettingsGroup>}
         {!isBuddyMode && backdropActive && <SettingsGroup>
+          {parallaxSelected && <WallpaperAdjustment label={t('settings.appearance.wallpaper.parallaxIntensityLabel')} id="parallaxIntensity"
+            value={wallpaperParallaxIntensity(appearance.parallaxIntensity)} max={200} disabled={appearance.visibility === 0}
+            onPreview={value => setDraft(value === null ? null : { parallaxIntensity: value })}
+            onCommit={value => adjust({ parallaxIntensity: value })} />}
           <WallpaperAdjustment label={t('settings.appearance.wallpaper.visibilityLabel')} id="visibility"
             value={wallpaperVisibility(appearance.visibility, mode)} max={100}
             onPreview={value => setDraft(value === null ? null : { visibility: value })}
@@ -219,7 +259,7 @@ export function WallpaperSettings({
 }
 
 function WallpaperAdjustment({ label, id, value, max, disabled = false, onPreview, onCommit }: {
-  label: string; id: 'visibility' | 'blur'; value: number; max: number; disabled?: boolean;
+  label: string; id: 'visibility' | 'blur' | 'parallaxIntensity'; value: number; max: number; disabled?: boolean;
   onPreview: (value: number | null) => void; onCommit: (value: number) => void;
 }) {
   const { colors } = useTheme();
@@ -229,7 +269,7 @@ function WallpaperAdjustment({ label, id, value, max, disabled = false, onPrevie
   const track = Math.max(1, width - thumb);
   const clamp = (next: number) => Math.max(0, Math.min(max, Math.round(next)));
   const atTouch = (event: GestureResponderEvent) => clamp((event.nativeEvent.locationX - thumb / 2) * max / track);
-  const valueText = id === 'visibility' ? `${value}%` : String(value);
+  const valueText = id === 'visibility' || id === 'parallaxIntensity' ? `${value}%` : String(value);
   return <View style={row.row}>
     <View style={row.rowLine}>
       <Text style={row.rowLabel}>{label}</Text>

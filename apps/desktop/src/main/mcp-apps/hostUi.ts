@@ -248,7 +248,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
           if (entry.host.appearance) {
             const fields: Record<string, string> = { uiFamily: 'uiFont', uiSize: 'uiFont', codeFamily: 'codeFont', codeSize: 'codeFont',
               wallpaperId: 'wallpaper', wallpaperOverlay: 'wallpaper', wallpaperMotion: 'wallpaper', wallpaperVisibility: 'wallpaper',
-              desktopVisibility: 'wallpaper', wallpaperBlur: 'wallpaper' };
+              desktopVisibility: 'wallpaper', wallpaperBlur: 'wallpaper', wallpaperParallaxIntensity: 'wallpaper' };
             if (Object.keys(args.patch).some(key => !entry.host.appearance!.fields.includes(fields[key]))) throw new Error('FIELD_NOT_DECLARED');
           }
           return result(await updateAppearanceFromSettings(args.patch, { ifRevision: args.ifRevision, assertCurrent }));

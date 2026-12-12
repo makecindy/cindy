@@ -286,7 +286,8 @@ describe('application wallpaper lifecycle', () => {
       fireEvent.click(screen.getByText('Reset'));
       await waitFor(() =>
         expect(setPatch).toHaveBeenLastCalledWith({ wallpaperId: 'none', wallpaperOverlay: 0.2,
-          wallpaperVisibility: null, desktopVisibility: null, wallpaperBlur: null, wallpaperMotion: 'static' }),
+          wallpaperVisibility: null, desktopVisibility: null, wallpaperBlur: null, wallpaperMotion: 'static',
+          wallpaperParallaxIntensity: null }),
       );
       expect(resetFields).not.toHaveBeenCalled();
       expect(root.dataset.wallpaperBlur).toBeUndefined();
@@ -588,7 +589,8 @@ describe('application wallpaper lifecycle', () => {
     fireEvent.click(screen.getByText('Reset'));
     await waitFor(() =>
       expect(setPatch).toHaveBeenLastCalledWith({ wallpaperId: 'none', wallpaperOverlay: 0.2,
-        wallpaperVisibility: null, desktopVisibility: null, wallpaperBlur: null, wallpaperMotion: 'static' }),
+        wallpaperVisibility: null, desktopVisibility: null, wallpaperBlur: null, wallpaperMotion: 'static',
+        wallpaperParallaxIntensity: null }),
     );
     expect(resetFields).not.toHaveBeenCalled();
     expect(screen.getByTestId('motion').textContent).toBe('static');

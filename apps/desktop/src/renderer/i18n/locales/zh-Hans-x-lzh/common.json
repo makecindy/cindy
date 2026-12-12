@@ -2690,7 +2690,10 @@
         "customFailed": "壁纸无法保存，请再试。",
         "downloading": "方取壁纸…",
         "downloadFailed": "壁纸资源未尽取下，暂用可用之背景",
-        "retryDownload": "再取"
+        "retryDownload": "再取",
+        "motionParallax": "视差",
+        "parallaxIntensityLabel": "移幅",
+        "parallaxIntensityHint": "调 2.5D 视差之移幅，零则静，百为常，至多倍之。"
       },
       "layout": {
         "label": "面板之陈",

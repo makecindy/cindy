@@ -82,6 +82,7 @@ export * from './workingStatus.js';
 export * from './runningTokenRateHistory.js';
 export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';
+export * from './parallaxWallpaper.js';
 
 export type { BotDmThreadSummary } from './botDmThread.js';
 

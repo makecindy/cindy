@@ -30,6 +30,26 @@ vi.mock('../../shared/wallpaper-video-manifest.json', () => ({
     'cindy-whisper': {
       delivery: 'cdn',
       image: { bytes: 3, sha256: m.hash },
+      parallax: {
+        width: 1600,
+        height: 900,
+        focus: 0.67,
+        focalLength: 1400,
+        baseZoom: 1.08,
+        camera: {
+          maxOffsetX: 32,
+          maxOffsetY: 18,
+          maxTiltDeg: 0.5,
+          dollyZ: 14,
+          breatheAmplitude: 0.1,
+          breathePeriodSec: 16,
+        },
+        bytes: 6,
+        layers: [
+          { sha256: m.hash, bytes: 3, z: 2800 },
+          { sha256: m.hash, bytes: 3, z: 900 },
+        ],
+      },
     },
   },
 }));
@@ -48,7 +68,12 @@ vi.mock('../custom-wallpaper-settings.js', () => ({
   readReferencedClientWallpaperUrls: () =>
     ['.mp4', '.webp'].map((ext) => `cindy-media://client-wallpaper/${m.hash}${ext}`),
 }));
-import { ensureWallpaperVideo, ensureWallpaperImage, __testing } from '../wallpaper-video';
+import {
+  ensureWallpaperVideo,
+  ensureWallpaperImage,
+  ensureWallpaperParallax,
+  __testing,
+} from '../wallpaper-video';
 import { resolveHashRef, readClientWallpaperFile } from '../cindy-media/blobStore.desktop';
 
 beforeEach(() => {
@@ -230,7 +255,25 @@ describe('official wallpaper downloads', () => {
     async (base) => {
       m.endpoint.mockReturnValue(base);
       expect(await ensureWallpaperImage('cindy-window')).toBeNull();
+      expect(await ensureWallpaperParallax('cindy-whisper')).toBeNull();
       expect(m.download).not.toHaveBeenCalled();
     },
   );
+  it('downloads and verifies CDN parallax layers once, writes scene.json, and reuses disk cache', async () => {
+    const progress = vi.fn();
+    const sceneUrl = await ensureWallpaperParallax('cindy-whisper', progress);
+    expect(sceneUrl).toMatch(/^cindy-media:\/\/client-wallpaper\/[0-9a-f]{64}\.json$/);
+    const storedScene = JSON.parse((await readClientWallpaperFile(sceneUrl!)).buffer.toString('utf8'));
+    expect(storedScene.layers).toHaveLength(2);
+    expect(storedScene.layers[0].file).toBe(url('.webp'));
+    expect(progress.mock.calls.some(([p]) => p.kind === 'parallax' && p.loaded === 6 && p.total === 6)).toBe(
+      true,
+    );
+    const downloadsBeforeCache = m.download.mock.calls.length;
+    expect(downloadsBeforeCache).toBeGreaterThan(0);
+
+    const secondUrl = await ensureWallpaperParallax('cindy-whisper');
+    expect(secondUrl).toBe(sceneUrl);
+    expect(m.download).toHaveBeenCalledTimes(downloadsBeforeCache);
+  });
 });

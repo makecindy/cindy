@@ -2776,7 +2776,10 @@
         "customFailed": "No se pudo guardar el fondo de pantalla. Inténtalo de nuevo.",
         "downloading": "Descargando fondo de pantalla…",
         "downloadFailed": "Algunos recursos del fondo de pantalla no están disponibles. Se usa el fondo disponible.",
-        "retryDownload": "Reintentar descarga"
+        "retryDownload": "Reintentar descarga",
+        "motionParallax": "Paralaje",
+        "parallaxIntensityLabel": "Amplitud de movimiento",
+        "parallaxIntensityHint": "Ajusta cuánto se desplazan las capas 2.5D. 0 % se detiene, 100 % es el valor predeterminado, hasta 200 %."
       },
       "layout": {
         "label": "Diseño de paneles",

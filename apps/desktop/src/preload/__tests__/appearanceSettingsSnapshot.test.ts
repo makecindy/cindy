@@ -87,7 +87,7 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
 
     if (kind === 'sidebar') {
       expect(Object.keys(bridge).sort()).toEqual([
-        'ensureWallpaperImage', 'ensureWallpaperVideo', 'getSync', 'loadPluginFont', 'onChanged',
+        'ensureWallpaperImage', 'ensureWallpaperParallax', 'ensureWallpaperVideo', 'getSync', 'loadPluginFont', 'onChanged',
         'onWallpaperDownloadProgress',
       ]);
       const claim = { dataOwnerId: 'owner-a', ownerGeneration: 7, canWriteOwnerScoped: true,
@@ -103,7 +103,7 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
       expect(exposed.maker.claimLegacyModelVisibilityOwner().canWriteOwnerScoped).toBe(false);
     } else {
       expect(Object.keys(bridge).sort()).toEqual([
-        'ensureWallpaperImage', 'ensureWallpaperVideo', 'get', 'getSync', 'importWallpaper', 'loadPluginFont',
+        'ensureWallpaperImage', 'ensureWallpaperParallax', 'ensureWallpaperVideo', 'get', 'getSync', 'importWallpaper', 'loadPluginFont',
         'onChanged', 'onWallpaperDownloadProgress', 'onWallpaperPlaylistChanged', 'removeWallpaper',
         'reset', 'resetFields', 'selectTheme', 'setPatch', 'wallpaperPlaylist',
       ]);

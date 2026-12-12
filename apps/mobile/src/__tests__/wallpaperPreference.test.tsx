@@ -101,6 +101,18 @@ it('restores adjusted visibility and blur without losing the media or motion pre
   expect([...storage.values()]).toEqual(['dynamic:cindy-neon']);
 });
 
+it('persists parallax motion mode and custom parallax intensity across restarts', async () => {
+  const first = mount();
+  await act(() => first.result.current.select('cindy-prism', 'parallax'));
+  await act(() => first.result.current.setAppearance({ parallaxIntensity: 165 }));
+  first.unmount();
+  const restored = mount();
+  await waitFor(() => expect(restored.result.current.selected).toBe('cindy-prism'));
+  expect(restored.result.current.motion).toBe('parallax');
+  expect(restored.result.current.dynamic).toBe(false);
+  expect(restored.result.current.appearance?.parallaxIntensity).toBe(165);
+});
+
 it.each([true, false])('retains the released slider value while storage is pending (success=%s)', async success => {
   const failed = vi.fn();
   const { result } = renderHook(() => {

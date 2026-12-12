@@ -2776,7 +2776,10 @@
         "customFailed": "Não foi possível guardar a imagem de fundo. Tente novamente.",
         "downloading": "A transferir imagem de fundo…",
         "downloadFailed": "Alguns recursos da imagem de fundo estão indisponíveis. A utilizar o fundo disponível.",
-        "retryDownload": "Repetir transferência"
+        "retryDownload": "Repetir transferência",
+        "motionParallax": "Paralaxe",
+        "parallaxIntensityLabel": "Amplitude de movimento",
+        "parallaxIntensityHint": "Ajusta o quanto as camadas 2.5D se deslocam. 0% fica parado, 100% é a predefinição, até 200%."
       },
       "layout": {
         "label": "Disposição dos painéis",
