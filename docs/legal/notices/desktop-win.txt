@@ -1082,7 +1082,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-pi coding agent (runtime-downloaded binary) 1.9.1
+pi coding agent (runtime-downloaded binary) 1.10.0
 License: MIT
 Source: https://github.com/earendil-works/pi
 ------------------------------------------------------------------------------
@@ -4824,7 +4824,7 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 ==============================================================================
-SECTION 2: npm packages (947 packages)
+SECTION 2: npm packages (948 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -5663,6 +5663,7 @@ SECTION 2: npm packages (947 packages)
 - shell-env@4.0.3 — MIT — https://github.com/sindresorhus/shell-env
 - shell-path@3.1.0 — MIT — https://github.com/sindresorhus/shell-path
 - sherpa-onnx-node@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
+- sherpa-onnx-win-arm64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - sherpa-onnx-win-x64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - shipstyles@1.0.0 — MIT — https://github.com/ealush/shipstyles
 - side-channel@1.1.1 — MIT — https://github.com/ljharb/side-channel
@@ -44079,5 +44080,6 @@ Packages without a standalone license file (license per package.json):
 - npm:remark-math@6.0.0 (MIT)
 - npm:saxes@5.0.1 (ISC)
 - npm:sherpa-onnx-node@1.13.8 (Apache-2.0)
+- npm:sherpa-onnx-win-arm64@1.13.8 (Apache-2.0)
 - npm:sherpa-onnx-win-x64@1.13.8 (Apache-2.0)
 - npm:strictdom@1.0.1 (MIT)

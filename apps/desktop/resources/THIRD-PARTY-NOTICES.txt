@@ -5098,7 +5098,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-pi coding agent (runtime-downloaded binary) 1.9.1
+pi coding agent (runtime-downloaded binary) 1.10.0
 License: MIT
 Source: https://github.com/earendil-works/pi
 ------------------------------------------------------------------------------
@@ -5476,7 +5476,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-SECTION 2: npm packages (975 packages)
+SECTION 2: npm packages (976 packages)
 ==============================================================================
 
 - @antfu/install-pkg@1.1.0 — MIT — https://github.com/antfu/install-pkg
@@ -6343,6 +6343,7 @@ SECTION 2: npm packages (975 packages)
 - sherpa-onnx-linux-arm64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - sherpa-onnx-linux-x64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - sherpa-onnx-node@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
+- sherpa-onnx-win-arm64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - sherpa-onnx-win-x64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - shipstyles@1.0.0 — MIT — https://github.com/ealush/shipstyles
 - side-channel@1.1.1 — MIT — https://github.com/ljharb/side-channel
@@ -44779,5 +44780,6 @@ Packages without a standalone license file (license per package.json):
 - npm:sherpa-onnx-linux-arm64@1.13.8 (Apache-2.0)
 - npm:sherpa-onnx-linux-x64@1.13.8 (Apache-2.0)
 - npm:sherpa-onnx-node@1.13.8 (Apache-2.0)
+- npm:sherpa-onnx-win-arm64@1.13.8 (Apache-2.0)
 - npm:sherpa-onnx-win-x64@1.13.8 (Apache-2.0)
 - npm:strictdom@1.0.1 (MIT)

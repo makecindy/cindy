@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/8b9d2b5e33f686df895acb49cfc3b5da99119b8f18577397eb40bba6a876ec68",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/ca28d87556514ee3064471f6c48f7f928eaa24c89819d7a4ef77c001fb95b130",
   "creationInfo": {
-    "created": "2026-12-11T22:37:00Z",
+    "created": "2026-12-12T06:34:58Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -4210,8 +4210,8 @@
     },
     {
       "name": "css-what",
-      "SPDXID": "SPDXRef-Package-cfb45ce258bc47bb",
-      "versionInfo": "6.2.2",
+      "SPDXID": "SPDXRef-Package-e3c1e27f2949f00f",
+      "versionInfo": "8.1.0",
       "downloadLocation": "https://github.com/fb55/css-what",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-2-Clause",
@@ -4221,7 +4221,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/css-what@6.2.2"
+          "referenceLocator": "pkg:npm/css-what@8.1.0"
         }
       ]
     },
@@ -11622,7 +11622,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-cfb45ce258bc47bb"
+      "relatedSpdxElement": "SPDXRef-Package-e3c1e27f2949f00f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
