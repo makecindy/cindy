@@ -650,12 +650,13 @@ function ensureAndroidPlatformToolsBinaries(key: string): void {
 }
 
 function stageAndroidPlatformTools(targetPlatform: string, targetArch: string): void {
-  const key = targetPlatformKey(targetPlatform, targetArch);
+  const requestedKey = targetPlatformKey(targetPlatform, targetArch);
+  const key = targetPlatform === 'win32' ? 'win32-x64' : requestedKey;
   const srcDir = path.join(__dirname, '..', 'android-platform-tools-bin', key);
   const destDir = path.join(__dirname, 'resources', 'tools', 'android-platform-tools', key);
 
   if (targetPlatform === 'win32') {
-    ensureAndroidPlatformToolsBinaries(key);
+    ensureAndroidPlatformToolsBinaries(requestedKey);
   }
 
   if (!fs.existsSync(srcDir)) {
