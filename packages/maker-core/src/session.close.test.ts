@@ -26,11 +26,11 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('Session close lifecycle', () => {
-  function liveTurn(hostContinuation = true, terminalGate?: Promise<void>) {
+  function liveTurn(hostContinuation = true, terminalGate?: Promise<void>, agentKind: 'pi' | 'acp' = 'pi') {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;
     const handle = {
-      id: 'pi-runtime', agentKind: 'pi', model: 'm',
+      id: 'test-runtime', agentKind, model: 'm',
       send: vi.fn(async () => { running = true; }),
       events: () => terminalGate ? (async function* () {
         for await (const event of queue) {
@@ -43,7 +43,7 @@ describe('Session close lifecycle', () => {
       abort: vi.fn(async () => { running = false; }),
       setInteractionResolver() {},
     } as unknown as AgentSessionHandle;
-    const session = new Session({ id: 'pi-task', agentKind: 'pi', workDir: '/repo',
+    const session = new Session({ id: 'test-task', agentKind, workDir: '/repo',
       handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
     const seen: AgentEvent[] = [];
     if (hostContinuation) session.setTurnLifecycleObserver({
@@ -57,6 +57,16 @@ describe('Session close lifecycle', () => {
     session.onEvent((event) => seen.push(event));
     return { session, handle, queue, seen, idle: () => { running = false; } };
   }
+
+  it('retains ACP plan ownership on a host-generated terminal error', async () => {
+    const { session, queue, seen } = liveTurn(false, undefined, 'acp');
+    await session.send('work');
+    queue.push({ type: 'tool_use', data: { toolName: 'update_plan', toolUseId: 'plan:owned',
+      runtimeActivity: 'snapshot', input: { plan: [{ step: 'Check', status: 'pending' }] } } });
+    await vi.waitFor(() => expect(seen.some(event => event.type === 'tool_use')).toBe(true));
+    await session.close();
+    expect(seen.find(event => event.type === 'error')?.data).toMatchObject({ isTerminal: true, acpPlanTurnId: 'owned' });
+  });
 
   it('recycles unclaimed silent-stop terminals instead of inventing a Host owner', async () => {
     const { session, handle, queue, seen, idle } = liveTurn(false);

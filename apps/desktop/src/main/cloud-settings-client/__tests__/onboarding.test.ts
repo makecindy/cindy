@@ -190,7 +190,7 @@ describe('native cloud instance onboarding', () => {
     for (const value of [{ instanceId: 'other' }, { image: 'other' }, { membershipId: 'other' }])
       await expect(handlers.instanceClaim(f.caller, value)).rejects.toThrow('INVALID_PARAMS');
     await expect(
-      handlers.instanceInitialize(f.caller, {
+      handlers.instanceRead(f.caller, {
         deviceId: f.target.deviceId,
         org: 'other',
         url: 'https://evil.example',

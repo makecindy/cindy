@@ -12,9 +12,8 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGen
 import { useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
-import { plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/NewMakerDraftRoute';
-import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
 import type { MarketSkill } from './hooks/useMarketList';
 import {
   buildPreviewTree,
@@ -38,7 +37,7 @@ import { MarketLocalSkills } from './components/MarketLocalSkills';
 import { ManageMenu, type MarketCardManageAction } from './components/MarketCard';
 import { ScanResultDialog } from './ScanResultDialog';
 import type { ScanResultPayload } from './PublishDialog';
-import { useSkillhubBrowseApi } from './SkillhubTargetContext';
+import { useSkillhubBrowseApi, useSkillhubTarget } from './SkillhubTargetContext';
 
 interface SkillhubMarketDetailViewProps {
   skill: MarketSkill | null;
@@ -66,6 +65,7 @@ export function SkillhubMarketDetailView({
 }: SkillhubMarketDetailViewProps) {
   const { t } = useTranslation();
   const api = useSkillhubBrowseApi();
+  const skillhubTarget = useSkillhubTarget();
   const navigate = useNavigate();
   const metaResize = useMetaColumnResize();
   const { dataOwnerId } = useAuth();
@@ -229,13 +229,17 @@ export function SkillhubMarketDetailView({
                       disabled={!learnSkillEnabled}
                       title={learnSkillEnabled ? undefined : t('learn.hub.disabledHint')}
                       onClick={() => {
-                        saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
+                        const target = resolveContextualDialogueTarget({
+                          deviceId: skillhubTarget?.deviceId ?? null,
+                          deviceName: skillhubTarget?.name ?? null,
+                        });
+                        clearComposerVoiceDictation(target.draftKey);
+                        saveComposerDraft(target.draftKey, {
                           text: plainTextToTiptapDoc(`/learn hub:${skill.catalogScope ?? 'market'}:${skill.name} `),
                           attachments: [],
                         });
-                        resetDraftWorkspaceTargets();
                         onClose();
-                        navigate('/cc-agent/new');
+                        navigate('/cc-agent/new', { state: target.routeState });
                       }}
                       className="gap-1.5 px-3.5"
                     >

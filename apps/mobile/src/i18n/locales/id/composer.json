@@ -127,5 +127,25 @@
     "noMatches": "Tidak ada tujuan yang cocok",
     "clearSearch": "Hapus pencarian",
     "loadingDevices": "Memuat daftar komputer…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Lepas untuk kirim",
+    "releaseToCancel": "Lepas untuk batal",
+    "releaseToEdit": "Lepas untuk ubah",
+    "secondsLeft": "Sisa {{seconds}} dtk",
+    "tapToSend": "Ketuk “Kirim” setelah selesai",
+    "tapLimitReached": "Sudah {{seconds}} dtk. Ketuk “Kirim”",
+    "cancel": "Batal",
+    "edit": "Ubah",
+    "send": "Kirim",
+    "listening": "Mendengarkan",
+    "preparing": "Menyiapkan pengenalan suara…",
+    "accessibilityAction": "Tahan untuk bicara",
+    "notice": {
+      "notHeard": "Kurang jelas. Coba lagi",
+      "micDenied": "Izinkan akses mikrofon dulu",
+      "unsupported": "Pengenalan suara di perangkat tidak tersedia di sini",
+      "failed": "Tidak bisa mulai mendengarkan. Tahan lagi"
+    }
   }
 }

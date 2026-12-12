@@ -178,6 +178,15 @@ describe('execution devices', () => {
     } finally { workers.stop(); }
   });
 
+  it('refuses a legacy catalog that ignores a requested shared model source', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:models' ? ok({ codex: [] }) : undefined });
+    try {
+      await expect(workers.readModels('mac-mini', { agentDeviceId: 'share:original' })).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    } finally { workers.stop(); }
+  });
+
   it('only offers other online desktops that allow remote control', () => {
     expect(isExecutionDeviceCandidate(device({}))).toBe(true);
     expect(isExecutionDeviceCandidate(device({ online: false }))).toBe(false);
@@ -622,6 +631,29 @@ describe('wrapTeamDeps', () => {
     } finally { second.workers.stop(); }
   });
 
+  it.each(['maker:abort-session', 'maker:orca:remote-worker:release'] as const)(
+    'stops a rollback release once the operation lease is lost while waiting on %s', async waitingOn => {
+      let revoked = false;
+      const check = () => { if (revoked) throw new Error('rollback lease revoked'); };
+      store.getRemoteWorkerByProxySession.mockResolvedValueOnce(restoredRow as never);
+      store.getWorkerRemoteReleaseState.mockResolvedValueOnce({ remoteStopConfirmedAt: null, remoteReleasedAt: null,
+        removeAfterRelease: true } as never);
+      const { workers, remoteInvoke } = setup({ handle: (_device, channel) => {
+        if (channel === waitingOn) revoked = true;
+        return undefined;
+      } });
+      try {
+        await expect(workers.rollbackCreatedWorker('proxy-1', check)).rejects.toThrow('rollback lease revoked');
+        const channels = remoteInvoke.mock.calls.map(([, channel]) => channel);
+        expect(channels).toEqual(waitingOn === 'maker:abort-session'
+          ? ['maker:abort-session'] : ['maker:abort-session', 'maker:orca:remote-worker:release']);
+        expect(store.markWorkerRemoteStopConfirmed).toHaveBeenCalledTimes(waitingOn === 'maker:abort-session' ? 0 : 1);
+        expect(store.markWorkerRemoteReleased).not.toHaveBeenCalled();
+        expect(store.removeWorker).toHaveBeenCalledOnce();
+      } finally { workers.stop(); }
+    },
+  );
+
   async function trackedWorker(setupOpts?: Parameters<typeof setup>[0]) {
     const ctx = setup(setupOpts);
     await ctx.workers.recordRemoteWorker({
@@ -717,6 +749,21 @@ describe('wrapTeamDeps', () => {
     return { ...ctx, service, deps, getWorker: () => worker };
   }
 
+  it.each([
+    ['sendToWorker', 'w-1'], ['sendToWorker', 'proxy-1'],
+    ['interruptWorker', 'w-1'], ['interruptWorker', 'proxy-1'],
+  ] as const)('reports the resolved proxy identity for %s by %s', async (operation, targetSessionId) => {
+    const h = await trackedTeam();
+    try {
+      await expect(h.service[operation]({ callerLeadSessionId: 'lead-1', targetSessionId, message: 'work' }))
+        .resolves.toMatchObject({ ok: true, workerId: 'w-1', workerSessionId: 'proxy-1' });
+      const enqueues = h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue');
+      expect(enqueues).toEqual([['mac-mini', 'maker:input:enqueue', ['remote-1', expect.anything()]]]);
+    } finally {
+      h.workers.stop();
+    }
+  });
+
   it('returns an accepted first task without inferring its Agent from the session', async () => {
     const h = await trackedTeam({ handle: (_device, channel, args) => {
       if (channel === 'maker:input:enqueue') return fail('INVOKE_TIMEOUT', 'lost ACK');
@@ -771,12 +818,33 @@ describe('wrapTeamDeps', () => {
     },
   );
 
+  it.each([false, true])('keeps the Worker and adds an update hint only for an older executor (reasons=%s)', async reasons => {
+    const generic = '供应电脑尚未确认此 Worker 已停止，Worker 已保留。';
+    const h = await trackedTeam({ handle: (_device, channel) => {
+      if (channel === 'maker:orca:remote-worker:archive') return fail('IPC_ERROR', `[UNSUPPORTED_CAPABILITY] ${generic}`);
+      if (channel === 'maker:orca:remote-worker:caps') return ok({ version: 1, workerBridge: true, ...(reasons ? { archiveReasons: true } : {}) });
+      return undefined;
+    } });
+    try {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+      const result = await h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+      expect(result).toEqual({
+        ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+        message: reasons ? generic : `${generic} 若 Worker 所在电脑上的 Cindy 不是最新版本，请先更新它后重试归档。`,
+      });
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      h.workers.stop();
+    }
+  });
+
   it.each(['done', 'error'] as const)('archives a %s Worker only after the execution host confirms its stop', async status => {
     let confirmed = false;
     const h = await trackedTeam({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:archive'
         ? confirmed ? ok({ runtimeClosed: true }) : fail('IPC_ERROR', '[UNSUPPORTED_CAPABILITY] No stop receipt')
-        : undefined });
+        : channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, workerBridge: true, archiveReasons: true }) : undefined });
     try {
       await h.deps.updateWorkerStatus('w-1', status);
       store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
@@ -838,7 +906,9 @@ describe('wrapTeamDeps', () => {
       await expect(action === 'idle'
         ? h.service.idleWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' })
         : h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1', onlyIfIdle: true }))
-        .resolves.toMatchObject({ ok: true });
+        .resolves.toEqual(action === 'idle'
+          ? { ok: true, workerId: 'w-1', remoteRuntimeRetained: true }
+          : expect.objectContaining({ ok: true }));
       expect(h.getWorker().status).toBe(action === 'idle' ? 'idle' : 'done');
       expect(h.remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:abort-session')).toBe(action === 'idle');
       if (action === 'release') {

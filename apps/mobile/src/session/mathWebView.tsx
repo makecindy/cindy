@@ -7,6 +7,7 @@ import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetr
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { radius } from '@/theme/tokens';
+import { isWallpaperActive, useWallpaper } from '@/theme/wallpaper';
 
 const MATH_WEBVIEW_MIN_HEIGHT = 44;
 const MATH_WEBVIEW_MAX_HEIGHT = 320;
@@ -36,11 +37,18 @@ export function MathFormulaWebView({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const wallpaperActive = isWallpaperActive(wallpaper, paperAppearance);
+  const mathBackground = wallpaperActive ? 'transparent' : colors.surface;
   const readingMultiplier = useReadingMultiplier();
   const runtime = useContext(RichContentContext);
   const [width, setWidth] = useState(0);
+  const [recoveryCount, setRecoveryCount] = useState(0);
   const heightCacheKey = JSON.stringify([source, width, readingMultiplier]);
-  const cacheKey = JSON.stringify(['math', heightCacheKey, colors.surface, colors.textPrimary, colors.textSecondary]);
+  const cacheKey = JSON.stringify(['math', heightCacheKey, mathBackground, colors.textPrimary, colors.textSecondary]);
+  useEffect(() => {
+    setRecoveryCount(0);
+  }, [cacheKey]);
   const cachedMarkup = useMemo(() => active ? runtime?.get(cacheKey) : undefined, [runtime, cacheKey, active]);
   const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), cacheKey);
   const renderIdentityRef = useRef({ active, cacheKey });
@@ -73,12 +81,12 @@ export function MathFormulaWebView({
     () =>
       mountWebView
         ? buildMathWebViewHtml(source, {
-            background: colors.surface,
+            background: mathBackground,
             textPrimary: colors.textPrimary,
             textSecondary: colors.textSecondary,
           }, cachedMarkup, !!runtime, readingMultiplier)
         : '',
-    [mountWebView, cachedMarkup, colors.surface, colors.textPrimary, colors.textSecondary, source, runtime, readingMultiplier],
+    [mountWebView, cachedMarkup, mathBackground, colors.textPrimary, colors.textSecondary, source, runtime, readingMultiplier],
   );
   const onMessage = useCallback((event: WebViewMessageEvent) => {
     if (!active || renderGenerationRef.current !== renderGeneration) return;
@@ -116,14 +124,17 @@ export function MathFormulaWebView({
     }
   }, [active, renderGeneration, heightCacheKey, cacheKey, runtime]);
   return (
-    <View style={[styles.container, { height }]} testID={testID}
+    <View style={[styles.container, wallpaperActive && styles.containerTransparent, { height }]} testID={testID}
       onLayout={runtime ? (event) => setWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>
       {mountWebView ? <WebView
-        key={cacheKey}
+        key={`${cacheKey}:${recoveryCount}`}
         automaticallyAdjustContentInsets={false}
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={onMessage}
+        onRenderProcessGone={() => {
+          setRecoveryCount((value) => (value < 1 ? value + 1 : value));
+        }}
         originWhitelist={['*']}
         scrollEnabled
         setSupportMultipleWindows={false}
@@ -144,6 +155,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderRadius: radius.container,
     overflow: 'hidden',
     width: '100%',
+  },
+  containerTransparent: {
+    backgroundColor: 'transparent',
   },
   webView: {
     backgroundColor: 'transparent',

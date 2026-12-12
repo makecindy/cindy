@@ -274,32 +274,35 @@ pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
     Some((host.to_owned(), port))
 }
 
-struct Lookup(Arc<Mutex<Option<Option<SocketAddr>>>>);
+struct Lookup(Arc<Mutex<Option<Vec<SocketAddr>>>>);
 impl Lookup {
     fn start(host: &str, port: u16, allow_ipv6: bool) -> Self {
         let slot = Arc::new(Mutex::new(None));
         if let Ok(ip) = host.parse::<IpAddr>() {
             let addr = SocketAddr::new(ip, port);
             let accepted = addr.is_ipv4() || allow_ipv6;
-            *slot.lock().expect("fresh lock") = Some(accepted.then_some(addr));
+            *slot.lock().expect("fresh lock") = Some(if accepted { vec![addr] } else { Vec::new() });
             return Self(slot);
         }
         let (writer, host) = (slot.clone(), host.to_owned());
         let spawned = thread::Builder::new().name("agent-net-dns".into()).spawn(move || {
-            let found = (host.as_str(), port).to_socket_addrs().ok().and_then(|all| {
-                let mut first_v6 = None;
+            let found = (host.as_str(), port).to_socket_addrs().ok().map(|all| {
+                let (mut v4, mut v6) = (Vec::new(), Vec::new());
                 for addr in all {
-                    if addr.is_ipv4() { return Some(addr); }
-                    if allow_ipv6 && first_v6.is_none() { first_v6 = Some(addr); }
+                    if addr.is_ipv4() {
+                        if !v4.contains(&addr) { v4.push(addr); }
+                    } else if allow_ipv6 && !v6.contains(&addr) {
+                        v6.push(addr);
+                    }
                 }
-                first_v6
-            });
+                if !v4.is_empty() { v4 } else { v6 }
+            }).unwrap_or_default();
             if let Ok(mut slot) = writer.lock() { *slot = Some(found); }
         });
-        if spawned.is_err() { *slot.lock().expect("fresh lock") = Some(None); }
+        if spawned.is_err() { *slot.lock().expect("fresh lock") = Some(Vec::new()); }
         Self(slot)
     }
-    fn take(&self) -> Option<Option<SocketAddr>> { self.0.lock().map(|mut slot| slot.take()).unwrap_or(Some(None)) }
+    fn take(&self) -> Option<Vec<SocketAddr>> { self.0.lock().map(|mut slot| slot.take()).unwrap_or_else(|_| Some(Vec::new())) }
 }
 
 const MAGIC_COOKIE: u32 = 0x2112_a442;
@@ -370,7 +373,7 @@ impl Stun {
                 match server.lookup.as_ref().map(Lookup::take) {
                     None => { server.lookup = Some(Lookup::start(&server.host, server.port, has_v6)); continue; },
                     Some(None) => continue,
-                    Some(Some(found)) => { server.lookup = None; server.address = found; if found.is_none() { server.finished = true; continue; } },
+                    Some(Some(found)) => { server.lookup = None; server.address = found.first().copied(); if server.address.is_none() { server.finished = true; continue; } },
                 }
             }
             if now < server.retry_at { continue; }
@@ -478,7 +481,9 @@ const RESOLVE_RETRY_FIRST_US: u64 = 2_000_000;
 const RESOLVE_RETRY_MAX_US: u64 = 60_000_000;
 const RESOLVE_WHEN_DOWN_US: u64 = 30_000_000;
 const PROBE_RETRY_US: u64 = 1_000_000;
+const PROBE_RETRY_MAX_US: u64 = 2_500_000;
 const PROBE_TIMEOUT_US: u64 = 2_500_000;
+const PROBE_TIMEOUT_MAX_US: u64 = 6_000_000;
 const PROBE_FRESH_US: u64 = 3_000_000;
 const DATA_SILENCE_US: u64 = 4_000_000;
 const DATA_SILENCE_MIN_RESENDS: u32 = 3;
@@ -488,9 +493,24 @@ const STALL_COUNT: usize = 2;
 const RETRANSMIT_SAMPLE_US: u64 = 1_000_000;
 const RETRANSMIT_WINDOW_US: u64 = 5_000_000;
 const RETRANSMIT_MIN_SEGMENTS: u64 = 6;
+const HEALTHY_PEER_MIN_ACK_BYTES: u64 = 1_200;
+const HIGH_RTT_US: u64 = 500_000;
+const MIN_HEALTHY_PROGRESS_WINDOWS: u32 = 3;
 const LEGACY_COOLDOWNS_US: [u64; 3] = [30_000_000, 300_000_000, 1_800_000_000];
-const PROBE_COOLDOWNS_US: [u64; 4] = [15_000_000, 30_000_000, 60_000_000, 120_000_000];
+const PROBE_COOLDOWNS_US: [u64; 5] = [15_000_000, 30_000_000, 60_000_000, 120_000_000, 300_000_000];
 const MAX_PENDING_REGISTRATIONS: usize = 16;
+
+fn select_relay_server(current: Option<SocketAddr>, candidates: &[SocketAddr], prefer_alternate: bool) -> Option<SocketAddr> {
+    let first = *candidates.first()?;
+    let Some(cur) = current else { return Some(first); };
+    if !candidates.contains(&cur) { return Some(first); }
+    if !prefer_alternate { return Some(cur); }
+    let mut ordered: Vec<SocketAddr> = candidates.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let idx = ordered.iter().position(|addr| *addr == cur).unwrap_or(0);
+    Some(ordered[(idx + 1) % ordered.len()])
+}
 
 pub(crate) fn peer_hash(device_id: &str) -> [u8; HASH_BYTES] {
     let mut context = digest::Context::new(&digest::SHA256);
@@ -589,8 +609,22 @@ struct PeerRelayTrack {
     relay_acked: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RttSample {
+    us: u64,
+    acked_at: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ProbeTiming {
+    started_at: u64,
+    retry_us: u64,
+    timeout_us: u64,
+}
+
 struct SendWindowSample {
     at: u64,
+    received: u64,
     retransmitted: u64,
     sent: u64,
     acked: u64,
@@ -603,19 +637,20 @@ pub(crate) struct RelayUdp {
     port: u16,
     lookup: Option<Lookup>,
     server: Option<SocketAddr>,
+    prefer_alternate_server: bool,
     credentials: Option<Credentials>,
     counter: u64,
     up_counter: u64,
     probe_counter: u64,
     cookie: Option<[u8; COOKIE_BYTES]>,
-    pending: BTreeMap<u64, (u64, Option<[u8; COOKIE_BYTES]>)>,
-    pending_probes: BTreeMap<u64, u64>,
+    pending: BTreeMap<u64, (u64, Option<[u8; COOKIE_BYTES]>, Option<RttSample>)>,
+    pending_probes: BTreeMap<u64, (u64, Option<RttSample>)>,
     acked_at: Option<u64>,
-    rtt_us: Option<u64>,
+    rtt_sample: Option<RttSample>,
     proven_address: bool,
     probe_verified: bool,
     probe_acked_at: Option<u64>,
-    probe_started_at: Option<u64>,
+    probe_timing: Option<ProbeTiming>,
     probe_last_sent_at: Option<u64>,
     unacked_since: Option<u64>,
     registered_at: Option<u64>,
@@ -624,6 +659,11 @@ pub(crate) struct RelayUdp {
     silent_resends: u32,
     silent_last_send: Option<u64>,
     stalls: Vec<u64>,
+    stalled_peers: BTreeMap<String, u64>,
+    received_udp_datagrams: u64,
+    healthy_since: Option<u64>,
+    last_healthy_progress_at: Option<u64>,
+    healthy_progress_windows: u32,
     peer_tracks: BTreeMap<u32, PeerRelayTrack>,
     total_relay_retrans: u64,
     total_relay_sent: u64,
@@ -644,16 +684,29 @@ pub(crate) struct RelayUdp {
 impl RelayUdp {
     pub(crate) fn new(server_name: &str) -> Option<Self> {
         let (host, port) = split_host_port(server_name)?;
-        Some(Self { server_name: server_name.to_owned(), host, port, lookup: None, server: None, credentials: None, counter: 0, up_counter: 0,
-            probe_counter: 0, cookie: None, pending: BTreeMap::new(), pending_probes: BTreeMap::new(), acked_at: None, rtt_us: None, proven_address: false,
-            probe_verified: false, probe_acked_at: None, probe_started_at: None, probe_last_sent_at: None, unacked_since: None, registered_at: None,
-            sent_at: None, silent_since: None, silent_resends: 0, silent_last_send: None, stalls: Vec::new(), peer_tracks: BTreeMap::new(),
-            total_relay_retrans: 0, total_relay_sent: 0, total_relay_acked: 0, send_samples: Vec::new(), last_sample_at: None,
-            last_healthy_peer_at: None, unacked_streak_at: None, suspended_until: None, suspended_for_us: 0, suspension_reason: "", suspensions: 0,
-            resolved_at: None, next_resolve_at: 0, resolve_retry_us: RESOLVE_RETRY_FIRST_US })
+        Some(Self { server_name: server_name.to_owned(), host, port, lookup: None, server: None, prefer_alternate_server: false, credentials: None,
+            counter: 0, up_counter: 0, probe_counter: 0, cookie: None, pending: BTreeMap::new(), pending_probes: BTreeMap::new(), acked_at: None,
+            rtt_sample: None, proven_address: false, probe_verified: false, probe_acked_at: None, probe_timing: None, probe_last_sent_at: None,
+            unacked_since: None, registered_at: None, sent_at: None, silent_since: None, silent_resends: 0, silent_last_send: None,
+            stalls: Vec::new(), stalled_peers: BTreeMap::new(), received_udp_datagrams: 0, healthy_since: None, last_healthy_progress_at: None,
+            healthy_progress_windows: 0, peer_tracks: BTreeMap::new(), total_relay_retrans: 0, total_relay_sent: 0, total_relay_acked: 0,
+            send_samples: Vec::new(), last_sample_at: None, last_healthy_peer_at: None, unacked_streak_at: None, suspended_until: None,
+            suspended_for_us: 0, suspension_reason: "", suspensions: 0, resolved_at: None, next_resolve_at: 0, resolve_retry_us: RESOLVE_RETRY_FIRST_US })
     }
 
     fn probe_supported(&self) -> bool { self.credentials.as_ref().is_some_and(|c| c.probe) }
+
+    fn recent_rtt_us(&self, now: u64) -> Option<u64> {
+        self.rtt_sample.filter(|sample| now.saturating_sub(sample.acked_at) < ACK_FRESH_US).map(|sample| sample.us)
+    }
+
+    fn record_rtt(&mut self, sent_at: u64, sample_at_send: Option<RttSample>, now: u64) {
+        let us = now.saturating_sub(sent_at);
+        if let Some(current) = self.rtt_sample && sample_at_send != Some(current) && us > current.us {
+            return;
+        }
+        self.rtt_sample = Some(RttSample { us, acked_at: now });
+    }
 
     pub(crate) fn set_server(&mut self, server_name: &str) -> bool {
         if self.server_name == server_name { return true; }
@@ -662,6 +715,7 @@ impl RelayUdp {
         self.host = host;
         self.port = port;
         self.lookup = None;
+        self.prefer_alternate_server = false;
         self.resolved_at = None;
         self.next_resolve_at = 0;
         self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
@@ -688,18 +742,25 @@ impl RelayUdp {
         self.suspended_for_us = 0;
         self.suspension_reason = "";
         self.suspensions = 0;
+        self.prefer_alternate_server = false;
         self.silent_since = None;
         self.silent_resends = 0;
         self.silent_last_send = None;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.last_healthy_peer_at = None;
         self.reset_send_window();
         self.proven_address = false;
         self.probe_verified = false;
         self.probe_acked_at = None;
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.probe_last_sent_at = None;
         self.pending_probes.clear();
+        self.pending.clear();
+        self.acked_at = None;
+        self.rtt_sample = None;
+        self.unacked_since = None;
+        self.registered_at = None;
         self.cookie = None;
         self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
         self.next_resolve_at = now;
@@ -709,20 +770,26 @@ impl RelayUdp {
     pub(crate) fn note_inbound(&mut self, via_udp: bool) {
         self.silent_since = None;
         self.silent_resends = 0;
-        if via_udp && !self.probe_supported() { self.suspensions = 0; }
+        if via_udp { self.received_udp_datagrams = self.received_udp_datagrams.saturating_add(1); }
     }
 
     pub(crate) fn sample_due(&self, now: u64) -> bool {
         self.up(now) && self.last_sample_at.is_none_or(|at| now.saturating_sub(at) >= RETRANSMIT_SAMPLE_US)
     }
 
-    pub(crate) fn note_stall(&mut self, now: u64, socket: &Udp) {
+    pub(crate) fn note_stall(&mut self, now: u64, socket: &Udp, peer: Option<&str>) {
         if !self.up(now) { return; }
+        self.clear_healthy_progress();
         self.stalls.retain(|at| now.saturating_sub(*at) < STALL_WINDOW_US);
+        self.stalled_peers.retain(|_, at| now.saturating_sub(*at) < STALL_WINDOW_US);
         self.stalls.push(now);
-        if self.stalls.len() >= STALL_COUNT {
+        if let Some(id) = peer.filter(|id| !id.is_empty()) {
+            self.stalled_peers.insert(id.to_owned(), now);
+        }
+        let multi_peer = self.stalled_peers.len() >= 2;
+        if self.stalls.len() >= STALL_COUNT || multi_peer {
             self.stalls.clear();
-            self.report_anomaly("request-timeouts", now, socket);
+            self.report_anomaly("request-timeouts", now, socket, multi_peer);
         }
     }
 
@@ -760,10 +827,12 @@ impl RelayUdp {
         }
         self.peer_tracks.retain(|id, _| active_ids.contains_key(id));
         if self.send_samples.last().is_some_and(|last| now.saturating_sub(last.at) >= RETRANSMIT_WINDOW_US) {
-            self.reset_send_window();
+            self.send_samples.clear();
+            self.unacked_streak_at = None;
         }
         self.send_samples.push(SendWindowSample {
-            at: now, retransmitted: self.total_relay_retrans, sent: self.total_relay_sent, acked: self.total_relay_acked, peers,
+            at: now, received: self.received_udp_datagrams, retransmitted: self.total_relay_retrans,
+            sent: self.total_relay_sent, acked: self.total_relay_acked, peers,
         });
         while self.send_samples.len() > 1 && now.saturating_sub(self.send_samples[1].at) >= RETRANSMIT_WINDOW_US {
             self.send_samples.remove(0);
@@ -774,36 +843,75 @@ impl RelayUdp {
         let sent = self.total_relay_sent.saturating_sub(first.sent);
         let acked = self.total_relay_acked.saturating_sub(first.acked);
         let last = self.send_samples.last().expect("pushed above");
-        let healthy_peer = last.peers.iter().any(|(id, &(r, s, a))| {
-            first.peers.get(id).is_some_and(|&(pr, ps, pa)| {
-                let da = a.saturating_sub(pa);
-                if da == 0 { return false; }
-                let dr = r.saturating_sub(pr);
-                let ds = s.saturating_sub(ps);
-                !(dr >= RETRANSMIT_MIN_SEGMENTS && dr.saturating_mul(4) >= ds.max(1))
-            })
-        });
-        if healthy_peer { self.last_healthy_peer_at = Some(now); }
-        let another_peer_healthy = last.peers.len() >= 2 && healthy_peer;
+        let mut healthy_peers = 0usize;
+        let mut degraded_peers = 0usize;
+        for (id, &(r, s, a)) in &last.peers {
+            let Some(&(pr, ps, pa)) = first.peers.get(id) else { continue; };
+            let da = a.saturating_sub(pa);
+            let dr = r.saturating_sub(pr);
+            let ds = s.saturating_sub(ps);
+            let peer_degraded = (dr >= RETRANSMIT_MIN_SEGMENTS && dr.saturating_mul(4) >= ds.max(1))
+                || (ds >= RETRANSMIT_MIN_SEGMENTS && da == 0);
+            if peer_degraded {
+                degraded_peers += 1;
+            } else if da >= HEALTHY_PEER_MIN_ACK_BYTES {
+                healthy_peers += 1;
+            }
+        }
+        let another_peer_healthy = last.peers.len() >= 2 && healthy_peers > 0 && degraded_peers <= 1;
+        if another_peer_healthy {
+            self.last_healthy_peer_at = Some(now);
+        } else if degraded_peers >= 2 {
+            self.last_healthy_peer_at = None;
+        }
         let high_retransmit = retrans >= RETRANSMIT_MIN_SEGMENTS && retrans.saturating_mul(4) >= sent.max(1);
         if high_retransmit && !another_peer_healthy {
-            if acked == 0 {
+            self.clear_healthy_progress();
+            let high_rtt = self.recent_rtt_us(now).unwrap_or(0) >= HIGH_RTT_US;
+            if acked == 0 && !high_rtt {
                 self.reset_send_window();
-                self.report_anomaly("unacked-sends", now, socket);
+                self.report_anomaly("unacked-sends", now, socket, degraded_peers >= 2);
             } else if self.unacked_streak_at.is_none() {
                 self.unacked_streak_at = Some(now);
             } else if self.unacked_streak_at.is_some_and(|at| now.saturating_sub(at) >= RETRANSMIT_WINDOW_US) {
                 self.reset_send_window();
-                self.report_anomaly("unacked-sends", now, socket);
+                self.report_anomaly("unacked-sends", now, socket, degraded_peers >= 2);
             }
-        } else {
-            self.unacked_streak_at = None;
+            return;
+        }
+        self.unacked_streak_at = None;
+        if self.suspensions == 0 { return; }
+        if sent > 0 && acked == 0 {
+            self.clear_healthy_progress();
+            return;
+        }
+        let bidirectional_progress = self.sent_at.is_some_and(|at| at > first.at)
+            && self.received_udp_datagrams > first.received
+            && acked > 0;
+        if !bidirectional_progress { return; }
+        if let Some(last_progress) = self.last_healthy_progress_at {
+            if now.saturating_sub(last_progress) < RETRANSMIT_WINDOW_US
+                || self.sent_at.is_none_or(|at| at < last_progress.saturating_add(RETRANSMIT_WINDOW_US))
+            {
+                return;
+            }
+        }
+        let since = *self.healthy_since.get_or_insert(now);
+        self.last_healthy_progress_at = Some(now);
+        self.healthy_progress_windows = self.healthy_progress_windows.saturating_add(1);
+        if self.healthy_progress_windows >= MIN_HEALTHY_PROGRESS_WINDOWS && now.saturating_sub(since) >= STALL_WINDOW_US {
+            self.suspensions = 0;
+            self.prefer_alternate_server = false;
+            self.clear_healthy_progress();
         }
     }
 
-    fn report_anomaly(&mut self, reason: &'static str, now: u64, socket: &Udp) {
+    fn report_anomaly(&mut self, reason: &'static str, now: u64, socket: &Udp, multi_peer: bool) {
         if !self.probe_supported() {
-            if reason == "request-timeouts" && self.last_healthy_peer_at.is_some_and(|at| now.saturating_sub(at) <= RETRANSMIT_WINDOW_US) {
+            if reason == "request-timeouts"
+                && !multi_peer
+                && self.last_healthy_peer_at.is_some_and(|at| now.saturating_sub(at) <= RETRANSMIT_WINDOW_US)
+            {
                 self.stalls.clear();
                 return;
             }
@@ -813,16 +921,30 @@ impl RelayUdp {
         self.silent_since = None;
         self.silent_resends = 0;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.unacked_streak_at = None;
-        if self.probe_acked_at.is_none_or(|at| now.saturating_sub(at) >= PROBE_FRESH_US) && self.probe_started_at.is_none() {
+        if self.probe_acked_at.is_some_and(|at| now.saturating_sub(at) < PROBE_FRESH_US) {
+            self.reset_send_window();
+            return;
+        }
+        self.clear_healthy_progress();
+        if self.probe_timing.is_none() {
             self.start_probe(now, socket);
         }
+    }
+
+    fn clear_healthy_progress(&mut self) {
+        self.healthy_since = None;
+        self.last_healthy_progress_at = None;
+        self.healthy_progress_windows = 0;
     }
 
     fn reset_send_window(&mut self) {
         self.send_samples.clear();
         self.last_sample_at = None;
+        self.last_healthy_peer_at = None;
         self.unacked_streak_at = None;
+        self.clear_healthy_progress();
     }
 
     fn reset_registration(&mut self) {
@@ -830,19 +952,19 @@ impl RelayUdp {
         self.proven_address = false;
         self.probe_verified = false;
         self.probe_acked_at = None;
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.probe_last_sent_at = None;
         self.pending_probes.clear();
         self.pending.clear();
         self.acked_at = None;
-        self.rtt_us = None;
+        self.rtt_sample = None;
         self.unacked_since = None;
         self.registered_at = None;
         self.silent_since = None;
         self.silent_resends = 0;
         self.silent_last_send = None;
         self.stalls.clear();
-        self.last_healthy_peer_at = None;
+        self.stalled_peers.clear();
         self.reset_send_window();
     }
 
@@ -876,7 +998,7 @@ impl RelayUdp {
 
     pub(crate) fn route(&self, now: u64) -> Value {
         let up = self.up(now);
-        let mut route = json!({"via": if up { "udp" } else { "websocket" }, "rttMs": if up { self.rtt_us.map(|us| (us + 500) / 1000) } else { None }});
+        let mut route = json!({"via": if up { "udp" } else { "websocket" }, "rttMs": if up { self.recent_rtt_us(now).map(|us| (us + 500) / 1000) } else { None }});
         if self.suspended(now) {
             route["udpSuspension"] = json!({"reason": self.suspension_reason, "cooldownMs": self.suspended_for_us / 1000});
         }
@@ -912,17 +1034,18 @@ impl RelayUdp {
     }
 
     fn acknowledge(&mut self, now: u64, socket: &Udp, counter: u64, proven: bool, cookie: [u8; COOKIE_BYTES]) {
-        let Some(&(sent_at, sent_cookie)) = self.pending.get(&counter) else { return; };
+        let Some(&(sent_at, sent_cookie, sample_at_send)) = self.pending.get(&counter) else { return; };
         if now.saturating_sub(sent_at) >= UNACKED_DOWN_US { return; }
         let was_up = self.up(now);
         self.pending.retain(|pending, _| *pending > counter);
         self.acked_at = Some(now);
-        self.rtt_us = Some(now.saturating_sub(sent_at));
-        self.unacked_since = self.pending.values().map(|(at, _)| *at).min();
+        self.record_rtt(sent_at, sample_at_send, now);
+        self.unacked_since = self.pending.values().map(|(at, _, _)| *at).min();
         self.cookie = Some(cookie);
         self.proven_address = proven;
+        if !was_up && self.up(now) { self.reset_send_window(); }
         let suspended = self.suspended(now);
-        if self.probe_supported() && proven && !self.probe_verified && !suspended && self.probe_started_at.is_none() {
+        if self.probe_supported() && proven && !self.probe_verified && !suspended && self.probe_timing.is_none() {
             self.start_probe(now, socket);
             return;
         }
@@ -931,28 +1054,32 @@ impl RelayUdp {
     }
 
     fn acknowledge_probe(&mut self, now: u64, socket: &Udp, counter: u64) {
-        let Some(&sent_at) = self.pending_probes.get(&counter) else { return; };
-        if now.saturating_sub(sent_at) >= PROBE_TIMEOUT_US { return; }
+        let Some(timing) = self.probe_timing else { return; };
+        let Some(&(sent_at, sample_at_send)) = self.pending_probes.get(&counter) else { return; };
+        if now.saturating_sub(timing.started_at) >= timing.timeout_us { return; }
         let was_up = self.up(now);
         self.pending_probes.clear();
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.probe_acked_at = Some(now);
-        self.rtt_us = Some(now.saturating_sub(sent_at));
+        self.record_rtt(sent_at, sample_at_send, now);
         self.probe_verified = true;
         self.suspended_until = None;
         self.suspended_for_us = 0;
         self.suspension_reason = "";
-        self.suspensions = 0;
         self.silent_since = None;
         self.silent_resends = 0;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.reset_send_window();
         if !was_up && self.up(now) { self.register(now, socket); }
     }
 
     fn start_probe(&mut self, now: u64, socket: &Udp) {
         if self.server.is_none() || !self.probe_supported() { return; }
-        self.probe_started_at = Some(now);
+        let rtt = self.recent_rtt_us(now).unwrap_or(0);
+        let retry_us = rtt.saturating_add(rtt / 2).clamp(PROBE_RETRY_US, PROBE_RETRY_MAX_US);
+        let timeout_us = rtt.saturating_mul(3).saturating_add(retry_us).clamp(PROBE_TIMEOUT_US, PROBE_TIMEOUT_MAX_US);
+        self.probe_timing = Some(ProbeTiming { started_at: now, retry_us, timeout_us });
         self.send_probe(now, socket);
     }
 
@@ -961,7 +1088,7 @@ impl RelayUdp {
         self.probe_last_sent_at = Some(now);
         self.probe_counter += 1;
         let packet = encode_probe(credentials, self.probe_counter, PROBE_BYTES);
-        self.pending_probes.insert(self.probe_counter, now);
+        self.pending_probes.insert(self.probe_counter, (now, self.rtt_sample));
         if self.pending_probes.len() > MAX_PENDING_REGISTRATIONS && let Some(oldest) = self.pending_probes.keys().next().copied() {
             self.pending_probes.remove(&oldest);
         }
@@ -978,45 +1105,59 @@ impl RelayUdp {
         self.suspended_until = Some(now.saturating_add(cooldown));
         self.suspended_for_us = cooldown;
         self.suspension_reason = reason;
+        self.prefer_alternate_server = true;
         self.probe_verified = false;
-        self.probe_started_at = None;
+        self.probe_timing = None;
         self.pending_probes.clear();
         self.silent_since = None;
         self.silent_resends = 0;
         self.stalls.clear();
+        self.stalled_peers.clear();
         self.reset_send_window();
         self.register(now, socket);
     }
 
-    pub(crate) fn tick(&mut self, now: u64, socket: &Udp) {
-        if let Some(answer) = self.lookup.as_ref().and_then(Lookup::take) {
-            self.lookup = None;
-            match answer {
-                Some(address) => {
-                    self.resolved_at = Some(now);
-                    self.next_resolve_at = now + RESOLVE_REFRESH_US;
-                    self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
-                    if self.server != Some(address) { self.server = Some(address); self.reset_registration(); }
-                },
-                None => {
-                    self.next_resolve_at = now + self.resolve_retry_us;
-                    self.resolve_retry_us = (self.resolve_retry_us * 2).min(RESOLVE_RETRY_MAX_US);
-                },
-            }
+    fn apply_resolved_candidates(&mut self, now: u64, candidates: &[SocketAddr]) {
+        let unacked_down = self.unacked_since.is_some_and(|at| now.saturating_sub(at) >= UNACKED_DOWN_US);
+        let prefer_alt = self.prefer_alternate_server || unacked_down;
+        match select_relay_server(self.server, candidates, prefer_alt) {
+            Some(address) => {
+                self.resolved_at = Some(now);
+                self.next_resolve_at = now + RESOLVE_REFRESH_US;
+                self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
+                if self.server != Some(address) {
+                    self.server = Some(address);
+                    self.prefer_alternate_server = false;
+                    self.reset_registration();
+                } else if prefer_alt && candidates.len() <= 1 {
+                    self.prefer_alternate_server = false;
+                }
+            },
+            None => {
+                self.next_resolve_at = now + self.resolve_retry_us;
+                self.resolve_retry_us = (self.resolve_retry_us * 2).min(RESOLVE_RETRY_MAX_US);
+            },
         }
-        let down_too_long = self.server.is_some() && self.credentials.is_some() && !self.up(now)
+    }
+
+    pub(crate) fn tick(&mut self, now: u64, socket: &Udp) {
+        if let Some(candidates) = self.lookup.as_ref().and_then(Lookup::take) {
+            self.lookup = None;
+            self.apply_resolved_candidates(now, &candidates);
+        }
+        let down_too_long = self.server.is_some() && self.credentials.is_some() && !self.up(now) && !self.suspended(now)
             && self.resolved_at.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US)
             && self.unacked_since.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US);
         if self.lookup.is_none() && (now >= self.next_resolve_at || (down_too_long && self.resolve_retry_us == RESOLVE_RETRY_FIRST_US)) {
             self.lookup = Some(Lookup::start(&self.host, self.port, socket.has_v6()));
         }
         if self.server.is_none() || self.credentials.is_none() { return; }
-        if let Some(started_at) = self.probe_started_at {
-            if now.saturating_sub(started_at) >= PROBE_TIMEOUT_US {
+        if let Some(timing) = self.probe_timing {
+            if now.saturating_sub(timing.started_at) >= timing.timeout_us {
                 self.suspend("probe-failed", now, socket);
                 return;
             }
-            if self.probe_last_sent_at.is_none_or(|at| now.saturating_sub(at) >= PROBE_RETRY_US) {
+            if self.probe_last_sent_at.is_none_or(|at| now.saturating_sub(at) >= timing.retry_us) {
                 self.send_probe(now, socket);
             }
         }
@@ -1027,7 +1168,7 @@ impl RelayUdp {
             && self.silent_resends >= DATA_SILENCE_MIN_RESENDS
             && last_send.saturating_sub(since) >= DATA_SILENCE_MIN_SPAN_US
         {
-            self.report_anomaly("data-silence", now, socket);
+            self.report_anomaly("data-silence", now, socket, false);
         }
         if self.suspended(now) {
             if self.registered_at.is_none_or(|at| now.saturating_sub(at) >= KEEPALIVE_US) { self.register(now, socket); }
@@ -1037,6 +1178,9 @@ impl RelayUdp {
             self.suspended_until = None;
             self.suspended_for_us = 0;
             self.suspension_reason = "";
+            if self.prefer_alternate_server && self.lookup.is_none() {
+                self.next_resolve_at = now;
+            }
             if !self.probe_supported() && self.up(now) {
                 self.register(now, socket);
                 return;
@@ -1047,7 +1191,7 @@ impl RelayUdp {
                 if self.unacked_since.is_some_and(|at| now.saturating_sub(at) >= SLOW_RETRY_AFTER_US) { REGISTER_SLOW_RETRY_US } else { REGISTER_RETRY_US }
             } else { KEEPALIVE_US };
             if self.registered_at.is_none_or(|at| now.saturating_sub(at) >= interval) { self.register(now, socket); }
-            if self.proven_address && self.acked_at.is_some_and(|at| now.saturating_sub(at) < KEEPALIVE_US) && self.probe_started_at.is_none() {
+            if self.proven_address && self.acked_at.is_some_and(|at| now.saturating_sub(at) < ACK_FRESH_US) && self.probe_timing.is_none() {
                 self.start_probe(now, socket);
             }
             return;
@@ -1065,7 +1209,7 @@ impl RelayUdp {
         self.unacked_since.get_or_insert(now);
         self.counter += 1;
         let packet = encode_register(credentials, self.counter, receiving, self.cookie.as_ref());
-        self.pending.insert(self.counter, (now, self.cookie));
+        self.pending.insert(self.counter, (now, self.cookie, self.rtt_sample));
         if self.pending.len() > MAX_PENDING_REGISTRATIONS && let Some(oldest) = self.pending.keys().next().copied() { self.pending.remove(&oldest); }
         let _ = socket.send_to(&packet, server);
     }
@@ -1184,8 +1328,8 @@ mod tests {
         assert!(relay.up(now));
         now += PROBE_FRESH_US + 1_000_000;
         relay.note_inbound(true);
-        relay.note_stall(now, &client_sock);
-        relay.note_stall(now, &client_sock);
+        relay.note_stall(now, &client_sock, None);
+        relay.note_stall(now, &client_sock, None);
         let seen = pump(&mut relay, now, false);
         assert!(seen.iter().any(|&(kind, len)| kind == UDP_RELAY_PROBE && len == PROBE_BYTES));
         now += PROBE_TIMEOUT_US + 100_000;
@@ -1204,37 +1348,57 @@ mod tests {
     impl LegacyFixture {
         fn up() -> Self {
             let relay = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
-            relay.set_read_timeout(Some(std::time::Duration::from_millis(20))).expect("timeout");
+            relay.set_nonblocking(true).expect("nonblocking");
             let client = UdpSocket::bind("127.0.0.1:0").expect("bind client");
             client.set_nonblocking(true).expect("nonblocking");
             let credentials = Credentials { session: [3; SESSION_BYTES], key: [4; KEY_BYTES], probe: false };
             let mut path = RelayUdp::new(&relay.local_addr().expect("addr").to_string()).expect("relay");
             path.set_credentials(Some(credentials.clone()));
             let mut fixture = Self { relay, udp: Udp::new(client), credentials, path, now: 1_000_000, registrations: Vec::new() };
+            let reg_before = fixture.path.registered_at;
             fixture.path.tick(fixture.now, &fixture.udp);
+            fixture.answer_registrations(fixture.path.registered_at != reg_before);
             fixture.step(100);
             assert!(fixture.path.up(fixture.now));
             fixture
         }
         fn step(&mut self, ms: u64) {
-            for _ in 0..ms.div_ceil(1_000).max(1) {
-                let jump = ms.min(1_000);
+            let mut remaining = ms;
+            while remaining > 0 {
+                let jump = remaining.min(1_000);
+                remaining -= jump;
                 self.now += jump * 1_000;
+                let reg_before = self.path.registered_at;
                 self.path.tick(self.now, &self.udp);
-                self.answer_registrations();
+                self.answer_registrations(self.path.registered_at != reg_before);
             }
         }
-        fn answer_registrations(&mut self) {
+        fn answer_registrations(&mut self, expect_register: bool) {
             let mut buf = [0u8; 2048];
             let cookie = [9; COOKIE_BYTES];
-            while let Ok((len, _)) = self.relay.recv_from(&mut buf) {
-                let pkt = &buf[..len];
-                if pkt[0] == UDP_RELAY_REGISTER && len == 1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES + MAC_BYTES {
-                    let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
-                    let receiving = pkt[1 + SESSION_BYTES + COUNTER_BYTES] == 1;
-                    self.registrations.push(receiving);
-                    let ack = encode_register_ack_test(&self.credentials, counter, true, cookie);
-                    assert!(matches!(self.path.intercept(self.now, &self.udp, &ack), Intercepted::Consumed));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            let mut saw_register = false;
+            for _ in 0..256 {
+                match self.relay.recv_from(&mut buf) {
+                    Ok((len, _)) => {
+                        let pkt = &buf[..len];
+                        if pkt[0] == UDP_RELAY_REGISTER && len == 1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES + MAC_BYTES {
+                            let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
+                            let receiving = pkt[1 + SESSION_BYTES + COUNTER_BYTES] == 1;
+                            self.registrations.push(receiving);
+                            let ack = encode_register_ack_test(&self.credentials, counter, true, cookie);
+                            assert!(matches!(self.path.intercept(self.now, &self.udp, &ack), Intercepted::Consumed));
+                            saw_register = true;
+                        }
+                    },
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if expect_register && !saw_register && std::time::Instant::now() < deadline {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            continue;
+                        }
+                        break;
+                    },
+                    Err(_) => break,
                 }
             }
         }
@@ -1268,6 +1432,27 @@ mod tests {
         fixture.path.note_inbound(true);
         fixture.send_unanswered();
         fixture.step(1_000);
+        assert_eq!(fixture.suspension()["cooldownMs"], 1_800_000);
+        fixture.step(1_800_000);
+        assert!(fixture.send());
+        let (mut sent, mut acked) = (0u64, 0u64);
+        let mut sustain_window = |fixture: &mut LegacyFixture| {
+            for _ in 0..6 {
+                fixture.step(1_000);
+                fixture.path.note_inbound(true);
+                assert!(fixture.send());
+                sent += 2;
+                acked += 2_400;
+                fixture.path.observe_relayed_sends(fixture.now, &fixture.udp, &[(1, true, 0, sent, acked)]);
+            }
+        };
+        sustain_window(&mut fixture);
+        fixture.step(15_000);
+        sustain_window(&mut fixture);
+        fixture.step(45_000);
+        sustain_window(&mut fixture);
+        fixture.send_unanswered();
+        fixture.step(1_000);
         assert_eq!(fixture.suspension()["cooldownMs"], 30_000);
     }
 
@@ -1288,11 +1473,11 @@ mod tests {
     #[test]
     fn leaves_relay_udp_after_two_request_timeouts_within_a_minute_even_while_data_arrives() {
         let mut fixture = LegacyFixture::up();
-        fixture.path.note_stall(fixture.now, &fixture.udp);
+        fixture.path.note_stall(fixture.now, &fixture.udp, None);
         fixture.path.note_inbound(true);
         fixture.step(30_000);
         assert!(fixture.path.up(fixture.now));
-        fixture.path.note_stall(fixture.now, &fixture.udp);
+        fixture.path.note_stall(fixture.now, &fixture.udp, None);
         assert!(!fixture.path.up(fixture.now));
         assert_eq!(fixture.suspension(), json!({"reason":"request-timeouts","cooldownMs":30_000}));
     }
@@ -1310,6 +1495,184 @@ mod tests {
         }
         assert!(!fixture.path.up(fixture.now));
         assert_eq!(fixture.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+    }
+
+    #[test]
+    fn legacy_veto_ignores_single_peer_control_acks_and_idle_keepalives_and_breaks_on_multi_peer_stalls() {
+        let mut single = LegacyFixture::up();
+        let (mut sent, mut acked) = (0u64, 0u64);
+        for _ in 0..6 {
+            single.path.note_inbound(true);
+            sent += 1;
+            acked += 80;
+            single.path.observe_relayed_sends(single.now, &single.udp, &[(1, true, 0, sent, acked)]);
+            single.step(1_000);
+        }
+        single.path.note_stall(single.now, &single.udp, Some("home-mini"));
+        single.path.note_stall(single.now, &single.udp, Some("home-mini"));
+        assert!(!single.path.up(single.now));
+        assert_eq!(single.suspension(), json!({"reason":"request-timeouts","cooldownMs":30_000}));
+
+        let mut idle_peer = LegacyFixture::up();
+        let (mut idle_s, mut idle_a, mut bad_s, mut bad_r) = (0u64, 0u64, 0u64, 0u64);
+        for _ in 0..6 {
+            idle_peer.path.note_inbound(true);
+            idle_s += 1;
+            idle_a += 100;
+            bad_s += 4;
+            bad_r += 4;
+            idle_peer.path.observe_relayed_sends(
+                idle_peer.now,
+                &idle_peer.udp,
+                &[(1, true, 0, idle_s, idle_a), (2, true, bad_r, bad_s, 0)],
+            );
+            idle_peer.step(1_000);
+        }
+        assert!(idle_peer.path.up(idle_peer.now));
+        for _ in 0..6 {
+            idle_peer.path.note_inbound(true);
+            idle_s += 1;
+            idle_a += 100;
+            bad_s += 4;
+            bad_r += 4;
+            idle_peer.path.observe_relayed_sends(
+                idle_peer.now,
+                &idle_peer.udp,
+                &[(1, true, 0, idle_s, idle_a), (2, true, bad_r, bad_s, 0)],
+            );
+            idle_peer.step(1_000);
+        }
+        assert!(!idle_peer.path.up(idle_peer.now));
+        assert_eq!(idle_peer.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+
+        let mut multi = LegacyFixture::up();
+        let (mut ok_s, mut ok_a, mut p1_s, mut p1_r) = (0u64, 0u64, 0u64, 0u64);
+        for _ in 0..6 {
+            multi.path.note_inbound(true);
+            ok_s += 4;
+            ok_a += 4_800;
+            p1_s += 4;
+            p1_r += 4;
+            multi.path.observe_relayed_sends(
+                multi.now,
+                &multi.udp,
+                &[(1, true, 0, ok_s, ok_a), (2, true, p1_r, p1_s, 0), (3, true, 0, 0, 0)],
+            );
+            multi.step(1_000);
+        }
+        multi.path.note_stall(multi.now, &multi.udp, Some("home-mini"));
+        multi.path.note_stall(multi.now, &multi.udp, Some("home-mini"));
+        assert!(multi.path.up(multi.now));
+        multi.path.note_stall(multi.now, &multi.udp, Some("magi-mini"));
+        assert!(!multi.path.up(multi.now));
+        assert_eq!(multi.suspension(), json!({"reason":"request-timeouts","cooldownMs":30_000}));
+
+        let mut two_degraded = LegacyFixture::up();
+        let (mut ok_s, mut ok_a, mut d1_s, mut d1_r, mut d2_s, mut d2_r) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for _ in 0..12 {
+            two_degraded.path.note_inbound(true);
+            ok_s += 4;
+            ok_a += 4_800;
+            d1_s += 4;
+            d1_r += 4;
+            d2_s += 4;
+            d2_r += 4;
+            two_degraded.path.observe_relayed_sends(
+                two_degraded.now,
+                &two_degraded.udp,
+                &[(1, true, 0, ok_s, ok_a), (2, true, d1_r, d1_s, 0), (3, true, d2_r, d2_s, 0)],
+            );
+            two_degraded.step(1_000);
+        }
+        assert!(!two_degraded.path.up(two_degraded.now));
+        assert_eq!(two_degraded.suspension(), json!({"reason":"unacked-sends","cooldownMs":30_000}));
+    }
+
+    #[test]
+    fn sticky_relay_server_avoids_round_robin_churn_while_healthy_and_rotates_after_suspension() {
+        let addr_a: SocketAddr = "106.15.77.85:3479".parse().unwrap();
+        let addr_b: SocketAddr = "47.102.146.103:3479".parse().unwrap();
+        let addr_c: SocketAddr = "198.51.100.7:3479".parse().unwrap();
+
+        assert_eq!(select_relay_server(None, &[addr_a, addr_b, addr_c], false), Some(addr_a));
+        assert_eq!(select_relay_server(Some(addr_a), &[addr_b, addr_a, addr_c], false), Some(addr_a));
+        let next1 = select_relay_server(Some(addr_a), &[addr_a, addr_b, addr_c], true).unwrap();
+        let next2 = select_relay_server(Some(next1), &[addr_b, addr_a, addr_c], true).unwrap();
+        let next3 = select_relay_server(Some(next2), &[addr_c, addr_b, addr_a], true).unwrap();
+        assert_ne!(next1, addr_a);
+        assert_ne!(next2, next1);
+        assert_ne!(next2, addr_a);
+        assert_eq!(next3, addr_a);
+        assert_eq!(select_relay_server(Some(addr_a), &[addr_c], false), Some(addr_c));
+        assert_eq!(select_relay_server(Some(addr_a), &[], false), None);
+
+        let mut fixture = LegacyFixture::up();
+        let initial = fixture.path.server.expect("resolved");
+        fixture.path.apply_resolved_candidates(fixture.now, &[addr_b, initial]);
+        assert_eq!(fixture.path.server, Some(initial));
+        assert!(fixture.path.up(fixture.now));
+
+        fixture.send_unanswered();
+        fixture.step(1_000);
+        assert!(!fixture.path.up(fixture.now));
+        assert!(fixture.path.prefer_alternate_server);
+        fixture.path.apply_resolved_candidates(fixture.now, &[initial, addr_b]);
+        assert_eq!(fixture.path.server, Some(addr_b));
+        assert!(!fixture.path.prefer_alternate_server);
+    }
+
+    #[test]
+    fn probe_backoff_escalates_without_resetting_on_single_probe_ack() {
+        let relay_sock = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
+        relay_sock.set_read_timeout(Some(std::time::Duration::from_millis(20))).expect("timeout");
+        let relay_addr = relay_sock.local_addr().expect("addr");
+        let client_raw = UdpSocket::bind("127.0.0.1:0").expect("bind client");
+        client_raw.set_nonblocking(true).expect("nonblocking");
+        let client_sock = Udp::new(client_raw);
+
+        let creds = Credentials { session: [11; SESSION_BYTES], key: [12; KEY_BYTES], probe: true };
+        let cookie = [13; COOKIE_BYTES];
+        let mut relay = RelayUdp::new(&relay_addr.to_string()).expect("relay");
+        relay.set_credentials(Some(creds.clone()));
+        let mut now: u64 = 1_000_000;
+        let pump = |relay: &mut RelayUdp, now: u64, answer_probes: bool| {
+            let mut buf = [0u8; 2048];
+            while let Ok((len, _)) = relay_sock.recv_from(&mut buf) {
+                let pkt = &buf[..len];
+                if pkt[0] == UDP_RELAY_REGISTER && len == 1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES + MAC_BYTES {
+                    let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
+                    let sent_cookie: [u8; COOKIE_BYTES] = pkt[1 + SESSION_BYTES + COUNTER_BYTES + 1..1 + SESSION_BYTES + COUNTER_BYTES + 1 + COOKIE_BYTES].try_into().unwrap();
+                    let ack = encode_register_ack_test(&creds, counter, sent_cookie == cookie, cookie);
+                    let _ = relay.intercept(now, &client_sock, &ack);
+                } else if pkt[0] == UDP_RELAY_PROBE && answer_probes {
+                    let counter = u64::from_be_bytes(pkt[1 + SESSION_BYTES..1 + SESSION_BYTES + COUNTER_BYTES].try_into().unwrap());
+                    let ack = encode_probe_ack_test(&creds, counter, len);
+                    let _ = relay.intercept(now, &client_sock, &ack);
+                }
+            }
+        };
+
+        relay.tick(now, &client_sock);
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, false);
+        now += PROBE_TIMEOUT_US + 100_000;
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, false);
+        assert_eq!(relay.route(now)["udpSuspension"], json!({"reason":"probe-failed","cooldownMs":15_000}));
+
+        now += 15_000_000;
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, true);
+        assert!(relay.up(now));
+
+        now += PROBE_FRESH_US + 1_000_000;
+        relay.note_stall(now, &client_sock, Some("peer-1"));
+        relay.note_stall(now, &client_sock, Some("peer-2"));
+        pump(&mut relay, now, false);
+        now += PROBE_TIMEOUT_US + 100_000;
+        relay.tick(now, &client_sock);
+        pump(&mut relay, now, false);
+        assert_eq!(relay.route(now)["udpSuspension"], json!({"reason":"probe-failed","cooldownMs":30_000}));
     }
 
     #[test]

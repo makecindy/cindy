@@ -715,3 +715,21 @@ describe('provider policy boundaries across harnesses', () => {
     expect(resolveProviderCompatibilityProfile({ harness: 'codex', protocol: 'openai-responses', model: 'deepseek-v4-pro', upstreamBase: 'https://gateway.example/v1' })).toBeNull();
   });
 });
+
+describe('official OpenCode Go inference endpoint', () => {
+  it('promotes added tools for the Go endpoint while leaving Zen alone', () => {
+    const route = {
+      harness: 'codex' as const, protocol: 'openai-responses' as const, model: 'subq-savant-1.4-free',
+    };
+    const body = {
+      input: [{ type: 'additional_tools', tools: [{ type: 'function', name: 'read' }] }],
+    };
+    const go = 'https://opencode.ai/inference/go/openai/v1';
+    expect(resolveProviderCompatibilityProfile({ ...route, upstreamBase: go })?.id).toBe('opencode-go');
+    expect(normalizeProviderRequest(body, { ...route, upstreamBase: go })).toMatchObject({
+      input: [], tools: [{ type: 'function', name: 'read' }],
+    });
+    const zen = 'https://opencode.ai/inference/openai/v1';
+    expect(normalizeProviderRequest(body, { ...route, upstreamBase: zen })).toEqual(body);
+  });
+});

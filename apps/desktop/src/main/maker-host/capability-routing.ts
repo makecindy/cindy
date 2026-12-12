@@ -5,6 +5,13 @@ import type {
   CapabilityRouteOverride,
   CapabilityRoutingPolicy,
 } from '@cindy/maker-core';
+import {
+  LEGACY_FEISHU_PLUGIN_ID,
+  PUBLIC_FEISHU_PLUGIN_ID,
+  resolveFeishuPluginId,
+  type FeishuPluginId,
+  type FeishuPluginState,
+} from '@cindy/maker-shared/feishu-plugin';
 
 const CODEX_COMPUTER_USE_REPLACEMENT_ROUTE = {
   capabilityId: 'computer-use',
@@ -118,7 +125,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'Natural-language Feishu requests should use the Cindy-connected account.',
     },
@@ -139,7 +146,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'Natural-language Feishu requests should use the Cindy-connected account.',
     },
@@ -158,7 +165,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'The downstream Feishu account must not be used without an explicit source choice.',
     },
@@ -179,7 +186,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       ],
       replacement: {
         kind: 'cindy-plugin',
-        id: 'xd-feishu',
+        id: LEGACY_FEISHU_PLUGIN_ID,
       },
       reason: 'The downstream Feishu account must not be used without an explicit source choice.',
     },
@@ -200,6 +207,36 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
     ...CLAUDE_USER_DESKTOP_DRIVER_ROUTES,
   ],
 } as const satisfies CapabilityRoutingPolicy;
+
+function withFeishuReplacement(
+  policy: CapabilityRoutingPolicy,
+  feishuPluginId: FeishuPluginId,
+): CapabilityRoutingPolicy {
+  return {
+    overrides: policy.overrides.map((route) =>
+      route.capabilityId === 'feishu' && route.replacement?.kind === 'cindy-plugin'
+        ? { ...route, replacement: { kind: 'cindy-plugin', id: feishuPluginId } }
+        : route,
+    ),
+  };
+}
+
+const DESKTOP_CAPABILITY_ROUTING_POLICY_BY_FEISHU_PLUGIN: Record<
+  FeishuPluginId,
+  CapabilityRoutingPolicy
+> = {
+  [PUBLIC_FEISHU_PLUGIN_ID]: withFeishuReplacement(
+    DESKTOP_CAPABILITY_ROUTING_POLICY,
+    PUBLIC_FEISHU_PLUGIN_ID,
+  ),
+  [LEGACY_FEISHU_PLUGIN_ID]: DESKTOP_CAPABILITY_ROUTING_POLICY,
+};
+
+export function desktopCapabilityRoutingPolicyFor(
+  plugins: readonly FeishuPluginState[],
+): CapabilityRoutingPolicy {
+  return DESKTOP_CAPABILITY_ROUTING_POLICY_BY_FEISHU_PLUGIN[resolveFeishuPluginId(plugins)];
+}
 
 const CODEX_IN_APP_BROWSER_UNAVAILABLE_OVERRIDE = {
   capabilityId: 'browser-use',

@@ -20,7 +20,8 @@ import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
-import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
+import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
+import { assertProjectWrite, projectHasResource, projectOperationPath } from '../utils/importProjectOperationLease.js';
 import type { TeammateProjectState } from './ownTeammateProject';
 
 const AUTOMATIONS_REL_PATH = path.join(...PROJECT_AUTOMATION_REL_SEGMENTS);
@@ -102,7 +103,8 @@ export class ProjectAutomationLoader {
   constructor(
     private readonly deps: {
       scheduler: Scheduler;
-      storage: DrizzleScheduleStorage;
+      storage: Pick<DrizzleScheduleStorage, 'list'>;
+      runProjectMutation?<T>(workingDir: string, mutation: () => Promise<T>): Promise<T>;
       getDb: () => SchedulerDrizzleDb;
       logger: Logger;
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
@@ -140,6 +142,7 @@ export class ProjectAutomationLoader {
   }
 
   async saveConsent(workingDir: string, configHash: string): Promise<void> {
+    assertProjectWrite();
     const now = Date.now();
     const row = projectAutomationConsentToRow({
       workingDir,
@@ -317,12 +320,12 @@ export class ProjectAutomationLoader {
         config,
       ],
     };
-    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
     const current = (await this.projectSchedulesIn(workingDir))
       .find((s) => s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
     const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
       this.deps.supportsDesktopNotification) ? 1 : 0;
+    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
     try {
       if (!current) await this.deps.scheduler.create(input);
       else if (updated) await this.deps.scheduler.update(
@@ -346,14 +349,16 @@ export class ProjectAutomationLoader {
       throwInvalidParams('project schedule id is required');
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
-    if (read.kind === 'loaded') {
-      await this.writeProjectAutomationsFile(workingDir, {
-        version: 1, schedules: read.schedules.filter((item) => item.id !== id),
-      });
+    const selected = (await this.projectSchedulesIn(workingDir)).filter(s => s.projectConfigId === id);
+    const published = read.kind === 'loaded' ? await this.writeProjectAutomationsFile(workingDir, {
+      version: 1, schedules: read.schedules.filter(item => item.id !== id),
+    }) : null;
+    try {
+      for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
+    } catch (error) {
+      if (published) await this.restoreProjectAutomationsFile(workingDir, read, published);
+      throw error;
     }
-    const selected = (await this.projectSchedulesIn(workingDir))
-      .filter((s) => s.projectConfigId === id);
-    for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
 
@@ -389,6 +394,11 @@ export class ProjectAutomationLoader {
   }
 
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
+    const run = () => this.enqueueProjectMutation(workingDir, mutation);
+    return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run) : run();
+  }
+
+  private async enqueueProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
     const key = workingDirKey(workingDir);
     const previous = this.mutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
@@ -397,6 +407,7 @@ export class ProjectAutomationLoader {
     this.mutationTails.set(key, tail);
     await previous;
     try {
+      assertProjectWrite();
       return await mutation();
     } finally {
       release();
@@ -421,7 +432,8 @@ export class ProjectAutomationLoader {
     if (!pending || options.force) {
       pending = this.readProjectAutomationsFromDisk(workingDir);
       this.inflight.set(key, pending);
-      pending.finally(() => this.inflight.delete(key));
+      const release = () => { if (this.inflight.get(key) === pending) this.inflight.delete(key); };
+      void pending.then(release, release);
     }
     const value = await pending;
     this.cache.set(key, { value, ts: Date.now() });
@@ -429,9 +441,9 @@ export class ProjectAutomationLoader {
   }
 
   private async readProjectAutomationsFromDisk(workingDir: string): Promise<CachedRead> {
-    const migration = await migrateLegacyXdmakerDir(workingDir);
+    const migration = await migrateLegacyXdmakerDir(workingDir, projectHasResource() ? projectOperationPath : undefined);
     if (!migration.complete) return { kind: 'migration-incomplete' };
-    const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
+    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH));
     let content: string;
     try {
       content = await fs.readFile(filePath, 'utf8');
@@ -468,17 +480,22 @@ export class ProjectAutomationLoader {
   }
 
   private async restoreProjectAutomationsFile(
-    workingDir: string, read: CachedRead, writtenContent: string,
+    workingDir: string, read: CachedRead, written: { content: string; identity: { dev: bigint; ino: bigint } | null },
   ): Promise<void> {
-    const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
+    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
     let tmpPath: string | undefined;
     try {
       if (read.kind !== 'loaded' && read.kind !== 'missing') return;
       if (read.kind === 'loaded') {
         tmpPath = `${filePath}.tmp.${randomUUID()}`;
-        await fs.writeFile(tmpPath, read.content, 'utf8');
+        await fs.writeFile(tmpPath, read.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       }
-      if (await fs.readFile(filePath, 'utf8') !== writtenContent) return;
+      if (written.identity) {
+        const stat = await fs.lstat(filePath, { bigint: true });
+        if (!stat.isFile() || !stat.ino || stat.ino !== written.identity.ino || stat.dev !== written.identity.dev) return;
+      }
+      if (await fs.readFile(filePath, 'utf8') !== written.content) return;
+      projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
       if (tmpPath) {
         await fs.rename(tmpPath, filePath);
       } else {
@@ -504,16 +521,20 @@ export class ProjectAutomationLoader {
   private async writeProjectAutomationsFile(
     workingDir: string,
     file: ProjectAutomationsFile,
-  ): Promise<string> {
-    const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
+  ) {
+    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH));
     const dir = path.dirname(filePath);
     await fs.mkdir(dir, { recursive: true });
     const tmpPath = path.join(dir, `schedules.json.tmp.${randomUUID()}`);
     const content = `${JSON.stringify(file, null, 2)}\n`;
-    await fs.writeFile(tmpPath, content, 'utf8');
-    await fs.rename(tmpPath, filePath);
-    this.cache.delete(path.resolve(workingDir));
-    return content;
+    await fs.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    try {
+      const identity = projectHasResource() ? await fs.lstat(tmpPath, { bigint: true }) : null;
+      assertProjectWrite();
+      await fs.rename(tmpPath, filePath);
+      this.cache.delete(path.resolve(workingDir));
+      return { content, identity };
+    } finally { await fs.rm(tmpPath, { force: true }); }
   }
 
   private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {

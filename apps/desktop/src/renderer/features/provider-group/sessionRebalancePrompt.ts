@@ -105,7 +105,7 @@ async function recordDecision(
 }
 
 export function describeSessionRebalance(
-  suggestion: NonNullable<ProviderGroupRebalanceSuggestion>,
+  suggestion: Exclude<NonNullable<ProviderGroupRebalanceSuggestion>, { kind: 'plugin-switch' }>,
   t: TFunction,
   nowMs = Date.now(),
 ): string {
@@ -127,7 +127,7 @@ export async function offerSessionRebalance(options: {
 }): Promise<((clientId: string) => Promise<void>) | undefined> {
   const { sessionId, hostDeviceId, confirm, t } = options;
   const suggestion = takePrefetched(sessionId, hostDeviceId);
-  if (!suggestion) return;
+  if (!suggestion || suggestion.kind === 'plugin-switch') return;
   if (suggestion.kind === 'auto') {
     return async (clientId) => { await recordDecision(sessionId, suggestion.memberKey, false, hostDeviceId, clientId); };
   }
@@ -153,4 +153,15 @@ export async function offerSessionRebalance(options: {
     return;
   }
   return async (clientId) => { await recordDecision(sessionId, suggestion.memberKey, selection.value === 'auto', hostDeviceId, clientId); };
+}
+
+export async function readPluginGroupSwitchOffer(sessionId: string, hostDeviceId?: string) {
+  const raw = await withTimeout(command(hostDeviceId, { action: 'rebalance-suggestion', sessionId }), null);
+  const suggestion = parseProviderGroupRebalanceSuggestion(raw);
+  return suggestion?.kind === 'plugin-switch' ? suggestion : null;
+}
+
+export async function acceptPluginGroupSwitchOffer(sessionId: string, memberKey: string, hostDeviceId?: string): Promise<boolean> {
+  const raw = await command(hostDeviceId, { action: 'rebalance-decision', sessionId, memberKey, remember: false });
+  return !!raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === true;
 }

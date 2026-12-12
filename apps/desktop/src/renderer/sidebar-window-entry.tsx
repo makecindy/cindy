@@ -24,6 +24,7 @@ import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
 import { PluginModelPickerHost } from './cindy-brain/PluginModelPickerHost';
+import { MainConfirmationHost } from './components/MainConfirmationHost';
 
 document.documentElement.dataset.platform = window.electronAPI.platform;
 installHiddenAnimationGate();
@@ -43,8 +44,11 @@ bootstrapInitialLocale();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) throw new Error('Missing #root element');
+const appMount = document.createElement('div');
+appMount.style.cssText = 'width:100%;height:100%;';
+rootElement.replaceChildren(appMount);
 
-createRoot(rootElement).render(
+createRoot(appMount).render(
   <TopLevelErrorBoundary>
     <LocaleProvider>
       <ConfirmDialogProvider>
@@ -53,6 +57,7 @@ createRoot(rootElement).render(
             <WallpaperSettingsProvider desktopBackground={false} onAppearanceChange={presentAppearance}>
               {isSidebarTabWindow() ? <SidebarTabWindowLayout /> : <SidebarWindowLayout />}
               <PluginModelPickerHost bootstrapCatalog />
+              <MainConfirmationHost />
             </WallpaperSettingsProvider>
           </Tooltip.Provider>
         </AuthProvider>

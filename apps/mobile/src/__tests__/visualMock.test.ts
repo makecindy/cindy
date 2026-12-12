@@ -19,7 +19,7 @@ vi.mock('@/config/env', () => config);
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   setDeviceIdentity: vi.fn(), setDeviceSessions: vi.fn(), setMessages: vi.fn(),
   setInputProjection: vi.fn(), setPendingInteractions: vi.fn(), setActiveSessionSnapshots: vi.fn(),
-  applySessionPatch: vi.fn(),
+  applySessionPatch: vi.fn(), setOrcaWorkerActivityHost: vi.fn(),
 } }));
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
@@ -261,6 +261,13 @@ it('projects imported history rows without falling back to synthetic messages', 
   expect(await link.invoke('real-device', 'local-db:messages:view', ['missing'])).toEqual({
     version: 1, items: [], hasMore: false, nextCursor: null,
   });
+});
+
+it('seeds the mock computer as a host that pushes Orca Worker activity', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  mock.seedVisualMockStore();
+  expect(remoteSessionStore.setOrcaWorkerActivityHost).toHaveBeenCalledWith(mock.VISUAL_MOCK_DEVICE_ID, true);
 });
 
 it('provides a completed preview task and recommendation without a real prediction', async () => {

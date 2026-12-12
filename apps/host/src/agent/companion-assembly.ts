@@ -1,3 +1,4 @@
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
@@ -19,6 +20,8 @@ import { createHostCompanionAuthority, startHostCompanionRuntime, type HostCompa
 import { createCompanionAttachmentStage, createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
+type CompanionHomeLink = NonNullable<NonNullable<LocalPorts['coordination']>['homeLink']>;
+type HandOver = NonNullable<CompanionHomeLink['handOver']>;
 type LocalPorts = Parameters<typeof createHostCompanionLocal>[0];
 type RuntimePorts = Parameters<typeof startHostCompanionRuntime>[0];
 interface AuthorityFacts {
@@ -62,10 +65,12 @@ export function createHostCompanionAssembly(ports: {
     | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
+  handOver?: (...args: [...Parameters<HandOver>, write: () => void, trackReply: (check: () => void) => void]) => ReturnType<HandOver>;
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
@@ -105,6 +110,12 @@ export function createHostCompanionAssembly(ports: {
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
     readAuthority: () => readAuthority,
+    captureWriteReplyScope() {
+      return captureReplyIdentity(() => readAuthority, () => readAuthority.capabilityRevision, () => {
+        const { owner, realm, device, endpoint, authenticated, authClosed } = ports.facts();
+        return JSON.stringify([owner, realm, device, endpoint, authenticated, authClosed]);
+      });
+    },
     hold() {
       const scope = capture(true);
       const previous = bound;
@@ -175,6 +186,12 @@ export function createHostCompanionAssembly(ports: {
         localChanges(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         coordination: {
           ...ports.coordination,
+          homeLink: ports.coordination.homeLink && {
+            ...ports.coordination.homeLink,
+            handOver: ports.handOver && ((peer, bot, target, options) => ports.handOver!(peer, bot, target, options,
+              () => { bound?.runtime.assertActionAccess(); assertCurrent(); },
+              check => bound?.runtime.trackActionReply(check))),
+          },
           hasClaimedInput: botId => bound?.runtime.hasClaimedInput(botId) === true,
           async stopTurn(id) {
             await ports.input.stopCompanion(id, () => { assertCurrent(); bound?.runtime.assertActionAccess(); });
@@ -199,6 +216,7 @@ export function createHostCompanionAssembly(ports: {
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
+        accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
         async removeRetired(botId, assertRetired) {
           await local.removeRetired(botId, assertRetired);
           if (!current()) return;
@@ -237,8 +255,9 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       throw new Error('session is not active');
     const { botId } = stored;
     const permittedRole = stored.role === 'canonical' || (forFeishuCard || !forHandoff && !forUserInput) && isHostFeishuCompanionLane(stored);
+    const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
-      && stored.profileStatus === 'active' && stored.profileHidden == null && task.hiddenAt == null && task.status === 'active';
+      && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';
     const companionReady = companionEligible && companionCanRun(botId);
     if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;
     const storedKind = task.agentKind;
@@ -247,11 +266,12 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const groupLane = task.source === 'bot' && !!botId && stored.role === 'group' && stored.archivedAt == null
       && task.status === 'active' && stored.profileStatus === 'active';
     return {
-      id: task.id, status: task.status, source: task.source, botId, companionEligible, companionReady, groupLane,
+      id: task.id, status: task.status, source: task.source, parentSessionId: task.parentSessionId, botId, companionEligible, companionReady, groupLane,
       groupReady: groupLane && groupCanStart?.(sessionId) === true,
       remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
       agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,
-      projectDir: task.projectDir,
+      projectDir: task.projectDir, worktreePath: task.worktreePath,
+      activeTurnStartedAt: task.activeTurnStartedAt, lastTurnEndedAt: task.lastTurnEndedAt,
       ...(groupLane ? { companion: { taskProjectDir: task.projectDir ?? (task.workspaceKind === 'project' ? task.workingDir : null) } } : {}),
       providerId: task.providerId, sdkSessionId: task.sdkSessionId,
       effort: task.effort, permissionMode: task.permissionMode, fastMode: task.fastMode, planModeEnabled: task.planModeEnabled,

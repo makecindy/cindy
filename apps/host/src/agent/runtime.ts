@@ -1,4 +1,6 @@
+import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
+import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
 import { claudeSubagentUsageBridge } from '../../../desktop/src/main/maker-host/claude-subagent-usage-bridge.js';
@@ -15,6 +17,9 @@ import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending }
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { readHostMemorySettings } from './memory-settings.js';
+import { withholdAccountMemoryIndexInSharedConversation } from '../../../desktop/src/main/maker-host/shared-conversation-memory.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import { isSharedChannelSession, noteSessionStartAccountIndex } from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
 import { ClaudeCodeAgent } from '@cindy/maker-core/agents/claude-code';
 import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
@@ -51,6 +56,9 @@ import { createPiNativeCompatOverridesStore } from '../../../desktop/src/main/ma
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { CLAUDE_ACCOUNT_RETIRED_REASON, isXaiSubscriptionProviderId, subscriptionAccountKind } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
 import { getActiveCatalog, getLocalCatalogOverridesSnapshot } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
+import { assertSessionImageInputSupported } from '../../../desktop/src/main/maker-host/sessionImageInputCore.js';
+import { readPoolExecutionRoute } from '../../../desktop/src/main/subscription-accounts/session.js';
 import { resolvePiCindyGatewayModelApi, resolvePiCindyGatewayModelSpec } from '../../../desktop/src/main/maker-host/piNativeProvidersCore.js';
 import { createHostPiNativeProviders } from './pi-native-providers.js';
 import type { HostSharedGlobalSkills } from './shared-global-skills.js';
@@ -58,7 +66,7 @@ import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 import { createHostPiPackages } from './pi-packages.js';
 import { createHostPiKernelManager } from './pi-kernel.js';
 import { deriveAvailableModels, refreshCatalogDerivedModels, resolveModelContextProviderId, resolvePiGatewayDescriptorProviderId, resolvePiRuntimeModelDescriptor } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
-import { DESKTOP_CAPABILITY_ROUTING_POLICY, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
+import { desktopCapabilityRoutingPolicyFor, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
 import { createCodexCapabilityRouting } from '../../../desktop/src/main/maker-host/codexCapabilityRouting.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelResolvers } from '../../../desktop/src/main/maker-host/engineModelResolvers.js';
@@ -79,6 +87,7 @@ import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activ
 import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
+import { consumeHostReviewerStart } from './create-runtime-session.js';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
@@ -136,6 +145,7 @@ export interface HostAgentGraphOptions {
   wakeSession?: (id: string, reason: string) => void;
   ensureProviderCatalog?: () => Promise<unknown>;
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+  readInstalledPlugins?: () => readonly { id: string; enabled: boolean }[];
   toolLifecycleControl?: AgentDeps['toolLifecycleControl'];
   getManagedSkills?: AgentDeps['getManagedSkills'];
   harnessRoot?: string;
@@ -432,7 +442,6 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       });
       const recovery = readHostCodexRecoveryRequirement(codexHome, systemAuthPath);
       const local = await readCodexLocalAuthState(codexHome);
-      if (!held && local.authenticated && local.authSource === 'oauth') await systemLogin.reconcile();
       const native = isNativeProviderAuthBound('openai') ? local : null;
       if (native?.authenticated && native.authSource === 'oauth') {
         const scoped = { ...native, credentialScope: detectHostCodexCredentialScope(codexHome, systemAuthPath) };
@@ -521,20 +530,48 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'>,
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'> & {
+    modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
+  },
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
-    beforeTurn: applyProjectDirectoriesForTurn,
+    beforeTurn: async (session, signal) => {
+      if (checkSshDispatch(session.id, session)) return;
+      if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
+        await ensureBackgroundCheckoutReady(session.id, signal);
+      }
+      await applyProjectDirectoriesForTurn(session);
+    },
+    assertUserInputSupported: (session, message) => {
+      assertSessionImageInputSupported(session, message, {
+        getCatalog: () => options.modelContext?.getSelectableCatalog() ?? getActiveCatalog(),
+        getSessionProvider: (sessionId) => readPoolExecutionRoute(sessionId)?.connectionId ?? getSessionProvider(sessionId),
+        resolveContextProviderId: (catalog, agent, providerId, modelId) =>
+          options.modelContext?.resolveContextProviderId(catalog, agent, providerId, modelId)
+          ?? resolveModelContextProviderId(catalog, agent, providerId, modelId),
+      });
+    },
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
-      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady,
-        Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId);
+      const privateReviewer = consumeHostReviewerStart(id, opts, row);
+      const ssh = checkSshDispatch(id, opts);
+      if (row) assertHostTaskExecutionSupported(ssh && row.remoteHostId === ssh.remoteHostId
+        ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
+        Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId, privateReviewer);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
       if (options.makerMemory && !opts.makerMemorySwitchOwned && !opts.botRuntimeProfile) {
         const local = !opts.remoteHostId && !opts.agentDeviceId;
         opts.makerMemoryEnabled = !opts.reviewMode && (local || opts.makerMemoryEnabled !== false)
           && options.makerMemory.isEnabled();
+      }
+      if (options.makerMemory) {
+        await withholdAccountMemoryIndexInSharedConversation(id, opts, {
+          isSharedSession: (sessionId) => isSharedChannelSession(sessionId) || isSessionSharedTaskActive(sessionId),
+          noteStart: noteSessionStartAccountIndex,
+          manager: options.makerMemory,
+          warn: (message, fields) => LOGGER.warn(message, fields),
+        });
       }
     },
     onBeforeStart: startOptions.onBeforeStart,
@@ -627,9 +664,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() &&
       memoryRoot && memoryOwner && readHostMemorySettings(memoryRoot, memoryOwner)) ||
     { maker: false, claudeCode: false, codex: false, pi: false };
-  const nativeMemory = (kind: 'claudeCode' | 'codex' | 'pi') => () => {
+  const nativeMemory = (kind: 'claudeCode' | 'codex' | 'pi') => (): boolean => {
+    if (kind === 'pi') return false;
     const settings = readMemorySettings();
-    return settings[kind] && (kind === 'pi' || !settings.maker);
+    return Boolean(settings[kind] && !settings.maker);
   };
   const runtimeConfigs = createAgentRuntimeConfigs({
     readMemorySettings,
@@ -684,7 +722,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     nativeRecoveryObserver: undefined,
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     getManagedSkills: options.getManagedSkills,
-    capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+    get capabilityRouting() { return desktopCapabilityRoutingPolicyFor(options.readInstalledPlugins?.() ?? []); },
     capabilityAdditions: availableModels('claude-code'),
     toolLifecycleControl: options.toolLifecycleControl,
     turnChangeCapture: { beforeKnownFileWrite: captureKnownFileBefore, noteOpaqueWrite: noteOpaqueTurnChange },
@@ -706,13 +744,17 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     prepareCodexExtraSpawnConfig: undefined, disableCodexPluginRuntime: undefined, onCodexLocalModelsListed: undefined,
     resolveCodexSubagentRoutingSignature: undefined, resolveCodexLocalAuthPolicy: undefined, isCodexAccountProvider: undefined,
     isolateCodexAccountSessions: undefined, registerCodexTextOnlyPolicy: undefined, registerCodexSystemPromptForThread: undefined,
+    getCodexBudgetRequestId: undefined,
+    hasCodexUpstreamServerError: undefined,
     getRejectedCodexDownshiftModel: undefined,
     getObservedCodexUpstreamCapacity: undefined,
     subscribeCodexUpstreamCapacity: undefined,
     getCodexSubagentIdentity: undefined, armCodexHttpRecovery: undefined, registerCodexChildThreadForParent: undefined,
+    registerCodexReviewerRouteContext: undefined,
   } satisfies { [K in keyof AgentDeps]?: undefined };
   const codex = codexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({
+        codexReconnectSleepGate: undefined,
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,
@@ -903,6 +945,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
+    listFallbackPluginEngineSkills: undefined,
     startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
       link: options.deviceLink,
       rgPath: runtimeConfigs.getRipgrepBinaryPath,
@@ -914,7 +957,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       disabledSkillPaths: readRuntimeDisabledSkillPaths,
       ghostRoster: options.getGhostRosterPrompt,
     }),
-    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, options),
+    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, { ...options, modelContext }),
     logger: LOGGER,
     toolLoopReviewer: autoReview.toolLoopReviewer,
     makerMemory: options.makerMemory,
@@ -1078,7 +1121,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }
     }
   };
-  return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
+  return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,

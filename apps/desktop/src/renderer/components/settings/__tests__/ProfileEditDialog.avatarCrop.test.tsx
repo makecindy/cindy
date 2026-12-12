@@ -3,6 +3,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwnerTest, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
 import type { AvatarCrop } from '../avatarCropGeometry';
 import type { AvatarSource } from '../avatarCropImage';
 
@@ -89,11 +91,22 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  dataOwnerTest.reset();
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
 describe('ProfileEditDialog 头像调整', () => {
+  it('sends the owner and generation seen by the requesting window', async () => {
+    setDataOwnerGeneration('picker-owner', 17);
+    renderDialog();
+    await chooseImage();
+    expect(api.profileChooseAvatar).toHaveBeenCalledExactlyOnceWith({
+      dataOwnerId: 'picker-owner',
+      ownerGeneration: 17,
+    });
+  });
+
   it('saves a cropped group avatar without reading or writing the account profile', async () => {
     const avatarEditor = {
       title: 'Group avatar', hint: 'Only this group',
@@ -212,6 +225,61 @@ describe('ProfileEditDialog 头像调整', () => {
       name: 'Dash',
       avatar: { type: 'set', data: EXPORTED, mimeType: 'image/jpeg' },
     });
+  });
+
+  it('keeps the editor open after an unknown save and allows an explicit retry', async () => {
+    const { onOpenChange } = renderDialog();
+    const name = await screen.findByRole('textbox');
+    fireEvent.change(name, { target: { value: 'Updated' } });
+    api.profileUpdate.mockRejectedValueOnce(new Error('[RESULT_UNKNOWN] Missing save receipt'));
+    api.profileGetState.mockResolvedValueOnce({ name: 'Updated', avatarUrl: 'https://cdn.example/old.png' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.save' }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('settings.ghosts.remote.settingsWriteUnconfirmed'));
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect((name as HTMLInputElement).value).toBe('Updated');
+    expect(api.profileGetState).toHaveBeenCalledTimes(2);
+    expect(api.profileUpdate).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(name, { target: { value: 'Another' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.save' }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(api.profileUpdate).toHaveBeenLastCalledWith({ name: 'Another', avatar: { type: 'keep' } });
+    expect(api.profileUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['close', 'save'])('allows %s while a readback is pending and ignores the old response', async action => {
+    const { onOpenChange, rerender } = renderDialog();
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Draft' } });
+    const read = Promise.withResolvers<{ name: string; avatarUrl: string }>();
+    api.profileUpdate.mockRejectedValueOnce(new Error('[RESULT_UNKNOWN] no receipt'));
+    api.profileGetState.mockReturnValueOnce(read.promise);
+    const save = screen.getByRole('button', { name: 'settings.userProfile.edit.save' });
+    fireEvent.click(save);
+    await waitFor(() => expect(api.profileGetState).toHaveBeenCalledTimes(2));
+
+    const secondSave = Promise.withResolvers<{ ok: true }>();
+    try {
+      if (action === 'close') {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.edit.cancel' }));
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+        rerender(<ProfileEditDialog open={false} onOpenChange={onOpenChange} />);
+        api.profileGetState.mockResolvedValueOnce({ name: 'Reopened', avatarUrl: 'https://cdn.example/fresh.png' });
+        rerender(<ProfileEditDialog open onOpenChange={onOpenChange} />);
+        await waitFor(() => expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Reopened'));
+      } else {
+        api.profileUpdate.mockReturnValueOnce(secondSave.promise);
+        fireEvent.click(save);
+        expect(api.profileUpdate).toHaveBeenCalledTimes(2);
+      }
+      await act(async () => { read.resolve({ name: 'Old', avatarUrl: 'https://cdn.example/stale.png' }); });
+      expect(screen.getByRole('img').getAttribute('src')).toBe(action === 'close'
+        ? 'https://cdn.example/fresh.png' : 'https://cdn.example/old.png');
+    } finally {
+      await act(async () => {
+        read.resolve({ name: 'Old', avatarUrl: 'https://cdn.example/stale.png' });
+        secondSave.resolve({ ok: true });
+      });
+    }
   });
 
   it('保存失败保留调整结果,可继续调整(沿用上次构图)或直接重试', async () => {

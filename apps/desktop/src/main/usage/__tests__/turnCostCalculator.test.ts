@@ -1284,6 +1284,81 @@ describe('subscription value and usage details', () => {
     ).toBeNull();
   });
 
+  it('uses per-request segments for 1h cache writes and fast pricing in subscription estimates and falls back on empty segments', () => {
+    const pricing: ModelPricingCatalog = {
+      anthropic: {
+        'claude-opus-5-5': {
+          providerId: 'anthropic',
+          modelId: 'claude-opus-5-5',
+          currency: 'USD',
+          source: 'provider-reference',
+          approximate: true,
+          inputPerMtok: 4,
+          outputPerMtok: 20,
+          cacheReadPerMtok: 0.2,
+          cacheCreatePerMtok: 5,
+          cacheCreate1hPerMtok: 8,
+          priority: {
+            inputPerMtok: 8,
+            outputPerMtok: 40,
+            cacheReadPerMtok: 0.4,
+            cacheCreatePerMtok: 10,
+            cacheCreate1hPerMtok: 16,
+          },
+        },
+      },
+    };
+    const with1hSegment: ResolvedModelCost = {
+      ...resolvedModel('claude-opus-5-5', {
+        inputTokens: 1_000_000,
+        cacheCreateTokens: 1_000_000,
+      }),
+      segments: [{
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 1_000_000,
+        cacheCreate1hTokens: 1_000_000,
+      }],
+    };
+    expect(estimateClaudeSubscriptionTurnValue([with1hSegment], pricing)).toMatchObject({
+      amount: 12,
+      currency: 'USD',
+      kind: 'value-estimate',
+    });
+
+    const withFastSegment: ResolvedModelCost = {
+      ...resolvedModel('claude-opus-5-5', { inputTokens: 1_000_000 }),
+      segments: [{
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        priceVariant: 'fast',
+      }],
+    };
+    expect(estimateClaudeSubscriptionTurnValue([withFastSegment], pricing)).toMatchObject({
+      amount: 8,
+      currency: 'USD',
+      kind: 'value-estimate',
+    });
+
+    const withEmptySegments: ResolvedModelCost = {
+      ...resolvedModel('claude-opus-5-5', { inputTokens: 1_000_000 }),
+      segments: [],
+    };
+    expect(estimateClaudeSubscriptionTurnValue([withEmptySegments], pricing)).toMatchObject({
+      amount: 4,
+      currency: 'USD',
+      kind: 'value-estimate',
+    });
+    const [fast] = withFastSegment.segments!;
+    const partial = { ...fast!, inputTokens: 200_000 };
+    expect(estimateClaudeSubscriptionTurnValue([{ ...withFastSegment, segments: [{ ...partial, priceVariant: 'standard' }] }], pricing))
+      .toMatchObject({ amount: 4, kind: 'value-estimate' });
+    expect(estimateClaudeSubscriptionTurnValue([{ ...withFastSegment, segments: [partial] }], pricing)).toBeNull();
+  });
+
   it('builds token totals and structured per-model costs from model deltas', () => {
     const deltas = [
       delta('claude-opus-4-8', {
@@ -1736,5 +1811,18 @@ describe('properties from fix history', () => {
       ),
       { seed: 0x6a05, numRuns: 200 },
     );
+  });
+
+  it('accepts a bounded request model and drops invalid pricing identities', () => {
+    const tokens = { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const rows = normalizeTurnUsageSegments([
+      { ...tokens, model: 'served', requestModel: '  byok-company/model  ', extra: 'ignored' },
+      { ...tokens, requestModel: 'x'.repeat(513) },
+      { ...tokens, requestModel: 42 },
+    ]);
+    expect(rows[0]).toMatchObject({ model: 'served', requestModel: 'byok-company/model' });
+    expect(rows[0]).not.toHaveProperty('extra');
+    expect(rows[1]).not.toHaveProperty('requestModel');
+    expect(rows[2]).not.toHaveProperty('requestModel');
   });
 });

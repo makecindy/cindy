@@ -1,8 +1,11 @@
+import { decodeText, stripStyleAndScript, readAttr, readTaskArchiveButton } from './cardHtmlRead.js';
+export { readTaskArchiveButton } from './cardHtmlRead.js';
 import { cardPrSlotKey as prSlotKey, cardPrLinkKey as githubPrKey } from '@cindy/maker-shared';
 import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, isGhostCardModelSelection, isGhostCardStatus, parseGhostCardProgress, type GhostCardIconName, type GhostCardModelSelection, type GhostCardStatus } from '../../shared/ghost.js';
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import { PLUGIN_CARD_PENDING_PRIMITIVE, readGhostCardPendingLabel, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 import { createHash } from 'node:crypto';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -43,14 +46,6 @@ export function findGhostForRemotePluginIdentity<T extends { manifest: { id: str
   }
 }
 
-function decodeText(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (full, entity: string) => {
-    const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-    if (named[entity.toLowerCase()]) return named[entity.toLowerCase()];
-    const code = entity[1]?.toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
-    return Number.isInteger(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : full;
-  });
-}
 
 function projectCardText(html: string, tagText: (tag: string) => string): string {
   let stripped = html;
@@ -72,15 +67,6 @@ function cardText(html: string, inlineLinks: boolean): string {
   }).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function stripStyleAndScript(html: string): string {
-  let stripped = html;
-  let previous: string;
-  do {
-    previous = stripped;
-    stripped = stripped.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
-  } while (stripped !== previous);
-  return stripped;
-}
 
 export function projectGhostCardBlocks(html: string, options: { inlineLinks?: boolean; textHtml?: string; omitFormPreview?: boolean } = {}): RemoteResourceBlock[] {
   const prepare = (markup: string) => stripStyleAndScript(options.omitFormPreview ? omitGhostCardFormPreview(markup) : markup);
@@ -119,10 +105,6 @@ function markedElements(html: string, marker: RegExp, accept?: (index: number, a
   return found;
 }
 
-function readAttr(attrs: string, name: string): string | undefined {
-  const value = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs)?.[1];
-  return value === undefined ? undefined : decodeText(value);
-}
 
 function cardLines(fragment: string): string[] {
   return cardText(fragment, true).split('\n').map((line) => line.trim()).filter(Boolean);
@@ -444,13 +426,6 @@ export function projectRichCardParts(html: string, options: { structured?: boole
   };
 }
 
-export function readTaskArchiveButton(html: string): { key: string; auto: boolean } | undefined {
-  for (const match of stripStyleAndScript(html).matchAll(/<button\b([^>]*)>/gi)) {
-    const key = prSlotKey(readAttr(match[1], 'data-ghost-task-archive') ?? '');
-    if (key) return { key, auto: /(?:^|\s)data-ghost-task-archive-auto(?:=|\s|$)/.test(match[1]) };
-  }
-  return undefined;
-}
 
 export interface RemotePluginCardAction {
   id: string; label: string; prompt?: string; url?: string; disabled: boolean; submit?: boolean;
@@ -465,6 +440,7 @@ export interface RemotePluginCardAction {
   disclosure?: 'open' | 'closed';
   zone?: 'details';
   modelSelect?: true;
+  pendingLabel?: string;
 }
 
 function readControlPresentation(inner: string): { body: string; icon?: GhostCardIconName } {
@@ -564,6 +540,7 @@ export function projectGhostCardActions(
 interface CardInteractions {
   externalLinks(ghostId: string): boolean;
   dispatch(callId: string, actionId: string, prompt: string | undefined, pageId: string, ghostId: string, controllerId: string, formValues?: Record<string, string>, formChange?: boolean, upload?: MailAttachmentUpload, modelSelection?: GhostCardModelSelection): Promise<boolean>;
+  pendingView?(callId: string): GhostCardPendingView | null;
 }
 function mailUploadAction(html: string): RemotePluginCardAction | undefined {
   const mail = readMailCard(html);
@@ -641,6 +618,7 @@ export function createGhostCardRemoteProvider(deps: {
       const { card, callId, valid, revision } = await read(request.ref.id);
       const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
       const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
+      const pendingAware = linksAsActions && !!deps.interactions?.pendingView && request.client.primitives.includes(PLUGIN_CARD_PENDING_PRIMITIVE);
       const supersededBy = readGhostCardSupersededBy(card.html);
       let warmedNotified = false;
       const onWarmed = deps.notifyChanged && !supersededBy
@@ -708,9 +686,12 @@ export function createGhostCardRemoteProvider(deps: {
         sessionLinks, Boolean(rich?.structured)).map(async (action) => {
         const prKey = rich && action.url ? githubPrKey(action.url) : undefined;
         const status = prKey ? await readPrStatus?.(prKey) : undefined;
-        const next = action.submit && !supportsForms ? { ...action, disabled: true } : action;
+        const disabled = action.submit && !supportsForms ? { ...action, disabled: true } : action;
+        const pendingLabel = pendingAware && !action.url ? readGhostCardPendingLabel(html, action.id) : undefined;
+        const next = pendingLabel ? { ...disabled, pendingLabel } : disabled;
         return status?.ok ? { ...next, prState: status.status } : next;
       }));
+      const pending = pendingAware && !obsolete ? deps.interactions!.pendingView!(callId) : null;
       const markup = request.client.primitives.includes(PLUGIN_CARD_HTML_PRIMITIVE) && !mail && !legacyMail
         ? { html: card.html, height: card.height, externalLinks } : undefined;
       if (deps.interactions && request.client.primitives.includes('plugin-card-actions')) blocks.push({
@@ -722,7 +703,8 @@ export function createGhostCardRemoteProvider(deps: {
           ...(rich?.prSettings ? { prSettings: rich.prSettings } : {}),
           ...(prStatus?.length ? { prStatus } : {}),
           ...(rich?.structured ? { structured: rich.structured } : {}),
-          ...(taskArchive ? { taskArchive } : {}) },
+          ...(taskArchive ? { taskArchive } : {}),
+          ...(pendingAware ? { pending } : {}) },
       });
       return { ref: request.ref, display: { title: card.ghostId }, links: [], revision, blocks };
     },

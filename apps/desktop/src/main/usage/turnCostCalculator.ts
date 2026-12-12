@@ -35,6 +35,7 @@ export interface TurnTokenDeltas {
 export interface TurnUsageSegment extends TurnTokenDeltas {
   id?: string;
   model?: string;
+  requestModel?: string;
   modelConfirmed?: boolean;
   priceVariant?: PriceVariant;
   ambiguousPriceVariant?: true;
@@ -70,6 +71,10 @@ export function normalizeTurnUsageSegments(value: unknown): TurnUsageSegment[] {
       continue;
     if (typeof raw.id === 'string' && raw.id) segment.id = raw.id;
     if (typeof raw.model === 'string' && raw.model.trim()) segment.model = raw.model.trim();
+    if (typeof raw.requestModel === 'string') {
+      const requestModel = raw.requestModel.trim();
+      if (requestModel && requestModel.length <= 512) segment.requestModel = requestModel;
+    }
     if (raw.ambiguousPriceVariant === true) segment.ambiguousPriceVariant = true;
     if (typeof raw.modelConfirmed === 'boolean') segment.modelConfirmed = raw.modelConfirmed;
     if (
@@ -386,7 +391,7 @@ export function computeGatewaySegmentedTurnCost(
 }
 
 export function computePriceQuoteTurnMoney(
-  tokens: TurnTokenDeltas,
+  tokens: TurnTokenDeltas & Pick<TurnUsageSegment, 'requestBoundaryUnknown'>,
   price: ModelPriceQuote | undefined,
   segments?: readonly TurnUsageSegment[],
 ): RegionalMoney | null {
@@ -815,7 +820,20 @@ export function estimateClaudeSubscriptionTurnValue(
     if (!isAnthropicModel(item.model) || item.money?.amount) continue;
     const quote = getModelPriceQuote(pricing, 'anthropic', item.model, 'claude-code');
     if (!quote) continue;
-    const value = computePriceQuoteTurnMoney(item.deltas, quote);
+    const segments = item.segments ?? [];
+    const observed = sumTurnUsageSegments(segments);
+    const complete = segments.length > 0 &&
+      observed.inputTokens === item.deltas.inputTokens && observed.outputTokens === item.deltas.outputTokens &&
+      observed.cacheReadTokens === item.deltas.cacheReadTokens && observed.cacheCreateTokens === item.deltas.cacheCreateTokens;
+    const standardFallback = segments.every(segment =>
+      (!segment.priceVariant || segment.priceVariant === 'standard') && !segment.ambiguousPriceVariant &&
+      !segment.cacheCreate1hTokens,
+    );
+    const value = (complete && segments.every(segment => !segment.ambiguousPriceVariant)
+      ? computePriceQuoteTurnMoney(item.deltas, quote, segments)
+      : null) ?? (standardFallback
+      ? computePriceQuoteTurnMoney({ ...item.deltas, requestBoundaryUnknown: true }, quote)
+      : null);
     if (value && value.amount > 0) values.push(value);
   }
   return sumMoneyByCurrency(values)[0] ?? null;

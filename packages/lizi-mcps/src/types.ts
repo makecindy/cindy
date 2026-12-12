@@ -109,7 +109,12 @@ export interface FeishuBotLaneScope {
   workingDir?: string;
 }
 
+export interface FeishuReplyFileScope {
+  sendFile(path: string, displayName?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
+}
+
 export interface FeishuBotMcpHostDeps {
+  readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
   readLaneScope?(session: FeishuBotHostSession): FeishuBotLaneScope | null;
   sendFile(
@@ -209,6 +214,7 @@ export interface SlackHookMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
   getBridge(): SlackToolBridgeLike | null;
+  isSupersededByPlugin?: (workingDir?: string) => boolean;
   workingDir?: string;
   logger?: LiziMcpLogger;
 }
@@ -241,6 +247,7 @@ export interface ProvisionedDedicatedScheduleSession {
 }
 
 export interface SchedulerMcpDeps {
+  withReplyOrigin?<T>(sessionId: string, work: () => Promise<T>): Promise<T>;
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
   provisionDedicatedSession?: (
     request: DedicatedScheduleSessionRequest,
@@ -248,7 +255,7 @@ export interface SchedulerMcpDeps {
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
-  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   getLocalDeviceId?: () => string | null;
@@ -315,7 +322,17 @@ export interface MemoryMcpDeps {
   searchProviders?: (query: string, opts: { type?: 'user' | 'feedback' | 'project' | 'reference'; limit?: number },
     context: LiziMcpSessionContext | undefined) => Promise<MemoryProviderHit[] | MemoryProviderSearchResult> | undefined;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
-  beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: { key: string; title: string; action: 'created' | 'updated' }) => void);
+  beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    action: 'created' | 'updated';
+    scope?: 'user' | 'project';
+  }) => void);
+  beginRead?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    scope?: 'user' | 'project';
+  }) => void);
 
   getManager(): import('@cindy/maker-core').MakerMemoryManager;
   workdir: string;

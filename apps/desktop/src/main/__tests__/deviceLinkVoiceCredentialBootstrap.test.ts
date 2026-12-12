@@ -400,6 +400,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
   const noOp = () => {};
   const context = createContext({
     client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
+    viewPackagesEnabled: () => false,
     cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
     noteControllerAccessAllowed: noOp,
@@ -414,7 +415,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
-    flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
+    flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp, wakePeerPushStages: noOp,
     scheduleLinkAcceptRetry: () => { throw new Error('Unexpected failed link accept'); },
     onOrdinaryPeerLinkAccepted: undefined,
     setOrdinaryPeerLinkAcceptedListener: (listener: (peer: string) => void) => { context.onOrdinaryPeerLinkAccepted = listener; },

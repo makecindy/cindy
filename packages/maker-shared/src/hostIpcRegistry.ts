@@ -1,53 +1,11 @@
-import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
+import * as domains from './hostIpcDomains/index.js';
 
-import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
-import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
-import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
-import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
-import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
-import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
-import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
-export { isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
-import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
-import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
-import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
-import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
+export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
+export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
+export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
+export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
-import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
-import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
-import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
-import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
-import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
-import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
-import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
-import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
-import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
-import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
-import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
-import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
-import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
-import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
-import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
-import { MAKER_MEMORY_SETTINGS_IPC } from './hostIpcEntries/makerMemorySettings.js';
-import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
-import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
-import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
-import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
-import { MAKER_PROVIDER_AUTH_IPC } from './hostIpcEntries/makerProviderAuth.js';
-import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
-import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
-import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
-import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
-import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
-import { MAKER_SUBSCRIPTION_POOL_IPC } from './hostIpcEntries/makerSubscriptionPool.js';
-import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjections.js';
-import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
-import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
-import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
-import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
-import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
-import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
-import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
 export type HostIpcAudience = 'local';
@@ -57,15 +15,18 @@ export type HostIpcAccess = 'read' | 'write';
 export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
+  readonly pickedProject?: { path: string; canonical: string; ancestors: string[] };
   readonly nativeHostInstance?: string;
   readonly focus?: HostIpcFocusRequest;
+  readonly assertCallerAuthorized?: () => void;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;
   readonly registerReplyCheck?: (check: () => boolean) => void;
   readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
+  readonly onReplyFinished?: (release: () => void) => void;
 }
 
-export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer';
+export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer' | 'trusted-main-window-main-frame';
 
 export type HostIpcSchema = (
   | {
@@ -106,18 +67,24 @@ export interface HostIpcEntry {
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
   readonly ipcKind?: 'invoke' | 'event';
+  readonly readActionField?: 'type';
   readonly readActions?: readonly string[];
+  readonly readWhenFalseAt?: number;
   readonly sender: HostIpcSenderKind;
+  readonly nativeOnly?: true;
   readonly params: readonly HostIpcSchema[];
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
-  readonly awaitsAcceptedWork?: true;
+  readonly awaitsAcceptedWork?: true | 'write';
 }
 
 export const HOST_IPC_PROTOCOL = 1;
+
+export const HOST_STARTUP_RESUME_CAPABILITY = 'startup-resume-v1';
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
+export const HOST_GIT_WATCH_STREAM_HEADER = 'x-cindy-host-git-watch-stream';
 export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
 export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
 
@@ -173,61 +140,19 @@ export interface HostIpcManifest {
   readonly entries: readonly { readonly channel: string; readonly fingerprint: string }[];
 }
 
-export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
-
-export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
-  'bot-directory': BOT_DIRECTORY_IPC,
-  'bot-im-settings': BOT_IM_SETTINGS_IPC,
-  'bot-profiles': BOT_PROFILES_IPC,
-  'builtin-api-key': BUILTIN_API_KEY_IPC,
-  'cindy-media': CINDY_MEDIA_IPC,
-  'cloud-computer': CLOUD_COMPUTER_IPC,
-  'companion-cloud': COMPANION_CLOUD_IPC,
-  'database-size-warning': DATABASE_SIZE_WARNING_IPC,
-  'ghosts': GHOSTS_IPC,
-  'git-github': GIT_GITHUB_IPC,
-  'git-worktree': GIT_WORKTREE_IPC,
-  'im-bindings': IM_BINDINGS_IPC,
-  'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
-  'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
-  'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
-  'maker-binary-version': MAKER_BINARY_VERSION_IPC,
-  'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
-  'maker-browser': MAKER_BROWSER_IPC,
-  'maker-compaction': MAKER_COMPACTION_IPC,
-  'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
-  'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
-  'maker-goal': MAKER_GOAL_IPC,
-  'maker-mcp': MAKER_MCP_IPC,
-  'maker-memory': MAKER_MEMORY_IPC,
-  'maker-memory-settings': MAKER_MEMORY_SETTINGS_IPC,
-  'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
-  'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
-  'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
-  'maker-plugins': MAKER_PLUGINS_IPC,
-  'maker-provider-auth': MAKER_PROVIDER_AUTH_IPC,
-  'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
-  'maker-schedule': MAKER_SCHEDULE_IPC,
-  'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
-  'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
-  'maker-side-chat': MAKER_SIDE_CHAT_IPC,
-  'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
-  'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
-  'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
-  'maker-usage': MAKER_USAGE_IPC,
-  'owner-location-reads': OWNER_LOCATION_READS_IPC,
-  'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
-  'plugin-author': PLUGIN_AUTHOR_IPC,
-  'plugin-market': PLUGIN_MARKET_IPC,
-  'provider-catalog': PROVIDER_CATALOG_IPC,
-  'provider-custom': PROVIDER_CUSTOM_IPC,
-  'remote-ssh': REMOTE_SSH_IPC,
-  skillhub: SKILLHUB_IPC,
-};
+type FamilyRegistry = Readonly<Record<string, readonly HostIpcEntry[]>>;
+const familyDomains: readonly FamilyRegistry[] = Object.values(domains);
+export const HOST_IPC_FAMILIES: FamilyRegistry = Object.fromEntries(
+  familyDomains.flatMap(domain => Object.entries(domain)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+);
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
 
 export const HOST_IPC_ENTRIES: readonly HostIpcEntry[] = Object.values(HOST_IPC_FAMILIES).flat().sort(byChannel);
+
+export function isSavedSettingsRead(channel: string): boolean {
+  return HOST_IPC_FAMILIES['saved-settings'].some(entry => entry.channel === channel);
+}
 
 export function findHostIpcEntry(channel: string, entries = HOST_IPC_ENTRIES): HostIpcEntry | undefined {
   return entries.find((entry) => entry.channel === channel);
@@ -267,9 +192,10 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
 }
 
 export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown[]): HostIpcAccess {
+  if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
   if (entry.access === 'write' && entry.readActions?.length) {
     const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
-      ? (args[0] as { action?: unknown }).action : undefined;
+      ? (args[0] as Record<string, unknown>)[entry.readActionField ?? 'action'] : undefined;
     if (typeof action === 'string' && entry.readActions.includes(action)) return 'read';
   }
   return entry.access;

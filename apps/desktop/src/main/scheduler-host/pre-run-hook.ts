@@ -1,11 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
-import type { PreRunHookRunResult, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
+import { access, readdir, stat } from 'node:fs/promises';
+import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
+import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
+import { createSleepTimeoutGate } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -19,6 +21,7 @@ export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript
 }
 
 const OUTPUT_CAP = 8 * 1024;
+const preRunHookTimeoutGate = createSleepTimeoutGate('scheduler-pre-run-hook');
 
 export interface PreRunHookStdinPayload {
   event: 'schedule-pre-run';
@@ -30,9 +33,11 @@ export interface PreRunHookStdinPayload {
   lastFinishedAt?: number;
   webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
   trigger?: { kind: 'watch'; source: string; detail?: string; reason?: 'reconcile' };
+  webhookHealthy?: boolean;
 }
 
 export interface PreRunHookInput {
+  assertCurrent?: () => void;
   command: string;
   timeoutMs?: number;
   cwd?: string;
@@ -56,19 +61,126 @@ function resolveHookCommand(command: string): string {
   return command;
 }
 
-export async function legacyNodeExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
-  if (!process.versions.electron) return process.execPath;
-  for (const entry of (env.PATH ?? env.Path ?? '').split(path.delimiter)) {
-    const directory = entry.replace(/^"|"$/g, '');
-    if (!path.isAbsolute(directory)) continue;
-    const file = path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node');
-    try {
-      if (!(await stat(file)).isFile()) continue;
-      if (process.platform !== 'win32') await access(file, constants.X_OK);
-      return file;
-    } catch { }
+const NODE_BINARY_NAME = process.platform === 'win32' ? 'node.exe' : 'node';
+const NODE_LOOKUP_CACHE_TTL_MS = 60_000;
+const nodePathLookupCache = new Map<string, { executable: string | undefined; checkedAt: number }>();
+
+async function isExecutableFile(file: string): Promise<boolean> {
+  try {
+    if (!(await stat(file)).isFile()) return false;
+    if (process.platform !== 'win32') await access(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function findNodeInDirs(dirs: Iterable<string>): Promise<string | undefined> {
+  for (const rawDir of dirs) {
+    const directory = rawDir.replace(/^"|"$/g, '');
+    if (!directory || !path.isAbsolute(directory)) continue;
+    const file = path.join(directory, NODE_BINARY_NAME);
+    if (await isExecutableFile(file)) return file;
   }
   return undefined;
+}
+
+function parseSemverTuple(name: string): [number, number, number] {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(name);
+  return m ? [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0] : [0, 0, 0];
+}
+
+async function defaultFallbackNodeDirs(homeDir = os.homedir()): Promise<string[]> {
+  if (process.platform === 'win32') return [];
+  const dirs = [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(homeDir, '.volta', 'bin'),
+    path.join(homeDir, '.fnm', 'current', 'bin'),
+    path.join(homeDir, '.asdf', 'shims'),
+    path.join(homeDir, '.local', 'share', 'mise', 'shims'),
+    path.join(homeDir, '.mise', 'shims'),
+  ];
+  const nvmRoot = path.join(homeDir, '.nvm', 'versions', 'node');
+  try {
+    const entries = await readdir(nvmRoot);
+    entries.sort((a, b) => {
+      const ta = parseSemverTuple(a);
+      const tb = parseSemverTuple(b);
+      return (tb[0] - ta[0]) || (tb[1] - ta[1]) || (tb[2] - ta[2]);
+    });
+    for (const ver of entries.slice(0, 6)) {
+      dirs.push(path.join(nvmRoot, ver, 'bin'));
+    }
+  } catch {
+  }
+  return dirs;
+}
+
+export async function legacyNodeExecutable(
+  env: NodeJS.ProcessEnv,
+  options?: { fallbackDirs?: readonly string[] },
+): Promise<string | undefined> {
+  if (!process.versions.electron) return process.execPath;
+  const pathVal = env.PATH ?? env.Path ?? '';
+  const fromPath = await findNodeInDirs(pathVal.split(path.delimiter));
+  if (fromPath) return fromPath;
+  const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
+  return findNodeInDirs(fallbacks);
+}
+
+export async function resolveHookNodeEnv(
+  env: NodeJS.ProcessEnv,
+  options?: { legacy?: boolean; webhookHealthy?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
+): Promise<{ env: NodeJS.ProcessEnv; executable?: string }> {
+  const pathKey = Object.prototype.hasOwnProperty.call(env, 'PATH')
+    ? 'PATH'
+    : Object.prototype.hasOwnProperty.call(env, 'Path')
+      ? 'Path'
+      : 'PATH';
+  const pathVal = env[pathKey] ?? '';
+  const now = Date.now();
+  const useCache = !options?.fallbackDirs && !options?.skipCache;
+  let fromPath: string | undefined;
+  let cachedHit = false;
+  if (useCache) {
+    const cached = nodePathLookupCache.get(pathVal);
+    if (cached && now - cached.checkedAt < NODE_LOOKUP_CACHE_TTL_MS) {
+      fromPath = cached.executable;
+      cachedHit = true;
+    }
+  }
+  if (!cachedHit) {
+    fromPath = await findNodeInDirs(pathVal.split(path.delimiter));
+    if (useCache) {
+      if (nodePathLookupCache.size > 32) nodePathLookupCache.clear();
+      nodePathLookupCache.set(pathVal, { executable: fromPath, checkedAt: now });
+    }
+  }
+  let executable = fromPath;
+  let augmentedPath: string | undefined;
+  if (!executable) {
+    if (!process.versions.electron && !options?.fallbackDirs) {
+      executable = process.execPath;
+    } else {
+      const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
+      executable = await findNodeInDirs(fallbacks);
+    }
+    if (executable) {
+      const dir = path.dirname(executable);
+      augmentedPath = pathVal ? `${pathVal}${path.delimiter}${dir}` : dir;
+    }
+  }
+  if (options?.legacy && !executable && !process.versions.electron) {
+    executable = process.execPath;
+  }
+  const needsCopy = Boolean(augmentedPath || (options?.legacy && executable) || options?.webhookHealthy);
+  if (!needsCopy) return { env, executable };
+  const nextEnv: NodeJS.ProcessEnv = { ...env };
+  if (augmentedPath) nextEnv[pathKey] = augmentedPath;
+  if (options?.legacy && executable) nextEnv.CINDY_HOOK_NODE = executable;
+  if (options?.webhookHealthy) nextEnv.CINDY_PR_WEBHOOK_HEALTHY = '1';
+  return { env: nextEnv, executable };
 }
 
 export type PreRunHookResult = PreRunHookRunResult;
@@ -77,6 +189,17 @@ export function buildSkipResultText(hook: PreRunHookResult): string {
   const head = `pre-run hook exit ${hook.exitCode ?? '?'} — ${hook.durationMs}ms`;
   const out = hook.stdout.trim();
   return out ? `${head} — ${firstLine(out)}` : head;
+}
+
+function parseNextCheckAt(stdout: string, now: number): number | undefined {
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^CINDY_NEXT_CHECK_AT=(\d+)$/.exec(line.trim());
+    if (!match) continue;
+    const ts = Number(match[1]);
+    if (!Number.isFinite(ts) || ts <= now) continue;
+    return Math.min(Math.ceil(ts), now + MAX_NEXT_CHECK_AHEAD_MS);
+  }
+  return undefined;
 }
 
 function parsePrCheckOutput(stdout: string) {
@@ -185,6 +308,60 @@ export async function assertPreRunHookCommandSyntax(command: string): Promise<vo
   }
 }
 
+const SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS = 2_000;
+
+export async function probeSpawnWorkingDir(
+  cwd: string | undefined,
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    statDir?: (dir: string) => Promise<{ isDirectory(): boolean }>;
+    runBounded?: typeof runBoundedWorkdirOperation;
+  } = {},
+): Promise<string | undefined> {
+  if (!cwd?.trim() || options.signal?.aborted) return undefined;
+  const target = cwd;
+  const budgetMs = options.timeoutMs === undefined
+    ? SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS
+    : Math.min(SPAWN_CWD_DIAGNOSIS_TIMEOUT_MS, Math.max(0, options.timeoutMs));
+  if (budgetMs <= 0) return undefined;
+  const statDir = options.statDir ?? stat;
+  const runBounded = options.runBounded ?? runBoundedWorkdirOperation;
+  const probeKey = `pre-run-hook-spawn-cwd:${target}`;
+  return new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    const finish = (value: string | undefined): void => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => finish(undefined);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    void runBounded(target, probeKey, budgetMs, () => statDir(target)).then(
+      (entry) => finish(entry.isDirectory() ? undefined : `working directory is not a directory: ${target}`),
+      (error: unknown) => {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') finish(`working directory does not exist: ${target}`);
+        else if (code === 'ENOTDIR') finish(`working directory is not a directory: ${target}`);
+        else finish(undefined);
+      },
+    );
+  });
+}
+
+export async function formatSpawnCwdError(
+  err: unknown,
+  cwd: string | undefined,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<string> {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if ((code !== 'ENOENT' && code !== 'ENOTDIR') || !cwd?.trim()) return rawMessage;
+  const cwdError = await probeSpawnWorkingDir(cwd, options);
+  return cwdError ?? rawMessage;
+}
+
 export function resolvePreRunHookTimeoutMs(timeoutMs: number | undefined): number | undefined {
   if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return undefined;
@@ -195,6 +372,11 @@ export function resolvePreRunHookTimeoutMs(timeoutMs: number | undefined): numbe
 export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunHookResult> {
   const timeoutMs = resolvePreRunHookTimeoutMs(input.timeoutMs);
   const startedAt = Date.now();
+  const enforceSleepTimeout = preRunHookTimeoutGate.isEnforcing();
+  const timeoutNow = enforceSleepTimeout ? preRunHookTimeoutGate.now : Date.now;
+  const timeoutStartedAt = enforceSleepTimeout ? timeoutNow() : startedAt;
+  const currentRemainingMs = (): number | undefined =>
+    timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (timeoutNow() - timeoutStartedAt));
   const abortedResult = (): PreRunHookResult => ({
     status: 'aborted',
     decision: 'block',
@@ -209,6 +391,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   });
   if (input.signal?.aborted) return abortedResult();
 
+  input.assertCurrent?.();
   const resolved = resolveHookCommand(input.command);
   const env = input.env ?? process.env;
   const legacy = usesLegacyNode(input.command);
@@ -220,8 +403,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         timeoutMs,
       });
   if (input.signal?.aborted) return abortedResult();
-  const remainingTimeoutMs =
-    timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - startedAt);
+  const remainingTimeoutMs = currentRemainingMs();
   if (remainingTimeoutMs !== undefined && remainingTimeoutMs <= 0) {
     return {
       status: 'timed_out',
@@ -253,7 +435,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     };
   }
 
-  return new Promise<PreRunHookResult>((resolve) => {
+  return new Promise<PreRunHookResult>((resolve, reject) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -262,11 +444,19 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let stderrTruncated = false;
     let settled = false;
     let child: ReturnType<typeof spawn>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribeAwake: (() => void) | undefined;
+    const cancelTimeout = (): void => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      unsubscribeAwake?.();
+      unsubscribeAwake = undefined;
+    };
 
     const settle = (partial: { exitCode: number | null; spawnError?: string }): void => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      cancelTimeout();
       input.signal?.removeEventListener('abort', onAbort);
       const exitCode = partial.exitCode;
       const status = aborted
@@ -280,15 +470,18 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
               : exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE
                 ? 'skipped'
                 : 'failed';
+      const now = Date.now();
       const diagnosis = status === 'failed' && !stdoutTruncated ? parsePrCheckOutput(stdout) : undefined;
+      const nextCheckAt = status === 'skipped' && !stdoutTruncated ? parseNextCheckAt(stdout, now) : undefined;
       resolve({
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
+        ...(nextCheckAt !== undefined && { nextCheckAt }),
         ...((status === 'passed' || status === 'skipped') && !stdoutTruncated
           && stdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
-        durationMs: Date.now() - startedAt,
+        durationMs: now - startedAt,
         stdout,
         stderr,
         stdoutTruncated,
@@ -310,37 +503,72 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
     };
 
-    const timer =
-      remainingTimeoutMs === undefined
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true;
-            if (child) killProcessTree(child.pid, child, armForceSettle);
-            else settle({ exitCode: null });
-          }, remainingTimeoutMs);
-    timer?.unref?.();
+    const armTimeout = (delayMs: number): void => {
+      timer = setTimeout(onTimeout, delayMs);
+      timer.unref?.();
+    };
+    const onTimeout = (): void => {
+      cancelTimeout();
+      if (settled || aborted) return;
+      if (preRunHookTimeoutGate.hold()) {
+        unsubscribeAwake = preRunHookTimeoutGate.subscribeAwake(onTimeout);
+        return;
+      }
+      const remaining = currentRemainingMs();
+      if (enforceSleepTimeout && remaining !== undefined && remaining > 0) {
+        armTimeout(remaining);
+        return;
+      }
+      timedOut = true;
+      if (child) killProcessTree(child.pid, child, armForceSettle);
+      else settle({ exitCode: null });
+    };
+    if (remainingTimeoutMs !== undefined) armTimeout(remainingTimeoutMs);
 
     const onAbort = (): void => {
       aborted = true;
+      cancelTimeout();
       if (child) killProcessTree(child.pid, child, armForceSettle);
       else settle({ exitCode: null });
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
 
-    const start = (executable?: string): void => {
+    const webhookHealthy = input.stdinPayload.webhookHealthy === true;
+    const explicitCwd = input.cwd?.trim() ? input.cwd : undefined;
+    const effectiveCwd = explicitCwd ?? os.homedir();
+    let spawnErrorPending = false;
+    const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
       try {
-        if (legacy && !executable) throw new Error('xdt-node requires a Node executable on PATH');
-        child = nodeScript ? spawnNodeScript(path.resolve(input.cwd || os.homedir(), nodeScript[1]), input.cwd || os.homedir(), input.env) : spawn(resolved, {
-          shell: true,
-          cwd: input.cwd?.trim() ? input.cwd : os.homedir(),
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: executable ? { ...env, CINDY_HOOK_NODE: executable } : env,
-          detached: process.platform !== 'win32',
-        });
+        input.assertCurrent?.();
+      } catch (error) {
+        settled = true;
+        cancelTimeout();
+        input.signal?.removeEventListener('abort', onAbort);
+        reject(error);
+        return;
+      }
+      try {
+        if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
+        const nodeScriptEnv = webhookHealthy
+          ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
+          : input.env;
+        child = nodeScript
+          ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript[1]), effectiveCwd, nodeScriptEnv)
+          : spawn(resolved, {
+              shell: true,
+              cwd: effectiveCwd,
+              windowsHide: true,
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: resolvedEnv.env,
+              detached: process.platform !== 'win32',
+            });
       } catch (err) {
-        settle({ exitCode: null, spawnError: err instanceof Error ? err.message : String(err) });
+        spawnErrorPending = true;
+        void formatSpawnCwdError(err, effectiveCwd, {
+          timeoutMs: currentRemainingMs(),
+          signal: input.signal,
+        }).then((spawnError) => settle({ exitCode: null, spawnError }));
         return;
       }
 
@@ -355,12 +583,28 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         stderr = capAppendBase(stderr, text, OUTPUT_CAP);
       });
       child.on('error', (err) => {
-        settle({ exitCode: null, spawnError: err.message });
+        spawnErrorPending = true;
+        void formatSpawnCwdError(err, effectiveCwd, {
+          timeoutMs: currentRemainingMs(),
+          signal: input.signal,
+        }).then((spawnError) => settle({ exitCode: null, spawnError }));
       });
-      if (nodeScript && process.versions.electron && timer) {
-        child.once('exit', () => clearTimeout(timer));
+      if (nodeScript && process.versions.electron && remainingTimeoutMs !== undefined) {
+        child.once('exit', (code) => {
+          if (code !== null) cancelTimeout();
+        });
       }
       child.on('close', (code) => {
+        if (spawnErrorPending) return;
+        if (nodeScript && code === null && !aborted && !timedOut && explicitCwd) {
+          void probeSpawnWorkingDir(explicitCwd, {
+            timeoutMs: currentRemainingMs(),
+            signal: input.signal,
+          }).then((spawnError) =>
+            settle({ exitCode: code, ...(spawnError ? { spawnError } : {}) }),
+          );
+          return;
+        }
         settle({ exitCode: code });
       });
 
@@ -371,8 +615,32 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       } catch {
       }
     };
-    if (legacy) void legacyNodeExecutable(env).then(start, error => settle({ exitCode: null, spawnError: String(error) }));
-    else start();
+    const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
+      if (settled || aborted || timedOut) return;
+      if (explicitCwd) {
+        void probeSpawnWorkingDir(explicitCwd, {
+          timeoutMs: currentRemainingMs(),
+          signal: input.signal,
+        }).then((cwdError) => {
+          if (settled || aborted || timedOut) return;
+          if (cwdError) {
+            settle({ exitCode: null, spawnError: cwdError });
+            return;
+          }
+          spawnNow(resolvedEnv);
+        });
+        return;
+      }
+      spawnNow(resolvedEnv);
+    };
+    if (nodeScript) {
+      start({ env });
+    } else {
+      void resolveHookNodeEnv(env, { legacy, webhookHealthy }).then(
+        start,
+        error => settle({ exitCode: null, spawnError: String(error) }),
+      );
+    }
   });
 }
 

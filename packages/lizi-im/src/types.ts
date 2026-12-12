@@ -153,7 +153,7 @@ export interface IMMessageEvent {
   };
   imessageReplyGuid?: string;
   feishuReplyAttachments?: AttachmentRef[];
-  replyThread?: { rootMessageId: string; threadId: string };
+  replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   raw?: unknown;
   groupContextLane?: { chatId: string; threadId: string };
 }
@@ -198,19 +198,41 @@ export interface InteractiveCardSpec {
   buttonLayout?: 'row' | 'list';
 }
 
+export type StreamingPlanItemStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface StreamingPlanItem {
+  content: string;
+  status: StreamingPlanItemStatus;
+}
+
+export interface StreamingPlanSnapshot {
+  title: string;
+  items: readonly StreamingPlanItem[];
+  omittedBefore?: number;
+  omittedAfter?: number;
+  omittedBeforeLabel?: string;
+  omittedAfterLabel?: string;
+}
+
 export interface StreamingProcessRecord {
   title: string;
   lines: readonly string[];
+  plan?: StreamingPlanSnapshot;
+}
+
+export interface StreamingReplaceOptions {
+  plan?: StreamingPlanSnapshot | null;
 }
 
 export interface StreamingFinalizeOptions {
   process?: StreamingProcessRecord;
+  plan?: StreamingPlanSnapshot;
 }
 
 export interface StreamingTextHandle {
   readonly messageId: string;
   append(delta: string): void;
-  replace(fullText: string): void;
+  replace(fullText: string, options?: StreamingReplaceOptions): void;
   finalize(finalText: string, options?: StreamingFinalizeOptions): Promise<void>;
   close(): void;
   addExtraImageAbsPath?(absPath: string): void;

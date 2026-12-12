@@ -1,3 +1,4 @@
+import { parseRealtimeEndpoints } from './realtimeEndpoints.js';
 import { modelInterfacesError } from './modelInterfaceContract.js';
 import { parseModelDisplayPricing } from './modelDisplayPricing.js';
 import { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
@@ -503,6 +504,7 @@ function modelEntryError(
     | typeof MODEL_ACCESS_CATALOG_V2_SCHEMA_VERSION
     | typeof MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION
     | typeof MODEL_ACCESS_CATALOG_SCHEMA_VERSION,
+  allowPluginOnly = false,
 ): string | null {
   if (!isPlainObject(value)) return `${path} must be an object`;
   let error = unknownFieldError(
@@ -575,7 +577,7 @@ function modelEntryError(
     (schemaVersion === MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION ||
       schemaVersion === MODEL_ACCESS_CATALOG_SCHEMA_VERSION) &&
     supportedAgents.length === 0 &&
-    !isV4StandaloneModel
+    !isV4StandaloneModel && !allowPluginOnly
   ) {
     return `${path}.agents may be empty only for a v4 Gateway standalone capability mode`;
   }
@@ -792,6 +794,7 @@ function sanitizeModelEntryAgents(
 
 export function parseListModelsResponse(
   value: unknown,
+  byokPluginOnlyIds?: ReadonlySet<string>,
 ): ModelAccessParseResult<ListModelsResponse> {
   if (!isPlainObject(value)) return fail("response must be an object");
   if (
@@ -838,7 +841,21 @@ export function parseListModelsResponse(
           `response.models[${index}].availability must be available or requires_payment`,
         );
       }
-      const { availability, displayPricing: rawDisplayPricing, silentSwitch, ...legacyShape } = raw;
+      const {
+        availability,
+        displayPricing: rawDisplayPricing,
+        silentSwitch,
+        realtimePurpose,
+        realtimeEndpoints,
+        ...legacyShape
+      } = raw;
+      const isRealtime = raw.mode === "realtime";
+      const endpoints =
+        realtimeEndpoints === undefined ? undefined : parseRealtimeEndpoints(realtimeEndpoints);
+      const purpose =
+        realtimePurpose === "conversation" || realtimePurpose === "transcription"
+          ? realtimePurpose
+          : undefined;
       const displayPricing = parseModelDisplayPricing(rawDisplayPricing);
       const sanitized = sanitizeModelEntryAgents(
         legacyShape,
@@ -861,6 +878,10 @@ export function parseListModelsResponse(
         Array.isArray(entry.agents) && entry.agents.length === 1;
       models.push({
         ...entry, availability,
+        ...(isRealtime && purpose ? { realtimePurpose: purpose } : {}),
+        ...(isRealtime && (endpoints !== undefined || (realtimePurpose !== undefined && !purpose))
+          ? { realtimeEndpoints: realtimePurpose !== undefined && !purpose ? [] : endpoints }
+          : {}),
         ...(displayPricing ? { displayPricing } : {}),
         ...(canSwitch ? { silentSwitch: true } : {}),
       });
@@ -948,6 +969,7 @@ export function parseListModelsResponse(
       model,
       `response.models[${index}]`,
       schemaVersion,
+      isPlainObject(model) && typeof model.id === "string" && byokPluginOnlyIds?.has(model.id) === true,
     );
     if (error) return fail(error);
   }

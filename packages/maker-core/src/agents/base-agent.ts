@@ -99,6 +99,7 @@ export interface CodexMcpThreadContextArgs {
   memoryEnabled?: boolean;
   remoteHostId?: string;
   vendorOptions: Record<string, unknown>;
+  refreshDisabledPolicy?: boolean;
 }
 
 export interface McpToolApprovalContext {
@@ -271,6 +272,7 @@ export interface PiExtraSpawnConfigContext {
   mcpCallerAttested?: boolean;
   recordMcpToolResults?: boolean;
   remoteHostId?: string | null;
+  previewOnly?: boolean;
 }
 
 export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-default' | 'smart';
@@ -561,6 +563,11 @@ export type CodexNativeRequestCatalog =
   | { kind: 'unconfirmed' };
 
 export interface AgentDeps {
+  codexReconnectSleepGate?: (options: StartSessionOptions) => {
+    now(): number;
+    hold(): boolean;
+    subscribeAwake(listener: () => void): () => void;
+  } | undefined;
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   scanLocalCustomizations?: (
@@ -830,6 +837,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
   ) => () => void;
@@ -911,6 +919,8 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
+  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
+  hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
   getObservedCodexUpstreamCapacity?: (sessionId: string, threadId: string) => CodexUpstreamCapacitySignal | undefined;
@@ -919,6 +929,12 @@ export interface AgentDeps {
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
+
+  registerCodexReviewerRouteContext?: (args: {
+    sessionId: string;
+    threadId: string;
+    model: string;
+  }) => void;
 
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
     model: string;
@@ -1157,6 +1173,7 @@ export class TurnDispatchRejectedError extends Error {
 }
 
 export interface DeviceHostedSession {
+  acpSkillsAllowed?: true;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
@@ -1174,7 +1191,7 @@ export interface DeviceHostedSession {
   guest?: boolean;
   guestHome?: string;
   guestProvider?: DeviceHostedGuestProvider;
-  controllerManagedSkills?: { claudePluginRoots: string[] };
+  controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] };
   linkActivity?: () => DeviceHostedLinkActivity;
   onClaudeConfigDir?: (configDir: string) => void;
 }
@@ -1342,7 +1359,14 @@ export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
   request?: Record<string, unknown>;
 }>;
 
+export const REVIEW_LIVE_DELIVERY = Symbol('reviewLiveDelivery');
+
 export interface SendOptions {
+  readonly [REVIEW_LIVE_DELIVERY]?: {
+    readonly threadId: string;
+    check(): void;
+    received(turnId: string): void;
+  };
   readonly [MODEL_REQUEST_CONTROL]?: ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('./pi/cache-compatibility.js').PiCacheCompatibility;
   readonly [ASYNC_QUESTION_ANSWER]?: true;
@@ -1474,6 +1498,12 @@ export interface AgentMcpServerToolsReport {
   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
+export type AgentMcpSyncResult =
+  | { status: 'unchanged' }
+  | { status: 'synced'; added: readonly string[]; removed: readonly string[]; updated?: readonly string[] }
+  | { status: 'requires-recycle' }
+  | { status: 'unsupported' };
+
 export interface AgentSessionHandle {
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1485,6 +1515,7 @@ export interface AgentSessionHandle {
   getCodexContextWindowInfo?(): Promise<CodexContextWindowInfo | null>;
   readMcpServerTools?(serverName: string): Promise<AgentMcpServerToolsReport | null>;
   callNativeToolCatalog?(method: string, args: unknown[]): Promise<unknown>;
+  syncMcpServers?(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult>;
   readonly id: string;
   readonly requestSessionId?: string;
   readonly agentKind: EngineKind;
@@ -1820,7 +1851,7 @@ export abstract class BaseAgent {
     return this.throwNotSupported('memory:set', 'not-implemented');
   }
 
-  async resetMemory(): Promise<MemoryResetResult> {
+  async resetMemory(_assertCurrent?: () => void): Promise<MemoryResetResult> {
     return this.throwNotSupported('memory:reset', 'not-implemented');
   }
 

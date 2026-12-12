@@ -82,6 +82,28 @@ it('rejects navigation during a close-only exit and accepts it after reopening',
   act(() => drawer.queueDrawerNavigation(next));
   act(() => drawer.handleSessionListDrawerClosed()); expect(next).toHaveBeenCalledOnce();
 });
+it('reopens immediately during a close-only exit but stays blocked during a navigation exit', () => {
+  act(() => root.render(<Probe />));
+  act(() => drawer.openSessionListDrawer());
+  act(() => drawer.closeSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  expect(state.gesture.enabled).toBe(true);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+  const next = vi.fn();
+  act(() => drawer.queueDrawerNavigation(next));
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  expect(state.gesture.enabled).toBe(false);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(false);
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(next).toHaveBeenCalledOnce();
+});
 it('finishes pending navigation after docking, then restores the portrait gesture', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());
   const next = vi.fn(); act(() => drawer.queueDrawerNavigation(next));
@@ -110,18 +132,21 @@ vi.mock('@/session/ResidentHomeList', () => ({ useSessionSidebarWidthPreference:
   useSessionPaneLayout: () => ({ persistent: state.persistent, sidebarWidth: 386, detail: { x: 0, y: 0, width: 669 }, resizeBounds: null }) }));
 it('the group route wires the shared gesture and keeps one drawer while docking', () => {
   state.persistent = false; state.instances = 0;
-  act(() => root.render(<BotGroupPaneLayout><span>conversation</span></BotGroupPaneLayout>));
+  act(() => root.render(<BotGroupPaneLayout>{covered => <span>{covered ? 'covered' : 'visible'}</span>}</BotGroupPaneLayout>));
   expect(state.gesture.enabled).toBe(true); expect(state.pane.open).toBe(false);
+  expect(node.textContent).toBe('visible');
   act(() => state.gesture.onOpen()); expect(state.pane.open).toBe(true);
+  expect(node.textContent).toBe('covered');
   expect(state.pane.width).toBe(386); expect(state.pane.aboveSystemBar).toBe(true);
   state.persistent = true;
-  act(() => root.render(<BotGroupPaneLayout><span>conversation</span></BotGroupPaneLayout>));
+  act(() => root.render(<BotGroupPaneLayout>{covered => <span>{covered ? 'covered' : 'visible'}</span>}</BotGroupPaneLayout>));
   expect(state.pane.persistent).toBe(true); expect(state.pane.width).toBe(386);
   expect(state.gesture.enabled).toBe(false); expect(state.instances).toBe(1);
   act(() => state.pane.onColumnReady());
   state.persistent = false;
-  act(() => root.render(<BotGroupPaneLayout><span>conversation</span></BotGroupPaneLayout>));
+  act(() => root.render(<BotGroupPaneLayout>{covered => <span>{covered ? 'covered' : 'visible'}</span>}</BotGroupPaneLayout>));
   expect(state.gesture.enabled).toBe(true); expect(state.pane.open).toBe(false);
+  expect(node.textContent).toBe('visible');
 });
 
 it('gives one haptic for a button opening, not duplicate taps or closing', () => {

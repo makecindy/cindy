@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { describePermissionAction, permissionTitle } from '@cindy/maker-shared/interaction';
 
@@ -14,6 +15,11 @@ import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import { describeSessionPermissionScope } from '@/lib/permissionSuggestionScope';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  hasProviderShareCredentialSessionApproval,
+  hasProviderShareCredentialTrustShare,
+} from '../../../shared/providerShareCredentialConsent';
 
 interface PermissionPromptProps {
   permission: PendingPermission;
@@ -86,6 +92,11 @@ export function PermissionPrompt({
     : formatToolInput(toolName, input);
   const sessionSuggestions = useMemo(() => filterSessionScopedSuggestions(suggestions), [suggestions]);
   const canAlwaysAllowForSession = !isPluginInstallConsent && sessionSuggestions.length > 0;
+  const isSharedProviderCredentialSession = hasProviderShareCredentialSessionApproval(suggestions);
+  const sharedProviderTrust =
+    !isPluginInstallConsent && permission.sharedProviderTrust && hasProviderShareCredentialTrustShare(suggestions)
+      ? permission.sharedProviderTrust
+      : null;
   const scopeLabels = useMemo(
     () => describeSessionPermissionScope(sessionSuggestions),
     [sessionSuggestions],
@@ -113,6 +124,15 @@ export function PermissionPrompt({
       decisionClassification: 'user_permanent',
     });
   }, [canAlwaysAllowForSession, handleAllowOnce, onRespond, sessionSuggestions, submitting]);
+
+  const handleTrustShare = useCallback(() => {
+    if (submitting || !sharedProviderTrust) return;
+    onRespond({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      decisionClassification: 'user_permanent',
+    });
+  }, [onRespond, sharedProviderTrust, submitting]);
 
   const handleDeny = useCallback(() => {
     if (submitting) return;
@@ -207,6 +227,49 @@ export function PermissionPrompt({
         )}
       </div>}
 
+      {sharedProviderTrust && (
+        <div
+          data-testid="shared-provider-trust-strip"
+          className={cn(
+            'mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5',
+            'border-[var(--perm-code-border)] bg-[var(--perm-code-bg)]',
+          )}
+        >
+          <div className="flex min-w-[210px] flex-1 items-start gap-2">
+            <ShieldCheck
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-bar-meta)]"
+              aria-hidden="true"
+            />
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-12 font-medium leading-snug text-[var(--chat-input-text)]">
+                {sharedProviderTrust.providerLabel
+                  ? t('newChat.sharedProviderCredential.trustHintWithProvider', {
+                      name: sharedProviderTrust.ownerName,
+                      provider: sharedProviderTrust.providerLabel,
+                    })
+                  : t('newChat.sharedProviderCredential.trustHint', {
+                      name: sharedProviderTrust.ownerName,
+                    })}
+              </span>
+              <span className="text-12 leading-snug text-[var(--status-bar-meta)]">
+                {t('newChat.sharedProviderCredential.trustScope')}
+              </span>
+            </div>
+          </div>
+          <Button
+            pressFeedback={false}
+            variant="secondary"
+            size="sm"
+            compact
+            onClick={handleTrustShare}
+            disabled={submitting}
+            className="ml-auto"
+          >
+            {t('newChat.sharedProviderCredential.trustAction')}
+          </Button>
+        </div>
+      )}
+
       {(submitting || submissionFailed || linkOpenFailed) && (
         <p role="status" className="mt-3 text-13 text-[var(--status-bar-meta)]">
           {t(submitting ? 'newChat.permissionPrompt.submitting' : linkOpenFailed ? 'newChat.pluginSetup.form.openLinkFailed' : 'newChat.permissionPrompt.submissionFailed')}
@@ -239,7 +302,9 @@ export function PermissionPrompt({
             text={
               allowScope
                 ? `${allowScope}\n${t('newChat.permissionPrompt.alwaysAllowScopedHint')}`
-                : t('newChat.permissionPrompt.alwaysAllowSessionHint')
+                : isSharedProviderCredentialSession
+                  ? t('newChat.sharedProviderCredential.sessionApprovalHint')
+                  : t('newChat.permissionPrompt.alwaysAllowSessionHint')
             }
             side="top"
             contentClassName="max-w-[320px] whitespace-pre-line break-all text-left"

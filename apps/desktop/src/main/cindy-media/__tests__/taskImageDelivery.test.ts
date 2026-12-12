@@ -2,6 +2,8 @@ import { createHookMediaStore } from '../hookOutbox';
 import { prepareChatReplyFiles } from '../../maker-ipc/chatServerReplyFiles';
 import { mergeChatReplyAttachments } from '../../maker-ipc/chatServerReplyAttachments';
 import { prepareChatReplyImages } from '../../maker-ipc/chatServerReplyImages';
+import { RemoteEventProjection } from '../../remote-agent/controller/eventProjection';
+import { ExecutorWorkspace } from '../../remote-agent/executor/workspace';
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS } from '../../hook-control/requestLedger';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -123,6 +125,24 @@ function insert(text: string) {
 }
 
 describe('task image delivery', () => {
+  it('persists a projected remote screenshot as readable task media', async () => {
+    const virtual = '/Users/provider/Library/Application Support/Cindy/workspace';
+    const file = 'screen shot.png';
+    await fs.writeFile(path.join(work, file), PNG);
+    const workspace = new ExecutorWorkspace({ workingDir: work, aliases: [{ from: virtual, to: work }] });
+    workspace.setVirtualRoot(virtual);
+    const [event] = new RemoteEventProjection(workspace).project({
+      type: 'text', source: 'codex', data: { text: `![shot](${encodeURI(virtual + '/' + file)})`, isFinal: true },
+    });
+    const row = insert((event.data as { text: string }).text);
+    await restoreTaskImageRows(client, [row]);
+    const saved = raw.prepare('SELECT content FROM messages WHERE id = ?').get(row.id) as { content: string };
+    const [ref] = taskImageReferences(JSON.parse(saved.content));
+    expect(saved.content).not.toContain('/Users/provider/');
+    expect(ref.url).toMatch(/^cindy-media:/);
+    expect(await fs.readFile(resolveSafe(ref.url).absPath)).toEqual(PNG);
+  });
+
   it.each(['nested', 'sibling'].flatMap(mode => ['pdf', 'png'].map(ext => [mode, ext])))('delivers shared non-image references through both preparation passes (%s, .%s)', async (mode, ext) => {
     const pdf = path.join(work, `report.${ext}`);
     const bytes = Buffer.from('%PDF-1.4\nreport');
@@ -212,7 +232,7 @@ describe('task image delivery', () => {
     expect(attachments[0]!.sourcePaths).toEqual(await Promise.all(sources.map(source => fs.realpath(source))));
   });
 
-  it.each([false, true])('rejects 21 non-image files even with rendered images (shared references: %s)', async shared => {
+  it.each([false, true])('caps 21 non-image files at 20 while preserving rendered images (shared references: %s)', async shared => {
     const image = path.join(work, 'preview.png');
     await fs.writeFile(image, PNG);
     const sources = Array.from({ length: 21 }, (_, i) => path.join(work, `report-${i}.pdf`));
@@ -220,35 +240,44 @@ describe('task image delivery', () => {
     const body = shared
       ? sources.map((source, i) => `[file][r${i}] ![preview][r${i}]\n\n[r${i}]: <${source}>\n`).join('\n')
       : `![preview](<${image}>) ` + sources.map(source => `[file](<${source}>)`).join(' ');
-    await expect((async () => {
-      const files = await prepareChatReplyFiles(body, 's', () => {});
-      return prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
-    })()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    const files = await prepareChatReplyFiles(body, 's', () => {});
+    const images = await prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
+    if (shared) {
+      expect(files.attachments).toHaveLength(21);
+      expect(images.attachments).toEqual([]);
+      expect(images.text).not.toContain('![');
+    } else {
+      expect(files.attachments).toHaveLength(20);
+      expect(files.unavailableFiles).toBe(1);
+      expect(images.attachments).toHaveLength(1);
+    }
   });
 
-  it.each(['direct', 'symlink'])('retains file read safeguards for hard-linked image/download targets (%s)', async mode => {
+  it.each(['direct', 'symlink'])('omits hard-linked file downloads upfront while keeping safe image delivery (%s)', async mode => {
     const source = path.join(work, 'linked.png');
     await fs.writeFile(source, PNG);
     await fs.link(source, path.join(state.root, 'outside.png'));
     const alias = mode === 'symlink' ? await linkedImage(source, path.join(work, 'latest.png')) : source;
     const files = await prepareChatReplyFiles(`![preview](<${alias}>) [download](<${alias}>)`, 's', () => {});
+    expect(files.attachments).toEqual([]);
+    expect(files.unavailableFiles).toBe(1);
     const images = await prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
     const attachments = mergeChatReplyAttachments(images.attachments, files.attachments);
-    expect(attachments.map(a => a.category)).toEqual(['image', 'file']);
-    await expect(attachments[1]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    expect(attachments.map(a => a.category)).toEqual(['image']);
   });
 
-  it('retains file containment when an image symlink points into the image-only scratchpad root', async () => {
+  it('omits file downloads when a symlink points into the image-only scratchpad root', async () => {
     const scratch = claudeScratchpadPath({ workingDir: work, sdkSessionId: sdk, agentKind: 'cc' })!;
     await fs.mkdir(scratch, { recursive: true });
     const source = path.join(scratch, 'scratch.png');
     await fs.writeFile(source, PNG);
     const alias = await linkedImage(source, path.join(work, 'latest.png'));
     const files = await prepareChatReplyFiles(`![preview](<${alias}>) [download](<${alias}>)`, 's', () => {});
+    expect(files.attachments).toEqual([]);
+    expect(files.omittedFiles).toBe(1);
     const images = await prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
     const attachments = mergeChatReplyAttachments(images.attachments, files.attachments);
-    expect(attachments.map(a => a.category)).toEqual(['image', 'file']);
-    await expect(attachments[1]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    expect(attachments.map(a => a.category)).toEqual(['image']);
   });
 
   it.each(['before', 'during'].flatMap((order) =>

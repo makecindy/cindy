@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const avatar =
   'data:image/png;base64,' +
   readFileSync(
-    new URL('../../../../mobile/assets/bot-presets/cindy.png', import.meta.url),
+    new URL('../../../src/renderer/assets/bot-presets/cindy.png', import.meta.url),
   ).toString('base64');
 const storage = {
   'sidebar.mainListMode': 'list',
@@ -65,6 +65,7 @@ export default {
       storage,
     },
     visible: { about: 'List with the three identifiers enabled', data: { avatar }, storage },
+    'project-tip': { about: 'Project icon checkbox explains pinned rows without crowding the menu', viewport: { width: 620, height: 486 }, data: { avatar }, storage },
   },
   async check(page, ui) {
     const first = page.locator('[data-session-id="example-0"]');
@@ -109,12 +110,15 @@ export default {
       .filter({ hasText: await ui.t('ccAgent.sidebar.taskInfoHeading') })
       .first()
       .press('ArrowRight');
+    if (ui.case === 'project-tip') {
+      await page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.taskInfo.project'), exact: true }).hover();
+      await page.getByRole('tooltip').getByText(await ui.t('ccAgent.sidebar.taskInfo.projectPinnedHint')).waitFor();
+      await ui.capture('project-icon-tip');
+    }
     for (const field of ['harness', 'project', 'teammate'])
       await page
-        .getByRole('menuitemcheckbox', {
-          name: await ui.t('ccAgent.sidebar.taskInfo.' + field),
-          exact: true,
-        })
+        .getByRole('menuitemcheckbox')
+        .filter({ has: page.getByText(await ui.t('ccAgent.sidebar.taskInfo.' + field), { exact: true }) })
         .click();
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');

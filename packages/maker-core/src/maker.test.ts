@@ -332,6 +332,37 @@ describe('Maker Pi managed-package skill boundary', () => {
       options.includeManagedPiPackages
     ))).toEqual([true, true, false, false]);
   });
+
+  it('lists plugin-engine skills via fallback when no local acp engine is registered, honoring disabled paths and remoteHostId', async () => {
+    const storage = createStorage();
+    const fallback = vi.fn(async () => [
+      { name: 'poteto-mode', description: 'Workflow', path: '/skills/poteto-mode/SKILL.md', scope: 'user' as const },
+      { name: 'muted', path: '/skills/muted/SKILL.md', scope: 'repo' as const },
+      { name: 'no-path' },
+    ]);
+    const maker = new Maker({
+      agents: {},
+      storage,
+      logger: createLogger(),
+      listFallbackPluginEngineSkills: fallback,
+    });
+    const res = await maker.listAgentSkills('acp', { workingDir: '/repo' }, async () => ['/skills/muted/SKILL.md']);
+    expect(res).toEqual({
+      skills: [{
+        kind: 'agent-skill',
+        name: 'poteto-mode',
+        description: 'Workflow',
+        source: 'skill',
+        path: '/skills/poteto-mode/SKILL.md',
+        scope: 'user',
+        enabled: true,
+      }],
+    });
+    expect(await maker.listAgentSkills('acp', { workingDir: '/repo', remoteHostId: 'ssh-host' })).toEqual({ skills: [] });
+
+    const withoutFallback = new Maker({ agents: {}, storage, logger: createLogger() });
+    await expect(withoutFallback.listAgentSkills('acp', { workingDir: '/repo' })).rejects.toThrow();
+  });
 });
 
 function createHandle(args: {
@@ -419,6 +450,23 @@ describe('application-owned session lifecycle', () => {
     expect(await storage.list()).toEqual([]);
     await maker.shutdown();
   });
+  it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
+    const storage = createStorage();
+    const create = vi.spyOn(storage, 'create');
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'app-thread' })) },
+      storage, logger: createLogger() });
+    try {
+      const session = await maker.createSession({ id: 'visible', agentKind: 'codex', workingDir: '/repo',
+        permissionMode: 'bypassPermissions', model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: true } });
+      expect(session.permissionModeState.mode).toBe('bypassPermissions');
+      expect(create.mock.calls[0][0].permissionMode).toBe('ask');
+      expect((await storage.get('visible'))?.permissionMode).toBe('ask');
+    } finally {
+      await maker.shutdown();
+    }
+  });
+
   it('uses normal continuation settlement without storing an application transcript in Cindy tasks', async () => {
     const storage = createStorage(), queue = createAsyncQueue<AgentEvent>();
     const handle = createHandle({ id: 'native-client' });

@@ -1,3 +1,4 @@
+import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
@@ -166,7 +167,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: (() => {
-    let current: { key: string; client: {
+    let current: { key: string; userId: string; client: {
       readonly drizzle: typeof h.db;
       tx: (name: string, args: unknown) => Promise<unknown>;
       query: (sql: string, params: unknown[]) => Promise<unknown[]>;
@@ -174,6 +175,7 @@ vi.mock('../../client/current', () => ({
     return () => {
       if (!current || current.key !== h.ownerScopeKey) current = {
         key: h.ownerScopeKey,
+        userId: h.ownerScopeKey.replace(/:\d+$/, ''),
         client: {
           get drizzle() { return h.db; },
           tx: (name, args) => h.tx!(name, args),
@@ -254,6 +256,10 @@ vi.mock('../../../appSessionState.js', async (importOriginal) => {
   return {
     ...actual,
     activeOwnerScopeKey: () => h.ownerScopeKey,
+    getActiveDataOwnerPushStamp: () => ({
+      dataOwnerId: h.ownerScopeKey.replace(/:\d+$/, ''),
+      ownerGeneration: Number(/:(\d+)$/.exec(h.ownerScopeKey)?.[1] ?? 0),
+    }),
     isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
     ownerScopedUserDataPath: (...parts: string[]) => join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), ...parts),
   };
@@ -2163,6 +2169,26 @@ describe('Bot canonical Session lifecycle', () => {
     expect(readProvenance(untrusted.id)).toBeUndefined();
   });
 
+  it('changes the cloud sync switch only through its own trusted write', async () => {
+    const created = await createBotProfile({ name: 'Kept local', avatar: '🤖', capabilities: { cloudSync: false } });
+    const read = () => {
+      const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
+        JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version WHERE p.id = ?`)
+        .get(created.id) as { json: string };
+      const config = JSON.parse(row.json) as Record<string, unknown>;
+      return { cloudSync: config.cloudSync, cloudSyncSince: config.cloudSyncSince };
+    };
+    expect(read()).toEqual({ cloudSync: undefined, cloudSyncSince: undefined });
+    await updateStoredBotProfile({ id: created.id }, undefined, undefined, { cloudSync: { enabled: false, at: 10 } });
+    expect(read()).toEqual({ cloudSync: false, cloudSyncSince: undefined });
+    await updateStoredBotProfile({ id: created.id, name: 'Still local', capabilities: { cloudSync: true, cloudSyncSince: 1, memory: true } });
+    expect(read()).toEqual({ cloudSync: false, cloudSyncSince: undefined });
+    await updateStoredBotProfile({ id: created.id }, undefined, undefined, { cloudSync: { enabled: true, at: 20 } });
+    expect(read()).toEqual({ cloudSync: undefined, cloudSyncSince: 20 });
+    await updateStoredBotProfile({ id: created.id, capabilities: { cloudSync: false } });
+    expect(read()).toEqual({ cloudSync: undefined, cloudSyncSince: 20 });
+  });
+
   it('creates a real gallery portrait when the shared tool entry receives only a name', async () => {
     const { createBotProfile } = await import('../bots');
     const created = await createBotProfile({ name: 'Name only' });
@@ -2777,6 +2803,91 @@ describe('Bot canonical Session lifecycle', () => {
     expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
   });
 
+  it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, modelGroup: 'src:openai', agentDeviceId: 'other-mac' }],
+    }));
+    const remote: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false, agentDeviceId: 'other-mac' };
+    const local: BotModelRoute = { harness: 'codex', model: 'gpt', providerId: 'openai', effort: '', fastMode: false };
+    const preview = vi.fn(async (_groupId: string, pick?: { localOnly?: boolean }): Promise<BotModelRoute | null> => (pick?.localOnly ? local : remote));
+    const device = (id: string) => (h.sqlite!.prepare('SELECT agent_device_id FROM sessions WHERE id = ?').get(id) as { agent_device_id: string | null }).agent_device_id;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    modelSettings.setBotModelGroupPreview(preview);
+    try {
+      const owner = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 } });
+      if (!owner.ok) throw new Error(owner.message);
+      expect(device(owner.sessionId)).toBe('other-mac');
+
+      const guest = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!guest.ok) throw new Error(guest.message);
+      expect(device(guest.sessionId)).toBeNull();
+      expect(preview).toHaveBeenLastCalledWith('src:openai', { localOnly: true });
+
+      h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-mac' WHERE id = ?").run(guest.sessionId);
+      preview.mockResolvedValueOnce(null);
+      await expect(ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+      expect(h.sqlite!.prepare('SELECT status, agent_device_id FROM sessions WHERE id = ?').get(guest.sessionId))
+        .toMatchObject({ status: 'active', agent_device_id: 'other-mac' });
+
+      const moved = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(guest.sessionId);
+      expect(device(moved.sessionId)).toBeNull();
+
+      const settled = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
+      expect(settled).toMatchObject({ ok: true, sessionId: moved.sessionId, created: false });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it('refuses a read-only guest lane on an engine that cannot open the project read-only, before creating a session', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const sessionCount = () => (h.sqlite!.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n;
+    const roAccess = { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const };
+    const acpRoute = { agentKind: 'acp' as const, model: 'default', providerId: 'acp-plugin:gemini:gemini' };
+    const before = sessionCount();
+
+    await expect(ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development', modelRoute: acpRoute,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+    await expect(ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development',
+      modelRoute: { agentKind: 'codex', model: 'gpt-5-primary', providerId: null, agentDeviceId: 'device-2' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+    expect(sessionCount()).toBe(before);
+
+    const ownerLane = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: acpRoute,
+    });
+    expect(ownerLane.ok).toBe(true);
+  });
+
+  it.each([['acp', null], ['codex', 'device-2']])('reuses a read-only guest lane with stale %s route fields after the default returns to a local engine', async (agentKind, agentDeviceId) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ harness: 'codex', model: 'gpt-5-primary' }));
+    const input = {
+      botId: 'bot-1', groupId: 'room', title: 'Group RO', projectDir: '/development',
+      chatAccess: { mode: 'tools' as const, revision: 2, guestPolicy: 'ro' as const },
+    };
+    const roLane = await ensureBotGroupLaneSession(input);
+    if (!roLane.ok) throw new Error(roLane.message);
+    h.sqlite!.prepare('UPDATE sessions SET agent_kind = ?, agent_device_id = ? WHERE id = ?')
+      .run(agentKind, agentDeviceId, roLane.sessionId);
+    await expect(ensureBotGroupLaneSession(input)).resolves.toMatchObject({
+      ok: true, created: false, sessionId: roLane.sessionId, permissionSynced: true,
+    });
+    await expect(ensureBotGroupLaneSession({
+      ...input, modelRoute: { agentKind: 'acp', model: 'default', providerId: 'acp-plugin:gemini:gemini' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',
@@ -2817,8 +2928,9 @@ describe('Bot canonical Session lifecycle', () => {
         limit: 12,
         filters: expect.objectContaining({ sessionIds: expect.arrayContaining([created.session.id, group.sessionId, thread.sessionId, digest.sessionId]) }),
       }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
+    expect(h.searchConversations.mock.lastCall?.[1].readClient().drizzle).toBe(h.db);
     expect(h.searchConversations.mock.lastCall?.[0].filters.sessionIds).toHaveLength(4);
   });
 
@@ -2874,15 +2986,17 @@ describe('Bot canonical Session lifecycle', () => {
       CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
       CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
-    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', orca_role = 'worker' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .rejects.toThrow(/Restore the managed task/);
-    h.sqlite!.prepare("UPDATE sessions SET status = 'active', orca_role = NULL WHERE id = ?").run(first.sessionId);
-    expect(emitSessionCreated).toHaveBeenCalledExactlyOnceWith(first.sessionId);
-    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(first.sessionId);
+    const second = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
+    expect(second).toMatchObject({ ok: true, created: true });
+    if (!second.ok) throw new Error(second.message);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'archived' });
+    expect(h.sqlite!.prepare('SELECT archived_at AS archivedAt FROM bot_session_links WHERE session_id = ?').get(first.sessionId))
+      .toEqual({ archivedAt: expect.any(Number) });
+    expect(emitSessionCreated).toHaveBeenCalledTimes(2);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(1, first.sessionId);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(2, second.sessionId);
+    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(second.sessionId);
     const canonical = h.sqlite!.prepare(
       'SELECT working_dir AS workingDir, model, permission_mode AS permissionMode FROM sessions WHERE id = ?',
     ).get(created.session.id);
@@ -2890,7 +3004,7 @@ describe('Bot canonical Session lifecycle', () => {
       `SELECT s.source, s.status, s.title, s.workspace_kind AS workspaceKind, s.working_dir AS workingDir,
               s.model, s.permission_mode AS permissionMode, l.role, l.route_key AS routeKey
        FROM sessions s JOIN bot_session_links l ON l.session_id = s.id WHERE s.id = ?`,
-    ).get(first.sessionId)).toEqual({
+    ).get(second.sessionId)).toEqual({
       source: 'bot',
       status: 'active',
       title: '[TG·群] 100123',
@@ -2911,11 +3025,11 @@ describe('Bot canonical Session lifecycle', () => {
     await invoke('local-db:bots:search-history', { botId: 'bot-1', query: 'release', limit: 5 });
     expect(h.searchConversations).toHaveBeenLastCalledWith(
       expect.objectContaining({ filters: expect.objectContaining({ sessionIds: [created.session.id] }) }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
 
     await expect(archiveBotChannelLanes({ routeKeyPrefix: 'im:telegram:777:' }))
-      .resolves.toEqual([first.sessionId]);
+      .resolves.toEqual([second.sessionId]);
     await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBeNull();
     const fresh = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
     expect(fresh).toMatchObject({ ok: true, created: true });
@@ -5156,6 +5270,70 @@ describe('Bots list unread projection', () => {
     )) as Array<{ id: string; unreadCount: number }>;
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
+
+  it('refuses local Host topic creation and reuse before permission or workspace writes', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId, rootClientId: 'existing' };
+    for (const id of ['existing', 'new']) {
+      insertMessage(rootSessionId, { id, role: 'user', content: id, createdAt: 1 });
+    }
+    const channel = 'local-db:bots:dm-thread:ensure';
+    const first = await invoke(channel, body);
+    const sibling = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:telegram:777:dm', title: 'Sibling' });
+    if (!sibling.ok) throw new Error('Channel fixture was not created');
+    const db = h.sqlite!;
+    db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id IN (?, ?)").run(first.sessionId, sibling.sessionId);
+    const changes = () => db.prepare('SELECT total_changes()').pluck().get();
+    const before = changes();
+    const prepare = vi.spyOn(await import('../../../maker-ipc/botWorkspaceRuntime.js'), 'privateBotWorkspace');
+    const tx = vi.fn(h.tx!);
+    h.tx = tx;
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const outcomes = await Promise.allSettled([
+        invoke(channel, body), invoke(channel, { ...body, rootClientId: 'new' }),
+      ]);
+      expect(changes()).toBe(before);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(tx).not.toHaveBeenCalled();
+      for (const outcome of outcomes) expect(outcome).toMatchObject({
+        status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' },
+      });
+    } finally {
+      setHostClientMode(originalMode);
+      prepare.mockRestore();
+    }
+  });
+
+  it('refuses a local Host topic list before patching a reply or acknowledging its settlement', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+    const { sessionId } = await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' });
+    insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Accepted', createdAt: 2,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    const record = assistantSamplingSettlements.put({ sessionId, persistId: 'reply', patch: { samplingAttemptPending: false } });
+    const bytes = readFileSync(record.file);
+    const meta = () => h.sqlite!.prepare('SELECT agent_meta FROM messages WHERE session_id = ? AND client_id = ?')
+      .pluck().get(sessionId, 'reply');
+    const before = meta();
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const [outcome] = await Promise.allSettled([invoke('local-db:bots:dm-thread:list', body)]);
+      expect(meta()).toBe(before);
+      expect(readFileSync(record.file)).toEqual(bytes);
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      setHostClientMode(originalMode);
+    }
+    const rows = await invoke('local-db:bots:dm-thread:list', body);
+    expect(rows).toEqual([expect.objectContaining({ sessionId, replyCount: 1 })]);
+    expect(JSON.parse(meta() as string)).toMatchObject({ samplingAttemptPending: false, turnCompleted: true });
+    expect(existsSync(record.file)).toBe(false);
+  });
 
   it('does not let a host automatic seed hide replies past a complete window read position', async () => {
     const sessionId = await canonicalFor('bot-1');

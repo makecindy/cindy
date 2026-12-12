@@ -483,6 +483,8 @@ function hostRoutedPluginEngineModelName(
   )) return undefined;
   if (hostProviderId.startsWith('byok-')) {
     if (provider.source !== 'organization') return undefined;
+    if (engine.boundByokModels !== undefined) return engine.boundByokModels[hostProviderId]?.includes(modelId)
+      ? provider.byokPluginModels?.find(model => model.id === modelId)?.name : undefined;
     const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });
     return model && modelProtocolComparison(provider, { 'claude-code': model }).forAgent('claude-code')?.outbound === 'anthropic-messages'
       ? model.name : undefined;
@@ -717,6 +719,7 @@ export interface ModelSelectorBaseProps {
   shortcut?: string;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
+  onPickerIdleClose?: () => void;
   id?: string;
   'aria-describedby'?: string;
   'aria-invalid'?: boolean;
@@ -883,6 +886,7 @@ export interface ModelSelectorContentBaseProps {
     engine: 'cc' | 'codex' | 'pi';
     fast: boolean | 'ultrafast';
     favoriteUid: string | null;
+    fromRecent?: true;
     resetToRecommended?: true;
     agentDevice?: UnifiedSelectionAgentDevice;
   }) => void | boolean | Promise<void | boolean>;
@@ -2003,10 +2007,10 @@ function ModelSelectorContentView({
   const pricePresentationOf = (
     providerId: string | null,
     id: string,
-    agentOverride?: AgentKind,
+    agentOverride?: AgentKind | null,
   ) => {
     if (deviceId) return null;
-    const priceAgentKind = agentOverride ?? currentAgentKind;
+    const priceAgentKind = agentOverride === undefined ? currentAgentKind : agentOverride;
     const effectiveProviderId =
       providerId ??
       (priceAgentKind
@@ -3453,7 +3457,8 @@ function ModelSelectorContentView({
                   favoritesOverride={preferenceStore?.modelGroupFavorites} />
               ),
             } : {})}
-            {...(effectivePluginEngines && effectivePluginEngines.engines.length > 0 ? {
+            {...(effectivePluginEngines && (effectivePluginEngines.engines.length > 0
+              || (!deviceId && providers.some(provider => provider.byokPluginModels?.length))) ? {
               pluginEngines: effectivePluginEngines,
               onPluginEnginePicked: () => onDismiss?.(),
             } : {})}
@@ -3622,6 +3627,7 @@ function ModelSelectorContentView({
                     engine: rowConfig.engine,
                     fast: rowConfig.fast,
                     favoriteUid: rowConfig.favoriteUid,
+                    ...(rowConfig.fromRecent ? { fromRecent: true as const } : {}),
                     ...(rowConfig.resetToRecommended
                       ? { resetToRecommended: true as const }
                       : {}),
@@ -4012,6 +4018,7 @@ export function ModelSelector({
   changeCue = 0,
   shortcut,
   onOpenRequestConsumed,
+  onPickerIdleClose,
   pluginModels,
   modelGroups,
   readModelGroupDevices,
@@ -4200,6 +4207,14 @@ export function ModelSelector({
     handleOpenChange(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, disabled, handleOpenChange, onOpenRequestConsumed]);
+
+  const pickerActive = open || keepOpenForAgentSwitch || switching;
+  const prevPickerActiveRef = useRef(false);
+  useEffect(() => {
+    const wasActive = prevPickerActiveRef.current;
+    prevPickerActiveRef.current = pickerActive;
+    if (wasActive && !pickerActive) onPickerIdleClose?.();
+  }, [pickerActive, onPickerIdleClose]);
 
   const consumedToggleRequest = useRef(0);
   useEffect(() => {
@@ -4810,9 +4825,11 @@ export function ModelSelector({
       : pluginEngineModelName(triggerEngine.engine, triggerEngine.modelId)
         ?? (!triggerEngine.engine ? (resolvedTriggerSource?.modelName ?? null) : null)
     : null;
-  const triggerEngineModelLabel = triggerEngine
-    ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId)
-    : null;
+  const showBoundModelRemoved = pluginEngineSession?.bindingRemoved === true && triggerEngine != null
+    && !triggerEngine.pending && !triggerEngineKnownModelName && triggerHostProviderId?.startsWith('byok-');
+  const triggerEngineModelLabel = showBoundModelRemoved
+    ? t('chat.errorBanner.chooseAnotherModel')
+    : triggerEngine ? pluginEngineModelLabel(triggerEngineKnownModelName, triggerEngine.modelId) : null;
   const triggerEngineIsDraftRoute = !!activeSourceRouteName && !pluginEnginePending && !pluginEngineSession;
   const triggerTitle = triggerEngine
     ? [
@@ -5997,6 +6014,7 @@ export function ModelSelector({
   if (morphEnabled) {
     return (
       <MorphPopover
+        motion="fade"
         open={open || keepOpenForAgentSwitch}
         onOpenChange={handleOpenChange}
         side={popoverSide}

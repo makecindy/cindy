@@ -34,11 +34,15 @@ import {
   materializeHostToolMedia,
 } from "../media-store.js";
 import type { AgentEvent, Session } from "@cindy/maker-core";
+import type { HostIpcOwnerStamp } from "@cindy/maker-shared/host-ipc-registry";
 import type { AgentMeta } from "../../../desktop/src/renderer/lib/ccAgent.types.js";
 
 export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
+  readOwnerStamp?: () => HostIpcOwnerStamp;
   isCurrent: () => boolean;
+  onTurnErrorQueued?: MessagePersistencePorts["onTurnErrorQueued"];
+  bindErrorReceipt?(id: string, instance: string, persistId: string, ownerStamp?: HostIpcOwnerStamp): boolean;
   getOrcaTeam?: () => import("../../../desktop/src/main/maker-ipc/orcaTeamService.js").OrcaTeamService | undefined;
   persistMessage: MessagePersistencePorts["createDbMessage"];
   publish: (event: unknown) => void;
@@ -49,7 +53,7 @@ export function createHostEventPersistence(deps: {
     return owner ? `${owner.userId}:${owner.clientEpoch}` : undefined;
   };
   const broadcastTap: MessagePersistencePorts["broadcastTap"] = {
-    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey() }),
+    captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey(), ownerStamp: deps.readOwnerStamp?.() }),
     isDataOwnerBroadcastScopeCurrent: (scope) =>
       deps.isCurrent() && scope.ownerScopeKey === scopeKey(),
   };
@@ -235,12 +239,48 @@ export function createHostEventPersistence(deps: {
       broadcastMessageRow(sessionId, messageToCamel(row), scope);
       return true;
     },
-    onErrorPersisted: (sessionId, persistId) =>
-      publish({ type: "error_persisted", sessionId, persistId }),
+    onTurnErrorQueued: deps.onTurnErrorQueued,
+    onErrorPersisted: (sessionId, persistId, scope, instance) => {
+      const bound = instance && deps.bindErrorReceipt?.(sessionId, instance, persistId, scope?.ownerStamp);
+      publish({ type: "error_persisted", sessionId, persistId, ...(bound ? { errorInstanceId: instance } : {}) });
+    },
   });
   const media = new Set<Promise<void>>();
   const persistence = {
     ...core,
+    async patchReplyAgentMeta(
+      sessionId: string,
+      replyId: string,
+      patch: Partial<AgentMeta>,
+      scope?: { ownerScopeKey?: string } | null,
+    ) {
+      const patched = await patchMessageAgentMetaWithResultRow(
+        getDbClient(),
+        sessionId,
+        replyId,
+        patch,
+      );
+      if (!patched) return false;
+      const [row] = await getDbClient()
+        .drizzle.select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.clientId, replyId),
+            isNull(messages.rewindAt),
+          ),
+        )
+        .limit(1);
+      if (
+        !row ||
+        (scope && !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope))
+      ) {
+        return false;
+      }
+      broadcastMessageRow(sessionId, messageToCamel(row), scope ?? undefined);
+      return true;
+    },
     persistToolProcessMedia(
       ...args: Parameters<typeof core.persistToolProcessMedia>
     ) {

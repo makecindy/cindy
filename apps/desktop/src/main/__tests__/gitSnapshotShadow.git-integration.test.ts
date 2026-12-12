@@ -24,7 +24,7 @@ import {
   savepointRefForSession,
   SAVEPOINT_REF_NAMESPACE,
 } from '../git-snapshot/savepointRefs';
-import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
+import { isolatedGitExec, SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
 import * as gitExecModule from '../worktree/gitExec';
@@ -75,6 +75,38 @@ describe('durable attempt history', () => {
       const [dir] = await fs.readdir(path.join(root, 'git-snapshot-attempts'));
       await fs.writeFile(path.join(root, 'git-snapshot-attempts', dir, `${records[0].id}.json`), '{');
       expect(await store.read('s')).toBeNull();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('recreates an externally deleted attempt directory and cleans up late aborted writes', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'snapshot-attempts-'));
+    try {
+      const store = new SnapshotAttemptStore(root);
+      const first = await store.record('resilient-s', 'm1');
+      await fs.rm(path.join(root, 'git-snapshot-attempts'), { recursive: true, force: true });
+      const second = await store.record('resilient-s', 'm2');
+      expect(await store.read('resilient-s')).toEqual([second]);
+      expect(first.id).not.toBe(second.id);
+
+      const originalWriteFile = fs.writeFile.bind(fs);
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (filePath, data, opts) => {
+        await writeGate;
+        const { signal: _ignored, ...rest } = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
+        return originalWriteFile(filePath, data, rest);
+      });
+      try {
+        const budget = new OperationBudget(20);
+        await expect(budget.run(() => store.record('resilient-s', 'm3'))).rejects.toThrow('Snapshot operation deadline exceeded');
+        releaseWrite();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      } finally {
+        writeSpy.mockRestore();
+      }
+      expect(await store.read('resilient-s')).toEqual([second]);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -1027,7 +1059,38 @@ describe('savepointRefs', () => {
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });
 
+describe('isolatedGitExec', () => {
+  it('uses the built-in diff despite external diff and textconv helpers', async () => {
+    await writeRepoFile('.gitattributes', 'seed.txt diff=converted\n');
+    await commitSeed();
+    await writeRepoFile('seed.txt', 'edited\n');
+    await gitExec(['config', 'diff.converted.textconv', 'echo textconv-ran'], repoPath);
+
+    const args = ['diff', '--', 'seed.txt'];
+    const opts = { extraEnv: { GIT_EXTERNAL_DIFF: 'echo external-diff-ran' } };
+    expect((await gitExec(args, repoPath, opts)).stdout).toContain('external-diff-ran');
+    expect(await gitStdout(['diff', '--no-ext-diff', '--', 'seed.txt'])).toContain('textconv-ran');
+
+    const { stdout } = await isolatedGitExec(args, repoPath, opts);
+    expect(stdout).toContain('-seed\n+edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+});
+
 describe('writeWorktreeTreeForPaths', () => {
+  it('captures an untracked root file named diff without changing the worktree or index', async () => {
+    await commitSeed();
+    await writeRepoFile('diff', 'rewind preview\n');
+    const before = await captureUserVisibleState();
+    expect(before.status).toContain('?? diff');
+
+    const tree = await writeWorktreeTreeForPaths(repoPath, ['diff']);
+
+    expect(await gitStdout(['show', `${tree}:diff`])).toBe('rewind preview\n');
+    expect(await gitStdout(['show', `${tree}:seed.txt`])).toBe('seed\n');
+    expect(await fs.readFile(path.join(repoPath, 'diff'), 'utf8')).toBe('rewind preview\n');
+    expect(await captureUserVisibleState()).toEqual(before);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('writes current worktree state and tolerates paths deleted and absent from HEAD', async () => {
     await writeRepoFile('a.txt', 'base\n');
     await writeRepoFile('del.txt', 'delete me\n');

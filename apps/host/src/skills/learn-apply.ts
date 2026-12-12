@@ -26,17 +26,22 @@ function verifyProposal({ files, violations }: Collected, reviewedFingerprint: s
 export function createHostLearnApply(scope: Storage, authorId: string) {
   return async function applyProposal(
     { proposalDir, skillName, provenance }: ApplyProposalParams,
-    { lease, reviewedProposalFingerprint, recheckTarget }: LearnApplyContext,
+    { lease, reviewedProposalFingerprint, recheckTarget, assertAuthorized, onCommit }: LearnApplyContext,
   ): Promise<ApplyProposalResult> {
     if (!isValidImportSkillName(skillName)) throwIpcError('INVALID_PARAMS', 'Invalid Learn skill name');
     const home = fs.realpathSync.native(os.homedir());
     const agents = path.join(home, '.agents');
     const parent = path.join(agents, 'skills');
     const target = path.join(parent, skillName);
-    const check = () => {
+    let committed = false;
+    const settle = () => {
       scope.assertWrite();
       installIdentity(agents, true);
       installIdentity(parent, true);
+    };
+    const check = () => {
+      if (!committed) assertAuthorized?.();
+      settle();
     };
     check();
     const original = inspectLearnTargetIdentity(target, skillName);
@@ -71,11 +76,14 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
       verifyProposal(copied, reviewedProposalFingerprint);
     };
     const installedAt = Math.floor(Date.now() / 1000);
+    const result = (backup?: string): ApplyProposalResult => ({
+      name: skillName, absolutePath: target, ...(backup ? { replacedBackupPath: backup } : {}),
+    });
     const backup = await runInstallTransaction({
       ownerId: scope.ownerId,
       original,
       check,
-      settle: check,
+      settle,
       ensureParent: () => {
         check();
         fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -90,7 +98,13 @@ export function createHostLearnApply(scope: Storage, authorId: string) {
       registryAlternates: [path.join(os.homedir(), '.agents', 'skills', skillName)],
     }, lease, target, materialize, folderHash => ({
       version: '0.1.0', origin: 'learned', authorId, folderHash, installedAt, updatedAt: installedAt, provenance,
-    }), { name: skillName, preserveLearnLegacy: true });
-    return { name: skillName, absolutePath: target, ...(backup ? { replacedBackupPath: backup } : {}) };
+    }), {
+      name: skillName, preserveLearnLegacy: true,
+      onCommit: backupPath => {
+        committed = true;
+        onCommit?.(result(backupPath));
+      },
+    });
+    return result(backup);
   };
 }

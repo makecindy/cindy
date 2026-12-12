@@ -435,6 +435,60 @@ describe('idle reclaim by the provider', () => {
     return { host, handle: () => handle, pass, rows, cursor: () => cursor };
   }
 
+  it.each(['closed', 'rejected', 'timed out'] as const)('resumes a reclaimed native conversation only after its handle stops (%s)', async outcome => {
+    const { host, handle } = await openBusy(0, { turn: true, background: 0, wake: 0 });
+    const original = handle();
+    let nativeExited = outcome === 'closed';
+    const pendingClose = Promise.withResolvers<void>();
+    let retrying = false;
+    const close = vi.spyOn(original, 'close').mockImplementation(async () => {
+      if (nativeExited) return;
+      if (retrying && outcome === 'timed out') return pendingClose.promise;
+      throw new Error('native process still running');
+    });
+    const controller = 'controller-1';
+    try {
+      clock += 181_000;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      clock += 65_000;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      await expect(host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }))
+        .resolves.toMatchObject({ runs: [{ missing: true }] });
+
+      const payload = { ...openPayload('task-1'), options: { model: 'claude-opus', resumeSessionId: original.id } };
+      const openRunClient = (id: string) => new RemoteAgentRunClient(id, new RemoteAgentPoller(async requests => {
+        return await host.handle(controller, requests[0]);
+      }), { onEvent() {}, onState() {}, onClosed() {}, onWs() {}, async onRequest() { throw Error('unexpected request'); } }, randomUUID);
+      const client = openRunClient(RUN_2);
+      if (outcome !== 'closed') {
+        retrying = true;
+        await expect(client.open('claude-code', payload)).rejects.toThrow('could not be confirmed stopped');
+        expect(handle()).toBe(original);
+        client.abandon('test-finished');
+        await host.handle(controller, { op: 'close', runId: RUN_2, mode: 'close', reason: 'navigation' });
+        clock += 65_000;
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(async () => {
+          await expect(host.handle(controller, { op: 'poll', runs: [{ runId: RUN_2, cursor: 0 }], waitMs: 0 }))
+            .resolves.toMatchObject({ runs: [{ missing: true }] });
+        });
+        nativeExited = true;
+        if (outcome === 'timed out') pendingClose.resolve();
+        await settle();
+      }
+      const replacement = outcome === 'closed' ? client : openRunClient(randomUUID());
+      await expect(replacement.open('claude-code', payload)).resolves.toMatchObject({ id: original.id });
+      expect(handle()).not.toBe(original);
+      expect(close).toHaveBeenCalledTimes(outcome === 'closed' ? 1 : outcome === 'timed out' ? 2 : 3);
+      replacement.abandon('test-finished');
+    } finally {
+      pendingClose.resolve();
+      await host.dispose();
+    }
+  });
+
   it.each([true, false])('returns a Worker stop receipt only after native close (failure=%s)', async failure => {
     const busy = { turn: true, background: 0, wake: 0 };
     const { host, handle, pass } = await openBusy(0, busy);
@@ -672,6 +726,32 @@ describe('idle reclaim by the provider', () => {
     } finally { resume.resolve(); await confirming; gate.mockRestore(); await host.dispose(); }
   });
 
+  it('names an unconfirmed instance only to executors that accept archive reasons', async () => {
+    const { host, handle } = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    const controller = 'controller-1', sessionId = 'task-1';
+    const probe = { op: 'worker-archive', sessionId };
+    const reasons = { ...probe, acceptsArchiveReasons: true };
+    try {
+      vi.spyOn(handle(), 'close').mockRejectedValue(new Error('process still running'));
+      await expect(host.handle(controller, { ...reasons, runId: RUN_1 })).rejects.toThrow(/^\[REMOTE_AGENT_WORKER_UNCLOSED\] Worker provider stop is unconfirmed/);
+      await expect(host.handle(controller, { ...probe, runId: RUN_1 })).rejects.toThrow(/^\[REMOTE_AGENT_UNAVAILABLE\] Worker provider stop is unconfirmed/);
+      const save = vi.fn(async () => {}), closeRuntime = vi.fn(async () => {});
+      const execution = createOrcaRemoteWorkerHost({
+        getCaller: () => ({ controllerDeviceId: 'lead' }),
+        readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'P',
+          orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w' } }),
+        openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+        withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime,
+        providerArchive: (_device, id, runId) => host.handle(controller, { ...reasons, sessionId: id, ...(runId ? { runId } : {}) }),
+      });
+      const pinned = await execution.archive({ sessionId, prepare: true });
+      expect(pinned).toEqual({ sessionId, target: { deviceId: 'P', runId: RUN_1 } });
+      await expect(execution.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/);
+      expect(save).not.toHaveBeenCalled();
+      expect(closeRuntime).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
+
   it.each(['startup', 'startup-unprobed', 'provider', 'capacity'])('archives on B only after provider A settles its new startup (%s)', async refusal => {
     const sessionId = 'task-1';
     const controller = 'execution-device';
@@ -718,7 +798,7 @@ describe('idle reclaim by the provider', () => {
       admission = open(RUN_2);
       await entered.promise;
       if (refusal !== 'startup-unprobed') {
-        await expect(execution.archive(pinned)).rejects.toThrow(/starting/);
+        await expect(execution.archive(pinned)).rejects.toThrow(/^\[WORKER_STATE_CHANGED\] 先前的供应电脑上的 Worker 仍在执行任务或正在启动/);
         expect(save).not.toHaveBeenCalled();
       }
       resume.resolve();

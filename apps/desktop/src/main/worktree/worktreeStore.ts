@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { ProfileJsonStore } from './profileJsonStoreCore.js';
 import {
   configureWorktreeStorePorts,
   normalizeWorktreeRegistry,
@@ -10,42 +10,6 @@ import {
   type WorktreesStoreBackend,
 } from './worktreeStoreCore.js';
 import type { WorktreeMeta } from './types';
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-class ProfileJsonStore {
-  constructor(
-    private readonly file: string,
-    private readonly clearInvalidConfig: boolean,
-    private readonly options: { repairReads?: boolean } = {},
-  ) {}
-
-  private read(): Record<string, unknown> {
-    const text = readAtomicFileSync(this.file, { repair: this.options.repairReads !== false });
-    if (text === null) return {};
-    try {
-      const value: unknown = JSON.parse(text);
-      if (!isObject(value)) throw new Error('invalid JSON store');
-      return value;
-    } catch (error) {
-      if (this.clearInvalidConfig) return {};
-      throw error;
-    }
-  }
-
-  protected getValue(key: string, defaultValue: unknown): unknown {
-    const value = this.read();
-    return Object.hasOwn(value, key) ? value[key] : defaultValue;
-  }
-
-  protected setValue(key: string, value: unknown): void {
-    const current = this.read();
-    current[key] = value;
-    atomicWriteFileSync(this.file, `${JSON.stringify(current, null, 2)}\n`);
-  }
-}
 
 class JsonWorktreesStore extends ProfileJsonStore implements WorktreesStoreBackend {
   get(_key: 'worktrees', defaultValue: Record<string, WorktreeMeta>): Record<string, WorktreeMeta> {
@@ -92,8 +56,14 @@ function getCleanupStore(): SafeDirectoryCleanupStoreBackend {
   return cleanup;
 }
 
+function getSnapshotStore(): Pick<WorktreesStoreBackend, 'get'> {
+  return storeOverride
+    ?? new JsonWorktreesStore(path.join(getUserDataDir(), 'worktrees.json'), false, { repairReads: false });
+}
+
 configureWorktreeStorePorts({
   getStore,
+  getSnapshotStore,
   getCleanupStore,
   getOwnerStamp: () => getActiveDataOwnerPushStamp(),
 });
@@ -101,6 +71,11 @@ configureWorktreeStorePorts({
 export function readWorktreesForRead(profileDir: string): WorktreeMeta[] {
   const reader = new JsonWorktreesStore(path.join(profileDir, 'worktrees.json'), false, { repairReads: false });
   return Object.values(normalizeWorktreeRegistry(reader.get('worktrees', {})));
+}
+
+export function getForRead(sessionId: string): WorktreeMeta | null {
+  if (!sessionId) return null;
+  return normalizeWorktreeRegistry(getSnapshotStore().get('worktrees', {}))[sessionId] ?? null;
 }
 
 export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
