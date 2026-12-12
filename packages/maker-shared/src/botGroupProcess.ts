@@ -130,7 +130,13 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
   const visible = messages.filter(isBotGroupProcessMessageVisible);
   const pairing = buildMessageToolResultPairing(visible);
   const items: BotGroupProcessChild[] = [];
-  const lastWork = visible.findLastIndex(row => ['assistant', 'thinking', 'tool_use', 'tool_result'].includes(row.role));
+  let lastWork = -1;
+  for (let index = visible.length - 1; index >= 0; index--) {
+    if (['assistant', 'thinking', 'tool_use', 'tool_result'].includes(visible[index]!.role)) {
+      lastWork = index;
+      break;
+    }
+  }
   for (const [index, row] of visible.entries()) {
     const key = row.clientId;
     if (row.role === 'thinking') items.push({ kind: 'thinking', key, message: { clientId: key, content: '' } });

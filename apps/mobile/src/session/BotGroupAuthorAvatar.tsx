@@ -48,7 +48,7 @@ export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member
     onLongPress={mention}>
     <View style={style}>{avatar}</View>
   </Pressable>;
-  return <AnchoredPullDownMenu style={styles.anchor} open={menuOpen} onOpenChange={setMenuOpen}
+  return <AnchoredPullDownMenu trackPresentation style={styles.anchor} open={menuOpen} onOpenChange={setMenuOpen}
     actions={[{ id: 'mention', title: mentionLabel }, { id: 'copy', title: t('groupChat.mention.copyName') }]}
     onAction={id => {
       if (id === 'mention') mention();

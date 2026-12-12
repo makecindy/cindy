@@ -8,10 +8,10 @@ function firstParam(value: string | string[] | undefined): string {
 }
 
 export default function BotGroupChatRoute() {
-  const params = useLocalSearchParams<{ groupId?: string | string[]; deviceId?: string | string[]; deviceName?: string | string[]; messageId?: string | string[]; threadRootId?: string | string[]; notificationResponse?: string | string[] }>();
+  const params = useLocalSearchParams<{ groupId?: string | string[]; deviceId?: string | string[]; deviceName?: string | string[]; messageId?: string | string[]; threadRootId?: string | string[]; notificationResponse?: string | string[]; mentionLocate?: string | string[] }>();
   const { accountGeneration } = useAuth();
   const groupId = firstParam(params.groupId);
   const deviceId = firstParam(params.deviceId);
   return <BotGroupPaneLayout>{drawerCoveringChat => <BotGroupChatScreen drawerCoveringChat={drawerCoveringChat} key={`${accountGeneration}:${deviceId}:${groupId}:${firstParam(params.threadRootId)}`} groupId={groupId} deviceId={deviceId}
-    threadRootId={firstParam(params.threadRootId) || undefined} deviceName={firstParam(params.deviceName)} messageId={firstParam(params.messageId)} notificationResponse={firstParam(params.notificationResponse)} />}</BotGroupPaneLayout>;
+    threadRootId={firstParam(params.threadRootId) || undefined} deviceName={firstParam(params.deviceName)} messageId={firstParam(params.messageId)} mentionLocate={firstParam(params.mentionLocate) === '1'} notificationResponse={firstParam(params.notificationResponse)} />}</BotGroupPaneLayout>;
 }

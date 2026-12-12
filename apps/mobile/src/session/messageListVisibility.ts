@@ -1,3 +1,4 @@
+import { hasReadableGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
 export class MessageListVisibility {
@@ -58,6 +59,11 @@ export function useMessageListItemVisible(key: string, override?: MessageListVis
 }
 
 export class ScrollViewMessageVisibility extends MessageListVisibility {
+  private readable = new MessageListVisibility();
+  isReadable(key: string): boolean { return this.readable.isVisible(key); }
+  subscribeReadable(key: string, listener: () => void): () => void { return this.readable.subscribe(key, listener); }
+  layoutFor(key: string) { return this.layouts.get(key); }
+
   private layouts = new Map<string, { y: number; height: number }>();
   private offsetY = 0;
   private height = 0;
@@ -95,6 +101,12 @@ export class ScrollViewMessageVisibility extends MessageListVisibility {
   }
 
   private refresh(): void {
+    this.readable.update([...this.layouts].map(([key, layout]) => ({
+      key,
+      isViewable: this.active && hasReadableGroupMention(
+        Math.max(0, Math.min(this.offsetY + this.height, layout.y + layout.height) - Math.max(this.offsetY + this.topInset, layout.y)),
+        layout.height, this.height - this.topInset),
+    })));
     this.update([...this.layouts].map(([key, layout]) => ({
       key,
       isViewable: this.active && this.height > this.topInset && layout.height > 0

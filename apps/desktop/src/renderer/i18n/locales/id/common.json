@@ -13988,6 +13988,7 @@
       "mask": {
         "toolAccess": "Izin tool",
         "catchup": {
+          "mentionedYou": "Menyebut Anda",
           "title": "Sebutan untukmu",
           "me": "Kamu",
           "markAll": "Tandai semua sudah dibaca",

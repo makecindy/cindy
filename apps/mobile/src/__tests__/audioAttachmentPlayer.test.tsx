@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import type { AudioPlaybackControls } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 
@@ -264,5 +265,21 @@ describe('full-screen audio attachment controls', () => {
     runtime.mode = 'dark';
     await renderPreview();
     expect(runtime.statusBar).toHaveBeenLastCalledWith({ barStyle: 'light-content' });
+  });
+
+  it.each([
+    { os: 'ios', name: 'Remote.pdf', mimeType: 'application/pdf' },
+    { os: 'android', name: 'Remote.mp4', mimeType: 'video/mp4' },
+  ])('keeps the timeline covered while $name is mounted on $os', async ({ os, name, mimeType }) => {
+    runtime.os = os;
+    const resolve = vi.fn(async () => ({ url: 'file:///fixture/' + name, mimeType }));
+    expect(hasActiveNativeModal()).toBe(false);
+    act(() => root.render(<RemoteAttachmentPreview name={name} resolve={resolve} onClose={vi.fn()} />));
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(true);
+    await act(async () => {});
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => root.render(null));
+    expect(hasActiveNativeModal()).toBe(false);
   });
 });
