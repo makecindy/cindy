@@ -307,6 +307,8 @@ export interface SchedulerOptions {
     scheduleId: string;
     runId: string;
     errorMsg: string;
+    /** The run itself finished successfully; errorMsg explains why the schedule was auto-paused. */
+    autoPaused?: boolean;
   }) => Promise<void> | void;
   instanceId?: string;
   processId?: number;
@@ -1560,6 +1562,7 @@ export class Scheduler extends EventEmitter {
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
       permissionBlocked = result.permissionBlocked;
+      if (permissionBlocked) this.unsilencePermissionBlockedRun(runId);
       if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
@@ -2254,6 +2257,7 @@ export class Scheduler extends EventEmitter {
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
       runPermissionBlocked = result.permissionBlocked;
+      if (runPermissionBlocked) this.unsilencePermissionBlockedRun(runId);
       if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
@@ -4629,18 +4633,28 @@ export class Scheduler extends EventEmitter {
       consecutivePermissionBlocks: count,
       tools,
     });
-    void this.notifyForcedFailure(schedule.id, runId, reason);
+    void this.notifyForcedFailure(schedule.id, runId, reason, { autoPaused: true });
     return true;
+  }
+
+  private unsilencePermissionBlockedRun(runId: string): void {
+    if (!this.notifyRun(runId)) this.silencedRuns.delete(runId);
   }
 
   private async notifyForcedFailure(
     scheduleId: string,
     runId: string,
     errorMsg: string,
+    extra?: { autoPaused?: boolean },
   ): Promise<void> {
     if (!this.notifyForcedFailureHook) return;
     try {
-      await this.runInBackground(() => this.notifyForcedFailureHook!({ scheduleId, runId, errorMsg }));
+      await this.runInBackground(() => this.notifyForcedFailureHook!({
+        scheduleId,
+        runId,
+        errorMsg,
+        ...(extra?.autoPaused ? { autoPaused: true } : {}),
+      }));
     } catch (err) {
       this.logger?.warn?.('scheduler: notifyForcedFailure hook threw', {
         scheduleId,

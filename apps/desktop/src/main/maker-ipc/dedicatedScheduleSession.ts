@@ -52,7 +52,7 @@ const MAX_GIT_ASCENT = 32;
 const MAX_CANDIDATE_REPO_CHECKS = 40;
 
 function extractGitHubSlugFromRemoteUrl(rawUrl: string): string | null {
-  const trimmed = rawUrl.trim();
+  const trimmed = rawUrl.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
   const match = /(?:github\.com[:/])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(trimmed);
   return match ? match[1].toLowerCase() : null;
 }
@@ -312,8 +312,11 @@ export function createDedicatedScheduleSessionProvisioner(
           }
         }
         if (matchedDir) {
+          // A project-bound source always resolves to its own project when only
+          // a workingDir is given, so select the matched checkout explicitly.
           const matchedProject = await resolveProject({
             callerSessionId: sourceRow.id,
+            projectDir: matchedDir,
             workingDir: matchedDir,
           });
           await checkCurrent();

@@ -298,7 +298,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         } : null, selection.modelAgentKind, selection.modelAgentDeviceId === undefined
           ? undefined : selection.modelAgentDeviceId || null, selection.providerId);
       },
-      notifyForcedFailure: async ({ scheduleId, runId, errorMsg }) => {
+      notifyForcedFailure: async ({ scheduleId, runId, errorMsg, autoPaused }) => {
         const schedule = await storage.get(scheduleId);
         if (!schedule) return;
         const run = (await storage.listRuns(scheduleId, 20)).find((r) => r.id === runId);
@@ -307,6 +307,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           runId,
           errorMsg,
           run,
+          ...(autoPaused ? { autoPaused: true } : {}),
           now: Date.now(),
           notifier,
           touchUserSendInDb: runtime.touchUserSendInDb,

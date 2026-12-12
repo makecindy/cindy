@@ -516,9 +516,11 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     });
     const createdBaseRepos: string[] = [];
     const h = makeHarness({
-      resolveSessionProject: async ({ workingDir }) => ({
+      // Mirrors production: a project-bound source ignores workingDir and only
+      // an explicit projectDir selects another project.
+      resolveSessionProject: async ({ projectDir }) => ({
         ok: true as const,
-        projectDir: workingDir ?? clientRepo,
+        projectDir: projectDir ?? clientRepo,
       }),
       resolveGitHubRepos: async (dir) => {
         if (dir === clientRepo) return new Set(['makecindy/cindy']);
@@ -612,5 +614,15 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       'dashhuang/cindy-official-plugins',
       'makecindy/cindy-official-plugins',
     ]);
+  });
+
+  it('readDirGitHubRepos accepts quoted remote urls', async () => {
+    const repo = path.join(tmpDir, 'quoted-repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.git', 'config'),
+      ['[remote "origin"]', '\turl = "https://github.com/MakeCindy/cindy.git"'].join('\n'),
+    );
+    expect([...(await readDirGitHubRepos(repo))]).toEqual(['makecindy/cindy']);
   });
 });
