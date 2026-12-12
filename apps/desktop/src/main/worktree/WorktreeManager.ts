@@ -853,8 +853,10 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
 
 async function withdrawActivationBranchIfRecoverable(current: WorktreeMeta): Promise<void> {
   if (!(await readLocalBranchTip(current.baseRepo, current.branch))) return;
+  const pathSafeForWithdraw = !(await pathExists(current.path)) || (await isValidReservation(current));
   if (
     current.activatingBranch
+    && pathSafeForWithdraw
     && !(await isRegisteredWorktreePath(current.baseRepo, current.path))
     && current.pendingCommit
     && (await withdrawCreatedBranch({
@@ -1592,20 +1594,24 @@ async function createWorktreeInner(
             current.branch !== branch || current.ownerStamp?.dataOwnerId !== owner.dataOwnerId) {
           throw new Error('Worktree reservation changed');
         }
+        if (current.activatingBranch) {
+          try {
+            await prepareFailedActivationForRecovery(current, assertPublish);
+          } catch (err) {
+            if (err instanceof Error && err.message === 'The reserved branch is in use') {
+              throw new Error('Worktree reservation changed');
+            }
+            throw err;
+          }
+        }
         if (!(await pathExists(worktreePath))) {
           if (!current.activatingBranch || (await isRegisteredWorktreePath(baseRepo, worktreePath))) {
             throw new Error('Worktree reservation changed');
           }
-          if (await readLocalBranchTip(baseRepo, branch)) {
-            try {
-              await withdrawActivationBranchIfRecoverable(current);
-            } catch {
-              throw new Error('Worktree reservation changed');
-            }
-          }
           await reserveCheckout(current, assertPublish);
         }
         if (await readLocalBranchTip(baseRepo, branch)) throw new Error('Worktree reservation changed');
+        await checkReservation(current);
         const activating: WorktreeMeta = { ...current, activatingBranch: true };
         snap.reservationSessionId = current.sessionId;
         snap.releasedReservation = activating;
@@ -1981,18 +1987,24 @@ async function cleanupIncompleteWorktreeTarget(
   return !(await isRegisteredWorktreePath(baseRepo, wp));
 }
 
+async function prepareFailedActivationForRecovery(current: WorktreeMeta, guard: () => void): Promise<void> {
+  if (!current.activatingBranch) return;
+  if (!(await isValidReservation(current))) {
+    const cleaned = await cleanupIncompleteWorktreeTarget(current.baseRepo, current.path, guard);
+    if (!cleaned) {
+      throw new Error('Failed to clean up incomplete checkout reservation');
+    }
+  }
+  await withdrawActivationBranchIfRecoverable(current);
+}
+
 export async function restoreReservation(meta: WorktreeMeta, guard: () => void): Promise<void> {
   if (!meta.pendingCommit || !meta.generation) throw new Error('Invalid worktree reservation');
   await withWorktreeResourceLock(meta.path, async () => {
     guard();
     const current = store.getForRead(meta.sessionId);
     if (!current || current.generation !== meta.generation || !current.pendingCommit) throw new Error('Reservation changed');
-    if (current.activatingBranch) {
-      if (!(await isValidReservation(current))) {
-        await cleanupIncompleteWorktreeTarget(current.baseRepo, current.path, guard);
-      }
-      await withdrawActivationBranchIfRecoverable(current);
-    }
+    await prepareFailedActivationForRecovery(current, guard);
     if (!(await pathExists(current.path))) {
       await withdrawActivationBranchIfRecoverable(current);
       await reserveCheckout(current, guard);
@@ -2310,7 +2322,11 @@ async function removeWorktreeForSessionInner(
     } else if (await pathExists(meta.path)) {
       await releaseCheckout(meta, () => assertWrite?.());
     }
-    if (meta.activatingBranch && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
+    if (
+      meta.activatingBranch
+      && !(await pathExists(meta.path))
+      && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))
+    ) {
       await withdrawCreatedBranch({
         baseRepo: meta.baseRepo,
         branch: meta.branch,

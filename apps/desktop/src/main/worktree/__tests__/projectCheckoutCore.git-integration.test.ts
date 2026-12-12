@@ -291,7 +291,7 @@ it('rolls back partial registered checkout directory and restores reservation wh
   expect(getForRead(id)?.pendingCommit).toBeUndefined();
 }, 30_000);
 
-it.each(['restore-and-retry', 'remove'] as const)(
+it.each(['restore-and-retry', 'direct-retry', 'remove'] as const)(
   'handles a partial registered worktree left with activatingBranch during %s',
   async (mode) => {
     const { id, repo, meta, head } = await reserve();
@@ -319,12 +319,14 @@ it.each(['restore-and-retry', 'remove'] as const)(
       failure.onAdd = null;
       failure.onRemove = null;
     }
-    if (mode === 'restore-and-retry') {
-      await restoreReservation(meta, guard);
-      await checkReservation(meta);
-      expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
-      expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
-      expect(getForRead(id)?.activatingBranch).toBeUndefined();
+    if (mode === 'restore-and-retry' || mode === 'direct-retry') {
+      if (mode === 'restore-and-retry') {
+        await restoreReservation(meta, guard);
+        await checkReservation(meta);
+        expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+        expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+        expect(getForRead(id)?.activatingBranch).toBeUndefined();
+      }
       const promoted = await createWorktree({
         sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
         recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
@@ -342,3 +344,53 @@ it.each(['restore-and-retry', 'remove'] as const)(
   },
   30_000,
 );
+
+it('preserves activation branch and unregistered non-empty directory when incomplete cleanup fails', async () => {
+  const { id, repo, meta, head } = await reserve();
+  let seeded = false;
+  failure.onAdd = (_args, repoDir) => {
+    if (seeded) return;
+    seeded = true;
+    git(repoDir, 'branch', meta.branch, head);
+    fsSync.mkdirSync(meta.path, { recursive: true });
+    fsSync.writeFileSync(path.join(meta.path, 'leftover.txt'), 'preserve-me');
+    throw new Error('simulated mid-checkout failure');
+  };
+  failure.onWithdrawBranch = () => {
+    throw new Error('transient ref lock');
+  };
+  try {
+    const direct = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(direct.ok).toBe(false);
+    expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+    expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+    expect(await fs.readFile(path.join(meta.path, 'leftover.txt'), 'utf8')).toBe('preserve-me');
+  } finally {
+    failure.onAdd = null;
+    failure.onWithdrawBranch = null;
+  }
+
+  await expect(restoreReservation(meta, guard)).rejects.toThrow('Failed to clean up incomplete checkout reservation');
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+  expect(await fs.readFile(path.join(meta.path, 'leftover.txt'), 'utf8')).toBe('preserve-me');
+  expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+
+  const retried = await createWorktree({
+    sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+    recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+  }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+  expect(retried.ok).toBe(false);
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+  expect(await fs.readFile(path.join(meta.path, 'leftover.txt'), 'utf8')).toBe('preserve-me');
+
+  await expect(removeWorktreeForSession(id, { canRemove: async () => true })).rejects.toThrow(
+    'Failed to clean up incomplete checkout reservation',
+  );
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(head);
+  expect(await fs.readFile(path.join(meta.path, 'leftover.txt'), 'utf8')).toBe('preserve-me');
+  expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+}, 30_000);

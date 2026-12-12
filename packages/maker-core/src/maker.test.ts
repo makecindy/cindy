@@ -5422,4 +5422,107 @@ describe('ordinary task on-demand checkout', () => {
       f.write.push({ type: 'done', data: {} });
     } finally { await f.maker.shutdown(); }
   });
+
+  it('reports turn running and pending host operation throughout checkout continuation wait and closes cleanly', async () => {
+    const activateGate = createDeferred();
+    const f = fixture(vi.fn(async () => { await activateGate.promise; }));
+    const session = await f.open();
+    const statusObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
+    const doneObservations: Array<{ running: boolean; hostPending: boolean; continuationId: number | undefined }> = [];
+    let settled = false;
+    session.onEvent(event => {
+      const data = event.data as { isRunning?: boolean } | null;
+      if (event.type === 'status' && data?.isRunning === false && event.turnContinuationId !== undefined) {
+        statusObservations.push({
+          running: session.isTurnRunning(),
+          hostPending: session.hasPendingHostOperation(),
+          continuationId: event.turnContinuationId,
+        });
+      }
+      if (event.type === 'done' && event.turnContinuationId !== undefined) {
+        doneObservations.push({
+          running: session.isTurnRunning(),
+          hostPending: session.hasPendingHostOperation(),
+          continuationId: event.turnContinuationId,
+        });
+      }
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        settled = true;
+      }
+    });
+    try {
+      await session.send('Edit file');
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(statusObservations).toHaveLength(1));
+      expect(statusObservations[0]).toEqual({
+        running: true,
+        hostPending: true,
+        continuationId: expect.any(Number),
+      });
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.hasPendingHostOperation()).toBe(true);
+
+      f.read.push({ type: 'done', source: 'codex', data: {} });
+      await vi.waitFor(() => expect(doneObservations).toHaveLength(1));
+      expect(doneObservations[0]).toEqual({
+        running: true,
+        hostPending: true,
+        continuationId: statusObservations[0].continuationId,
+      });
+      await vi.waitFor(() => expect(f.query.snapshot.activate).toHaveBeenCalledOnce());
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.hasPendingHostOperation()).toBe(true);
+
+      activateGate.resolve();
+      await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+      f.write.push({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(settled).toBe(true));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+    } finally {
+      activateGate.resolve();
+      await f.maker.shutdown();
+    }
+  });
+
+  it('clears pending continuation liveness after terminal cancel or session close', async () => {
+    const f = fixture();
+    const session = await f.open();
+    const terminal = createDeferred();
+    let seenStatusContinuation = false;
+    session.onEvent(event => {
+      if (event.type === 'status' && event.turnContinuationId !== undefined) {
+        seenStatusContinuation = true;
+      }
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        terminal.resolve();
+      }
+    });
+    try {
+      await session.send('Try edit');
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(seenStatusContinuation).toBe(true));
+      expect(session.isTurnRunning()).toBe(true);
+
+      f.read.push({ type: 'done', source: 'codex', data: { cancelled: true } });
+      await terminal.promise;
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+
+      await session.send('Try close while waiting');
+      seenStatusContinuation = false;
+      f.query.requested = true;
+      f.read.push({ type: 'status', source: 'codex', data: { isRunning: false } });
+      await vi.waitFor(() => expect(seenStatusContinuation).toBe(true));
+      expect(session.isTurnRunning()).toBe(true);
+
+      await session.close();
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.hasPendingHostOperation()).toBe(false);
+    } finally {
+      await f.maker.shutdown();
+    }
+  });
 });

@@ -286,6 +286,8 @@ export function withProjectCheckout(
         yield* current.events();
         return;
       }
+      clearPendingContinuation();
+      activePromotionContinuationId = undefined;
       if (queuedInitial) {
         loopHandle = closed ? null : queuedInitial;
         queuedInitial = undefined;
@@ -379,8 +381,10 @@ export function withProjectCheckout(
           throw error;
         }
       };
-      if (key === 'steer' && (switching || reopening || reopenMode !== null)) return async () => { throw new Error('Project checkout in progress'); };
-      if (key === 'requestGracefulStop' && (switching || reopening || reopenMode !== null)) return async () => {
+      const checkoutTransitionActive =
+        switching || reopening || activePromotionContinuationId !== undefined || reopenMode !== null;
+      if (key === 'steer' && checkoutTransitionActive) return async () => { throw new Error('Project checkout in progress'); };
+      if (key === 'requestGracefulStop' && checkoutTransitionActive) return async () => {
         pending?.abort.abort();
         activeReopenAbort?.abort();
         if (current !== activeInitial && reopenMode === null && !currentClosed) await current.abort();
@@ -390,7 +394,16 @@ export function withProjectCheckout(
         activeReopenAbort?.abort();
         if (reopenMode === null && !currentClosed && (!switching || current !== activeInitial)) await current.abort();
       };
-      if (key === 'isTurnRunning') return () => switching || reopening || (reopenMode === null && !currentClosed && (current.isTurnRunning?.() ?? false));
+      if (key === 'isTurnRunning' || key === 'hasPendingHostOperation') {
+        const currentMethod = key;
+        return () => !closed && (
+          switching ||
+          reopening ||
+          pendingContinuationId !== undefined ||
+          activePromotionContinuationId !== undefined ||
+          (reopenMode === null && !currentClosed && Boolean(current[currentMethod]?.()))
+        );
+      }
       if (key === 'beginTurnContinuationWait') return (continuationId?: number) => {
         if (continuationId !== undefined) {
           const entry = checkoutContinuations.get(continuationId);
@@ -410,7 +423,6 @@ export function withProjectCheckout(
         checkoutContinuationListeners.add(listener);
         return () => checkoutContinuationListeners.delete(listener);
       };
-      if (key === 'hasPendingHostOperation') return () => switching || reopening || (reopenMode === null && !currentClosed && !!current.hasPendingHostOperation?.());
       if (key === 'close' || (key === 'detach' && current.detach)) return async (...args: Parameters<AgentSessionHandle['close']>) => {
         closed = true;
         reopenMode = null;
