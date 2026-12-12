@@ -942,6 +942,19 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRead[1]).toMatchObject({ status: 'failed', runId: 'old-read' });
       expect(afterRead[2]).toMatchObject({ scheduleId: 'sch-latest-owner' });
       expect(await harness.storage.listSidebarIndexRuns()).toEqual(afterRead);
+      await harness.storage.insertRun({
+        id: 'quiet', sessionId: 'sess-failure-history', scheduleId: schedule.id, status: 'failed',
+        firedAt: 70, readAt: 71, preRunHookResult: {
+          status: 'failed', decision: 'block', transientQuiet: true, exitCode: 1, durationMs: 10,
+          stdout: '', stderr: 'gh: HTTP 504', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false,
+        },
+      });
+      for (const compact of [false, true]) {
+        const runs = await harness.storage.listSidebarIndexRuns({ compact });
+        expect(runs.map((run) => run.runId)).toEqual(['latest-failure', 'old-read', 'quiet']);
+        expect(runs[2]).toMatchObject({ status: 'failed', preRunTransientQuiet: true });
+      }
     } finally {
       harness.close();
     }
@@ -3566,7 +3579,7 @@ it('deduplicates a persistent permission mismatch until the heartbeat succeeds',
   } finally { h.close(); }
 });
 
-it('tracks transient precheck outage duration in SQLite, skips session bump for quiet failures, and keeps banner visible', async () => {
+it('tracks transient precheck outage duration in SQLite, skips session bump for quiet failures and escalates after 24 hours', async () => {
   const h = createStorageHarness();
   const broadcastSessionPatched = vi.fn();
   const storage = new CoreDrizzleScheduleStorage(() => h.db, broadcastSessionPatched);

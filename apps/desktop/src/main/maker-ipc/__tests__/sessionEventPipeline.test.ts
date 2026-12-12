@@ -1988,6 +1988,59 @@ describe('production Session event pipeline', () => {
     },
   );
 
+  it.each([
+    {
+      label: 'ACP cancelled done without assistant text',
+      source: undefined,
+      data: { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' },
+      expectedDiagnostic: 'Turn ended with status: cancelled',
+    },
+    {
+      label: 'Claude is_error done',
+      source: 'claude-code' as const,
+      data: { is_error: true, result: '', message: 'Approval timed out' },
+      expectedDiagnostic: 'Approval timed out',
+    },
+    {
+      label: 'Codex interrupted raw status done',
+      source: 'codex' as const,
+      data: { raw: { id: 'turn-1', status: 'interrupted' } },
+      expectedDiagnostic: 'Turn ended with status: interrupted',
+    },
+  ])('settles Orca Worker terminal as error on $label', async ({ source, data, expectedDiagnostic }) => {
+    const h = harness();
+    h.emit(event('done', data, source ? { source } : {}));
+    await microtasks();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'task',
+        status: 'error',
+        diagnostic: expectedDiagnostic,
+      }),
+    );
+    await h.dispose();
+  });
+
+  it('stashes unsuccessful done with error status when a provider group switch holds the Worker terminal', async () => {
+    const h = harness();
+    const stashWorker = vi.fn();
+    (h.deps as { stashProviderGroupHeldWorkerTerminal?: unknown }).stashProviderGroupHeldWorkerTerminal = stashWorker;
+    h.deps.agentInputCoordinatorHolder.getProviderGroupSwitchHoldId.mockReturnValue(7);
+    h.emit(event('done', { type: 'acp/prompt_end', status: 'cancelled', result: '', stopReason: 'cancelled' }));
+    await microtasks();
+    expect(stashWorker).toHaveBeenCalledWith(
+      'task',
+      7,
+      expect.objectContaining({
+        status: 'error',
+        diagnostic: 'Turn ended with status: cancelled',
+      }),
+      null,
+    );
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
   it.each(['claude-code', 'pi'] as const)(
     'keeps a normal %s reply eligible for the successful assistant seal',
     async (source) => {

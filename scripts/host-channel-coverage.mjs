@@ -35,6 +35,26 @@ const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置�
 export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
+  {
+    owner: 'W', reason: '可信窗口回执会话模型偏好的准备与保存结果', kind: 'event',
+    onlyModule: 'host-platform/session-model-preference.desktop.ts', channel: /^maker:sync-session-model-pref$/,
+  },
+  {
+    owner: 'B', reason: DEVICE_LINK_DESKTOP_REASON, kind: 'invoke', onlyModule: 'device-link/ipc.ts',
+    channel: /^plugin-oauth:(assist|device-code|submit-connection|submit-secret|submit-input|open-input-picture|answer-input-picture)$/,
+  },
+  {
+    owner: 'B', reason: DEVICE_LINK_DESKTOP_REASON, kind: 'invoke', onlyModule: 'device-link/directLink.ts',
+    channel: /^(agent-net-rtc:host:event|direct-link:host:(event|register))$/,
+  },
+  {
+    owner: 'B', reason: DEVICE_LINK_DESKTOP_REASON, kind: 'invoke', onlyModule: 'device-link/filePeer.ts',
+    channel: /^file-peer:host:(register|invoke|read|write|reply|closed)$/,
+  },
+  {
+    owner: 'B', reason: '未打包的 Desktop 注册本机插件开发调试入口', kind: 'invoke',
+    onlyModule: 'cindy-brain/index.ts', developmentOnly: true, channel: /^ghosts:dev-runtime$/,
+  },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
@@ -1074,6 +1094,21 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return [...found].sort();
   };
 
+  function registeredInUnpackagedApp(call) {
+    for (let node = call; node.parent && !ts.isFunctionLike(node.parent); node = node.parent) {
+      const guard = node.parent;
+      if (!ts.isIfStatement(guard) || guard.thenStatement !== node) continue;
+      const condition = guard.expression;
+      if (!ts.isPrefixUnaryExpression(condition) || condition.operator !== ts.SyntaxKind.ExclamationToken) continue;
+      const flag = condition.operand;
+      if (!ts.isPropertyAccessExpression(flag) || flag.name.text !== 'isPackaged') continue;
+      const decl = checker.getSymbolAtLocation(flag.expression)?.declarations?.[0];
+      if (decl && ts.isImportSpecifier(decl) && (decl.propertyName ?? decl.name).text === 'app'
+        && decl.parent.parent.parent.moduleSpecifier.text === 'electron') return true;
+    }
+    return false;
+  }
+
   function register(call, method, scope, bound = false, receiver) {
     const kind = REGISTER_METHODS.get(method);
     if (call.arguments.length < 2) return unsupported(call);
@@ -1098,6 +1133,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       const sync = kind === 'event' && handlerSync(site);
       for (const channel of values) registrations.push({
         gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
+        ...(channel === 'ghosts:dev-runtime' && registeredInUnpackagedApp(call) && { developmentOnly: true }),
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }
@@ -1411,6 +1447,24 @@ export function clientModeRegistrars(sf) {
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  const installsClient = sf.statements.some(stmt => ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some(decl => {
+    const expr = decl.initializer;
+    return expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+      && ts.isIdentifier(expr.left) && expr.left.text === 'hostClientMode'
+      && ts.isCallExpression(expr.right) && ts.isIdentifier(expr.right.expression) && expr.right.expression.text === 'installHostClientMode';
+  }));
+  if (installsClient) {
+    const install = sf.statements.find(stmt => ts.isFunctionDeclaration(stmt) && stmt.name?.text === 'installHostClientMode');
+    const addDirectCall = expr => {
+      if (expr && ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) names.add(expr.expression.text);
+    };
+    for (const stmt of install?.body?.statements ?? []) {
+      if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) break;
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) addDirectCall(decl.initializer);
+      } else if (ts.isExpressionStatement(stmt)) addDirectCall(stmt.expression);
+    }
+  }
   if (!found) throw new Error('client-mode branch (`if (hostClientMode)`) of registerMakerIpcsAfterSplash not found');
   return names;
 }
@@ -1575,6 +1629,8 @@ export function classify(registration, contract) {
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
   const module = owningFile(registration).replace(MAIN_PREFIX, '');
   const rule = OWNERSHIP_RULES.find((r) => (!r.kind || r.kind === (registration.sync ? 'sync' : registration.kind ?? 'invoke'))
+    && (!r.onlyModule || (!registration.multipleModules && owningFile(registration) === MAIN_PREFIX + r.onlyModule))
+    && (!r.developmentOnly || registration.developmentOnly)
     && (r.channel?.test(registration.channel) || r.module?.test(module)));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
@@ -1757,9 +1813,12 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
     const key = `${registration.kind}:${registration.channel}`;
     const existing = channels.get(key);
     if (existing) {
+      const developmentOnly = existing.developmentOnly && registration.developmentOnly;
+      if (owningFile(existing) !== owningFile(registration)) existing.multipleModules = true;
       if (existing.perWebContents && !registration.perWebContents) {
         Object.assign(existing, registration, { perWebContents: false, group: moduleGroup(owningFile(registration)) });
       }
+      if (!developmentOnly) delete existing.developmentOnly;
       existing.sites.push(`${registration.file}:${registration.line}`);
       existing.gui = [...new Set([...existing.gui, ...(registration.gui ?? [])])].sort();
       existing.sync ||= Boolean(registration.sync);
@@ -1908,7 +1967,7 @@ export function renderMarkdown(summary) {
   push('| 归属 | 原因 | 通道名 | 注册模块 |', '|---|---|---|---|');
   for (const rule of OWNERSHIP_RULES) {
     const owner = label({ ...rule, category: rule.owner });
-    push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.kind ? `${rule.kind}:${rule.channel.source}` : rule.channel.source) : '—'} | ${rule.module ? code(rule.module.source) : '—'} |`);
+    push(`| ${owner} | ${rule.reason} | ${rule.channel ? code(rule.kind ? `${rule.kind}:${rule.channel.source}` : rule.channel.source) : '—'} | ${rule.onlyModule ? code(rule.onlyModule) : rule.module ? code(rule.module.source) : '—'} |`);
   }
   push('');
   push(`窗口 API：Electron 导出 ${[...GUI_EXPORTS].map(code).join('、')}；`

@@ -5102,9 +5102,15 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
+      const waitForAssignedCodex = deliveryMode !== 'steer' && authVendor === 'codex' &&
+        !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
+        !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
+        dbToMakerAgentKind(session.agentKind) === authAgentKind &&
+        model === session.model && (opts?.providerId ?? null) === (session.providerId ?? null);
       const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         existingSessionRoute: true,
+        ...(waitForAssignedCodex ? { allowRemoteRestartWait: true } : {}),
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
