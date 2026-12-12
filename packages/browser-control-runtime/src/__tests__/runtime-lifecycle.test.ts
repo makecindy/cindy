@@ -204,4 +204,84 @@ describe('createBrowserControlRuntime recipe session lifecycle', () => {
     }
     expect(unnamedWork.dispose).toHaveBeenCalledOnce();
   });
+
+  it('reconciles targetless act:close via GET /tabs and skips reclamation when blockedByDialog is true', async () => {
+    const defTab1 = makeSocket();
+    const defTab2 = makeSocket();
+    const workTab1 = makeSocket();
+    openSocketMock
+      .mockResolvedValueOnce(defTab1.socket)
+      .mockResolvedValueOnce(defTab2.socket)
+      .mockResolvedValueOnce(workTab1.socket);
+
+    let defaultTabs = [
+      { targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/1' },
+      { targetId: 'tab-2', wsUrl: 'ws://127.0.0.1/2' },
+    ];
+    let tabsStatus = 200;
+    let actBlockedByDialog = false;
+    let tabsCalls = 0;
+
+    dispatchMock.mockImplementation(async (req: { method: string; path: string; query?: Record<string, unknown>; body?: Record<string, unknown> }) => {
+      if (req.method === 'GET' && req.path === '/tabs') {
+        tabsCalls += 1;
+        if (req.query?.profile === 'work') {
+          return {
+            status: 200,
+            body: { tabs: [{ targetId: 'tab-1', wsUrl: 'ws://127.0.0.1/work-1' }] },
+          };
+        }
+        return {
+          status: tabsStatus,
+          body: tabsStatus < 400 ? { tabs: defaultTabs } : { error: 'tabs unavailable' },
+        };
+      }
+      if (req.method === 'POST' && req.path === '/act') {
+        if (actBlockedByDialog) {
+          return { status: 200, body: { ok: true, targetId: 'tab-2', blockedByDialog: true } };
+        }
+        defaultTabs = [{ targetId: 'tab-2', wsUrl: 'ws://127.0.0.1/2' }];
+        return { status: 200, body: { ok: true, targetId: 'tab-2' } };
+      }
+      return { status: 200, body: { ok: true } };
+    });
+
+    const rt = createBrowserControlRuntime({ config: { browser: { defaultProfile: 'Cindy' } } });
+    try {
+      const sDef1 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const sDef2 = ((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+      const sWork1 = ((await rt.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-1', recipeCommand: { method: 'Cindy.begin' } })).data as { sessionId: string }).sessionId;
+
+      const tabsBeforeTargetlessClose = tabsCalls;
+      expect((await rt.call({ action: 'act', request: { kind: 'close' } })).ok).toBe(true);
+      expect(tabsCalls).toBe(tabsBeforeTargetlessClose + 1);
+      expect(defTab1.dispose).toHaveBeenCalledOnce();
+      expect(defTab2.dispose).not.toHaveBeenCalled();
+      expect(workTab1.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef1 } })).ok).toBe(false);
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef2 } })).ok).toBe(true);
+      expect((await rt.call({ action: 'recipeCommand', profile: 'work', targetId: 'tab-1', recipeCommand: { method: 'DOM.getDocument', sessionId: sWork1 } })).ok).toBe(true);
+
+      actBlockedByDialog = true;
+      const tabsBeforeBlocked = tabsCalls;
+      expect((await rt.call({ action: 'act', targetId: 'tab-2', request: { kind: 'close' } })).ok).toBe(true);
+      expect((await rt.call({ action: 'act', request: { kind: 'close' } })).ok).toBe(true);
+      expect(tabsCalls).toBe(tabsBeforeBlocked);
+      expect(defTab2.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef2 } })).ok).toBe(true);
+
+      actBlockedByDialog = false;
+      tabsStatus = 500;
+      expect((await rt.call({ action: 'act', request: { kind: 'close' } })).ok).toBe(true);
+      expect(defTab2.dispose).not.toHaveBeenCalled();
+      expect(workTab1.dispose).not.toHaveBeenCalled();
+      expect((await rt.call({ action: 'recipeCommand', targetId: 'tab-2', recipeCommand: { method: 'DOM.getDocument', sessionId: sDef2 } })).ok).toBe(true);
+
+      rt.dispose?.();
+      expect(defTab2.dispose).toHaveBeenCalledOnce();
+      expect(workTab1.dispose).toHaveBeenCalledOnce();
+    } finally {
+      rt.dispose?.();
+    }
+  });
 });

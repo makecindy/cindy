@@ -255,6 +255,15 @@ function extractBodyString(body: unknown, key: string): string | undefined {
   return normalizeNonEmptyString((body as Record<string, unknown>)[key]);
 }
 
+function isBlockedByDialog(body: unknown): boolean {
+  return Boolean(
+    body
+    && typeof body === 'object'
+    && !Array.isArray(body)
+    && (body as { blockedByDialog?: unknown }).blockedByDialog === true,
+  );
+}
+
 function isCloseActRequest(act: unknown): boolean {
   if (!act || typeof act !== 'object') return false;
   const record = act as { kind?: unknown; actions?: unknown };
@@ -302,14 +311,12 @@ function recipeProfileMatches(
 function resolveClosedSessionTargetIds(
   targetIds: readonly string[],
   needle: string,
-  exactOnly: boolean,
 ): Set<string> {
   const exact = targetIds.filter((id) => id === needle);
   if (exact.length > 0) return new Set(exact);
   const lower = needle.toLowerCase();
   const exactInsensitive = targetIds.filter((id) => id.toLowerCase() === lower);
   if (exactInsensitive.length > 0) return new Set(exactInsensitive);
-  if (exactOnly) return new Set();
   const prefixMatches = targetIds.filter((id) => id.toLowerCase().startsWith(lower));
   return prefixMatches.length === 1 ? new Set(prefixMatches) : new Set();
 }
@@ -397,29 +404,59 @@ export function createBrowserControlRuntime(
           ok
           && recipeSessions.size > 0
           && (request.action === 'close' || (request.action === 'act' && isCloseActRequest(request.request)))
+          && !isBlockedByDialog(res.body)
         ) {
-          const requestedTargetId =
-            request.action === 'close'
-              ? normalizeNonEmptyString(request.targetId)
-              : extractCloseActTargetId(request.request) ?? normalizeNonEmptyString(request.targetId);
-          const responseTargetId = extractBodyString(res.body, 'targetId');
-          const candidateTargetId = requestedTargetId ?? responseTargetId;
-          if (candidateTargetId) {
-            const responseProfile = extractBodyString(res.body, 'profile');
-            const defaultProfile = resolveDefaultProfile();
-            const matchingTargetIds = new Set<string>();
-            for (const scope of recipeSessions.scopes()) {
-              const parsed = parseRecipeScope(scope);
-              if (!parsed) continue;
-              const [sessionProfile, sessionTargetId] = parsed;
-              if (!recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)) continue;
-              matchingTargetIds.add(sessionTargetId);
+          const responseProfile = extractBodyString(res.body, 'profile');
+          const defaultProfile = resolveDefaultProfile();
+          const matchingTargetIds = new Set<string>();
+          for (const scope of recipeSessions.scopes()) {
+            const parsed = parseRecipeScope(scope);
+            if (!parsed) continue;
+            const [sessionProfile, sessionTargetId] = parsed;
+            if (!recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)) continue;
+            matchingTargetIds.add(sessionTargetId);
+          }
+          if (matchingTargetIds.size > 0) {
+            const requestedTargetId =
+              request.action === 'close'
+                ? normalizeNonEmptyString(request.targetId)
+                : extractCloseActTargetId(request.request) ?? normalizeNonEmptyString(request.targetId);
+            let targetsToEnd = new Set<string>();
+            if (requestedTargetId !== undefined) {
+              targetsToEnd = resolveClosedSessionTargetIds([...matchingTargetIds], requestedTargetId);
+            } else if (request.action === 'act') {
+              try {
+                const listed = await dispatchBrowserControlRequest({
+                  method: 'GET',
+                  path: '/tabs',
+                  query: request.profile ? { profile: request.profile } : undefined,
+                });
+                const listedBody = listed.body as { tabs?: unknown } | undefined;
+                if (listed.status < 400 && listedBody && Array.isArray(listedBody.tabs)) {
+                  const liveTargetIds = new Set<string>();
+                  let validList = true;
+                  for (const item of listedBody.tabs) {
+                    const id =
+                      item && typeof item === 'object'
+                        ? normalizeNonEmptyString((item as { targetId?: unknown }).targetId)
+                        : undefined;
+                    if (!id) {
+                      validList = false;
+                      break;
+                    }
+                    liveTargetIds.add(id);
+                  }
+                  if (validList) {
+                    for (const sessionTargetId of matchingTargetIds) {
+                      if (!liveTargetIds.has(sessionTargetId)) {
+                        targetsToEnd.add(sessionTargetId);
+                      }
+                    }
+                  }
+                }
+              } catch {
+              }
             }
-            const targetsToEnd = resolveClosedSessionTargetIds(
-              [...matchingTargetIds],
-              candidateTargetId,
-              requestedTargetId === undefined,
-            );
             if (targetsToEnd.size > 0) {
               recipeSessions.endMatching((scope) => {
                 const parsed = parseRecipeScope(scope);
