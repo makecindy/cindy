@@ -1,5 +1,6 @@
 import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
 import type {
+  ClipboardSyncIntent,
   DesktopVideoIceConfig,
   RemoteDesktopConnectionRoute,
   RemoteDesktopRequest,
@@ -112,7 +113,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
   privacyScreen: true,
   hostMute: false,
-  clipboardSync: false,
+  clipboardSync: true,
   lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
@@ -196,7 +197,7 @@ export interface RemoteDesktopViewerApi {
     patch?: Partial<RemoteViewerPreferences>,
   ): Promise<RemoteViewerPreferences>;
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
-  clipboardSync?(generation: number): Promise<RemoteViewerSafety>;
+  clipboardSync?(generation: number, intent?: ClipboardSyncIntent): Promise<RemoteViewerSafety>;
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
   channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;
   resolution?(

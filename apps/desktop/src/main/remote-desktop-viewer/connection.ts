@@ -7,6 +7,7 @@ import {
   remoteDesktopVideoSettingsWire,
   isDesktopAttemptId,
   REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS,
+  type ClipboardSyncIntent,
   type RemoteDesktopRequest,
   type RemoteDesktopLease,
   type RemoteDesktopCapabilities,
@@ -419,11 +420,9 @@ export class RemoteViewerConnection {
       this.check(generation);
       const safetyChanged =
         value.privacyScreen !== this.preferencesValue.privacyScreen ||
-        value.hostMute !== this.preferencesValue.hostMute ||
-        value.clipboardSync !== this.preferencesValue.clipboardSync;
-      const reset = value.clipboardSync !== this.preferencesValue.clipboardSync;
+        value.hostMute !== this.preferencesValue.hostMute;
       this.preferencesValue = value;
-      if (safetyChanged) this.safetyState.invalidate(reset);
+      if (safetyChanged) this.safetyState.invalidate(false);
       if (
         (patch.lockOnExit !== undefined || patch.idleTimeoutMinutes !== undefined) &&
         this.lease
@@ -508,13 +507,20 @@ export class RemoteViewerConnection {
     if (!live() || this.focused()) return;
     await this.safety(generation).catch(() => {});
   }
-  async syncClipboard(generation: number): Promise<RemoteViewerSafety> {
+  async syncClipboard(
+    generation: number,
+    intent?: ClipboardSyncIntent,
+  ): Promise<RemoteViewerSafety> {
     this.check(generation);
     await this.safetyState.idle();
     this.safetyState.wake();
-    return this.safety(generation);
+    return this.safety(generation, false, intent);
   }
-  async safety(generation: number, retry = false): Promise<RemoteViewerSafety> {
+  async safety(
+    generation: number,
+    retry = false,
+    intent?: ClipboardSyncIntent,
+  ): Promise<RemoteViewerSafety> {
     this.check(generation);
     if (retry) this.safetyState.invalidate(true);
     const lease = this.lease,
@@ -537,6 +543,7 @@ export class RemoteViewerConnection {
             current,
             clipboardCurrent: () => current() && !this.clipboardPending && clipboardAllowed,
             clipboard: this.deps.clipboard,
+            intent,
             request: async (message, check) => {
               check();
               const result = await this.send(message, check);

@@ -16,6 +16,7 @@ import {
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
+  type ClipboardSyncIntent,
   type RemoteDesktopCapabilities,
   type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
@@ -300,7 +301,7 @@ export class DesktopViewerController {
         void this.refreshSafety();
         if (this.statsAt && Date.now() - this.statsAt > 5000)
           this.publish({ receiveRate: null, latency: null, videoQuality: null });
-      }, 1500),
+      }, 1000),
     ];
   }
   private publish(patch: Partial<ViewerSnapshot>): void {
@@ -1431,13 +1432,15 @@ export class DesktopViewerController {
       return;
     }
     const wanted =
-      this.state.preferences.clipboardSync && this.state.controlling && !!this.api.clipboardSync;
+      this.state.caps?.clipboardSync === true &&
+      this.state.controlling &&
+      !!this.api.clipboardSync;
     if (action === 'copy') {
       if (!wanted) return;
       if (this.copyTimer) clearTimeout(this.copyTimer);
       this.copyTimer = setTimeout(() => {
         this.copyTimer = null;
-        void this.syncClipboard();
+        void this.syncClipboard('copy');
       }, CLIPBOARD_COPY_DELAY_MS);
       return;
     }
@@ -1452,7 +1455,7 @@ export class DesktopViewerController {
       return;
     }
     if (!this.pasteSync) {
-      const pending: Promise<void> = this.syncClipboard().finally(() => {
+      const pending: Promise<void> = this.syncClipboard('paste').finally(() => {
         if (this.pasteSync === pending) this.pasteSync = null;
       });
       this.pasteSync = pending;
@@ -1462,11 +1465,11 @@ export class DesktopViewerController {
       new Promise<void>((resolve) => setTimeout(resolve, CLIPBOARD_PASTE_WAIT_MS)),
     ]).then(release, release);
   }
-  private async syncClipboard(): Promise<void> {
+  private async syncClipboard(intent?: ClipboardSyncIntent): Promise<void> {
     if (!this.state.ready || this.state.closing || !this.api.clipboardSync) return;
     const epoch = this.epoch;
     try {
-      const safety = await this.api.clipboardSync(this.scope.generation);
+      const safety = await this.api.clipboardSync(this.scope.generation, intent);
       if (epoch === this.epoch && !this.disposed) this.publish({ safety });
     } catch {
     }

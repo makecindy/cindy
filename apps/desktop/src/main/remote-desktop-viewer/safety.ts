@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
   ClipboardSync,
-  clipboardSyncErrorCode,
   clipboardSyncFailure,
   parseClipboardContent,
   type ClipboardSyncBaseline,
+  type ClipboardSyncFailure,
+  type ClipboardSyncIntent,
   type LocalClipboardReadCache,
   type RemoteDesktopCapabilities,
   type RemoteDesktopRequest,
@@ -19,38 +20,11 @@ export interface ViewerClipboard {
 }
 
 const VIEWER_CLIPBOARD_UNAVAILABLE = 'DESKTOP_VIEWER_CLIPBOARD_UNAVAILABLE';
-const RETRY_MS = 1500;
-const MAX_BACKOFF_MS = 5000;
 
-export interface ViewerClipboardFailure {
-  code: string;
-  notice: string | null;
-  delay: number | null;
-  transient: boolean;
-}
+export type ViewerClipboardFailure = ClipboardSyncFailure;
 
 export function viewerClipboardFailure(error: unknown, failures: number): ViewerClipboardFailure {
-  const shared = clipboardSyncFailure(error, failures);
-  const code = clipboardSyncErrorCode(error);
-  if (shared.delay === null) return { ...shared, transient: false };
-  if (code === 'CLIPBOARD_CONFLICT')
-    return { code, notice: 'clipboardSyncConflict', delay: RETRY_MS, transient: true };
-  if (
-    code.endsWith('_CHANGED') ||
-    [
-      'DESKTOP_BUSY',
-      'DESKTOP_CLIPBOARD_BUSY',
-      'DESKTOP_CLIPBOARD_UNAVAILABLE',
-      'DESKTOP_INPUT_BUSY',
-    ].includes(code)
-  )
-    return { code, notice: null, delay: RETRY_MS, transient: true };
-  return {
-    code,
-    notice: 'clipboardSyncFailed',
-    delay: Math.min(MAX_BACKOFF_MS, RETRY_MS * 2 ** Math.min(failures, 2)),
-    transient: false,
-  };
+  return clipboardSyncFailure(error, failures);
 }
 
 export class ViewerSafety {
@@ -127,9 +101,16 @@ export class ViewerSafety {
     current(): boolean;
     clipboardCurrent(): boolean;
     clipboard?: ViewerClipboard;
+    intent?: ClipboardSyncIntent;
     request<T>(request: RemoteDesktopRequest, check: () => void): Promise<T>;
   }): Promise<RemoteViewerSafety> {
-    if (this.inflight) return this.inflight;
+    if (this.inflight) {
+      if (!options.intent) return this.inflight;
+      while (this.inflight) {
+        await this.inflight.catch(() => {});
+      }
+      this.wake();
+    }
     if (!options.current()) return this.snapshot();
     this.clipboard = options.clipboard;
     let settle!: () => void;
@@ -149,6 +130,7 @@ export class ViewerSafety {
     current(): boolean;
     clipboardCurrent(): boolean;
     clipboard?: ViewerClipboard;
+    intent?: ClipboardSyncIntent;
     request<T>(request: RemoteDesktopRequest, check: () => void): Promise<T>;
   }): Promise<RemoteViewerSafety> {
     const revision = this.revision;
@@ -159,18 +141,19 @@ export class ViewerSafety {
     const request = <T>(message: RemoteDesktopRequest) => options.request<T>(message, check);
     const { caps, lease, preferences } = options;
     for (const op of ['privacyScreen', 'hostMute', 'clipboardSync'] as const) {
+      const enabled = op === 'clipboardSync' ? true : preferences[op];
       if (op === 'clipboardSync' && Date.now() < this.retryAt) continue;
-      if (!caps[op] || this.applied.get(op) === preferences[op]) continue;
+      if (!caps[op] || this.applied.get(op) === enabled) continue;
       try {
         check();
         const result = await request<{ enabled?: boolean }>({
           op,
           lease,
-          enabled: preferences[op],
+          enabled,
           ...(op === 'privacyScreen' ? { lockOnExit: preferences.lockOnExit } : {}),
         });
         check();
-        this.applied.set(op, preferences[op]);
+        this.applied.set(op, enabled);
         if (op === 'privacyScreen') this.privacyActive = result.enabled === true;
         this.notices.delete(op);
       } catch (error) {
@@ -178,12 +161,11 @@ export class ViewerSafety {
         if (op === 'clipboardSync') this.recordClipboardFailure(error);
         else {
           this.notices.set(op, op === 'privacyScreen' ? 'privacyFailed' : 'hostMuteFailed');
-          this.applied.set(op, preferences[op]);
+          this.applied.set(op, enabled);
         }
       }
     }
     if (
-      !preferences.clipboardSync ||
       !caps.clipboardSync ||
       !options.clipboard ||
       this.applied.get('clipboardSync') !== true ||
@@ -201,6 +183,7 @@ export class ViewerSafety {
           ? new Error(VIEWER_CLIPBOARD_UNAVAILABLE)
           : error;
       });
+    let permissionDenied = false;
     const engine = new ClipboardSync(
       {
         lease,
@@ -213,11 +196,11 @@ export class ViewerSafety {
         localReadCache: this.localReadCache,
         trace: (stage, code) => {
           if (!valid()) return;
-          if (stage === 'content-skipped') {
-            this.notices.set(
-              'clipboardSync',
-              code === 'CLIPBOARD_TOO_LONG' ? 'clipboardSyncTooLarge' : 'clipboardSyncSkipped',
-            );
+          if (stage === 'content-skipped' && code === 'CLIPBOARD_TOO_LONG') {
+            this.notices.set('clipboardSync', 'clipboardSyncTooLarge');
+          } else if (stage === 'permission-denied') {
+            permissionDenied = true;
+            this.notices.set('clipboardSync', 'clipboardSyncPermission');
           } else if (
             [
               'phone-to-computer-complete',
@@ -239,9 +222,11 @@ export class ViewerSafety {
     );
     const { local: previousLocal, remote: previousRemote } = this.baseline;
     try {
-      await engine.tick();
+      await engine.tick(options.intent);
       if (current()) {
-        this.clearClipboardErrorNotice();
+        if (!permissionDenied) this.clearClipboardErrorNotice();
+        else if (this.notices.get('clipboardSync') === 'clipboardSyncFailed')
+          this.notices.delete('clipboardSync');
         this.failures = 0;
       }
     } catch (error) {
@@ -251,7 +236,7 @@ export class ViewerSafety {
     if (
       current() &&
       (this.baseline.local !== previousLocal || this.baseline.remote !== previousRemote) &&
-      ['clipboardSyncSkipped', 'clipboardSyncTooLarge', 'clipboardSyncConflict'].includes(
+      ['clipboardSyncTooLarge', 'clipboardSyncPermission'].includes(
         this.notices.get('clipboardSync') ?? '',
       )
     )

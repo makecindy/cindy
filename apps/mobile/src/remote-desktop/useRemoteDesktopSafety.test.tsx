@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
   request: vi.fn(),
   privacy: false,
   hostMute: false,
-  trace: (_stage: string) => {},
+  trace: (_stage: string, _code?: string) => {},
 }));
 vi.mock("react-native", () => ({
   AppState: {
@@ -18,11 +18,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("./useLockOnExitPreference", () => ({
   useRemoteDesktopPreference: (_device: string, feature: string) => [
-    feature === "clipboard-sync"
-      ? true
-      : feature === "privacy-screen"
-        ? h.privacy
-        : h.hostMute,
+    feature === "privacy-screen" ? h.privacy : h.hostMute,
     h.update,
     true,
   ],
@@ -36,7 +32,7 @@ vi.mock("../../modules/cindy-remote-presentation/src", () => ({
 }));
 vi.mock("./clipboardSync", () => ({
   ClipboardSync: class {
-    constructor(options: { trace: (stage: string) => void }) {
+    constructor(options: { trace: (stage: string, code?: string) => void }) {
       h.trace = options.trace;
     }
     tick = h.tick;
@@ -112,11 +108,8 @@ it("mute success cannot clear a privacy failure", async () => {
   await act(async () => root.render(createElement(Probe)));
   expect(latest.safetyNotice).toBe("privacyFailed");
 });
-it.each([
-  "clipboardSyncSkipped",
-  "clipboardSyncFailed",
-  "clipboardSyncPermission",
-])(
+
+it.each(["clipboardSyncTooLarge", "clipboardSyncPermission"])(
   "keeps protection failures visible ahead of %s and preserves the lower-priority notice",
   async (notice) => {
     caps.privacyScreen = caps.hostMute = true;
@@ -125,16 +118,11 @@ it.each([
         throw new Error("PROTECTION_FAILED");
       return { enabled: message.enabled };
     });
-    if (notice === "clipboardSyncSkipped")
-      h.tick.mockImplementation(async () => h.trace("content-skipped"));
-    else
-      h.tick.mockRejectedValue(
-        new Error(
-          notice === "clipboardSyncPermission"
-            ? "PASTE_DENIED"
-            : "INVOKE_TIMEOUT",
-        ),
+    if (notice === "clipboardSyncTooLarge")
+      h.tick.mockImplementation(async () =>
+        h.trace("content-skipped", "CLIPBOARD_TOO_LONG"),
       );
+    else h.tick.mockRejectedValue(new Error("PASTE_DENIED"));
     await act(async () => root.render(createElement(Probe)));
     expect(latest.safetyNotice).toBe(notice);
     h.privacy = h.hostMute = true;
@@ -149,6 +137,7 @@ it.each([
     expect(latest.safetyNotice).toBe(notice);
   },
 );
+
 it("clipboard recovery cannot hide a failed privacy screen", async () => {
   caps.privacyScreen = true;
   h.privacy = true;
@@ -165,12 +154,14 @@ it("clipboard recovery cannot hide a failed privacy screen", async () => {
   expect(h.tick).toHaveBeenCalledTimes(2);
   expect(latest.safetyNotice).toBe("privacyFailed");
 });
+
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.useRealTimers();
 });
+
 it.each(["enable", "transfer", "focus"])(
-  "preserves the enabled preference and recovers from %s failure",
+  "automatically enables sync and silently recovers from %s failure",
   async (stage) => {
     if (stage === "enable")
       h.request.mockRejectedValueOnce(new Error("INVOKE_TIMEOUT"));
@@ -181,18 +172,18 @@ it.each(["enable", "transfer", "focus"])(
         ),
       );
     await act(async () => root.render(createElement(Probe)));
-    expect(latest.clipboardSync).toBe(true);
-    expect(latest.safetyNotice).toBe("clipboardSyncFailed");
+    expect(latest.clipboardSyncSupported).toBe(true);
+    expect(latest.safetyNotice).toBeNull();
     expect(h.update).not.toHaveBeenCalled();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500);
     });
     expect(latest.safetyNotice).toBeNull();
-    expect(latest.clipboardSync).toBe(true);
-    expect(h.update).not.toHaveBeenCalled();
+    expect(h.tick).toHaveBeenCalledTimes(stage === "enable" ? 1 : 2);
   },
 );
-it("does not repeatedly request denied permission and supports retry without toggling off", async () => {
+
+it("does not repeatedly request denied permission and supports immediate manual sync trigger", async () => {
   h.tick.mockRejectedValueOnce(new Error("PASTE_DENIED"));
   await act(async () => root.render(createElement(Probe)));
   await act(async () => {
@@ -200,49 +191,67 @@ it("does not repeatedly request denied permission and supports retry without tog
   });
   expect(h.tick).toHaveBeenCalledTimes(1);
   expect(latest.safetyNotice).toBe("clipboardSyncPermission");
-  await act(async () => latest.onClipboardSyncRetry());
+  await act(async () => {
+    await latest.syncClipboardNow("paste");
+  });
   expect(h.tick).toHaveBeenCalledTimes(2);
-  expect(latest.clipboardSync).toBe(true);
+  expect(h.tick).toHaveBeenLastCalledWith("paste");
   expect(latest.safetyNotice).toBeNull();
-  expect(h.update).not.toHaveBeenCalled();
 });
 
-it("foreground replacement never sends a stale cleanup disable", async () => {
+it("keeps host sync enabled across focus changes without sending redundant enable or disable", async () => {
   await act(async () => root.render(createElement(Probe)));
   await act(async () => root.render(createElement(Probe, { focused: false })));
   await act(async () => root.render(createElement(Probe)));
   expect(
-    h.request.mock.calls.filter(
-      ([message]) => message.op === "clipboardSync" && !message.enabled,
-    ),
-  ).toHaveLength(0);
+    h.request.mock.calls.filter(([message]) => message.op === "clipboardSync"),
+  ).toHaveLength(1);
   expect(h.tick).toHaveBeenCalledTimes(2);
-  expect(h.update).not.toHaveBeenCalled();
 });
+
+it("pauses background polling while manual clipboard work runs and resumes afterward", async () => {
+  await act(async () => root.render(createElement(Probe)));
+  expect(h.tick).toHaveBeenCalledTimes(1);
+  let releaseWork!: () => void;
+  const pausedWork = latest.withClipboardSyncPaused(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseWork = resolve;
+      }),
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  expect(h.tick).toHaveBeenCalledTimes(1);
+  releaseWork();
+  await act(async () => {
+    await pausedWork;
+  });
+  expect(h.tick).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   "phone-to-computer-complete",
   "computer-to-phone-complete",
   "unchanged-content",
   "content-empty",
 ])(
-  "clears stale content notices only on accepted recovery: %s",
+  "clears oversize notice only on accepted recovery: %s",
   async (stage) => {
     await act(async () => root.render(createElement(Probe)));
-    for (const notice of ["clipboardSyncSkipped", "clipboardSyncConflict"]) {
-      if (notice === "clipboardSyncSkipped")
-        h.tick.mockImplementationOnce(async () => h.trace("content-skipped"));
-      else h.tick.mockRejectedValueOnce(new Error("CLIPBOARD_CONFLICT"));
-      await act(async () => vi.advanceTimersByTimeAsync(1500));
-      expect(latest.safetyNotice).toBe(notice);
-      await act(async () => vi.advanceTimersByTimeAsync(1500));
-      expect(latest.safetyNotice).toBe(notice);
-      h.tick.mockImplementationOnce(async () => h.trace(stage));
-      await act(async () => vi.advanceTimersByTimeAsync(1500));
-      expect(latest.safetyNotice).toBeNull();
-    }
-    expect(h.update).not.toHaveBeenCalled();
+    h.tick.mockImplementationOnce(async () =>
+      h.trace("content-skipped", "CLIPBOARD_TOO_LONG"),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(latest.safetyNotice).toBe("clipboardSyncTooLarge");
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(latest.safetyNotice).toBe("clipboardSyncTooLarge");
+    h.tick.mockImplementationOnce(async () => h.trace(stage));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(latest.safetyNotice).toBeNull();
   },
 );
+
 it("ignores recovery from a paused loop and keeps protection failures visible", async () => {
   caps.privacyScreen = true;
   h.request.mockImplementation(async (message) => {
@@ -250,23 +259,26 @@ it("ignores recovery from a paused loop and keeps protection failures visible", 
       throw new Error("PRIVACY_FAILED");
     return { enabled: message.enabled };
   });
-  h.tick.mockImplementationOnce(async () => h.trace("content-skipped"));
+  h.tick.mockImplementationOnce(async () =>
+    h.trace("content-skipped", "CLIPBOARD_TOO_LONG"),
+  );
   await act(async () => root.render(createElement(Probe)));
   const staleTrace = h.trace;
   await act(async () => root.render(createElement(Probe, { focused: false })));
   await act(async () => root.render(createElement(Probe)));
   await act(async () => staleTrace("unchanged-content"));
-  expect(latest.safetyNotice).toBe("clipboardSyncSkipped");
+  expect(latest.safetyNotice).toBe("clipboardSyncTooLarge");
   h.privacy = true;
   await act(async () => root.render(createElement(Probe)));
   h.tick.mockImplementationOnce(async () => h.trace("unchanged-content"));
-  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(latest.safetyNotice).toBe("privacyFailed");
   h.privacy = false;
   await act(async () => root.render(createElement(Probe)));
   expect(latest.safetyNotice).toBeNull();
 });
-it("renews host opt-in after a delayed disable from an earlier client state", async () => {
+
+it("renews host opt-in after DESKTOP_CLIPBOARD_UNAVAILABLE", async () => {
   h.tick.mockRejectedValueOnce(new Error("DESKTOP_CLIPBOARD_UNAVAILABLE"));
   await act(async () => root.render(createElement(Probe)));
   await act(async () => {
@@ -278,4 +290,53 @@ it("renews host opt-in after a delayed disable from an earlier client state", as
     ),
   ).toHaveLength(2);
   expect(latest.safetyNotice).toBeNull();
+});
+
+it("serializes intent sync calls behind an in-flight tick without overlapping", async () => {
+  await act(async () => root.render(createElement(Probe)));
+  let active = 0;
+  let maxActive = 0;
+  const intents: Array<string | undefined> = [];
+  let releaseFirst!: () => void;
+  h.tick
+    .mockImplementationOnce(
+      async (intent) =>
+        await new Promise<void>((resolve) => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          intents.push(intent);
+          releaseFirst = () => {
+            active--;
+            resolve();
+          };
+        }),
+    )
+    .mockImplementationOnce(async (intent) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      intents.push(intent);
+      active--;
+    });
+  const first = latest.syncClipboardNow("paste");
+  const second = latest.syncClipboardNow("copy");
+  await act(async () => {
+    await Promise.resolve();
+  });
+  releaseFirst();
+  await act(async () => {
+    await Promise.all([first, second]);
+  });
+  expect(maxActive).toBe(1);
+  expect(intents).toEqual(["paste", "copy"]);
+});
+
+it("keeps clipboardSyncPermission notice when ClipboardSync reports permission-denied without throwing", async () => {
+  await act(async () => root.render(createElement(Probe)));
+  h.tick.mockImplementationOnce(async () => {
+    h.trace("permission-denied", "PASTE_DENIED");
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(latest.safetyNotice).toBe("clipboardSyncPermission");
 });

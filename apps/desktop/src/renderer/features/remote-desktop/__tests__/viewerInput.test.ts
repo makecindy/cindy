@@ -308,6 +308,33 @@ it.each(['control', 'meta'])(
     );
   },
 );
+
+it('recognizes Shift+Insert paste and Ctrl+Insert copy on control-modifier hosts', () => {
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    clipboardModifier: 'control',
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(34);
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlLeft', ctrlKey: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Insert', ctrlKey: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'Insert', ctrlKey: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft', ctrlKey: false, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftLeft', shiftKey: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Insert', shiftKey: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'Insert', shiftKey: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftLeft', shiftKey: false, bubbles: true, cancelable: true }));
+  expect(
+    messages.filter((m) => m.type === 'clipboardIntent').map((m) => m.action),
+  ).toEqual(['copy', 'paste']);
+});
 it('orders host paste before later input and restores held modifiers across the injected chord', () => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true, macKeyboard: true });
   viewer.receive({ type: 'control', enabled: true });

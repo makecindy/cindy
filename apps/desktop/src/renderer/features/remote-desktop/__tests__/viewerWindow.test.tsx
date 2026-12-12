@@ -342,13 +342,10 @@ it('hides view-only controls and enables desktop actions only after control is c
   };
   let panel = openPanel('剪贴板');
   expect(
-    (
-      panel.getByRole('switch', {
-        name: i18n.t('remoteDesktop.clipboardSync'),
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
-  expect(panel.getByText(i18n.t('remoteDesktop.settingUnsupported'))).toBeDefined();
+    panel.queryByRole('switch', {
+      name: i18n.t('remoteDesktop.clipboardSync'),
+    }),
+  ).toBeNull();
   expect(panel.queryByRole('button', { name: i18n.t('remoteDesktop.takeControl') })).toBeNull();
   const desktop = screen.getByRole('button', {
     name: i18n.t('remoteDesktop.showDesktop'),
@@ -368,6 +365,8 @@ it('hides view-only controls and enables desktop actions only after control is c
     },
   };
   await act(async () => lifecycle.update?.(supported));
+  expect(screen.queryByRole('button', { name: '剪贴板' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '剪贴板' })).toBeNull();
   expect(desktop.disabled).toBe(false);
   fireEvent.click(desktop);
   expect(lifecycle.keys).toHaveBeenLastCalledWith(['MetaLeft', 'KeyD']);
@@ -393,13 +392,6 @@ it('hides view-only controls and enables desktop actions only after control is c
   expect(await screen.findByText(i18n.t('remoteDesktop.viewer.actionFailed'))).toBeDefined();
   expect(lifecycle.keys).toHaveBeenCalledTimes(2);
   await act(async () => lifecycle.update?.(supported));
-  expect(
-    (
-      panel.getByRole('switch', {
-        name: i18n.t('remoteDesktop.clipboardSync'),
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(false);
   panel = openPanel('安全');
   expect(screen.queryByRole('dialog', { name: '剪贴板' })).toBeNull();
   expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
@@ -586,9 +578,8 @@ it('announces an active privacy screen without a banner or toolbar setting marke
   const announcement = screen.getByText(i18n.t('remoteDesktop.privacyActive'));
   expect(announcement.getAttribute('role')).toBe('status');
   expect(announcement.classList.contains('sr-only')).toBe(true);
-  for (const name of ['剪贴板', '安全']) {
-    expect(screen.getByRole('button', { name }).querySelector('span')).toBeNull();
-  }
+  expect(screen.queryByRole('button', { name: '剪贴板' })).toBeNull();
+  expect(screen.getByRole('button', { name: '安全' }).querySelector('span')).toBeNull();
 });
 
 it('updates translated controls without ending or recreating the viewer connection', async () => {
@@ -617,7 +608,7 @@ it('updates translated controls without ending or recreating the viewer connecti
   });
   const display = screen.getByRole('button', { name: '影音' });
   expect(display.textContent).toBe('');
-  expect(screen.getByRole('button', { name: '剪贴板' }).textContent).toBe('');
+  expect(screen.queryByRole('button', { name: '剪贴板' })).toBeNull();
   expect(screen.getByRole('button', { name: '安全' }).textContent).toBe('');
   expect(lifecycle.disposed).not.toHaveBeenCalled();
   expect(lifecycle.created).toHaveBeenCalledOnce();
@@ -912,7 +903,8 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
   );
   fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
   const panel = within(screen.getByRole('dialog', { name: '剪贴板' }));
-  expect(panel.getByText(i18n.t('remoteDesktop.viewer.clipboardShortcutHint'))).toBeDefined();
+  expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
+  expect(panel.queryByText(i18n.t('remoteDesktop.viewer.clipboardShortcutHint'))).toBeNull();
   const paste = panel.getByRole('button', { name: i18n.t('remoteDesktop.paste') });
   lifecycle.clipboard.mockRejectedValueOnce(new Error('CLIPBOARD_UNSUPPORTED'));
   fireEvent.click(paste);

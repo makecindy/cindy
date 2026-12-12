@@ -102,7 +102,7 @@ it.each([
 );
 
 it.each(["CLIPBOARD_EMPTY", "CLIPBOARD_UNSUPPORTED", "CLIPBOARD_TOO_LONG"])(
-  "silently establishes both initial %s baselines, then syncs a new copy",
+  "silently establishes both initial %s baselines without reading, then syncs a new copy",
   async (code) => {
     const h = fixture();
     h.local.error = h.remote.error = code;
@@ -111,7 +111,7 @@ it.each(["CLIPBOARD_EMPTY", "CLIPBOARD_UNSUPPORTED", "CLIPBOARD_TOO_LONG"])(
     expect(
       h.trace.mock.calls.some(([stage]) => stage === "content-skipped"),
     ).toBe(false);
-    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.read).not.toHaveBeenCalled();
     expect(h.write).not.toHaveBeenCalled();
     h.local.version++;
     h.local.error = "";
@@ -198,23 +198,88 @@ it.each([
 );
 
 it.each(["local", "remote"] as const)(
-  "does not import old identical content into an initially empty %s clipboard",
+  "syncs a deliberate recopy into an initially empty %s clipboard after connecting",
   async (destination) => {
     const h = fixture();
     const source = destination === "local" ? "remote" : "local";
     h[destination].error = "CLIPBOARD_EMPTY";
     await h.engine.tick();
+    expect(h.read).not.toHaveBeenCalled();
     h[source].version++;
     await h.engine.tick();
-    expect(h[destination].error).toBe("CLIPBOARD_EMPTY");
-    expect(h.write).not.toHaveBeenCalled();
-    expect(
-      h.request.mock.calls.some(
-        ([m]) => m.op === "clipboardContent" && m.action === "paste",
-      ),
-    ).toBe(false);
+    expect(h[destination].error).toBe("");
+    expect(h[destination].json).toBe(h[source].json);
   },
 );
+
+it("pushes pre-existing local clipboard on initial paste intent without clobbering fresh remote copy", async () => {
+  const h = fixture();
+  await h.engine.tick();
+  expect(h.read).not.toHaveBeenCalled();
+  await h.engine.tick("paste");
+  expect(h.remote.json).toBe('{"text":"local"}');
+  expect(h.trace).toHaveBeenLastCalledWith("phone-to-computer-complete");
+  const pastes = h.request.mock.calls.filter(
+    ([m]) => m.op === "clipboardContent" && m.action === "paste",
+  ).length;
+  await h.engine.tick("paste");
+  expect(
+    h.request.mock.calls.filter(
+      ([m]) => m.op === "clipboardContent" && m.action === "paste",
+    ),
+  ).toHaveLength(pastes);
+
+  const fresh = fixture();
+  await fresh.engine.tick();
+  fresh.remote.version++;
+  fresh.remote.json = '{"text":"fresh-remote"}';
+  await fresh.engine.tick("paste");
+  expect(fresh.local.json).toBe('{"text":"fresh-remote"}');
+  expect(fresh.remote.json).toBe('{"text":"fresh-remote"}');
+});
+
+it("resolves concurrent changes using explicit paste or copy intent", async () => {
+  const pasteCase = fixture();
+  await pasteCase.engine.tick();
+  pasteCase.local.version++;
+  pasteCase.local.json = '{"text":"from-local"}';
+  pasteCase.remote.version++;
+  pasteCase.remote.json = '{"text":"from-remote"}';
+  await pasteCase.engine.tick("paste");
+  expect(pasteCase.remote.json).toBe('{"text":"from-local"}');
+  expect(
+    pasteCase.request.mock.calls.some(
+      ([m]) => m.op === "clipboardContent" && m.action === "copy",
+    ),
+  ).toBe(false);
+
+  const copyCase = fixture();
+  await copyCase.engine.tick();
+  copyCase.local.version++;
+  copyCase.local.json = '{"text":"from-local"}';
+  copyCase.remote.version++;
+  copyCase.remote.json = '{"text":"from-remote"}';
+  await copyCase.engine.tick("copy");
+  expect(copyCase.local.json).toBe('{"text":"from-remote"}');
+  expect(copyCase.read).not.toHaveBeenCalled();
+});
+
+it("skips a PASTE_DENIED local version without looping and keeps remote-to-local working", async () => {
+  const h = fixture();
+  await h.engine.tick();
+  h.local.version++;
+  h.local.error = "PASTE_DENIED";
+  await h.engine.tick();
+  expect(h.trace).toHaveBeenLastCalledWith("permission-denied", "PASTE_DENIED");
+  expect(h.read).toHaveBeenCalledTimes(1);
+  await h.engine.tick();
+  expect(h.read).toHaveBeenCalledTimes(1);
+  h.remote.version++;
+  h.remote.json = '{"text":"computer-link"}';
+  await h.engine.tick();
+  expect(h.local.json).toBe('{"text":"computer-link"}');
+  expect(h.write).toHaveBeenCalledTimes(1);
+});
 
 it("does not accept an empty remote read whose version changed during the read", async () => {
   const h = fixture();
@@ -302,3 +367,63 @@ it.each(["local", "remote"] as const)(
     expect(h.write).not.toHaveBeenCalled();
   },
 );
+
+it("does not drop a fresh remote copy when paste intent sees an unchanged local echo", async () => {
+  const h = fixture();
+  await h.engine.tick();
+  h.local.version++;
+  h.local.json = '{"text":"synced"}';
+  await h.engine.tick();
+  h.local.version++;
+  h.remote.version++;
+  h.remote.json = '{"text":"from-computer"}';
+  await h.engine.tick("paste");
+  expect(h.local.json).toBe('{"text":"from-computer"}');
+  expect(h.write).toHaveBeenCalledTimes(1);
+});
+
+it("does not drop a fresh local copy when copy intent sees an unchanged remote echo", async () => {
+  const h = fixture();
+  await h.engine.tick();
+  h.remote.version++;
+  h.remote.json = '{"text":"synced"}';
+  await h.engine.tick();
+  h.remote.version++;
+  h.local.version++;
+  h.local.json = '{"text":"from-phone"}';
+  await h.engine.tick("copy");
+  expect(h.remote.json).toBe('{"text":"from-phone"}');
+});
+
+it("preserves initial paste intent after PASTE_DENIED so retrying after permission grant pushes local clipboard", async () => {
+  const h = fixture();
+  h.local.json = '{"text":"pre-connect"}';
+  await h.engine.tick();
+  h.local.error = "PASTE_DENIED";
+  await h.engine.tick("paste");
+  expect(h.trace).toHaveBeenLastCalledWith("permission-denied", "PASTE_DENIED");
+  expect(h.remote.json).toBe('{"text":"remote"}');
+  h.local.error = "";
+  await h.engine.tick("paste");
+  expect(h.remote.json).toBe('{"text":"pre-connect"}');
+});
+
+it("records normalized local digest for PNG writes so delayed re-encoded echoes do not bounce back", async () => {
+  const h = fixture();
+  await h.engine.tick();
+  h.write.mockImplementation(async () => {
+    h.local.json = '{"png":"reencoded-by-android"}';
+    return String(++h.local.version);
+  });
+  h.remote.version++;
+  h.remote.json = '{"png":"source-png"}';
+  await h.engine.tick();
+  h.request.mockClear();
+  h.local.version++;
+  await h.engine.tick();
+  expect(
+    h.request.mock.calls.some(
+      ([m]) => m.op === "clipboardContent" && m.action === "paste",
+    ),
+  ).toBe(false);
+});

@@ -2,6 +2,7 @@ import {
   CLIPBOARD_CHUNK_CHARS,
   CLIPBOARD_MAX_CHARS,
   parseClipboardContent,
+  type RemoteClipboardContent,
 } from "./remoteClipboard.js";
 import type { RemoteDesktopRequest } from "./remoteDesktop.js";
 import { clipboardSyncErrorCode } from "./clipboardSyncFailure.js";
@@ -13,6 +14,56 @@ function skippableContent(error: unknown): boolean {
     "CLIPBOARD_TOO_LONG",
   ].includes(clipboardSyncErrorCode(error));
 }
+
+function isPermissionDenied(error: unknown): boolean {
+  const code = clipboardSyncErrorCode(error);
+  return (
+    code !== "CLIPBOARD_NOT_ALLOWED" &&
+    /PERMISSION|DENIED|NOT_ALLOWED/.test(code)
+  );
+}
+
+function isNormalizedEcho(
+  actualJson: string,
+  written: RemoteClipboardContent | undefined,
+): boolean {
+  if (!written) return false;
+  let actual: RemoteClipboardContent;
+  try {
+    actual = parseClipboardContent(actualJson);
+  } catch {
+    return false;
+  }
+  const keys = Object.keys(actual) as (keyof RemoteClipboardContent)[];
+  if (!keys.length) return false;
+  for (const key of keys) {
+    if (actual[key] === written[key]) continue;
+    if (key === "text" && !written.text && actual.text === written.url)
+      continue;
+    if (
+      key === "text" &&
+      !written.text &&
+      Boolean(written.html) &&
+      actual.html === written.html
+    )
+      continue;
+    return false;
+  }
+  return true;
+}
+
+function echoSnapshot(json: string): RemoteClipboardContent | undefined {
+  if (json.length > CLIPBOARD_CHUNK_CHARS) return undefined;
+  try {
+    const parsed = parseClipboardContent(json);
+    if (parsed.png) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+export type ClipboardSyncIntent = "copy" | "paste";
 
 export interface LocalClipboardReadCache {
   version?: string;
@@ -35,6 +86,9 @@ export interface ClipboardSyncBaseline {
   remote: string;
   localDigest?: string;
   remoteDigest?: string;
+  localWritten?: RemoteClipboardContent;
+  remoteWritten?: RemoteClipboardContent;
+  initial?: boolean;
 }
 
 export class ClipboardSync {
@@ -55,6 +109,9 @@ export class ClipboardSync {
       remote,
       localDigest: undefined,
       remoteDigest: undefined,
+      localWritten: undefined,
+      remoteWritten: undefined,
+      initial: false,
     });
     throw new Error("CLIPBOARD_CONFLICT");
   }
@@ -226,7 +283,7 @@ export class ClipboardSync {
       if (id) void this.cancel(id);
     }
   }
-  async tick(): Promise<void> {
+  async tick(intent?: ClipboardSyncIntent): Promise<void> {
     if (this.pending) return;
     this.pending = true;
     let local: string | undefined;
@@ -235,73 +292,102 @@ export class ClipboardSync {
     let readRemoteDigest: string | undefined;
     const readErrors: { local?: string; remote?: string } = {};
     let cleared = false;
+    let localDenied = false;
     try {
       this.check();
       local = await this.deps.localVersion();
       this.check();
       remote = await this.remoteVersion();
-      if (!this.baseline.local) {
-        let digest: string | undefined;
+      if (!this.baseline.local && !intent) {
         const cache = this.deps.localReadCache;
-        if (cache?.version === local) {
-          digest = cache.digest;
-        } else {
-          try {
-            digest = (await this.readLocal(local)).digest;
-          } catch (error) {
-            if (!skippableContent(error)) throw error;
-            if ((await this.deps.localVersion()) !== local)
-              throw new Error("CLIPBOARD_CHANGED");
-          }
-        }
-        let remoteDigest: string | undefined;
-        try {
-          remoteDigest = (await this.readRemote(remote)).digest;
-        } catch (error) {
-          if (!skippableContent(error)) throw error;
-          if ((await this.remoteVersion()) !== remote)
-            throw new Error("CLIPBOARD_CHANGED");
-        }
-        if ((await this.deps.localVersion()) !== local)
-          throw new Error("CLIPBOARD_CHANGED");
-        this.check();
-        this.rememberLocal(local, digest);
         Object.assign(this.baseline, {
           local,
           remote,
-          localDigest: digest,
-          remoteDigest,
+          localDigest: cache?.version === local ? cache.digest : undefined,
+          remoteDigest: undefined,
+          initial: true,
         });
         return;
       }
-      let localChanged = local !== this.baseline.local;
-      let remoteChanged = remote !== this.baseline.remote;
+      let remoteChanged = this.baseline.local
+        ? remote !== this.baseline.remote
+        : intent === "copy";
+      const initialPaste =
+        intent === "paste" &&
+        (!this.baseline.local ||
+          (this.baseline.initial === true && !remoteChanged));
+      let localChanged =
+        initialPaste ||
+        (this.baseline.local ? local !== this.baseline.local : false);
       if (!localChanged && !remoteChanged) return;
       const skipped =
         (side: "local" | "remote") =>
         (error: unknown): undefined => {
+          if (side === "local" && isPermissionDenied(error)) {
+            localDenied = true;
+            this.deps.trace?.("permission-denied", clipboardSyncErrorCode(error));
+            return undefined;
+          }
           if (!skippableContent(error)) throw error;
           readErrors[side] = clipboardSyncErrorCode(error);
           return undefined;
         };
-      const localContent = localChanged
-        ? await this.readLocal(local)
-            .catch(skipped("local"))
-            .then((content) => {
-              if (!content) return undefined;
-              readLocalDigest = content.digest;
-              return content;
-            })
-        : undefined;
-      const remoteContent = remoteChanged
-        ? await this.readRemote(remote)
-            .catch(skipped("remote"))
-            .then((content) => {
-              if (!content) return undefined;
-              readRemoteDigest = content.digest;
-              return content;
-            })
-        : undefined;
+      let localContent: { json: string; digest: string } | undefined;
+      let remoteContent: { json: string; digest: string } | undefined;
+      const isLocalUnchanged = (
+        content: { json: string; digest: string } | undefined,
+      ) =>
+        Boolean(
+          !initialPaste &&
+            content &&
+            (content.digest === this.baseline.localDigest ||
+              isNormalizedEcho(content.json, this.baseline.localWritten)),
+        );
+      const isRemoteUnchanged = (
+        content: { json: string; digest: string } | undefined,
+      ) =>
+        Boolean(
+          content &&
+            (content.digest === this.baseline.remoteDigest ||
+              isNormalizedEcho(content.json, this.baseline.remoteWritten)),
+        );
+      if (intent === "copy" && remoteChanged) {
+        remoteContent = await this.readRemote(remote)
+          .catch(skipped("remote"))
+          .then((content) => {
+            if (!content) return undefined;
+            readRemoteDigest = content.digest;
+            return content;
+          });
+        if (remoteContent && !isRemoteUnchanged(remoteContent))
+          localChanged = false;
+      }
+      if (localChanged) {
+        localContent = await this.readLocal(local)
+          .catch(skipped("local"))
+          .then((content) => {
+            if (!content) return undefined;
+            readLocalDigest = content.digest;
+            return content;
+          });
+      }
+      if (localDenied) localChanged = false;
+      if (
+        intent === "paste" &&
+        localContent &&
+        !isLocalUnchanged(localContent) &&
+        remoteChanged
+      )
+        remoteChanged = false;
+      if (remoteChanged && !remoteContent && !readErrors.remote) {
+        remoteContent = await this.readRemote(remote)
+          .catch(skipped("remote"))
+          .then((content) => {
+            if (!content) return undefined;
+            readRemoteDigest = content.digest;
+            return content;
+          });
+      }
       this.check();
       if ((await this.deps.localVersion()) !== local)
         throw new Error("CLIPBOARD_CHANGED");
@@ -312,14 +398,37 @@ export class ClipboardSync {
       )
         throw new Error("CLIPBOARD_CHANGED");
       this.check();
+      if (initialPaste && !localContent && !remoteChanged) {
+        Object.assign(this.baseline, {
+          local,
+          remote,
+          localDigest: undefined,
+          remoteDigest: this.baseline.remoteDigest,
+          initial: localDenied ? this.baseline.initial : false,
+        });
+        if (readErrors.local === "CLIPBOARD_TOO_LONG")
+          this.deps.trace?.("content-skipped", "CLIPBOARD_TOO_LONG");
+        else if (readErrors.local === "CLIPBOARD_EMPTY")
+          this.deps.trace?.("content-empty", "CLIPBOARD_EMPTY");
+        else if (!localDenied && readErrors.local)
+          this.deps.trace?.("content-skipped", readErrors.local);
+        return;
+      }
       cleared = Object.values(readErrors).includes("CLIPBOARD_EMPTY");
-      const skippedCode = [readErrors.local, readErrors.remote].find(
-        (code) => code && code !== "CLIPBOARD_EMPTY",
-      );
+      const skippedCode =
+        intent === "copy" && remoteContent
+          ? undefined
+          : intent === "paste" && localContent
+            ? undefined
+            : [readErrors.local, readErrors.remote].find(
+                (code) => code && code !== "CLIPBOARD_EMPTY",
+              );
       if (skippedCode) throw new Error(skippedCode);
       const localDigest = localChanged
         ? localContent?.digest
-        : this.baseline.localDigest;
+        : localDenied
+          ? undefined
+          : this.baseline.localDigest;
       const remoteDigest = remoteChanged
         ? remoteContent?.digest
         : this.baseline.remoteDigest;
@@ -327,54 +436,83 @@ export class ClipboardSync {
       if (remoteChanged && !remoteContent) remoteChanged = false;
       if (
         !cleared &&
+        !initialPaste &&
         localContent &&
-        localContent.digest === this.baseline.localDigest
+        (localContent.digest === this.baseline.localDigest ||
+          isNormalizedEcho(localContent.json, this.baseline.localWritten))
       )
         localChanged = false;
       if (
         !cleared &&
         remoteContent &&
-        remoteContent.digest === this.baseline.remoteDigest
+        (remoteContent.digest === this.baseline.remoteDigest ||
+          isNormalizedEcho(remoteContent.json, this.baseline.remoteWritten))
       )
         remoteChanged = false;
       if (localDigest && localDigest === remoteDigest) {
         localChanged = false;
         remoteChanged = false;
       }
-      if (localChanged && remoteChanged) this.conflict(local, remote);
+      if (localChanged && remoteChanged) {
+        if (intent === "paste") remoteChanged = false;
+        else if (intent === "copy") localChanged = false;
+        else this.conflict(local, remote);
+      }
       if (localChanged && localContent) {
         const version = await this.writeRemote(
           localContent.json,
           local,
           remote,
         );
-        const actual = await this.readRemote(version);
         Object.assign(this.baseline, {
           local,
           remote: version,
           localDigest: localContent.digest,
-          remoteDigest: actual.digest,
+          remoteDigest: localContent.digest,
+          localWritten: undefined,
+          remoteWritten: echoSnapshot(localContent.json),
+          initial: false,
         });
         this.deps.trace?.("phone-to-computer-complete");
       } else if (remoteChanged && remoteContent) {
         const written = await this.deps.writeLocal(remoteContent.json, local);
         this.check();
-        const actual = await this.readLocal(written);
+        const localSnapshot = echoSnapshot(remoteContent.json);
+        let writtenDigest = remoteContent.digest;
+        if (!localSnapshot) {
+          try {
+            writtenDigest = (await this.readLocal(written)).digest;
+          } catch (error) {
+            if (
+              !skippableContent(error) &&
+              !isPermissionDenied(error) &&
+              clipboardSyncErrorCode(error) !== "CLIPBOARD_CHANGED"
+            )
+              throw error;
+          }
+        }
+        this.rememberLocal(written, writtenDigest);
         Object.assign(this.baseline, {
           local: written,
           remote,
-          localDigest: actual.digest,
+          localDigest: writtenDigest,
           remoteDigest: remoteContent.digest,
+          localWritten: localSnapshot,
+          remoteWritten: undefined,
+          initial: false,
         });
         this.deps.trace?.("computer-to-phone-complete");
       } else {
         Object.assign(this.baseline, {
           local,
           remote,
-          localDigest: cleared ? undefined : localDigest,
+          localDigest: cleared || localDenied ? undefined : localDigest,
           remoteDigest: cleared ? undefined : remoteDigest,
+          localWritten: cleared || localDenied ? undefined : this.baseline.localWritten,
+          remoteWritten: cleared ? undefined : this.baseline.remoteWritten,
+          initial: false,
         });
-        this.deps.trace?.("unchanged-content");
+        if (!localDenied) this.deps.trace?.("unchanged-content");
       }
     } catch (error) {
       if (
@@ -384,9 +522,11 @@ export class ClipboardSync {
       ) {
         this.check();
         const bothChanged =
+          Boolean(this.baseline.local) &&
           local !== this.baseline.local &&
           remote !== this.baseline.remote &&
-          !cleared;
+          !cleared &&
+          !intent;
         Object.assign(this.baseline, {
           local,
           remote,
@@ -400,6 +540,15 @@ export class ClipboardSync {
             : remote === this.baseline.remote
               ? this.baseline.remoteDigest
               : readRemoteDigest,
+          localWritten:
+            cleared || local !== this.baseline.local
+              ? undefined
+              : this.baseline.localWritten,
+          remoteWritten:
+            cleared || remote !== this.baseline.remote
+              ? undefined
+              : this.baseline.remoteWritten,
+          initial: false,
         });
         const code = clipboardSyncErrorCode(error);
         this.deps.trace?.(

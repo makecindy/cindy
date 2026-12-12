@@ -104,19 +104,20 @@ describe("automatic clipboard synchronization", () => {
     expect(h.write).toHaveBeenCalledTimes(1);
   });
   it.each(["CLIPBOARD_UNSUPPORTED", "CLIPBOARD_TOO_LONG"])(
-    "skips %s once, then transfers the next copy",
+    "skips %s once after a local change, then transfers the next copy",
     async (code) => {
       const h = harness();
       const trace = vi.fn();
       const engine = new ClipboardSync({ ...h.deps, trace });
+      await engine.tick();
+      expect(h.deps.readLocal).not.toHaveBeenCalled();
       vi.mocked(h.deps.readLocal).mockRejectedValueOnce(new Error(code));
+      h.local("2");
       await engine.tick();
       await engine.tick();
       expect(h.deps.readLocal).toHaveBeenCalledTimes(1);
-      expect(
-        trace.mock.calls.some(([stage]) => stage === "content-skipped"),
-      ).toBe(false);
-      h.local("2");
+      expect(trace).toHaveBeenLastCalledWith("content-skipped", code);
+      h.local("3");
       await engine.tick();
       expect(
         h.request.mock.calls.some(
@@ -125,32 +126,40 @@ describe("automatic clipboard synchronization", () => {
       ).toBe(true);
     },
   );
-  it("reuses only a successful read of the same local version on a new connection", async () => {
+  it("establishes initial baseline without reading local clipboard, then caches successful reads", async () => {
     const h = harness();
     const localReadCache: LocalClipboardReadCache = {};
     const deps = { ...h.deps, localReadCache };
-    await new ClipboardSync(deps).tick();
-    await new ClipboardSync(deps).tick();
-    expect(h.deps.readLocal).toHaveBeenCalledTimes(1);
+    const engine = new ClipboardSync(deps);
+    await engine.tick();
+    expect(h.deps.readLocal).not.toHaveBeenCalled();
     h.local("2");
-    await new ClipboardSync(deps).tick();
-    expect(h.deps.readLocal).toHaveBeenCalledTimes(2);
+    await engine.tick();
+    expect(h.deps.readLocal).toHaveBeenCalledTimes(1);
+    expect(localReadCache.version).toBe("2");
+    expect(localReadCache.digest).toBeDefined();
   });
-  it("does not remember denied permission as a successful read", async () => {
+  it("skips denied permission on a local change without caching or looping", async () => {
     const h = harness();
     const localReadCache: LocalClipboardReadCache = {};
+    const trace = vi.fn();
+    const engine = new ClipboardSync({ ...h.deps, localReadCache, trace });
+    await engine.tick();
     vi.mocked(h.deps.readLocal).mockRejectedValueOnce(
       new Error("PASTE_DENIED"),
     );
-    await expect(
-      new ClipboardSync({ ...h.deps, localReadCache }).tick(),
-    ).rejects.toThrow("PASTE_DENIED");
+    h.local("2");
+    await expect(engine.tick()).resolves.toBeUndefined();
     expect(localReadCache.version).toBeUndefined();
-    await new ClipboardSync({ ...h.deps, localReadCache }).tick();
+    expect(trace).toHaveBeenLastCalledWith("permission-denied", "PASTE_DENIED");
+    await engine.tick();
+    expect(h.deps.readLocal).toHaveBeenCalledTimes(1);
+    h.local("3");
+    await engine.tick();
     expect(h.deps.readLocal).toHaveBeenCalledTimes(2);
   });
   it.each(["local", "remote"] as const)(
-    "transfers small %s content inline and verifies destination normalization",
+    "transfers small %s content inline in a single content round-trip",
     async (direction) => {
       const h = harness();
       const engine = new ClipboardSync({ ...h.deps, inline: true });
@@ -161,9 +170,7 @@ describe("automatic clipboard synchronization", () => {
       const payloads = h.request.mock.calls.filter(
         ([r]) => r.op === "clipboardContent",
       );
-      expect(payloads).toHaveLength(direction === "local" ? 2 : 1);
-      if (direction === "local")
-        expect(payloads[1][0]).toMatchObject({ action: "copy", inline: true });
+      expect(payloads).toHaveLength(1);
       expect(payloads[0][0]).toMatchObject({
         action: direction === "local" ? "paste" : "copy",
       });
@@ -197,14 +204,16 @@ describe("automatic clipboard synchronization", () => {
   it("does not resend identical copies or report identical concurrent copies as a conflict", async () => {
     const h = harness();
     await h.engine.tick();
-    h.request.mockClear();
     h.local("2", '{"text":"local-1"}');
+    await h.engine.tick();
+    h.request.mockClear();
+    h.local("3", '{"text":"local-1"}');
     await h.engine.tick();
     expect(
       h.request.mock.calls.some(([r]) => r.op === "clipboardContent"),
     ).toBe(false);
-    h.local("3", '{"text":"same"}');
-    h.remote("2", '{"text":"same"}');
+    h.local("4", '{"text":"same"}');
+    h.remote("4", '{"text":"same"}');
     await h.engine.tick();
     expect(h.write).not.toHaveBeenCalled();
     expect(
@@ -268,29 +277,32 @@ describe("automatic clipboard synchronization", () => {
       ),
     ).toBe(false);
   });
-  it("ignores a computer counter-only rewrite immediately after opt-in", async () => {
+  it("syncs an explicit computer recopy right after connecting, then deduplicates counter-only rewrites", async () => {
     const h = harness();
     await h.engine.tick();
     h.remote("2", JSON.stringify({ text: "remote-1" }));
     await h.engine.tick();
-    expect(h.write).not.toHaveBeenCalled();
-    h.remote("3");
+    expect(h.write).toHaveBeenCalledTimes(1);
+    h.remote("3", JSON.stringify({ text: "remote-1" }));
     await h.engine.tick();
     expect(h.write).toHaveBeenCalledTimes(1);
+    h.remote("4", JSON.stringify({ text: "remote-2" }));
+    await h.engine.tick();
+    expect(h.write).toHaveBeenCalledTimes(2);
   });
-  it("does not commit a baseline if local content changes during the remote read", async () => {
+  it("aborts remote read if local content changes during the transfer", async () => {
     const h = harness();
     const baseline: ClipboardSyncBaseline = { local: "", remote: "" };
+    const engine = new ClipboardSync(h.deps, baseline);
+    await engine.tick();
+    h.remote("2");
     const original = h.request.getMockImplementation()!;
     h.request.mockImplementation(async (message) => {
       if (message.op === "clipboardContent" && message.action === "copy")
         h.local("2");
       return original(message);
     });
-    await expect(new ClipboardSync(h.deps, baseline).tick()).rejects.toThrow(
-      "CLIPBOARD_CHANGED",
-    );
-    expect(baseline.local).toBe("");
+    await expect(engine.tick()).rejects.toThrow("CLIPBOARD_CHANGED");
     expect(h.write).not.toHaveBeenCalled();
   });
   it.each(["local", "remote"] as const)(
@@ -378,7 +390,12 @@ it.each(["local", "remote"] as const)(
   async (failed) => {
     const h = harness();
     await h.engine.tick();
-    h[failed]("2");
+    const other = failed === "local" ? "remote" : "local";
+    h[other]("10", JSON.stringify({ text: `${other}-1` }));
+    await h.engine.tick();
+    h.write.mockClear();
+    h.request.mockClear();
+    h[failed]("20");
     if (failed === "local") {
       vi.mocked(h.deps.readLocal).mockRejectedValueOnce(
         new Error("CLIPBOARD_UNSUPPORTED"),
@@ -392,8 +409,7 @@ it.each(["local", "remote"] as const)(
       });
     }
     await h.engine.tick();
-    const other = failed === "local" ? "remote" : "local";
-    h[other]("4", JSON.stringify({ text: `${other}-1` }));
+    h[other]("40", JSON.stringify({ text: `${other}-1` }));
     await h.engine.tick();
     expect(h.write).not.toHaveBeenCalled();
     expect(

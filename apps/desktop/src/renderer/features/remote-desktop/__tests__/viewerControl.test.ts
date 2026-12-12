@@ -279,6 +279,7 @@ it('ignores clipboard messages from the picture; shortcuts reach the host as key
 
 const syncOn = async (clipboardSync: RemoteDesktopViewerApi['clipboardSync']) => {
   const current = await fixture(undefined, false, {
+    caps: { clipboardSync: true },
     api: {
       clipboardSync,
       preferences: async () => ({
@@ -307,12 +308,12 @@ it('a paste shortcut holds the keys until the local clipboard has been pushed', 
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
   await vi.advanceTimersByTimeAsync(0);
-  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1);
+  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1, 'paste');
   expect(gateReleases()).toBe(0);
-  sync.resolve({ ...idle, notice: 'clipboardSyncSkipped' });
+  sync.resolve({ ...idle, notice: 'clipboardSyncTooLarge' });
   await vi.advanceTimersByTimeAsync(0);
   expect(gateReleases()).toBe(1);
-  expect(snapshot.safety.notice).toBe('clipboardSyncSkipped');
+  expect(snapshot.safety.notice).toBe('clipboardSyncTooLarge');
 });
 
 it('an earlier paste reaching its deadline never opens the gate a later paste re-armed', async () => {
@@ -377,6 +378,7 @@ it('a display switch that drops and regains control without a reconnect drops th
   const first = deferred<RemoteViewerSafety>();
   const clipboardSync = vi.fn(() => first.promise);
   await fixture(undefined, true, {
+    caps: { clipboardSync: true },
     api: {
       clipboardSync,
       preferences: async () => ({
@@ -440,17 +442,17 @@ it('a paste waiting on the old session never opens the gate of the next one', as
   expect(gateReleases()).toBe(1);
 });
 
-it('a copy shortcut pulls the computer clipboard shortly after; paste never waits with sync off', async () => {
+it('a copy shortcut pulls the computer clipboard shortly after; paste never waits when host lacks clipboardSync', async () => {
   const clipboardSync = vi.fn(async () => idle);
   await syncOn(clipboardSync);
   runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
   await vi.advanceTimersByTimeAsync(199);
   expect(clipboardSync).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
-  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1);
+  expect(clipboardSync).toHaveBeenCalledExactlyOnceWith(1, 'copy');
   controller.dispose();
   const off = vi.fn(async () => idle);
-  await fixture(undefined, false, { api: { clipboardSync: off } });
+  await fixture(undefined, false, { caps: { clipboardSync: false }, api: { clipboardSync: off } });
   present();
   runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
   runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
@@ -1223,4 +1225,17 @@ it('shows a device screen as that device: touches, its own buttons and its turns
   ]);
   await vi.advanceTimersByTimeAsync(2000);
   expect(requests.some((request) => request.op === 'frame')).toBe(false);
+});
+
+it('releases paste gate immediately without calling clipboardSync on legacy hosts lacking clipboardSync capability', async () => {
+  const clipboardSync = vi.fn(async () => idle);
+  await fixture(undefined, false, { api: { clipboardSync } });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  const before = gateReleases();
+  runtime.post?.({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  runtime.post?.({ type: 'clipboardIntent', action: 'copy', epoch: 'lease' });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(gateReleases()).toBe(before + 1);
+  expect(clipboardSync).not.toHaveBeenCalled();
 });

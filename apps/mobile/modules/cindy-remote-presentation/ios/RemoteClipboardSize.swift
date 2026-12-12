@@ -2,8 +2,8 @@ import Foundation
 
 enum RemoteClipboardSize {
   static let limit = 32 * 1024 * 1024
-  static let imageBytes = 8 * 1024 * 1024
-  static let imagePixels = 4_000_000.0
+  static let imageBytes = 16 * 1024 * 1024
+  static let imagePixels = 24_000_000.0
 
   static func acceptsImage(width: Double, height: Double) -> Bool {
     width.isFinite && height.isFinite && width > 0 && height > 0

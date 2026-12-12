@@ -217,3 +217,32 @@ describe('handoff paste', () => {
     expect(held).toBe('copied later');
   });
 });
+
+describe('selection fallback on manual copy', () => {
+  it('falls back to reading the computer clipboard when selection reading fails', async () => {
+    mocks.selection.mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_COPY_FAILED'));
+    mocks.clipboard.availableFormats.mockReturnValue(['text/plain']);
+    mocks.clipboard.readImage.mockReturnValue({ isEmpty: () => true });
+    mocks.clipboard.readText.mockReturnValue('https://agent-net.cindy.com.cn/share');
+    mocks.clipboard.readHTML.mockReturnValue('');
+    mocks.clipboard.readRTF.mockReturnValue('');
+    await expect(copy()).resolves.toEqual({ text: 'https://agent-net.cindy.com.cn/share' });
+
+    mocks.selection.mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_COPY_FAILED'));
+    await expect(
+      transferDesktopClipboard('copy', undefined, () => true, vi.fn()),
+    ).resolves.toBe('https://agent-net.cindy.com.cn/share');
+  });
+
+  it('refuses manual copy when focus is on a protected password field', async () => {
+    mocks.selection.mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_PROTECTED'));
+    await expect(copy()).rejects.toThrow('DESKTOP_CLIPBOARD_COPY_FAILED');
+    expect(mocks.clipboard.readText).not.toHaveBeenCalled();
+  });
+
+  it('propagates CLIPBOARD_TOO_LONG for an oversized selection instead of falling back to system clipboard', async () => {
+    mocks.selection.mockRejectedValueOnce(new Error('CLIPBOARD_TOO_LONG'));
+    await expect(copy()).rejects.toThrow('CLIPBOARD_TOO_LONG');
+    expect(mocks.clipboard.readText).not.toHaveBeenCalled();
+  });
+});

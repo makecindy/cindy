@@ -936,7 +936,11 @@ export async function readDesktopSelection(portable = false): Promise<string> {
     )
       throw new Error('INVALID_SELECTION');
     return value.text;
-  } catch {
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 3)
+      throw new Error('DESKTOP_CLIPBOARD_PROTECTED');
+    if (error && typeof error === 'object' && 'code' in error && error.code === 4)
+      throw new Error('CLIPBOARD_TOO_LONG');
     throw new Error('DESKTOP_CLIPBOARD_COPY_FAILED');
   }
 }

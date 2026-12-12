@@ -404,6 +404,7 @@ vi.mock("lucide-react-native", () => ({
   PictureInPicture2: () => null,
   Check: () => null,
   ClipboardList: () => null,
+  ClipboardPaste: () => null,
   ChevronDown: () => null,
   RotateCcw: () => null,
   ChevronRight: () => null,

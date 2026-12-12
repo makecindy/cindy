@@ -7,50 +7,47 @@ import {
 import { DEFAULT_VIEWER_PREFERENCES } from '../../../shared/remoteDesktopViewer';
 import { ViewerSafety } from '../safety';
 
-it.each([
-  ['CLIPBOARD_UNSUPPORTED', 'clipboardSyncSkipped'],
-  ['CLIPBOARD_TOO_LONG', 'clipboardSyncTooLarge'],
-] as const)(
-  'distinguishes %s and clears its notice after a new empty snapshot',
-  async (code, notice) => {
-    const { safety, sync } = syncFixture();
-    let version = '1';
-    let error = code as string;
-    const json = '{"text":"remote"}';
-    const options: Parameters<ViewerSafety['tick']>[0] = {
-      ...sync,
-      caps: { ...sync.caps, clipboardInline: true },
-      clipboard: {
-        version: async () => version,
-        read: async () => {
-          throw new Error(error);
-        },
-        write: vi.fn(),
+it('silently skips CLIPBOARD_UNSUPPORTED and shows CLIPBOARD_TOO_LONG until cleared', async () => {
+  const { safety, sync } = syncFixture();
+  let version = '1';
+  let error = 'CLIPBOARD_UNSUPPORTED';
+  const json = '{"text":"remote"}';
+  const options: Parameters<ViewerSafety['tick']>[0] = {
+    ...sync,
+    caps: { ...sync.caps, clipboardInline: true },
+    clipboard: {
+      version: async () => version,
+      read: async () => {
+        throw new Error(error);
       },
-      request: (async (message: RemoteDesktopRequest) => {
-        if (message.op === 'clipboardVersion') return { version: '1' };
-        if (message.op === 'clipboardContent') return { data: json, length: json.length };
-        return { enabled: true };
-      }) as Parameters<ViewerSafety['tick']>[0]['request'],
-    };
-    expect((await safety.tick(options)).notice).toBeNull();
-    version = '2';
-    expect((await safety.tick(options)).notice).toBe(notice);
-    const first = safety.snapshot().clipboardNoticeVersion;
-    expect(first).toBeGreaterThan(0);
-    expect((await safety.tick(options)).clipboardNoticeVersion).toBe(first);
-    version = '3';
-    const repeated = await safety.tick(options);
-    expect(repeated.notice).toBe(notice);
-    expect(repeated.clipboardNoticeVersion).toBe(first! + 1);
-    expect((await safety.tick(options)).clipboardNoticeVersion).toBe(
-      repeated.clipboardNoticeVersion,
-    );
-    version = '4';
-    error = 'CLIPBOARD_EMPTY';
-    expect((await safety.tick(options)).notice).toBeNull();
-  },
-);
+      write: vi.fn(),
+    },
+    request: (async (message: RemoteDesktopRequest) => {
+      if (message.op === 'clipboardVersion') return { version: '1' };
+      if (message.op === 'clipboardContent') return { data: json, length: json.length };
+      return { enabled: true };
+    }) as Parameters<ViewerSafety['tick']>[0]['request'],
+  };
+  expect((await safety.tick(options)).notice).toBeNull();
+  version = '2';
+  expect((await safety.tick(options)).notice).toBeNull();
+  error = 'CLIPBOARD_TOO_LONG';
+  version = '3';
+  expect((await safety.tick(options)).notice).toBe('clipboardSyncTooLarge');
+  const first = safety.snapshot().clipboardNoticeVersion;
+  expect(first).toBeGreaterThan(0);
+  expect((await safety.tick(options)).clipboardNoticeVersion).toBe(first);
+  version = '4';
+  const repeated = await safety.tick(options);
+  expect(repeated.notice).toBe('clipboardSyncTooLarge');
+  expect(repeated.clipboardNoticeVersion).toBe(first! + 1);
+  expect((await safety.tick(options)).clipboardNoticeVersion).toBe(
+    repeated.clipboardNoticeVersion,
+  );
+  version = '5';
+  error = 'CLIPBOARD_EMPTY';
+  expect((await safety.tick(options)).notice).toBeNull();
+});
 
 function fixture() {
   const safety = new ViewerSafety();
@@ -149,7 +146,7 @@ it('authority invalidation keeps a stopped read from updating the notice or fail
     await paused;
     expect(safety.snapshot().notice).toBeNull();
 
-    expect((await safety.tick(sync)).notice).toBe('clipboardSyncFailed');
+    expect((await safety.tick(sync)).notice).toBeNull();
     now.mockReturnValue(12000);
     await safety.tick(sync);
     expect(tick).toHaveBeenCalledTimes(3);
@@ -191,15 +188,16 @@ it('background passes keep the computer sync enabled without reading clipboard c
   }
 });
 
-it('a locked computer clears an earlier sync failure instead of keeping it on screen', async () => {
+it('a locked computer clears an earlier sync notice instead of keeping it on screen', async () => {
   const { safety, sync } = syncFixture();
   const now = vi.spyOn(Date, 'now').mockReturnValue(10000);
   const tick = vi
     .spyOn(ClipboardSync.prototype, 'tick')
-    .mockRejectedValueOnce(new Error('DESKTOP_UNKNOWN_FAILURE'))
+    .mockRejectedValueOnce(new Error('CLIPBOARD_PERMISSION_DENIED'))
     .mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
   try {
-    expect((await safety.tick(sync)).notice).toBe('clipboardSyncFailed');
+    expect((await safety.tick(sync)).notice).toBe('clipboardSyncPermission');
+    safety.wake();
     now.mockReturnValue(20000);
     expect((await safety.tick(sync)).notice).toBeNull();
   } finally {
@@ -238,7 +236,7 @@ it('a locked computer waits silently at a fixed interval, never growing the back
   }
 });
 
-it('a copy mid-read keeps the status; other failures back off to 5s at most and wake retries at once', async () => {
+it('a copy mid-read stays silent; other failures back off silently to 5s at most and wake retries at once', async () => {
   const { safety, sync } = syncFixture();
   const now = vi.spyOn(Date, 'now').mockReturnValue(10000);
   const tick = vi
@@ -251,20 +249,20 @@ it('a copy mid-read keeps the status; other failures back off to 5s at most and 
     .mockResolvedValue(undefined);
   try {
     expect((await safety.tick(sync)).notice).toBeNull();
-    for (const [at, calls, notice] of [
-      [11500, 2, 'clipboardSyncFailed'],
-      [12900, 2, 'clipboardSyncFailed'],
-      [13000, 3, 'clipboardSyncFailed'],
-      [15900, 3, 'clipboardSyncFailed'],
-      [16000, 4, 'clipboardSyncFailed'],
-      [20900, 4, 'clipboardSyncFailed'],
+    for (const [at, calls] of [
+      [11500, 2],
+      [12900, 2],
+      [13000, 3],
+      [15900, 3],
+      [16000, 4],
+      [20900, 4],
     ] as const) {
       now.mockReturnValue(at);
-      expect((await safety.tick(sync)).notice).toBe(notice);
+      expect((await safety.tick(sync)).notice).toBeNull();
       expect(tick).toHaveBeenCalledTimes(calls);
     }
     safety.wake();
-    expect((await safety.tick(sync)).notice).toBe('clipboardSyncFailed');
+    expect((await safety.tick(sync)).notice).toBeNull();
     expect(tick).toHaveBeenCalledTimes(5);
     now.mockReturnValue(22400);
     expect((await safety.tick(sync)).notice).toBeNull();
@@ -293,20 +291,18 @@ it('waits after permission denial, then checks again when the user returns or co
   }
 });
 
-it("this computer's own clipboard helper failing is a plain failure, not the other computer being locked", async () => {
+it("this computer's own clipboard helper failing does not reset host opt-in", async () => {
   const { safety, sync, clipboardEnables } = syncFixture();
   const version = vi.fn(async () => {
     throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
   });
-  expect((await safety.tick({ ...sync, clipboard: { ...sync.clipboard, version } })).notice).toBe(
-    'clipboardSyncFailed',
-  );
+  expect((await safety.tick({ ...sync, clipboard: { ...sync.clipboard, version } })).notice).toBeNull();
   expect(version).toHaveBeenCalled();
   await safety.tick({ ...sync, clipboard: { ...sync.clipboard, version } });
   expect(clipboardEnables()).toHaveLength(1);
 });
 
-it('keeps conflict feedback until content is actually synchronized', async () => {
+it('handles concurrent conflicts silently without nagging and recovers on next copy', async () => {
   const { safety, options } = fixture();
   const now = vi.spyOn(Date, 'now').mockReturnValue(10000);
   const tick = vi
@@ -320,9 +316,10 @@ it('keeps conflict feedback until content is actually synchronized', async () =>
     clipboard: { version: async () => 'v', read: async () => '{}', write: async () => 'v' },
   };
   try {
-    expect((await safety.tick(sync)).notice).toBe('clipboardSyncConflict');
+    expect((await safety.tick(sync)).notice).toBeNull();
     now.mockReturnValue(12000);
-    expect((await safety.tick(sync)).notice).toBe('clipboardSyncConflict');
+    expect((await safety.tick(sync)).notice).toBeNull();
+    expect(tick).toHaveBeenCalledTimes(2);
   } finally {
     now.mockRestore();
     tick.mockRestore();
@@ -335,7 +332,7 @@ it.each([
   ['remote', 'local'],
   ['local', 'remote'],
 ] as const)(
-  'after a conflict with %s unreadable, recopying identical %s content selects it',
+  'after a conflict with %s unreadable, recopying identical %s content selects it silently',
   async (unreadable, chosen) => {
     const { safety, sync } = syncFixture();
     const local = {
@@ -389,18 +386,7 @@ it.each([
     remote.json = JSON.stringify({ text: 'remote choice' });
     local.unreadable = unreadable === 'local';
     remote.unreadable = unreadable === 'remote';
-    expect((await safety.tick(options)).notice).toBe('clipboardSyncConflict');
-    expect(safety.snapshot().clipboardNoticeVersion).toBe(1);
-
-    safety.wake();
-    expect((await safety.tick(options)).notice).toBe('clipboardSyncConflict');
-    expect(safety.snapshot().clipboardNoticeVersion).toBe(1);
-    local.version++;
-    remote.version++;
-    expect((await safety.tick(options)).notice).toBe('clipboardSyncConflict');
-    expect(safety.snapshot().clipboardNoticeVersion).toBe(2);
-    safety.wake();
-    expect((await safety.tick(options)).clipboardNoticeVersion).toBe(2);
+    expect((await safety.tick(options)).notice).toBeNull();
     expect(write).not.toHaveBeenCalled();
     expect(paste).not.toHaveBeenCalled();
 
@@ -420,3 +406,55 @@ it.each([
     expect(paste).toHaveBeenCalledTimes(chosen === 'local' ? 1 : 0);
   },
 );
+
+it('runs an intent tick after an in-flight poll finishes instead of dropping the intent', async () => {
+  const { safety, sync } = syncFixture();
+  let releaseFirst!: () => void;
+  const intents: Array<string | undefined> = [];
+  const tick = vi
+    .spyOn(ClipboardSync.prototype, 'tick')
+    .mockImplementationOnce(
+      async (intent) =>
+        await new Promise<void>((resolve) => {
+          intents.push(intent);
+          releaseFirst = resolve;
+        }),
+    )
+    .mockImplementationOnce(async (intent) => {
+      intents.push(intent);
+    });
+  try {
+    const first = safety.tick(sync);
+    await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(1));
+    const paste = safety.tick({ ...sync, intent: 'paste' });
+    releaseFirst();
+    await Promise.all([first, paste]);
+    expect(intents).toEqual([undefined, 'paste']);
+  } finally {
+    tick.mockRestore();
+  }
+});
+
+it('preserves clipboardSyncPermission notice when ClipboardSync reports permission-denied without throwing', async () => {
+  const { safety, sync } = syncFixture();
+  const local = { version: 1 };
+  const request = vi.fn(async (message: RemoteDesktopRequest): Promise<unknown> => {
+    if (message.op === 'clipboardVersion') return { version: '1' };
+    return { enabled: true };
+  });
+  const options: Parameters<ViewerSafety['tick']>[0] = {
+    ...sync,
+    request: request as Parameters<ViewerSafety['tick']>[0]['request'],
+    clipboard: {
+      version: async () => String(local.version),
+      read: async () => {
+        throw new Error('PASTE_DENIED');
+      },
+      write: async () => String(++local.version),
+    },
+  };
+  await safety.tick(options);
+  local.version++;
+  const result = await safety.tick(options);
+  expect(result.notice).toBe('clipboardSyncPermission');
+});
