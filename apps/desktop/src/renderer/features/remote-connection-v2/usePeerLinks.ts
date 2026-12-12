@@ -25,7 +25,7 @@ function readCachedPeerLinks(api: object | undefined): PeerLinksState | null {
   return cached && isDataOwnerGenerationCurrent(cached.owner) ? cached.snapshot : null;
 }
 
-export function usePeerLinks(active: boolean): PeerLinksState {
+export function usePeerLinks(active: boolean, refresh: 'poll' | 'push' = 'poll'): PeerLinksState {
   const owner = useSyncExternalStore(
     subscribeDataOwnerGeneration,
     getDataOwnerGeneration,
@@ -57,7 +57,7 @@ export function usePeerLinks(active: boolean): PeerLinksState {
       setSnapshot(stamped);
     };
     const pull = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (refresh === 'poll' && document.visibilityState !== 'visible') return;
       const revision = pushedRevision;
       api.getPeerLinks().then(
         (next) => { if (revision === pushedRevision) commit(next); },
@@ -69,13 +69,13 @@ export function usePeerLinks(active: boolean): PeerLinksState {
       commit(next);
     });
     pull();
-    const timer = setInterval(pull, POLL_MS);
+    const timer = refresh === 'poll' ? setInterval(pull, POLL_MS) : undefined;
     return () => {
       alive = false;
       off?.();
-      clearInterval(timer);
+      if (timer !== undefined) clearInterval(timer);
     };
-  }, [active, owner]);
+  }, [active, owner, refresh]);
 
   return snapshot;
 }
