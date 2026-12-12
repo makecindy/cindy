@@ -502,11 +502,11 @@
     "forkTeamFailure": {
       "NO_CHECKPOINT": "この位置にチームのチェックポイントがありません。通常の会話は作成できます。",
       "ACP_CHECKPOINT": "分岐の選択画面を開き直して、ACP メンバーの履歴の引き継ぎを確認してください。",
-      "LOCAL_NATIVE_ONLY": "チームの分岐には、対応するアカウントと作業環境を持つローカルの ACP、Claude Code、Codex または Pi セッションが必要です。",
-      "MEMBER_BINDING": "コピーできない連携設定を持つセッションがあります。",
-      "CONFIG_CHANGED": "チェックポイントの記録後にセッションの設定が変わりました。",
+      "LOCAL_NATIVE_ONLY": "チームの分岐には、対応するアカウントと作業環境を持つローカルの ACP、Claude Code、Codex または Pi タスクが必要です。",
+      "MEMBER_BINDING": "コピーできない連携設定を持つタスクがあります。",
+      "CONFIG_CHANGED": "チェックポイントの記録後にタスクの設定が変わりました。",
       "NATIVE_HISTORY": "ここから再開できるエンジンの履歴がありません。",
-      "MEMBER_UNAVAILABLE": "元のセッションにアクセスできません。",
+      "MEMBER_UNAVAILABLE": "元のタスクにアクセスできません。",
       "MEMBER_ANCHOR": "この時点で、一部のメンバーの完了済みの返信を取得できません。"
     },
     "forkTeam": "チームとコンテキストを引き継ぐ",

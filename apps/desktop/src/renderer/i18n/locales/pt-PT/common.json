@@ -18776,11 +18776,11 @@
       "forkTeamFailure": {
         "NO_CHECKPOINT": "Não há um ponto de controlo da equipa aqui. Pode criar uma conversa normal.",
         "ACP_CHECKPOINT": "Volte a abrir as opções de ramificação para rever a transferência de histórico dos membros ACP.",
-        "LOCAL_NATIVE_ONLY": "A ramificação requer sessões locais do ACP, Claude Code, Codex ou Pi com uma conta e um espaço de trabalho compatíveis.",
-        "MEMBER_BINDING": "Uma sessão tem uma associação que não pode ser copiada.",
-        "CONFIG_CHANGED": "A configuração de uma sessão mudou desde o ponto de controlo.",
+        "LOCAL_NATIVE_ONLY": "A ramificação requer tarefas locais do ACP, Claude Code, Codex ou Pi com uma conta e um espaço de trabalho compatíveis.",
+        "MEMBER_BINDING": "Uma tarefa tem uma associação que não pode ser copiada.",
+        "CONFIG_CHANGED": "A configuração de uma tarefa mudou desde o ponto de controlo.",
         "NATIVE_HISTORY": "Não há um ponto exato de retoma no histórico do motor.",
-        "MEMBER_UNAVAILABLE": "Uma sessão de origem está inacessível.",
+        "MEMBER_UNAVAILABLE": "Uma tarefa de origem está inacessível.",
         "MEMBER_ANCHOR": "Não está disponível uma resposta completa de um dos membros neste ponto."
       },
       "forkTeam": "Incluir equipa e contexto",

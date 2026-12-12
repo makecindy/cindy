@@ -18526,11 +18526,11 @@
       "forkTeamFailure": {
         "NO_CHECKPOINT": "이 지점에는 팀 체크포인트가 없습니다. 일반 대화를 만들 수 있습니다.",
         "ACP_CHECKPOINT": "분기 옵션을 다시 열어 ACP 구성원의 기록 인계 방식을 확인하세요.",
-        "LOCAL_NATIVE_ONLY": "팀을 분기하려면 지원되는 계정과 작업 공간을 사용하는 로컬 ACP, Claude Code, Codex 또는 Pi 세션이 필요합니다.",
-        "MEMBER_BINDING": "복사할 수 없는 연결 설정이 있는 세션이 있습니다.",
-        "CONFIG_CHANGED": "체크포인트 이후 세션 설정이 변경되었습니다.",
+        "LOCAL_NATIVE_ONLY": "팀을 분기하려면 지원되는 계정과 작업 공간을 사용하는 로컬 ACP, Claude Code, Codex 또는 Pi 작업이 필요합니다.",
+        "MEMBER_BINDING": "복사할 수 없는 연결 설정이 있는 작업이 있습니다.",
+        "CONFIG_CHANGED": "체크포인트 이후 작업 설정이 변경되었습니다.",
         "NATIVE_HISTORY": "이 지점에서 재개할 엔진 기록이 없습니다.",
-        "MEMBER_UNAVAILABLE": "원본 세션에 접근할 수 없습니다.",
+        "MEMBER_UNAVAILABLE": "원본 작업에 접근할 수 없습니다.",
         "MEMBER_ANCHOR": "이 지점에 일부 멤버의 완료된 응답이 없거나 접근할 수 없습니다."
       },
       "forkTeam": "팀과 컨텍스트 가져오기",

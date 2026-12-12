@@ -502,11 +502,11 @@
     "forkTeamFailure": {
       "NO_CHECKPOINT": "Tidak ada titik pemeriksaan tim di sini. Anda dapat membuat percakapan biasa.",
       "ACP_CHECKPOINT": "Buka kembali opsi percabangan untuk meninjau alih riwayat anggota ACP.",
-      "LOCAL_NATIVE_ONLY": "Percabangan tim memerlukan sesi ACP, Claude Code, Codex, atau Pi lokal dengan akun dan ruang kerja yang didukung.",
-      "MEMBER_BINDING": "Ada sesi dengan tautan yang tidak dapat disalin.",
-      "CONFIG_CHANGED": "Konfigurasi sesi berubah sejak titik pemeriksaan.",
+      "LOCAL_NATIVE_ONLY": "Percabangan tim memerlukan tugas ACP, Claude Code, Codex, atau Pi lokal dengan akun dan ruang kerja yang didukung.",
+      "MEMBER_BINDING": "Ada tugas dengan tautan yang tidak dapat disalin.",
+      "CONFIG_CHANGED": "Konfigurasi tugas berubah sejak titik pemeriksaan.",
       "NATIVE_HISTORY": "Riwayat mesin tidak memiliki titik yang tepat untuk melanjutkan sesi.",
-      "MEMBER_UNAVAILABLE": "Sesi sumber tidak dapat diakses.",
+      "MEMBER_UNAVAILABLE": "Tugas sumber tidak dapat diakses.",
       "MEMBER_ANCHOR": "Balasan lengkap salah satu anggota tidak tersedia pada titik ini."
     },
     "forkTeam": "Sertakan tim dan konteks",
