@@ -1323,3 +1323,10 @@ describe('lag-resilient ordering and creation failure deduplication', () => {
     expect(isPendingSendItemSelected(item, 'first')).toBe(false);
   });
 });
+
+it('matches visible history by client ID even with repeated text, and distinguishes hiding from handoff', () => {
+  const outbox = ['a', 'b'].map(id => outboxItem(id, { text: 'same' }));
+  expect(build({ outbox, hiddenClientIds: new Set(['a']) }).map(x => x.clientId)).toEqual(['b']);
+  expect(build({ outbox }).map(x => pendingSendSpins(x.phase))).toEqual([true, true]);
+  expect(build({ outbox: [{ ...outbox[0]!, deliveryAccepted: true }, outbox[1]!] }).map(x => pendingSendSpins(x.phase))).toEqual([false, true]);
+});
