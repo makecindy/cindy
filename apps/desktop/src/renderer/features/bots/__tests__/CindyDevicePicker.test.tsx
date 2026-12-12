@@ -10,7 +10,6 @@ import en from '@/i18n/locales/en/common.json';
 import ja from '@/i18n/locales/ja/common.json';
 import ko from '@/i18n/locales/ko/common.json';
 
-vi.mock('../botStore', () => ({ useBotProfiles: () => [], useBotUnreadCounts: () => ({}) }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
@@ -20,8 +19,19 @@ import { CindyDevicePicker } from '../CindyDevicePicker';
 import { CindyDeviceRow } from '../CindyDeviceRow';
 import { cindyDeviceOptions, type CindyDeviceOption } from '../cindyDeviceRoster';
 import type { BotProfile } from '../botStore';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import { remoteTeammateStatus } from '../teammateRosterStatus';
 import type { RemoteBot } from '../remoteBotRoster';
+
+const localCindy = {
+  id: 'cindy-default',
+  name: 'Cindy',
+  status: 'active',
+  sessions: [
+    { id: 'old-chat', role: 'history', kind: 'history', title: 'Previous', updatedAt: 2 },
+    { id: 'local-chat', role: 'canonical', kind: 'chat', title: 'Cindy', updatedAt: 1 },
+  ],
+} as BotProfile;
 
 const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
 beforeAll(() => {
@@ -48,7 +58,7 @@ it.each([
     const onSelect = vi.fn();
     const makeOptions = (online: boolean, connectionKnown?: boolean): CindyDeviceOption[] => {
       const options = cindyDeviceOptions(
-        [{ id: 'cindy-default', name: 'Cindy', status: 'active' } as BotProfile],
+        [localCindy],
         [
           {
             id: 'cindy-default',
@@ -138,13 +148,43 @@ it.each([
   },
 );
 
+it('binds the local sidebar cat to the canonical chat even when history comes first', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const options = cindyDeviceOptions(
+    [{ ...localCindy, avatar: LIVE_BLACK_CAT_AVATAR }],
+    [],
+    [],
+    {},
+    'This Device',
+  );
+  render(
+    <I18nextProvider i18n={i18n}>
+      <CindyDeviceRow
+        status="idle"
+        current={options[0]}
+        options={options}
+        selected={false}
+        subtitle="Ready"
+        timestamp=""
+        onOpen={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  const row = screen.getByTestId('cindy-device-row');
+  expect(row.querySelector('[data-mini-cat-key]')?.getAttribute('data-mini-cat-key')).toBe(
+    JSON.stringify([null, 'local-chat']),
+  );
+});
+
 it.each([true, false])(
   'keeps the sidebar device picker on its row surface (selected=%s)',
   async (selected) => {
     const i18n = createInstance();
     await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
     const options = cindyDeviceOptions(
-      [{ id: 'cindy-default', name: 'Cindy', status: 'active' } as BotProfile],
+      [localCindy],
       [
         {
           id: 'cindy-default',
@@ -221,7 +261,7 @@ describe('Cindy device menu with real translations', () => {
       interpolation: { escapeValue: false },
     });
     const options = cindyDeviceOptions(
-      [{ id: 'cindy-default', name: 'Cindy', status: 'active' } as BotProfile],
+      [localCindy],
       [
         {
           id: 'cindy-default',
