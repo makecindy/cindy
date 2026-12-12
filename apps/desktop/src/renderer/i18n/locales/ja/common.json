@@ -6422,6 +6422,34 @@
         "external": "システムの既定ブラウザー"
       }
     },
+    "webSearch": {
+      "label": "右クリックのウェブ検索",
+      "description": "選択したテキストを右クリックして「ウェブで検索」するときの検索エンジン。",
+      "ariaLabel": "右クリックのウェブ検索に使う検索エンジンを選択",
+      "saveFailed": "検索エンジンを保存できませんでした。しばらくしてからもう一度お試しください",
+      "saved": "カスタム検索アドレスを保存しました",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "Baidu",
+        "custom": "カスタム"
+      },
+      "custom": {
+        "ariaLabel": "カスタム検索アドレス",
+        "save": "保存",
+        "hint": "検索語の位置に %s を入れてください。http:// または https:// のアドレスのみ対応。例: https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "検索アドレスを入力してください",
+          "too-long": "アドレスが長すぎます。2048 文字以内にしてください",
+          "missing-placeholder": "検索語の位置を示す %s をアドレスに含めてください",
+          "invalid-url": "有効なウェブアドレスではありません",
+          "unsupported-protocol": "http:// または https:// で始まるアドレスのみ対応しています",
+          "credentials": "アドレスにユーザー名やパスワードを含めることはできません",
+          "placeholder-in-host": "%s はドメイン名に入れられません。パスまたはクエリに入れてください"
+        }
+      }
+    },
     "streamFade": {
       "title": "返信のアニメーション",
       "label": "文字を徐々に表示",

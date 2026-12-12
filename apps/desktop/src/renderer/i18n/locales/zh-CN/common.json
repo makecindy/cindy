@@ -6387,6 +6387,34 @@
         "external": "系统默认浏览器"
       }
     },
+    "webSearch": {
+      "label": "右键网页搜索",
+      "description": "选中文字后右键「在网页中搜索」使用的搜索引擎。",
+      "ariaLabel": "选择右键网页搜索使用的搜索引擎",
+      "saveFailed": "搜索引擎未保存，请稍后重试",
+      "saved": "已保存自定义搜索地址",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "百度",
+        "custom": "自定义"
+      },
+      "custom": {
+        "ariaLabel": "自定义搜索地址",
+        "save": "保存",
+        "hint": "用 %s 代表搜索词，仅支持 http:// 或 https:// 地址，例如 https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "请输入搜索地址",
+          "too-long": "地址过长，请控制在 2048 个字符以内",
+          "missing-placeholder": "地址中需要包含 %s，用来代表搜索词",
+          "invalid-url": "不是有效的网址",
+          "unsupported-protocol": "仅支持以 http:// 或 https:// 开头的地址",
+          "credentials": "地址中不能包含用户名或密码",
+          "placeholder-in-host": "%s 不能放在域名里，请放在路径或查询参数中"
+        }
+      }
+    },
     "streamFade": {
       "title": "回复动效",
       "label": "文字渐显",

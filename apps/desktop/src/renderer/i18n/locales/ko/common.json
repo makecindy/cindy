@@ -6422,6 +6422,34 @@
         "external": "시스템 기본 브라우저"
       }
     },
+    "webSearch": {
+      "label": "우클릭 웹 검색",
+      "description": "선택한 텍스트를 우클릭해 “웹에서 검색”할 때 사용할 검색 엔진입니다.",
+      "ariaLabel": "우클릭 웹 검색에 사용할 검색 엔진 선택",
+      "saveFailed": "검색 엔진을 저장하지 못했습니다. 잠시 후 다시 시도하세요",
+      "saved": "사용자 지정 검색 주소를 저장했습니다",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "Baidu",
+        "custom": "사용자 지정"
+      },
+      "custom": {
+        "ariaLabel": "사용자 지정 검색 주소",
+        "save": "저장",
+        "hint": "검색어 자리에 %s를 넣으세요. http:// 또는 https:// 주소만 지원합니다. 예: https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "검색 주소를 입력하세요",
+          "too-long": "주소가 너무 깁니다. 2048자 이내로 줄여 주세요",
+          "missing-placeholder": "검색어 자리를 나타내는 %s를 주소에 포함하세요",
+          "invalid-url": "올바른 웹 주소가 아닙니다",
+          "unsupported-protocol": "http:// 또는 https://로 시작하는 주소만 지원합니다",
+          "credentials": "주소에 사용자 이름이나 비밀번호를 넣을 수 없습니다",
+          "placeholder-in-host": "%s는 도메인 이름에 넣을 수 없습니다. 경로나 쿼리에 넣어 주세요"
+        }
+      }
+    },
     "streamFade": {
       "title": "답변 애니메이션",
       "label": "글자 서서히 표시",

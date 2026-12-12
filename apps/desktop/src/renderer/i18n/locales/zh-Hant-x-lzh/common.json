@@ -6387,6 +6387,34 @@
         "external": "系統常例瀏覽器"
       }
     },
+    "webSearch": {
+      "label": "右鍵網尋",
+      "description": "擇文而右鍵「於網上尋」所用之搜尋引擎。",
+      "ariaLabel": "擇右鍵網尋所用之搜尋引擎",
+      "saveFailed": "搜尋引擎未存，稍後再試",
+      "saved": "自訂搜尋之址已存",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "百度",
+        "custom": "自訂"
+      },
+      "custom": {
+        "ariaLabel": "自訂搜尋之址",
+        "save": "存",
+        "hint": "以 %s 代搜尋之詞，唯 http:// 或 https:// 之址可用，如 https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "請書搜尋之址",
+          "too-long": "址過長，宜在 2048 字以內",
+          "missing-placeholder": "址中須含 %s，以代搜尋之詞",
+          "invalid-url": "非有效之網址",
+          "unsupported-protocol": "唯以 http:// 或 https:// 起首之址可用",
+          "credentials": "址中不得含使用者名稱或密碼",
+          "placeholder-in-host": "%s 不得置於網域名，宜置於路徑或查詢參數"
+        }
+      }
+    },
     "streamFade": {
       "title": "應答動效",
       "label": "字漸現",

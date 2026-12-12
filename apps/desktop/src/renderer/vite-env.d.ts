@@ -2292,6 +2292,14 @@ interface ElectronAPI {
     notifyLinuxCloseBehaviorPromptShown: () => void;
   };
 
+  webSearch: {
+    getSettings: () => Promise<import('../shared/webSearchEngine').WebSearchSettingsWire>;
+    setSettings: (
+      patch: Partial<import('../shared/webSearchEngine').WebSearchSettings>,
+    ) => Promise<import('../shared/webSearchEngine').WebSearchSettingsWire>;
+    resetSettings: () => Promise<import('../shared/webSearchEngine').WebSearchSettingsWire>;
+  };
+
   codexMicroGuard: {
     getState: () => Promise<CodexMicroGuardState>;
     setEnabled: (enabled: boolean) => Promise<CodexMicroGuardState>;

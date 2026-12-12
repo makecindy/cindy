@@ -6387,6 +6387,34 @@
         "external": "系统常例浏览器"
       }
     },
+    "webSearch": {
+      "label": "右键网寻",
+      "description": "择文而右键「于网上寻」所用之搜索引擎。",
+      "ariaLabel": "择右键网寻所用之搜索引擎",
+      "saveFailed": "搜索引擎未存，稍后再试",
+      "saved": "自定搜索之址已存",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "百度",
+        "custom": "自定"
+      },
+      "custom": {
+        "ariaLabel": "自定搜索之址",
+        "save": "存",
+        "hint": "以 %s 代搜索之词，唯 http:// 或 https:// 之址可用，如 https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "请书搜索之址",
+          "too-long": "址过长，宜在 2048 字以内",
+          "missing-placeholder": "址中须含 %s，以代搜索之词",
+          "invalid-url": "非有效之网址",
+          "unsupported-protocol": "唯以 http:// 或 https:// 起首之址可用",
+          "credentials": "址中不得含用户名或密码",
+          "placeholder-in-host": "%s 不得置于域名，宜置于路径或查询参数"
+        }
+      }
+    },
     "streamFade": {
       "title": "应答动效",
       "label": "字渐现",

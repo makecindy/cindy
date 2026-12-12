@@ -57,6 +57,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('devices.remote-consent', 'devices', '远程控制授权请求', '请求同账号在线电脑弹出本机确认窗口，由用户开启持续有效的远程控制设置。', ['request_remote_control'], ['远程控制', '授权', '弹窗', 'remote control', 'consent'], '使用 list_machines 的精确设备 ID；只有目标电脑返回 enabled 才能继续原操作。拒绝、超时或旧版无响应不代表同意。'),
   helper('devices.wol', 'devices', '局域网远程唤醒 (WOL)', '通过同一局域网内在线的同账号 Cindy 电脑作为代理，向同账号离线电脑发送 WOL 魔术包以远程唤醒。', ['wake_machine'], ['唤醒', '远程唤醒', '局域网唤醒', '开机', 'wol', 'wake', 'wake on lan', 'wake machine'], '使用 list_machines 的精确设备 ID；仅限同账号电脑，共享任务访客不可用。若代理端返回 WOL_PROXY_UPDATE_REQUIRED，请先升级局域网内在线代理电脑的 Cindy。'),
   setting('application.preferences', 'application', '语言、主题与通知', '发送快捷键、链接打开方式、动效、消息导航和首页偏好。', 'preferences', ['language', 'theme', 'notification', '语言', '主题', '通知', '快捷键', '动效', '链接'], false),
+  setting('application.web-search', 'application', '右键网页搜索引擎', '选中文字右键「在网页中搜索」用的搜索引擎：Bing、Google、DuckDuckGo、百度或自定义 http/https 搜索地址。', 'web-search', ['search engine', 'web search', '搜索引擎', '网页搜索', '右键搜索', 'Google', 'Bing', '百度']),
   setting('appearance.wallpaper', 'appearance', '字体与内置壁纸', '字体、字号、窗口缩放、内置壁纸及效果；自定义图片导入另查 appearance.assets。', 'appearance', ['wallpaper', 'font', '壁纸', '背景', '字体', '字号', '缩放']),
   helper('appearance.themes', 'appearance', '导入主题包', '将 .cindy 主题包导入当前 Cindy 并刷新主题列表；同 ID 更新。切换与回读用 application.preferences。', ['import_theme_package'], ['theme', '主题', '导入主题', '安装主题', '主题包', 'cindy'], '仅本机任务；沿用当前任务的文件权限，不安装插件、不自动切换主题。'),
   setting('projects.git-safety', 'projects', 'Git 安全快照', 'Git 自动快照开关。', 'git-safety', ['git', '快照']),

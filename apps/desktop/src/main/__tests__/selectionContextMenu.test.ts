@@ -13,6 +13,7 @@ import {
   buildSelectionSearchUrl,
   frameSelectionSupportsAddToChat,
   installSelectionContextMenu,
+  setSelectionSearchUrlTemplateProvider,
 } from '../selection-context-menu';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../../shared/selectionContextMenu';
 
@@ -125,6 +126,45 @@ describe('selection context menu platform shape', () => {
   });
 });
 
+describe('selection web-search engine', () => {
+  afterEach(() => setSelectionSearchUrlTemplateProvider(null));
+
+  it('searches with the engine the provider returns, read on every search', () => {
+    let template = 'https://www.google.com/search?q=%s';
+    setSelectionSearchUrlTemplateProvider(() => template);
+    expect(buildSelectionSearchUrl(' a & b ')).toBe('https://www.google.com/search?q=a%20%26%20b');
+    template = 'https://duckduckgo.com/?q=%s';
+    expect(buildSelectionSearchUrl('x')).toBe('https://duckduckgo.com/?q=x');
+  });
+
+  it('fills every %s in a custom template', () => {
+    expect(buildSelectionSearchUrl('cat', 'https://search.example/find?q=%s&echo=%s'))
+      .toBe('https://search.example/find?q=cat&echo=cat');
+  });
+
+  it.each([
+    'javascript:alert(1)//%s',
+    'file:///C:/Windows/System32/cmd.exe?%s',
+    'cindy://open?q=%s',
+    'https://user:pass@example.com/?q=%s',
+    'https://example.com/search',
+  ])('never opens an unsafe template (%s); falls back to Bing', (template) => {
+    setSelectionSearchUrlTemplateProvider(() => template);
+    expect(buildSelectionSearchUrl('hi')).toBe('https://www.bing.com/search?q=hi');
+  });
+
+  it('keeps searching with Bing when reading the setting fails', () => {
+    setSelectionSearchUrlTemplateProvider(() => { throw new Error('unreadable'); });
+    expect(buildSelectionSearchUrl('hi')).toBe('https://www.bing.com/search?q=hi');
+  });
+
+  it('restores the Bing default when the provider is cleared', () => {
+    setSelectionSearchUrlTemplateProvider(() => 'https://www.baidu.com/s?wd=%s');
+    setSelectionSearchUrlTemplateProvider(null);
+    expect(buildSelectionSearchUrl('hi')).toBe('https://www.bing.com/search?q=hi');
+  });
+});
+
 type EditableParams = Parameters<typeof buildEditableContextMenuTemplate>[2];
 type EditFlags = EditableParams['editFlags'];
 
@@ -210,6 +250,19 @@ describe('installed context menu', () => {
     } else {
       expect(shell.openExternal).toHaveBeenCalledWith('https://www.bing.com/search?q=selected%20words');
       expect(menu.webContents.showDefinitionForSelection).not.toHaveBeenCalled();
+    }
+  });
+
+  it('opens the chosen search engine from the installed menu', async () => {
+    setSelectionSearchUrlTemplateProvider(() => 'https://www.google.com/search?q=%s');
+    try {
+      const menu = install('win32');
+      menu.emit({ selectionText: ' selected words ' });
+      await vi.waitFor(() => expect(menu.popup).toHaveBeenCalled(), { interval: 1 });
+      (menu.template().at(-1)!.click as () => void)();
+      expect(shell.openExternal).toHaveBeenCalledWith('https://www.google.com/search?q=selected%20words');
+    } finally {
+      setSelectionSearchUrlTemplateProvider(null);
     }
   });
 

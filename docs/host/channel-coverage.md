@@ -142,7 +142,7 @@
 | C-两段式（窗口做界面动作，数据调 Host） | 弹出系统选择框后写入后台数据：选择在窗口，结果归后台 | <code>(^&#124;:)(choose&#124;pick)([A-Z-]&#124;$)</code> | — |
 | C-两段式（窗口做界面动作，数据调 Host） | 在访达／资源管理器或系统浏览器里打开后台持有的内容 | <code>(:&#124;-)(open-dir&#124;reveal)$&#124;:open-[a-z-]*-dir(ectory)?$&#124;^billing:open-</code> | — |
 | R | 主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期 | <code>(^&#124;:)(host-ready&#124;host-reply&#124;host-changed)$&#124;^app-preferences:reply$</code> | — |
-| W | 窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host | `^sidebar-settings:` | — |
+| W | 窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host | <code>^(sidebar-settings&#124;web-search-settings):</code> | — |
 | A | 升级与交接（归交接任务：它留在原工作区的升级流程） | `^update-relaunch:` | — |
 | A | Agent 浏览器：客户端模式下归 Host 的浏览器运行时（窗口再开一个会争用同一个 Chrome 用户目录） | `^maker:browser:` | — |
 | W | 窗口斜杠命令目录与界面动作 | <code>^maker:(list-desktop-commands&#124;execute-desktop-command&#124;desktop-command-triggered)$</code> | — |
@@ -1878,6 +1878,9 @@
 | `voice-input:start` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `voice-input/index.ts` |
 | `voice-input:stop` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `voice-input/index.ts` |
 | `voice-input:test-connection` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `voice-input/index.ts` |
+| `web-search-settings:get` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `web-search-settings-ipc.ts` |
+| `web-search-settings:reset` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `web-search-settings-ipc.ts` |
+| `web-search-settings:set` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `web-search-settings-ipc.ts` |
 | `wechatBot:authorize` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `wechatBot:cancel-authorization` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `wechatBot:choose-working-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `im/index.ts` |

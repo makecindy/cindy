@@ -6563,6 +6563,34 @@
         "external": "Navegador predeterminado del sistema"
       }
     },
+    "webSearch": {
+      "label": "Búsqueda web desde la selección",
+      "description": "Buscador que usa «Buscar en la web» al hacer clic derecho en un texto seleccionado.",
+      "ariaLabel": "Elegir el buscador de la búsqueda web con clic derecho",
+      "saveFailed": "No se pudo guardar el buscador. Inténtalo más tarde.",
+      "saved": "Dirección de búsqueda personalizada guardada",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "Baidu",
+        "custom": "Personalizado"
+      },
+      "custom": {
+        "ariaLabel": "Dirección de búsqueda personalizada",
+        "save": "Guardar",
+        "hint": "Usa %s para las palabras de búsqueda. Solo direcciones http:// o https://, por ejemplo https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "Escribe una dirección de búsqueda",
+          "too-long": "La dirección es demasiado larga. Usa menos de 2048 caracteres.",
+          "missing-placeholder": "Incluye %s donde van las palabras de búsqueda",
+          "invalid-url": "No es una dirección web válida",
+          "unsupported-protocol": "Solo se admiten direcciones que empiezan por http:// o https://",
+          "credentials": "La dirección no puede contener usuario ni contraseña",
+          "placeholder-in-host": "%s no puede ir en el nombre de dominio; ponlo en la ruta o en la consulta"
+        }
+      }
+    },
     "streamFade": {
       "title": "Animación de respuesta",
       "label": "Aparición gradual",

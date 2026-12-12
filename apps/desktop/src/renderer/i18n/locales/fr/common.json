@@ -6563,6 +6563,34 @@
         "external": "Navigateur par défaut du système"
       }
     },
+    "webSearch": {
+      "label": "Recherche web depuis la sélection",
+      "description": "Moteur utilisé par « Rechercher sur le Web » lors d’un clic droit sur un texte sélectionné.",
+      "ariaLabel": "Choisir le moteur de la recherche web au clic droit",
+      "saveFailed": "Impossible d’enregistrer le moteur de recherche. Réessayez plus tard.",
+      "saved": "Adresse de recherche personnalisée enregistrée",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "Baidu",
+        "custom": "Personnalisé"
+      },
+      "custom": {
+        "ariaLabel": "Adresse de recherche personnalisée",
+        "save": "Enregistrer",
+        "hint": "Utilisez %s pour les mots recherchés. Adresses http:// ou https:// uniquement, par exemple https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "Saisissez une adresse de recherche",
+          "too-long": "L’adresse est trop longue. Limitez-la à 2048 caractères.",
+          "missing-placeholder": "Incluez %s à l’endroit des mots recherchés",
+          "invalid-url": "Ce n’est pas une adresse web valide",
+          "unsupported-protocol": "Seules les adresses commençant par http:// ou https:// sont acceptées",
+          "credentials": "L’adresse ne peut pas contenir de nom d’utilisateur ni de mot de passe",
+          "placeholder-in-host": "%s ne peut pas figurer dans le nom de domaine ; placez-le dans le chemin ou la requête"
+        }
+      }
+    },
     "streamFade": {
       "title": "Animation des réponses",
       "label": "Apparition progressive du texte",

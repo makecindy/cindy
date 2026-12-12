@@ -6469,6 +6469,34 @@
         "external": "Browser bawaan sistem"
       }
     },
+    "webSearch": {
+      "label": "Pencarian web dari pilihan",
+      "description": "Mesin pencari untuk “Cari di web” saat mengeklik kanan teks yang dipilih.",
+      "ariaLabel": "Pilih mesin pencari untuk pencarian web klik kanan",
+      "saveFailed": "Mesin pencari tidak dapat disimpan. Coba lagi nanti.",
+      "saved": "Alamat pencarian khusus disimpan",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "Baidu",
+        "custom": "Khusus"
+      },
+      "custom": {
+        "ariaLabel": "Alamat pencarian khusus",
+        "save": "Simpan",
+        "hint": "Gunakan %s untuk kata pencarian. Hanya alamat http:// atau https://, misalnya https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "Masukkan alamat pencarian",
+          "too-long": "Alamat terlalu panjang. Maksimal 2048 karakter.",
+          "missing-placeholder": "Sertakan %s di posisi kata pencarian",
+          "invalid-url": "Bukan alamat web yang valid",
+          "unsupported-protocol": "Hanya alamat yang diawali http:// atau https:// yang didukung",
+          "credentials": "Alamat tidak boleh berisi nama pengguna atau kata sandi",
+          "placeholder-in-host": "%s tidak boleh ada di nama domain; letakkan di jalur atau kueri"
+        }
+      }
+    },
     "streamFade": {
       "title": "Animasi balasan",
       "label": "Teks muncul bertahap",

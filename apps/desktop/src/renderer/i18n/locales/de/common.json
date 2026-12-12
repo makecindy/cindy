@@ -6484,6 +6484,34 @@
         "external": "Standardbrowser des Systems"
       }
     },
+    "webSearch": {
+      "label": "Websuche aus Auswahl",
+      "description": "Suchmaschine für „Im Web suchen“ beim Rechtsklick auf markierten Text.",
+      "ariaLabel": "Suchmaschine für die Websuche per Rechtsklick wählen",
+      "saveFailed": "Die Suchmaschine konnte nicht gespeichert werden. Versuche es später erneut.",
+      "saved": "Eigene Suchadresse gespeichert",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "Baidu",
+        "custom": "Eigene"
+      },
+      "custom": {
+        "ariaLabel": "Eigene Suchadresse",
+        "save": "Speichern",
+        "hint": "Verwende %s für die Suchbegriffe. Nur http://- oder https://-Adressen, zum Beispiel https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "Gib eine Suchadresse ein",
+          "too-long": "Die Adresse ist zu lang. Höchstens 2048 Zeichen.",
+          "missing-placeholder": "Füge %s an der Stelle der Suchbegriffe ein",
+          "invalid-url": "Das ist keine gültige Webadresse",
+          "unsupported-protocol": "Nur Adressen mit http:// oder https:// werden unterstützt",
+          "credentials": "Die Adresse darf keinen Benutzernamen und kein Passwort enthalten",
+          "placeholder-in-host": "%s darf nicht im Domainnamen stehen, nur im Pfad oder in der Abfrage"
+        }
+      }
+    },
     "streamFade": {
       "title": "Antwortanimation",
       "label": "Text einblenden",

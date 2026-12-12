@@ -6387,6 +6387,34 @@
         "external": "系統預設瀏覽器"
       }
     },
+    "webSearch": {
+      "label": "右鍵網頁搜尋",
+      "description": "選取文字後右鍵「在網頁中搜尋」使用的搜尋引擎。",
+      "ariaLabel": "選擇右鍵網頁搜尋使用的搜尋引擎",
+      "saveFailed": "搜尋引擎未儲存，請稍後再試",
+      "saved": "已儲存自訂搜尋網址",
+      "options": {
+        "bing": "Bing",
+        "google": "Google",
+        "duckduckgo": "DuckDuckGo",
+        "baidu": "百度",
+        "custom": "自訂"
+      },
+      "custom": {
+        "ariaLabel": "自訂搜尋網址",
+        "save": "儲存",
+        "hint": "以 %s 代表搜尋字詞，僅支援 http:// 或 https:// 網址，例如 https://www.google.com/search?q=%s",
+        "errors": {
+          "empty": "請輸入搜尋網址",
+          "too-long": "網址過長，請控制在 2048 個字元以內",
+          "missing-placeholder": "網址中需要包含 %s，用來代表搜尋字詞",
+          "invalid-url": "不是有效的網址",
+          "unsupported-protocol": "僅支援以 http:// 或 https:// 開頭的網址",
+          "credentials": "網址中不能包含使用者名稱或密碼",
+          "placeholder-in-host": "%s 不能放在網域名稱裡，請放在路徑或查詢參數中"
+        }
+      }
+    },
     "streamFade": {
       "title": "回覆動畫",
       "label": "文字漸顯",

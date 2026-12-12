@@ -230,7 +230,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'W',
     reason: '窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host',
-    channel: /^sidebar-settings:/,
+    channel: /^(sidebar-settings|web-search-settings):/,
   },
   {
     owner: 'A',
