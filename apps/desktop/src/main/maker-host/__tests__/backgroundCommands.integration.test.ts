@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
 import fs from 'node:fs';
-import { access, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rmdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -349,6 +349,32 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   await vi.waitFor(() => expect(access(crashMeta)).rejects.toThrow(), { timeout: 5_000 });
   await revived.dispose();
 }, 20_000);
+
+it('retries unreadable recovery receipts without deleting them', async () => {
+  const metaPath = path.join(logDir, 'bg-unreadable.meta.json');
+  await mkdir(metaPath);
+  const old = new Date(Date.now() - 60_000);
+  await utimes(metaPath, old, old);
+  const capture = vi.fn();
+  const service = buildService(capture, logDir, { reconcileRecheckDelayMs: 50 });
+  try {
+    await vi.waitFor(async () => expect((await stat(metaPath)).isDirectory()).toBe(true));
+    // real-wait: Allow the recovery scanner to attempt the unreadable receipt and schedule a retry.
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(capture).not.toHaveBeenCalled();
+    await rmdir(metaPath);
+    await writeFile(metaPath, JSON.stringify({
+      sessionId: 'retry-session', command: 'retry-command', runId: 'unreadable',
+      logPath: path.join(logDir, 'bg-unreadable'), startedAt: Date.now() - 60_000,
+      state: 'settled', report: { text: 'recovered report', persistedContent: 'recovered report' },
+    }));
+    await utimes(metaPath, old, old);
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    expect(capture.mock.calls[0]?.[0]).toMatchObject({ text: 'recovered report' });
+  } finally {
+    await service.dispose();
+  }
+}, 10000);
 
 it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户删队列行则作废（不留给对账复活）', async () => {
   const capture = vi.fn();

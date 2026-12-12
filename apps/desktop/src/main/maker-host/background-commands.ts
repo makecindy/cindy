@@ -485,6 +485,16 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     return running.has(runId) || pendingReports.has(runId);
   }
 
+  let reconcileRetry: ReturnType<typeof setTimeout> | undefined;
+  function retryReconciliation(): void {
+    if (disposed || reconcileRetry) return;
+    reconcileRetry = setTimeout(() => {
+      reconcileRetry = undefined;
+      if (!disposed) reconcileInterruptedRuns();
+    }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
+    reconcileRetry.unref?.();
+  }
+
   function reconcileInterruptedRuns(): void {
     const logDir = deps.resolveLogDir();
     void readdir(logDir)
@@ -508,6 +518,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
               }
               await reconcileOne(full, now);
             } catch {
+              retryReconciliation();
             }
           }),
         );
@@ -525,6 +536,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
                 }
                 await reconcileOne(item.full, Date.now());
               } catch {
+                retryReconciliation();
               }
             })).then(next => recheck(next.filter(item => item !== undefined)));
           }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
@@ -532,7 +544,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         };
         recheck(deferred);
       })
-      .catch(() => {});
+      .catch(retryReconciliation);
   }
 
   async function reconcileOne(full: string, now: number): Promise<void> {
@@ -547,8 +559,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       state?: string;
       report?: { text?: string; persistedContent?: string; terminalOutcome?: InboxExecutionTerminalOutcome };
     };
+    const contents = await readFile(full, 'utf8');
     try {
-      meta = JSON.parse(await readFile(full, 'utf8'));
+      meta = JSON.parse(contents);
     } catch {
       meta = {};
     }
