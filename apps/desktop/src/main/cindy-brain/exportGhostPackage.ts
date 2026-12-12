@@ -16,6 +16,7 @@ import {
   MAX_NODE_ZIP_ENTRIES,
 } from './GhostManager.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
+import { readToLength } from '../utils/readBoundedFile.js';
 import { sameStableFileState } from './ghostContentTree.js';
 import { GHOST_SIGNATURE_FILE, MAX_SIGNATURE_FILE_BYTES } from './ghostSignature.js';
 import { unixRegularFilePermissionsForArchive } from './ghostZipPermissions.js';
@@ -126,15 +127,18 @@ function pinnedPackage(root: string, extra?: PackageReads) {
       const handle = await fs.promises.open(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
       try {
         const stat = await handle.stat({ bigint: true });
-        if (!sameStableFileState(named, stat)) return changed();
+        if (stat.nlink !== 1n || !sameStableFileState(named, stat)) return changed();
         directory(parent);
-        const bytes = await handle.readFile();
+        const expectedSize = Number(stat.size);
+        const bytes = await readToLength(handle, expectedSize);
+        const after = await handle.stat({ bigint: true });
+        if (bytes.length !== expectedSize || after.nlink !== 1n || !sameStableFileState(stat, after)) return changed();
         if (extra) {
-          const verification = Buffer.alloc(bytes.length);
-          const { bytesRead } = await handle.read(verification, 0, bytes.length, 0);
-          if (bytesRead !== bytes.length || !bytes.equals(verification)) return changed();
+          const verification = await readToLength(handle, expectedSize);
+          const verified = await handle.stat({ bigint: true });
+          if (verification.length !== expectedSize || verified.nlink !== 1n || !bytes.equals(verification) ||
+              !sameStableFileState(after, verified)) return changed();
         }
-        if (bytes.length !== Number(stat.size) || !sameStableFileState(stat, await handle.stat({ bigint: true }))) return changed();
         directory(parent);
         if (!sameStableFileState(stat, fs.lstatSync(name, { bigint: true }))) return changed();
         return { bytes, stat };

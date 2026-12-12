@@ -271,7 +271,12 @@ function pluginView(
 function queries(scope?: ContributionRequestScope, assertCaller?: () => Promise<void>) {
   const api = new ContributionApi(undefined, scope);
   return createContributionQueryCore({
-    authorize: renew => api.authorize(renew),
+    authorize: async renew => {
+      await assertCaller?.();
+      const authorization = await api.authorize(renew);
+      await assertCaller?.();
+      return authorization;
+    },
     assertCurrent: api.assertCurrent,
     assertWritableInstance,
     intentDirectory: () => ownerScopedUserDataPath('plugin-contributions', 'cancel-review'),
@@ -280,7 +285,7 @@ function queries(scope?: ContributionRequestScope, assertCaller?: () => Promise<
     transport: {
       auth, locale: getResolvedMainLocale, log: createLogger('plugin-contributions'),
       async outboundFetch(url, init, beforeDispatch) {
-        if (init?.method === 'POST') await assertCaller?.();
+        await assertCaller?.();
         beforeDispatch();
         return net.fetch(url instanceof URL ? url.href : url, init);
       },

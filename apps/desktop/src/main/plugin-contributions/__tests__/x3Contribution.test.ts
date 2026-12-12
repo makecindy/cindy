@@ -98,3 +98,68 @@ it('rechecks the document after waiting for the marker lock', async () => {
     expect(markReviewReads).toHaveBeenCalledOnce();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+it('isolates caller scopes across coalesced reviewUpdates requests', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'x3-review-coalesce-'));
+  const file = path.join(root, 'reviews.json');
+  const gate1 = Promise.withResolvers<void>();
+  const gate2 = Promise.withResolvers<void>();
+  const gate3 = Promise.withResolvers<void>();
+  let phase = 0;
+  const changes = vi.fn(async () => {
+    phase++;
+    if (phase === 1) await gate1.promise;
+    else if (phase === 2) await gate2.promise;
+    else await gate3.promise;
+    return { changedAt: `t-${phase}`, eventCount: phase, readUpdatedAt: null };
+  });
+  const list = vi.fn(async () => ({ plugins: [{ pluginId: 'one' }], nextCursor: null }));
+  const detail = vi.fn(async () => ({ history: { events: [{ type: 'disabled', at: 'now', eventId: 'event' }] } }));
+  const core = createReviewReadStateCore({
+    ownerKey: () => 'A', assertOwner() {}, passive: () => false, organizationScope: () => null,
+    file: () => file, serverStatus: () => undefined, teamApi: vi.fn(),
+    publicApi: scope => ({
+      owner: 'A',
+      async changes() { scope?.assertCurrent(); const r = await changes(); scope?.assertCurrent(); return r; },
+      async list() { scope?.assertCurrent(); return list(); },
+      async detail() { scope?.assertCurrent(); return detail(); },
+    } as never),
+  });
+  try {
+    let firstAlive = true, secondAlive = true;
+    const scopeA = { assertCurrent() { if (!firstAlive) throw new Error('[CONNECTION_CANCELLED] A'); } };
+    const scopeB = { assertCurrent() { if (!secondAlive) throw new Error('[CONNECTION_CANCELLED] B'); } };
+    const first = core.reviewUpdates(scopeA);
+    const second = core.reviewUpdates(scopeB);
+    firstAlive = false;
+    gate1.resolve();
+    const [resA, resB] = await Promise.allSettled([first, second]);
+    expect(resA.status).toBe('rejected');
+    expect(resB.status).toBe('fulfilled');
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    firstAlive = true;
+    secondAlive = true;
+    const third = core.reviewUpdates(scopeA);
+    const fourth = core.reviewUpdates(scopeB);
+    secondAlive = false;
+    gate2.resolve();
+    const [resC, resD] = await Promise.allSettled([third, fourth]);
+    expect(resC.status).toBe('fulfilled');
+    expect(resD.status).toBe('rejected');
+    expect(changes).toHaveBeenCalledTimes(2);
+
+    const listCallsBefore = list.mock.calls.length;
+    firstAlive = true;
+    secondAlive = true;
+    const fifth = core.reviewUpdates(scopeA);
+    const sixth = core.reviewUpdates(scopeB);
+    firstAlive = false;
+    secondAlive = false;
+    gate3.resolve();
+    const [resE, resF] = await Promise.allSettled([fifth, sixth]);
+    expect(resE.status).toBe('rejected');
+    expect(resF.status).toBe('rejected');
+    expect(list.mock.calls.length).toBe(listCallsBefore);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

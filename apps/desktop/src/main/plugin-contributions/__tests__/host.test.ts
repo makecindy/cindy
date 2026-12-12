@@ -1029,4 +1029,34 @@ describe('author installation projection', () => {
     } });
     await expect(host.prepareContribution('hello', 'manual')).rejects.toThrow('PERMISSION_DENIED');
   });
+  it('rejects revoked callers before cancelPluginReview sends release list requests', async () => {
+    const { net } = await import('electron');
+    const fetchSpy = vi.spyOn(net, 'fetch');
+    const target = { releaseId: 'release-1', sha256: revision.sha256, revision: at };
+    try {
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => { throw createIpcError('PERMISSION_DENIED', 'caller revoked'); },
+      )).rejects.toThrow('caller revoked');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      fetchSpy.mockResolvedValueOnce(Response.json({
+        subject,
+        queriedAt: at,
+        releases: [],
+        nextCursor: 'page-2',
+      }));
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => {
+          if (fetchSpy.mock.calls.length >= 1) throw createIpcError('PERMISSION_DENIED', 'caller revoked mid-pagination');
+        },
+      )).rejects.toThrow('caller revoked mid-pagination');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
