@@ -568,5 +568,24 @@ describe('rebindRemoteMcpEditor', () => {
     const submitted = { name: 'Linear', url: 'https://mcp.linear.app/mcp', transport: 'http' as const };
     expect(reconcileUnknownRemoteMcpCreate(snapWithExistingOnly, new Set(['s1']), submitted)).toBe('unconfirmed');
     expect(reconcileUnknownRemoteMcpCreate(snapWithNewServer, new Set(['s1']), submitted)).toBe('created');
+
+    const maskedServer: RemoteMcpServerSummary = {
+      ...makeServerSummary('v3', false),
+      itemId: 'mcp:s3',
+      serverId: 's3',
+      url: '',
+    };
+    const snapWithMaskedServer: RemoteMcpDeviceSnapshot = {
+      status: 'supported',
+      runtimeKind: 'desktop',
+      servers: [existing, maskedServer],
+    };
+    expect(
+      reconcileUnknownRemoteMcpCreate(
+        snapWithMaskedServer,
+        new Set(['s1']),
+        { name: 'Linear', url: 'https://mcp.linear.app/mcp?env=prod', transport: 'http' },
+      ),
+    ).toBe('unconfirmed');
   });
 });

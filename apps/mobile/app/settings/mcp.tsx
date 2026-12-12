@@ -485,29 +485,19 @@ export default function McpSettingsScreen() {
       const activeConflicts = (editor.conflictingFields ?? []).filter(
         (field) => currentDraft[field] !== editor.baseDraft[field],
       );
-      if (activeConflicts.length > 0) {
+      if (activeConflicts.length > 0 || urlChanging) {
         const expectedGen = generationRef.current;
+        const confirmTitle = urlChanging
+          ? t('settings.mcp.confirm.endpointChangeTitle')
+          : t('settings.mcp.editor.editTitle');
+        const confirmBody = activeConflicts.length > 0 && urlChanging
+          ? `${t('settings.mcp.errors.changed')}\n\n${t('settings.mcp.confirm.endpointChangeBody')}`
+          : activeConflicts.length > 0
+            ? t('settings.mcp.errors.changed')
+            : t('settings.mcp.confirm.endpointChangeBody');
         Alert.alert(
-          t('settings.mcp.editor.editTitle'),
-          t('settings.mcp.errors.changed'),
-          [
-            { text: t('shared.cancel'), style: 'cancel' },
-            {
-              text: t('settings.mcp.actions.save'),
-              onPress: () => {
-                if (generationRef.current !== expectedGen) return;
-                void executeMutation(editor.deviceId, action.id, payload, 'settings.mcp.feedback.saved');
-              },
-            },
-          ],
-        );
-        return;
-      }
-      if (urlChanging) {
-        const expectedGen = generationRef.current;
-        Alert.alert(
-          t('settings.mcp.confirm.endpointChangeTitle'),
-          t('settings.mcp.confirm.endpointChangeBody'),
+          confirmTitle,
+          confirmBody,
           [
             { text: t('shared.cancel'), style: 'cancel' },
             {

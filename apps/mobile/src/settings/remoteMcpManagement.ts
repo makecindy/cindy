@@ -692,8 +692,8 @@ export function reconcileUnknownRemoteMcpCreate(
     if (baselineServerIds.has(server.serverId)) return false;
     if (server.name.trim() !== expectedName) return false;
     if (server.transport !== submitted.transport) return false;
-    if (server.url === expectedUrl) return true;
-    return server.url === '' && expectedUrl.includes('?');
+    if (!expectedUrl || !server.url) return false;
+    return server.url === expectedUrl;
   });
   return matched ? 'created' : 'unconfirmed';
 }

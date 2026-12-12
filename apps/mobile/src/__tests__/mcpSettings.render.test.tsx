@@ -918,4 +918,185 @@ describe('McpSettingsScreen', () => {
     ]);
     expect(byTestID('settings.mcp.editorSheet')).toBeNull();
   });
+
+  it('keeps unknown create unconfirmed when desktop masks URL of another same-name server', async () => {
+    let ticketSeq = 0;
+    const createRuns: string[] = [];
+    let desktopAddedMaskedServer = false;
+
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string; actionId?: string; operationId?: string } } };
+      if (req.op === 'open') return OPEN_DESKTOP_OK;
+      const cmd = req.command!.command;
+      if (cmd.operation === 'list') {
+        ticketSeq += 1;
+        return makeMcpPage(
+          ticketSeq,
+          'Linear',
+          'https://mcp.linear.app/mcp',
+          'http',
+          desktopAddedMaskedServer
+            ? [{ id: 'desktop-other', name: 'Notion', url: '', transport: 'http' }]
+            : [],
+        );
+      }
+      if (cmd.operation === 'run') {
+        createRuns.push(cmd.actionId!);
+        desktopAddedMaskedServer = true;
+        return {
+          ok: true,
+          management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' },
+        };
+      }
+      if (cmd.operation === 'status') {
+        return {
+          ok: true,
+          management: { kind: 'operation', operationId: cmd.operationId, phase: 'unknown' },
+        };
+      }
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    await act(async () => {
+      (byTestID('settings.mcp.add.desktop-1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      setInputValue(byTestID('settings.mcp.input.url') as HTMLInputElement, 'https://mcp.notion.so/mcp?env=prod');
+    });
+    await act(async () => {
+      setInputValue(byTestID('settings.mcp.input.name') as HTMLInputElement, 'Notion');
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    expect(createRuns).toEqual(['act-create-1']);
+    expect(byTestID('settings.mcp.editorSheet')).not.toBeNull();
+    expect((byTestID('settings.mcp.input.url') as HTMLInputElement).value).toBe('https://mcp.notion.so/mcp?env=prod');
+    expect((byTestID('settings.mcp.input.name') as HTMLInputElement).value).toBe('Notion');
+    expect(byTestID('settings.mcp.errorNotice')?.textContent).toBe('settings.mcp.errors.unknownOutcome');
+    expect(byTestID('settings.mcp.feedback')).toBeNull();
+    expect(byTestID('settings.mcp.editor.submit')).toBeNull();
+  });
+
+  it('includes endpoint-change confirmation when user also edits URL after a name conflict', async () => {
+    let ticketSeq = 0;
+    let desktopName = 'Linear';
+    let desktopUrl = 'https://mcp.linear.app/mcp';
+    const submittedPayloads: Array<{ actionId: string; values: Record<string, string> }> = [];
+    let attempt = 0;
+
+    h.readDeviceList.mockImplementation(async () => ({
+      devices: [makeDesktopDevice('desktop-1', 'Mac Studio')],
+    }));
+    h.invoke.mockImplementation(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const req = args?.[0] as { op: string; command?: { command: { operation: string; actionId?: string; operationId?: string; values?: Record<string, string> } } };
+      if (req.op === 'open') return OPEN_DESKTOP_OK;
+      const cmd = req.command!.command;
+      if (cmd.operation === 'list') {
+        ticketSeq += 1;
+        return makeMcpPage(ticketSeq, desktopName, desktopUrl);
+      }
+      if (cmd.operation === 'run') {
+        attempt += 1;
+        submittedPayloads.push({ actionId: cmd.actionId!, values: { ...(cmd.values ?? {}) } });
+        if (attempt === 1) {
+          desktopName = 'Desktop Name';
+        } else {
+          desktopName = cmd.values?.name ?? desktopName;
+          desktopUrl = cmd.values?.url ?? desktopUrl;
+        }
+        return {
+          ok: true,
+          management: { kind: 'operation', operationId: cmd.operationId, phase: 'running' },
+        };
+      }
+      if (cmd.operation === 'status') {
+        if (attempt === 1) {
+          return {
+            ok: true,
+            management: {
+              kind: 'operation',
+              operationId: cmd.operationId,
+              phase: 'failed',
+              code: 'MANAGEMENT_OPERATION_FAILED',
+            },
+          };
+        }
+        return {
+          ok: true,
+          management: { kind: 'operation', operationId: cmd.operationId, phase: 'succeeded' },
+        };
+      }
+      return { ok: false, code: 'UNEXPECTED' };
+    });
+
+    await act(async () => {
+      root.render(<McpSettingsScreen />);
+    });
+    await flush();
+
+    await act(async () => {
+      (byTestID('settings.mcp.server.desktop-1.s1') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.manage.edit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      setInputValue(byTestID('settings.mcp.input.name') as HTMLInputElement, 'Mobile Name');
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    await act(async () => {
+      setInputValue(byTestID('settings.mcp.input.url') as HTMLInputElement, 'https://new.linear.app/mcp');
+    });
+    await act(async () => {
+      (byTestID('settings.mcp.editor.submit') as HTMLButtonElement).click();
+    });
+
+    expect(h.alertSpy).toHaveBeenCalledTimes(1);
+    expect(h.alertSpy.mock.calls[0]?.[0]).toBe('settings.mcp.confirm.endpointChangeTitle');
+    expect(String(h.alertSpy.mock.calls[0]?.[1])).toContain('settings.mcp.errors.changed');
+    expect(String(h.alertSpy.mock.calls[0]?.[1])).toContain('settings.mcp.confirm.endpointChangeBody');
+    expect(submittedPayloads).toHaveLength(1);
+
+    const buttons = h.alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    await act(async () => {
+      buttons[1]?.onPress?.();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await flush();
+
+    expect(submittedPayloads).toEqual([
+      {
+        actionId: 'act-edit-s1-1',
+        values: { name: 'Mobile Name', url: 'https://mcp.linear.app/mcp', transport: 'http' },
+      },
+      {
+        actionId: 'act-edit-s1-2',
+        values: { name: 'Mobile Name', url: 'https://new.linear.app/mcp', transport: 'http' },
+      },
+    ]);
+    expect(byTestID('settings.mcp.editorSheet')).toBeNull();
+  });
 });
