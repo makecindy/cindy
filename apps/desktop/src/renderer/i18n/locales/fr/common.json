@@ -13928,7 +13928,12 @@
       "followsDefault": "Utilise le modèle par défaut",
       "ownModel": "Modèle propre",
       "managedInSettings": "Les modèles des amis se règlent dans Fournisseurs → Routage intelligent.",
-      "openSettings": "Ouvrir les réglages"
+      "openSettings": "Ouvrir les réglages",
+      "contextWindow": {
+        "title": "Limite de contexte",
+        "followDefault": "Suivre la valeur par défaut du modèle",
+        "hint": "Toutes les tâches de cet ami utilisent cette fenêtre par défaut ; vous pouvez ajuster une tâche en particulier."
+      }
     },
     "modelChain": {
       "routeLabel": "Modèle candidat {{index}}"
@@ -28003,7 +28008,19 @@
       "devicePageHint": "Choisissez parmi les modèles et routages intelligents utilisables sur cet ordinateur. Enregistré sur celui-ci.",
       "deviceDefaultReadOnly": "Mettez cet ordinateur à jour pour modifier ici son modèle par défaut.",
       "deviceUnavailable": "Impossible de lire les réglages des amis de cet ordinateur pour le moment. Vérifiez qu’il est en ligne, puis rouvrez.",
-      "deviceLoading": "Lecture des réglages de cet ordinateur…"
+      "deviceLoading": "Lecture des réglages de cet ordinateur…",
+      "contextWindow": {
+        "title": "Limite de fenêtre de contexte",
+        "description": "Tous les amis utilisent cette fenêtre par défaut ; ceux qui ont leur propre réglage gardent le leur. Une tâche peut toujours la remplacer.",
+        "defaultLabel": "Fenêtre de contexte par défaut",
+        "defaultHint": "Tous les amis l’utilisent par défaut, y compris les nouveaux et ceux repris d’un autre ordinateur. Une tâche peut toujours la remplacer.",
+        "ownTitle": "Amis avec leur propre fenêtre",
+        "ownTitleWithRest_many": "Amis avec leur propre fenêtre · {{count}} autres utilisent le défaut",
+        "ownTitleWithRest_one": "Amis avec leur propre fenêtre · {{count}} autre utilise le défaut",
+        "ownTitleWithRest_other": "Amis avec leur propre fenêtre · {{count}} autres utilisent le défaut",
+        "addOwn": "Donner à un ami sa propre fenêtre",
+        "allFollow": "Tous les amis utilisent la fenêtre de contexte par défaut."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",

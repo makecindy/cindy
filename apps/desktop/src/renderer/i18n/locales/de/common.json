@@ -13810,7 +13810,12 @@
       "followsDefault": "Nutzt das Standardmodell",
       "ownModel": "Eigenes Modell",
       "managedInSettings": "Freund-Modelle werden unter Anbieter → Smartes Routing festgelegt.",
-      "openSettings": "Einstellungen öffnen"
+      "openSettings": "Einstellungen öffnen",
+      "contextWindow": {
+        "title": "Kontextlimit",
+        "followDefault": "Modellstandard folgen",
+        "hint": "Alle Aufgaben dieses Freundes nutzen standardmäßig dieses Kontextfenster; einzelne Aufgaben lassen sich weiterhin anpassen."
+      }
     },
     "modelChain": {
       "routeLabel": "Modellkandidat {{index}}"
@@ -27674,7 +27679,18 @@
       "devicePageHint": "Wähle aus den Modellen und Smarten Routings, die dieser Computer nutzen kann. Wird dort gespeichert.",
       "deviceDefaultReadOnly": "Aktualisiere diesen Computer, um sein Standardmodell hier zu ändern.",
       "deviceUnavailable": "Die Freund-Einstellungen dieses Computers können gerade nicht gelesen werden. Prüfe, ob er online ist, und öffne sie erneut.",
-      "deviceLoading": "Einstellungen dieses Computers werden gelesen …"
+      "deviceLoading": "Einstellungen dieses Computers werden gelesen …",
+      "contextWindow": {
+        "title": "Kontextfenster-Limit",
+        "description": "Standard-Kontextfenster für alle Freunde ohne eigene Einstellung; Freunde mit eigenem Fenster behalten ihres. Eine einzelne Aufgabe kann es weiterhin überschreiben.",
+        "defaultLabel": "Standard-Kontextfenster",
+        "defaultHint": "Alle Freunde nutzen es standardmäßig, auch neue und von einem anderen Computer übernommene. Eine einzelne Aufgabe kann es weiterhin überschreiben.",
+        "ownTitle": "Freunde mit eigenem Fenster",
+        "ownTitleWithRest_one": "Freunde mit eigenem Fenster · {{count}} weiterer nutzt den Standard",
+        "ownTitleWithRest_other": "Freunde mit eigenem Fenster · {{count}} weitere nutzen den Standard",
+        "addOwn": "Einem Freund ein eigenes Fenster geben",
+        "allFollow": "Alle Freunde nutzen das Standard-Kontextfenster."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",

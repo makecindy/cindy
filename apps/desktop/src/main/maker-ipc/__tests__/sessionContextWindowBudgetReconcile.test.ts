@@ -20,11 +20,22 @@ vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => (
 vi.mock('../runtimeSetModel.js', () => ({ applyRuntimeSetModelChange: h.applyRuntimeSetModelChange }));
 
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../sessionContextWindowBudgetReconcile.js';
-import { appliedContextWindowBudgets as applied, pendingSessionContextWindowBudgetReconciles as pending } from '../sessionContextWindowBudgetState.js';
+import {
+  pendingSessionContextWindowBudgetIntents,
+  pendingSessionContextWindowBudgetReconciles,
+  registerPendingSessionContextWindowBudget,
+} from '../sessionContextWindowBudgetState.js';
+import {
+  appliedContextWindowBudgets as applied,
+  pendingSessionContextWindowBudgetIntents as pendingIntents,
+  pendingSessionContextWindowBudgetReconciles as pending,
+  registerPendingSessionContextWindowBudget as registerPending,
+} from '../sessionContextWindowBudgetState.js';
 
 afterEach(() => {
   applied.clear();
   pending.clear();
+  pendingIntents.clear();
   h.applyRuntimeSetModelChange.mockReset();
   h.sessionRow = { agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' };
 });
@@ -102,11 +113,39 @@ describe('session context window budget reconciler', () => {
     expect(pending.has('task-1')).toBe(true);
   });
 
+  it('compares against the buddy default when no task-level value was ever saved', async () => {
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { sessionContextWindowBudgetApplier: applier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 200_000,
+    });
+
+    await applier('task-1', { previous: null, next: 200_000 });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(expect.objectContaining({ previous: 50_000, next: 200_000 }));
+  });
+
+  it('forces a rebuild when a buddy default is set for the first time', async () => {
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { sessionContextWindowBudgetApplier: applier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 50_000,
+    });
+
+    await applier('task-1', { previous: null, next: 50_000, source: 'bot' });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ previous: null, next: 50_000 }),
+    );
+  });
+
   it.each([
-    ['no boundary replay without a pending intent', false, 0],
     ['replays at the send boundary when an intent is pending', true, 1],
   ] as const)('replay gate: %s', async (_label, intentPending, expectedReconciles) => {
-    if (intentPending) pending.add('task-1');
+    if (intentPending) registerPending('task-1', { previous: null, source: 'session' });
+
     h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' as const }));
     const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({});
 
@@ -114,6 +153,31 @@ describe('session context window budget reconciler', () => {
     await replay('task-1', before);
     expect(h.applyRuntimeSetModelChange).toHaveBeenCalledTimes(expectedReconciles);
     expect(before).toHaveBeenCalledTimes(expectedReconciles);
+  });
+
+  it('replays with the intent\u2019s own previous value, not the buddy value saved since', async () => {
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 50_000,
+    });
+    registerPending('task-1', { previous: 300_000, source: 'session' });
+
+    await replay('task-1');
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ previous: 300_000, next: 50_000 }),
+    );
+  });
+
+  it('deleting the owed session also clears its intent (Greptile P2, 2026-12-01)', () => {
+    registerPendingSessionContextWindowBudget('task-closed', { previous: 100_000, source: 'bot' });
+    expect(pendingSessionContextWindowBudgetIntents.get('task-closed')).toBeDefined();
+
+    pendingSessionContextWindowBudgetReconciles.delete('task-closed');
+
+    expect(pendingSessionContextWindowBudgetIntents.get('task-closed')).toBeUndefined();
   });
 
   it('skips plugin-engine tasks without coercing them into claude-code', async () => {

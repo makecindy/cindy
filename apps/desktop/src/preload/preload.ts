@@ -6592,6 +6592,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         modelChain: import('../shared/botModelChain').BotModelRoute[];
         isCustomized: boolean;
       }> => ipcRenderer.invoke('local-db:bots:model-chain-settings-set', body),
+      getContextWindowDefault: (): Promise<{ contextWindowBudget: number | null }> =>
+        ipcRenderer.invoke('local-db:bots:context-window-default-get'),
+      setContextWindowDefault: (body: {
+        contextWindowBudget: number | null;
+      }): Promise<{ contextWindowBudget: number | null }> =>
+        ipcRenderer.invoke('local-db:bots:context-window-default-set', body),
       ownsProject: (workingDir: string): Promise<boolean> =>
         ipcRenderer.invoke('local-db:bots:owns-project', workingDir),
       list: (body?: {

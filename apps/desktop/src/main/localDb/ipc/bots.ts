@@ -61,6 +61,10 @@ import {
   readEffectiveBotPrimaryRoute,
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
+import {
+  readBuddyContextWindowDefault,
+  writeBuddyContextWindowDefault,
+} from '../../maker-host/bot-context-window-default-store.js';
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
@@ -73,6 +77,8 @@ import {
 } from '../../maker-ipc/botProfileFolder.js';
 import { reconcileBotProfileFolderCore } from './botProfileFromFolderCore.js';
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
+import { applyBotContextWindowBudgetChange } from '../../maker-ipc/botContextWindowBudgetSignal.js';
+import { readSessionContextWindowBudget } from '../../maker-host/session-context-budget-store.js';
 import { createLogger } from '../../logger.js';
 import { ensureBotProjectAutomations, ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../maker-ipc/botProjectMode.js';
 import { nameBotProject, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.desktop.js';
@@ -421,6 +427,7 @@ async function readProfile(
   owner.assertCurrent();
   return readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
     isTurnRunning: isBotTurnRunning,
+    includeContextWindowBudget: true,
     readModelChain(config) {
       setBotProjectSkillsDir(owner.userDataDir, botId, readBotProjectMode(config));
       return readEffectiveBotModelChain(config);
@@ -876,6 +883,19 @@ const profileWriter = createBotProfileWriter({
   }),
   coordinateBotModelSelection,
   requestRuntimeRefresh: requestBotRuntimeEpochRefresh,
+  async onContextWindowBudgetChanged(id, change) {
+    try {
+      const links = await getDbClient().drizzle.select({ sessionId: botSessionLinks.sessionId })
+        .from(botSessionLinks)
+        .where(and(eq(botSessionLinks.botId, id), isNull(botSessionLinks.archivedAt)));
+      for (const link of links) {
+        if (readSessionContextWindowBudget(link.sessionId) !== null) continue;
+        await applyBotContextWindowBudgetChange(link.sessionId, change);
+      }
+    } catch (error) {
+      log.warn('buddy context window budget notify failed', { botId: id, error: String(error) });
+    }
+  },
   onChanged: (botId, change) => broadcastBotProfileChanged({ botId, change }),
   warn: (message, fields) => log.warn(message, fields),
 });
@@ -951,6 +971,19 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const state = await writeBotModelChainSettings(body.modelChain);
     return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
+  });
+
+  ipcMain.handle('local-db:bots:context-window-default-get', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return { contextWindowBudget: readBuddyContextWindowDefault() };
+  });
+
+  ipcMain.handle('local-db:bots:context-window-default-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const contextWindowBudget = await writeBuddyContextWindowDefault(body.contextWindowBudget);
+    return { contextWindowBudget };
   });
 
   ipcMain.handle('local-db:bots:model-chain-settings-reset', async (event) => {

@@ -160,6 +160,7 @@ export const BOT_SETTINGS_CAPABILITY_FIELDS = [
   'effort',
   'fastMode',
   'harness',
+  'contextWindowBudget',
   'modelChain',
   'modelChainOverride',
   'skillMode',

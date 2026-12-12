@@ -13741,7 +13741,12 @@
       "followsDefault": "用默认模型",
       "ownModel": "单独设置的模型",
       "managedInSettings": "伙伴的模型在「模型供应商 → 智能路由」里统一设置。",
-      "openSettings": "去设置"
+      "openSettings": "去设置",
+      "contextWindow": {
+        "title": "上下文上限",
+        "followDefault": "跟随模型默认",
+        "hint": "这个伙伴的所有任务默认都用这个窗口；单个任务里可以单独调整。"
+      }
     },
     "modelChain": {
       "routeLabel": "模型候选 {{index}}"
@@ -27510,7 +27515,17 @@
       "devicePageHint": "从那台电脑能用的模型和智能路由里选，保存在那台电脑上。",
       "deviceDefaultReadOnly": "那台电脑更新到新版本后，才能在这里改它的默认模型。",
       "deviceUnavailable": "现在读不到那台电脑的伙伴设置。确认它在线后再打开。",
-      "deviceLoading": "正在读取那台电脑的设置…"
+      "deviceLoading": "正在读取那台电脑的设置…",
+      "contextWindow": {
+        "title": "上下文上限",
+        "description": "伙伴默认都用这个窗口，单独设置过的伙伴按自己的；单个任务里仍可单独调整。",
+        "defaultLabel": "默认上下文上限",
+        "defaultHint": "伙伴默认都用它，新建的和从别的电脑接过来的伙伴也用它；单个任务里仍可单独调整。",
+        "ownTitle": "单独设置的伙伴",
+        "ownTitleWithRest_other": "单独设置的伙伴 · 其余 {{count}} 位用默认",
+        "addOwn": "为一位伙伴单独设置",
+        "allFollow": "现在所有伙伴都用默认上下文上限。"
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",

@@ -1,5 +1,19 @@
 import { normalizeBotToolCapabilities, reconcileBotCapabilityList } from '../../../shared/botCapabilitySelection.js';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
+
+function readBudget(capabilities: Record<string, unknown>): number | null {
+  return normalizeContextWindowBudget(capabilities.contextWindowBudget);
+}
+
+export function botContextWindowBudgetChanged(input: {
+  previousCapabilities: Record<string, unknown>;
+  nextCapabilities: Record<string, unknown>;
+}): { previous: number | null; next: number | null } | null {
+  const previous = readBudget(input.previousCapabilities);
+  const next = readBudget(input.nextCapabilities);
+  return previous === next ? null : { previous, next };
+}
 
 export function botProfileContentChanged(input: {
   previousCapabilities: Record<string, unknown>;

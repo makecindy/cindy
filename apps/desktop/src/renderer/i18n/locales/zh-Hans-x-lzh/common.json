@@ -13741,7 +13741,12 @@
       "followsDefault": "用默认模型",
       "ownModel": "单设之模型",
       "managedInSettings": "同伴之模型统设于「模型供方 → 智能路由」。",
-      "openSettings": "往设"
+      "openSettings": "往设",
+      "contextWindow": {
+        "title": "上下文上限",
+        "followDefault": "从模型常例",
+        "hint": "此同伴诸差事皆常例用此窗口；单一差事中可另调之。"
+      }
     },
     "modelChain": {
       "routeLabel": "模型候选 {{index}}"
@@ -27515,7 +27520,17 @@
       "devicePageHint": "于彼机可用之模型与智能路由中择之，存于彼机。",
       "deviceDefaultReadOnly": "彼机更新后，方可于此改其默认模型。",
       "deviceUnavailable": "今不能读彼机同伴之设。确其在线后再开。",
-      "deviceLoading": "方读彼机之设…"
+      "deviceLoading": "方读彼机之设…",
+      "contextWindow": {
+        "title": "上下文上限",
+        "description": "同伴皆以此窗为常，单设者从其己；单务之中仍可别调。",
+        "defaultLabel": "默认上下文上限",
+        "defaultHint": "同伴皆以此为常，新立与自他机接来者亦从之；单务之中仍可别调。",
+        "ownTitle": "单设之同伴",
+        "ownTitleWithRest_other": "单设之同伴 · 余 {{count}} 位用默认",
+        "addOwn": "为一同伴单设",
+        "allFollow": "今同伴皆从默认上限。"
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",

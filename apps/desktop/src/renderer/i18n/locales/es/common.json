@@ -13928,7 +13928,12 @@
       "followsDefault": "Usa el modelo predeterminado",
       "ownModel": "Modelo propio",
       "managedInSettings": "Los modelos de los amigos se configuran en Proveedores → Enrutamiento inteligente.",
-      "openSettings": "Abrir ajustes"
+      "openSettings": "Abrir ajustes",
+      "contextWindow": {
+        "title": "Límite de contexto",
+        "followDefault": "Seguir el valor predeterminado del modelo",
+        "hint": "Todas las tareas de este amigo usan esta ventana de forma predeterminada; puedes ajustar una tarea en concreto."
+      }
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"
@@ -28003,7 +28008,19 @@
       "devicePageHint": "Elige entre los modelos y enrutamientos inteligentes que puede usar esa computadora. Se guarda allí.",
       "deviceDefaultReadOnly": "Actualiza esa computadora para cambiar aquí su modelo predeterminado.",
       "deviceUnavailable": "Ahora no se pueden leer los ajustes de amigos de esa computadora. Comprueba que esté en línea y vuelve a abrirlo.",
-      "deviceLoading": "Leyendo los ajustes de esa computadora…"
+      "deviceLoading": "Leyendo los ajustes de esa computadora…",
+      "contextWindow": {
+        "title": "Límite de ventana de contexto",
+        "description": "Todos los amigos usan esta ventana de forma predeterminada; los que tienen su propio ajuste conservan el suyo. Una tarea concreta aún puede ajustarla.",
+        "defaultLabel": "Ventana de contexto predeterminada",
+        "defaultHint": "Todos los amigos la usan de forma predeterminada, incluidos los nuevos y los recibidos de otro ordenador. Una tarea concreta aún puede ajustarla.",
+        "ownTitle": "Amigos con su propia ventana",
+        "ownTitleWithRest_many": "Amigos con su propia ventana · {{count}} más usan la predeterminada",
+        "ownTitleWithRest_one": "Amigos con su propia ventana · {{count}} más usa la predeterminada",
+        "ownTitleWithRest_other": "Amigos con su propia ventana · {{count}} más usan la predeterminada",
+        "addOwn": "Dar a un amigo su propia ventana",
+        "allFollow": "Todos los amigos usan la ventana de contexto predeterminada."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",

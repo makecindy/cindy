@@ -13928,7 +13928,12 @@
       "followsDefault": "Usa o modelo predefinido",
       "ownModel": "Modelo próprio",
       "managedInSettings": "Os modelos dos amigos são definidos em Fornecedores → Roteamento inteligente.",
-      "openSettings": "Abrir definições"
+      "openSettings": "Abrir definições",
+      "contextWindow": {
+        "title": "Limite de contexto",
+        "followDefault": "Seguir a predefinição do modelo",
+        "hint": "Todas as tarefas deste amigo usam esta janela de contexto por predefinição; pode ajustar uma tarefa em separado."
+      }
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"
@@ -28003,7 +28008,19 @@
       "devicePageHint": "Escolha entre os modelos e roteamentos inteligentes que esse computador pode usar. Guardado nele.",
       "deviceDefaultReadOnly": "Atualize esse computador para alterar aqui o modelo predefinido dele.",
       "deviceUnavailable": "Não é possível ler agora as definições de amigos desse computador. Verifique se está online e abra de novo.",
-      "deviceLoading": "A ler as definições desse computador…"
+      "deviceLoading": "A ler as definições desse computador…",
+      "contextWindow": {
+        "title": "Limite da janela de contexto",
+        "description": "Todos os amigos usam esta janela por predefinição; quem tem ajuste próprio mantém o seu. Uma tarefa específica ainda pode ajustá-la.",
+        "defaultLabel": "Janela de contexto predefinida",
+        "defaultHint": "Todos os amigos a usam por predefinição, incluindo novos e os recebidos de outro computador. Uma tarefa específica ainda pode ajustá-la.",
+        "ownTitle": "Amigos com janela própria",
+        "ownTitleWithRest_many": "Amigos com janela própria · {{count}} outros usam a predefinida",
+        "ownTitleWithRest_one": "Amigos com janela própria · {{count}} outro usa a predefinida",
+        "ownTitleWithRest_other": "Amigos com janela própria · {{count}} outros usam a predefinida",
+        "addOwn": "Dar a um amigo uma janela própria",
+        "allFollow": "Todos os amigos usam a janela de contexto predefinida."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",

@@ -13741,7 +13741,12 @@
       "followsDefault": "用預設模型",
       "ownModel": "單獨設定的模型",
       "managedInSettings": "夥伴的模型在「模型供應商 → 智慧路由」裡統一設定。",
-      "openSettings": "前往設定"
+      "openSettings": "前往設定",
+      "contextWindow": {
+        "title": "上下文上限",
+        "followDefault": "跟隨模型預設",
+        "hint": "這位夥伴的所有任務預設都用這個視窗；單一任務裡可以另外調整。"
+      }
     },
     "modelChain": {
       "routeLabel": "模型候選 {{index}}"
@@ -27510,7 +27515,17 @@
       "devicePageHint": "從那台電腦能用的模型和智慧路由裡選，儲存在那台電腦上。",
       "deviceDefaultReadOnly": "那台電腦更新到新版本後，才能在這裡改它的預設模型。",
       "deviceUnavailable": "現在讀不到那台電腦的夥伴設定。確認它在線上後再開啟。",
-      "deviceLoading": "正在讀取那台電腦的設定…"
+      "deviceLoading": "正在讀取那台電腦的設定…",
+      "contextWindow": {
+        "title": "上下文上限",
+        "description": "夥伴預設都用這個視窗，單獨設定過的夥伴依自己的；單一任務裡仍可個別調整。",
+        "defaultLabel": "預設上下文上限",
+        "defaultHint": "夥伴預設都用它，新建的和從別的電腦接過來的夥伴也用它；單一任務裡仍可個別調整。",
+        "ownTitle": "單獨設定的夥伴",
+        "ownTitleWithRest_other": "單獨設定的夥伴 · 其餘 {{count}} 位用預設",
+        "addOwn": "為一位夥伴單獨設定",
+        "allFollow": "現在所有夥伴都用預設上下文上限。"
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",

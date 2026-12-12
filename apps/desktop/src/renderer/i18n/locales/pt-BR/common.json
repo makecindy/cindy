@@ -13928,7 +13928,12 @@
       "followsDefault": "Usa o modelo padrão",
       "ownModel": "Modelo próprio",
       "managedInSettings": "Os modelos dos amigos são definidos em Provedores → Roteamento inteligente.",
-      "openSettings": "Abrir configurações"
+      "openSettings": "Abrir configurações",
+      "contextWindow": {
+        "title": "Limite de contexto",
+        "followDefault": "Seguir o padrão do modelo",
+        "hint": "Todas as tarefas deste amigo usam esta janela de contexto por padrão; você pode ajustar uma tarefa específica."
+      }
     },
     "modelChain": {
       "routeLabel": "Modelo candidato {{index}}"
@@ -28004,7 +28009,19 @@
       "devicePageHint": "Escolha entre os modelos e roteamentos inteligentes que esse computador pode usar. Salvo nele.",
       "deviceDefaultReadOnly": "Atualize esse computador para mudar aqui o modelo padrão dele.",
       "deviceUnavailable": "Não é possível ler agora as configurações de amigos desse computador. Verifique se ele está online e abra de novo.",
-      "deviceLoading": "Lendo as configurações desse computador…"
+      "deviceLoading": "Lendo as configurações desse computador…",
+      "contextWindow": {
+        "title": "Limite da janela de contexto",
+        "description": "Todos os amigos usam esta janela por padrão; quem tem ajuste próprio mantém o seu. Uma tarefa específica ainda pode ajustá-la.",
+        "defaultLabel": "Janela de contexto padrão",
+        "defaultHint": "Todos os amigos a usam por padrão, incluindo novos e os recebidos de outro computador. Uma tarefa específica ainda pode ajustá-la.",
+        "ownTitle": "Amigos com janela própria",
+        "ownTitleWithRest_many": "Amigos com janela própria · {{count}} outros usam o padrão",
+        "ownTitleWithRest_one": "Amigos com janela própria · {{count}} outro usa o padrão",
+        "ownTitleWithRest_other": "Amigos com janela própria · {{count}} outros usam o padrão",
+        "addOwn": "Dar a um amigo uma janela própria",
+        "allFollow": "Todos os amigos usam a janela de contexto padrão."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",

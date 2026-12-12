@@ -754,6 +754,14 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('reads the stored buddy context window budget back into the settings profile', async () => {
+    expect((await invoke('local-db:bots:get', 'bot-1')).capabilities.contextWindowBudget).toBeNull();
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { contextWindowBudget: 262_144 } });
+    expect((await invoke('local-db:bots:get', 'bot-1')).capabilities.contextWindowBudget).toBe(262_144);
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { contextWindowBudget: 0 } });
+    expect((await invoke('local-db:bots:get', 'bot-1')).capabilities.contextWindowBudget).toBeNull();
+  });
+
   it('reads the stored 代输入 and follow-by-scheduler choices back into the settings profile', async () => {
     expect((await invoke('local-db:bots:get', 'bot-1')).capabilities).not.toHaveProperty('inputHandoff');
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { inputHandoff: false, allowSchedulerFollow: true } });

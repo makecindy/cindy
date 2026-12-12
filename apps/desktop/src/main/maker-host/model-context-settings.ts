@@ -4,6 +4,7 @@ import { createModelContextProviderResolver } from './modelContextProvider.js';
 import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
 
 import { desktopMakerLogger } from './logger-adapter.js';
+import { readBotContextWindowBudget } from './bot-context-budget.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
 import { createSessionContextBudget, type SessionContextBudgetOpts } from './sessionContextBudgetCore.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
@@ -24,11 +25,16 @@ const desktopContextBudget = createSessionContextBudget({
   resolveContextProviderId: (catalog, agent, providerId, modelId) =>
     resolveDesktopModelContextProviderId(catalog, agent, providerId, modelId),
   readSessionContextWindowBudget: (sessionId) => readSessionContextWindowBudget(sessionId),
+  readBotContextWindowBudget: (sessionId) => readBotContextWindowBudget(sessionId),
   logger: { warn: (message, fields) => desktopMakerLogger.warn(message, fields) },
 });
 
 export async function readStoredSessionContextWindowBudget(sessionId: string): Promise<number | null> {
   return desktopContextBudget.readStoredSessionContextWindowBudget(sessionId);
+}
+
+export async function readEffectiveStoredContextWindowBudget(sessionId: string): Promise<number | null> {
+  return desktopContextBudget.readEffectiveStoredContextWindowBudget(sessionId);
 }
 
 export async function applySessionContextWindowBudgetToCreateOpts(
@@ -65,7 +71,8 @@ export async function resolveDesktopHandoffWindow(
   if (!model || remoteHostId || agentKind === 'acp') return null;
   if (!agentDeviceId) {
     return desktopContextBudget.resolveConfiguredContextWindow(
-      getActiveCatalog(), agentKind, providerId, model, workingBudget ?? readSessionContextWindowBudget(sessionId), 'required',
+      getActiveCatalog(), agentKind, providerId, model,
+      workingBudget ?? await readEffectiveStoredContextWindowBudget(sessionId), 'required',
     );
   }
   try {

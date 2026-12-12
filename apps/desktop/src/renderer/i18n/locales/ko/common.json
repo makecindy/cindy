@@ -13741,7 +13741,12 @@
       "followsDefault": "기본 모델 사용",
       "ownModel": "별도 모델",
       "managedInSettings": "동반자 모델은 「제공자 → 스마트 라우팅」에서 한곳에 설정합니다.",
-      "openSettings": "설정 열기"
+      "openSettings": "설정 열기",
+      "contextWindow": {
+        "title": "컨텍스트 상한",
+        "followDefault": "모델 기본값 따르기",
+        "hint": "이 동반자의 작업은 기본적으로 이 컨텍스트 창을 사용합니다. 개별 작업에서는 따로 조정할 수 있습니다."
+      }
     },
     "modelChain": {
       "routeLabel": "모델 후보 {{index}}"
@@ -27515,7 +27520,17 @@
       "devicePageHint": "그 컴퓨터에서 쓸 수 있는 모델과 스마트 라우팅 중에서 선택하며, 그 컴퓨터에 저장됩니다.",
       "deviceDefaultReadOnly": "그 컴퓨터를 업데이트하면 여기서 기본 모델을 바꿀 수 있습니다.",
       "deviceUnavailable": "지금은 그 컴퓨터의 동반자 설정을 읽을 수 없습니다. 온라인인지 확인한 뒤 다시 여세요.",
-      "deviceLoading": "그 컴퓨터의 설정을 읽는 중…"
+      "deviceLoading": "그 컴퓨터의 설정을 읽는 중…",
+      "contextWindow": {
+        "title": "컨텍스트 상한",
+        "description": "모든 동반자가 기본으로 이 창을 사용하며, 따로 설정한 동반자는 자신의 값을 씁니다. 개별 작업에서는 따로 조정할 수 있습니다.",
+        "defaultLabel": "기본 컨텍스트 상한",
+        "defaultHint": "새 동반자와 다른 컴퓨터에서 넘어온 동반자도 포함해 모든 동반자가 기본으로 이 값을 씁니다. 개별 작업에서는 따로 조정할 수 있습니다.",
+        "ownTitle": "따로 설정한 동반자",
+        "ownTitleWithRest_other": "따로 설정한 동반자 · 나머지 {{count}}명은 기본값 사용",
+        "addOwn": "동반자에게 별도 창 설정",
+        "allFollow": "모든 동반자가 기본 컨텍스트 상한을 사용합니다."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",

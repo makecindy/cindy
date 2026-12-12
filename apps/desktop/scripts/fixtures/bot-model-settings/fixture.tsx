@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { mountPage, subscription, ctx } from '../../ui-page/harness';
 import { BotModelChainEditor } from '../../../src/renderer/features/bots/BotModelChainEditor';
+import { BotContextWindowBudgetSetting } from '../../../src/renderer/features/bots/BotContextWindowBudgetSetting';
 import type { BotModelRoute } from '../../../src/shared/botModelChain';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -29,11 +30,13 @@ function Fixture() {
   const [routes, setRoutes] = useState<BotModelRoute[]>([primary,
     ...(ctx.case === 'stored-backups' ? Array.from({ length: 4 }, (_, i) => ({ ...unknown,
       model: `vendor/very-long-unbroken-model-identifier-${i}-abcdefghijklmnopqrstuvwxyz` })) : [])]);
+  const [budget, setBudget] = useState<number | null>(null);
   return <main className="min-h-screen bg-[var(--surface)] p-4 text-[var(--text-primary)]">
     <div className="mx-auto w-full max-w-[448px]" data-model-settings-fixture>
       <BotModelChainEditor value={routes} onChange={setRoutes} label={t('bots.model.primary')}
         layout={ctx.case === 'global-settings' ? 'settings' : 'inline'}
         settingsRows={{ primaryLabel: t('bots.model.primary'), primaryHint: t('modelGroups.buddies.defaultHint') }} />
+      <BotContextWindowBudgetSetting route={routes[0] ?? null} value={budget} onChange={setBudget} />
     </div>
   </main>;
 }
