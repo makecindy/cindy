@@ -146,6 +146,7 @@ export async function handleSshDeviceHostsRequest(
   controller: Pick<SshAccessController, 'readState' | 'restoreHost'> | null,
   raw: unknown,
   check?: () => void,
+  scopeCheck?: () => void,
 ): Promise<SshDeviceHostView[]> {
   check?.();
   const parsed = deviceHostsRequestSchema.safeParse(raw);
@@ -153,7 +154,9 @@ export async function handleSshDeviceHostsRequest(
   if (!controller) return [];
   const request: SshDeviceHostsRequest = parsed.data;
   try {
-    const result = request.operation === 'read' ? await controller.readState() : await controller.restoreHost(request.deviceId, check);
+    const result = request.operation === 'read'
+      ? await controller.readState()
+      : await controller.restoreHost(request.deviceId, check, scopeCheck);
     check?.();
     return result;
   } catch {

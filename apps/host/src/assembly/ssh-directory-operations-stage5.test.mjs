@@ -236,6 +236,65 @@ test('restore on the original controller cannot alter either account after a swi
   } finally { controller.deactivate(); }
 });
 
+test('committed Host restore settles cached state and schedules refresh when the calling document closes, unless admission revokes', async t => {
+  for (const mode of ['document-closed', 'admission-revoked']) {
+    const f = await fixture(t);
+    const file = path.join(f.ssh, 'first.json');
+    const initial = JSON.stringify({ version: 1, keyDeviceId: null,
+      targets: { desktop: { ...emptySshDeviceTarget(1), userDeleted: true } } });
+    await writeFile(file, initial);
+    let refreshProbes = 0;
+    let changes = 0;
+    const controller = createSshAccessController({
+      ownerScope: () => 'first', recordPath: () => file, keyDir: () => null,
+      selfDeviceId: () => 'self-device',
+      peer: () => ({ desktop: true, name: 'Desktop' }),
+      controlDisabled: () => { refreshProbes++; return true; },
+      invoke: async () => { throw Error('unexpected invoke'); },
+      tunnels: { ensure: async () => 0, port: () => null, retain() {} },
+      onChanged: () => { changes++; },
+      log: { warn() {}, info() {} },
+    });
+    f.ports.accessController = () => controller;
+    controller.activate();
+    const abort = new AbortController();
+    let docAlive = true;
+    const api = f.capture({ source: 'local', current: () => docAlive }, abort.signal);
+    const rename = fs.rename.bind(fs);
+    let triggered = false;
+    const mock = t.mock.method(fs, 'rename', async (src, dest) => {
+      await rename(src, dest);
+      if (!triggered && sameFile(dest, file)) {
+        triggered = true;
+        if (mode === 'document-closed') {
+          docAlive = false;
+          abort.abort();
+        } else {
+          f.state.current = false;
+        }
+      }
+    });
+    try {
+      const [before] = await f.api.deviceHosts({ operation: 'read' });
+      assert.equal(before.state, 'user-deleted');
+      await assert.rejects(api.deviceHosts({ operation: 'restore', deviceId: 'desktop' }));
+      assert.equal(triggered, true);
+      await controller.idle();
+      if (mode === 'document-closed') {
+        const [after] = await f.api.deviceHosts({ operation: 'read' });
+        assert.notEqual(after.state, 'user-deleted');
+        assert.ok(changes >= 1);
+        assert.equal(refreshProbes, 1);
+      } else {
+        assert.equal(refreshProbes, 0);
+      }
+    } finally {
+      mock.mock.restore();
+      controller.deactivate();
+    }
+  }
+});
+
 test('committed Host update and remove finish disconnect and preference cleanup even if the caller closes mid-flight', async t => {
   for (const operation of ['update', 'remove']) {
     const f = await fixture(t);

@@ -184,11 +184,11 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
       deviceHosts(raw: unknown) {
         check();
         const controller = ports.accessController();
-        const current = () => {
-          check();
+        const scope = () => {
+          admitted(); owner();
           if (!controller || ports.accessController() !== controller) throwIpcError('PRECONDITION_FAILED', 'SSH controller is unavailable');
         };
-        return handleSshDeviceHostsRequest(controller, raw, current);
+        return handleSshDeviceHostsRequest(controller, raw, () => { check(); scope(); }, scope);
       },
       draftGit(raw: unknown) {
         return readDocumentSshDraft(document, raw, (id, path) => { check(); return ports.authorizedDirectory(document, id, path); },
