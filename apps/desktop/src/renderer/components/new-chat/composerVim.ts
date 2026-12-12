@@ -1,6 +1,6 @@
 import { Extension, type Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
@@ -33,9 +33,16 @@ interface ComposerVimMeta {
   next?: Partial<ComposerVimPluginState>;
 }
 
+interface LinewiseListContent {
+  items: ProseMirrorNode[];
+  listType: string;
+  listAttrs: Record<string, unknown>;
+}
+
 interface YankBuffer {
   text: string;
   nodes: ProseMirrorNode[];
+  list: LinewiseListContent | null;
   linewise: boolean;
 }
 
@@ -57,18 +64,23 @@ const DEFAULT_PLUGIN_STATE: ComposerVimPluginState = {
 
 export const composerVimPluginKey = new PluginKey<ComposerVimPluginState>('composerVim');
 
-let sharedYankBuffer: YankBuffer = { text: '', nodes: [], linewise: false };
+let sharedYankBuffer: YankBuffer = { text: '', nodes: [], list: null, linewise: false };
 
 export function _resetComposerVimYankBufferForTests(): void {
-  sharedYankBuffer = { text: '', nodes: [], linewise: false };
+  sharedYankBuffer = { text: '', nodes: [], list: null, linewise: false };
 }
 
 export function getComposerVimYankBuffer(): { text: string; linewise: boolean } {
   return { text: sharedYankBuffer.text, linewise: sharedYankBuffer.linewise };
 }
 
-function writeYankBuffer(text: string, nodes: ProseMirrorNode[], linewise: boolean): void {
-  sharedYankBuffer = { text, nodes, linewise };
+function writeYankBuffer(
+  text: string,
+  nodes: ProseMirrorNode[],
+  linewise: boolean,
+  list: LinewiseListContent | null = null,
+): void {
+  sharedYankBuffer = { text, nodes, list, linewise };
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && text.length > 0) {
       void navigator.clipboard.writeText(text).catch(() => {});
@@ -668,6 +680,65 @@ function buildTextFragmentNodes(state: EditorState, text: string): ProseMirrorNo
   return nodes;
 }
 
+function resolveLinewiseList(
+  doc: ProseMirrorNode,
+  lines: LogicalLine[],
+  firstIdx: number,
+  lastIdx: number,
+): LinewiseListContent | null {
+  let depth = -1;
+  let listStart = -1;
+  let sourceIndex = 0;
+  let from = 0;
+  let to = 0;
+  let list: ProseMirrorNode | null = null;
+
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const line = lines[i];
+    if (line.start !== line.blockContentStart || line.end !== line.blockContentEnd) return null;
+    const $block = doc.resolve(line.blockPos);
+    if ($block.parent.type.name !== 'listItem' || $block.parent.childCount !== 1) return null;
+    if (depth === -1) {
+      depth = $block.depth;
+      listStart = $block.start(depth - 1);
+      list = $block.node(depth - 1);
+      sourceIndex = $block.index(depth - 1);
+      from = $block.before(depth);
+    } else if ($block.depth !== depth || $block.start(depth - 1) !== listStart) {
+      return null;
+    }
+    to = $block.after(depth);
+  }
+
+  if (!list) return null;
+  const items: ProseMirrorNode[] = [];
+  doc.slice(from, to).content.forEach((item) => items.push(item));
+  return {
+    items,
+    listType: list.type.name,
+    listAttrs:
+      list.type.name === 'orderedList'
+        ? { ...list.attrs, start: Number(list.attrs.start) + sourceIndex }
+        : list.attrs,
+  };
+}
+
+function cloneNodeForSchema(node: ProseMirrorNode, schema: Schema): ProseMirrorNode | null {
+  if (node.type.schema === schema) return node;
+  try {
+    const clone = schema.nodeFromJSON(node.toJSON());
+    clone.check();
+    return clone;
+  } catch {
+    return null;
+  }
+}
+
+function cloneNodesForSchema(nodes: ProseMirrorNode[], schema: Schema): ProseMirrorNode[] | null {
+  const clones = nodes.map((node) => cloneNodeForSchema(node, schema));
+  return clones.every((node): node is ProseMirrorNode => node !== null) ? clones : null;
+}
+
 function applyLinewiseOperator(
   view: EditorView,
   operator: ComposerVimOperator,
@@ -684,7 +755,8 @@ function applyLinewiseOperator(
 
   const yanked = extractTextForRange(state.doc, firstLine.start, lastLine.end);
   const yankedNodes = extractInlineNodesForRange(state.doc, firstLine.start, lastLine.end);
-  writeYankBuffer(yanked, yankedNodes, true);
+  const list = resolveLinewiseList(state.doc, lines, firstIdx, lastIdx);
+  writeYankBuffer(yanked, yankedNodes, true, list);
 
   if (operator === 'y') {
     const nextMeta: ComposerVimMeta = {
@@ -1196,17 +1268,89 @@ function normalizeCursorInPlace(view: EditorView): void {
   }
 }
 
-function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void {
-  const { text, nodes, linewise } = sharedYankBuffer;
+function firstTextblockPos(doc: ProseMirrorNode, nodePos: number): number {
+  let pos = nodePos;
+  let node = doc.nodeAt(pos);
+  while (node && !node.isTextblock && node.firstChild) {
+    pos += 1;
+    node = node.firstChild;
+  }
+  return node?.isTextblock ? pos + 1 : pos;
+}
+
+interface ListPasteTarget {
+  insertPos: number;
+  content: ProseMirrorNode[];
+}
+
+function resolveListPasteTarget(
+  state: EditorState,
+  list: LinewiseListContent,
+  where: 'before' | 'after',
+  line: LogicalLine,
+): ListPasteTarget | null {
+  const items = cloneNodesForSchema(list.items, state.schema);
+  if (!items) return null;
+
+  const $head = state.doc.resolve(state.selection.head);
+  for (let depth = $head.depth; depth > 0; depth -= 1) {
+    if ($head.node(depth).type.name !== 'listItem') continue;
+    return {
+      insertPos: where === 'after' ? $head.after(depth) : $head.before(depth),
+      content: items,
+    };
+  }
+
+  const listType = state.schema.nodes[list.listType];
+  if (!listType) return null;
+  try {
+    return {
+      insertPos: where === 'after' ? line.blockEndPos : line.blockPos,
+      content: [listType.createChecked(list.listAttrs, items)],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function pasteLinewiseList(
+  view: EditorView,
+  list: LinewiseListContent,
+  where: 'before' | 'after',
+  line: LogicalLine,
+): boolean {
   const { state } = view;
-  const preservedNodes =
-    nodes.length > 0 && nodes.every((node) => node.type.schema === state.schema) ? nodes : null;
-  if (!preservedNodes && text.length === 0 && !linewise) return;
+  const target = resolveListPasteTarget(state, list, where, line);
+  if (!target) return false;
+
+  const tr = closeHistory(state.tr).insert(target.insertPos, target.content);
+  const landingPos = clampCursorAfterEdit(
+    tr.doc,
+    firstTextblockPos(tr.doc, target.insertPos),
+    'normal',
+  );
+  tr.setSelection(TextSelection.create(tr.doc, landingPos));
+  tr.setMeta(composerVimPluginKey, {
+    type: 'set-state',
+    next: CLEARED_PENDING,
+  } satisfies ComposerVimMeta);
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void {
+  const { text, nodes, list, linewise } = sharedYankBuffer;
+  const { state } = view;
 
   const lines = extractLogicalLines(state.doc);
   if (lines.length === 0) return;
   const { lineIndex, unitIndex: rawUnitIdx } = locateCursor(lines, state.selection.head);
   const line = lines[lineIndex];
+
+  if (linewise && list && pasteLinewiseList(view, list, where, line)) return;
+
+  const preservedNodes = nodes.length > 0 ? cloneNodesForSchema(nodes, state.schema) : null;
+  if (!preservedNodes && text.length === 0 && !linewise) return;
   const unitIdx = clampNormalUnitIndex(line, rawUnitIdx);
   const contentNodes = preservedNodes ?? buildTextFragmentNodes(state, text);
 
