@@ -1503,11 +1503,12 @@ interface ElectronAPI {
     bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
-    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
     applySwitchOffer: (request: {
       sessionId: string;
       offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
       providerGroupExhausted?: boolean;
+      excludeCurrentModel?: boolean;
     }) => Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult>;
   },
 
@@ -1528,6 +1529,7 @@ interface ElectronAPI {
         ghostId: string;
         ghostName: string;
         hosts: string[];
+        purpose?: 'debug';
       }) => void,
     ) => () => void;
     resolveForgeOidcInstallConfirm: (
@@ -6594,7 +6596,6 @@ interface ElectronAPI {
       options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
     ) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     listCindyCopies: () => Promise<import('../shared/companionCloud').CompanionCindyCopy[]>;
-    mergeCindy: (keepBotId: string, fromBotIds: string[]) => Promise<import('../shared/companionCloud').CompanionMergeResult>;
     getCompanionAttachment: (botId: string, mediaId: string) => Promise<import('../shared/botGroupChat').BotGroupAttachment>;
     dismissCompanionArrivalNotices: (botId: string) => Promise<void>;
     resolveCompanionAvatar: (request: { avatar: string; deviceId?: string | null; fetch?: boolean }) => Promise<string | null>;
