@@ -60,7 +60,7 @@ export function broadcastBotRemoteResourceChanged(botId: string, options: { loca
   }
 }
 
-const scheduledSessionLookups = new Set<string>();
+const scheduledSessionLookups = new Map<string, ((botId: string) => void) | undefined>();
 
 function isOwnerScopeCurrent(ownerScope: string): boolean {
   try {
@@ -73,6 +73,7 @@ function isOwnerScopeCurrent(ownerScope: string): boolean {
 export function scheduleBotRemoteResourceChangedForSession(
   sessionId: string,
   ownerScopeAtMutation?: string,
+  notifyCanonicalProfile?: (botId: string) => void,
 ): void {
   let ownerScope: string;
   try {
@@ -81,9 +82,13 @@ export function scheduleBotRemoteResourceChangedForSession(
     return;
   }
   const key = `${ownerScope}\u0000${sessionId}`;
-  if (scheduledSessionLookups.has(key)) return;
-  scheduledSessionLookups.add(key);
+  if (scheduledSessionLookups.has(key)) {
+    if (notifyCanonicalProfile) scheduledSessionLookups.set(key, notifyCanonicalProfile);
+    return;
+  }
+  scheduledSessionLookups.set(key, notifyCanonicalProfile);
   queueMicrotask(() => {
+    const notifyProfile = scheduledSessionLookups.get(key);
     scheduledSessionLookups.delete(key);
     if (!isOwnerScopeCurrent(ownerScope)) return;
     void getDbClient().drizzle
@@ -100,7 +105,10 @@ export function scheduleBotRemoteResourceChangedForSession(
         if (link.role === 'group') {
           const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
           if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
-        } else broadcastBotRemoteResourceChanged(link.botId);
+        } else {
+          broadcastBotRemoteResourceChanged(link.botId);
+          if (link.role === 'canonical') notifyProfile?.(link.botId);
+        }
       })
       .catch((error: unknown) => {
         log.warn('resolve teammate Session invalidation failed', {
