@@ -1,31 +1,39 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 
-const audio = vi.hoisted(() => ({ getMuted: vi.fn(), setMuted: vi.fn() }));
-vi.mock('loudness', () => ({ default: audio }));
+const audio = vi.hoisted(() => ({
+  getSystemOutputMuted: vi.fn(),
+  setSystemOutputMuted: vi.fn(),
+  muteSystemOutputAndReadPrevious: vi.fn(),
+}));
+vi.mock('../../windowsTaskbarNative.js', () => audio);
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 
 beforeEach(() => {
   vi.resetModules();
-  vi.doMock('loudness', () => ({ default: audio }));
+  vi.doMock('../../windowsTaskbarNative.js', () => audio);
   vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-  audio.getMuted.mockReset().mockResolvedValue(false);
-  audio.setMuted.mockReset().mockResolvedValue(undefined);
+  audio.getSystemOutputMuted.mockReset().mockResolvedValue(false);
+  audio.setSystemOutputMuted.mockReset().mockResolvedValue(undefined);
+  audio.muteSystemOutputAndReadPrevious.mockReset().mockResolvedValue(false);
 });
 afterEach(() => vi.restoreAllMocks());
 
 it('reserves output while the OS mute is pending, and releases only after restoration', async () => {
   const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
   let finish!: (value: boolean) => void;
-  audio.getMuted.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  audio.muteSystemOutputAndReadPrevious.mockImplementationOnce(
+    () => new Promise((resolve) => { finish = resolve; }),
+  );
   const guard = new SystemAudioMuteGuard();
   expect(guard.hasPendingOrActiveMute).toBe(false);
   const muting = guard.mute(1);
   expect(guard.hasPendingOrActiveMute).toBe(true);
-  await vi.waitFor(() => expect(audio.getMuted).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledOnce());
   finish(false); await muting;
   expect(guard.hasPendingOrActiveMute).toBe(true);
   await guard.restore(1);
   expect(guard.hasPendingOrActiveMute).toBe(false);
+  expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false]]);
 });
 
 it.each(['restore', 'restoreAll'] as const)(
@@ -34,16 +42,16 @@ it.each(['restore', 'restoreAll'] as const)(
     const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
     const guard = new SystemAudioMuteGuard();
     await guard.mute(1);
-    audio.setMuted.mockRejectedValueOnce(new Error('OS unavailable'));
+    audio.setSystemOutputMuted.mockRejectedValueOnce(new Error('OS unavailable'));
     await expect(method === 'restore' ? guard.restore(1) : guard.restoreAll()).rejects.toThrow(
       'OS unavailable',
     );
     await guard.mute(2);
     await guard.restore(1);
-    expect(audio.setMuted.mock.calls).toEqual([[true], [false], [true]]);
+    expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false], [true]]);
     await guard.restore(2);
-    expect(audio.getMuted).toHaveBeenCalledTimes(1);
-    expect(audio.setMuted.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledTimes(1);
+    expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false], [true], [false]]);
   },
 );
 
@@ -51,22 +59,32 @@ it('allows a failed last-owner restore to be retried without another mute', asyn
   const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
   const guard = new SystemAudioMuteGuard();
   await guard.mute(1);
-  audio.setMuted.mockRejectedValueOnce(new Error('OS unavailable'));
+  audio.setSystemOutputMuted.mockRejectedValueOnce(new Error('OS unavailable'));
   await expect(guard.restore(1)).rejects.toThrow();
   await guard.restore(1);
-  expect(audio.setMuted.mock.calls).toEqual([[true], [false], [false]]);
+  expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledTimes(1);
+  expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false], [false]]);
 });
 
-it('rejects mute when the Windows backend cannot load, including cached failures', async () => {
-  vi.doMock('loudness', () => {
-    throw new Error('module missing');
-  });
+it('preserves pre-existing system mute state across mute and restore', async () => {
+  audio.muteSystemOutputAndReadPrevious.mockResolvedValueOnce(true);
+  const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
+  const guard = new SystemAudioMuteGuard();
+  await guard.mute(1);
+  await guard.restore(1);
+  expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledTimes(1);
+  expect(audio.setSystemOutputMuted.mock.calls).toEqual([[true]]);
+});
+
+it('rejects mute when the Windows backend is unavailable without leaving active state', async () => {
+  audio.muteSystemOutputAndReadPrevious.mockRejectedValue(new Error('SYSTEM_AUDIO_UNAVAILABLE'));
   const { SystemAudioMuteGuard } = await import('../SystemAudioMuteGuard');
   const guard = new SystemAudioMuteGuard();
   await expect(guard.mute(1)).rejects.toThrow('SYSTEM_AUDIO_UNAVAILABLE');
   await expect(guard.mute(2)).rejects.toThrow('SYSTEM_AUDIO_UNAVAILABLE');
-  expect(audio.getMuted).not.toHaveBeenCalled();
-  expect(audio.setMuted).not.toHaveBeenCalled();
+  expect(guard.hasPendingOrActiveMute).toBe(false);
+  await guard.restore(1);
+  expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
 });
 
 it.each([true, false])(
@@ -82,9 +100,9 @@ it.each([true, false])(
     await guard.mute(owners[0]);
     await guard.restore(owners[0]);
     await guard.restore(owners[0]);
-    expect(audio.getMuted).toHaveBeenCalledTimes(1);
-    expect(audio.setMuted.mock.calls).toEqual([[true]]);
+    expect(audio.muteSystemOutputAndReadPrevious).toHaveBeenCalledTimes(1);
+    expect(audio.setSystemOutputMuted).not.toHaveBeenCalled();
     await guard.restore(owners[1]);
-    expect(audio.setMuted.mock.calls).toEqual([[true], [false]]);
+    expect(audio.setSystemOutputMuted.mock.calls).toEqual([[false]]);
   },
 );

@@ -96,8 +96,15 @@ vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
   getLocalAsrService: () => ({ supported: true, isReady: () => m.offlineReady, cancelDownload: m.cancelOfflineDownload, releaseEngine: m.releaseOfflineEngine }),
 }));
-vi.mock('loudness', () => ({ default: { getMuted: async () => m.muted,
-  setMuted: async (value: boolean) => { await m.setMuted(value); m.muted = value; } } }));
+vi.mock('../../windowsTaskbarNative.js', () => ({
+  getSystemOutputMuted: async () => m.muted,
+  setSystemOutputMuted: async (value: boolean) => { await m.setMuted(value); m.muted = value; },
+  muteSystemOutputAndReadPrevious: async () => {
+    const wasMuted = m.muted;
+    if (!wasMuted) { await m.setMuted(true); m.muted = true; }
+    return wasMuted;
+  },
+}));
 vi.mock('../SystemAudioMuteGuard.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../SystemAudioMuteGuard.js')>();
   const guard = new actual.SystemAudioMuteGuard();
