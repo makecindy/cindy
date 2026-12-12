@@ -7,7 +7,7 @@ on:
       target:
         description: Native platform to verify
         type: choice
-        options: [all, linux-x64, darwin-arm64, win32-x64]
+        options: [all, linux-x64, linux-arm64, darwin-arm64, win32-x64]
         default: all
   schedule:
     - cron: '41 3 * * *'
@@ -50,9 +50,9 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON((github.event_name == 'pull_request' || inputs.target == 'linux-x64') && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":45}]}' || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15","timeout":45}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025","timeout":60}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":45},{"target":"darwin-arm64","runner":"macos-15","timeout":45},{"target":"win32-x64","runner":"windows-2025","timeout":60}]}') }}
+      matrix: ${{ fromJSON((github.event_name == 'pull_request' || inputs.target == 'linux-x64') && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":45}]}' || (inputs.target == 'linux-arm64' && '{"include":[{"target":"linux-arm64","runner":"ubuntu-24.04-arm","timeout":45}]}') || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15","timeout":45}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025","timeout":60}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":45},{"target":"linux-arm64","runner":"ubuntu-24.04-arm","timeout":45},{"target":"darwin-arm64","runner":"macos-15","timeout":45},{"target":"win32-x64","runner":"windows-2025","timeout":60}]}') }}
     env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.target == 'linux-x64' && '1' || '' }}
+      ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ startsWith(matrix.target, 'linux-') && '1' || '' }}
       XDT_SKIP_AGENT_BIN_INSTALL: '1'
       HOST_TARGET: ${{ matrix.target }}
     steps:
@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.target == 'linux-x64' && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04"}]}' || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15"}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025"}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04"},{"target":"darwin-arm64","runner":"macos-15"},{"target":"win32-x64","runner":"windows-2025"}]}') }}
+      matrix: ${{ fromJSON(inputs.target == 'linux-x64' && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04"}]}' || (inputs.target == 'linux-arm64' && '{"include":[{"target":"linux-arm64","runner":"ubuntu-24.04-arm"}]}') || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15"}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025"}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04"},{"target":"linux-arm64","runner":"ubuntu-24.04-arm"},{"target":"darwin-arm64","runner":"macos-15"},{"target":"win32-x64","runner":"windows-2025"}]}') }}
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       XDT_SKIP_AGENT_BIN_INSTALL: '1'
