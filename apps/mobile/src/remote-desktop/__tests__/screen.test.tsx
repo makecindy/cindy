@@ -186,6 +186,7 @@ const fixture = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   openLink: vi.fn(),
   post: vi.fn(),
+  requestFocus: vi.fn(),
   reload: vi.fn(),
   message: null as null | ((e: unknown) => void),
   size: { width: 390, height: 844 },
@@ -202,6 +203,7 @@ const fixture = vi.hoisted(() => ({
   focused: true,
   status: "online",
   appState: null as null | ((state: string) => void),
+  windowFocus: new Map<string, () => void>(),
   crashed: null as null | (() => void),
   webViewProps: null as null | Record<string, unknown>,
   retryPermissions: null as null | (() => void),
@@ -245,9 +247,13 @@ vi.mock("react-native", async () => {
     },
     AppState: {
       currentState: "active",
-      addEventListener: (_event: string, listener: (state: string) => void) => {
-        fixture.appState = listener;
-        return { remove() {} };
+      addEventListener: (event: string, listener: (state: string) => void) => {
+        if (event === "change") {
+          fixture.appState = listener;
+          return { remove() {} };
+        }
+        fixture.windowFocus.set(event, () => listener(""));
+        return { remove: () => fixture.windowFocus.delete(event) };
       },
     },
     Keyboard: {
@@ -503,7 +509,7 @@ vi.mock("react-native-webview", () => ({
     fixture.crashed = p.onContentProcessDidTerminate;
     useImperativeHandle(ref, () => ({
       postMessage: fixture.post,
-      requestFocus() {},
+      requestFocus: fixture.requestFocus,
       reload: fixture.reload,
     }));
     return createElement("div", { "data-testid": p.testID });
@@ -579,6 +585,7 @@ beforeEach(async () => {
   fixture.exitProtection = undefined;
   fixture.views = {};
   fixture.keyboardListeners = {};
+  fixture.windowFocus.clear();
   fixture.webViewProps = null;
   vi.useFakeTimers();
   fixture.focused = true;
@@ -5178,6 +5185,30 @@ describe("remote desktop controls", () => {
         .filter((message) => message.type === "mouseButtons")
         .at(-1)?.topInset,
     ).toBe(64);
+  });
+  it("restores Android hardware input only when the desktop owns focus", async () => {
+    fixture.platform = "android";
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const hardwareEnabled = () => sent().findLast((m) => m.type === "focusHardware")?.enabled;
+    expect(hardwareEnabled()).toBe(true);
+    expect(fixture.requestFocus).toHaveBeenCalled();
+    expect(sent().findLast((m) => m.type === "keyboard")?.enabled).toBe(false);
+
+    act(() => fixture.windowFocus.get("blur")!());
+    expect(hardwareEnabled()).toBe(false);
+    act(() => fixture.windowFocus.get("focus")!());
+    expect(hardwareEnabled()).toBe(true);
+
+    act(() => button("operations").click());
+    fixture.requestFocus.mockClear();
+    act(() => fixture.windowFocus.get("blur")!());
+    act(() => fixture.windowFocus.get("focus")!());
+    expect(hardwareEnabled()).toBe(false);
+    expect(fixture.requestFocus).not.toHaveBeenCalled();
+    act(() => button("operations").click());
+    expect(hardwareEnabled()).toBe(true);
+    expect(fixture.requestFocus).toHaveBeenCalled();
   });
   it("opens the phone keyboard only for an editable tap and keeps a dismissed keyboard down", async () => {
     const original = fixture.invoke.getMockImplementation()!;
