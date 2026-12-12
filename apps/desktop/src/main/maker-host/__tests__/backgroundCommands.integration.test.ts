@@ -454,7 +454,7 @@ it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11
     () => expect(capture).toHaveBeenCalledTimes(BACKGROUND_COMMAND_MAX_CONCURRENT + 1),
     { timeout: 15_000 },
   );
-});
+}, 30_000);
 
 it('根进程退出后受管理的后代仍占名额，确认作用域释放后才归还', async () => {
   const capture = vi.fn();

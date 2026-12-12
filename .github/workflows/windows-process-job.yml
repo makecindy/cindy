@@ -126,6 +126,8 @@ jobs:
       - name: Run public lifecycle regressions with real Electron
         run: |
           if [ "$(uname -s)" = Linux ]; then
+            sudo chown root:root node_modules/electron/dist/chrome-sandbox
+            sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
             xvfb-run -a pnpm --filter desktop exec vitest run --project standard --maxWorkers=1 src/main/utils/__tests__/processObservation.test.ts src/main/scheduler-host/__tests__/ src/main/maker-host/__tests__/backgroundCommands
           else
             pnpm --filter desktop exec vitest run --project standard --maxWorkers=1 src/main/utils/__tests__/processObservation.test.ts src/main/scheduler-host/__tests__/ src/main/maker-host/__tests__/backgroundCommands

@@ -253,8 +253,9 @@ def main():
         sock.close()
         os.close(out)
 
-        pid, anchor, sock, out = generic_start(binary, ['/bin/true'], close_stdin=True)
-        assert line(sock).startswith('spawn ')
+        pid, anchor, sock, out = generic_start(binary, ['/bin/sh', '-c', 'exit 0'], close_stdin=True)
+        spawn_line = line(sock)
+        assert spawn_line.startswith('spawn '), spawn_line
         assert line(sock) == 'exit 0'
         assert os.WIFEXITED(wait_for(pid))
         sock.close()

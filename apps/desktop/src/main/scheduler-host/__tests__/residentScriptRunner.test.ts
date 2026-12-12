@@ -454,7 +454,9 @@ rl.on('line', line => {
     const { instance } = executor(await fixtureCommand(orphanFixture(pidFile)));
     instance.start();
     await instance.waitForReady(5_000);
-    const group = -instance.pid!;
+    const pgid = Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(instance.pid)], { encoding: 'utf8' }).trim());
+    expect(pgid).toBeGreaterThan(1);
+    const group = -pgid;
     expect(() => process.kill(group, 0)).not.toThrow();
     const owner = instance['owner']!;
     const originalKill = process.kill.bind(process);

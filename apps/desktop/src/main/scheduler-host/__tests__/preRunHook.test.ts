@@ -26,6 +26,14 @@ vi.mock('../windows-background-process.js', async importOriginal => {
   return { ...actual, spawnWindowsJobProcess: (...args: Parameters<typeof actual.spawnWindowsJobProcess>) =>
     jobOverride.fn ? jobOverride.fn(...args) : actual.spawnWindowsJobProcess(...args) };
 });
+const scopedOverride = vi.hoisted(() => ({
+  fn: null as null | typeof import('../posix-scoped-process.js').spawnPosixScopedProcess,
+}));
+vi.mock('../posix-scoped-process.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../posix-scoped-process.js')>();
+  return { ...actual, spawnPosixScopedProcess: (...args: Parameters<typeof actual.spawnPosixScopedProcess>) =>
+    scopedOverride.fn ? scopedOverride.fn(...args) : actual.spawnPosixScopedProcess(...args) };
+});
 const shellCheckCalls = vi.hoisted(() => ({ count: 0 }));
 const execFileOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').execFile>) => ReturnType<typeof import('node:child_process').execFile>),
@@ -177,10 +185,12 @@ describe('executePreRunHook', () => {
     });
     const spawnHook = vi.fn(() => child as unknown as ReturnType<typeof import('node:child_process').spawn>);
     spawnOverride.fn = spawnHook;
-    jobOverride.fn = () => ({
+    const handle = () => ({
       child: spawnHook(), scopeEmpty: () => empty,
-      terminate: done => { child.kill(); done(true); },
+      terminate: (done: (confirmed: boolean) => void) => { child.kill(); done(true); },
     });
+    jobOverride.fn = handle;
+    scopedOverride.fn = handle;
     try {
       const result = executePreRunHook({
         command: 'cindy-node-script "fixture.cjs"', timeoutMs: 180_000, stdinPayload: payload,
@@ -209,6 +219,7 @@ describe('executePreRunHook', () => {
     } finally {
       spawnOverride.fn = null;
       jobOverride.fn = null;
+      scopedOverride.fn = null;
       stopSleepAware();
       vi.useRealTimers();
     }
@@ -412,6 +423,9 @@ describe('executePreRunHook', () => {
         return fakeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
       }) as typeof spawnOverride.fn;
 
+      scopedOverride.fn = () => ({
+        child: spawnOverride.fn!('/bin/sh', [], {}), scopeEmpty: () => true, terminate: done => done(true),
+      });
       const toctouResult = await executePreRunHook({
         command: 'node -e "process.exit(0)"',
         cwd: dir,
@@ -440,6 +454,9 @@ describe('executePreRunHook', () => {
           return fakeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
         }) as typeof spawnOverride.fn;
 
+        scopedOverride.fn = () => ({
+          child: spawnOverride.fn!('/bin/sh', [], {}), scopeEmpty: () => true, terminate: done => done(true),
+        });
         const missingShellResult = await executePreRunHook({
           command: 'node -e "process.exit(0)"',
           cwd: existingDir,
@@ -454,6 +471,7 @@ describe('executePreRunHook', () => {
     } finally {
       spawnOverride.fn = null;
       jobOverride.fn = null;
+      scopedOverride.fn = null;
       rmSync(dir, { recursive: true, force: true });
     }
   });

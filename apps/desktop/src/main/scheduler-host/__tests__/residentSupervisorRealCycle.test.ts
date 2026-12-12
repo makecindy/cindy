@@ -8,6 +8,8 @@ import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
 import type { ResidentLease, ResidentLeaseStore } from '../resident-lease-store';
 import { ResidentSupervisor } from '../resident-supervisor';
+import { ResidentScriptExecutor } from '../resident-script-runner';
+import { posixScopeLauncher } from './posix-launcher-fixture';
 
 class MemoryLeaseStore implements ResidentLeaseStore {
   readonly rows = new Map<string, ResidentLease>();
@@ -118,7 +120,9 @@ describe('resident real cycle', () => {
       },
     } as unknown as Schedule;
     const leaseStore = new MemoryLeaseStore();
-    const supervisor = new ResidentSupervisor({ leaseStore, callCapability: async () => null });
+    const supervisor = new ResidentSupervisor({ leaseStore, callCapability: async () => null,
+      createExecutor: options => new ResidentScriptExecutor({ ...options, posixScopeLauncher }),
+    });
     const signal = () => new AbortController().signal;
     const input = { schedule, config: schedule.residentConfig as Required<ScheduleResidentConfig>, signal: signal() };
     await supervisor.ensure(input);
