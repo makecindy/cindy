@@ -98,11 +98,24 @@ export function getCurrentUserId(): string | null {
 }
 
 function dbPath(userId: string): string {
-  return ownerDatabasePath(userDataPath(), userId);
+  if (path.win32.basename(userId) !== userId || userId.includes(':') || userId.includes('\0')) {
+    throw new Error('Invalid database owner');
+  }
+  if (_currentUserId === userId && _currentDbPath) return _currentDbPath;
+  const configured = userDataPath();
+  const selected = fs.statSync(configured, { bigint: true });
+  const root = fs.realpathSync.native(configured);
+  const physical = fs.lstatSync(root, { bigint: true });
+  const file = ownerDatabasePath(root, userId);
+  if (!physical.isDirectory() || !physical.ino || physical.dev !== selected.dev ||
+      physical.ino !== selected.ino || path.dirname(file) !== root) {
+    throw new Error('Cannot identify local database profile');
+  }
+  return file;
 }
 
 export function getDbPathForUser(userId: string): string {
-  return dbPath(userId);
+  return _currentUserId === userId && _currentDbPath ? _currentDbPath : ownerDatabasePath(userDataPath(), userId);
 }
 
 export type EnsureReadyResult =
@@ -128,7 +141,15 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     return { ready: false, error: { code: 'DB_INIT_FAILED', message: 'invalid userId' } };
   }
 
-  const filePath = dbPath(userId);
+  let filePath: string;
+  try {
+    filePath = dbPath(userId);
+  } catch {
+    const message = `${localDbText('localDbFatal.initFailed.description')} (WORKSPACE_MOVE_RECOVERY_REQUIRED)`;
+    log.error('local database profile unavailable', { code: 'DB_INIT_FAILED' });
+    showFatalDialog(localDbText('localDbFatal.initFailed.title'), message, 'DB_INIT_FAILED');
+    return { ready: false, error: { code: 'DB_INIT_FAILED', message } };
+  }
   assertRuntimeDbAvailable(filePath);
 
   if (_currentUserId === userId && _db) {
@@ -201,7 +222,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
   );
 
   try {
-    await recoverDesktopWorkspaceMoves(ownerScopedPath(userDataPath(), userId), filePath, startupLease.kind === 'writer');
+    await recoverDesktopWorkspaceMoves(ownerScopedPath(path.dirname(filePath), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
     const reason = error instanceof Error ? error.message : 'WORKSPACE_MOVE_RECOVERY_REQUIRED';
@@ -220,7 +241,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
     const runSlimming = localDbHostUi().runStartupSlimming;
     maintenance = runSlimming
       ? await runSlimming({
-          userDataDir: userDataPath(),
+          userDataDir: path.dirname(filePath),
           dbFilePath: filePath,
           ownerId: userId,
           leaseKind: startupLease.kind,
