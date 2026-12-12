@@ -473,6 +473,29 @@ function retainedSuccessfulFileMutation(messages: DeliveryReceiptCommandMessage[
   return false;
 }
 
+function managedGeneratedImageUrl(value: unknown): boolean {
+  return typeof value === 'string'
+    && (value.startsWith('xdt-image://') || value.startsWith('cindy-media://'));
+}
+
+function retainedSuccessfulGeneratedImage(messages: DeliveryReceiptCommandMessage[]): boolean {
+  const pending = new Set<string>();
+  for (const message of messages) {
+    const content = contentRecord(message.content);
+    if (message.role === 'tool_use') {
+      if (!content || content.toolName !== 'imagegen') continue;
+      const toolUseId = toolUseIdOf(message, content);
+      if (toolUseId) pending.add(toolUseId);
+      continue;
+    }
+    if (message.role !== 'tool_result') continue;
+    const toolUseId = toolUseIdOf(message, content);
+    if (!toolUseId || !pending.has(toolUseId) || !content) continue;
+    if (content.ok === true && managedGeneratedImageUrl(content.xdt_image_url)) return true;
+  }
+  return false;
+}
+
 function fileName(path: string): string {
   const normalized = path.replace(/\\/g, '/');
   const base = normalized.slice(normalized.lastIndexOf('/') + 1);
@@ -618,6 +641,7 @@ export function buildDeliveryReceipt(input: DeliveryReceiptInput): DeliveryRecei
       && !changes.shown
       && !verification.shown
       && !outputSection.shown
-      && !retainedSuccessfulFileMutation(input.messages ?? []),
+      && !retainedSuccessfulFileMutation(input.messages ?? [])
+      && !retainedSuccessfulGeneratedImage(input.messages ?? []),
   };
 }

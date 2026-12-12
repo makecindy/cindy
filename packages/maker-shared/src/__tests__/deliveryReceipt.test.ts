@@ -97,6 +97,71 @@ describe('buildDeliveryReceipt', () => {
     expect(readOnly.conversationOnly).toBe(true);
   });
 
+  it('does not call a delivered image a conversation when no file list was captured', () => {
+    const image = (body: Record<string, unknown>) => JSON.stringify(body);
+    const delivered = buildDeliveryReceipt({
+      title: 'Draw',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'img',
+          content: { toolName: 'imagegen', toolUseId: 'img', input: { prompt: 'a cat' } },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 'img',
+          content: image({
+            ok: true,
+            kind: 'generation',
+            xdt_image_url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png',
+          }),
+        },
+      ],
+    });
+    expect(delivered.conversationOnly).toBe(false);
+    expect(delivered.changes.items).toEqual([]);
+    expect(delivered.outputs.items).toEqual([]);
+    const failed = buildDeliveryReceipt({
+      title: 'Draw',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'img',
+          content: { toolName: 'imagegen', toolUseId: 'img', input: {} },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 'img',
+          content: image({ ok: false, kind: 'generation' }),
+        },
+      ],
+    });
+    expect(failed.conversationOnly).toBe(true);
+    const unmanaged = buildDeliveryReceipt({
+      title: 'Draw',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'img',
+          content: { toolName: 'imagegen', toolUseId: 'img', input: {} },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 'img',
+          content: image({ ok: true, xdt_image_url: 'file:///tmp/cat.png' }),
+        },
+      ],
+    });
+    expect(unmanaged.conversationOnly).toBe(true);
+    const talk = buildDeliveryReceipt({
+      title: 'Draw',
+      messages: [
+        { role: 'assistant', content: 'here is xdt_image_url but nothing was saved' },
+      ],
+    });
+    expect(talk.conversationOnly).toBe(true);
+  });
+
   it('says CI is unknown when the pull request status was not read', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Open a PR',
