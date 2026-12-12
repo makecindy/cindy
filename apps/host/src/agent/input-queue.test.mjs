@@ -6337,6 +6337,35 @@ test('idle release: a Claude turn\'s start and end reach background-activity det
   assert.equal(getClaudeSessionBackgroundActivity('bg'), true, 'calls after the turn ended are background work');
 });
 
+test('ordinary remote input after an IM query uses the promoted checkout on a cold host', async t => {
+  signInUnitOwner();
+  const repo = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-im-query-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const id = 'im-query';
+  const checkout = path.join(repo, '.cindy-worktrees', 'owned');
+  mkdirSync(checkout, { recursive: true });
+  let workingDir = path.join(repo, '2026-12-12', id);
+  const h = createHarness({
+    statDirectory: undefined,
+    readSession: async () => ({ id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir,
+      providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }),
+    promoteProjectQuery: async (sessionId, signal) => {
+      assert.equal(sessionId, id);
+      assert.ok(!signal?.aborted);
+      workingDir = checkout;
+      return checkout;
+    },
+  });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue(id, { clientId: 'first', text: 'continue' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length || h.queue.projection(id).error);
+  assert.equal(h.queue.projection(id).error ?? null, null);
+  const entry = h.maker.sessions.get(id);
+  assert.equal(entry.options.workingDir, checkout);
+  assert.equal(entry.options.permissionMode, 'ask');
+  assert.deepEqual(h.maker.getSession(id).sent, ['continue']);
+});
+
 test('a send restores the task through the send transaction before the turn is dispatched', async () => {
   const restores = [];
   let h;

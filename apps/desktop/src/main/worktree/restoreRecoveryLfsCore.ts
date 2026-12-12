@@ -23,7 +23,7 @@ async function privateObjects(directory: string, snapshot: Snapshot): Promise<Re
   if (!path.isAbsolute(original) || !(await fs.lstat(objects)).isDirectory()) throw new Error('Invalid LFS recovery directory');
   return {
     GIT_OBJECT_DIRECTORY: objects,
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(original),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: original.includes(path.delimiter) ? JSON.stringify(original) : original,
     GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
   };
 }
@@ -66,7 +66,10 @@ export async function pinLfsRecovery(
   if (!(await fs.lstat(recycleJournalRoot())).isDirectory()) throw new Error('Invalid LFS recovery root');
   await fs.mkdir(objects, { mode: 0o700 });
   try {
-    const env = await privateObjects(directory, snapshot);
+    const database = path.join(objects, 'recovery.git');
+    const format = snapshot.tree.length === 64 ? 'sha256' : 'sha1';
+    await gitExec(['init', '--bare', '--quiet', '--template=', '--object-format=' + format, database], directory);
+    const env = { ...await privateObjects(directory, snapshot), GIT_DIR: database };
     return await withRawIndex(directory, snapshot.tree, env, async (extraEnv) => {
       const space = await fs.statfs(objects, { bigint: true });
       const unique = new Map(files.map(file => [file.oid, file]));

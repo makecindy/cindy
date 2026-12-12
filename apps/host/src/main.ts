@@ -334,7 +334,10 @@ import { logoutHostSession } from './auth/logout.mjs';
 import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
-import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { dataOwnerStorageKey, ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.js';
+import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
+import { HOST_PREVIEW_OFFICIAL_SETTINGS_FILE } from './official-settings-file.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
@@ -420,6 +423,7 @@ import { createHandoffProvisioningService, type HandoffProvisioningService } fro
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
+import { promoteProjectQuery } from '../../desktop/src/main/hook-control/promoteProjectQuery.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
@@ -716,6 +720,17 @@ interface RuntimeState {
 }
 
 const runtime: RuntimeState = { state: 'uninitialized', owner: null, storage: 'unopened' };
+let inboxSettings: { root: string; file: string } | undefined;
+registerPersistedInboxBinding(createPersistedInboxBinding(() => {
+  const owner = getActiveAppSession().dataOwnerId;
+  if (!owner || isAppSessionBoundaryPending()) return null;
+  const root = ownerScopedUserDataPath();
+  return {
+    root, fingerprint: dataOwnerStorageKey(owner),
+    settingsFile: inboxSettings?.root === root ? inboxSettings.file : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE,
+  };
+}, dialogueWorkspaceRoots, createLogger('host-inbox')));
+
 const observeSkillProjectionBoundary = createSkillProjectionBoundaryObserver(createLogger('host-skill-projection'));
 const sharedGlobalSkills = createHostSharedGlobalSkills({
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -2096,6 +2111,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
+        onOfficialSettingsFile(root, file) {
+          if (telegramCurrent() && path.dirname(file) === root) inboxSettings = { root, file: path.basename(file) };
+        },
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
@@ -2441,6 +2459,31 @@ const inputQueue = createInputQueue({
     },
   }),
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+  promoteProjectQuery: (id: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined> => {
+    if (!agentGraph) throw new Error('Agent runtime is not ready');
+    const generation = inputQueue.profileHoldGeneration();
+    const lifecycle = () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir());
+    return promoteProjectQuery(id, signal, {
+      requestedDir, maker: agentGraph.maker, pending: pendingHandoff, routeHeld: true,
+      assertCurrent() {
+        if (generation !== inputQueue.profileHoldGeneration()) throw new Error('Host profile changed');
+      },
+      worktree: assertWriteAllowed => ({
+        getForSession, listAll, resolveCommit: revParseCommit, ...hostHandoffSourceResolvers,
+        detectCwd: lifecycle().detect, listBranches: lifecycle().listBranches, suggestName: lifecycle().suggestName,
+        createWorktree: (req, opts) => lifecycle().createWorktree(req, {
+          ...opts, awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed,
+        }),
+      }),
+      discard: (directory, check) => lifecycle().discardPrecreatedWorktree(id, directory, {
+        canRemove: async () => { check(); return true; },
+      }),
+      activated: patch => {
+        inputQueue.updateQueuedWorkingDir(id, patch.workingDir);
+        eventHub.publish({ type: 'session_changed', action: 'update', sessionId: id, patch });
+      },
+    });
+  },
   resolveSessionReferences: (refs: Parameters<typeof resolveSessionReferencesWithPorts>[1], options: Parameters<typeof resolveSessionReferencesWithPorts>[2]) =>
     resolveSessionReferencesWithPorts({
       getSelfDeviceId: () => currentDeviceId ?? '',

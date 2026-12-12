@@ -17,7 +17,7 @@ export async function isHookGitProject(directory: string): Promise<boolean> {
       await fs.lstat(path.join(current, '.git'));
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
     }
     const parent = path.dirname(current);
     if (current === parent) return false;

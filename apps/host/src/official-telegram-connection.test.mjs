@@ -107,7 +107,9 @@ async function hookRelay(t, options = {}) {
     });
   });
   await listening;
+  const inboxFiles = [];
   const host = createHostOfficialTelegramConnection({
+    onOfficialSettingsFile: (ownerRoot, file) => inboxFiles.push([ownerRoot, file]),
     accountFingerprint,
     ownerRoot: root,
     isCurrent: () => currentOwner,
@@ -127,6 +129,8 @@ async function hookRelay(t, options = {}) {
     await new Promise(resolve => relay.close(resolve));
     await rm(root, { force: true, recursive: true });
   });
+  const expectedFile = path.join(root, lease ? 'slack-hook.json' : 'official-hook-settings.json');
+  assert.deepEqual(inboxFiles, options.explicitSettings && !lease ? [] : [[root, expectedFile]]);
   host.start();
   if (options.closeOnStart) host.close();
   await host.preparation?.();
