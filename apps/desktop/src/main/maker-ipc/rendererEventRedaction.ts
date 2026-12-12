@@ -4,13 +4,49 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { HOST_TURN_EVENT_TYPES, type HostTurnMark } from '@cindy/maker-shared';
 import { redactToolInputForUntrustedBoundary } from '../toolInputRedaction.js';
 
+export const HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES = 256;
+const hostTurnRuntimeCache = new Map<string, string>();
+let lastHostTurnInstanceId = '';
+let lastHostTurnRuntime = '';
+
+function cachedHostTurnRuntime(instanceId: string): string {
+  if (instanceId === lastHostTurnInstanceId) return lastHostTurnRuntime;
+  const cached = hostTurnRuntimeCache.get(instanceId);
+  if (cached !== undefined) {
+    hostTurnRuntimeCache.delete(instanceId);
+    hostTurnRuntimeCache.set(instanceId, cached);
+    lastHostTurnInstanceId = instanceId;
+    lastHostTurnRuntime = cached;
+    return cached;
+  }
+  const runtime = createHash('sha256').update(instanceId).digest('base64url').slice(0, 22);
+  if (hostTurnRuntimeCache.size >= HOST_TURN_RUNTIME_CACHE_MAX_ENTRIES) {
+    const oldestKey = hostTurnRuntimeCache.keys().next().value;
+    if (oldestKey !== undefined) hostTurnRuntimeCache.delete(oldestKey);
+  }
+  hostTurnRuntimeCache.set(instanceId, runtime);
+  lastHostTurnInstanceId = instanceId;
+  lastHostTurnRuntime = runtime;
+  return runtime;
+}
+
+export function resetHostTurnRuntimeCacheForTesting(): void {
+  hostTurnRuntimeCache.clear();
+  lastHostTurnInstanceId = '';
+  lastHostTurnRuntime = '';
+}
+
+export function getHostTurnRuntimeCacheSizeForTesting(): number {
+  return hostTurnRuntimeCache.size;
+}
+
 export function hostTurnFor(event: AgentEvent): HostTurnMark | undefined {
   if (!HOST_TURN_EVENT_TYPES.has(event.type) || event.turnScope === 'background') return undefined;
   const instanceId = event.sessionInstanceId;
   const seq = event.sessionTurnGeneration;
   if (typeof instanceId !== 'string' || !instanceId) return undefined;
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return undefined;
-  return { runtime: createHash('sha256').update(instanceId).digest('base64url').slice(0, 22), seq };
+  return { runtime: cachedHostTurnRuntime(instanceId), seq };
 }
 
 export function redactEventForRenderer(event: AgentEvent): AgentEvent {
