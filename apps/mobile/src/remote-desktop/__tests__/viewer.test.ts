@@ -23,13 +23,25 @@ const desktopTransform = vm.runInNewContext(
   maxZoom: number;
 };
 
-function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
+function viewer(
+  rtc = false,
+  frameCallback = true,
+  nativeMedia = false,
+  androidHardwareInput = false,
+) {
   const messages: Array<{
     type: string;
     epoch: string;
     sequence: number;
     fieldTap?: boolean;
-    events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
+    events?: Array<{
+      kind: string;
+      code?: string;
+      text?: string;
+      down?: boolean;
+      dx?: number;
+      dy?: number;
+    }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
   const documentListeners: Record<string, (event: unknown) => void> = {};
@@ -72,6 +84,9 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
         },
         blur() {
           if (activeElement === this) activeElement = null;
+        },
+        getBoundingClientRect() {
+          return { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight };
         },
         setSelectionRange() {},
         attributes: new Set<string>(),
@@ -155,7 +170,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
   }
   let now = 0;
   let orientation: number | undefined;
-  const source = remoteDesktopViewerHtml("#fff", "#111", nativeMedia).match(
+  const source = remoteDesktopViewerHtml("#fff", "#111", nativeMedia, androidHardwareInput).match(
     /<script>([\s\S]*)<\/script>/,
   )![1];
   vm.runInNewContext(source, {
@@ -202,6 +217,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
   });
   return {
     resize: () => resize(),
+    focused: () => activeElement,
     dataChannel,
     messages,
     elements,
@@ -230,15 +246,43 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
       frames.clear();
       pending.forEach((fn) => fn(now));
     },
-    pointer: (type: string, pointerId: number, x: number, y: number) =>
+    pointer: (
+      type: string,
+      pointerId: number,
+      x: number,
+      y: number,
+      event: Partial<PointerEvent> = {},
+    ) =>
       listeners[`stage:${type}`]({
         type,
         pointerId,
         clientX: x,
         clientY: y,
+        pointerType: "touch",
+        target: elements.stage,
         preventDefault() {},
+        ...event,
       }),
-    mouse: (name: string, type: string, y = 0, target = `mouse-${name}`) =>
+    wheel: (x: number, y: number, deltaX: number, deltaY: number) => {
+      const preventDefault = vi.fn();
+      listeners["stage:wheel"]?.({
+        clientX: x,
+        clientY: y,
+        deltaX,
+        deltaY,
+        deltaMode: 0,
+        target: elements.stage,
+        preventDefault,
+      });
+      return preventDefault;
+    },
+    mouse: (
+      name: string,
+      type: string,
+      y = 0,
+      target = `mouse-${name}`,
+      event: Partial<PointerEvent> = {},
+    ) =>
       listeners[`mouse-${name}:${type}`]({
         type,
         pointerId: 9,
@@ -246,6 +290,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
         target: { id: target },
         detail: 1,
         preventDefault() {},
+        ...event,
       }),
     ack: () => {
       const last = messages.filter((m) => m.type === "input").at(-1);
@@ -263,10 +308,18 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
       windowListeners.orientationchange({});
     },
     blur: () => windowListeners.blur({}),
-    key: (type: string, code: string, key?: string) =>
-      documentListeners[type]({ code, key, preventDefault() {} }),
+    key: (type: string, code: string, key?: string, event: Partial<KeyboardEvent> = {}) => {
+      const preventDefault = vi.fn();
+      documentListeners[type]({ type, code, key, target: activeElement, preventDefault, ...event });
+      return preventDefault;
+    },
     keyboardInput: (type: string, event: object = {}) =>
-      listeners[`keyboard-input:${type}`]({ preventDefault() {}, ...event }),
+      listeners[`keyboard-input:${type}`]({
+        type,
+        target: elements["keyboard-input"],
+        preventDefault() {},
+        ...event,
+      }),
   };
 }
 
@@ -353,6 +406,389 @@ describe("native media overlay", () => {
     v.send({ type: "nativeVideo", epoch: "next", active: true });
     v.send({ type: "nativeVideo", epoch: "next", active: false });
     expect(v.elements.image.style.visibility).toBe("");
+  });
+});
+
+describe("Android remote desktop hardware input", () => {
+  function androidViewer(mode = "pointer", focusHardware = true) {
+    const v = viewer(false, true, false, true);
+    const init = (epoch: string) =>
+      v.send({ type: "init", epoch, width: 1920, height: 1080 });
+    init("android");
+    v.send({ type: "mode", mode });
+    v.send({ type: "control", enabled: true });
+    if (focusHardware) v.send({ type: "focusHardware", enabled: true });
+    const input = () => v.messages.flatMap((m) => m.events ?? []);
+    const flushInput = () => {
+      v.ack();
+      v.flush();
+      v.ack();
+      return input();
+    };
+    const mousePointer = (type: string, x: number, y: number, button: number, buttons: number) =>
+      v.pointer(type, 5, x, y, { pointerType: "mouse", button, buttons });
+    return { ...v, init, input, flushInput, mousePointer };
+  }
+
+  it("waits for the native screen to enable hardware input before forwarding mouse or keys", () => {
+    const v = androidViewer("pointer", false);
+    v.mousePointer("pointermove", 100, 300, -1, 0);
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.mousePointer("pointerup", 100, 300, 0, 0);
+    v.wheel(100, 300, 4, 4);
+    v.key("keydown", "KeyA", "a");
+    expect(v.flushInput()).toEqual([]);
+    expect(v.focused()).toBeNull();
+
+    v.send({ type: "focusHardware", enabled: true });
+    v.mousePointer("pointermove", 100, 300, -1, 0);
+    v.key("keydown", "KeyA", "a");
+    v.key("keyup", "KeyA", "a");
+    expect(v.flushInput()).toEqual([
+      { kind: "move", x: 0.25, y: 0.5 },
+      { kind: "key", code: "KeyA", down: true },
+      { kind: "key", code: "KeyA", down: false },
+    ]);
+  });
+
+  it.each(["pointer", "touch"])("aims mouse hover and right and middle clicks in %s mode", (mode) => {
+    const v = androidViewer(mode);
+    v.mousePointer("pointermove", 100, 300, -1, 0);
+    expect(v.flushInput()).toEqual([{ kind: "move", x: 0.25, y: 0.5 }]);
+
+    v.mousePointer("pointerdown", 200, 300, 2, 2);
+    v.mousePointer("pointerup", 200, 300, 2, 0);
+    v.flushInput();
+    v.mousePointer("pointerdown", 300, 300, 1, 4);
+    v.mousePointer("pointerup", 300, 300, 1, 0);
+    expect(v.flushInput().filter((e) => e.kind === "button")).toEqual([
+      { kind: "button", button: 2, down: true, x: 0.5, y: 0.5 },
+      { kind: "button", button: 2, down: false, x: 0.5, y: 0.5 },
+      { kind: "button", button: 1, down: true, x: 0.75, y: 0.5 },
+      { kind: "button", button: 1, down: false, x: 0.75, y: 0.5 },
+    ]);
+    expect(v.focused()).toBe(v.elements.stage);
+    expect(v.messages.some((m) => m.fieldTap)).toBe(false);
+  });
+
+  it.each(["pointercancel", "lostpointercapture"])("starts dragging immediately and releases the remaining chord on %s", (end) => {
+    const v = androidViewer();
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    expect(v.input().filter((e) => e.kind === "button")).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+    ]);
+    v.ack();
+    v.mousePointer("pointermove", 200, 345, -1, 1);
+    expect(v.flushInput()).toContainEqual({ kind: "move", x: 0.5, y: 0.7 });
+
+    v.mousePointer("pointermove", 200, 345, 2, 3);
+    v.mousePointer("pointermove", 250, 300, 0, 2);
+    v.mousePointer(end, 0, 0, -1, 0);
+    v.mousePointer("pointerup", 250, 300, 2, 0);
+    expect(v.flushInput().filter((e) => e.kind === "button")).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "button", button: 2, down: true, x: 0.5, y: 0.7 },
+      { kind: "button", button: 0, down: false, x: 0.625, y: 0.5 },
+      { kind: "button", button: 2, down: false, x: 0.625, y: 0.5 },
+    ]);
+  });
+
+  it("ignores black-bar input and completes a video drag that ends outside the picture", () => {
+    const v = androidViewer();
+    v.mousePointer("pointermove", 200, 150, -1, 0);
+    v.mousePointer("pointerdown", 200, 150, 0, 1);
+    v.mousePointer("pointermove", 200, 300, -1, 1);
+    v.mousePointer("pointerup", 200, 300, 0, 0);
+    v.wheel(200, 150, 10, 10);
+    expect(v.flushInput()).toEqual([]);
+
+    v.mousePointer("pointerdown", 200, 300, 0, 1);
+    v.mousePointer("pointerup", 200, 450, 0, 0);
+    expect(v.flushInput().filter((e) => e.kind === "button")).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.5, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.5, y: 1 },
+    ]);
+  });
+
+  it("keeps the inset wheel usable between Android hardware scrolls", () => {
+    const v = androidViewer();
+    v.send({ type: "mouseButtons", enabled: true, wheelRightInset: 68 });
+    v.wheel(240, 300, 0, 4);
+    v.flushInput();
+    v.mouse("wheel", "pointerdown", 100);
+    v.frame(300);
+    v.mouse("wheel", "pointermove", 80);
+    v.flushInput();
+    v.mouse("wheel", "pointercancel", 80);
+    v.wheel(240, 300, 0, 5);
+    expect(v.flushInput().filter((event) => event.kind === "scroll").map((event) => event.dy))
+      .toEqual([4, -24, 5]);
+    expect(v.elements["mouse-wheel"].style.marginRight).toBe("68px");
+  });
+
+  it("targets the wheel location and preserves small horizontal and vertical deltas", () => {
+    const v = androidViewer();
+    for (let i = 0; i < 4; i++) {
+      expect(v.wheel(260, 300, 0.5, -0.75)).toHaveBeenCalled();
+    }
+    const events = v.flushInput();
+    const firstScroll = events.findIndex((e) => e.kind === "scroll");
+    expect(firstScroll).toBeGreaterThan(0);
+    expect(events.slice(0, firstScroll).findLast((e) => e.kind === "move")).toEqual({
+      kind: "move", x: 0.65, y: 0.5,
+    });
+    const scrolls = events.filter((e) => e.kind === "scroll");
+    expect(scrolls.every((e) => Number.isInteger(e.dx) && Number.isInteger(e.dy))).toBe(true);
+    expect(scrolls.reduce((sum, e) => sum + (e.dx ?? 0), 0)).toBe(2);
+    expect(scrolls.reduce((sum, e) => sum + (e.dy ?? 0), 0)).toBe(-3);
+  });
+
+  it("aims at the visible picture on an offset stage and clamps drags to fitted insets", () => {
+    const v = androidViewer();
+    v.send({ type: "displayGeometry", width: 1080, height: 1920, restore: true });
+    v.flushInput();
+    const chrome = { type: "mouseButtons", enabled: false, topInset: 60, bottomInset: 100 };
+    v.send(chrome);
+    const stage = v.elements.stage;
+    const bounds = stage.getBoundingClientRect;
+    stage.getBoundingClientRect = () => ({ ...bounds.call(stage), left: 45, top: 70 });
+    const before = v.flushInput().length;
+    v.mousePointer("pointermove", 60, 370, -1, 0);
+    v.mousePointer("pointermove", 245, 645, -1, 0);
+    expect(v.flushInput().slice(before)).toEqual([
+      { kind: "move", x: 0.5, y: 575 / 600 },
+    ]);
+
+    stage.getBoundingClientRect = bounds;
+    v.send({ ...chrome, fitToInsets: true });
+    v.pointer("pointerdown", 1, 160, 260);
+    v.pointer("pointerdown", 2, 240, 260);
+    v.pointer("pointermove", 1, 80, 260);
+    v.pointer("pointermove", 2, 320, 260);
+    v.frame();
+    v.frame(40);
+    v.pointer("pointerup", 1, 80, 260);
+    v.pointer("pointerup", 2, 320, 260);
+    v.frame(300);
+    stage.getBoundingClientRect = () => ({ ...bounds.call(stage), left: 45, top: 70 });
+    const style = v.elements.image.style;
+    const left = parseFloat(style.left), top = parseFloat(style.top);
+    const width = parseFloat(style.width), height = parseFloat(style.height);
+    expect(top).toBeLessThan(30);
+    expect(top + height).toBeGreaterThan(560);
+    const afterZoom = v.flushInput().length;
+    v.mousePointer("pointermove", 245, 100, -1, 0);
+    v.mousePointer("pointermove", 245, 630, -1, 0);
+    v.mousePointer("pointerdown", 245, 370, 0, 1);
+    v.mousePointer("pointerup", 245, 630, 0, 0);
+    const x = (200 - left) / width;
+    expect(v.flushInput().slice(afterZoom)).toEqual([
+      { kind: "button", button: 0, down: true, x, y: (300 - top) / height },
+      { kind: "button", button: 0, down: false, x, y: (500 - top) / height },
+    ]);
+  });
+
+  it("keeps host cursor feedback hidden during hardware mouse use", () => {
+    const v = androidViewer();
+    const cursorAt = (x: number) => v.send({
+      type: "nativeCursor", epoch: "android",
+      cursor: { x, y: 0.5, width: 18, height: 18, hotX: 9, hotY: 9, visible: true, png: "iVBORw0KGgo=" },
+    });
+    cursorAt(0.25);
+    expect(v.elements.cursor.style.display).toBe("block");
+    v.mousePointer("pointermove", 300, 300, -1, 0);
+    const before = v.flushInput().length;
+    cursorAt(0.1);
+    expect(v.elements.cursor.style.display).toBe("none");
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointermove", 1, 120, 300);
+    v.pointer("pointerup", 1, 120, 300);
+    expect(v.flushInput().slice(before)).toEqual([{ kind: "move", x: 0.8, y: 0.5 }]);
+    expect(v.elements.cursor.style.display).toBe("block");
+  });
+
+  it.each([
+    ["pointer", 0.85],
+    ["touch", 0.35],
+  ] as const)("preserves %s finger movement and virtual button ownership after mouse cancellation", (mode, x) => {
+    const v = androidViewer(mode);
+    v.send({ type: "mouseButtons", enabled: true });
+    v.mousePointer("pointermove", 300, 300, -1, 0);
+    v.flushInput();
+    v.mouse("left", "pointerdown");
+    v.ack();
+    v.mousePointer("pointerdown", 300, 300, 2, 2);
+    v.ack();
+    v.mousePointer("pointercancel", 0, 0, -1, 0);
+    v.flushInput();
+
+    const beforeFinger = v.input().length;
+    v.elements.stage.blur();
+    v.pointer("pointerdown", 1, 100, 300);
+    expect(v.focused()).toBe(v.elements.stage);
+    v.pointer("pointermove", 1, 140, 300);
+    v.pointer("pointerup", 1, 140, 300);
+    expect(v.flushInput().slice(beforeFinger)).toEqual([
+      { kind: "move", x: expect.closeTo(x), y: 0.5 },
+    ]);
+    v.mouse("left", "pointerup");
+    expect(v.flushInput().filter((e) => e.kind === "button")).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.75, y: 0.5 },
+      { kind: "button", button: 2, down: true, x: 0.75, y: 0.5 },
+      { kind: "button", button: 2, down: false, x: 0.75, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: expect.closeTo(x), y: 0.5 },
+    ]);
+    expect(v.input().some((e) => e.kind === "release")).toBe(false);
+  });
+
+  it("keeps a mouse drag and modifier held when a finger contact is cancelled", () => {
+    const v = androidViewer();
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.flushInput();
+    v.key("keydown", "ShiftLeft", "Shift");
+    v.flushInput();
+    v.pointer("pointerdown", 1, 100, 300);
+    v.pointer("pointercancel", 1, 100, 300);
+    v.mousePointer("pointermove", 250, 300, -1, 1);
+    v.mousePointer("pointerup", 300, 300, 0, 0);
+    v.key("keyup", "ShiftLeft", "Shift");
+
+    expect(v.flushInput()).toEqual([
+      { kind: "button", button: 0, down: true, x: 0.25, y: 0.5 },
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "move", x: 0.625, y: 0.5 },
+      { kind: "button", button: 0, down: false, x: 0.75, y: 0.5 },
+      { kind: "key", code: "ShiftLeft", down: false },
+    ]);
+  });
+
+  it("activates a virtual mouse button only once with the hardware primary button", () => {
+    const v = androidViewer();
+    v.send({ type: "mouseButtons", enabled: true });
+    const click = (name: string, button: number) => {
+      const event = { pointerType: "mouse", button };
+      v.mouse(name, "pointerdown", 50, undefined, event);
+      v.mouse(name, "pointerup", 50, undefined, event);
+      v.mouse(name, "click", 50, undefined, event);
+      v.flushInput();
+    };
+    click("left", 2);
+    click("right", 1);
+    click("wheel", 2);
+    expect(v.input()).toEqual([]);
+
+    click("right", 0);
+    expect(v.input()).toEqual([
+      { kind: "button", button: 2, down: true, x: 0.5, y: 0.5 },
+      { kind: "button", button: 2, down: false, x: 0.5, y: 0.5 },
+    ]);
+  });
+
+  it("keeps overlapping Shift sides held and forwards ordinary hardware repeat", () => {
+    const v = androidViewer();
+    expect(v.focused()).toBe(v.elements.stage);
+    expect(v.key("keydown", "ShiftLeft", "Shift")).toHaveBeenCalled();
+    v.key("keydown", "ShiftRight", "Shift");
+    v.key("keyup", "ShiftLeft", "Shift");
+    v.key("keydown", "KeyA", "A", { shiftKey: true });
+    v.key("keydown", "KeyA", "A", { shiftKey: true, repeat: true });
+    v.key("keyup", "KeyA", "A", { shiftKey: true });
+    v.key("keyup", "ShiftRight", "Shift");
+    expect(v.flushInput()).toEqual([
+      { kind: "key", code: "ShiftLeft", down: true },
+      { kind: "key", code: "KeyA", down: true },
+      { kind: "key", code: "KeyA", down: true },
+      { kind: "key", code: "KeyA", down: false },
+      { kind: "key", code: "ShiftLeft", down: false },
+    ]);
+  });
+
+  it("keeps IME candidate keys local and forwards committed text only once", () => {
+    const v = androidViewer();
+    v.send({ type: "keyboard", enabled: true });
+    expect(v.focused()).toBe(v.elements["keyboard-input"]);
+    v.keyboardInput("compositionstart");
+    v.elements["keyboard-input"].value = "\u200b候选";
+    v.keyboardInput("input", { isComposing: true });
+    for (const code of ["ArrowDown", "Enter", "Escape"]) {
+      expect(v.key("keydown", code, code)).not.toHaveBeenCalled();
+      v.key("keyup", code, code);
+    }
+    v.keyboardInput("beforeinput", { inputType: "insertLineBreak" });
+    expect(v.flushInput()).toEqual([]);
+
+    v.keyboardInput("compositionend");
+    v.keyboardInput("input", { isComposing: false });
+    expect(v.key("keydown", "Enter", "Process", { keyCode: 229 })).not.toHaveBeenCalled();
+    v.key("keyup", "Enter", "Enter");
+    v.flushInput();
+    expect(v.key("keydown", "Backspace", "Backspace")).not.toHaveBeenCalled();
+    v.keyboardInput("beforeinput", { inputType: "deleteContentBackward" });
+    v.key("keyup", "Backspace", "Backspace");
+    expect(v.flushInput()).toEqual([
+      { kind: "text", text: "候选" },
+      { kind: "key", code: "Backspace", down: true },
+      { kind: "key", code: "Backspace", down: false },
+    ]);
+  });
+
+  it("releases held hardware when control ends and starts a new epoch with no held input", () => {
+    const v = androidViewer();
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.key("keydown", "ControlRight", "Control");
+    expect(v.flushInput()).toContainEqual({ kind: "key", code: "ControlLeft", down: true });
+    const beforeDisable = v.input().length;
+    v.send({ type: "control", enabled: false, release: true });
+    v.mousePointer("pointermove", 180, 300, -1, 1);
+    v.mousePointer("pointerup", 180, 300, 0, 0);
+    v.key("keydown", "KeyA", "a");
+    v.wheel(180, 300, 8, 8);
+    const disabledEvents = v.flushInput().slice(beforeDisable);
+    expect(disabledEvents.length).toBeGreaterThan(0);
+    expect(disabledEvents.every((e) => e.kind === "release")).toBe(true);
+
+    v.send({ type: "stop" });
+    v.init("reconnected");
+    v.send({ type: "control", enabled: true });
+    v.send({ type: "focusHardware", enabled: true });
+    const beforeReconnect = v.input().length;
+    v.key("keyup", "ControlRight", "Control");
+    v.mousePointer("pointerup", 180, 300, 0, 0);
+    v.key("keydown", "KeyB", "b");
+    v.key("keyup", "KeyB", "b");
+    expect(v.flushInput().slice(beforeReconnect)).toEqual([
+      { kind: "key", code: "KeyB", down: true },
+      { kind: "key", code: "KeyB", down: false },
+    ]);
+    expect(v.messages.findLast((m) => m.type === "input")?.epoch).toBe("reconnected");
+  });
+
+  it.each(["native window blur", "viewer suspension"])("only sends release after the outstanding ACK on %s", (reason) => {
+    const v = androidViewer();
+    v.send({ type: "focusHardware", enabled: true });
+    v.key("keydown", "KeyA", "a");
+    v.flush();
+    const sent = v.messages.findLast((m) => m.type === "input");
+    expect(sent?.events).toEqual([{ kind: "key", code: "KeyA", down: true }]);
+
+    v.key("keyup", "KeyA", "a");
+    v.key("keydown", "KeyB", "b");
+    v.key("keyup", "KeyB", "b");
+    v.pointer("pointerdown", 1, 200, 300);
+    v.pointer("pointerup", 1, 200, 300);
+    if (reason === "native window blur") v.blur();
+    else v.send({ type: "focusHardware", enabled: false });
+    expect(v.messages.filter((m) => m.type === "input")).toEqual([sent]);
+
+    v.ack();
+    v.flush();
+    expect(v.messages.filter((m) => m.type === "input").slice(1)).toEqual([
+      expect.objectContaining({
+        sequence: sent!.sequence! + 1,
+        events: [{ kind: "release" }],
+      }),
+    ]);
+    expect(v.messages.some((m) => m.fieldTap)).toBe(false);
   });
 });
 
