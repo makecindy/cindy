@@ -774,7 +774,9 @@ export function ErrorBanner({
         && !localizedReasonError && preconditionMessage === undefined) {
         const hasInvalidMcpTransport = /\binvalid configuration:\s*invalid transport\s+in `mcp_servers\.[^`\r\n]+`/i.test(error)
           || /\bfailed to load configuration:[^\r\n]+[/\\]\.codex[/\\]config\.toml:\d+:\d+:\s*invalid transport\b/i.test(error);
-        displayError = t(hasInvalidMcpTransport
+        const hasMissingResumeProvider = inputNotDispatched
+          && /^LAZY_CREATE_FAILED: Failed to resume Codex thread: Error: codex app-server thread\/resume error -32600: This chat uses model provider “[^”\r\n]+”, which is no longer configured\./.test(error);
+        displayError = t(hasInvalidMcpTransport || hasMissingResumeProvider
           ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {

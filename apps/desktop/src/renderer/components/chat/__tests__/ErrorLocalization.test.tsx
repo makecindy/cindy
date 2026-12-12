@@ -202,7 +202,9 @@ it.each([
 it.each([
   ['invalid configuration: invalid transport\nin `mcp_servers.fb0124_fixture`', 'mcp_servers.fb0124_fixture'],
   ['codex app-server thread/resume error -32600: failed to load configuration: /fixture/project/.codex/config.toml:1:1: invalid transport', '.codex/config.toml:1:1: invalid transport'],
-])('reports a definite Codex MCP config failure and retries the retained input (%s)', async (cause, detail) => {
+  ['Error: codex app-server thread/resume error -32600: This chat uses model provider “custom”, which is no longer configured. Restore this provider’s configuration to continue.',
+    'This chat uses model provider “custom”, which is no longer configured. Restore this provider’s configuration to continue.'],
+])('reports a definite Codex configuration failure and retries the retained input (%s)', async (cause, detail) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
   const retry = vi.fn();
