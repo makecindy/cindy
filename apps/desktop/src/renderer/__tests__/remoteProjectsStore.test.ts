@@ -13,6 +13,7 @@ import {
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { commitRemoteSessionHandoff, previewRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
 import * as remoteRefresh from '@/features/device-link/refreshRemoteSessions';
+import * as offlineInbox from '@/features/device-link/offlineInboxIntentsStore';
 import { clearSessionStarting } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -99,6 +100,40 @@ describe('remoteProjectsStore', () => {
     remoteProjectsStore.applyPatch('host', 'same', { lastActivityAt: '2026-01-02T00:00:00.000Z' });
     expect(freshRead()).toBe(true);
     expect(freshRead.mergeActivity(mk('same')).lastActivityAt).toBe('2026-01-02T00:00:00.000Z');
+  });
+
+  it('refreshes only the matching device when session positions are unchanged and invalidates stale detail reads', () => {
+    const store = remoteProjectsStore;
+    const rows = [mk('hidden', { source: 'cindy-make' }), mk('same'), mk('changed')];
+    store.setDeviceSessions('other', 'Other', [mk('unrelated')]);
+    store.setDeviceSessions('host', 'Host', rows);
+    const prior = store.getVisibleMergedRemoteSessions();
+    const raw = store.getMergedRemoteSessions();
+    const read = store.captureSessionRead('host', 'same');
+    const changed = [rows[0], rows[1], mk('changed', { title: 'new' })];
+    const lookup = vi.spyOn(offlineInbox, 'getOfflineInboxIntent');
+    const notified = vi.fn(() => store.getSessionTitle('changed'));
+    const unsubscribe = store.subscribe(notified);
+    try {
+      store.setDeviceSessions('host', 'Host', changed);
+      expect(lookup).not.toHaveBeenCalledWith('other', 'unrelated');
+    } finally {
+      lookup.mockRestore();
+      unsubscribe();
+    }
+    expect(notified).toHaveBeenCalledTimes(1);
+    expect(notified).toHaveReturnedWith('new');
+    expect(read()).toBe(false);
+    expect(raw[3].title).toBe('changed');
+    expect(store.getMergedRemoteSessions()[2]).not.toBe(raw[2]);
+    const next = store.getVisibleMergedRemoteSessions();
+    expect(next.map(row => row.title)).toEqual(['unrelated', 'same', 'new']);
+    expect(next[0]).toBe(prior[0]);
+    expect(next[1]).toBe(prior[1]);
+    store.setDeviceSessions('host', 'Host', [mk('hidden'), changed[1], changed[2]]);
+    store.applyPatch('host', 'same', { title: 'different' });
+    expect(store.getVisibleMergedRemoteSessions().map(row => row.title))
+      .toEqual(['unrelated', 'hidden', 'different', 'new']);
   });
 
   it('reuses a previously compared visible row without encoding it on the next patch', () => {
@@ -433,6 +468,78 @@ describe('remoteProjectsStore', () => {
   });
 
   describe('applyPatch(push 驱动镜像)', () => {
+    it('publishes a single activity update atomically without projecting unrelated rows', () => {
+      const store = remoteProjectsStore;
+      store.setDeviceSessions('A', 'A', Array.from({ length: 500 }, (_, i) => mk('other-' + i)));
+      store.setDeviceSessions('B', 'B', [mk('hidden', { source: 'cindy-make' }), mk('target'), mk('tail')]);
+      const raw = store.getMergedRemoteSessions();
+      const visible = store.getVisibleMergedRemoteSessions();
+      const local = store.getDeviceSessions('B');
+      const read = store.captureSessionRead('B', 'target');
+      const devices = store.getDeviceList();
+      const notifications: string[][] = [];
+      const unsubscribe = store.subscribe(() => {
+        notifications.push([
+          store.getDeviceSessions('B')[1].title,
+          store.getMergedRemoteSessions()[501].title,
+          store.getVisibleMergedRemoteSessions()[500].title,
+          store.getSessionTitle('target')!,
+        ]);
+      });
+      const lookups = vi.spyOn(offlineInbox, 'getOfflineInboxIntent');
+      const stringify = vi.spyOn(JSON, 'stringify');
+      try {
+        store.applyPatch('B', 'target', { title: 'renamed', preview: 'latest', totalTokenUsage: 33, updatedAt: 1234 });
+        expect(stringify.mock.calls.some(([value]) => value === visible[500])).toBe(false);
+        expect(lookups).toHaveBeenCalledExactlyOnceWith('B', 'target');
+      } finally {
+        stringify.mockRestore();
+        lookups.mockRestore();
+        unsubscribe();
+      }
+      expect(notifications).toEqual([Array(4).fill('renamed')]);
+      expect([raw[501].title, visible[500].title, local[1].title]).toEqual(Array(3).fill('target'));
+      expect(store.getDeviceList()).toBe(devices);
+      expect(store.getVisibleMergedRemoteSessions()[501]).toBe(visible[501]);
+      expect(store.getMergedRemoteSessions()[0]).toBe(raw[0]);
+      expect(read()).toBe(true);
+      expect(read.mergeActivity(mk('target'))).toMatchObject({
+        title: 'renamed', preview: 'latest', totalTokenUsage: 33, updatedAt: new Date(1234).toISOString(),
+      });
+      const unchanged = store.getVisibleMergedRemoteSessions();
+      store.applyPatch('B', 'target', { title: 'renamed' });
+      store.applyPatch('B', 'hidden', { title: 'invisible' });
+      expect(store.getVisibleMergedRemoteSessions()).toBe(unchanged);
+      expect(store.getSessionTitle('hidden')).toBe('invisible');
+      store.applyPatch('B', 'target', { title: '' });
+      expect(store.getSessionTitle('target')).toBeNull();
+    });
+
+    it('tracks positions across replacement, duplicate ownership, deletion and nested patches', () => {
+      const store = remoteProjectsStore;
+      store.setDeviceSessions('A', 'A', [mk('one'), mk('two')]);
+      store.setDeviceSessions('B', 'B', [mk('two'), mk('three')]);
+      store.applyPatch('A', 'two', { userSendAt: '2026-09-01T00:00:00Z', title: 'fresh' });
+      expect(getSessionDeviceId('two')).toBe('A');
+      expect(store.getSessionTitle('two')).toBe('fresh');
+      store.pinSessionOrigin('B', 'two');
+      store.applyPatch('A', 'two', { title: 'old' });
+      expect(store.getSessionTitle('two')).toBe('two');
+      store.removeDevice('A');
+      store.setDeviceSessions('B', 'B', [mk('three'), mk('two')]);
+      const unsubscribe = store.subscribePatches((_device, id) => {
+        if (id === 'two') store.applyPatch('B', 'three', { status: 'deleted' });
+      });
+      try {
+        store.applyPatch('B', 'two', { title: 'after deletion' });
+      } finally {
+        unsubscribe();
+      }
+      expect(store.getVisibleMergedRemoteSessions().map(row => row.title)).toEqual(['after deletion']);
+      expect(store.getMergedRemoteSessions().map(row => row.title)).toEqual(['after deletion']);
+      expect(store.getSessionTitle('two')).toBe('after deletion');
+    });
+
     it('就地幂等合并字段(title / pinnedAt / model)', () => {
       remoteProjectsStore.setDeviceSessions('dev-B', 'B', [mk('s1', { model: 'gpt-5.4' })]);
       remoteProjectsStore.applyPatch('dev-B', 's1', { title: 'New', model: 'opus-4-8' });
