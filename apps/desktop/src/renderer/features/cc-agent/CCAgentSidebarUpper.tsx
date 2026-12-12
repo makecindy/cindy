@@ -83,7 +83,6 @@ import { TeammatesSection } from '@/features/bots/TeammatesSection';
 import { preloadBotChatRoute } from '@/features/bots/botRoutePreload';
 import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots/TeammateSearchResults';
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
-import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { CountBadge } from '@/components/ui/badge';
 import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
@@ -280,6 +279,7 @@ import {
   SidebarIconButton,
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
 } from '@/components/sidebar/SidebarIconButton';
+import { RailBotsPanel } from './sidebar/RailBotsPanel';
 import { RailNav } from './sidebar/RailNav';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import {
@@ -4026,6 +4026,7 @@ function ExpandedView({
         sortBy={filter.sortBy}
         unclassified={railUnclassified}
         dialogues={railDialogues}
+        inboxNow={inboxNow}
         activeSessionId={activeSessionId}
         viewedSessionId={viewedSessionId}
         runningSessionIds={displayRunningSessionIds}
@@ -4089,8 +4090,13 @@ function CollapsedView({
   const isCollapsed = useSidebarCollapsedState();
   const projectFilterRequest = useConversationSearchRequest();
   const teammateUnread = useNavigationAttention().teammates;
-  const { navigateToView } = useActiveMainView();
   const onBotsRoute = location.pathname === '/bots' || location.pathname.startsWith('/bots/');
+  const panelState = useSyncExternalStore(railPanelStore.subscribe, railPanelStore.getSnapshot);
+  const isBotsPanelOpen = panelState.openSection === 'bots';
+  const openBotsPanelAt = useStableCallback((el: HTMLElement, viaKeyboard = false) => {
+    const rect = el.getBoundingClientRect();
+    railPanelStore.openSection('bots', { right: rect.right, top: rect.top }, el, viaKeyboard);
+  });
   const selectedMachineId = useEffectiveSelectedMachineId();
   const switcherDevices = useSwitcherDevices();
   const searchDevices = useMemo(
@@ -4166,22 +4172,34 @@ function CollapsedView({
       <SidebarIconButton
         icon={Bot}
         label={t('sidebar.tabs.bots')}
-        active={onBotsRoute}
+        active={onBotsRoute || isBotsPanelOpen}
+        tooltipOpen={isBotsPanelOpen ? false : undefined}
+        data-rail-panel-trigger="bots"
+        aria-haspopup="menu"
+        aria-expanded={isBotsPanelOpen}
         aria-description={teammateUnread > 0 ? t('sidebar.teammateUnreadCount', { count: teammateUnread }) : undefined}
         badge={teammateUnread > 0 ? (
           <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
-        onMouseEnter={() => {
+        onMouseEnter={(e) => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
           preloadBotChatRoute('group');
+          preloadBotChatRoute('remote');
+          if (!isBotsPanelOpen) {
+            openBotsPanelAt(e.currentTarget);
+          } else {
+            railPanelStore.cancelClose();
+          }
         }}
+        onMouseLeave={() => railPanelStore.scheduleClose()}
         onFocus={() => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
           preloadBotChatRoute('group');
+          preloadBotChatRoute('remote');
         }}
-        onClick={() => navigateToView('bots')}
+        onClick={(e) => openBotsPanelAt(e.currentTarget, e.detail === 0)}
       />
 
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
@@ -4270,6 +4288,7 @@ interface RailPanelsProps {
   projects: ProjectNode[];
   unclassified: Session[];
   dialogues: Session[];
+  inboxNow?: number;
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   runningSessionIds: ReadonlySet<string>;
@@ -4294,6 +4313,7 @@ function RailPanels({
   projects: inputProjects,
   unclassified: inputUnclassified,
   dialogues: inputDialogues,
+  inboxNow,
   sortBy,
   activeSessionId,
   viewedSessionId,
@@ -4603,6 +4623,9 @@ function RailPanels({
         onEnter={() => railPanelStore.cancelClose()}
         onLeave={() => railPanelStore.scheduleClose()}
       >
+        {panelState.openSection === 'bots' && (
+          <RailBotsPanel inboxNow={inboxNow} onClose={() => railPanelStore.closeAll()} />
+        )}
         {panelState.openSection === 'dialogues' && (
           <>
             {panelHead(

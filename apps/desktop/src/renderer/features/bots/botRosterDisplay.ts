@@ -1,6 +1,9 @@
 import { withoutBotHiddenLanes } from './botGroupLane';
+import { botGroupActivityAt } from './botGroupPresentation';
 import type { BotProfile } from './botStore';
+import type { CindyDeviceOption } from './cindyDeviceRoster';
 import { remoteBotKey, type RemoteBot } from './remoteBotRoster';
+import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import type { CompanionCloudSnapshot } from '../../../shared/companionCloud';
 import { deviceDisplayName } from '@/lib/deviceName';
 
@@ -123,4 +126,95 @@ export function pruneHiddenRemoteBotKeys(
     if (homedHereIds.has(botId) && localBotIds.has(botId)) return false;
     return true;
   });
+}
+
+export type VisibleTeammateChatEntry =
+  | {
+      kind: 'bot';
+      bot: BotProfile | RemoteBot;
+      pinned: boolean;
+      localPinnedAt: number;
+      pinTieKey: string;
+      activityAt: number;
+    }
+  | {
+      kind: 'group';
+      group: BotGroupSummary;
+      pinned: boolean;
+      localPinnedAt: number;
+      pinTieKey: string;
+      activityAt: number;
+    }
+  | {
+      kind: 'cindy';
+      pinned: boolean;
+      localPinnedAt: number;
+      pinTieKey: string;
+      activityAt: number;
+    };
+
+export function buildVisibleTeammateChats(input: {
+  visibleBots: readonly (BotProfile | RemoteBot)[];
+  visibleGroups: readonly BotGroupSummary[];
+  pinnedGroups: Readonly<Record<string, number>>;
+  cindyOptions: readonly CindyDeviceOption[];
+  showCindy: boolean;
+}): VisibleTeammateChatEntry[] {
+  const visibleChats: VisibleTeammateChatEntry[] = [
+    ...input.visibleBots.map((bot) => ({
+      kind: 'bot' as const,
+      bot,
+      pinned: 'pinnedAt' in bot && Boolean(bot.pinnedAt),
+      localPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
+      pinTieKey: bot.id,
+      activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt,
+    })),
+    ...input.visibleGroups.map((group) => {
+      const groupPinnedAt = input.pinnedGroups[group.id] ?? 0;
+      return {
+        kind: 'group' as const,
+        group,
+        pinned: groupPinnedAt > 0,
+        localPinnedAt: groupPinnedAt,
+        pinTieKey: group.id,
+        activityAt: botGroupActivityAt(group),
+      };
+    }),
+    ...(input.showCindy && input.cindyOptions.length > 0
+      ? [
+          {
+            kind: 'cindy' as const,
+            pinned: input.cindyOptions.some(
+              (option) => 'pinnedAt' in option.bot && Boolean(option.bot.pinnedAt),
+            ),
+            localPinnedAt: 0,
+            pinTieKey: 'cindy-devices',
+            activityAt: Math.max(
+              ...input.cindyOptions.map((option) =>
+                'activityAt' in option.bot
+                  ? option.bot.activityAt
+                  : option.bot.lastMessageAt ?? option.bot.createdAt,
+              ),
+            ),
+          },
+        ]
+      : []),
+  ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
+
+  const localPinnedChats = visibleChats
+    .filter((entry) => entry.localPinnedAt > 0)
+    .sort(
+      (a, b) =>
+        b.localPinnedAt - a.localPinnedAt ||
+        a.pinTieKey.localeCompare(b.pinTieKey) ||
+        a.kind.localeCompare(b.kind),
+    );
+  let localPinnedIndex = 0;
+  visibleChats.forEach((entry, index) => {
+    if (entry.localPinnedAt > 0) {
+      visibleChats[index] = localPinnedChats[localPinnedIndex++]!;
+    }
+  });
+
+  return visibleChats;
 }

@@ -20747,7 +20747,9 @@
       "railNav": {
         "pinned": "ピン留め",
         "projects": "プロジェクト",
-        "dialogues": "チャット"
+        "dialogues": "チャット",
+        "allBots": "すべての仲間",
+        "noBots": "仲間がいません"
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
