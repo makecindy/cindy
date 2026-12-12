@@ -48,7 +48,8 @@ import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import { playHaptic } from '@/platform/haptics';
 import { useOutsideTouchStart } from '@/platform/OutsideTap';
@@ -65,6 +66,8 @@ import {
 } from '@/theme/tokens';
 import {
   expireHomeSessionPr,
+  guardPrReads,
+  prReadLinkGeneration,
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
@@ -126,7 +129,8 @@ export function useSessionPrStrip(
   enabled: boolean,
   refreshKey?: string,
 ): HomeSessionPrInfo[] {
-  const link = useDeviceLink();
+  const link = useDeviceLinkActions();
+  const { connectionEpoch, online } = useDeviceLinkPeerConnection(deviceId);
   const { accountGeneration } = useAuth();
   const scope = String(accountGeneration);
   const key = enabled && deviceId && sessionId ? sessionPrStripCacheKey(scope, deviceId, sessionId) : null;
@@ -135,23 +139,33 @@ export function useSessionPrStrip(
     [key],
   );
   const value = useSyncExternalStore(subscribe, () => (key ? readHomeSessionPr(key) : null));
-  const online = !!deviceId
-    && link.status === 'online'
-    && link.getPresenceAvailability(deviceId) !== false;
   const getRefreshKey = useEffectEvent(() => refreshKey);
+  const linkGeneration = useEffectEvent((target: string) =>
+    prReadLinkGeneration(
+      {
+        connectionEpoch,
+        getConnectionEpoch: link.getConnectionEpoch,
+        getDevicePresenceEpoch: link.getDevicePresenceEpoch,
+        getPeerLinkIdentity: link.getPeerLinkIdentity,
+      },
+      scope,
+      target,
+    ),
+  );
   const refreshCurrent = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let pending: ReturnType<typeof loadSessionPrStrip> | undefined;
     let editPending = false;
+    const invoke = guardPrReads(link.invoke, linkGeneration);
     const refresh = (eventful = false) => {
       if (AppState.currentState !== 'active') return;
       const retryIn = refreshHomeSessionPr(
         key,
         (previous, load) => {
           editPending = false;
-          const next = loadSessionPrStrip(link.invoke, deviceId, sessionId, previous, load?.reuseStatuses);
+          const next = loadSessionPrStrip(invoke, deviceId, sessionId, previous, load?.reuseStatuses);
           pending = next;
           const clearPending = () => { if (pending === next) pending = undefined; };
           void next.then(clearPending, clearPending);
@@ -191,7 +205,7 @@ export function useSessionPrStrip(
       unsubscribe();
       appState.remove();
     };
-  }, [deviceId, key, link.connectionEpoch, link.invoke, online, sessionId]);
+  }, [connectionEpoch, deviceId, key, link.invoke, online, sessionId]);
   useEffect(() => { refreshCurrent.current?.(); }, [refreshKey]);
   return useMemo(() => prStripRows(value), [value]);
 }

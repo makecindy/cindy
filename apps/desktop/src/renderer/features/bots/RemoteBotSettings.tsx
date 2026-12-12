@@ -33,7 +33,6 @@ import type { RemoteBot } from './remoteBotRoster';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
-import { CindyMergeSetting } from './CindyMergeSetting';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import {
   readRemoteBotSettings,
@@ -607,10 +606,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-5 text-[var(--text-primary)]">
       {homeActor ? (
-        <>
-          <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} className="mb-4" />
-          <CindyMergeSetting bot={{ id: bot.id, name: bot.name }} className="mb-4" />
-        </>
+        <BotHomeComputerSetting bot={{ id: bot.id, name: bot.name }} className="mb-4" />
       ) : (
         <p className="mb-4 truncate text-12 text-[var(--text-tertiary)]">{bot.deviceName}</p>
       )}

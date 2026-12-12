@@ -41,9 +41,9 @@ describe('模型选择器的来源声明', () => {
 });
 
 const ENTRY_PURPOSES: Record<string, string[]> = {
-  'cindy-brain/GhostFormDialogHost.tsx': ['one-shot'],
+  'cindy-brain/GhostFormDialog.tsx': ['one-shot'],
   'cindy-brain/OneshotModelPinPicker.tsx': ['model-only'],
-  'cindy-brain/PluginModelPickerHost.tsx': ['one-shot'],
+  'cindy-brain/PluginModelPickerViews.tsx': ['one-shot'],
   'cindy-brain/PluginTaskPrefs.tsx': ['model-only', 'task-config'],
   'components/chat/ForkTargetPicker.tsx': ['task-config'],
   'components/chat/GhostCardModelSelect.tsx': ['one-shot'],

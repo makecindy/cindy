@@ -20,7 +20,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingPermissionIcon from '@/assets/system-settings/screen-recording-icon.png';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
@@ -1959,31 +1959,10 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
 
       <SettingsSection>
         <SettingsCard id="automation-android">
-          <SettingsRow
-            lead={
-              <span
-                className={cn(
-                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
-                  'bg-[var(--settings-input-bg)]',
-                )}
-              >
-                <Smartphone size={16} className="text-[var(--settings-section-title)]" />
-              </span>
-            }
-            title={
-              <span id={computerUseSettings.androidTitle.targetId}>
-                {t(computerUseSettings.androidTitle.titleKey)}
-              </span>
-            }
-            hint={t(computerUseSettings.androidTitle.descriptionKey)}
-            trailing={
-              <Switch data-setting-id={computerUseSettings.androidTitle.id}
-                checked={androidEnabled ?? false}
-                disabled={androidEnabled === null || androidTogglePending}
-                onCheckedChange={handleToggleAndroid}
-                aria-label={t('settings.computerUse.android.toggleAria')}
-              />
-            }
+          <AndroidAutomationHeader
+            checked={androidEnabled ?? false}
+            disabled={androidEnabled === null || androidTogglePending}
+            onChange={handleToggleAndroid}
           />
           <SettingsRow
             wrap
@@ -2262,6 +2241,51 @@ export function ComputerAutomationHeader({
           disabled={disabled}
           onCheckedChange={onChange}
           aria-label={t('settings.computerUse.directControl.toggleAria')}
+        />,
+        reset,
+      )}
+    />
+  );
+}
+
+export function AndroidAutomationHeader({
+  checked,
+  disabled,
+  onChange,
+  reset,
+  headingStatus,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: (next: boolean) => void;
+  reset?: DefaultOverrideReset;
+  headingStatus?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      lead={
+        <span
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+            'bg-[var(--settings-input-bg)]',
+          )}
+        >
+          <Smartphone size={16} className="text-[var(--settings-section-title)]" />
+        </span>
+      }
+      title={
+        <span id={computerUseSettings.androidTitle.targetId}>
+          {t(computerUseSettings.androidTitle.titleKey)}
+        </span>
+      }
+      hint={t(computerUseSettings.androidTitle.descriptionKey)}
+      trailing={headingStatus ?? withDefaultOverride(
+        <Switch data-setting-id={computerUseSettings.androidTitle.id}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={onChange}
+          aria-label={t('settings.computerUse.android.toggleAria')}
         />,
         reset,
       )}

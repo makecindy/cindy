@@ -1897,6 +1897,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
     expect(screen.queryByText(/Failed to authenticate/)).toBeNull();
   });
+
+  it('localizes MODEL_IMAGE_INPUT_UNSUPPORTED cleanly without leaking raw marker text', () => {
+    render(
+      <ErrorBanner
+        error="[MODEL_IMAGE_INPUT_UNSUPPORTED] Image input is not enabled for the current model."
+        agentKind="codex"
+        retryText="describe the screenshot"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED')).toBeTruthy();
+    expect(screen.queryByText(/MODEL_IMAGE_INPUT_UNSUPPORTED\]/)).toBeNull();
+  });
 });
 
 

@@ -1934,6 +1934,53 @@ describe('花名册 / ghost_list 过滤', () => {
     expect((await deps.listAwakeGhosts()).map((g) => g.id)).toEqual(['other']);
   });
 
+  it('selects the default version before filtering manual search candidates', async () => {
+    const base = chipGhost('art', ['run']) as InstalledGhost;
+    const local = {
+      ...base,
+      approval: { state: 'approved' as const },
+      namespace: 'local',
+      namespaceState: 'confirmed' as const,
+      dir: path.join(tmpUserData, '_ns', 'local', 'art'),
+      manifest: {
+        ...base.manifest,
+        version: '1.0.0',
+        manual: { items: [{ dir: 'docs', name: 'guide', description: 'Guide' }] },
+      },
+    };
+    const published = {
+      ...base,
+      approval: { state: 'approved' as const },
+      namespace: null,
+      namespaceState: 'confirmed' as const,
+      dir: path.join(tmpUserData, '_ns', '_root', 'art'),
+      manifest: { ...base.manifest, version: '2.0.0', manual: undefined },
+    };
+    await fs.promises.mkdir(path.join(local.dir, 'docs'), { recursive: true });
+    await fs.promises.writeFile(path.join(local.dir, 'docs', 'MANUAL.md'), '# Quota\nDeploy quota.');
+    listMock.mockReturnValue([local, published]);
+    const deps = makeDeps();
+
+    await expect(deps.readGhostManual({ query: 'quota' })).resolves.toMatchObject({ hits: [], totalHits: 0 });
+    await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    const localHits = {
+      hits: [expect.objectContaining({ ghost_id: 'art', namespace: 'local', section: 'Quota' })],
+      totalHits: 1,
+    };
+    const localKey = installedGhostStoragePart(local);
+    await expect(deps.readGhostManual({ ghostId: localKey, path: 'guide' })).resolves.toMatchObject({ content: '# Quota\nDeploy quota.' });
+    await expect(deps.readGhostManual({ ghostId: 'art', namespace: 'local', query: 'quota' })).resolves.toMatchObject(localHits);
+    await expect(deps.readGhostManual({ ghostId: localKey, query: 'quota' })).resolves.toMatchObject(localHits);
+
+    await fs.promises.mkdir(path.join(published.dir, 'docs'), { recursive: true });
+    await fs.promises.writeFile(path.join(published.dir, 'docs', 'MANUAL.md'), '# Public quota');
+    listMock.mockReturnValue([local, { ...published, manifest: { ...published.manifest, manual: local.manifest.manual } }]);
+    await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({
+      hits: [{ namespace: null, section: 'Public quota' }], totalHits: 1,
+    });
+    await expect(deps.readGhostManual({ ghostId: localKey, query: 'quota' })).resolves.toMatchObject(localHits);
+  });
+
   it('无禁用时全量在列(基线不受影响)', async () => {
     const deps = makeDeps();
     expect((deps.getRosterItems?.() ?? []).map((r) => r.id)).toEqual(['art', 'other']);
@@ -2275,6 +2322,152 @@ describe('Manual-only Ghost discovery and read gates', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  it('searches only approved and visible manuals, including deep files, without runtime or consent', async () => {
+    const ghost = manualOnlyGhost();
+    const copy = (id: string): InstalledGhost => ({ ...ghost, manifest: { ...ghost.manifest, id } });
+    const hidden = copy('page-hidden');
+    hidden.manifest.browserExtension = {
+      protocol: 'cindy-browser-extension/3', extensionIds: ['a'.repeat(32)], pageControl: true,
+      pageControlReplaces: { tools: [], manual: ['workflow-guide'] },
+    };
+    const denied = copy('unapproved');
+    denied.approval = { state: 'legacy-unapproved' };
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), '# Overview\nDeploy');
+    await fs.promises.writeFile(path.join(dir, 'details.md'), '# Limits\nDeploy quota\nNever exceed two.');
+    listMock.mockReturnValue([ghost, copy('second'), { ...copy('asleep'), enabled: false }, denied, hidden, copy('disabled'), copy('signed-out')]);
+    setGhostDisabledForWorkdir(WORKDIR, 'disabled', true);
+    activeSessionAvailableMock.mockImplementation(id => id !== 'signed-out');
+    setPageControlGhostProvider(() => installedGhostStoragePart(hidden));
+    try {
+      const deps = makeDeps();
+      const query = '（DEPLOY）、“quota”？';
+      const result = await deps.readGhostManual({ query });
+      expect(result.hits?.map(hit => hit.ghost_id)).toEqual(['workflow-guide', 'second', 'workflow-guide', 'second']);
+      expect(result.hits?.[0]).toMatchObject({ path: 'workflow-guide/details.md', section: 'Limits', line: 2, snippet: expect.stringContaining('Never exceed two.') });
+      for (const ghostId of ['disabled', 'unapproved', 'asleep', 'signed-out', 'page-hidden']) {
+        expect(await deps.readGhostManual({ ghostId, query })).toEqual(await deps.readGhostManual({ ghostId: 'absent', query }));
+        expect(JSON.stringify(result)).not.toContain(ghostId);
+      }
+      hidden.manifest.manual = { items: [...ghost.manifest.manual!.items, { name: 'visible', dir: 'other', description: 'Visible' }] };
+      const hiddenPath = { query, path: 'workflow-guide/details.md' };
+      await expect(deps.readGhostManual({ ghostId: 'page-hidden', ...hiddenPath })).resolves.toEqual(
+        await deps.readGhostManual({ ghostId: 'absent', ...hiddenPath }),
+      );
+      expect(confirmRequestMock).not.toHaveBeenCalled();
+      expect(ensureReadyMock).not.toHaveBeenCalled();
+    } finally {
+      setPageControlGhostProvider(() => null);
+    }
+  });
+
+  it.each([
+    ['expansion', 'ﬃ'.repeat(110)],
+    ['contraction', '\u1100\u1161'.repeat(800)],
+  ])('keeps the matched context in manual snippets after NFKC %s', async (_kind, prefix) => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), prefix + ' quota per project');
+    const result = await makeDeps().readGhostManual({ ghostId: 'workflow-guide', path: 'workflow-guide', query: 'quota' });
+    expect(result.hits?.[0]?.snippet).toContain(' quota per project');
+  });
+
+  it('recovers a missed section via the full outline and reconstructs a paged section with nested clauses', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const section = '## 2. Quota\nOne\n### Exception\nTwo\n';
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), '# Intro\n' + section + '## End\nThree');
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const outline = await deps.readGhostManual({ ...request, toc: true });
+    expect(outline.toc?.map(entry => entry.section)).toEqual(['Intro', '2. Quota', 'Exception', 'End']);
+    expect(await deps.readGhostManual({ ...request, section: 'absent' })).toMatchObject({ ok: true, toc: outline.toc, content: '', message: expect.any(String) });
+    const first = await deps.readGhostManual({ ...request, section: ' ## 8. QUOTA ', limit: 9 });
+    expect(first).toMatchObject({ truncated: true, totalChars: section.length, remainingChars: section.length - 9, nextOffset: 9 });
+    const rest = await deps.readGhostManual({ ...request, section: 'quot', offset: first.nextOffset });
+    expect(first.content + rest.content).toBe(section);
+    expect(rest.truncated).toBe(false);
+  });
+
+  it('lists and reads emphasized Setext headings without promoting block markers (#15697, unit)', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const limits = '**Limits**\n---\nTwo per day.\n\n';
+    const notes = '*Notes*\n===\nKeep receipts.';
+    const blocks = ['- item', '* item', '+ item', '*', '>', '***', '---', '___', '* * *'];
+    const preface = blocks.map(block => block + '\n---\n\n').join('');
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), preface + limits + notes);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const { toc } = await deps.readGhostManual({ ...request, toc: true });
+    expect(toc?.map(({ section, depth }) => [section, depth])).toEqual([['**Limits**', 2], ['*Notes*', 1]]);
+    for (const [section, content] of [['**Limits**', limits], ['*Notes*', notes]] as const) {
+      expect(await deps.readGhostManual({ ...request, section })).toMatchObject({ ok: true, content });
+    }
+  });
+
+  it('uses original heading positions across reference definitions and fenced duplicates', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const preface = ['[ref]: /first', '[ref]: /ignored', '[other]: /other', '~~~', 'Quota', '=====', '~~~', ''];
+    const quota = ['Quota', '=====', '', '[ref]: /inside', '', 'Last clause.', ''];
+    const end = ['# End', '', '[ref]: /after', ''];
+    const source = [...preface, ...quota, ...end].join('\r\n');
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), source);
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    await expect(deps.readGhostManual({ ...request, toc: true })).resolves.toMatchObject({ toc: [
+      { section: 'Quota', depth: 1, line: 9 }, { section: 'End', depth: 1, line: 16 },
+    ] });
+    await expect(deps.readGhostManual({ ...request, section: ':9' })).resolves.toMatchObject({
+      content: quota.join('\r\n') + '\r\n', truncated: false,
+    });
+    await expect(deps.readGhostManual({ ...request, section: 'End' })).resolves.toMatchObject({ content: end.join('\r\n') });
+    await expect(deps.readGhostManual({ ...request, query: 'clause' })).resolves.toMatchObject({ hits: [{ section: 'Quota', line: 14 }] });
+  });
+
+  it('ignores headings inside list and blockquote fenced code', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tick = '```';
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), [
+      '## Parent',
+      '- ~~~markdown',
+      '  ## Example',
+      '  ~~~',
+      'Real clause',
+      '> ' + tick + 'md',
+      '> # Fake',
+      '> ' + tick,
+      '**Limits**',
+      '---',
+      'Limit clause.',
+    ].join('\r\n'));
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const outline = await deps.readGhostManual({ ...request, toc: true });
+    expect(outline.toc).toEqual([{ section: 'Parent', line: 1, depth: 2 }, { section: '**Limits**', line: 9, depth: 2 }]);
+    await expect(deps.readGhostManual({ ...request, section: ':9' })).resolves.toMatchObject({ content: '**Limits**\r\n---\r\nLimit clause.' });
+    await expect(deps.readGhostManual({ ...request, query: 'Real clause' })).resolves.toMatchObject({
+      hits: [expect.objectContaining({ section: 'Parent', line: 5 }), expect.anything()],
+    });
+    await expect(deps.readGhostManual({ ...request, section: 'Parent' })).resolves.toMatchObject({
+      content: expect.stringContaining('Real clause'),
+      truncated: false,
+    });
+  });
+
   it('requires a manual declaration even when plugin tools exist', async () => {
     await expect(makeDeps().readGhostManual({ ghostId: 'art' })).resolves.toMatchObject({
       ok: false, errorCode: 'GHOST_NOT_FOUND', manual: [], content: '',
@@ -2315,10 +2508,11 @@ describe('Manual-only Ghost discovery and read gates', () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it('keeps the Manual-only roster empty without a resolved workdir', () => {
+  it('keeps the Manual-only roster and search empty without a resolved workdir', async () => {
     listMock.mockReturnValue([manualOnlyGhost()]);
     expect(getCindyGhostsMcpDeps().getRosterItems?.()).toEqual([]);
     expect(getGhostRosterPrompt({})).toBe('');
+    expect(await getCindyGhostsMcpDeps().readGhostManual({ query: 'workflow' })).toMatchObject({ hits: [], manual: [], content: '' });
   });
 
   it.each(['run', 'list_tools', 'check_environment'])('does not grant the Manual-only plugin tool %s or start setup/handoffs', async (tool) => {

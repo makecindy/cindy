@@ -1,3 +1,4 @@
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -956,6 +957,9 @@ describe('remote connection pool with a real host', () => {
 
   it.each([
     { reason: 'missing' },
+    { reason: 'missing', authorization: true },
+    { reason: 'controller-gone', authorization: true },
+    { reason: 'missing', authorization: false },
     { reason: 'aborted' },
     { reason: 'provider-restarting' },
     { reason: 'provider-restarting', message: 'provider is shutting down' },
@@ -963,7 +967,7 @@ describe('remote connection pool with a real host', () => {
     { reason: 'provider-restarting', message: 'prompt is too long' },
     { reason: 'provider-restarting', message: 'tool execution failed' },
     { reason: 'aborted', message: 'user rejected the request' },
-  ])('settles $reason ($message) during the first turn once and reconnects the live Session', async ({ reason, message }) => {
+  ])('settles $reason ($message, authorization=$authorization) during the first turn once and reconnects the live Session', async ({ reason, message, authorization }) => {
     const clients: RemoteAgentRunClient[] = [];
     const onData = RemoteAgentRunClient.prototype.onData;
     const receive = vi.spyOn(RemoteAgentRunClient.prototype, 'onData').mockImplementation(function (this: RemoteAgentRunClient, data, done) {
@@ -981,7 +985,12 @@ describe('remote connection pool with a real host', () => {
         return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
       }) };
     });
-    const handle = await start(undefined, { planMode: true });
+    const onRunEnded = vi.fn(() => authorization === true);
+    const handle = authorization === undefined ? await start(undefined, { planMode: true })
+      : await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1', planMode: true,
+      }, { ...deps(), remoteRunRecovery: true, onRunEnded });
+    if (authorization !== undefined) opened.push(handle);
     const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
     const session = new Session({ id: 'restart-live-session', agentKind: 'claude-code', workDir: project,
       handle, capabilities: {} as never, logger, turnStallMs: 0 });
@@ -1000,18 +1009,28 @@ describe('remote connection pool with a real host', () => {
       const interruption = seen.find(e => e.type === 'error')!;
       expect(isContextOverflowErrorData(interruption.data)).toBe(false);
       expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
-      expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject({
-        action: 'switch', connection: 'lost', cool: false,
-      });
+      expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject(
+        authorization === undefined ? { action: 'switch', connection: 'lost', cool: false } : { action: 'stay' },
+      );
       expect(interruption.data).toMatchObject({
-        reason: 'remote_agent_restarted', isTerminal: true,
+        reason: authorization === undefined ? 'remote_agent_restarted'
+          : authorization ? REMOTE_RUN_ENDED_REASON : REMOTE_RUN_MANUAL_RECOVERY_REASON,
+        isTerminal: true,
         remoteCloseReason: reason, remoteRunId: closedRunId,
         sdkError: `Remote agent stream closed (${reason}); runId: ${closedRunId}`,
-        message: '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
+        message: authorization === false
+          ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
+          : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
       });
       expect(session.isTurnRunning()).toBe(false);
-      await expect(session.send('continued')).resolves.toMatchObject({ accepted: true });
-      await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === 'ok:continued')).toBe(true));
+      if (authorization !== undefined) expect(onRunEnded).toHaveBeenCalledWith(closedRunId, id);
+      if (authorization === false) {
+        expect(opens).toBe(1);
+        return;
+      }
+      const continuation = authorization === true ? CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT : 'continued';
+      await expect(session.send(continuation)).resolves.toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === `ok:${continuation}`)).toBe(true));
       expect(scenario.started.at(-1)?.options).toMatchObject({ resumeSessionId: id, planMode: true });
       expect(clients).toHaveLength(2);
       clients[0].onData(Buffer.from(JSON.stringify({ t: 'closed', reason: 'superseded' }) + '\n'), true);

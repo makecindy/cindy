@@ -8,6 +8,8 @@ import {
   SelectionQuoteContext,
   sliceRenderedSelection,
 } from '@/session/selectionQuote';
+import { MessageHistoryActive } from '@/session/messageHistoryActivity';
+import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { SelectionMenuText } from '@/session/SelectionMenuText';
 
 const bridge = vi.hoisted(() => ({
@@ -185,5 +187,44 @@ describe('SelectionMenuText', () => {
     bridge.listeners.forEach(listener => listener({ registration, action: 'side-chat', text: 'selected words' }));
     expect(oldDraft).toEqual([]);
     expect(newDraft).toEqual(['selected words']);
+  });
+
+  it('shares one native listener across multiple blocks and detaches when hidden or offscreen', () => {
+    const commitQuote = vi.fn();
+    const ctx = { commitQuote };
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const renderBlocks = (historyActive: boolean, viewable: boolean) => act(() => root.render(
+      createElement(MessageHistoryActive.Provider, { value: historyActive },
+        createElement(MessageListItemViewableContext.Provider, { value: viewable },
+          createElement(SelectionQuoteContext.Provider, { value: ctx },
+            createElement('div', null,
+              createElement(SelectionMenuText, { selectable: true }, 'first'),
+              createElement(SelectionMenuText, { selectable: true }, 'second'),
+            )))),
+    ));
+    renderBlocks(true, true);
+    act(() => container.querySelectorAll('span').forEach(span => span.click()));
+    expect(bridge.attach).toHaveBeenCalledTimes(2);
+    expect(bridge.listeners.size).toBe(1);
+    const [firstReg, secondReg] = bridge.attach.mock.calls.map(call => (call as unknown as [number, string])[1]);
+    bridge.listeners.forEach(listener => listener({ registration: secondReg, action: 'quote', text: 'second text' }));
+    expect(commitQuote).toHaveBeenCalledExactlyOnceWith('second text');
+
+    renderBlocks(false, true);
+    expect(bridge.detach).toHaveBeenCalledWith(firstReg);
+    expect(bridge.detach).toHaveBeenCalledWith(secondReg);
+    expect(bridge.listeners.size).toBe(0);
+
+    renderBlocks(true, false);
+    expect(bridge.attach).toHaveBeenCalledTimes(2);
+    expect(bridge.listeners.size).toBe(0);
+
+    renderBlocks(true, true);
+    expect(bridge.attach).toHaveBeenCalledTimes(4);
+    expect(bridge.listeners.size).toBe(1);
   });
 });

@@ -365,6 +365,26 @@ describe('cross-region provider share', () => {
     }
   });
 
+  it.each([
+    { label: 'no credential', credential: null, lifetimeMs: null, quietMs: 60 * 60_000 },
+    { label: 'a credential shorter than the renewal margin', credential: CREDENTIAL, lifetimeMs: 30 * 60_000, quietMs: 60_000 - 1 },
+    { label: 'a credential just past the renewal margin', credential: CREDENTIAL, lifetimeMs: 60 * 60_000 + 5_000, quietMs: 60_000 - 1 },
+  ])('waits before renewing a session that returned shares with $label', async ({ credential, lifetimeMs, quietMs }) => {
+    vi.useFakeTimers();
+    try {
+      state.responses.set('/session', {
+        credential, expiresAt: lifetimeMs === null ? null : new Date(Date.now() + lifetimeMs).toISOString(), shares: [share],
+      });
+      startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+      await refreshProviderShareCrossRegion('global');
+      await vi.advanceTimersByTimeAsync(quietMs);
+      expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(1);
+    } finally {
+      stopProviderShareCrossRegion();
+      vi.useRealTimers();
+    }
+  });
+
   it('discards late automatic discovery after another account starts its own discovery', async () => {
     const oldResponse = deferred<unknown>();
     state.responses.set('/session', oldResponse.promise);
@@ -1441,12 +1461,13 @@ describe('cross-region identity request owner boundary', () => {
     expect(__testing.readMarkers()).toEqual({});
     expect(state.clients).toHaveLength(0);
   });
-  it('keeps a loaded cross-region budget from the request start without advancing cached reads', async () => {
+  it.each([true, false])('keeps the directory visible beyond its original deadline only with read-only support (%s)', async (supported) => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     try {
       const gate = deferred();
       state.endpointsGate = gate.promise;
-      state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+      state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share], directoryReadSupported: supported });
+      state.responses.set('/directory', { shares: [{ ...share, providerLabel: 'Updated' }] });
       startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
       await Promise.resolve();
       await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -1460,9 +1481,109 @@ describe('cross-region identity request owner boundary', () => {
       const repeated = getConfirmedCrossRegionRegionBudgets().global;
       expect(repeated?.id).toBe(first?.id);
       expect(getReceivedSharesSnapshot().regionBudget?.global?.id).toBe(first?.id);
+      await vi.advanceTimersByTimeAsync(PROVIDER_METADATA_TRUST_MS - 10 * 60_000);
+      if (supported) await vi.waitFor(() => {
+        const snapshot = getReceivedSharesSnapshot();
+        expect(snapshot.received.find(item => item.shareId === share.shareId)?.providerLabel).toBe('Updated');
+        expect(snapshot.regionBudget?.global?.order).toBeGreaterThan(first?.order ?? 0);
+        expect(snapshot.regionBudget?.global?.remainingMs).toBeGreaterThan(0);
+      });
+      else expect(getConfirmedCrossRegionRegionBudgets().global?.remainingMs).toBe(0);
+      expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(1);
+      const reads = state.calls.filter(call => call.path.endsWith('/directory'));
+      expect(reads).toHaveLength(supported ? 1 : 0);
+      if (supported) expect(reads[0].opts).toMatchObject({ token: null, headers: { Authorization: 'ProviderShareGuest ' + CREDENTIAL } });
+      expect(state.identityCards).toEqual(['share-session']);
+      expect(state.clients).toHaveLength(1);
+      expect(state.clients[0].stopped).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(['timeout', 'rate-limit', 'denied', 'empty'] as const)('handles a %s directory response without rotating credentials or extending failed metadata', async (failure) => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share], directoryReadSupported: true });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    const anchor = getConfirmedCrossRegionRegionBudgets().global?.id;
+    state.responses.set('/directory', failure === 'empty' ? { shares: [] }
+      : failure === 'rate-limit' ? Object.assign(new Error('busy'), { statusCode: 429, retryAt: Date.now() + 40 * 60_000 })
+      : failure === 'denied' ? Object.assign(new Error('denied'), { statusCode: 401 }) : new Error('timeout'));
+    await refreshProviderShareCrossRegion('global');
+    expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(1);
+    expect(state.calls.filter(call => call.path.endsWith('/directory'))).toHaveLength(1);
+    if (failure === 'empty' || failure === 'denied') {
+      expect(getCrossRegionReceived()).toEqual([]);
+      expect(state.clients[0].stopped).toBe(true);
+    } else {
+      expect(getConfirmedCrossRegionRegionBudgets().global?.id).toBe(anchor);
+      expect(state.clients[0].stopped).toBe(false);
+      if (failure === 'rate-limit') {
+        await vi.advanceTimersByTimeAsync(31 * 60_000);
+        expect(state.calls.filter(call => call.path.endsWith('/directory'))).toHaveLength(1);
+        expect(getConfirmedCrossRegionRegionBudgets().global?.remainingMs).toBe(0);
+      }
+      state.responses.set('/directory', { shares: [share] });
+      await refreshProviderShareCrossRegion('global');
+      expect(getConfirmedCrossRegionRegionBudgets().global?.id).not.toBe(anchor);
+      expect(getCrossRegionReceived()).toHaveLength(1);
+    }
+  });
+
+  it('keeps the 12-hour credential renewal deadline across repeated successful directory reads', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    state.responses.set('/session', () => ({ credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share], directoryReadSupported: true }));
+    state.responses.set('/directory', { shares: [share] });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    for (let interval = 1; interval <= 36; interval++) {
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      await refreshProviderShareCrossRegion('global');
+      expect(getConfirmedCrossRegionRegionBudgets().global?.remainingMs).toBeGreaterThan(0);
+      expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(interval === 36 ? 2 : 1);
+    }
+    expect(state.identityCards).toEqual(['share-session', 'share-session']);
+    expect(state.clients).toHaveLength(1);
+    expect(state.clients[0].stopped).toBe(false);
+  });
+
+  it('renews an expiring credential after an already pending directory read', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share], directoryReadSupported: true });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    const gate = deferred<{ shares: typeof share[] }>();
+    state.responses.set('/directory', gate.promise);
+    const pending = refreshProviderShareCrossRegion('global');
+    await vi.waitFor(() => expect(state.calls.filter(call => call.path.endsWith('/directory'))).toHaveLength(1));
+    vi.setSystemTime(Date.now() + 23 * 60 * 60_000 + 1);
+    const renewed = 'r'.repeat(43);
+    state.responses.set('/session', { credential: renewed, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share], directoryReadSupported: true });
+    const token = (state.clients[0].opts.getToken as () => Promise<string>)();
+    gate.resolve({ shares: [share] });
+    await pending;
+    expect(await token).toBe(renewed);
+    expect(state.calls.filter(call => call.path.endsWith('/session'))).toHaveLength(2);
+  });
+
+  it('discards a directory response after switching accounts', async () => {
+    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share], directoryReadSupported: true });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    const gate = deferred<{ shares: typeof share[] }>();
+    state.responses.set('/directory', gate.promise);
+    const pending = refreshProviderShareCrossRegion('global');
+    state.userId = 'user-2';
+    state.responses.set('/session', { credential: null, expiresAt: null, shares: [] });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    gate.resolve({ shares: [share] });
+    await pending;
+    expect(getCrossRegionReceived()).toEqual([]);
+    expect(state.clients[0].stopped).toBe(true);
   });
 
   it('maps peer-region shares polled by the local runtime to the active realm budget without extending cross-region V1', async () => {

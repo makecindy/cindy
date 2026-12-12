@@ -212,16 +212,29 @@ async function startCodexHttpBridge(
   const threadContextStore = createCodexMcpThreadContextStore();
   const toolCancellation = new AppToolCancellation();
   const discoveryContexts = new Map<string, LiziMcpSessionContext>();
+  const retiredInstances = new Set<string>();
   const instanceHandshakes = new Map<string, { generation: number; pending: number }>();
-  const sessionCtxById = new Map<string, LiziMcpSessionContext>();
-  const sessionTokenBySessionId = new Map<string, { token: string; generation: number }>();
+  const sessionCtxById = new Map<string, LiziMcpSessionContext[]>();
+  const sessionTokenBySessionId = new Map<string, Array<{ token: string; generation: number }>>();
   let nextTokenGeneration = 0;
-  const receiptBuckets = new Map<string, McpToolResultBucket>();
+  const receiptBuckets = new Map<string, McpToolResultBucket[]>();
+  const activeSessionCtx = (sessionId: string): LiziMcpSessionContext | undefined => {
+    const stack = sessionCtxById.get(sessionId);
+    return stack && stack.length > 0 ? stack[stack.length - 1] : undefined;
+  };
+  const activeSessionToken = (sessionId: string): { token: string; generation: number } | undefined => {
+    const stack = sessionTokenBySessionId.get(sessionId);
+    return stack && stack.length > 0 ? stack[stack.length - 1] : undefined;
+  };
+  const activeReceiptBucket = (key: string): McpToolResultBucket | undefined => {
+    const stack = receiptBuckets.get(key);
+    return stack && stack.length > 0 ? stack[stack.length - 1] : undefined;
+  };
   const receiptBucketKey = (sessionId: string, sessionInstanceId?: string): string =>
     sessionInstanceId ? `${sessionId}\0${sessionInstanceId}` : sessionId;
   const findReceiptBucket = (sessionId: string, sessionInstanceId?: string): McpToolResultBucket | undefined =>
-    receiptBuckets.get(receiptBucketKey(sessionId, sessionInstanceId))
-    ?? (sessionInstanceId ? receiptBuckets.get(sessionId) : undefined);
+    activeReceiptBucket(receiptBucketKey(sessionId, sessionInstanceId))
+    ?? (sessionInstanceId ? activeReceiptBucket(sessionId) : undefined);
 
   const closeTransport = (transports: Map<string, SessionTransport>, sessionId: string): void => {
     const entry = transports.get(sessionId);
@@ -386,7 +399,7 @@ async function startCodexHttpBridge(
         presented !== null &&
         (opts.additionalBearerTokens?.().includes(presented) ?? false);
       const isPiSessionToken = presented !== null && sessionQuery !== null
-        && sessionTokenBySessionId.get(sessionQuery)?.token === presented;
+        && activeSessionToken(sessionQuery)?.token === presented;
       if (!isPrimaryToken && !isScopedRemoteToken && !isPiSessionToken) {
         res.statusCode = 401;
         res.setHeader('WWW-Authenticate', 'Bearer');
@@ -395,7 +408,7 @@ async function startCodexHttpBridge(
         return;
       }
       if (isPrimaryToken && sessionQuery !== null
-        && sessionTokenBySessionId.get(sessionQuery)?.token !== presented) {
+        && activeSessionToken(sessionQuery)?.token !== presented) {
         res.statusCode = 401;
         res.setHeader('WWW-Authenticate', 'Bearer');
         res.end();
@@ -407,9 +420,14 @@ async function startCodexHttpBridge(
       }
 
       const instanceQuery = url.searchParams.get('instance');
+      if (sessionQuery === null && instanceQuery && retiredInstances.has(instanceQuery)) {
+        res.statusCode = 410;
+        res.end();
+        return;
+      }
       let sessionTokenCtx: LiziMcpSessionContext | undefined;
       if (sessionQuery !== null) {
-        const registeredCtx = sessionCtxById.get(sessionQuery);
+        const registeredCtx = activeSessionCtx(sessionQuery);
         if (!registeredCtx) {
           res.statusCode = 401;
           res.end();
@@ -631,6 +649,8 @@ async function startCodexHttpBridge(
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
+    retiredInstances.add(sessionInstanceId);
+    if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.values().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
     if (handshake) handshake.generation++;
     let closed = 0;
@@ -657,7 +677,9 @@ async function startCodexHttpBridge(
       activeTransports: countTransports(transportsByServer),
     });
 
-    for (const bucket of receiptBuckets.values()) bucket.clear();
+    for (const stack of receiptBuckets.values()) {
+      for (const bucket of stack) bucket.clear();
+    }
     receiptBuckets.clear();
 
     for (const transports of transportsByServer.values()) {
@@ -701,6 +723,7 @@ async function startCodexHttpBridge(
     withDiscoveryContext: async (ctx, run) => {
       const instance = ctx.sessionInstanceId;
       if (!instance) return run();
+      retiredInstances.delete(instance);
       const lease = { ...ctx };
       discoveryContexts.set(instance, lease);
       try { return await run(); }
@@ -713,36 +736,68 @@ async function startCodexHttpBridge(
         admitted !== undefined && current() === admitted && admitted.agentKind === 'codex' &&
         admitted.sessionId === identity.sessionId && admitted.sessionInstanceId === identity.sessionInstanceId);
     },
-    registerThreadContext: threadContextStore.registerThreadContext,
+    registerThreadContext: (threadId, ctx) => {
+      if (ctx.sessionInstanceId) retiredInstances.delete(ctx.sessionInstanceId);
+      threadContextStore.registerThreadContext(threadId, ctx);
+    },
     unregisterThreadContext: threadContextStore.unregisterThreadContext,
     registerSessionCtx: (sessionId, ctx) => {
-      sessionCtxById.set(sessionId, ctx);
+      const stack = sessionCtxById.get(sessionId);
+      if (stack) {
+        const existingIndex = stack.indexOf(ctx);
+        if (existingIndex >= 0) stack.splice(existingIndex, 1);
+        stack.push(ctx);
+      } else {
+        sessionCtxById.set(sessionId, [ctx]);
+      }
     },
     unregisterSessionCtx: (sessionId, expectedCtx) => {
-      if (expectedCtx !== undefined && sessionCtxById.get(sessionId) !== expectedCtx) {
+      const stack = sessionCtxById.get(sessionId);
+      if (!stack) return;
+      if (expectedCtx === undefined) {
+        sessionCtxById.delete(sessionId);
+        closeSessionOwnedTransports(sessionId);
         return;
       }
-      if (!sessionCtxById.delete(sessionId)) return;
+      const index = stack.lastIndexOf(expectedCtx);
+      if (index < 0) return;
+      stack.splice(index, 1);
+      if (stack.length > 0) return;
+      sessionCtxById.delete(sessionId);
       closeSessionOwnedTransports(sessionId);
     },
     closeSessionInstance,
     registerSessionToken: (sessionId, sessionToken) => {
       const generation = nextTokenGeneration++;
-      sessionTokenBySessionId.set(sessionId, { token: sessionToken, generation });
+      const stack = sessionTokenBySessionId.get(sessionId);
+      const entry = { token: sessionToken, generation };
+      if (stack) stack.push(entry);
+      else sessionTokenBySessionId.set(sessionId, [entry]);
       return generation;
     },
     unregisterSessionToken: (sessionId, expectedToken, generation) => {
-      const entry = sessionTokenBySessionId.get(sessionId);
-      if (entry === undefined) return;
-      if (expectedToken !== undefined && entry.token !== expectedToken) return;
-      if (generation !== undefined && entry.generation !== generation) return;
-      sessionTokenBySessionId.delete(sessionId);
+      const stack = sessionTokenBySessionId.get(sessionId);
+      if (!stack || stack.length === 0) return;
+      if (expectedToken === undefined && generation === undefined) {
+        sessionTokenBySessionId.delete(sessionId);
+        return;
+      }
+      for (let index = stack.length - 1; index >= 0; index -= 1) {
+        const entry = stack[index]!;
+        if (expectedToken !== undefined && entry.token !== expectedToken) continue;
+        if (generation !== undefined && entry.generation !== generation) continue;
+        stack.splice(index, 1);
+        break;
+      }
+      if (stack.length === 0) sessionTokenBySessionId.delete(sessionId);
     },
     mcpSessionCount: () => countTransports(transportsByServer),
     enableMcpToolResultRecording: (sessionId, sessionInstanceId) => {
       const key = receiptBucketKey(sessionId, sessionInstanceId);
       const bucket = createMcpToolResultBucket();
-      receiptBuckets.set(key, bucket);
+      const stack = receiptBuckets.get(key);
+      if (stack) stack.push(bucket);
+      else receiptBuckets.set(key, [bucket]);
       return {
         take: (query) => bucket.take(query),
         clear: () => {
@@ -750,7 +805,11 @@ async function startCodexHttpBridge(
         },
         dispose: () => {
           bucket.clear();
-          if (receiptBuckets.get(key) === bucket) receiptBuckets.delete(key);
+          const currentStack = receiptBuckets.get(key);
+          if (!currentStack) return;
+          const index = currentStack.lastIndexOf(bucket);
+          if (index >= 0) currentStack.splice(index, 1);
+          if (currentStack.length === 0) receiptBuckets.delete(key);
         },
       };
     },

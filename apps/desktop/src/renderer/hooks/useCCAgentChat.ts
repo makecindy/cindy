@@ -15,6 +15,7 @@ import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessage
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
+  EMPTY_LIVE_TELEMETRY,
   EMPTY_SESSION_STATE,
   EMPTY_TASK_UPDATES,
   type AgentStatus,
@@ -41,6 +42,7 @@ import {
   type QueuedMessage,
   type SessionChatLightState,
   type SessionChatState,
+  type SessionLiveTelemetry,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
@@ -174,6 +176,7 @@ interface UseCCAgentChatReturn {
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
+  errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -330,14 +333,72 @@ function useHeavyChatSnapshot(
   return state;
 }
 
-function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {
+export function useLiveSessionTelemetry(
+  sessionId: string | undefined,
+  enabled = true,
+): SessionLiveTelemetry {
+  const frozenRef = useRef<{ sessionId: string; snapshot: SessionLiveTelemetry } | null>(null);
+  const subscribeTelemetry = useCallback(
+    (cb: () => void) =>
+      sessionId && enabled && typeof makerChatStore.subscribeLiveTelemetry === 'function'
+        ? makerChatStore.subscribeLiveTelemetry(sessionId, cb)
+        : NOOP_UNSUBSCRIBE,
+    [enabled, sessionId],
+  );
+  const getTelemetrySnapshot = useCallback(() => {
+    if (!sessionId || typeof makerChatStore.getLiveTelemetrySnapshot !== 'function') {
+      return EMPTY_LIVE_TELEMETRY;
+    }
+    if (!enabled) {
+      const frozen = frozenRef.current;
+      if (frozen?.sessionId === sessionId) return frozen.snapshot;
+    }
+    return makerChatStore.getLiveTelemetrySnapshot(sessionId);
+  }, [enabled, sessionId]);
+  const telemetry = useSyncExternalStore(
+    subscribeTelemetry,
+    getTelemetrySnapshot,
+    getTelemetrySnapshot,
+  );
+
+  useLayoutEffect(() => {
+    if (!sessionId) {
+      frozenRef.current = null;
+      return;
+    }
+    if (enabled || frozenRef.current?.sessionId !== sessionId) {
+      frozenRef.current = { sessionId, snapshot: telemetry };
+    }
+  }, [enabled, sessionId, telemetry]);
+
+  return telemetry;
+}
+
+function useLiveChatLightState(
+  sessionId: string | undefined,
+  streamTextToShell: boolean,
+): SessionChatLightState {
+  const useShellLight =
+    !streamTextToShell &&
+    typeof makerChatStore.subscribeShellLight === 'function' &&
+    typeof makerChatStore.getShellLightSnapshot === 'function';
   const subscribeLight = useCallback(
-    (cb: () => void) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
-    [sessionId],
+    (cb: () => void) =>
+      sessionId
+        ? useShellLight
+          ? makerChatStore.subscribeShellLight(sessionId, cb)
+          : makerChatStore.subscribeLight(sessionId, cb)
+        : NOOP_UNSUBSCRIBE,
+    [sessionId, useShellLight],
   );
   const getLightSnapshot = useCallback(
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
-    [sessionId],
+    () =>
+      sessionId
+        ? useShellLight
+          ? makerChatStore.getShellLightSnapshot(sessionId)
+          : makerChatStore.getLightSnapshot(sessionId)
+        : EMPTY_LIGHT_STATE,
+    [sessionId, useShellLight],
   );
   return useSyncExternalStore(subscribeLight, getLightSnapshot, getLightSnapshot);
 }
@@ -350,7 +411,7 @@ export function useCCAgentChat(
   const chatRealtime = options.chatRealtime ?? true;
   const streamTextToShell = options.streamTextToShell ?? true;
   const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime, streamTextToShell);
-  const lightState = useLiveChatLightState(sessionId);
+  const lightState = useLiveChatLightState(sessionId, streamTextToShell);
   const chatDisplaySnapshot = useMemo<ChatDisplaySnapshot>(
     () => ({
       sessionId,
@@ -870,6 +931,7 @@ export function useCCAgentChat(
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
+    errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,

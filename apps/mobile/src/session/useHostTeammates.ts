@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import {
   listRemoteCollection,
@@ -13,7 +13,7 @@ import { BOT_GROUP_TEAMMATES_COLLECTION_ID } from './botGroupRemote';
 
 export function useHostTeammates(host: RemoteResourceHostTarget | null, enabled: boolean, search = '') {
   const { user, accountGeneration } = useAuth();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const { i18n } = useTranslation();
   const deviceId = host?.deviceId ?? '';
   const deviceName = host?.deviceName ?? '';

@@ -491,6 +491,7 @@ describe("mobile maker transport", () => {
     expect(MOBILE_MAKER_CHANNELS).toEqual([
       "ghosts:composer-list",
       "maker:create-session",
+      "maker:session:create-and-enqueue",
       "maker:get-capabilities",
       "maker:provider:list",
       "local-db:sessions:get",

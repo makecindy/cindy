@@ -402,7 +402,7 @@ for (const batchFallback of [false, true]) test(`a connection replaced or an acc
       const key = JSON.stringify([command, opts.input ?? null]);
       let reply = replies.get(key);
       if (!reply) {
-        if (batchFallback && !fallbackInjected && command.includes(`'${Buffer.from('ls-files').toString('base64')}'`)) {
+        if (batchFallback && !fallbackInjected && command.includes(`'${Buffer.from('--batch-check=%(objecttype) %(objectsize)').toString('base64')}'`)) {
           fallbackInjected = true;
           reply = Promise.resolve({ stdout: '', stderr: 'Optional batch query failed', exitCode: 1, signal: null });
         } else {

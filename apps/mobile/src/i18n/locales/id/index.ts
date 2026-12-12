@@ -26,7 +26,7 @@ import shared from './shared.json';
 import startup from './startup.json';
 import update from './update.json';
 
-export default {
+export const common = {
   mcpApps,
   plugins,
   taskTags,
@@ -54,3 +54,5 @@ export default {
   startup,
   update,
 } as const;
+
+export default common;

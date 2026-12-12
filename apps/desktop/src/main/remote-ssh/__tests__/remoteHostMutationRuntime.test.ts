@@ -150,10 +150,12 @@ import {
   REMOTE_SSH_PUSH,
   probeRemoteWorkingDirectory,
   registerRemoteSshIpc,
+  registerRemoteSshInstallCommandIpc,
   REMOTE_SSH_INVOKE,
   type PinnedDeviceHostSpec,
 } from '../index.js';
 import { listSetupSshHosts } from '../setupMigrationSsh.js';
+import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
 
 it('exports the current setup pin after another process rotates it', async () => {
   const config = host('setup-export', { hostname: 'setup.fixture' });
@@ -1076,5 +1078,23 @@ describe('hosts for the person\'s own devices', () => {
     await expect(ensureRemoteHostReady(initial.alias, { allowFirstTrust: false })).resolves.toBeUndefined();
     expect(connectSpy).toHaveBeenCalledExactlyOnceWith(initial.alias, { allowFirstTrust: false });
     connectSpy.mockRestore();
+  });
+});
+
+describe('inline install command', () => {
+  it('is registered by its own window registrar and checks the sender', async () => {
+    expect(mocks.handlers.has(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)).toBe(false);
+    registerRemoteSshInstallCommandIpc();
+    registerRemoteSshInstallCommandIpc();
+    const event = { sender: {} };
+    const result = await handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)(event, {
+      user: ' dev ', hostname: ' box.fixture ', pubkeyPath: '/keys/id.pub', port: 70000,
+    });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
+    expect(result).toEqual({ command: expect.stringContaining('box.fixture'), platform: process.platform });
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    await expect(handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)({ sender: {} }, {
+      user: 'dev', hostname: 'box.fixture', pubkeyPath: '/keys/id.pub',
+    })).rejects.toThrow('untrusted');
   });
 });

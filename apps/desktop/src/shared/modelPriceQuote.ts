@@ -1,7 +1,10 @@
 import {
+  findBaseModel,
+  resolveBaseModelReferencePrice,
   resolveModelReferencePrice,
   type AgentKind,
   type CatalogModel,
+  type ModelReferencePrice,
   type ModelRegistry,
 } from '@cindy/model-providers';
 
@@ -10,6 +13,7 @@ import {
   type ModelPriceQuote,
   type ModelPricingCatalog,
   type MoneyCurrency,
+  type RegionalMoney,
 } from './regionalMoney.js';
 import {
   CHATGPT_MODEL_PREFIX,
@@ -486,6 +490,118 @@ export function gatewayLedgerCurrency(
 ): MoneyCurrency | null {
   const currencies = new Set(Object.values(pricing?.xd ?? {}).map((quote) => quote.currency));
   return currencies.size === 1 ? (currencies.values().next().value ?? null) : null;
+}
+
+function normalizeCatalogReferenceModelId(modelId: string): string {
+  return modelId.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
+}
+
+const CATALOG_REFERENCE_VENDOR_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ['openai-codex/', 'openai/'],
+  ['codex/', 'openai/'],
+  ['chatgpt/', 'openai/'],
+  ['x-ai-grok/', 'xai/'],
+  ['x-ai/', 'xai/'],
+  ['anthropic-claude/', 'anthropic/'],
+  ['deepseek-ai/', 'deepseek/'],
+  ['meta-llama/', 'meta/'],
+  ['zhipu/', 'z-ai/'],
+  ['zai-org/', 'z-ai/'],
+];
+
+function catalogReferenceModelCandidates(modelId: string): string[] {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  if (!normalized) return [];
+  const candidates: string[] = [];
+  const add = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  const expand = (value: string) => {
+    add(value);
+    for (const [prefix, canonical] of CATALOG_REFERENCE_VENDOR_ALIASES) {
+      if (value.startsWith(prefix)) {
+        add(`${canonical}${value.slice(prefix.length)}`);
+      }
+    }
+  };
+  expand(normalized);
+  if (/^byok-[^/]+\//.test(normalized)) {
+    expand(normalized.slice('byok-'.length));
+  }
+  for (const candidate of [...candidates]) {
+    const undated = candidate.replace(/-\d{8}$/, '');
+    if (undated !== candidate) add(undated);
+  }
+  return candidates;
+}
+
+function findCatalogReferenceBaseModel(
+  registry: ModelRegistry | null | undefined,
+  modelId: string,
+) {
+  if (!registry) return undefined;
+  for (const candidate of catalogReferenceModelCandidates(modelId)) {
+    const matched = findBaseModel(registry, candidate);
+    if (matched) return matched;
+  }
+  return undefined;
+}
+
+export function catalogReferenceModelKey(modelId: string, registry: ModelRegistry | null | undefined): string {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  return findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
+}
+
+export function resolveCatalogModelReferencePrice(
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: { at: Date; aggregateInputTokens: number },
+): ModelReferencePrice | undefined {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  if (!normalized || normalized === 'unknown') return undefined;
+  const { at, aggregateInputTokens } = options;
+  if (!Number.isFinite(at.getTime())) return undefined;
+  const resolvedModelId = findCatalogReferenceBaseModel(registry, normalized)?.id ?? normalized;
+  const price = (
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at, priceGroup: 'global' }) ??
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at, currency: 'USD' }) ??
+    resolveBaseModelReferencePrice(registry, resolvedModelId, { at })
+  )?.price;
+  return price && (price.maxInputTokens === undefined || aggregateInputTokens < price.maxInputTokens)
+    ? price
+    : undefined;
+}
+
+export function computeReferencePriceTokensMoney(
+  raw: unknown,
+  tokens: readonly [number, number, number, number],
+): RegionalMoney | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const price = raw as Record<string, unknown>;
+  if (price.currency !== 'USD' && price.currency !== 'CNY') return undefined;
+  const rates = [
+    price.inputPerMtok,
+    price.outputPerMtok,
+    price.cacheReadPerMtok,
+    price.cacheWritePerMtok,
+  ];
+  let amount = 0;
+  for (const [index, count] of tokens.entries()) {
+    if (!isNonNegativeFinite(count)) return undefined;
+    if (count === 0) continue;
+    const rate = rates[index];
+    if (!isNonNegativeFinite(rate)) return undefined;
+    amount += (count / 1_000_000) * rate;
+  }
+  if (!Number.isFinite(amount)) return undefined;
+  return {
+    amount,
+    currency: price.currency,
+    approximate: true,
+    kind: 'value-estimate',
+    estimateReasons: ['reference-price'],
+  };
 }
 
 export function subscriptionDirectPriceQuote(

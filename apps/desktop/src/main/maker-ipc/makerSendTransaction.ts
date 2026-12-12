@@ -1,7 +1,7 @@
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
@@ -76,6 +76,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { buildVoiceDictationInputNote, type MessageSourceDevice, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { appendRuntimePluginContext, runtimePluginInputText } from './runtimePlugins.js';
 import {
@@ -203,6 +204,7 @@ type MakerSendOptions = {
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
@@ -456,11 +458,23 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    cleanSafetyRebuild?: {
+      retryClientId?: string;
+      refusedTurnClientId?: string;
+      onlyIfTrailingRefusal?: boolean;
+    };
   }): Promise<void>;
+  prepareCleanSafetyRebuild?(sessionId: string, options?: {
+    retryClientId?: string;
+    refusedTurnClientId?: string;
+    onlyIfTrailingRefusal?: boolean;
+    signal?: AbortSignal;
+  }): Promise<boolean | void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
   prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
+  promoteProjectQuery?(sessionId: string, signal?: AbortSignal, requestedDir?: string): Promise<string | undefined>;
   peekPendingHandoff?(sessionId: string, retryClientId?: string): Promise<string | null>;
   consumePendingHandoff?(sessionId: string): void;
   peekWorkingDirectoryRecoveryNote?(sessionId: string, workingDir: string): string | null;
@@ -704,7 +718,7 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
   const cause = error.cause;
   if (cause instanceof AcpConnectionClosedError && cause.info.hostStopReason === 'byok-model-relay-revoked') {
     const outcome = createHostSendFailure(code, cause.message);
-    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: byokModelRelayErrorReason(cause.info.byokBindingRemoved) });
     return toCompatibleMakerSendResult(outcome);
   }
 }
@@ -1256,6 +1270,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const requestedSendOpts = { ...((sendOpts ?? {}) as MakerSendOptions) };
       if (!requestedSendOpts.signal?.aborted) {
         await deps.restoreArchivedSessionForSend?.(sessionId);
+        if (deps.promoteProjectQuery && !requestedSendOpts.signal?.aborted) {
+          const directory = await deps.promoteProjectQuery(sessionId, requestedSendOpts.signal, (createOpts as CreateOpts | undefined)?.workingDir);
+          if (directory) {
+            const original = (createOpts as CreateOpts | undefined) ?? await deps.readWorkingDirectoryRecoveryCreateOpts(sessionId);
+            createOpts = { ...original, id: sessionId, workingDir: directory, resumeSessionId: undefined };
+          }
+        }
       }
       const sendOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
       const scheduled = !!sendOrigin && typeof sendOrigin === 'object' &&
@@ -1275,17 +1296,38 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      const safetyRebuild = requestedSendOpts.cleanSafetyRebuild;
+      const isContinueAfterErrorPrompt =
+        !safetyRebuild
+        && (extractPlainText(nextInput).trim() === CONTINUE_AFTER_ERROR_PROMPT
+          || extractPlainText(requestedSendOpts.persistUserMessage?.content).trim() === CONTINUE_AFTER_ERROR_PROMPT);
+      const cleanSafetyRebuildRequest = safetyRebuild || isContinueAfterErrorPrompt
+        ? (() => {
+            const retryClientId = typeof safetyRebuild === 'object'
+              ? safetyRebuild.retryClientId
+              : (requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId);
+            const refusedTurnClientId = typeof safetyRebuild === 'object'
+              ? safetyRebuild.refusedTurnClientId
+              : undefined;
+            return {
+              ...(retryClientId ? { retryClientId } : {}),
+              ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
+              ...(isContinueAfterErrorPrompt ? { onlyIfTrailingRefusal: true as const } : {}),
+            };
+          })()
+        : undefined;
       if (!sessionRuntimeGenerationMatches(sessionId, requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION])) return supersededAcpRetry();
       try {
         await deps.applyPendingAgentSwitch?.(
           sessionId,
-          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume ? {
+          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume || cleanSafetyRebuildRequest ? {
             ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
             ...(scheduled ? { scheduled: true } : {}),
             ...(clientId ? { clientId } : {}),
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(cleanSafetyRebuildRequest ? { cleanSafetyRebuild: cleanSafetyRebuildRequest } : {}),
           } : undefined,
         );
       } catch (error) {
@@ -1293,6 +1335,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
           busySessionIds: error.sessionIds,
         }));
+      }
+      if (cleanSafetyRebuildRequest && !requestedSendOpts.signal?.aborted) {
+        await deps.prepareCleanSafetyRebuild?.(sessionId, {
+          ...cleanSafetyRebuildRequest,
+          ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
+        });
       }
       try {
         const promptPreparation = deps.prepareRuntimePrompt?.(sessionId);
@@ -1676,7 +1724,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
-        ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
+        ? (await deps.peekPendingHandoff?.(
+            sessionId,
+            requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
+          )) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry

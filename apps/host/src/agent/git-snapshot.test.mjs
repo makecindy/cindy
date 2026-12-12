@@ -108,3 +108,33 @@ test('a Host turn that is not dispatched leaves no after-edit savepoint', { time
   const { entries } = await listShadowSavepoints(repo, 'task-2');
   assert.equal(entries.length, 1, 'only the turn-start baseline remains');
 });
+
+test('a Host turn reuses caller-provided anchor and skips live remote sessions without DB lookup', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-snapshot-profile-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profile, ownerId: 'snapshot-owner-anchor' });
+  const repo = fixtureRepo(t);
+  let dbLookups = 0;
+  const snapshot = createHostGitSnapshot(
+    {
+      getSessionMeta: async () => ({ workDir: repo, agentKind: 'claude-code' }),
+      getSession: id => (id === 'remote-task' ? { workDir: '/remote/repo', remoteHostId: 'ssh-1' } : { workDir: repo, remoteHostId: null }),
+    },
+    {
+      getLatestUserMessage: async () => {
+        dbLookups += 1;
+        return { clientId: 'from-db' };
+      },
+      logger: { debug() {}, info() {}, warn() {} },
+    },
+  );
+
+  await snapshot.onTurnStart('remote-task');
+  assert.equal(dbLookups, 0);
+
+  await snapshot.onTurnStart('local-task', undefined, { anchor: 'caller-anchor' });
+  assert.equal(dbLookups, 0);
+  const { entries } = await listShadowSavepoints(repo, 'local-task');
+  assert.equal(entries[0]?.anchor, 'caller-anchor');
+});

@@ -159,6 +159,7 @@ export interface ModelInterfaceSnapshot {
   nativeApis?: import('./modelAccessBean.js').ModelNativeApi[] | null;
 }
 export interface CatalogModel {
+  byokPluginEngine?: import("./byok.js").ByokPluginEngineModel;
   opaqueModelId?: true;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
   membershipSource?: 'account-catalog' | 'public-catalog' | 'user-configured';
@@ -255,6 +256,10 @@ export interface ProviderMediaModel extends Pick<
 }
 
 export interface Provider {
+  byokPluginEngine?: import("./byok.js").ByokPluginEngineBinding;
+  byokPluginModels?: CatalogModel[];
+  byokPluginBindingInvalid?: true;
+  byokPluginInstallState?: "installing" | "failed" | "unsupported" | "installed" | "confirmation-required" | "permissions-blocked";
   id: string;
   name: string;
   source: ProviderSource;

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RelayConfig } from '../selfHostedRelayConfig';
 import type { SelfHostedRelayCommand, SelfHostedRelayCommandResult } from '../../../shared/selfHostedRelay';
 import { RELAY_VERSION } from '../../../../../../packages/device-link-relay/src/version';
@@ -827,7 +828,13 @@ it('shares the relay with another account only for a request proven to come from
     return new Response('{}', { status: 404 });
   }));
 
-  const shared = await command({ type: 'create-join-link', fresh: true });
+  const event = { senderFrame: {} };
+  const scheduleInterval = globalThis.setInterval;
+  const timerSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation((callback, delay, ...args) =>
+    scheduleInterval(AsyncLocalStorage.bind(callback), delay, ...args));
+  const shared = await h.handlers.get('self-hosted-relay:command')!(event, { type: 'create-join-link', fresh: true })
+    .finally(() => timerSpy.mockRestore());
+  event.senderFrame = {};
   expect(shared.state.joinLink?.otherAccounts).toBe(true);
   const link = parseRelayJoinLink(shared.state.joinLink!.link)!;
   expect(link).toMatchObject({ tenantCode: invite, ownerAccountTag: relayAccountTag(nodeRelayAuthCrypto, 'account-a') });

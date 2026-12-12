@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport as MakerTransport } from '@/device-link/mobileMakerTransport';
@@ -25,6 +26,7 @@ interface CacheEntry {
   unsupported: boolean;
   readAt: number | null;
   generation: number;
+  lastReconnectEpoch?: number;
   pending?: { generation: number; promise: Promise<boolean> };
   readers: Map<() => void, ModelGroupsTransport>;
 }
@@ -168,20 +170,34 @@ export function useHostModelGroupsState(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
+  connectionEpoch?: number,
 ): HostModelGroupsState {
   const [, setVersion] = useState(0);
   const [ownerGeneration, setOwnerGeneration] = useState(() => getMobileAuthOwner().generation);
+  const lastFetchedConnectionRef = useRef<{ deviceId: string; epoch: number | undefined } | null>(null);
   useEffect(() => subscribeMobileAuthOwnerSafe(() => setOwnerGeneration(getMobileAuthOwner().generation)), []);
   useEffect(() => {
     if (!enabled || !deviceId || !maker || typeof maker.listModelGroups !== 'function') return;
     const key = cacheKey(deviceId);
     if (!key) return;
     const entry = entryFor(key);
+    const prev = lastFetchedConnectionRef.current;
+    const reconnected =
+      prev !== null
+      && prev.deviceId === deviceId
+      && prev.epoch !== undefined
+      && connectionEpoch !== undefined
+      && prev.epoch !== connectionEpoch;
+    lastFetchedConnectionRef.current = { deviceId, epoch: connectionEpoch };
+    if (reconnected && entry.lastReconnectEpoch !== connectionEpoch) {
+      entry.lastReconnectEpoch = connectionEpoch;
+      markStale(entry);
+    }
     const notify = () => setVersion((value) => value + 1);
     entry.readers.set(notify, maker);
     void readHostModelGroups(deviceId, maker, () => entry.readers.has(notify));
     return () => { entry.readers.delete(notify); };
-  }, [enabled, deviceId, maker, ownerGeneration]);
+  }, [enabled, deviceId, maker, ownerGeneration, connectionEpoch]);
   const key = enabled && deviceId ? cacheKey(deviceId) : null;
   return (key ? cache.get(key) : undefined) ?? UNREAD_MODEL_GROUPS;
 }
@@ -556,12 +572,35 @@ export function parseHostModelGroupSwitchOffer(raw: unknown): HostModelGroupSwit
   };
 }
 
+const SAFETY_VENDOR_ID_PREFIX =
+  /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
+
+export function canonicalSafetyModelId(raw: string | null | undefined): string | null {
+  const cleaned = (raw ?? '')
+    .trim()
+    .replace(/#billing=(?:api|subscription)$/i, '')
+    .replace(/^byok-[^/]+\//i, '')
+    .toLowerCase();
+  if (!cleaned) return null;
+  let id = stripCodexGatewayWirePrefix(cleaned).replace(/\[\d+[km]\]$/i, '');
+  id = id
+    .replace(/^x-ai\//i, 'xai/')
+    .replace(/^(?:global|us|eu|jp|au|ap)\./i, '')
+    .replace(/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, '')
+    .replace(/^(?:@cf\/|workers-ai\/(?:@cf\/)?|accounts\/fireworks\/(?:models|routers)\/)/i, '')
+    .replace(SAFETY_VENDOR_ID_PREFIX, '')
+    .replace(/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2')
+    .replace(/v(\d+)p(\d+)/i, 'v$1.$2');
+  return id || cleaned;
+}
+
 export function useHostModelGroupSwitchOffer(
   sessionId: string | null | undefined,
   enabled: boolean,
   maker: Pick<MakerTransport, 'getModelGroupSwitchOffer'> | null | undefined,
   refreshKey: string,
   providerGroupExhausted = false,
+  excludeCurrentModel = false,
 ): HostModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<HostModelGroupSwitchOffer | null>(null);
   useEffect(() => {
@@ -570,10 +609,13 @@ export function useHostModelGroupSwitchOffer(
       return;
     }
     let cancelled = false;
-    void maker.getModelGroupSwitchOffer(
-      sessionId,
-      providerGroupExhausted ? { providerGroupExhausted: true } : undefined,
-    )
+    const options = providerGroupExhausted || excludeCurrentModel
+      ? {
+          ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+          ...(excludeCurrentModel ? { excludeCurrentModel: true } : {}),
+        }
+      : undefined;
+    void maker.getModelGroupSwitchOffer(sessionId, options)
       .then((raw) => {
         if (!cancelled) setOffer(parseHostModelGroupSwitchOffer(raw));
       })
@@ -581,7 +623,7 @@ export function useHostModelGroupSwitchOffer(
         if (!cancelled) setOffer(null);
       });
     return () => { cancelled = true; };
-  }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted]);
+  }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted, excludeCurrentModel]);
   return offer;
 }
 

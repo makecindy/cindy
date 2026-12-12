@@ -484,6 +484,20 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
 });
 
 describe('listSessionTasks 后台 Bash', () => {
+
+  it.each([true, false])('groups a Bash launch by its command lifecycle (streaming=%s)', (isSessionStreaming) => {
+    const messages = [
+      toolUse('call', 'toolu-bg', 'Bash', { command: 'echo started', run_in_background: true }),
+      toolResult('receipt', 'toolu-bg', 'Command running in background with ID: job-1.'),
+    ];
+    for (const status of ['running', 'completed', 'failed', 'stopped'] as const) {
+      const update = makeUpdate({ taskId: 'job-1', parentToolUseId: 'toolu-bg', taskType: 'local_bash', status });
+      const lists = listSessionTasks({ messages, taskUpdates: aliasedMap(update), isSessionStreaming });
+      const row = { taskId: 'job-1', kind: 'bash', toolUseId: 'toolu-bg', status };
+      expect(lists.running).toMatchObject(status === 'running' ? [row] : []);
+      expect(lists.completed).toMatchObject(status === 'running' ? [] : [row]);
+    }
+  });
   it('run_in_background=true 的 Bash 进列表,kind=bash,标题 description ?? command', () => {
     const { running } = listSessionTasks({
       messages: [

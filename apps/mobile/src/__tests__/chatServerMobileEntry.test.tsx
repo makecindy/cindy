@@ -15,6 +15,12 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
+  bgWorkBudgetMs: 25_000,
+  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.bgWorkBudgetMs), end: h.bgWorkEnd })),
+  bgWorkEnd: vi.fn(),
+}));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginBackgroundWork: (maxMs: number) => h.bgWorkBegin(maxMs),
 }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.history.get(key) ?? null,
@@ -29,15 +35,27 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-file-system', () => ({ Directory: class {} }));
+vi.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///fixtures/',
+  deleteAsync: vi.fn(async () => {}),
+  makeDirectoryAsync: vi.fn(async () => {}),
+  copyAsync: vi.fn(async () => {}),
+  getInfoAsync: async () => ({ exists: true, isDirectory: false, size: 42 }),
+}));
 vi.mock('@/session/mobileAttachmentUpload', () => ({ putMobileAttachmentUploadFromFile: (...args: unknown[]) => h.put(...args) }));
-vi.mock('react-native', () => ({ AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppRegistry: {}, AppState: { get currentState() { return h.appState; }, addEventListener: (_: string, fn: (state: string) => void) => { h.foreground.add(fn); return { remove: () => h.foreground.delete(fn) }; } } }));
 vi.mock('expo-router', async () => { const { useEffect } = await import('react'); return { useIsFocused: () => h.focused, useFocusEffect: (fn: any) => useEffect(() => h.focused ? fn() : undefined, [fn, h.focused]) }; });
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/config/env', () => ({ BUILD_AUTH_REGION: 'global', getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: () => 'https://chat.example.invalid', loadMobileEndpointsForRealm: vi.fn() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
-vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set() }));
+vi.mock('@/device-link/revokedDevicesStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/device-link/revokedDevicesStore')>(),
+  useRevokedDevices: () => new Set(),
+}));
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.legacy }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
@@ -56,6 +74,10 @@ import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
+import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
+import { buildOutboxItem } from '@/session/sessionOutbox';
+import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
+import { incomingShareSlotOrder, type MobileAttachmentHandoffReleaseOptions } from '@/session/mobileLocalAttachmentUpload';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
 const room = { id, name: 'Discussion', kind: 'group', state: 'joined', revision: 1, archived: false,
@@ -991,8 +1013,106 @@ it.each([
     ...(topic ? { threadRootId: self } : {}),
     content: [...(text ? [{ type: 'text', text }] : []), { type: 'media', mediaId, caption: 'photo.jpg' }] });
   expect(h.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///photo', 'image/jpeg', {},
-    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' } });
+    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' }, assertCurrent: expect.any(Function) });
   expect(h.link.invoke).not.toHaveBeenCalled(); expect(h.link.openLink).not.toHaveBeenCalled();
+});
+
+it.each(['adopted', 'unclaimed', 'signed out'] as const)('handles an in-flight PUT after the group page unmounts (%s)', async disposition => {
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    options.assertCurrent();
+    if (path.endsWith('/media')) return { id: self, uploadUrl: 'https://upload.example.invalid/signed' };
+    if (path.endsWith('/complete')) return {};
+    return original(path, options);
+  });
+  let releasePut!: () => void;
+  h.put.mockImplementation(() => new Promise<void>(resolve => { releasePut = resolve; }));
+  showChat = true; await render();
+  let adopted = false;
+  const upload = chat.uploadAttachment!({ name: 'a.pdf', size: 42 }, 'file:///picked', {
+    token: 'fixture', isAdopted: () => adopted,
+  });
+  await vi.waitFor(() => expect(h.put).toHaveBeenCalledTimes(1));
+  adopted = disposition !== 'unclaimed';
+  await act(async () => { root!.unmount(); root = undefined; });
+  if (disposition === 'signed out') setMobileAuthOwner(null);
+  releasePut();
+  if (disposition === 'adopted') await expect(upload).resolves.toMatchObject({ id: self });
+  else await expect(upload).rejects.toThrow('OWNER_CHANGED');
+  expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/complete')))
+    .toHaveLength(disposition === 'adopted' ? 1 : 0);
+});
+
+it.each(['before mount', 'after mount', 'near lease expiry'] as const)('delivers a restored native receipt while already backgrounded (%s)', async loadTime => {
+  const account = getMobileAuthOwner().accountKey;
+  const attachment = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
+  const transfer = { transferId: 'uploaded-in-background', kind: 'chat' as const, mediaId: id, roomId: id, mimeType: attachment.mimeType };
+  const startUpload = vi.fn();
+  const acknowledgeUpload = vi.fn(async () => {});
+  const completesLate = loadTime === 'near lease expiry';
+  let uploadComplete: ((outcome: NativeBackgroundUploadOutcome) => void) | undefined;
+  let settleUpload!: (outcome: NativeBackgroundUploadOutcome) => void;
+  const attachUpload = vi.fn(() => new Promise<NativeBackgroundUploadOutcome>(resolve => { settleUpload = resolve; }));
+  let finishSeal!: () => void;
+  const seal = vi.fn(() => new Promise<void>(resolve => { finishSeal = resolve; }));
+  configureNativeBackgroundUploadRuntime({ platform: 'ios', native: {
+    startUpload, acknowledgeUpload, attachUpload,
+    getUploadResult: async transferId => ({ state: completesLate ? 'active' : 'completed', transferId, status: 200 }),
+    addListener: vi.fn((event, listener) => {
+      if (event === 'onUploadComplete') uploadComplete = listener;
+      return { remove() {} };
+    }),
+  } });
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const post = vi.fn(async content => ({ id: self, seq: '2', authorId: self, content,
+    author: { kind: 'human', name: 'Me' }, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null }));
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/complete')) return completesLate ? seal() : {};
+    if (path.endsWith('/messages') && options.method === 'POST') return post(options.body.content);
+    return original(path, options);
+  });
+  const clientId = 'restored-background-send';
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId, text: '', mentions: { all: false, botIds: [] },
+  }, 0, undefined, undefined, {
+    item: buildOutboxItem({ clientId, sessionId: id, text: '', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [{ localId: 'picked', failed: false, kind: 'image', name: attachment.name }] }),
+    uploads: [{ ...attachment, slot: 0, fileName: 'slot-0.jpg', kind: 'image', pendingTransfer: transfer }],
+  });
+  await mobileDurableOutbox.activate('');
+  const restore = () => mobileDurableOutbox.activate(account);
+  function Delivery() { useChatOutboxDelivery(account); return null; }
+  h.appState = 'background';
+  try {
+    if (completesLate) vi.useFakeTimers();
+    if (loadTime !== 'after mount') await restore();
+    await render(Delivery);
+    if (loadTime === 'after mount') await act(restore);
+    if (completesLate) {
+      expect(attachUpload).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7_900);
+        const outcome = { transferId: transfer.transferId, status: 200 };
+        uploadComplete!(outcome);
+        settleUpload(outcome);
+      });
+      expect(seal).toHaveBeenCalledOnce();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+        finishSeal();
+      });
+    }
+    await vi.waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith([
+      { type: 'media', mediaId: id, caption: 'photo.jpg' },
+    ]));
+    expect(acknowledgeUpload).toHaveBeenCalledExactlyOnceWith(transfer.transferId);
+    expect(startUpload).not.toHaveBeenCalled();
+    expect(h.put).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    h.appState = 'active';
+    configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+  }
 });
 
 it('clears a group when the upload prepare rejects its membership', async () => {
@@ -1007,6 +1127,81 @@ it('clears a group when the upload prepare rejects its membership', async () => 
   });
   expect(chat.state.kind).toBe('missing');
   expect(h.put).not.toHaveBeenCalled();
+});
+
+it.each(['deliver', 'cancel'] as const)('publishes an already adopted attachment in share order (%s)', async disposition => {
+  const firstId = '00000000-0000-4000-8000-000000000031';
+  const secondId = '00000000-0000-4000-8000-000000000032';
+  const image = { name: 'shared.jpg', mimeType: 'image/jpeg', size: 42, path: '', ext: '.jpg', category: 'image' as const };
+  const first = { ...image, id: firstId, name: 'first.jpg' };
+  const second = { ...image, id: secondId, name: 'second.jpg' };
+  const sent = vi.fn();
+  const abort = vi.fn();
+  const discard = vi.fn();
+  let completeLate!: (attachment: typeof first) => void;
+  const upload = disposition === 'cancel'
+    ? new Promise<typeof first>(resolve => { completeLate = resolve; })
+    : Promise.resolve(first);
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      sent(options.body.content);
+      return { id: self, seq: '2', authorId: self, author: { kind: 'human', name: 'Me' },
+        content: options.body.content, createdAt: '2026-11-26T01:01:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  const account = getMobileAuthOwner().accountKey;
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id);
+    return null;
+  }
+  const onUploadsCommitted = vi.fn((adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
+    const target = adopt?.('first');
+    expect(target).toBeDefined();
+    registerAdoptedInFlightUpload(target!.key, target!.prefix, {
+      promise: upload, abort, discard,
+    });
+  });
+  const seen = vi.fn();
+  const unsubscribe = mobileDurableOutbox.subscribe(() => {
+    const row = mobileDurableOutbox.getSnapshot().find(candidate => candidate.item.clientId === 'share-order');
+    if (row && !seen.mock.calls.length) seen(onUploadsCommitted.mock.calls.length);
+  });
+  try {
+    await render(Mounted);
+    const firstOrder = { batchId: 'share', index: 0 };
+    await act(async () => {
+      await chat.act('send', {
+        clientId: 'share-order', text: '', mentions: { all: false, botIds: [] },
+        attachments: [second],
+        attachmentOrder: incomingShareSlotOrder([{ ...firstOrder, index: 1 }, firstOrder]),
+        pendingUploads: [{ localId: 'first', source: { ...first, kind: 'image', uri: 'file:///picked.jpg', incomingShareOrder: firstOrder } }],
+        onUploadsCommitted,
+      });
+    });
+    expect(seen).toHaveBeenCalledExactlyOnceWith(1);
+    if (disposition === 'cancel') {
+      await act(async () => {
+        await chat.act('send', { clientId: 'after-cancel', text: 'next', mentions: { all: false, botIds: [] } });
+        await chat.pendingAction!('share-order', 'cancel');
+      });
+      expect(abort).toHaveBeenCalledOnce();
+      expect(sent).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'next' }]);
+      completeLate(first);
+      await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith(first));
+    } else {
+      expect(sent).toHaveBeenCalledExactlyOnceWith([
+        { type: 'media', mediaId: firstId, caption: 'first.jpg' },
+        { type: 'media', mediaId: secondId, caption: 'second.jpg' },
+      ]);
+    }
+    expect(h.put).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    clearAdoptedInFlightUploadsForTests();
+  }
 });
 
 it('refuses a late PUT result after account changes before media completion', async () => {
@@ -2764,7 +2959,15 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
 
       h.appState = 'background';
       await act(async () => { h.foreground.forEach(fn => fn('background')); });
-      expect(heldSignal?.aborted).toBe(true);
+      expect(heldSignal?.aborted).toBe(false);
+      expect(h.bgWorkBegin).toHaveBeenCalled();
+
+      await act(async () => {
+        releaseMembers?.();
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+      });
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+      expect(h.bgWorkEnd).toHaveBeenCalled();
 
       h.appState = 'active';
       await act(async () => {

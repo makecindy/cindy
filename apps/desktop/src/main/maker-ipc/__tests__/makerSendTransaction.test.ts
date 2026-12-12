@@ -33,6 +33,7 @@ import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normaliz
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
@@ -4393,6 +4394,28 @@ describe('maker SEND transaction', () => {
     expect(lazySession.send).toHaveBeenCalled();
   });
 
+  it('uses the promoted IM task checkout instead of the client scratch path or stale runtime', async () => {
+    const path = '/project/.cindy-worktrees/owned';
+    const previous = createSession({ id: 'session-1', workDir: '/scratch/2026-12-12/session-1' });
+    const replacement = createSession({ id: 'session-1', workDir: path });
+    let live: typeof previous | undefined = previous;
+    const { deps } = createDeps({
+      getSession: vi.fn(() => live),
+      promoteProjectQuery: vi.fn(async () => { live = undefined; return path; }),
+      readSessionWorkingDirFromDb: vi.fn(async () => path),
+      bootstrapSession: vi.fn(async () => ({ session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'continue', {
+      id: 'session-1', agentKind: 'codex', workingDir: previous.workDir, resumeSessionId: 'stale', permissionMode: 'ask',
+    });
+    expect(result.accepted).toBe(true);
+    expect(vi.mocked(deps.bootstrapSession).mock.calls[0]?.[0]).toMatchObject({
+      id: 'session-1', workingDir: path, resumeSessionId: undefined, permissionMode: 'ask',
+    });
+    expect(previous.send).not.toHaveBeenCalled();
+    expect(replacement.send).toHaveBeenCalledOnce();
+  });
+
   it('waits for task restoration before route switching and lazy resume', async () => {
     let release!: () => void;
     const restored = new Promise<void>(resolve => { release = resolve; });
@@ -6762,7 +6785,7 @@ describe('session-agent-switch handoff injection', () => {
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
     const id = 'empty-chain-task-choice';
     const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
-      model: 'old', providerId: 'source', contextTokens: 0, fastMode: false, effort: 'high' };
+      model: 'old', providerId: 'source', contextTokens: 0, lastTurnEndedAt: Date.now(), fastMode: false, effort: 'high' };
     const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
       models: { pi: [{ id: 'next', efforts: ['high'], defaultEffort: 'high', contextWindow: 128000, contextWindowVerified: true }] } };
     const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
@@ -6787,7 +6810,9 @@ describe('session-agent-switch handoff injection', () => {
       assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
-      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => 128000,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: (_catalog: unknown, _kind: string, _provider: string, model: string) =>
+        model === 'next' ? target.models.pi[0]!.contextWindow : 128000,
       getDesktopProviderService: () => ({ listProviders: async () => [target] }),
       localModelWindowSwitchErrorCode: (code: string) => code,
       clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
@@ -6814,6 +6839,13 @@ describe('session-agent-switch handoff injection', () => {
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
     try {
+      target.models.pi[0]!.contextWindow = 24_000;
+      await expect(selector(id, 'next', 'target', undefined, undefined, {
+        source: 'user', applyingUserSelectionOnSend: true,
+      })).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+      expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
+      expect(runtime.setModel).not.toHaveBeenCalled();
+      target.models.pi[0]!.contextWindow = 128000;
       target.connected = false;
       await expect(pick()).rejects.toThrow('unavailable');
       expect(pending.get(id)).toBeUndefined();
@@ -7867,5 +7899,52 @@ describe('Orca roster notes at new turn dispatch', () => {
     });
     expect(h.lastInput()).toContain('当前名单（尚未完整确认）及已确认成员的变化');
     expect(h.lastInput()).toContain(first.workerId);
+  });
+
+  it('invokes applyPendingAgentSwitch and prepareCleanSafetyRebuild for safety-refusal retries and error-tail continuations', async () => {
+    const { deps } = createDeps();
+    const applyPendingAgentSwitch = vi.fn(async () => {});
+    const prepareCleanSafetyRebuild = vi.fn(async () => true);
+    deps.applyPendingAgentSwitch = applyPendingAgentSwitch;
+    deps.prepareCleanSafetyRebuild = prepareCleanSafetyRebuild;
+    const transaction = createMakerSendTransaction(deps);
+
+    await transaction.sendToAgentAccepted(
+      'session-1',
+      { type: 'user', content: 'Audit the firewall rules.' },
+      undefined,
+      {
+        retryUserClientId: 'u-refused',
+        cleanSafetyRebuild: { retryClientId: 'u-refused', refusedTurnClientId: 'u-refused-2' },
+      },
+    );
+    expect(applyPendingAgentSwitch).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({
+        cleanSafetyRebuild: { retryClientId: 'u-refused', refusedTurnClientId: 'u-refused-2' },
+      }),
+    );
+    expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
+      retryClientId: 'u-refused',
+      refusedTurnClientId: 'u-refused-2',
+    });
+
+    applyPendingAgentSwitch.mockClear();
+    prepareCleanSafetyRebuild.mockClear();
+    await transaction.sendToAgentAccepted(
+      'session-1',
+      { type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT },
+      undefined,
+      {},
+    );
+    expect(applyPendingAgentSwitch).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({
+        cleanSafetyRebuild: { onlyIfTrailingRefusal: true },
+      }),
+    );
+    expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
+      onlyIfTrailingRefusal: true,
+    });
   });
 });

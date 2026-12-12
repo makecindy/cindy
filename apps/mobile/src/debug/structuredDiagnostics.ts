@@ -151,6 +151,8 @@ export interface MobileStructuredDiagnosticsDeps {
   randomBytes(size: number): Uint8Array;
   randomId(): string;
   now(): number;
+  getAppState(): string;
+  getRoute(): string | null;
   scheduleTimer(callback: () => void, delayMs: number): DiagnosticTimerCancel;
   readChannel(): MobileAutoDiagnosticsChannel | null;
   readUploadPermission(): Promise<DiagnosticUploadPermission>;
@@ -196,6 +198,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let unsubscribeReporter: (() => void) | null = null;
   let stopStallMonitor: (() => void) | null = null;
   let authScope: AutoDiagnosticsAuthScope;
+  let activeSinceAt = deps.getAppState() === 'active' ? deps.now() : null;
   let online = true;
   let ready = false;
   let disposed = false;
@@ -303,7 +306,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       getAuthScope: () => authScope,
       getOnline: () => online,
       getBuildVersion: () => deps.appVersion,
-      getRoute: () => null,
+      getRoute: deps.getRoute,
       getLocale: deps.getLocale,
       getPlatformMeta: platformMeta,
       canUpload: deps.readUploadPermission,
@@ -325,7 +328,10 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     if (enabled && !stopStallMonitor && !disposed) {
       try {
         stopStallMonitor = deps.startStallMonitor((stalledMs) => {
-          reporter?.record(buildJsStallDiagnostic(stalledMs));
+          reporter?.record(buildJsStallDiagnostic(stalledMs, {
+            route: deps.getRoute(),
+            foregroundElapsedMs: activeSinceAt === null ? undefined : Math.max(0, deps.now() - activeSinceAt),
+          }));
         });
       } catch {
         stopStallMonitor = null;
@@ -502,6 +508,8 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     },
 
     handleAppStateChange(next: string): void {
+      if (next === 'active') activeSinceAt ??= deps.now();
+      else activeSinceAt = null;
       if (next !== 'background' && next !== 'inactive') return;
       if (!reporter || !effectiveEnabled() || reporter.getStatus().pendingCount === 0) return;
       void reporter.flush({ reason: 'drain' }).catch(() => undefined);

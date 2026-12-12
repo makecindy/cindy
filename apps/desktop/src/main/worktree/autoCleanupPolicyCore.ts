@@ -26,8 +26,8 @@ function isValidIdleDays(value: unknown): value is WorktreeAutoCleanupDays {
   return typeof value === 'number' && (WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS as readonly number[]).includes(value);
 }
 
-export function getWorktreeAutoCleanupPolicy(): WorktreeAutoCleanupPolicy {
-  const raw = getPolicyStore().get('overrides', {});
+export function getWorktreeAutoCleanupPolicy(store = getPolicyStore()): WorktreeAutoCleanupPolicy {
+  const raw = store.get('overrides', {});
   const overrides = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as WorktreeAutoCleanupPolicyPatch : {};
   const enabled = typeof overrides.enabled === 'boolean'
     ? overrides.enabled
@@ -47,8 +47,9 @@ export function getWorktreeAutoCleanupPolicy(): WorktreeAutoCleanupPolicy {
 
 export function setWorktreeAutoCleanupPolicy(
   patch: WorktreeAutoCleanupPolicyPatch,
+  store = getPolicyStore(),
 ): WorktreeAutoCleanupPolicy {
-  const currentRaw = getPolicyStore().get('overrides', {});
+  const currentRaw = store.get('overrides', {});
   const next: WorktreeAutoCleanupPolicyPatch = {
     ...(currentRaw && typeof currentRaw === 'object' && !Array.isArray(currentRaw) ? currentRaw : {}),
   };
@@ -57,6 +58,6 @@ export function setWorktreeAutoCleanupPolicy(
   if (typeof patch.deleteMergedBranches === 'boolean') {
     next.deleteMergedBranches = patch.deleteMergedBranches;
   }
-  getPolicyStore().set('overrides', next);
-  return getWorktreeAutoCleanupPolicy();
+  store.set('overrides', next);
+  return getWorktreeAutoCleanupPolicy(store);
 }

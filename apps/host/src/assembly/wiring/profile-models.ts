@@ -1,0 +1,98 @@
+import type { createProviderGroupBindings } from '../../../../desktop/src/main/provider-group/bindings.js';
+import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
+import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
+import type { createByokProjection } from '../../agent/byok-projection.js';
+import type { createHostProviderConfig } from '../../agent/provider-config.js';
+import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
+import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
+import { withProviderGroupMutation } from '../../../../desktop/src/main/provider-group/managementScope.js';
+import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { hostCindyCodexHome, scanHostLocalCli } from '../../agent/local-cli-scan.js';
+import { readAuthEndpoints } from '../../auth/endpoints.mjs';
+import { readDefaultSubscriptionPoolUsage } from '../../device-link-usage-plugins.js';
+import { hostClaudeOAuthPorts } from '../../ipc-bindings/maker-provider-auth.js';
+import { resolveHostRegion } from '../../profile-path.mjs';
+import type { HostAssemblySources } from '../context.js';
+import type { SharedWiringServices } from './services.js';
+
+export interface ProfileModelsServices extends Pick<SharedWiringServices,
+  'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
+  | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
+> {
+  readonly byokProjection: ReturnType<typeof createByokProjection> | null;
+  readonly claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
+  readonly currentSessionToken: string | null;
+  readonly hostAuxiliaryModels: ReturnType<typeof createHostAuxiliaryModels>;
+  readonly hostProfile: HostAssemblySources['profile'];
+  readonly hostProviderBindings: ReturnType<typeof createProviderGroupBindings>;
+  readonly hostProviderGroups: ReturnType<typeof createProviderGroupStore>;
+  readonly hostProviderSettings: Pick<HostAssemblySources['providerCustom'], 'providerSettingsQueues' | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'>;
+  readonly ownerLocations: Omit<ReturnType<NonNullable<HostAssemblySources['ownerLocationResets']>>, keyof HostAssemblySources['localDbAdmission']>;
+  readonly profileWritableListeners: Set<() => void>;
+  readonly providerConfig: ReturnType<typeof createHostProviderConfig> | null;
+  readonly refreshByokOwner: () => void;
+}
+
+export function wireProfileModels(ports: ProfileModelsServices) {
+  return {
+    billing: {
+      request: ports.serverApi, token: () => ports.currentSessionToken,
+      membershipKind: () => ports.accountUser?.membershipKind, now: () => Date.now(),
+      baseUrl: () => readAuthEndpoints((ports.account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+      shareBaseUrl: () => readAuthEndpoints((ports.account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl,
+      ...ports.taskWriteAdmission,
+    },
+    ownerLocationResets: () => ({ ...ports.ownerLocations, ...ports.taskWriteAdmission }),
+    profile: ports.hostProfile,
+    providerCustom: {
+      ...ports.hostProviderSettings,
+      providerCustom: {
+        getConfig: () => ports.providerConfig,
+        codexHostChange: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
+        hasProviderGroup: providerId => ports.hostProviderGroups.readProviderGroup(providerId) !== null,
+        withProviderGroupMutation: (run, options) => withProviderGroupMutation(run, options),
+        pruneProviderGroupBindings: (providerId, assertWritable) =>
+          ports.hostProviderBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable }),
+        onProfileWritable: listener => { ports.profileWritableListeners.add(listener); },
+      },
+      isOwnerCurrent: ingress => {
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
+    },
+    auxiliaryModels: ports.hostAuxiliaryModels.ipc,
+    chatEmbedding: {
+      userDataDir: getUserDataDir,
+      context: () => ({
+        mode: getActiveAppSession().mode, isAuthenticated: ports.account.authenticated,
+        userId: ports.accountUser?.id ?? null,
+      membershipKind: ports.accountUser?.membershipKind ?? null,
+      }),
+      logPersistError: (message, error) => ports.hostLog.error(message, { error: error instanceof Error ? error.message : String(error) }),
+    },
+    claudeOAuth: hostClaudeOAuthPorts({
+      isProfileHeld: () => ports.inputQueue.isHeldForDesktop(),
+      refresh: async maxAgeMs => { await ports.providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
+    }),
+    ownerIngress: {
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const now = getActiveDataOwnerPushStamp();
+        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+      },
+      isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    },
+    subscriptionPoolQuota: { readUsage: readDefaultSubscriptionPoolUsage },
+    byok: () => { ports.refreshByokOwner(); return ports.byokProjection; },
+    providerCatalog: {
+      listPresets: () => getActiveCatalog().presets ?? [],
+      getModelRegistry: () => getActiveCatalog().modelRegistry,
+      scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(ports.profileDir)),
+      getPendingClaudeStartupProbe: () => !ports.inputQueue.isHeldForDesktop() && ports.claudeStartupProbe?.owner === activeOwnerScopeKey()
+        ? ports.claudeStartupProbe.done : undefined,
+    },
+    agentBinaries: { piKernel: () => ports.agentGraph?.piKernel ?? null },
+  } satisfies Partial<HostAssemblySources>;
+}

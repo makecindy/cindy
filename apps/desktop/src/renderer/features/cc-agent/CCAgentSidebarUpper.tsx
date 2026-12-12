@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
@@ -72,7 +73,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -165,11 +166,13 @@ import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import { scrollProjectGroupIntoView, useMarkActiveTaskUnpinned } from './lib/scrollIntoNearestView';
+import { SidebarScrollAnchorProbe, useSidebarScrollAnchor } from './sidebar/SidebarScrollAnchor';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
 import {
+  attachArchivedWorkerSearchSessionIds,
   deviceLinkProjectKey,
   buildPersistentLocalProjects,
   filterPersistentLocalProjectsByLastActivity,
@@ -177,6 +180,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
   withProjectSessions,
@@ -714,8 +718,13 @@ export function CCAgentSidebarUpper() {
     ],
   );
   const visibleSearchProjects = useMemo(
-    () => visibleSidebarProjects(searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope),
-    [searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope],
+    () =>
+      attachArchivedWorkerSearchSessionIds(
+        visibleSidebarProjects(searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope),
+        allSessionsForAttention,
+        localPlatform,
+      ),
+    [searchProjectGroups.projects, hiddenProjectKeys, projectKeyScope, allSessionsForAttention, localPlatform],
   );
   const visibleSearchSessionIds = useMemo(
     () =>
@@ -727,12 +736,13 @@ export function CCAgentSidebarUpper() {
     [searchProjectSessions, hiddenProjectKeys, projectKeyScope],
   );
   const chatAttentionNotifications = useSessionAttentionSnapshot();
-  const activityBySession = useAgentIslandActivityMap();
-  const rawAttentionNotifications = useMemo(() => {
-    const unread = allSessionsForAttention.filter(session =>
-      session.source === 'plugin-page' && activityBySession.get(session.id)?.attention).map(session => session.id);
-    return unread.length ? new Set([...chatAttentionNotifications, ...unread]) : chatAttentionNotifications;
-  }, [activityBySession, allSessionsForAttention, chatAttentionNotifications]);
+  const unreadPluginPageIds = useUnreadPluginPageIds(allSessionsForAttention);
+  const rawAttentionNotifications = useMemo(
+    () => unreadPluginPageIds.length
+      ? new Set([...chatAttentionNotifications, ...unreadPluginPageIds])
+      : chatAttentionNotifications,
+    [unreadPluginPageIds, chatAttentionNotifications],
+  );
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const attentionNotifications = useMemo(
     () => mergeOrcaLeadNotifications(rawAttentionNotifications, orcaLeadWorkerAttention),
@@ -956,6 +966,7 @@ export function CCAgentSidebarUpper() {
               <ExpandedView
                 sessionsHook={sessionsHook}
                 allSessionsForAttention={allSessionsForAttention}
+                unreadPluginPageIds={unreadPluginPageIds}
                 allSessionsForNotification={allSessionsForAttentionRaw}
                 remoteSessionsForNotification={remoteProjectSessionsRaw}
                 navigate={navigate}
@@ -1012,6 +1023,7 @@ type SessionsHook = ReturnType<typeof useCCSessions>;
 interface ExpandedProps {
   sessionsHook: SessionsHook;
   allSessionsForAttention: Session[];
+  unreadPluginPageIds: readonly string[];
   allSessionsForNotification: Session[];
   remoteSessionsForNotification: Session[];
   navigate: ReturnType<typeof useNavigate>;
@@ -1056,6 +1068,7 @@ const CONFIRM_INITIAL: ConfirmState = {
 function ExpandedView({
   sessionsHook,
   allSessionsForAttention,
+  unreadPluginPageIds,
   allSessionsForNotification,
   remoteSessionsForNotification,
   navigate,
@@ -1092,10 +1105,15 @@ function ExpandedView({
   const onScheduleMatch = useMatch('/cc-agent/scheduled');
   const onNewMakerMatch = useMatch('/cc-agent/new');
   const handleOpenConversationSearch = useStableCallback((project: ProjectNode) => {
+    const searchableProject = attachArchivedWorkerSearchSessionIds(
+      [project],
+      allSessionsForAttention,
+      localPlatform,
+    )[0]!;
     requestConversationSearch({
       projectKey: project.projectKey,
       projectName: projectDisplayLabelWithMachine(project),
-      sessionIds: project.sessions.map((session) => session.id),
+      sessionIds: projectSearchSessionIds(searchableProject),
       workingDir: project.workingDir,
       deviceLinkDeviceId: project.deviceLinkDeviceId,
     });
@@ -1391,15 +1409,12 @@ function ExpandedView({
         : new Map([...remoteScheduleIndex, ...scheduleSessionIndex]),
     [scheduleSessionIndex, remoteScheduleIndex],
   );
-  const activityBySession = useAgentIslandActivityMap();
   const sidebarNotifications = useMemo(() => {
     const withOrcaLeads = mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention);
-    const unreadPages = allSessionsForAttention.filter(session =>
-      session.source === 'plugin-page' && activityBySession.get(session.id)?.attention).map(session => session.id);
-    if (unreadScheduleSessionIds.size === 0 && !unreadPages.length) return withOrcaLeads;
-    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPages]);
-  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, activityBySession, allSessionsForAttention]);
-  const remoteActivityRevision = useRemoteSessionActivityRevision();
+    if (unreadScheduleSessionIds.size === 0 && !unreadPluginPageIds.length) return withOrcaLeads;
+    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
+  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
+  const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
   const markAutomationSessionRunsRead = useStableCallback((sessionId: string) => {
       const info =
@@ -2339,6 +2354,7 @@ function ExpandedView({
   const searchActive = Boolean(search.trimmed);
   const searchActiveRef = useRef(searchActive);
   searchActiveRef.current = searchActive;
+  const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: searchActive });
   const lastListScrollTopRef = useRef(0);
   const freezeListScrollOnOpenRef = useRef(false);
   const lastOpenSignalRef = useRef(openSignal);
@@ -2603,7 +2619,7 @@ function ExpandedView({
     return () => window.removeEventListener('focus', handler);
   }, [viewedSessionId, viewingOrdinarySession]);
 
-  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '');
+  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
   const activeLocalUnreadCompletion =
     activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
       ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
@@ -3083,6 +3099,11 @@ function ExpandedView({
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
+      if (action === 'unarchive' && session && isHandledImTask(session)) {
+        if (await markCompletedTaskHandled(sessionId, session, true)) return 'handled' as const;
+        toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+        return;
+      }
       if (action === 'archive' || action === 'archive-now' || action === 'unarchive') {
         return handleInboxArchive({
           sessionId, action, session, statusWriteTarget,
@@ -3347,7 +3368,7 @@ function ExpandedView({
       return;
     }
 
-    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates, 'delete');
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
@@ -3706,6 +3727,7 @@ function ExpandedView({
             } as React.CSSProperties
           }
         >
+          <SidebarScrollAnchorProbe tracker={sidebarScrollAnchor} />
           <SidebarTopNav section="scrollable" />
           {searchActive ? (
             <div
@@ -3727,8 +3749,8 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
-            <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
+            <TeammatesSection scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
+            <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
@@ -3814,6 +3836,7 @@ function ExpandedView({
                   />
                 )}
                 <PinnedSection
+                  scrollAnchor={sidebarScrollAnchor}
                   projectKeyScope={projectKeyScope}
                   inboxMode={taskListMode === 'inbox'}
                   sortBy={filter.pinnedSortBy}
@@ -3880,6 +3903,7 @@ function ExpandedView({
                   onReorder={handlePinnedReorder}
                 />
                 <ProjectsSection
+                  scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
@@ -4448,7 +4472,7 @@ function RailPanels({
     },
   );
 
-  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const attention = new Set(notifications);

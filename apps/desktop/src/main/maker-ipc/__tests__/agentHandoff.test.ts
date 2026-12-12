@@ -15,10 +15,13 @@ import {
   estimateHandoffTokens,
   extractAgentIslandPromptText,
   extractPlainText,
+  findTrailingRefusedUserClientId,
   handoffPreviewText,
+  hasTrailingSafetyRefusal,
   isPureControlSlashCommand,
   prependHandoffToUserMessage,
   resolvePluginHandoffMaxUtf8Bytes,
+  stripRefusedTurnFragments,
   type HandoffSourceMessage,
   formatIdleGapForHandoff,
 } from '../agentHandoff';
@@ -52,8 +55,51 @@ describe('visible handoff decisions and inputs', () => {
       expect(result).not.toContain('private');
     }
     const closed = buildHandoffText([...full, msg('error', { reason: 'provider-safety-refusal' })], opts);
-    expect(closed).toContain('provider refused');
-    expect(closed).not.toContain('layout.png');
+    expect(closed).toContain('layout.png');
+    expect(closed).not.toContain('private');
+  });
+  it('preserves normal history, work ledger, decisions, and plans before a safety refusal while stripping the refused turn', () => {
+    const bash = (id: string, command: string, at: number) => [
+      { ...msg('tool_use', { toolName: 'Bash', input: { command } }, at), toolUseId: id },
+      { ...msg('tool_result', { fullText: 'ok', exitCode: 0 }, at + 1), toolUseId: id },
+    ];
+    const approvedPlan = msg('plan_review', {
+      status: 'approved',
+      plan: 'Step 1: run unit checks',
+      planFilePath: 'docs/plans/checks.md',
+    }, 5);
+    const full: HandoffSourceMessage[] = [
+      { ...msg('user', 'Run the existing suite first.', 1), clientId: 'u1' },
+      ...bash('b-ok', 'pnpm test --run', 2),
+      { ...card, createdAt: 4 },
+      approvedPlan,
+      msg('assistant', 'The existing test suite passed.', 6),
+      { ...msg('user', 'Audit the firewall rules.', 10), clientId: 'u2' },
+      msg('assistant', 'Starting partial refused output...', 11),
+      ...bash('b-refused', 'nmap -sV target.example', 12),
+      msg('error', { reason: 'provider-safety-refusal', message: 'This content was flagged for possible cybersecurity risk.' }, 14),
+    ];
+    const handoff = buildHandoffText(full, opts);
+    expect(handoff).toContain('Run the existing suite first.');
+    expect(handoff).toContain('The existing test suite passed.');
+    expect(handoff).toContain('pnpm test --run');
+    expect(handoff).toContain('Sort order?');
+    expect(handoff).toContain('Ascending');
+    expect(handoff).toContain('Step 1: run unit checks');
+    expect(handoff).toContain('Audit the firewall rules.');
+    expect(handoff).not.toContain('Starting partial refused output');
+    expect(handoff).not.toContain('nmap -sV target.example');
+    expect(handoff).not.toContain('cybersecurity risk');
+
+    const replay = buildUserReplayHandoff(full, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Run the existing suite first.');
+    expect(replay?.text).toContain('The existing test suite passed.');
+    expect(replay?.text).toContain('pnpm test --run');
+    expect(replay?.text).toContain('Step 1: run unit checks');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Starting partial refused output');
+    expect(replay?.text).not.toContain('nmap -sV target.example');
   });
   it('budgets the human answer ahead of earlier assistant progress', () => {
     const history = Array.from({ length: 102 }, (_, i) => msg('assistant', 'Working on the example '.repeat(9) + i));
@@ -1892,5 +1938,206 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(reviewWire).toEqual({ wire: '/review auth.ts\n\nHANDOFF', attached: true });
     const compactWire = attachHandoffToUserMessage('/compact', 'HANDOFF', 'claude-code');
     expect(compactWire).toEqual({ wire: '/compact', attached: false });
+  });
+
+  it('strips unpersisted refused turn fragments via stripAfterRefusedUserClientId from replay and work ledger', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: { command: 'cat /etc/firewall.conf' } }, createdAt: 6 },
+      { role: 'assistant', content: 'Partial refused answer A.', createdAt: 7 },
+      { role: 'agent_switch', content: { fromAgentKind: 'codex', toAgentKind: 'cc' }, createdAt: 8 },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 9,
+      },
+      { role: 'assistant', content: 'Partial refused answer B.', createdAt: 10 },
+    ];
+    const opts = {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex' as const,
+      toAgentKind: 'claude-code' as const,
+      stripAfterRefusedUserClientId: ['u2', 'u2-retry'],
+    };
+    const built = buildHandoff(history, opts);
+    expect(built.handoff).toContain('Inspect build config.');
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Partial refused answer A.');
+    expect(built.handoff).not.toContain('Partial refused answer B.');
+    expect(built.handoff).not.toContain('/etc/firewall.conf');
+
+    const replay = buildUserReplayHandoff(history, opts, 'u2');
+    expect(replay?.userClientId).toBe('u2');
+    expect(replay?.text).toContain('Build config looks healthy.');
+    expect(replay?.text).not.toContain('Audit the firewall rules.');
+    expect(replay?.text).not.toContain('Partial refused answer A.');
+    expect(replay?.text).not.toContain('Partial refused answer B.');
+    expect(replay?.text).not.toContain('/etc/firewall.conf');
+  });
+
+  it('stops refused fragment stripping at non-editable user boundaries so earlier completed turns stay intact', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Summarize auth module.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'git status' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'clean', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Auth module uses JWT sessions.', createdAt: 4 },
+      {
+        role: 'user',
+        clientId: 'u-auto',
+        content: '[UI_ACTION_TRIGGER] Please continue from where you left off.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 5,
+      },
+      { role: 'assistant', content: 'Partial refused continuation.', createdAt: 6 },
+      { role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' }, createdAt: 7 },
+    ];
+    expect(hasTrailingSafetyRefusal(history)).toBe(true);
+    expect(findTrailingRefusedUserClientId(history)).toBeUndefined();
+    const cleaned = stripRefusedTurnFragments(history);
+    expect(cleaned.some((row) => row.content === 'Auth module uses JWT sessions.')).toBe(true);
+    expect(cleaned.some((row) => row.toolUseId === 't1')).toBe(true);
+    expect(cleaned.some((row) => row.content === 'Partial refused continuation.')).toBe(false);
+    expect(cleaned.some((row) => row.role === 'error')).toBe(false);
+
+    const built = buildHandoff(history, {
+      fromLabel: 'Codex',
+      toLabel: 'Claude Code',
+      fromAgentKind: 'codex',
+      toAgentKind: 'claude-code',
+    });
+    expect(built.handoff).toContain('Auth module uses JWT sessions.');
+    expect(built.handoff).toContain('git status');
+    expect(built.handoff).not.toContain('Partial refused continuation.');
+  });
+
+  it('strips earlier suppressed refused hops recorded on agent_switch boundaries without touching completed turns', () => {
+    const history: HandoffSourceMessage[] = [
+      { role: 'user', clientId: 'u1', content: 'Inspect build config.', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 't1', content: { toolName: 'Bash', input: { command: 'pnpm typecheck' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 't1', content: { output: 'ok', isError: false }, createdAt: 3 },
+      { role: 'assistant', content: 'Build config looks healthy.', createdAt: 4 },
+      { role: 'user', clientId: 'u2', content: 'Audit the firewall rules.', createdAt: 5 },
+      { role: 'assistant', content: 'Suppressed refusal partial A.', createdAt: 6 },
+      {
+        role: 'agent_switch',
+        content: {
+          fromAgentKind: 'codex',
+          toAgentKind: 'cc',
+          refusedTurnClientId: 'u2',
+        },
+        createdAt: 7,
+      },
+      {
+        role: 'user',
+        clientId: 'u2-retry',
+        content: 'Audit the firewall rules.',
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 8,
+      },
+      { role: 'assistant', content: 'Suppressed refusal partial B.', createdAt: 9 },
+    ];
+    const built = buildHandoff(history, {
+      fromLabel: 'Claude Code',
+      toLabel: 'Pi',
+      fromAgentKind: 'claude-code',
+      toAgentKind: 'pi',
+      stripAfterRefusedUserClientId: 'u2-retry',
+    });
+    expect(built.handoff).toContain('Build config looks healthy.');
+    expect(built.handoff).toContain('pnpm typecheck');
+    expect(built.handoff).not.toContain('Suppressed refusal partial A.');
+    expect(built.handoff).not.toContain('Suppressed refusal partial B.');
+  });
+});
+
+describe('agent-switch continuity under pressure', () => {
+  const opts = {
+    reason: 'agent-switch' as const, fromLabel: 'Claude Code', toLabel: 'Codex',
+    sessionId: 'task', targetContextWindow: 128_000, compactMode: true,
+  };
+  const prompt = 'Inspect the pending build. '.repeat(45);
+  const scheduled = (scheduleId: string, text = prompt) => ({
+    ...msg('user', text), agentMeta: { origin: { kind: 'scheduler', scheduleId } },
+  });
+  const use = (id: string) => msg('tool_use', { toolName: 'Bash', toolUseId: id, input: { command: 'run ' + id } });
+  const result = msg('tool_result', { toolUseId: 'a', output: 'build failed on step 3' });
+
+  it('folds only equivalent schedule triggers while retaining decisions, progress and parallel call IDs', () => {
+    const rows = [
+      msg('user', 'Do not release yet'), scheduled('different'), scheduled('check', 'new event'),
+      ...Array.from({ length: 44 }, () => scheduled('check')),
+      use('a'), use('b'), result, msg('assistant', 'waiting for review'),
+    ];
+    const built = buildHandoff(rows, opts);
+    expect(built.handoffCoverage).toBe('condensed');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+    expect(built.handoff.split(prompt)).toHaveLength(3);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(43);
+    for (const text of ['Do not release yet', 'new event', 'run a', 'run b', 'build failed on step 3', 'waiting for review']) {
+      expect(built.handoff).toContain(text);
+    }
+  });
+
+  it.each(['before', 'after'])('expands the latest tool result %s repeated triggers without undoing the fold', position => {
+    const triggers = Array.from({ length: 5 }, () => scheduled('check'));
+    const output = 'x'.repeat(500) + 'step 42 failed' + 'y'.repeat(60_000);
+    const tool = [use('a'), msg('tool_result', { toolUseId: 'a', output })];
+    const rows = position === 'before' ? [...tool, ...triggers] : [...triggers, ...tool];
+    const built = buildHandoff(rows, opts);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(4);
+    expect(built.handoff).toContain('step 42 failed');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+  });
+
+  it('uses the remaining budget for the latest long reply after folding scheduled triggers', () => {
+    const built = buildHandoff([
+      ...Array.from({ length: 5 }, () => scheduled('check')),
+      msg('assistant', 'x'.repeat(500) + 'waiting for approval' + 'y'.repeat(60_000)),
+    ], opts);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(4);
+    expect(built.handoff).toContain('waiting for approval');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+  });
+
+  it('keeps the latest result and its matching call before filling the budget with status messages', () => {
+    const built = buildHandoff([
+      msg('user', 'Only inspect'), use('a'), use('b'), result,
+      ...Array.from({ length: 15 }, () => msg('assistant', 'progress '.repeat(600))),
+      msg('assistant', 'review pending'),
+    ], { ...opts, maxUtf8Bytes: 12_000 });
+    expect(built.handoffBytes).toBeLessThanOrEqual(12_000);
+    for (const text of ['Only inspect', 'run a', 'run b', 'build failed on step 3', 'review pending']) {
+      expect(built.handoff).toContain(text);
+    }
+  });
+
+  it('leaves complete histories, hooks, ordinary input and rebuilds alone', () => {
+    const pair = [scheduled('check'), scheduled('check')];
+    expect(buildHandoffText(pair, opts).split(prompt)).toHaveLength(3);
+    const large = msg('assistant', 'x'.repeat(60_000));
+    const distinct = [scheduled('hook:a'), scheduled('hook:a'), msg('user', prompt), msg('user', prompt), large];
+    expect(buildHandoffText(distinct, opts).split(prompt)).toHaveLength(5);
+    expect(buildHandoffText([...pair, large], { ...opts, reason: 'message-rewind' }).split(prompt)).toHaveLength(3);
+  });
+
+  it('limits the ledger to changes while away and restores earlier work on fresh fallback', () => {
+    const delta = [use('recent')];
+    const history = [use('before'), ...delta];
+    const input = { ...opts, mode: 'delta' as const, workStateMessages: history };
+    const resumed = buildHandoff(delta, input);
+    expect(resumed.workLedgerCount).toBe(1);
+    expect(resumed.handoff).toContain('run recent');
+    expect(resumed.handoff).not.toContain('run before');
+    const fresh = buildHandoff(delta, { ...input, parkedContextTokens: 99_000 });
+    expect(fresh.effectiveMode).toBe('full');
+    expect(fresh.handoff).toContain('run before');
   });
 });

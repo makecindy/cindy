@@ -11,7 +11,7 @@ import {
   collectNativeToolMedia,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import type { AgentEvent } from '../../types/events.js';
+import type { AgentEvent, UsageSnapshot } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
@@ -53,7 +53,7 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason; denialSummary?: string }
+  | { stopReason: AcpStopReason; denialSummary?: string; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> }
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
 function clip(text: string): string {
@@ -405,6 +405,7 @@ export class AcpUpdateTranslator {
         stopReason: outcome.stopReason,
         ...receipt,
         ...timing,
+        ...(outcome.contextSnapshot && { contextSnapshot: outcome.contextSnapshot }),
         ...planOwner,
       },
     });
