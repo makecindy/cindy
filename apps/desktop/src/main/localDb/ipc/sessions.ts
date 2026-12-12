@@ -435,7 +435,7 @@ async function writeSessionPatch(
   setObj: ReturnType<typeof sessionPatchToRow>,
   status: unknown,
   beforeWrite?: () => void,
-  inboxHandled?: string | null,
+  inboxHandled?: string | null | { reopen: string },
 ): Promise<void> {
   if (Object.keys(setObj).length === 0) return;
   if (status === 'active') await noteSessionsRestoring([sessionId], db);
@@ -1727,7 +1727,7 @@ export async function updateSessionInDb(
               moveGuard?.assertCurrent();
               if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
             },
-            p.inboxHandled as string | null | undefined,
+            p.inboxHandled as string | null | { reopen: string } | undefined,
           );
         }
         cleanupSessionRuntimeForTerminalStatus(sid, p.status);
@@ -1969,7 +1969,7 @@ export async function patchSessionMetaInDb(
     title?: string;
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
-    inboxHandled?: string | null;
+    inboxHandled?: string | null | { reopen: string };
   },
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {

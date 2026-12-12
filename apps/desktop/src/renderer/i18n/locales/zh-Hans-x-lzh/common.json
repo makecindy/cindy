@@ -16309,6 +16309,7 @@
         },
         "dispatch": {
           "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
+          "worktreeRetry": "独立 worktree 未备，项目未改。可重发再试。",
           "preparingWorktree": "方备 worktree…",
           "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
         }

@@ -48,7 +48,7 @@ import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconcile
 import { setModelWithWindowConfirmation } from '../../../desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts';
 import { bindTaskRestoreRetention, createHostTaskRestore } from './task-restore.ts';
 import { taskManagementStore } from '../../../desktop/src/main/task-management/store.ts';
-import { ARCHIVE_CANDIDATE_SELECT, taskArchiveKeepReason } from '../../../desktop/src/main/task-management/eligibility.ts';
+import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL, taskArchiveKeepReason } from '../../../desktop/src/main/task-management/eligibility.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
@@ -1502,4 +1502,19 @@ test('pin: pinning through /sessions/update asks for the card summary once, unpi
   await f.update('pin-a', { pinnedAt: new Date(6000).toISOString() });
   assert.deepEqual(pinned, ['pin-a', 'pin-a']);
   assert.equal((await f.row('pin-a')).pinnedAt, 6000);
+});
+
+
+test('idle archive protects Slack Hook sessions with a desktop source at scan and commit', async t => {
+  const f = await fixture(t);
+  const id = 'idle-slack-hook';
+  await archivedTask(f, id, { status: 'active' });
+  await f.database.drizzle.update(sessions).set({ lastActivityAt: 1, source: 'desktop', imChannel: null })
+    .where(eq(sessions.id, id));
+  const guard = () => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, Date.now()]);
+  assert.ok(await guard());
+  await f.database.drizzle.update(sessions).set({ imChannel: 'slack' }).where(eq(sessions.id, id));
+  const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.ok(row.attached);
+  assert.ok(!await guard());
 });

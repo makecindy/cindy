@@ -41,7 +41,7 @@ import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { useRegisterContentHeader } from '../feature-context';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
-import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import {
   getSessionDisplayTitle,
   isEmptyDraftSession,
@@ -430,8 +430,10 @@ export function SessionContentHeader({
     if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
       if (await blockedByAttachment()) return;
       const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
-      if (read) {
+      if (read && await markCompletedTaskHandled(session.id, session)) {
         toast.info(t('shortcuts.toast.taskMarkedDone'));
+      } else {
+        toast.error(t('ccAgent.sidebar.inbox.completeFailed'));
       }
       return;
     }

@@ -1,3 +1,4 @@
+import { runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
@@ -2363,6 +2364,8 @@ export class PiAgent extends BaseAgent {
     const remote = Boolean(opts.remoteHostId);
     const hosted = opts.deviceHosted && !remote ? opts.deviceHosted : undefined;
     const logicalWorkingDir = hosted?.workingDir ?? opts.workingDir;
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
+      ? opts.imProjectQuery : undefined;
     const hostedGuest = hosted?.guest === true;
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
@@ -4985,6 +4988,8 @@ export class PiAgent extends BaseAgent {
         ...(hosted ? { [DEVICE_HOSTED_PI_ENV]: deviceHostedPiEnvValue(hosted) } : {}),
         ...(fastModels.length > 0 ? { CINDY_PI_FAST_MODELS: JSON.stringify(fastModels) } : {}),
         CINDY_PI_TURN_TOOL_POLICY: remote ? '' : runtimeInstanceId,
+        CINDY_PI_IM_PROJECT_QUERY: imQuery ? '1' : '',
+        CINDY_PI_IM_QUERY_TOOLS: imQuery?.invoke ? '1' : '',
         CINDY_PI_TOOL_LIFECYCLE: !remote && !hosted && !reviewMode && opts.sessionId
           ? (['call', 'result'] as const).filter(phase => this.deps.toolLifecycleControl?.enabled(opts.sessionId!, phase)).join(',') : '',
         ...(allowPiPackageManagement ? { [PI_PACKAGE_MANAGEMENT_ENV]: piPackageManagementToken } : {}),
@@ -5069,6 +5074,34 @@ export class PiAgent extends BaseAgent {
         transport,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          if (event.type === 'extension_ui_request' && event.method === 'input'
+            && typeof event.title === 'string' && event.title.startsWith('cindy:project-query:')) {
+            const owner = activeTurnPermissionPolicyOwner;
+            const isCurrent = () => !closed && !proc.isClosed && !ctx.turnSettled && ctx.isStreaming
+              && !activeToolsDisabled && owner !== null && owner === activeTurnPermissionPolicyOwner;
+            const reply = (text?: string) => {
+              if (!closed && !proc.isClosed) proc.send({ type: 'extension_ui_response', id: event.id,
+                value: JSON.stringify(isCurrent() && text ? { text } : {}) });
+            };
+            if (!imQuery?.invoke || event.title !== 'cindy:project-query:' + runtimeInstanceId || !isCurrent()) {
+              reply();
+              return;
+            }
+            let input: unknown;
+            try { input = JSON.parse(typeof event.placeholder === 'string' ? event.placeholder : ''); } catch {}
+            void runProjectQuery(input, {
+              query: imQuery, deps: this.deps, policy: activeTurnPermissionPolicy, resolve: interactionResolver, isCurrent,
+              context: { agentKind: 'pi', workingDir: opts.workingDir, vendorOptions: mutableVendorOptions,
+                sessionId: opts.sessionId, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
+              memoryEnabled: sessionMemoryEnabled,
+            }).then(reply).catch(() => undefined);
+            return;
+          }
+          if (event.type === 'extension_ui_request' && event.method === 'notify'
+            && event.message === 'cindy:request-worktree:' + runtimeInstanceId) {
+            if (imQuery && !closed && !ctx.turnSettled && ctx.isStreaming && !activeToolsDisabled) imQuery.requested = true;
+            return;
+          }
           if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
             queuedDirectoryDeclaration = false;
             invalidateDirectoryContext();

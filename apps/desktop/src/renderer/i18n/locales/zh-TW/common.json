@@ -16309,6 +16309,7 @@
         },
         "dispatch": {
           "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。",
+          "worktreeRetry": "無法準備獨立 worktree，專案未修改。可重新傳送請求再試。",
           "preparingWorktree": "正在準備 worktree…",
           "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…"
         }

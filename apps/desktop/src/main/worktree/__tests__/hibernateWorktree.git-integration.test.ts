@@ -1,5 +1,7 @@
+import * as lfsRecovery from '../restoreRecoveryLfsCore';
+import { lfsRecoveryDirectory } from '../restoreRecoveryLfsCore';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -102,7 +104,7 @@ async function createWorktreeFixture(namePrefix = 'wt'): Promise<{
   return { sessionId, repoDir, worktreePath, branch, meta };
 }
 
-async function runHibernate(meta: WorktreeMeta, options?: { requireClean?: boolean }, fsOps: HibernateFsOps = fs) {
+async function runHibernate(meta: WorktreeMeta, options?: { requireClean?: boolean; assertIdleBeforeRemove?: () => void }, fsOps: HibernateFsOps = fs) {
   return hibernateManagedWorktreeWith(
     meta,
     {
@@ -481,6 +483,98 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
     expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
   }, 20_000);
+
+  it('rolls back before removing a worktree when the IM task becomes active during hibernation', async () => {
+    const f = await createWorktreeFixture('idle-cancel');
+    const assertIdleBeforeRemove = vi.fn(() => { throw new Error('IM task resumed'); });
+    await expect(runHibernate(f.meta, { requireClean: true, assertIdleBeforeRemove })).rejects.toThrow('IM task resumed');
+    expect(assertIdleBeforeRemove).toHaveBeenCalled();
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 20_000);
+
+  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'full', 'receipt', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
+    const f = await createWorktreeFixture('lfs');
+    const data = Buffer.alloc(256 * 1024 + 7, 0x81);
+    const sha = createHash('sha256').update(data).digest('hex');
+    const pointer = Buffer.from('version https://git-lfs.github.com/spec/v1\noid sha256:' + sha + '\nsize ' + data.length + '\n');
+    const file = path.join(f.worktreePath, 'model space.bin');
+    const expected = scenario === 'pointer' ? pointer : data;
+    const clean = path.join(f.repoDir, 'lfs-clean.cjs');
+    await fs.writeFile(clean, 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(' + JSON.stringify(pointer.toString()) + '));');
+    git(f.repoDir, 'config', 'filter.lfs.clean', 'node "' + clean.replaceAll('\\', '/') + '"');
+    git(f.repoDir, 'config', 'filter.lfs.smudge', 'exit 1');
+    git(f.repoDir, 'config', 'filter.lfs.required', 'true');
+    await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '*.bin filter=lfs -text\n');
+    await fs.writeFile(file, expected);
+    git(f.worktreePath, 'add', '.gitattributes', 'model space.bin');
+    git(f.worktreePath, 'commit', '-m', 'add LFS pointer');
+    const head = git(f.worktreePath, 'rev-parse', 'HEAD');
+    if (scenario === 'full') {
+      const stat = await fs.statfs(f.repoDir, { bigint: true });
+      const space = vi.spyOn(fs, 'statfs').mockResolvedValue({ ...stat, bavail: 0n });
+      try {
+        expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: false, reason: 'lfs-backup-failed' });
+        expect((await fs.readFile(file)).equals(expected)).toBe(true);
+        expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+      } finally { space.mockRestore(); }
+      return;
+    }
+    if (scenario === 'mirror') git(f.repoDir, 'config', 'remote.replica.mirror', 'true');
+    if (scenario === 'tampered') {
+      const tampered = Buffer.alloc(data.length, 0x82);
+      await fs.writeFile(file, tampered);
+      expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: false, reason: 'lfs-unsupported' });
+      expect((await fs.readFile(file)).equals(tampered)).toBe(true);
+      expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+      return;
+    }
+    expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: true, dirtyArchived: false });
+    const record = await readRecycleRecord(f.worktreePath, f.sessionId);
+    const objects = lfsRecoveryDirectory(record!.snapshot!);
+    const raw = createHash('sha1').update('blob ' + data.length + '\0').update(data).digest('hex');
+    expect(record?.losslessVerify?.lfsTree).toBeTruthy();
+    expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref + '^{tree}')).toBe(record!.snapshot!.tree);
+    expect(() => git(f.repoDir, 'cat-file', '-e', raw)).toThrow();
+    expect((await fs.stat(objects)).isDirectory()).toBe(true);
+    git(f.repoDir, 'gc', '--prune=now');
+    await fs.rm(clean);
+    if (scenario === 'interrupted') {
+      const original = lfsRecovery.restoreLfsFiles;
+      const partial = vi.spyOn(lfsRecovery, 'restoreLfsFiles').mockImplementationOnce(async (...args) => {
+        await original(...args);
+        await fs.unlink(file);
+        throw new Error('interrupted during checkout');
+      });
+      try {
+        expect(await runRestore(f.sessionId, f.worktreePath).catch(() => false)).toBe(false);
+        expect(partial).toHaveBeenCalledOnce();
+        expect(await fs.readFile(path.join(f.worktreePath, '.gitattributes'), 'utf8')).toContain('filter=lfs');
+        expect((await fs.stat(objects)).isDirectory()).toBe(true);
+      } finally {
+        partial.mockRestore();
+      }
+    }
+    if (scenario === 'receipt') {
+      const receipt = path.join(objects, 'receipt');
+      const saved = await fs.readFile(receipt);
+      await fs.writeFile(receipt, 'wrong snapshot');
+      expect(await runRestore(f.sessionId, f.worktreePath)).toBe(false);
+      expect((await fs.stat(objects)).isDirectory()).toBe(true);
+      expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref)).toBe(record!.snapshot!.commit);
+      await fs.writeFile(receipt, saved);
+    }
+    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
+    expect((await fs.readFile(file)).equals(expected)).toBe(true);
+    expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(f.worktreePath, 'branch', '--show-current')).toBe(f.branch);
+    expect(git(f.worktreePath, 'show', ':model space.bin')).toBe(pointer.toString().trim());
+    expect(git(f.worktreePath, 'config', 'filter.lfs.required')).toBe('true');
+    expect(() => git(f.repoDir, 'cat-file', '-e', raw)).toThrow();
+    await expect(fs.stat(objects)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 60_000);
 
   it('fails closed on Git LFS tracked worktrees without deleting checkout or writing recovery journal', async () => {
     const f = await createWorktreeFixture('lfs-reject');

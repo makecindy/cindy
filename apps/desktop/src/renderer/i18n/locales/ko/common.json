@@ -16309,6 +16309,7 @@
         },
         "dispatch": {
           "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요.",
+          "worktreeRetry": "독립 작업 공간을 준비하지 못했습니다. 프로젝트는 변경되지 않았습니다. 다시 시도하려면 요청을 다시 보내세요.",
           "preparingWorktree": "worktree 준비 중…",
           "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…"
         }

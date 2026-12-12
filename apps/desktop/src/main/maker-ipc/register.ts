@@ -6382,6 +6382,10 @@ export function bootstrapScheduledSession(options: Parameters<Maker['createSessi
   return scheduledSessionBootstrapHolder(options, signal, assertOwner, inheritDesktopPrompt);
 }
 
+export function updateImQueuedWorkingDir(sessionId: string, directory: string): void {
+  agentInputCoordinatorHolder?.updateQueuedWorkingDir(sessionId, directory);
+}
+
 export function bootstrapImSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
   if (!imSessionBootstrapHolder) throw new Error('IM session startup is not initialized');
   return imSessionBootstrapHolder(options, signal, assertOwner);

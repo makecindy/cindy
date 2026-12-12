@@ -16551,6 +16551,7 @@
         },
         "dispatch": {
           "dirUnmapped": "El directorio de esta tarea ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade su directorio como proyecto en la barra lateral y vuelve a enviarlo.",
+          "worktreeRetry": "No se pudo preparar un espacio de trabajo aislado. El proyecto sigue intacto. Vuelve a enviar la solicitud para reintentarlo.",
           "preparingWorktree": "Preparando worktree…",
           "preparingWorktreeProgress": "Preparando worktree ({{percent}}%)…"
         }

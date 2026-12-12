@@ -1290,6 +1290,10 @@ export interface StartSessionOptions {
   ghostRosterSnapshot?: string;
   reviewMode?: true;
   readOnlyTools?: true;
+  imProjectQuery?: {
+    requested: boolean;
+    invoke?: (config: unknown, tool: string, input: Record<string, unknown>, isCurrent: () => boolean) => Promise<string>;
+  };
   reviewReadPaths?: string[];
   permissionMode?: PermissionMode;
   planMode?: boolean;

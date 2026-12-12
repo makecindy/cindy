@@ -125,7 +125,12 @@ import path from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
 import fsPromises, { readFile } from 'node:fs/promises';
 import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
-import { createHibernateTaskWorktreeService } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
+import { getManagedWorktreeBasePath } from '../../desktop/src/shared/managedWorktreePaths.js';
+import { getWorktreeAutoCleanupPolicy } from '../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
+import { startIdleImWorktreeMaintenance } from '../../desktop/src/main/mcp-integrations/idleImWorktrees.js';
+import { hasActiveHookBinding } from '../../desktop/src/main/hook-control/inboxBinding.js';
+import { worktreeMaintenancePolicyStore } from './agent/maintenance/worktreeMaintenanceCore.js';
+import { createHibernateTaskWorktreeService, type HibernateTaskWorktreePorts } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import WebSocket from 'ws';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 import { DownloadError } from '../../desktop/src/main/downloader/types.js';
@@ -1469,6 +1474,68 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }, pluginId);
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
+  const hibernation: HibernateTaskWorktreePorts = {
+    fsOps: fsPromises,
+    withAccountContext: async (_callerSessionId, run) => {
+      const clientSnapshot = getCurrentDbClientSnapshot();
+      const holdGen = inputQueue.profileHoldGeneration();
+      const assertCurrent = () => {
+        if (!toolOwnerCurrent() || !clientSnapshot || getCurrentDbClientSnapshot() !== clientSnapshot) {
+          throwIpcError('OWNER_CHANGED', 'Host account changed.');
+        }
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+        if (inputQueue.profileHoldGeneration() !== holdGen) {
+          throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed during worktree hibernation.');
+        }
+      };
+      try {
+        assertCurrent();
+        return await run({ client: clientSnapshot!.client, ownerId, assertCurrent });
+      } catch (error) {
+        if (isIpcError(error)) return { ok: false, errorCode: error.code, message: error.message };
+        throw error;
+      }
+    },
+    getScheduler: () => hostScheduler.getSchedulerIfInitialized(),
+    getWorktreeForSession: (sessionId) =>
+      (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir)).getForSession(
+        sessionId,
+        getActiveDataOwnerPushStamp(),
+        getCurrentDbClientSnapshot(),
+      ),
+    isSessionBusy: (sessionId) => isHostTaskBusyForArchive(sessionId),
+    isSessionWaitingOrPending: async (sessionId) =>
+      inputQueue.hasPendingQueuedWork(sessionId)
+      || interactionBroker.hasPending(sessionId)
+      || fileConfirmation.pendingSnapshots(sessionId).length > 0
+      || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0,
+    isSessionSharedTaskActive: (sessionId) => isSessionSharedTaskActive(sessionId),
+    hasLiveRuntime: (sessionId) => Boolean(agentGraph?.maker.getSession(sessionId)),
+    quiesceIdleRuntime: async (sessionId) => {
+      const maker = agentGraph?.maker;
+      const live = maker?.getSession(sessionId);
+      if (!maker || !live) return;
+      await withRehydrateCloseSuppressed(sessionId, () =>
+        maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }),
+      );
+      if (!maker.getSession(sessionId)) interactions.detach(sessionId, 'session_closed');
+    },
+    hibernateWorktree: (meta, params) =>
+      (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir)).hibernate(meta, {
+        ...params,
+        isSessionRuntimeAlive: (id) => Boolean(agentGraph?.maker.getSession(id)),
+      }),
+    onWorktreeChanged: (sessionId) => {
+      if (!toolOwnerCurrent()) return;
+      eventHub.publish({
+        type: 'plugin_push',
+        channel: 'worktree:changed',
+        payload: { sessionId },
+        ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+    },
+  };
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
@@ -1511,68 +1578,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
-    hibernateTaskWorktree: createHibernateTaskWorktreeService({
-      fsOps: fsPromises,
-      withAccountContext: async (_callerSessionId, run) => {
-        const clientSnapshot = getCurrentDbClientSnapshot();
-        const holdGen = inputQueue.profileHoldGeneration();
-        const assertCurrent = () => {
-          if (!toolOwnerCurrent() || !clientSnapshot || getCurrentDbClientSnapshot() !== clientSnapshot) {
-            throwIpcError('OWNER_CHANGED', 'Host account changed.');
-          }
-          const held = inputQueue.profileHoldReason();
-          if (held) throw holdError(held);
-          if (inputQueue.profileHoldGeneration() !== holdGen) {
-            throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed during worktree hibernation.');
-          }
-        };
-        try {
-          assertCurrent();
-          return await run({ client: clientSnapshot!.client, ownerId, assertCurrent });
-        } catch (error) {
-          if (isIpcError(error)) return { ok: false, errorCode: error.code, message: error.message };
-          throw error;
-        }
-      },
-      getScheduler: () => hostScheduler.getSchedulerIfInitialized(),
-      getWorktreeForSession: (sessionId) =>
-        (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir)).getForSession(
-          sessionId,
-          getActiveDataOwnerPushStamp(),
-          getCurrentDbClientSnapshot(),
-        ),
-      isSessionBusy: (sessionId) => isHostTaskBusyForArchive(sessionId),
-      isSessionWaitingOrPending: async (sessionId) =>
-        inputQueue.hasPendingQueuedWork(sessionId)
-        || interactionBroker.hasPending(sessionId)
-        || fileConfirmation.pendingSnapshots(sessionId).length > 0
-        || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0,
-      isSessionSharedTaskActive: (sessionId) => isSessionSharedTaskActive(sessionId),
-      hasLiveRuntime: (sessionId) => Boolean(agentGraph?.maker.getSession(sessionId)),
-      quiesceIdleRuntime: async (sessionId) => {
-        const maker = agentGraph?.maker;
-        const live = maker?.getSession(sessionId);
-        if (!maker || !live) return;
-        await withRehydrateCloseSuppressed(sessionId, () =>
-          maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }),
-        );
-        if (!maker.getSession(sessionId)) interactions.detach(sessionId, 'session_closed');
-      },
-      hibernateWorktree: (meta, params) =>
-        (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir)).hibernate(meta, {
-          ...params,
-          isSessionRuntimeAlive: (id) => Boolean(agentGraph?.maker.getSession(id)),
-        }),
-      onWorktreeChanged: (sessionId) => {
-        if (!toolOwnerCurrent()) return;
-        eventHub.publish({
-          type: 'plugin_push',
-          channel: 'worktree:changed',
-          payload: { sessionId },
-          ownerStamp: getActiveDataOwnerPushStamp(),
-        });
-      },
-    }),
+    hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     groupChat: {
       getService: () => groupEntry?.agentTools,
       authorizeGroupLane: async sessionId => {
@@ -2099,6 +2105,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         createDraft: draft => telegramStorage.create(draft),
         touchUserSendInDb: touchUserSend,
         isBusyForArchive: isHostTaskBusyForArchive,
+        ensureImWorktreeReady: async (id: string, dir: string) => {
+          if (!dir.trim() || !officialCurrent()) return false;
+          if (getManagedWorktreeBasePath(path.resolve(dir).replaceAll('\\', '/'))) {
+            return await ensureHostManagedWorktreeReady(id, dir) === 'ready';
+          }
+          return (await ensureHostAttachedWorktreeReady(id, dir)).status === 'ready';
+        },
         readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
         worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
         subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
@@ -2127,7 +2140,25 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
   await telegram?.start();
-  if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
+  if (agentGraph && toolOwnerCurrent()) {
+    void ownerOrca.restoreReportQueues();
+    stopIdleImMaintenance?.();
+    const cleanupPolicy = worktreeMaintenancePolicyStore(dataDir);
+    stopIdleImMaintenance = startIdleImWorktreeMaintenance(() => {
+      const snapshot = getCurrentDbClientSnapshot();
+      if (!snapshot || !toolOwnerCurrent()) return null;
+      return {
+        client: snapshot.client,
+        hibernation,
+        assertCurrent() {
+          if (!toolOwnerCurrent() || getCurrentDbClientSnapshot() !== snapshot) throw new Error('Account changed');
+          assertHostIpcWritable();
+        },
+        hasBinding: (id, location) => hasActiveHookBinding(id, location),
+        policy: () => getWorktreeAutoCleanupPolicy(cleanupPolicy),
+      };
+    });
+  }
 }
 
 const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSources({
@@ -4264,7 +4295,11 @@ function projectAuthState() {
     generation: getActiveAppSession().generation, deviceId: currentDeviceId, unavailable: runtime.unavailable ?? null });
 }
 
+let stopIdleImMaintenance: (() => void) | undefined;
+
 async function disposeOwnerRuntime(): Promise<void> {
+  stopIdleImMaintenance?.();
+  stopIdleImMaintenance = undefined;
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
   ghostsIpcService.onOwnerChanged();

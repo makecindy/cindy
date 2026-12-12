@@ -16309,6 +16309,7 @@
         },
         "dispatch": {
           "dirUnmapped": "このタスクのディレクトリはどのプロジェクトにも属さなくなったため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加してから、もう一度送信してください。",
+          "worktreeRetry": "独立した作業環境を準備できませんでした。プロジェクトに変更はありません。再試行するにはリクエストを再送してください。",
           "preparingWorktree": "worktree を準備中…",
           "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…"
         }

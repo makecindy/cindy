@@ -16393,6 +16393,7 @@
         },
         "dispatch": {
           "dirUnmapped": "This session's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
+          "worktreeRetry": "Could not prepare an isolated worktree. The project is unchanged. Send the request again to retry.",
           "preparingWorktree": "Preparing worktree…",
           "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
         }

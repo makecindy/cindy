@@ -16377,6 +16377,7 @@
         },
         "dispatch": {
           "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
+          "worktreeRetry": "Gagal menyiapkan ruang kerja terisolasi. Proyek tidak berubah. Kirim ulang permintaan untuk mencoba lagi.",
           "preparingWorktree": "Menyiapkan worktree…",
           "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
         }

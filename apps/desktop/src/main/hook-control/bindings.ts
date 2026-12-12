@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export interface HookBindingStore {
-  findBySession?(sessionId: string, withGeneration?: boolean): Array<{ connectionId: string; externalKey: string; generation?: number }>;
+  findBySession?(sessionId: string, withGeneration?: boolean, batch?: boolean): Array<{ connectionId: string; externalKey: string; generation?: number }>;
   get(connectionId: string, externalKey: string): string | null;
   set(connectionId: string, externalKey: string, sessionId: string): void;
   remove(connectionId: string, externalKey: string): void;
@@ -38,6 +38,7 @@ export function createHookBindingStore(deps: {
     const tmp = `${filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tmp, filePath);
+    batchIndex = undefined;
   }
 
   function namespaceFor(data: BindingFile, connectionId: string): Record<string, BindingRow> {
@@ -53,9 +54,16 @@ export function createHookBindingStore(deps: {
   }
 
   type TargetRow = { connectionId: string; externalKey: string; generation: number };
+  let batchIndex: Map<string, TargetRow[]> | undefined;
   let reverseIndex: { identity: string; targets: Map<string, TargetRow[]> } | undefined;
   return {
-    findBySession(sessionId, withGeneration) {
+    findBySession(sessionId, withGeneration, batch) {
+      if (batch && batchIndex) return (batchIndex.get(sessionId) ?? []).map(({ connectionId, externalKey, generation }) =>
+        ({ connectionId, externalKey, ...(withGeneration ? { generation } : {}) }));
+      if (batch) {
+        batchIndex = new Map();
+        queueMicrotask(() => { batchIndex = undefined; });
+      }
       let stat;
       try { stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false }); }
       catch { log.warn('Could not read the hook binding index.'); return []; }
@@ -74,6 +82,7 @@ export function createHookBindingStore(deps: {
         }
         reverseIndex = { identity, targets };
       }
+      if (batch) batchIndex = reverseIndex.targets;
       return (reverseIndex.targets.get(sessionId) ?? []).map(({ connectionId, externalKey, generation }) =>
         ({ connectionId, externalKey, ...(withGeneration ? { generation } : {}) }));
     },

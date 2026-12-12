@@ -59,6 +59,7 @@ export interface WorktreeRecycleRecord {
   standardPosixCheckoutPermissions?: true;
   losslessVerify?: {
     preserveBranch?: true;
+    lfsTree?: string;
   };
 }
 
@@ -97,8 +98,9 @@ function isValidLosslessVerify(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key !== 'preserveBranch') return false;
+    if (key !== 'preserveBranch' && key !== 'lfsTree') return false;
   }
+  if (record.lfsTree !== undefined) return record.preserveBranch === true && isGitObjectId(record.lfsTree);
   return record.preserveBranch === undefined || record.preserveBranch === true;
 }
 

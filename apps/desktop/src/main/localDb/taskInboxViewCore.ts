@@ -1,3 +1,4 @@
+import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import path from 'node:path';
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import {
@@ -194,6 +195,7 @@ export async function queryVisibleTaskInboxRows(
       title: sessions.title,
       status: sessions.status,
       source: sessions.source,
+      ...imRouteColumns(sessions),
       workspaceKind: sessions.workspaceKind,
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
@@ -325,6 +327,7 @@ export async function projectTaskInboxView(
               userSendAt: toIso(inputAt),
               lastActivityAt: toIso(row.lastActivityAt),
               inboxHandledAt: toIso(row.inboxHandledAt),
+              imInboxBound: isBoundInboxSession(row),
             },
             {
               waiting: waiting || errored,

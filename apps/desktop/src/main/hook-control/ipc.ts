@@ -681,6 +681,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
         resolveGroupHistoryImageFile, warn: message => log.warn(message),
       }, ...args),
+      onDemandWorktree: true,
       prepareWorktree: async (workingDir, options) => {
         try {
           const prepOptions =
@@ -698,7 +699,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               suggestName: WorktreeManager.suggestName,
               listBranches: WorktreeManager.listBranches,
               resolveCommit: WorktreeManager.revParseCommit,
-              createWorktree: WorktreeManager.createWorktree,
+              createWorktree: (request, options) => WorktreeManager.createWorktree(request, { ...options, awaitFullCheckout: true, deferDbSync: true }),
               createId: () => options?.sessionId ?? randomUUID(),
               ...handoffSourceResolvers,
             },

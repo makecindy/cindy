@@ -144,6 +144,7 @@ export interface SessionOptions {
   hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   sessionInstanceId?: string;
+  imProjectQuery?: StartSessionOptions['imProjectQuery'];
   agentKind: EngineKind;
   workDir: string;
   projectDir?: string | null;
@@ -401,6 +402,7 @@ export class Session {
     return this.agentKind === 'acp' ? undefined : this.agentKind;
   }
   readonly workDir: string;
+  readonly imProjectQuery?: StartSessionOptions['imProjectQuery'];
   readonly projectDir?: string | null;
   readonly workspaceKind?: 'project' | 'dialogue';
   private readonly initialCapabilities: Capabilities;
@@ -527,6 +529,7 @@ export class Session {
     this.instanceId = opts.sessionInstanceId ?? generateSessionId();
     this.agentKind = opts.agentKind;
     this.workDir = opts.workDir;
+    this.imProjectQuery = opts.imProjectQuery;
     this.projectDir = opts.projectDir;
     this.workspaceKind = opts.workspaceKind;
     this.handle = opts.handle;

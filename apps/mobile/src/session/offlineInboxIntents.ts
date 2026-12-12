@@ -399,7 +399,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
 
       if (!freshSession) continue;
       const automationStatus =
-        freshSession.pinnedAt != null
+        freshSession.imInboxBound || freshSession.pinnedAt != null
           ? 'active'
           : await deps.checkActiveBoundAutomation(deviceId, freshSession);
       if (!isIntentCurrent(intent)) continue;

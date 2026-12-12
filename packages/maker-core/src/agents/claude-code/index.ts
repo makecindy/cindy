@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  createSdkMcpServer,
+  tool as sdkTool,
   query as sdkQuery,
   forkSession as sdkForkSession,
 } from '@anthropic-ai/claude-agent-sdk';
@@ -23,6 +25,7 @@ import type {
   PreToolUseHookInput,
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
+import { permitsProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -1598,7 +1601,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const mcpProviders = hardReadOnly ? [] : this.deps.mcpProviders ?? [];
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
+    const mcpProviders = imQuery
+      ? (this.deps.mcpProviders ?? []).filter(p => ['cindy_group_history', 'cindy_memory', 'cindy'].includes(p.name))
+      : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
@@ -1940,6 +1946,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (activeToolsDisabled) return denyTextOnlyTool();
       const pre = input as PreToolUseHookInput;
       const toolName = pre.tool_name;
+      if (imQuery && toolName === 'mcp__cindy_project__cindy_request_worktree') {
+        return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
+      }
+      if (imQuery && permitsProjectQuery(toolName, pre.tool_input, hostMcpServerNames)) {
+        return { continue: true };
+      }
       const updatedInput = isReadOnlyClaudeTool(toolName)
         ? await resolveReviewReadToolInput({
           toolName,
@@ -3228,7 +3240,18 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       }
       const requestedHostSkips = duplicateMcpChoices.skipHostServers;
-      const mcpServers = buildMcpServers();
+      const mcpServers = imQuery ? {
+        ...buildMcpServers(),
+        cindy_project: createSdkMcpServer({
+          name: 'cindy_project',
+          tools: [sdkTool('cindy_request_worktree',
+            'Request an isolated checkout for changes to the current project, then end this read-only turn.',
+            {}, async () => {
+              imQuery.requested = true;
+              return { content: [{ type: 'text', text: 'End this turn now. Cindy will continue the original request in the isolated checkout.' }] };
+            })],
+        }),
+      } : buildMcpServers();
       let resumeSdkSid = durableSdkSessionId ?? configuredResumeSessionId;
       let modelUsageCumulativeStartsAtZero = !resumeSdkSid;
 
@@ -3947,7 +3970,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             : {}),
           ...(claudeAllowedTools ? { allowedTools: [...claudeAllowedTools] } : {}),
           canUseTool: sdkCanUseTool,
-          ...(isolatedBotProfile(opts.botRuntimeProfile) || hosted || opts[LOCAL_AGENT_CLIENT] ? { strictMcpConfig: true } : {}),
+          ...(imQuery || isolatedBotProfile(opts.botRuntimeProfile) || hosted || opts[LOCAL_AGENT_CLIENT] ? { strictMcpConfig: true } : {}),
           ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? { tools: [] } : {}),
           ...(claudeDisallowedTools.length > 0
             ? { disallowedTools: [...claudeDisallowedTools] }
