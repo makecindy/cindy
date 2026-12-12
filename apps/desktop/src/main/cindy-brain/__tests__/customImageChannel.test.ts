@@ -2,11 +2,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildUserProvider, type Provider } from '@cindy/model-providers';
+import { buildUserProvider, isOfficialOpenRouterModelsEndpoint, projectProviderMediaModels, BUNDLED_CATALOG, type Provider, type ProviderMediaModel } from '@cindy/model-providers';
 import { createCustomImageChannel, registerCustomImageChannels } from '../customImageChannel.js';
 import { pruneDynamicImageChannels } from '../byokImageChannel.js';
 import { ImageChannelRegistry } from '../imageChannelRegistry.js';
-import { customMediaAgents, customMediaGuideProtocol, resolveCustomMediaConnection, mediaGuideModel, mediaGuideScope, mediaGuideTarget } from '../customMediaConnection.js';
+import { customMediaAgents, customMediaMember, customMediaGuideProtocol, resolveCustomMediaConnection, mediaGuideModel, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from '../customMediaConnection.js';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const MODEL = 'team/gpt-image-2.5-sunburst';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -84,6 +85,126 @@ function harness(initial = provider()) {
 }
 
 describe('standalone custom OpenAI Images', () => {
+  it.each([undefined, 'chat', 'responses'] as const)('lists and connects an OpenRouter dual-output model with runtime mode %s', mode => {
+    const source = buildUserProvider({ id: 'openrouter-test', name: 'OpenRouter', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: MODEL, name: 'Dual', mode,
+        defaultEnabled: false, modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    const { preserveOpenRouterImageMode } = createGhostProductionCallbacks<{
+      preserveOpenRouterImageMode: (provider: Provider, model: ProviderMediaModel, metadata: { mode?: string }) => { mode?: string };
+    }>({ source: new URL('../../maker-host/active-catalog.ts', import.meta.url), functions: ['preserveOpenRouterImageMode'] })({ isOfficialOpenRouterModelsEndpoint });
+    const projected = projectProviderMediaModels(source, BUNDLED_CATALOG.modelRegistry, {
+      userMetadata: (_id, media) => preserveOpenRouterImageMode(source, media, { mode }),
+    });
+    const callbacks = createGhostProductionCallbacks<{ listLocalProviderMediaModels: (visible: boolean) => unknown[] }>({
+      functions: ['customMediaAgents', 'listLocalProviderMediaModels'],
+    })({ getActiveCatalog: () => ({ providers: [projected] }), readModelDisableOverrides: () => ({}),
+      isProviderDisabled: () => false, isModelDisabled: () => false,
+      getImageChannelRegistry: () => ({ readyChannel: () => undefined }),
+      declaredCustomMediaAgents: customMediaAgents, customMediaMember, isCustomMediaGuideProvider,
+      isCatalogMediaModelVisible: (_provider: string, _id: string, enabled: boolean | undefined) => enabled !== false,
+    });
+    expect(source.models.pi![0]!.mode).toBe(mode);
+    expect(source.imageModels![0]!.mode).toBe('image_generation');
+    expect(callbacks.listLocalProviderMediaModels(false)).toEqual([expect.objectContaining({ id: MODEL, mode: 'image_generation', sourceAgent: 'pi' })]);
+    expect(callbacks.listLocalProviderMediaModels(true)).toEqual([]);
+    source.models.pi![0]!.defaultEnabled = true;
+    expect(callbacks.listLocalProviderMediaModels(true)).toEqual([expect.objectContaining({ id: MODEL })]);
+    expect(resolveCustomMediaConnection({ getProvider: () => source, readApiKey: () => 'test-key', isOwnerBoundaryPending: () => false },
+      MODEL, 'image', { guideDriven: true, agent: 'pi' })).not.toBeNull();
+    expect(mediaGuideScope(source, { providerId: source.id, modelId: MODEL, agent: 'pi' })).not.toBeNull();
+  });
+  it.each([undefined, 'chat', 'responses'] as const)('matches a dual-output Pi source when merged image modalities are image-only, mode %s', mode => {
+    const source = buildUserProvider({ id: 'openrouter-test', name: 'OpenRouter', auth: { method: 'apiKey' }, runtimes: {
+      'claude-code': { baseUrl: 'https://openrouter.ai/api', models: [{ id: MODEL, name: 'Image', mode: 'image_generation',
+        modalities: { input: ['text'], output: ['image'] } }] },
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: MODEL, name: 'Dual', mode,
+        modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    const media = source.imageModels![0]!;
+    expect(media.modalities?.output).toEqual(['image']);
+    expect(customMediaAgents(source, media)).toEqual(expect.arrayContaining(['claude-code', 'pi']));
+    expect(resolveCustomMediaConnection({ getProvider: () => source, readApiKey: () => 'test-key', isOwnerBoundaryPending: () => false },
+      MODEL, 'image', { guideDriven: true, agent: 'pi' })).not.toBeNull();
+    expect(mediaGuideScope(source, { providerId: source.id, modelId: MODEL, agent: 'pi' })).not.toBeNull();
+  });
+  it.each([undefined, 'chat', 'responses'] as const)('keeps the mixed-modality image projection through catalog metadata, mode %s', mode => {
+    const source = buildUserProvider({ id: 'openrouter-test', name: 'OpenRouter', auth: { method: 'apiKey' }, runtimes: {
+      'claude-code': { baseUrl: 'https://openrouter.ai/api', models: [{ id: MODEL, name: 'Image', mode: 'image_generation',
+        modalities: { input: ['text'], output: ['image'] } }] },
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', imageApi: 'openai-images', models: [{ id: MODEL, name: 'Dual', mode,
+        modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    const { preserveOpenRouterImageMode } = createGhostProductionCallbacks<{
+      preserveOpenRouterImageMode: (provider: Provider, model: ProviderMediaModel, metadata: { mode?: string }) => { mode?: string };
+    }>({ source: new URL('../../maker-host/active-catalog.ts', import.meta.url), functions: ['preserveOpenRouterImageMode'] })({ isOfficialOpenRouterModelsEndpoint });
+    const projected = projectProviderMediaModels(source, BUNDLED_CATALOG.modelRegistry, {
+      userMetadata: (_id, media) => preserveOpenRouterImageMode(source, media, { mode }),
+    });
+    expect(projected.imageModels).toEqual([expect.objectContaining({ id: MODEL, mode: 'image_generation' })]);
+  });
+  it('connects an OpenRouter OAuth account image projection through the cached token', () => {
+    const source = buildUserProvider({ id: 'openrouter-oauth', name: 'OpenRouter', auth: {
+      method: 'oauth',
+      oauth: { authorizeUrl: 'https://openrouter.ai/auth', tokenUrl: 'https://openrouter.ai/api/v1/auth/keys',
+        clientId: 'cindy', scopes: '', modelsDiscoveryUrl: 'https://openrouter.ai/api/v1/models' },
+    }, runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', modelsUrl: 'https://openrouter.ai/api/v1/models',
+        models: [{ id: MODEL, name: 'Dual', mode: 'chat', modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    const media = source.imageModels![0]!;
+    const options = { getProvider: () => source, readApiKey: () => null, isOwnerBoundaryPending: () => false,
+      readOAuthToken: () => 'oauth-key' };
+    expect(isCustomMediaGuideProvider(source)).toBe(true);
+    expect(source.routing.pi!.authStrategy).toBe('oauth-token');
+    expect(customMediaAgents(source, media)).toEqual(['pi']);
+    expect(resolveCustomMediaConnection({ ...options, readOAuthToken: () => null },
+      MODEL, 'image', { guideDriven: true, agent: 'pi' })).toBeNull();
+    expect(resolveCustomMediaConnection(options, MODEL, 'image', { guideDriven: true, agent: 'pi' }))
+      .toMatchObject({ agent: 'pi', baseUrl: 'https://openrouter.ai/api/v1', headers: { authorization: 'Bearer oauth-key' } });
+    expect(mediaGuideScope(source, { providerId: source.id, modelId: MODEL, agent: 'pi' })).not.toBeNull();
+  });
+  it('does not guide-drive another OAuth provider contract', () => {
+    const source = buildUserProvider({ id: 'other-oauth', name: 'Other', auth: {
+      method: 'oauth',
+      oauth: { flow: 'device-code', deviceAuthorizationUrl: 'https://portal.nousresearch.com/api/oauth/device/code',
+        tokenUrl: 'https://portal.nousresearch.com/api/oauth/token', clientId: 'hermes-cli', scopes: 'inference:invoke' },
+    }, runtimes: {
+      pi: { baseUrl: 'https://inference-api.nousresearch.com/v1', models: [{ id: MODEL, name: 'Dual', mode: 'chat',
+        modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    expect(isCustomMediaGuideProvider(source)).toBe(false);
+    expect(resolveCustomMediaConnection({ getProvider: () => source, readApiKey: () => null, isOwnerBoundaryPending: () => false,
+      readOAuthToken: () => 'oauth-key' }, MODEL, 'image', { guideDriven: true, agent: 'pi' })).toBeNull();
+  });
+  it.each(['chat', 'responses'] as const)('retains the %s image projection through catalog metadata', mode => {
+    const source = buildUserProvider({ id: 'openrouter-test', name: 'OpenRouter', auth: { method: 'apiKey' }, runtimes: {
+      'claude-code': { baseUrl: 'https://openrouter.ai/api', models: [{ id: MODEL, name: 'Dual', mode,
+        modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    const { preserveOpenRouterImageMode } = createGhostProductionCallbacks<{
+      preserveOpenRouterImageMode: (provider: Provider, model: ProviderMediaModel, metadata: { mode?: string }) => { mode?: string };
+    }>({ source: new URL('../../maker-host/active-catalog.ts', import.meta.url), functions: ['preserveOpenRouterImageMode'] })({ isOfficialOpenRouterModelsEndpoint });
+    const projected = projectProviderMediaModels(source, BUNDLED_CATALOG.modelRegistry, {
+      userMetadata: (_id, media) => preserveOpenRouterImageMode(source, media, { mode }),
+    });
+    expect(projected.models['claude-code']![0]!.mode).toBe(mode);
+    expect(projected.imageModels).toEqual([expect.objectContaining({ id: MODEL, mode: 'image_generation' })]);
+  });
+
+  it.each([undefined, 'chat', 'responses'] as const)('does not match another provider with runtime mode %s', mode => {
+    const source = provider();
+    const media = source.imageModels![0]!;
+    source.models.pi![0]!.mode = mode;
+    source.models.pi![0]!.modalities = { input: ['text'], output: ['text', 'image'] };
+    media.modalities = { input: ['text'], output: ['text', 'image'] };
+    expect(customMediaAgents(source, media)).toEqual([]);
+    expect(resolveCustomMediaConnection({ getProvider: () => source, readApiKey: () => 'test-key', isOwnerBoundaryPending: () => false },
+      MODEL, 'image', { guideDriven: true, agent: 'pi' })).toBeNull();
+    source.models.pi![0]!.mode = 'image_generation';
+    expect(customMediaAgents(source, media)).toEqual(['pi']);
+  });
+
   it.each(['openai', 'gemini', 'xai', 'codex-account'])('resolves the native %s Guide target without a chat declaration', (id) => {
     const native = { id, source: id === 'codex-account' ? 'user' : 'builtin',
       auth: { method: 'oauth', native: 'codex' }, models: {}, routing: {},

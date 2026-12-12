@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { parseModelsListResponse } from '../modelDiscovery.js';
+import { classifyModel, isAgentSelectableModel, isChatEligible } from '../classification.js';
 import {
   mergeDiscoveredRuntimeModels,
   mergeModelMetadata,
@@ -13,6 +14,75 @@ import { buildUserProvider } from '../user-provider.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it.each([
+    { output: ['image'], mode: 'image_generation', chat: false, category: 'image' },
+    { output: ['text', 'image'], mode: undefined, chat: true, category: 'google' },
+    { output: ['text'], mode: undefined, chat: true, category: 'google' },
+  ])('classifies OpenRouter image output without confusing image input: %j', ({ output, mode, chat, category }) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'google/gemini-test',
+      architecture: { input_modalities: ['text', 'image'], output_modalities: output },
+    }] }, 'https://openrouter.ai/api/v1/models')!;
+    expect(model.discoveredMetadata?.mode).toBe(mode);
+    expect(model.discoveredMetadata?.modalities).toEqual({ input: ['text', 'image'], output });
+    const projected = { id: model.id, mode: model.discoveredMetadata?.mode,
+      modalities: model.discoveredMetadata?.modalities };
+    expect(isChatEligible(projected)).toBe(chat);
+    expect(isAgentSelectableModel(projected)).toBe(chat);
+    expect(classifyModel(projected)).toBe(category);
+  });
+
+  it.each([
+    [['text', 'image']],
+    [['image', 'text']],
+    [['text']],
+  ])('clears a stale inferred image mode when OpenRouter later reports text output: %j',
+    (refreshedOutput) => {
+      const url = 'https://openrouter.ai/api/v1/models';
+      const discover = (output: string[]) => parseModelsListResponse({ data: [{
+        id: 'google/gemini-test',
+        architecture: { input_modalities: ['text', 'image'], output_modalities: output },
+      }] }, url)!;
+      const initial = mergeDiscoveredRuntimeModels([], discover(['image']));
+      expect(initial[0].discoveredMetadata?.mode).toBe('image_generation');
+      const refreshed = mergeDiscoveredRuntimeModels(initial, discover(refreshedOutput));
+      expect(refreshed[0].discoveredMetadata?.mode).toBeUndefined();
+      const projected = { id: refreshed[0].id,
+        mode: refreshed[0].discoveredMetadata?.mode,
+        modalities: refreshed[0].discoveredMetadata?.modalities };
+      expect(isChatEligible(projected)).toBe(true);
+      expect(isAgentSelectableModel(projected)).toBe(true);
+      const explicit = mergeDiscoveredRuntimeModels(
+        [{ ...initial[0], mode: 'image_generation' }],
+        discover(refreshedOutput),
+      );
+      expect(explicit[0].mode).toBe('image_generation');
+    });
+
+  it('keeps a non-image inferred mode when a refresh reports different modalities', () => {
+    const discover = (output: string[]) => parseModelsListResponse({ data: [{
+      id: 'vendor/speech-test',
+      architecture: { input_modalities: ['text'], output_modalities: output },
+    }] }, 'https://openrouter.ai/api/v1/models')!;
+    const initial = mergeDiscoveredRuntimeModels([], discover(['speech']));
+    expect(initial[0].discoveredMetadata?.mode).toBe('audio_speech');
+    const refreshed = mergeDiscoveredRuntimeModels(initial, discover(['text']));
+    expect(refreshed[0].discoveredMetadata?.mode).toBe('audio_speech');
+  });
+
+  it('keeps a declared image mode with dual output when a sparse refresh omits the mode', () => {
+    const initial = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [{
+      id: 'vendor/dual-image',
+      mode: 'image_generation',
+      modalities: { input: ['text'], output: ['text', 'image'] },
+    }] })!);
+    expect(initial[0].discoveredMetadata?.mode).toBe('image_generation');
+    const refreshed = mergeDiscoveredRuntimeModels(initial, parseModelsListResponse({ data: [{
+      id: 'vendor/dual-image',
+      modalities: { input: ['text'], output: ['text', 'image'] },
+    }] })!);
+    expect(refreshed[0].discoveredMetadata?.mode).toBe('image_generation');
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],

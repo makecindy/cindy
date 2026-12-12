@@ -15,6 +15,7 @@ import { loadSpeechVoices } from '../voices.js';
 
 const catalogUrl = 'https://openrouter.ai/api/v1/models';
 const speechUrl = `${catalogUrl}?output_modalities=speech`;
+const imageUrl = `${catalogUrl}?output_modalities=image`;
 const speechId = 'elevenlabs/eleven-v3';
 const speechEntry = {
   id: speechId,
@@ -56,7 +57,11 @@ describe('OpenRouter speech integration', () => {
         },
         fetcher,
       );
-      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([catalogUrl, speechUrl]);
+      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+        catalogUrl,
+        speechUrl,
+        imageUrl,
+      ]);
       expect(result.ok).toBe(true);
       const discovered = result.models!;
       expect(discovered.find((m) => m.id === speechId)?.discoveredCost).toBeUndefined();
@@ -172,7 +177,7 @@ describe('OpenRouter speech integration', () => {
     expect((await fetchProviderModels(spec, fetcher)).models?.map((m) => m.id)).toEqual([
       chatEntry.id,
     ]);
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
     fetcher.mockClear();
     await fetchProviderModels(
       { ...spec, modelsUrl: `${catalogUrl}?output_modalities=text` },

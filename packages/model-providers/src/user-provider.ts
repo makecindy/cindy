@@ -1,4 +1,4 @@
-import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
+import { copilotModelsUrl, isOpenRouterModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -78,6 +78,18 @@ function isOfficialXaiApiUpstream(upstream: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+export function isOfficialOpenRouterModelsEndpoint(value: string | undefined): boolean {
+  if (!value) return false;
+  if (isOpenRouterModelsUrl(value)) return true;
+  try {
+    const url = new URL(value);
+    if (url.search || url.username || url.password) return false;
+    const path = url.pathname.replace(/\/+$/, '');
+    url.pathname = `${path === '/api' && url.origin === 'https://openrouter.ai' ? '/api/v1' : path}/models`;
+    return isOpenRouterModelsUrl(url.toString());
+  } catch { return false; }
 }
 
 export function projectXaiApiImageModels(
@@ -701,11 +713,20 @@ export function buildUserProvider(
       "imageModels" | "videoModels" | "audioModels" | "embeddingModels"
     >
   > = {};
+  const officialOpenRouterAgents = agents.filter((agent) => {
+    const route = routing[agent];
+    return isOfficialOpenRouterModelsEndpoint(route?.modelsUrl)
+      || isOfficialOpenRouterModelsEndpoint(route?.upstream);
+  });
   const imageAgents = agents.filter((agent) => routing[agent]?.imageApi === "openai-images");
   const videoAgents = agents.filter((agent) => routing[agent]?.videoApi !== undefined);
   for (const [agent, list] of Object.entries(models)) {
     for (const model of list ?? []) {
-      const field = providerMediaField(model.mode);
+      const openRouterDualPurpose = officialOpenRouterAgents.includes(agent as AgentKind)
+        && providerMediaField(model.mode) === undefined
+        && model.modalities?.output.includes('image') === true
+        && model.modalities.output.includes('text') === true;
+      const field = providerMediaField(model.mode) ?? (openRouterDualPurpose ? 'imageModels' : undefined);
       if (!field) continue;
       const mediaRoutes = field === 'imageModels' || field === 'videoModels';
       const owners = field === "imageModels" ? imageAgents : field === "videoModels" ? videoAgents : [];
@@ -723,7 +744,7 @@ export function buildUserProvider(
           ...pickModelMetadata(model),
           id: model.id,
           name: model.name,
-          mode: model.mode,
+          mode: openRouterDualPurpose ? 'image_generation' : model.mode,
           defaultEnabled: model.defaultEnabled,
           discoveredMetadata: model.discoveredMetadata,
           sourceAgent: agent as AgentKind,
