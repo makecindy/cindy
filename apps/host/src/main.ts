@@ -720,15 +720,16 @@ interface RuntimeState {
 }
 
 const runtime: RuntimeState = { state: 'uninitialized', owner: null, storage: 'unopened' };
-let inboxSettings: { root: string; file: string } | undefined;
+let inboxSettings: { root: string; file: string; fingerprint: string; admitted(): boolean } | undefined;
 registerPersistedInboxBinding(createPersistedInboxBinding(() => {
   const owner = getActiveAppSession().dataOwnerId;
   if (!owner || isAppSessionBoundaryPending()) return null;
   const root = ownerScopedUserDataPath();
-  return {
-    root, fingerprint: dataOwnerStorageKey(owner),
-    settingsFile: inboxSettings?.root === root ? inboxSettings.file : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE,
-  };
+  if (inboxSettings?.root === root) {
+    if (!inboxSettings.admitted()) return null;
+    return { root, fingerprint: inboxSettings.fingerprint, settingsFile: inboxSettings.file };
+  }
+  return { root, fingerprint: dataOwnerStorageKey(owner), settingsFile: HOST_PREVIEW_OFFICIAL_SETTINGS_FILE };
 }, dialogueWorkspaceRoots, createLogger('host-inbox')));
 
 const observeSkillProjectionBoundary = createSkillProjectionBoundaryObserver(createLogger('host-skill-projection'));
@@ -2111,8 +2112,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
-        onOfficialSettingsFile(root, file) {
-          if (telegramCurrent() && path.dirname(file) === root) inboxSettings = { root, file: path.basename(file) };
+        accountFingerprint: dataOwnerStorageKey(ownerId),
+        onOfficialSettingsFile(root, file, fingerprint, admitted) {
+          if (officialCurrent() && path.dirname(file) === root && root === ownerScopedUserDataPath()) {
+            inboxSettings = { root, file: path.basename(file), fingerprint, admitted };
+          }
         },
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
