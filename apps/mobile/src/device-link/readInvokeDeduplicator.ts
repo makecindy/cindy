@@ -22,6 +22,7 @@ interface InFlightEntry {
   channel: string;
   startedAt: number;
   generation: number;
+  seq: number;
   promise: Promise<unknown>;
 }
 
@@ -56,13 +57,28 @@ export function createReadInvokeDeduplicator(
 ): ReadInvokeDeduplicator {
   const inFlight = new Map<string, InFlightEntry>();
   const cached = new Map<string, CachedEntry>();
+  const latestSeq = new Map<string, number>();
   const generations = new Map<string, number>();
   let globalGeneration = 0;
+  let nextSeq = 0;
 
   const currentGeneration = (deviceId: string, channel: string): number =>
     globalGeneration
     + (generations.get(deviceId) ?? 0)
     + (generations.get(`${deviceId}\u0000${channel}`) ?? 0);
+
+  const recordLatestSeq = (key: string): number => {
+    const seq = ++nextSeq;
+    latestSeq.delete(key);
+    latestSeq.set(key, seq);
+    if (latestSeq.size > MAX_CACHED_ENTRIES * 2) {
+      for (const candidate of latestSeq.keys()) {
+        if (latestSeq.size <= MAX_CACHED_ENTRIES * 2) break;
+        if (!inFlight.has(candidate) && !cached.has(candidate)) latestSeq.delete(candidate);
+      }
+    }
+    return seq;
+  };
 
   const pruneCached = (at: number) => {
     for (const [key, entry] of cached) {
@@ -84,9 +100,13 @@ export function createReadInvokeDeduplicator(
       options?: { noResultCache?: boolean },
     ): Promise<T> {
       const policy = DEDUP_READ_POLICIES[channel];
-      if (!policy || options?.noResultCache === true) return task();
+      if (!policy) return task();
       const key = buildKey(deviceId, channel, args);
       if (key === null) return task();
+      if (options?.noResultCache === true) {
+        recordLatestSeq(key);
+        return task();
+      }
       const at = now();
       const hit = cached.get(key);
       if (hit) {
@@ -98,6 +118,7 @@ export function createReadInvokeDeduplicator(
         return running.promise as Promise<T>;
       }
       const generation = currentGeneration(deviceId, channel);
+      const seq = recordLatestSeq(key);
       let taskPromise: Promise<T>;
       try {
         taskPromise = Promise.resolve(task());
@@ -109,6 +130,7 @@ export function createReadInvokeDeduplicator(
         channel,
         startedAt: at,
         generation,
+        seq,
         promise: taskPromise,
       };
       inFlight.set(key, entry);
@@ -116,6 +138,7 @@ export function createReadInvokeDeduplicator(
         (value) => {
           if (inFlight.get(key) === entry) inFlight.delete(key);
           if (currentGeneration(deviceId, channel) !== entry.generation) return;
+          if (latestSeq.get(key) !== entry.seq) return;
           const settledAt = now();
           cached.delete(key);
           cached.set(key, {
@@ -138,6 +161,7 @@ export function createReadInvokeDeduplicator(
         globalGeneration += 1;
         inFlight.clear();
         cached.clear();
+        latestSeq.clear();
         return;
       }
       if (channel === undefined) {

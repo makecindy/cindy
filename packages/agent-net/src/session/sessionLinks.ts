@@ -802,7 +802,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const peer = this.peers.get(src);
     if (peer) {
       peer.receivedAt = performance.now();
-      this.clearDirectStallWatch(peer);
+      this.rearmDirectStallWatch(src, peer);
     }
     return this.emit({ v: PROTOCOL_VERSION, kind: 'push', src, dst: this.options.selfDeviceId() ?? undefined, payload: push } as Envelope);
   }
@@ -996,6 +996,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       }
     } finally {
       peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
+      if (!outcome.ok && peer.pendingInvokes <= 0 && (this.live(dst)?.bufferedAmount ?? 0) <= 0) {
+        this.clearDirectStallWatch(peer);
+      }
       this.logRequest(dst, channel, args, lane, startedAt, outcome, attempts, id, cancelledByCaller || this.stopped, effectiveTimeoutMs);
     }
     if (!outcome.ok) {
@@ -1012,7 +1015,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       throw error;
     }
     peer.receivedAt = performance.now();
-    this.clearDirectStallWatch(peer);
+    this.rearmDirectStallWatch(dst, peer);
     return outcome.result as InvokeResultPayload;
   }
 
@@ -1164,7 +1167,14 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.options.onDirectStall(dst);
   }
 
-  private maybeWatchDirectNullRtt(dst: string, peer: PeerState): void {
+  private rearmDirectStallWatch(dst: string, peer: PeerState): void {
+    this.clearDirectStallWatch(peer);
+    if (peer.pendingInvokes > 0 || (this.live(dst)?.bufferedAmount ?? 0) > 0) {
+      this.maybeWatchDirectNullRtt(dst, peer);
+    }
+  }
+
+  private maybeWatchDirectNullRtt(dst: string, peer: PeerState, delayMs = DIRECT_NULL_RTT_STALL_MS): void {
     if (this.stopped || !this.options.onDirectStall) return;
     if (this.options.path?.(dst) !== 'direct' || this.options.rttMs?.(dst) !== null) {
       this.clearDirectStallWatch(peer);
@@ -1178,10 +1188,16 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       if (this.stopped || this.peers.get(dst) !== peer) return;
       if (this.options.path?.(dst) !== 'direct' || this.options.rttMs?.(dst) !== null) return;
       if (peer.pendingInvokes <= 0 && (this.live(dst)?.bufferedAmount ?? 0) <= 0) return;
-      if (peer.receivedAt !== null && peer.receivedAt >= armedAt) return;
+      if (peer.receivedAt !== null && peer.receivedAt >= armedAt) {
+        const remaining = DIRECT_NULL_RTT_STALL_MS - (performance.now() - peer.receivedAt);
+        if (remaining > 0) {
+          this.maybeWatchDirectNullRtt(dst, peer, remaining);
+          return;
+        }
+      }
       this.options.log.info(`agent-net direct path stalled without rtt peer=${shortDeviceRef(dst)} pending=${peer.pendingInvokes} bufferedBytes=${this.live(dst)?.bufferedAmount ?? 0}`);
       this.reportDirectStall(dst, peer);
-    }, DIRECT_NULL_RTT_STALL_MS);
+    }, Math.max(1, Math.round(delayMs)));
     (timer as { unref?: () => void }).unref?.();
     peer.directStallWatch = { timer, armedAt };
   }

@@ -2648,4 +2648,50 @@ describe('AgentNetSessionLinks', () => {
     links.controller.stop();
     links.host.stop();
   });
+
+  it('re-arms the direct null-rtt stall watchdog after inbound pushes and sibling invoke replies while work remains pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const directStalls: string[] = [];
+      const { links, sessions } = pair({
+        controllerPath: () => 'direct',
+        controllerRttMs: () => null,
+        onDirectStall: (id) => directStalls.push(id),
+        requestTimeoutMs: 20_000,
+      });
+      const pendingHostInvokes: Envelope[] = [];
+      links.host.onFrame((env) => {
+        if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+        if (env.kind === 'invoke') pendingHostInvokes.push(env);
+      });
+      await links.controller.openLink('a-host', openPayload);
+
+      const firstReq = links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: ['first'] }, 20_000);
+      const secondReq = links.controller.invoke('a-host', { channel: 'maker:sessions:list', args: ['second'] }, 20_000);
+      const secondErr = secondReq.catch((err) => err);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(directStalls).toEqual([]);
+      links.host.sendPush('b-controller', 'maker:sessions:changed', { seq: 1 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(directStalls).toEqual([]);
+
+      const firstHost = pendingHostInvokes.find((e) => (e.payload as { args?: unknown[] })?.args?.[0] === 'first')!;
+      expect(firstHost).toBeDefined();
+      links.host.sendInvokeResult('b-controller', firstHost.id!, { ok: true, result: 'done' });
+      await expect(firstReq).resolves.toMatchObject({ ok: true, result: 'done' });
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(directStalls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(directStalls).toEqual(['a-host']);
+
+      sessions.controller?.dispose('DEVICE_OFFLINE');
+      links.controller.stop();
+      links.host.stop();
+      await secondErr;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

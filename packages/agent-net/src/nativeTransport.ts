@@ -1108,7 +1108,7 @@ class NativeChannel implements PeerChannel {
   onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
   directStalled(): void {
     if (this.events.closed || this.disposed) return;
-    if (this.router?.onDirectStalled()) return;
+    this.router?.onDirectStalled();
     if (this.webrtcDeviceId) this.owner.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
   }
   scrubPendingGuarded(): void {

@@ -74,4 +74,39 @@ describe('readInvokeDeduplicator', () => {
     await expect(dedup.run('host', 'maker:get-new-maker-defaults', ['codex'], next)).resolves.toEqual({ model: 'new' });
     expect(next).toHaveBeenCalledTimes(1);
   });
+
+  it('prevents a superseded older read from overwriting a newer cached result when settling out of order', async () => {
+    let clock = 40_000;
+    const dedup = createReadInvokeDeduplicator(() => clock);
+    const older = deferred<{ status: string }>();
+    const newer = deferred<{ status: string }>();
+
+    const first = dedup.run('host', 'git-context:pr-status', ['18357'], () => older.promise);
+    clock += 2_100;
+    const second = dedup.run('host', 'git-context:pr-status', ['18357'], () => newer.promise);
+
+    newer.resolve({ status: 'merged' });
+    await expect(second).resolves.toEqual({ status: 'merged' });
+
+    clock += 500;
+    older.resolve({ status: 'open' });
+    await expect(first).resolves.toEqual({ status: 'open' });
+
+    const followUp = vi.fn(async () => ({ status: 'should-not-run' }));
+    await expect(dedup.run('host', 'git-context:pr-status', ['18357'], followUp)).resolves.toEqual({ status: 'merged' });
+    expect(followUp).not.toHaveBeenCalled();
+
+    const third = deferred<{ status: string }>();
+    clock += 3_000;
+    const staleBeforeForce = dedup.run('host', 'git-context:pr-status', ['18357'], () => third.promise);
+    await expect(
+      dedup.run('host', 'git-context:pr-status', ['18357'], async () => ({ status: 'forced' }), { noResultCache: true }),
+    ).resolves.toEqual({ status: 'forced' });
+    third.resolve({ status: 'stale-after-force' });
+    await expect(staleBeforeForce).resolves.toEqual({ status: 'stale-after-force' });
+
+    const afterForce = vi.fn(async () => ({ status: 'fresh' }));
+    await expect(dedup.run('host', 'git-context:pr-status', ['18357'], afterForce)).resolves.toEqual({ status: 'fresh' });
+    expect(afterForce).toHaveBeenCalledTimes(1);
+  });
 });

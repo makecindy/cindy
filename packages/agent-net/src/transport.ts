@@ -480,7 +480,7 @@ export class CoreChannel implements PeerChannel {
 
   directStalled(): void {
     if (this.events.closed) return;
-    if (this.router.onDirectStalled()) return;
+    this.router.onDirectStalled();
     if (this.webrtcDeviceId) this.webrtcOverlay?.noteDirectStall(this.webrtcDeviceId);
   }
 
