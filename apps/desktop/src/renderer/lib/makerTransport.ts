@@ -188,6 +188,7 @@ export interface RoutableMaker {
     | 'resume'
     | 'setInteractionLock'
     | 'setEditLock'
+    | 'merge'
     | 'setHold'
     | 'move'
     | 'remove'
@@ -300,6 +301,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
         'maker:input:set-interaction-lock',
       ) as FullMaker['input']['setInteractionLock'],
       setEditLock: t('maker:input:set-edit-lock') as FullMaker['input']['setEditLock'],
+      merge: () => Promise.reject(new Error('QUEUE_MANUAL_MERGE_UNAVAILABLE')),
       setHold: t('maker:input:set-hold') as FullMaker['input']['setHold'],
       move: t('maker:input:move') as FullMaker['input']['move'],
       remove: t('maker:input:remove') as FullMaker['input']['remove'],

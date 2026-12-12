@@ -124,7 +124,8 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
+import { manualQueueEditApproval } from '../../../shared/manualQueueEdit.js';
+import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices, buildMakerUserMessage, updateQueuedMessageText } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import {
@@ -25691,5 +25692,109 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
       retryClientId: continuationClientId,
       refusedTurnClientId: continuationClientId,
     });
+  });
+});
+
+describe('AgentInputCoordinator manual queue merge', () => {
+  it.each(['a', 'b'])('keeps inputs separate when %s has a path mention', async id => {
+    const h = createHarness();
+    h.setRunning(true);
+    const sid = 'manual-merge-mention-' + id;
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const client of ['a', 'b']) {
+      h.coordinator.enqueue(sid, makeItem(client, client, client === id
+        ? { mentions: [{ type: id === 'a' ? 'dir' : 'file', name: 'source', path: '/source' }] }
+        : {}));
+    }
+    const before = h.coordinator.getProjection(sid).pendingQueue;
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('refuses a path mention added while editing a manually merged input', async () => {
+    const h = createHarness();
+    h.setRunning(true);
+    const sid = 'manual-merge-edit-mention';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('b', 'second'));
+    const before = h.coordinator.mergeManualQueue(sid, ['a', 'b']).pendingQueue;
+    const next = { ...before[0]!, mentions: [{ type: 'file' as const, path: '/source', name: 'source' }] };
+    expect(() => h.coordinator.updateContent(sid, 'a', next)).toThrow('QUEUE_MERGED_MENTIONS_UNSUPPORTED');
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('merges consecutive ordinary inputs behind a held row without moving or consuming the hold', async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const id of ['h', 'a', 'b']) h.coordinator.enqueue(sid, makeItem(id, id, { autoReviewUserText: id }));
+    h.coordinator.hold(sid, 'h');
+    expect(() => h.coordinator.mergeManualQueue(sid, ['h', 'a'])).toThrow();
+    h.coordinator.setEditLock(sid, 'b', true);
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
+    h.coordinator.setEditLock(sid, 'b', false);
+    const result = h.coordinator.mergeManualQueue(sid, ['a', 'b']);
+    expect(result.pendingQueue.map(item => [item.clientId, item.text, item.held])).toEqual([
+      ['h', 'h', true], ['a', 'a\n\nb', undefined],
+    ]);
+    expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(result.pendingQueue);
+    h.coordinator.clearSession(sid);
+  });
+
+  it('dispatches each part with its own attachment after editing or adding another message', async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge-attachments';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const [id, category] of [['a', 'image'], ['b', 'file']] as const) {
+      const file = { id, name: 'same', path: '/' + id, ext: category === 'image' ? 'png' : 'txt',
+        mimeType: category === 'image' ? 'image/png' : 'text/plain', size: 1, category };
+      h.coordinator.enqueue(sid, makeItem(id, id, { files: [file] }));
+    }
+    h.coordinator.mergeManualQueue(sid, ['a', 'b']);
+    h.coordinator.enqueue(sid, makeItem('c', 'last'));
+    const merged = h.coordinator.mergeManualQueue(sid, ['a', 'c']).pendingQueue[0]!;
+    expect(merged.text).toBe('a\n\nb\n\nlast');
+    const withMention = { ...merged, mentions: [{ type: 'dir' as const, name: 'docs', path: '/docs' }] };
+    const approval = manualQueueEditApproval(merged, withMention, null);
+    expect(() => h.coordinator.updateContentWithResult(sid, 'a', withMention, undefined, approval))
+      .toThrow('QUEUE_MERGED_MENTIONS_UNSUPPORTED');
+    expect(h.coordinator.getProjection(sid).pendingQueue[0]).toEqual(merged);
+    expect(() => updateQueuedMessageText(merged, 'first paragraph\n\nsecond paragraph\n\nthird'))
+      .toThrow('QUEUE_ATTACHMENT_ASSOCIATION_CONFIRMATION_REQUIRED');
+    const updated = updateQueuedMessageText(merged, merged.text.replace('b\n', 'edited b\n'));
+    expect(buildMakerUserMessage(updated)).toEqual({ type: 'user', content: [
+      { type: 'text', text: 'a' }, { type: 'image', path: '/a', mimeType: 'image/png' },
+      { type: 'text', text: '\n\nedited b' }, { type: 'file', path: '/b', mimeType: 'text/plain', manualMergeAttachment: true },
+      { type: 'text', text: '\n\nlast' },
+    ] });
+    h.coordinator.clearSession(sid);
+  });
+
+  it('rejects a full-queue gap, mixed origins and changed dispatch settings without partial edits', async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const sid = 'manual-merge-incompatible';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('report', 'worker', { origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'worker' } }));
+    h.coordinator.enqueue(sid, makeItem('b', 'second'));
+    h.coordinator.enqueue(sid, makeItem('c', 'third', { model: 'another-model' }));
+    const before = h.coordinator.getProjection(sid).pendingQueue;
+    const missingMiddle = ['a', 'report', 'b'];
+    delete missingMiddle[1];
+    for (const ids of [missingMiddle, ['a', 'a'], ['a', 'b'], ['a', 'report'], ['b', 'c']]) {
+      expect(() => h.coordinator.mergeManualQueue(sid, ids)).toThrow();
+    }
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
+    h.coordinator.clearSession(sid);
   });
 });

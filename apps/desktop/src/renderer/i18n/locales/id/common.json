@@ -15791,6 +15791,7 @@
     }
   },
   "common": {
+    "save": "Simpan",
     "dismiss": "Tutup"
   },
   "commonUi": {
@@ -17602,6 +17603,13 @@
       "editCancelAria": "Batalkan perubahan (Esc)",
       "syntheticContinueLabel": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
       "syntheticTriggerLabel": "Instruksi sistem",
+      "mergePrevious": "Gabungkan dengan pesan sebelumnya",
+      "mergedMentionEdit": "Kirim referensi file atau folder dalam pesan terpisah. Draf yang Anda edit tetap terbuka.",
+      "confirmAttachmentEdit": "Periksa penempatan lampiran",
+      "checkAttachmentGroups": "Simpan lampiran bersama teks yang ditunjukkan?",
+      "attachToWholeEdit": "Kelompok lampiran asli tidak dapat dikenali. Simpan lampiran yang tersisa untuk seluruh pesan yang diedit? Batalkan untuk melanjutkan penyuntingan.",
+      "mergePreviousGroup": "Gabungkan {{count}} pesan berurutan",
+      "mergeUnavailable": "Pesan ini tidak dapat digabungkan lagi.",
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",

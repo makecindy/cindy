@@ -496,7 +496,7 @@ export interface RemoteAgentWireAttachment {
 type WireBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; attachment: number; mimeType?: string; managedUrl?: string }
-  | { type: 'file'; path: string; mimeType?: string }
+  | { type: 'file'; path: string; mimeType?: string; manualMergeAttachment?: true }
   | { type: 'mention'; name: string; path: string; kind?: 'file' | 'dir' | 'agent' };
 
 export interface RemoteAgentWireMessage {
@@ -580,7 +580,12 @@ export async function decodeUserMessage(
         break;
       }
       case 'file':
-        if (typeof raw.path === 'string') blocks.push(prune({ type: 'file' as const, path: raw.path, mimeType: optString(raw.mimeType, 128) }));
+        if (typeof raw.path === 'string') blocks.push(prune({
+          type: 'file' as const,
+          path: raw.path,
+          mimeType: optString(raw.mimeType, 128),
+          ...(raw.manualMergeAttachment === true ? { manualMergeAttachment: true as const } : {}),
+        }));
         break;
       case 'mention':
         if (typeof raw.path === 'string' && typeof raw.name === 'string') {

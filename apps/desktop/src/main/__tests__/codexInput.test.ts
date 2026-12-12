@@ -4,6 +4,35 @@ import { toAppServerInput } from '../../../../../packages/maker-core/src/agents/
 import type { UserMessage } from '../../../../../packages/maker-core/src/types/common';
 
 describe('Codex app-server input', () => {
+  it('keeps each manually merged attachment beside its confirmed paragraph', async () => {
+    const content: UserMessage['content'] = [
+      { type: 'text', text: 'A revised' },
+      { type: 'image', path: 'https://example.org/A.png' },
+      { type: 'text', text: 'Inserted paragraph' },
+      { type: 'text', text: 'B revised' },
+      { type: 'file', path: '/fixtures/B.txt', manualMergeAttachment: true },
+    ];
+    expect(await toAppServerInput(content)).toEqual([
+      { type: 'text', text: 'A revised' },
+      { type: 'image', url: 'https://example.org/A.png' },
+      { type: 'text', text: 'Inserted paragraph' },
+      { type: 'text', text: 'B revised' },
+      { type: 'text', text: '# Files mentioned by the user:\n\n## B.txt: /fixtures/B.txt' },
+    ]);
+  });
+
+  it('keeps the file preamble for an ordinary message containing interleaved text and images', async () => {
+    expect(await toAppServerInput([
+      { type: 'text', text: 'First' },
+      { type: 'image', path: 'https://example.org/A.png' },
+      { type: 'text', text: 'Second' },
+      { type: 'file', path: '/fixtures/B.txt' },
+    ])).toEqual([
+      { type: 'text', text: '# Files mentioned by the user:\n\n## B.txt: /fixtures/B.txt\n\n## My request for Codex:\nFirst\nSecond' },
+      { type: 'image', url: 'https://example.org/A.png' },
+    ]);
+  });
+
   it('formats file attachments with the same files-mentioned preamble shape as Codex Desktop', async () => {
     const content: UserMessage['content'] = [
       { type: 'text', text: 'Read this file' },

@@ -550,11 +550,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         return result;
       };
-      if (entry.channel === 'maker:input:move') {
-        if (!before.owner.dataOwnerId || !matchesHostIpcOwnerStamp(args[4], before.owner)) {
+      if (entry.channel === 'maker:input:move' || entry.channel === 'maker:input:merge') {
+        const ownerIndex = entry.channel === 'maker:input:merge' ? 3 : 4;
+        if (!before.owner.dataOwnerId || !matchesHostIpcOwnerStamp(args[ownerIndex], before.owner)) {
           throw createIpcError('OWNER_CHANGED', 'The queue belongs to a different account generation');
         }
-        args = args.slice(0, 4);
+        args = args.slice(0, ownerIndex);
       }
       const sessionAction = entry.channel === 'maker:composer-draft:mutate' || entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
       if (sessionAction) {

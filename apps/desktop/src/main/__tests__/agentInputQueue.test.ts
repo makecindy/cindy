@@ -1,3 +1,4 @@
+import { readQueueMerge } from '../maker-ipc/inputQueueEditCore.js';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -58,6 +59,13 @@ function queuedMessage(files: AgentInputQueuedMessage['files']): AgentInputQueue
 }
 
 describe('agentInputQueue', () => {
+  it('requires a dense list of distinct IDs at the desktop merge boundary', () => {
+    for (const ids of [['a', 'a'], ['a', , 'b'], [, 'b'], ['a', '']]) {
+      expect(() => readQueueMerge('task', ids)).toThrow();
+    }
+    expect(readQueueMerge('task', ['b', 'a'])).toEqual({ sessionId: 'task', clientIds: ['b', 'a'] });
+  });
+
   it('projects the send_to_session path only from the host-reconciled live session route', () => {
     const href = 'cindy://session/target';
     const queued = {

@@ -42,6 +42,7 @@ export function wireSessions(ports: SessionsServices) {
       startupResumeSummary: () => ports.startupResume.summary(),
       resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),
     },
+    mergeQueuedInputs: (id, ids, opts, check) => ports.inputQueue.mergeLocal(id, ids, opts, check),
     moveQueuedInput: (id, clientId, index, opts, check) => ports.inputQueue.moveLocal(id, clientId, index, opts, check),
     sessionTaskSummary: { setPinnedSectionCardMode: enabled => ports.hostTaskSummary.setPinnedSectionCardMode(enabled) },
     sessionStop: ports.hostSessionStop.ipc,
