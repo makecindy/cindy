@@ -25,7 +25,7 @@ interface WorkerProjectHandlerDeps<Event, Owner> {
   readRemoteContext?(owner: Owner, id: string, directory: unknown): Promise<WorkerProjectContext | WorkerProjectInfo>;
   readContext(lead: ProjectSession, remote: boolean): Promise<WorkerProjectContext>;
   probe(directory: string, details: boolean): Promise<WorkerProjectInfo>;
-  remember(directory: string, ownerId: string): Promise<void>;
+  remember(directory: string, ownerId: string, check?: () => void): Promise<void>;
   log: { warn(message: string, meta: Record<string, unknown>): void };
 }
 
@@ -139,11 +139,14 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
         ...(typeof body.workingDir === 'string' ? { workingDir: body.workingDir } : {}),
         ...(worktree ? { worktree } : {}),
       },
-      remember: async () => {
+      remember: async (check?: () => void) => {
+        check?.();
         if (typeof body.projectPath !== 'string' || deps.getOwner() !== owner) return;
         try {
-          await deps.remember(body.projectPath, owner.userId);
+          if (check) await deps.remember(body.projectPath, owner.userId, check);
+          else await deps.remember(body.projectPath, owner.userId);
         } catch (error) {
+          check?.();
           deps.log.warn('Worker project history could not be saved', {
             ...(remote ? {} : { error: error instanceof Error ? error.message : String(error) }),
           });

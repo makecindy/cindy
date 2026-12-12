@@ -17,7 +17,9 @@ import {
 import { makerChatStore } from '@/lib/makerChatStore';
 import { resolveWorktreeRemovalPreflight } from '@/lib/worktreeRemovalWarning';
 import {
-  deleteBoundSchedules,
+  type ActiveBoundSchedule,
+  ArchiveScheduleStateError,
+  archiveWithBoundSchedules,
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
@@ -254,6 +256,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
 
   const handleCloseSession = useCallback(
     async (closingId: string, neighborId: string | null) => {
+      const owner = getDataOwnerGeneration();
       const closing = sessionsHook.sessions.find((s) => s.id === closingId);
       const closingTitle = closing?.title?.trim() || t('ccAgent.common.unnamedSession');
       const runningSnapshot = makerChatStore.getRunningSnapshot();
@@ -284,33 +287,33 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
           },
         ),
       );
-      if (!confirmation.confirmed) return;
+      if (!confirmation.confirmed || !isDataOwnerGenerationCurrent(owner)) return;
 
+      let failed: ActiveBoundSchedule[];
       try {
-        if (confirmation.discardWorktreeChanges) {
-          await sessionService.setStatus(closingId, 'archived', undefined, true);
-        } else {
-          await sessionService.setStatus(closingId, 'archived');
-        }
+        ({ failed } = await archiveWithBoundSchedules(confirmation.deleteSchedules, owner, () =>
+          confirmation.discardWorktreeChanges
+            ? sessionService.setStatus(closingId, 'archived', undefined, true)
+            : sessionService.setStatus(closingId, 'archived')));
+        if (!isDataOwnerGenerationCurrent(owner)) return;
       } catch (err) {
         log.error('archive session in doc mode failed', err);
-        toast.error(t('ccAgent.workdirBrowse.archiveSession.failed'));
+        toast.error(t(err instanceof ArchiveScheduleStateError
+          ? 'ccAgent.sidebar.confirmArchive.checkSchedules'
+          : 'ccAgent.workdirBrowse.archiveSession.failed'));
         return;
       }
 
       makerChatStore.closeSessionQuery(closingId, undefined, { onlyIfIdle: true });
 
-      if (confirmation.deleteSchedules.length > 0) {
-        const { failed } = await deleteBoundSchedules(confirmation.deleteSchedules);
-        if (failed.length > 0) {
-          log.warn('failed to delete linked automations after archiving in doc mode', {
-            closingId,
-            failedIds: failed.map((item) => item.id),
-          });
-          toast.error(
-            t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
-          );
-        }
+      if (failed.length > 0) {
+        log.warn('failed to delete linked automations after archiving in doc mode', {
+          closingId,
+          failedIds: failed.map((item) => item.id),
+        });
+        toast.error(
+          t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
+        );
       }
 
       makerChatStore.purgeSession(closingId);

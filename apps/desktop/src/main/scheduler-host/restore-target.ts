@@ -17,7 +17,8 @@ export function isManagedScheduledTarget(target: ScheduledTargetLifecycle): bool
 
 export interface RestoreScheduledTargetOptions {
   allowUnrestoredWorktreeFallback?: boolean;
-  onRestoredFromArchive?: (archivedAt: number | null) => void;
+  routeLockHeld?: boolean;
+  onTargetRestoredFromArchive?: (sessionId: string, archivedAt: number | null) => void;
 }
 
 function isMissingDirectoryError(error: unknown): boolean {
@@ -79,24 +80,26 @@ return async function restoreScheduledTarget(
       if (!missing) return;
     }
   }
-  await withSessionRouteLock(sessionId, async () => {
+  const prepare = async (): Promise<void> => {
     signal?.throwIfAborted();
     let current = await runtime.getSessionRowSnapshotStrict(sessionId);
+    signal?.throwIfAborted();
     if (!current || current.status === 'deleted') {
       throw new Error('Scheduled target became unavailable during preparation');
     }
     if (isManagedScheduledTarget(current)) return;
-    let restoredArchivedAt: number | null | undefined;
     if (current.status === 'archived') {
-      restoredArchivedAt = current.archivedAt ?? null;
+      const archivedAt = current.archivedAt ?? null;
       await runtime.restoreArchivedSessionForSend(sessionId, { routeLockHeld: true, signal });
+      signal?.throwIfAborted();
       current = await runtime.getSessionRowSnapshotStrict(sessionId);
+      signal?.throwIfAborted();
+      if (!current || current.status === 'archived' || current.status === 'deleted') {
+        throw new Error('Scheduled target became unavailable during preparation');
+      }
+      options?.onTargetRestoredFromArchive?.(sessionId, archivedAt);
+      if (isManagedScheduledTarget(current)) return;
     }
-    if (!current || current.status === 'archived' || current.status === 'deleted') {
-      throw new Error('Scheduled target became unavailable during preparation');
-    }
-    if (restoredArchivedAt !== undefined) options?.onRestoredFromArchive?.(restoredArchivedAt);
-    if (isManagedScheduledTarget(current)) return;
     const effectiveDir = current.workingDir ?? null;
     const effectiveWorktreePath = current.worktreePath ?? null;
     const effectiveRemoteHostId = current.remoteHostId ?? null;
@@ -134,6 +137,8 @@ return async function restoreScheduledTarget(
       }
     }
     signal?.throwIfAborted();
-  });
+  };
+  if (options?.routeLockHeld) return prepare();
+  return withSessionRouteLock(sessionId, prepare, signal);
 };
 }

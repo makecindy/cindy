@@ -1,0 +1,84 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import type * as desktop from './sessionImportRuntime.desktop.js';
+
+export type ImportRuntime = Pick<typeof desktop, 'resolveRoute' | 'sendProgress' | 'sessionCreated' | 'media'
+  | 'modelProvider'> & {
+  codex(): Promise<Pick<Awaited<ReturnType<typeof desktop.codex>>, 'getDesktopCodexHome' | 'findLatestStateDb' |
+    'readRawThreadRow' | 'dumpCodexThreadStateRows' | 'importSharedCodexThread' | 'discoverExternalCodexHomesSync' |
+    'readProjectlessThreadIds' | 'readSessionIndex' | 'normalizeThreadRow'>>;
+};
+export interface DirectoryPorts {
+  scanPaths(): { homeDir?: string; userData: string | null; appData: string | null; dialogues: string[] };
+  startProbe(): {
+    on(event: 'message', listener: (...args: any[]) => void): unknown;
+    once(event: 'exit' | 'error', listener: () => void): unknown;
+    removeListener(event: string, listener: (...args: any[]) => void): unknown;
+    postMessage(data: string | { encodedProject: string }): void;
+    kill(): unknown;
+    closed?: Promise<void>;
+  };
+}
+
+interface ImportRequest {
+  dbClient: DbClient;
+  owner: string;
+  epoch: number | null;
+  ownerId?: string;
+  preSend(): void;
+}
+
+export class ImportAdmissionError extends Error {}
+
+const request = new AsyncLocalStorage<ImportRequest>();
+export const importExecution = new AsyncLocalStorage<{
+  runtime: ImportRuntime & DirectoryPorts;
+  client: DbClient;
+  sources?: readonly import('./types.js').SourceAdapter[];
+  preSend(): void;
+  pathFor(file: string): string;
+  track<T>(work: Promise<T>): Promise<T>;
+}>();
+
+export function captureImportRequest(): ImportRequest {
+  const current = getCurrentDbClientSnapshot();
+  const owner = activeOwnerScopeKey();
+  const epoch = current?.clientEpoch ?? null;
+  const admission = importExecution.getStore();
+  function preSend() {
+    try {
+      admission?.preSend();
+    } catch (error) {
+      throw new ImportAdmissionError(error instanceof Error ? error.message : String(error), { cause: error });
+    }
+    if ((admission && getCurrentDbClientSnapshot()?.client !== admission.client) || activeOwnerScopeKey() !== owner || (getCurrentDbClientSnapshot()?.clientEpoch ?? null) !== epoch) {
+      throw new ImportAdmissionError('account changed during import');
+    }
+  }
+  preSend();
+  return { owner, epoch, ownerId: current?.userId, dbClient: current?.client ?? getDbClient(), preSend };
+}
+
+export function withImportRequest<T>(captured: ImportRequest, work: () => T): T {
+  captured.preSend();
+  return request.run(captured, work);
+}
+
+export function currentImportRequest() { return request.getStore(); }
+let desktopRuntime: (ImportRuntime & DirectoryPorts) | undefined;
+export function installImportRuntime(runtime: ImportRuntime & DirectoryPorts) {
+  desktopRuntime = runtime;
+}
+export function importRuntime(): ImportRuntime & DirectoryPorts {
+  const runtime = importExecution.getStore()?.runtime ?? desktopRuntime;
+  if (!runtime) throw Error('Session import runtime unavailable');
+  return runtime;
+}
+
+export function importPath(file: string) {
+  const host = importExecution.getStore();
+  host?.preSend();
+  return host ? host.pathFor(file) : file;
+}

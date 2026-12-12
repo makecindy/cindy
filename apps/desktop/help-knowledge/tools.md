@@ -11,7 +11,7 @@ Two Settings tabs decide which tools the agents get: **Tools** (built-in tools a
   - **Collab Mode** — lets a session start a team of worker agents (see the collaboration topic). Turning it off only affects new sessions and doesn't stop workers that are already running.
   - **SSH commands** — run commands on remote computers through the SSH hosts you've configured (see the remote topic).
   - **Document Toolkit** — create and read back PDF, Word, Excel, and PowerPoint files.
-  - **Slack** — search, read, and send messages with your connected Slack account.
+  - **Slack** — legacy built-in Slack tools tied to your bound Slack IM bot account (superseded automatically in new sessions when the standalone **Slack** plugin is enabled).
   - **Feishu Bot** — send files and notifications to Feishu users through your bound bot.
   - **Personal WeChat** — send messages to known WeChat contacts.
   - **Browser** — browse and act on web pages. It's listed here only when the scope is **New session defaults**; per-project control is under **Settings > Automation**.

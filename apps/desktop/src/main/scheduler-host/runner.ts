@@ -1172,10 +1172,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw refusal;
       }
       if (restore && target && target.status !== 'deleted') {
-        const targetSessionId = schedule.targetSessionId;
-        await this.runtime.restoreScheduledTarget(targetSessionId, target, ctx.signal, {
-          onRestoredFromArchive: (archivedAt) => ctx.onTargetRestoredFromArchive?.(targetSessionId, archivedAt),
-        });
+        await this.runtime.restoreScheduledTarget(
+          schedule.targetSessionId,
+          target,
+          ctx.signal,
+          { onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive },
+        );
       }
       return { outcome: null, target, confirmedSessionId };
     };
@@ -1478,20 +1480,30 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
       }
       throwIfFireAborted(ctx.signal, 'credential switch setup');
-      const [initialMeta, initialRow] = await Promise.all([
+      const readBoundSession = () => Promise.all([
         this.deps.maker.getSessionMeta(sessionId).catch(() => null),
         this.runtime.getSessionRowSnapshot(sessionId),
       ]);
+      let [initialMeta, initialRow] = await readBoundSession();
+      if (initialRow?.status === 'archived' && schedule.source !== 'bot'
+        && !this.runtime.isManagedScheduledTarget(initialRow)
+        && !primaryHostTargetIsRemote(schedule, initialRow) && !primaryHostTargetIsRemote(schedule, resolvedSelection)) {
+        await this.runtime.restoreScheduledTarget(sessionId, initialRow, ctx.signal, {
+          routeLockHeld: !!holder.releaseAgentSwitchLock,
+          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+        });
+        [initialMeta, initialRow] = await readBoundSession();
+        throwIfFireAborted(ctx.signal, 'bound target restoration');
+        if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
+          throw new Error('Scheduled target became unavailable during preparation');
+        }
+      }
       if (primaryHostTargetIsRemote(schedule, initialRow) || primaryHostTargetIsRemote(schedule, resolvedSelection)) {
         return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', sessionId);
       }
-      const archived = !initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted';
-      if (archived) {
+      if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
         holder.releaseAgentSwitchLock?.();
         holder.releaseAgentSwitchLock = undefined;
-        if (initialRow?.status === 'archived' && schedule.source !== 'bot' && !this.runtime.isManagedScheduledTarget(initialRow)) {
-          return { sessionId, skipped: true, resultText: 'Scheduled target archived during preparation' };
-        }
         if (schedule.persistentSession && this.scheduler) {
           this.deps.logger.info?.(
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,

@@ -30,6 +30,7 @@ import {
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
 import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
+import type { RelaySwitchTrace } from '../relaySwitchLogging';
 import { createLogger } from '../../logger.js';
 import { createSleepTimeoutGate, isLocalSleepExecution } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
@@ -97,7 +98,8 @@ export interface DeviceAgentServiceDeps {
   groupSwitch?: {
     takeForOpen(sessionId: string): string | undefined;
     release?(sessionId: string): void;
-    offer(sessionId: string, token: string): void;
+    offer(sessionId: string, token: string, trace?: RelaySwitchTrace): void;
+    traceForOpen?(sessionId: string, token: string): RelaySwitchTrace | undefined;
     takeNewRound?(sessionId: string): boolean;
   };
   isSharedProviderDevice?(deviceId: string): boolean;
@@ -887,9 +889,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(groupSwitch && sessionId
         ? {
             groupSwitch: {
-              ...(switchToken ? { token: switchToken } : {}),
+              ...(switchToken ? { token: switchToken, trace: groupSwitch.traceForOpen?.(sessionId, switchToken) } : {}),
               ...(handoffPlacement ? { requireToken: true as const } : {}),
-              offer: (token: string) => groupSwitch.offer(sessionId, token),
+              offer: (token, trace) => groupSwitch.offer(sessionId, token, trace),
               takeNewRound: () => groupSwitch.takeNewRound?.(sessionId) ?? false,
             },
           }

@@ -28,11 +28,6 @@ vi.mock('@/lib/userPromptStore', () => ({
   getUserPrompt: () => '',
 }));
 
-vi.mock('@/lib/imageRef', () => ({
-  parseUserContent: vi.fn((c: string) => ({ text: c, images: [], files: [] })),
-  stringifyUserContent: vi.fn((text: string) => text),
-}));
-
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: vi.fn(),
   setRemoteOptimisticAttachmentUrls: vi.fn(),
@@ -242,6 +237,8 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     vi.mocked(messageService.list).mockResolvedValueOnce([
       serverMessage({ clientId: 'question-reply:answered:q1:digest', role: 'user', content: '> Install?\n\nYes' }),
       serverMessage({ clientId: 'question-reply:q1:digest', role: 'user', content: modelCopy }),
+      serverMessage({ clientId: 'import:imp-codex-session:2', role: 'user', content: modelCopy }),
+      serverMessage({ clientId: 'import:imp-codex-session:3', role: 'user', content: '["raw", "JSON"]' }),
     ]);
     makerChatStore.ensureInitialMessages(SID);
     await flush();
@@ -251,6 +248,8 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row('question-reply:answered:q1:digest')).toMatchObject({ content: '', isSyntheticTrigger: true });
     expect(row('question-reply:q1:digest')?.content).toBe('> Install?\n\nYes');
     expect(row('question-reply:q1:digest')?.isSyntheticTrigger).toBeUndefined();
+    expect(row('import:imp-codex-session:2')?.content).toBe('> Install?\n\nYes');
+    expect(row('import:imp-codex-session:3')?.content).toBe('["raw", "JSON"]');
   });
 
   it('shows a standalone Feishu startup error in the open task and keeps one row after reload', async () => {
