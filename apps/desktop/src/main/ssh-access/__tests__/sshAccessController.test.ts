@@ -451,6 +451,25 @@ describe('SSH access controller: reaching a device whose addresses do not answer
     expect(await states()).toEqual([]);
     expect(w.tunnelPorts.size).toBe(0);
   });
+
+  it('stops listening while 「控制它」 is off and listens on the same port once it is back on', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    w.controlDisabled = true;
+    controller.settingsChanged();
+    await controller.idle();
+    expect(w.tunnelPorts.size).toBe(0);
+    expect((await states())[0]).toMatchObject({ state: 'control-off' });
+    expect(controller.deviceHostFor(ALIAS)).toEqual({ deviceId: TARGET, available: false });
+    w.controlDisabled = false;
+    controller.settingsChanged();
+    await flushUntil(() => w.tunnelPorts.has(TARGET));
+    await controller.idle();
+    expect(w.tunnelPorts.get(TARGET)).toBe(40_001);
+    expect(hostSpec()).toMatchObject({ hostname: '127.0.0.1', port: 40_001 });
+    expect(controller.deviceHostFor(ALIAS)).toEqual({ deviceId: TARGET, available: true });
+    expect((await states())[0]).toMatchObject({ state: 'ready', hostId: ALIAS });
+  });
 });
 
 describe('SSH access controller: the person\'s deletion and unavailable devices', () => {

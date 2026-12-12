@@ -353,6 +353,15 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     ports.tunnels.retain(tunnelWanted);
   }
 
+  function restoreTunnels(): void {
+    for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
+      if (target.status === 'ready' && target.hostAdded && !target.userDeleted && !running.has(deviceId)
+        && !controlOff.has(deviceId) && !tunnelCurrent(deviceId, target)) {
+        schedule(deviceId, { kind: 'refresh' });
+      }
+    }
+  }
+
   async function placeHost(captured: Captured, deviceId: string, status: SshAccessStatus<SshAccessParsedBlock>, key: DedicatedKey): Promise<void> {
     const endpoint = status.endpoint!;
     const hostKeyAlias = deviceHostKeyAlias(deviceId);
@@ -643,11 +652,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       background(async (captured) => {
         changed();
         await recheckHostKeys(captured);
-        for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
-          if (target.status === 'ready' && target.hostAdded && !target.userDeleted && !tunnelCurrent(deviceId, target)) {
-            schedule(deviceId, { kind: 'refresh' });
-          }
-        }
+        restoreTunnels();
       });
     },
     deactivate(): void {
@@ -708,6 +713,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         schedule(deviceId, announce ? { kind: 'announce', announce } : { kind: 'refresh' });
       }
       syncTunnels();
+      restoreTunnels();
     },
     hostRemovedByUser(hostId: string): void {
       background(async (captured) => {
