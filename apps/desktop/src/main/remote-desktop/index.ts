@@ -1251,7 +1251,7 @@ export async function requestRemoteDesktop(
   const service = getActiveRemoteDaemonBridge();
   if (source === 'relay' && service?.isDesktopStandby && !remoteDesktop.state &&
       !(value && typeof value === 'object' && 'op' in value && value.op === 'credential')) {
-    const access = process.platform === 'darwin' && !service.currentRemoteDesktop
+    const access = !service.currentRemoteDesktop
       ? await service.desktopPermissions().catch(() => null)
       : { capture: true, control: true };
     if (access?.capture && access.control) return service.requestDesktop(peer, value);

@@ -27,14 +27,14 @@ import {
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 
-function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string) {
-  const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region);
+function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
+  const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
     const urls = server.urls.filter((url) => url.startsWith('stun:') ||
       (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
     return urls.length ? [{ ...server, urls }] : [];
   });
-  const relayOnly = iceTransportPolicy === 'relay';
+  const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
   if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
     throw new Error('DESKTOP_RELAY_UNAVAILABLE');
   }
@@ -187,6 +187,8 @@ export class RemoteDesktopService {
           idleLock: typeof this.adapter.lockScreen === 'function',
           videoSettings: true,
           trickleIce: true,
+          iceRegion: true,
+          iceTransportPolicy: true,
           backgroundViewing: true,
           cursorOverlay: true,
           channelRequests: true,
@@ -229,13 +231,15 @@ export class RemoteDesktopService {
           }
         };
         try {
-          const transport = this.adapter.loadIceServers
-            ? { iceServers: await this.adapter.loadIceServers() }
-            : options.loadDesktopVideoIce && ice
-              ? await options.loadDesktopVideoIce(ice.peerDeviceId)
-                .catch(() => ({ kind: 'stun' as const }))
-                .then((config) => nativeDesktopIceServers(config, ice.region))
-              : { iceServers: desktopStunServers() };
+          const resolveTransport = async () => {
+            if (ice?.route === 'direct') return { iceServers: desktopStunServers(), relayOnly: false };
+            if (this.adapter.loadIceServers) return { iceServers: await this.adapter.loadIceServers(), relayOnly: ice?.route === 'relay' };
+            const config = options.loadDesktopVideoIce && ice
+              ? await options.loadDesktopVideoIce(ice.peerDeviceId).catch(() => ({ kind: 'stun' as const }))
+              : { kind: 'stun' as const };
+            return nativeDesktopIceServers(config, ice?.region, ice?.route);
+          };
+          const transport = await resolveTransport();
           requireCurrentLease();
           const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
           const recentlyUnlocked =

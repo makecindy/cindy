@@ -79,13 +79,19 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const { lease } = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
       { op: 'start', displayId: '1' },
     ]) as { lease: string };
-    const negotiate = (iceRegion: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
-      { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion },
+    await expect(server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }]))
+      .resolves.toMatchObject({ iceRegion: true, iceTransportPolicy: true });
+    const negotiate = (iceRegion: string, iceRoute?: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion, iceRoute },
     ]);
     await expect(negotiate('example-udp')).resolves.toEqual({ sdp: 'answer-sdp' });
     expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
     expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
+    await negotiate('example-udp', 'direct');
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(1);
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
     await negotiate('example-tcp');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await negotiate('unknown');
@@ -97,6 +103,7 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await negotiate('example-udp');
     expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
+    await expect(negotiate('example-udp', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
   });
 
   it('keeps slow channel and action replies alive after the ordinary bridge timeout (#15119)', async () => {
