@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { modelWithInterface, PI_REASONING_EFFORTS } from '@cindy/model-providers';
+import { modelWithInterface, PI_REASONING_EFFORTS, resolveModelImageInputSupport } from '@cindy/model-providers';
 import type { Catalog, CustomProviderConfig, PiModelApi, PiReasoningEffort } from '@cindy/model-providers';
 import { PiNativeProviderProxyNotReadyError, type ModelDescriptor } from '@cindy/maker-core';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
@@ -523,6 +523,7 @@ export function buildPiSubscriptionNativeProviders(
           || (sourceProviderId === 'xai' && listedIds != null && !listedIds.has(wireId)
             && wireId === 'grok-4.6')
         );
+        const supportsImageInput = resolveModelImageInputSupport(model);
         return {
           id: model.id,
           wireId,
@@ -533,9 +534,9 @@ export function buildPiSubscriptionNativeProviders(
           ...(model.maxOutput !== undefined || template?.maxTokens !== undefined
             ? { maxTokens: model.maxOutput ?? template?.maxTokens } : {}),
           reasoning: model.efforts.length > 0,
-          input: model.supportsImageInput === undefined
+          input: supportsImageInput === undefined
             ? [...(template?.input ?? ['text', 'image'])]
-            : model.supportsImageInput ? ['text', 'image'] : ['text'],
+            : supportsImageInput ? ['text', 'image'] : ['text'],
           thinkingLevelMap: catalogThinkingLevelMap(model.efforts, thinking),
           ...(cost ? { cost: { ...cost } } : {}),
           ...(template?.headers ? { headers: { ...template.headers } } : {}),

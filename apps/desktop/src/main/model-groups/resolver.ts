@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { isByokProviderId, resolveModelImageInputSupport, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
@@ -231,11 +231,7 @@ function acpCandidateAcceptsImage(
   detail: { imageInput?: boolean } | undefined,
   modelId: string,
 ): boolean | undefined {
-  if (typeof detail?.imageInput === 'boolean') return detail.imageInput;
-  const capability = classifyVisionCapability(modelId);
-  if (capability === 'vision') return true;
-  if (capability === 'no-vision') return false;
-  return undefined;
+  return resolveModelImageInputSupport({ id: modelId, supportsImageInput: detail?.imageInput });
 }
 
 export function createModelGroupResolver(deps: ModelGroupResolverDeps) {

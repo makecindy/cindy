@@ -35,7 +35,12 @@ import {
   runtimeCustomProviderId,
   storedCustomProviderId,
 } from '@cindy/model-providers';
-import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
+import {
+  providerCatalogForPi,
+  providerModelRecord,
+  providerModelGenerationRecord,
+  resolveModelImageInputSupport,
+} from '@cindy/model-providers';
 import type {
   ModelCost,
   ProviderWireProtocol,
@@ -353,10 +358,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       const model = getActiveCatalog()
         .providers.find((provider) => provider.id === providerId)
         ?.models.pi?.find((entry) => entry.id === modelId);
-      if (!model) return undefined;
-      if (model.supportsImageInput !== undefined) return model.supportsImageInput;
-      const declaredInput = model.modalities?.input;
-      return declaredInput === undefined ? true : declaredInput.includes('image');
+      return resolveModelImageInputSupport(model);
     },
     readModelCatalogThinkingTiers: (providerId, modelId) => {
       const model = getActiveCatalog()

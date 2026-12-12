@@ -17,6 +17,11 @@ describe('normalizeVisionModelId', () => {
     expect(normalizeVisionModelId('codex/gpt-5.5')).toBe('gpt-5.5');
     expect(normalizeVisionModelId('openai-codex/gpt-6.1-sol')).toBe('gpt-6.1-sol');
   });
+
+  it('strips the chatgpt subscription prefix', () => {
+    expect(normalizeVisionModelId('chatgpt/gpt-5.6-sol')).toBe('gpt-5.6-sol');
+    expect(classifyVisionCapability('chatgpt/gpt-5.6-sol')).toBe('vision');
+  });
 });
 
 describe('classifyVisionCapability', () => {

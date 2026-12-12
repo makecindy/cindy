@@ -74,7 +74,6 @@ import { useModelSettingsSource } from './modelSettingsSource';
 import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 
 import {
-  classifyVisionCapability,
   clampEffortToSupported,
   EFFORT_VALUES,
   isAgentSelectableModel,
@@ -82,6 +81,7 @@ import {
   modelProtocolComparison,
   openAiSpecializedModelDefaults,
   pickRecommendedAgent,
+  resolveModelImageInputSupport,
 } from '@cindy/model-providers';
 import type {
   AgentKind,
@@ -643,19 +643,12 @@ export function ModelAdvancedDrawer({
   const capabilityModel = primaryModel.mode === 'video_generation' ? videoModel ?? primaryModel : imageModel ?? videoModel ?? primaryModel;
   const displayModalities = planDetails ? planDetails.modalities : capabilityModel.modalities;
   const planImageInput = planDetails?.imageInput ?? planDetails?.modalities?.input.includes('image');
+  const primaryImageInput = resolveModelImageInputSupport(primaryModel);
   const vision = planDetails
     ? planImageInput === true ? 'vision' : planImageInput === false ? 'no-vision' : 'unknown'
     : imageModel?.modalities
     ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
-    : primaryModel.supportsImageInput !== undefined
-      ? primaryModel.supportsImageInput
-        ? 'vision'
-        : 'no-vision'
-      : primaryModel.modalities
-        ? primaryModel.modalities.input.includes('image')
-          ? 'vision'
-          : 'no-vision'
-        : classifyVisionCapability(primaryModel.id);
+    : primaryImageInput === undefined ? 'unknown' : primaryImageInput ? 'vision' : 'no-vision';
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
     if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
