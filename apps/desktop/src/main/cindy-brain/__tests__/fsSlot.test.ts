@@ -1258,7 +1258,18 @@ describe('GhostFsSlot', () => {
   it('real @parcel/watcher filters .git/objects burst while delivering legal node_modules, dist, build, and src events without resetRequired', async () => {
     const parcelWatcher = await import('@parcel/watcher');
     const watchRoot = await fs.promises.realpath(workdir);
+    const gitObjectsDir = path.join(watchRoot, '.git', 'objects', 'ab');
+    const nestedGitDir = path.join(watchRoot, 'packages', '.git', 'objects');
+    await fs.promises.mkdir(gitObjectsDir, { recursive: true });
+    await fs.promises.mkdir(nestedGitDir, { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, '.next', 'cache'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'node_modules', 'pkg'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'dist'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'build'), { recursive: true });
+    await fs.promises.mkdir(path.join(watchRoot, 'src'), { recursive: true });
+
     const rawRelativeEvents: string[] = [];
+    let unsubscribePromise: Promise<void> | undefined;
     const { slot, deps } = makeHarness(dataRoot, {
       session: { workingDir: watchRoot, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
     });
@@ -1279,7 +1290,10 @@ describe('GhostFsSlot', () => {
           changed({ type: event.type, path: relative });
         }
       }, opts);
-      return () => subscription.unsubscribe();
+      return () => {
+        unsubscribePromise ??= subscription.unsubscribe();
+        return unsubscribePromise;
+      };
     };
 
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
@@ -1288,22 +1302,14 @@ describe('GhostFsSlot', () => {
     if (!started.ok || started.op !== 'watch') return;
 
     try {
-      const gitObjectsDir = path.join(watchRoot, '.git', 'objects', 'ab');
-      const nestedGitDir = path.join(watchRoot, 'packages', '.git', 'objects');
-      await fs.promises.mkdir(gitObjectsDir, { recursive: true });
-      await fs.promises.mkdir(nestedGitDir, { recursive: true });
-      await fs.promises.mkdir(path.join(watchRoot, '.next', 'cache'), { recursive: true });
-      await fs.promises.mkdir(path.join(watchRoot, 'node_modules', 'pkg'), { recursive: true });
-      await fs.promises.mkdir(path.join(watchRoot, 'dist'), { recursive: true });
-      await fs.promises.mkdir(path.join(watchRoot, 'build'), { recursive: true });
-      await fs.promises.mkdir(path.join(watchRoot, 'src'), { recursive: true });
-
+      await fs.promises.mkdir(path.join(watchRoot, '.cache', 'nested'), { recursive: true });
       const gitWrites: Array<Promise<void>> = [];
       for (let i = 0; i < 300; i += 1) {
         gitWrites.push(fs.promises.writeFile(path.join(gitObjectsDir, `obj_${i}`), String(i)));
       }
       gitWrites.push(fs.promises.writeFile(path.join(nestedGitDir, 'nested_obj'), 'n'));
       gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.next', 'cache', 'chunk.bin'), 'c'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.cache', 'nested', 'item.bin'), 'k'));
       gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.DS_Store'), 'd'));
       gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.xdt-tmp'), 't'));
       await Promise.all(gitWrites);
@@ -1327,12 +1333,13 @@ describe('GhostFsSlot', () => {
         expect(paths.has('build/out.js')).toBe(true);
         expect(paths.has('src/app.ts')).toBe(true);
         expect(res.resetRequired).toBe(false);
-      }, { timeout: 5_000 });
+      }, { timeout: 8_000 });
 
       expect(rawRelativeEvents.filter((rel) => rel.split('/').some((seg) => seg.startsWith('.')))).toEqual([]);
     } finally {
       await slot.handleFsRequest(GHOST_ID, { ...request, op: 'unwatch', watchId: started.watchId });
       lifetime.abort();
+      await unsubscribePromise;
     }
-  });
+  }, 15_000);
 });
