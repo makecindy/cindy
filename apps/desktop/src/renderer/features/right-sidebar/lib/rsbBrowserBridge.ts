@@ -18,6 +18,7 @@ import {
   ensureHydrated,
   readSessionTabs,
   findSessionIdByTabId,
+  subscribe,
 } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { isPopupSpawnedTab } from './popupTabs';
@@ -357,32 +358,41 @@ async function handleTabOpRequest(
         favicon: null,
         isAudible: false,
       };
-      const newTab = await addTab(req.sessionId, 'web-browser', initialState, { activate: false });
-      const assertPendingTabPresent = () => {
-        if (!getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
-          throw new Error('BROWSER_TAB_OPEN_CANCELLED: new tab closed or moved before opening completed');
+      const initialActiveTabId = getBucket(req.sessionId).activeTabId;
+      let selectionChanged = false;
+      const stopWatchingSelection = subscribe((sessionId) => {
+        if (sessionId === req.sessionId && getBucket(sessionId).activeTabId !== initialActiveTabId) {
+          selectionChanged = true;
         }
-      };
-
+      });
       try {
-        assertPendingTabPresent();
-        await eagerSpawnAndReport(req.sessionId, newTab.id, initialState.url);
-        assertPendingTabPresent();
-        await setActiveTab(req.sessionId, newTab.id);
-        assertPendingTabPresent();
-      } catch (error) {
-        let cleanupError: unknown;
-        try { await storeCloseTab(req.sessionId, newTab.id); }
-        catch (err) { cleanupError = err; }
-        if (getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
-          const cause = error instanceof Error ? error.message : String(error);
-          const detail = cleanupError instanceof Error ? cleanupError.message : 'close was not completed';
-          throw new Error(`${cause}; rollback failed for new tab ${newTab.id}: ${detail}`);
+        const newTab = await addTab(req.sessionId, 'web-browser', initialState, { activate: false });
+        const assertPendingTabPresent = () => {
+          if (!getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
+            throw new Error('BROWSER_TAB_OPEN_CANCELLED: new tab closed or moved before opening completed');
+          }
+        };
+
+        try {
+          assertPendingTabPresent();
+          await eagerSpawnAndReport(req.sessionId, newTab.id, initialState.url);
+          assertPendingTabPresent();
+          if (!selectionChanged) await setActiveTab(req.sessionId, newTab.id);
+          assertPendingTabPresent();
+        } catch (error) {
+          let cleanupError: unknown;
+          try { await storeCloseTab(req.sessionId, newTab.id); }
+          catch (err) { cleanupError = err; }
+          if (getBucket(req.sessionId).tabs.some((tab) => tab.id === newTab.id)) {
+            const cause = error instanceof Error ? error.message : String(error);
+            const detail = cleanupError instanceof Error ? cleanupError.message : 'close was not completed';
+            throw new Error(`${cause}; rollback failed for new tab ${newTab.id}: ${detail}`);
+          }
+          throw error;
         }
-        throw error;
-      }
-      requestRightSidebarVisibility('open', { sessionId: req.sessionId, userInitiated: false });
-      result = { reqId, ok: true, tabId: newTab.id };
+        requestRightSidebarVisibility('open', { sessionId: req.sessionId, userInitiated: false });
+        result = { reqId, ok: true, tabId: newTab.id };
+      } finally { stopWatchingSelection(); }
     } else if (req.op === 'focus') {
       const bucket = getBucket(req.sessionId);
       if (!bucket.tabs.some((t) => t.id === req.tabId)) {

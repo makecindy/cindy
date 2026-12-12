@@ -176,6 +176,50 @@ it.each(['unchanged', 'switched', 'cleanup-failure', 'veto', 'admitted', 'cancel
   } finally { offVisibility(); offVeto(); offCreated(); }
 });
 
+it.each([
+  ['persist', false], ['persist', true], ['guest', false], ['guest', true],
+] as const)('preserves newer selections during %s (switch back: %s)', async (phase, switchBack) => {
+  const api = installFakeIpc();
+  const paused = promiseGate();
+  const started = promiseGate<string>();
+  const tabsIpc = {
+    list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
+    upsert: vi.fn(async (_input: { id: string }) => ({ ok: true })),
+    setActive: vi.fn(async (_input: { id: string | null }) => ({ ok: true })),
+  };
+  (window as unknown as { electronAPI: { localDb?: unknown } }).electronAPI.localDb = { rightSidebarTabs: tabsIpc };
+  await ensureHydrated('selection');
+  const first = await addTab('selection', 'web-browser');
+  const second = await addTab('selection', 'web-browser');
+  if (phase === 'persist') {
+    tabsIpc.upsert.mockImplementationOnce(async ({ id }) => {
+      started.resolve(id);
+      await paused.promise;
+      return { ok: true };
+    });
+  }
+  const offCreated = browserWebviewPool.onEntryCreated((id) => {
+    if (phase === 'persist') browserWebviewPool.peek(id)!.webview.getWebContentsId = () => 42;
+    else started.resolve(id);
+  });
+  const ack = promiseGate<unknown>();
+  api.tabOpResult.mockImplementationOnce(async (result) => { ack.resolve(result); });
+  initRsbBrowserBridge();
+  api.tabOpCb?.({ reqId: 'selection-race', op: 'open', sessionId: 'selection' });
+  const id = await started.promise;
+  await setActiveTab('selection', first.id);
+  if (switchBack) await setActiveTab('selection', second.id);
+  tabsIpc.setActive.mockClear();
+  paused.resolve();
+  if (phase === 'guest') browserWebviewPool.peek(id)!.webview.dispatchEvent(new Event('dom-ready'));
+  try {
+    expect(await ack.promise).toEqual({ reqId: 'selection-race', ok: true, tabId: id });
+    expect(getBucket('selection').activeTabId).toBe(switchBack ? second.id : first.id);
+    expect(tabsIpc.setActive).not.toHaveBeenCalled();
+    expect(browserWebviewPool.peek(id)).not.toBeNull();
+  } finally { offCreated(); }
+});
+
 beforeEach(() => {
   _resetRsbBrowserBridgeForTests();
   _resetPopupTabsForTests();
