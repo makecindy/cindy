@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   generation: 0, projection: 0,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => '/unit-only-vault' }));
 vi.mock('node:fs', () => ({ default: {
   existsSync: (file: string) => state.files.has(file), statSync: (file: string) => {
     if (!state.files.has(file)) throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
@@ -98,7 +99,14 @@ function unitIdentityCard() {
   return { card: ['e30', Buffer.from(JSON.stringify({ iat, exp })).toString('base64url'), UNIT_CARD_SIGNATURE].join('.'),
     expiresAt: new Date(exp * 1000).toISOString() };
 }
+import { sharingVaultFiles } from '../agentNetSharingVaultCore.js';
 beforeEach(() => {
+  vi.spyOn(sharingVaultFiles, 'read').mockImplementation((_root, file) => state.files.get(file) ?? null);
+  vi.spyOn(sharingVaultFiles, 'publish').mockImplementation((_root, file, cipher, check) => {
+    check();
+    state.files.set(file, cipher);
+    state.writes.push(file);
+  });
   state.generation++;
   state.projection = 0;
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];

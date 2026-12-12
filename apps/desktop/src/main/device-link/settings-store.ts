@@ -321,6 +321,7 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   peer?: string,
+  publish?: (file: string, serialized: string) => void,
 ): () => DeviceLinkSettings[K] {
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
@@ -328,9 +329,13 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   const next = { ...current, [key]: nextValue };
   if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
   return () => {
-    const tmp = `${file}.${process.pid}.locked.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-    fs.renameSync(tmp, file);
+    const serialized = JSON.stringify(next, null, 2);
+    if (publish) publish(file, serialized);
+    else {
+      const tmp = `${file}.${process.pid}.locked.tmp`;
+      fs.writeFileSync(tmp, serialized, 'utf-8');
+      fs.renameSync(tmp, file);
+    }
     cached = null;
     cachedIdentity = null;
     if (next.memberEpochs) publishedFloor = { file, epochs: next.memberEpochs };
@@ -342,6 +347,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   peer?: string,
+  publish?: (file: string, serialized: string) => void,
 ): Promise<DeviceLinkSettings[K]> {
   const policy = captureMemberPolicy(key, readDeviceLinkSettings);
   const owner = policy && getCurrentDbClientSnapshot();
@@ -356,7 +362,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     let written: DeviceLinkSettings[K];
     try {
       if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
-      written = prepareSettingsWrite(file, key, updater, peer)();
+      written = prepareSettingsWrite(file, key, updater, peer, publish)();
       if (policy) publishedEpochs = publishedFloor!.epochs;
     } finally {
       unlock();
