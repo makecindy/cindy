@@ -223,7 +223,10 @@ function scheduleForCase(id: string, status: 'active' | 'paused') {
   };
 }
 
-function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
+function renderCase(
+  caseId: string,
+  { variant, ...overrides }: Record<string, unknown> & { variant?: 'list' | 'text' | 'card' } = {},
+) {
   const visualCase = sessionCardVisualCases.find((item) => item.id === caseId);
   if (!visualCase) throw new Error(`Missing visual case: ${caseId}`);
   if (visualCase.boundSchedule) {
@@ -232,26 +235,27 @@ function renderCase(caseId: string, overrides: Record<string, unknown> = {}) {
     ]);
   }
 
-  return render(
-    createElement(
-      'div',
-      { 'data-testid': 'visual-case', style: { width: 118 } },
-      createElement(SessionCard, {
-        session: visualCase.session,
-        isActive: visualCase.isActive ?? false,
-        isRunning: visualCase.isRunning ?? false,
-        isAttached: visualCase.isAttached ?? false,
-        hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
-        isSelected: visualCase.isSelected ?? false,
-        onClick: vi.fn(),
-        onAction: vi.fn(),
-        onRename: vi.fn(),
-        onTogglePin: vi.fn(),
-        projectOptions: [],
-        ...overrides,
-      }),
-    ),
-  );
+  const props = {
+    session: visualCase.session,
+    isActive: visualCase.isActive ?? false,
+    isRunning: visualCase.isRunning ?? false,
+    isAttached: visualCase.isAttached ?? false,
+    hasAttentionNotification: visualCase.hasAttentionNotification ?? false,
+    isSelected: visualCase.isSelected ?? false,
+    onClick: vi.fn(),
+    onAction: vi.fn(),
+    onRename: vi.fn(),
+    onTogglePin: vi.fn(),
+    projectOptions: [],
+    ...overrides,
+  };
+  return render(createElement(
+    'div',
+    { 'data-testid': 'visual-case', style: { width: 118 } },
+    variant === 'text'
+      ? createElement(SessionItem, props)
+      : createElement(SessionCard, { ...props, variant }),
+  ));
 }
 
 function withTaskInfoFields(fields: readonly TaskInfoField[], fn: () => void): void {
@@ -498,6 +502,33 @@ describe('SessionCard visual cases', () => {
     expect(onAction).not.toHaveBeenCalled();
     expect(onRename).not.toHaveBeenCalled();
     expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'text', 'card'] as const)('keeps the %s row tooltip out of the open task menu', async (variant) => {
+    vi.useFakeTimers();
+    try {
+      const view = renderCase('short-idle-cc', { variant });
+      const row = sessionRowEl();
+      fireEvent.pointerOver(row);
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('tooltip')).toBeTruthy();
+
+      await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      expect(sessionRowEl()).toBe(row);
+
+      view.unmount();
+      renderCase('short-idle-cc', { variant });
+      const nextRow = sessionRowEl();
+      fireEvent.pointerOver(nextRow);
+      fireEvent.contextMenu(nextRow, { button: 2 });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByRole('menu')).toBeTruthy();
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses ordinary running and awaiting preview text in shared navigation rows', () => {
@@ -1264,7 +1295,7 @@ describe('SessionCard visual cases', () => {
     try {
       localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
       act(() => window.dispatchEvent(new StorageEvent('storage', { key: TASK_INFO_KEY })));
-      for (const variant of ['card', 'list']) {
+      for (const variant of ['card', 'list'] as const) {
         for (const isRunning of [true, false]) {
           const view = renderCase('running-loading', { variant, isRunning });
           expect(view.container.querySelectorAll('[data-sidebar-right-status="running"]'))

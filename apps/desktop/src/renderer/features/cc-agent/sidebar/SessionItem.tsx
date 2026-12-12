@@ -1246,6 +1246,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => rowRef.current?.focus()}
+            restoreFocusOnEscape
             onRename={handleRenameSelect} onPin={handlePinSelect}
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}
@@ -1289,6 +1290,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       }
       meta={tooltipMeta}
       controlledOpen={rowTooltipOpen}
+      suppressContent={menuPos !== null}
       onOpenChange={setRowTooltipOpen}
     >
       {row}

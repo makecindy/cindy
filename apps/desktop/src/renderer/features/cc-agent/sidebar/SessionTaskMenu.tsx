@@ -62,6 +62,7 @@ interface Props {
   allowArchiveWhenWriteBlocked?: boolean;
   sideOffset?: number;
   returnFocus: () => void;
+  restoreFocusOnEscape?: boolean;
   onRename: () => void;
   onPin: () => void;
   onArchive: () => void;
@@ -110,6 +111,7 @@ function ActiveSessionTaskMenu({
   allowArchiveWhenWriteBlocked = false,
   sideOffset = 4,
   returnFocus,
+  restoreFocusOnEscape = false,
   onRename,
   onPin,
   onArchive,
@@ -336,6 +338,12 @@ function ActiveSessionTaskMenu({
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
+        onEscapeKeyDown={(event) => {
+          if (!restoreFocusOnEscape || event.defaultPrevented) return;
+          requestAnimationFrame(() => {
+            if (document.activeElement === document.body) returnFocus();
+          });
+        }}
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
           if (dialog || suppressCloseAutoFocusRef.current) {
