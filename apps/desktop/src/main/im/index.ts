@@ -1,4 +1,5 @@
 import type { DesktopCcPrefs } from '../../shared/imTaskDefaultsCore.js';
+import { ghostInstallApprovalToken } from '../../shared/ghost.js';
 import { wireIMessageOrchestrator } from './imessage/adapter';
 import { configureCloudWechatManagement } from '../host-settings/managementBots.js';
 
@@ -238,6 +239,7 @@ export function startImOrchestrators(): void {
       if (!installed) return undefined;
       return {
         name: installed.manifest.imEntranceMetadata?.name ?? installed.manifest.name,
+        approval: ghostInstallApprovalToken(installed.approval),
         enabled: installed.manifest.imEntrance === true && hasPluginTargetApproval(installed)
           && isGhostAvailableForActiveSession(id),
       };

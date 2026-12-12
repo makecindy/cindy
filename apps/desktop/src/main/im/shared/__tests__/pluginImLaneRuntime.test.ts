@@ -10,6 +10,8 @@ const m = vi.hoisted(() => ({
   dir: '',
   owner: 'owner-test',
   enabled: true,
+  approval: 'original',
+  readBotStatus: vi.fn(async () => [{ status: 'active' }]),
   lanes: new Map<string, string>(),
   changed: vi.fn(),
   bindingsChanged: vi.fn(),
@@ -38,7 +40,7 @@ vi.mock('../../../maker-host/logger-adapter.js', () => ({
 vi.mock('../../../localDb/client/current.js', () => ({
   getDbClient: () => ({ drizzle: {
     select: (fields: { name?: unknown }) => ({ from: () => ({ where: () => 'name' in fields
-      ? Promise.resolve([{ id: 'companion', name: 'Companion' }]) : { limit: async () => [{ status: 'active' }] } }) }),
+      ? Promise.resolve([{ id: 'companion', name: 'Companion' }]) : { limit: m.readBotStatus } }) }),
   } }),
 }));
 vi.mock('../../../localDb/schema.js', () => ({ botProfiles: { id: 'id', status: 'status' } }));
@@ -69,6 +71,7 @@ import {
   pluginImPairingCandidateViews, readPluginImLaneModelOverride, setPluginImPairingCandidates, unbindPluginImConnectionsForBot,
   reportPluginImStatus, resetPluginImLane, setPluginImLaneModel, unbindPluginImConnection,
 } from '../pluginImLaneRuntime.js';
+import { relocatePluginImBindings } from '../pluginImConnectionStoreCore.js';
 
 const botId = 'companion';
 const pluginId = 'relay';
@@ -80,11 +83,12 @@ beforeEach(() => {
   m.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-im-connections-'));
   m.owner = 'owner-test';
   m.enabled = true;
+  m.approval = 'original';
   m.lanes.clear();
   m.newActivity = false;
   vi.clearAllMocks();
   configurePluginImLanes({
-    readPlugin: (id) => [pluginId, 'second'].includes(id) ? { name: 'Test Network', enabled: m.enabled } : undefined,
+    readPlugin: (id) => [pluginId, 'second'].includes(id) ? { name: 'Test Network', enabled: m.enabled, approval: m.approval } : undefined,
     send: m.bindingsChanged,
     changed: m.changed,
   });
@@ -96,6 +100,43 @@ afterEach(() => {
 });
 
 describe('bound IM plugin lanes', () => {
+  it('needs a fresh binding after source replacement and isolates the previous channel', async () => {
+    const privateBinding = { ...binding, ownerSenderId: 'fixture-sender', ownerRouteKey: 'fixture-dm' };
+    const request = { ...group, routeKey: privateBinding.ownerRouteKey, chatType: 'direct', senderId: privateBinding.ownerSenderId } as const;
+    await bindPluginImConnection(privateBinding);
+    const original = await ensurePluginImLane(pluginId, request);
+    const captured = await findPluginImLane(pluginId, request);
+    const archiveId = 'arch_' + 'a'.repeat(32);
+    await relocatePluginImBindings(pluginId, archiveId, false, () => {});
+    m.approval = 'replacement';
+
+    await expect(listActivePluginImBindings(pluginId)).resolves.toEqual([]);
+    await expect(listPluginImLanes(pluginId, { kind: 'listLanes', botId }))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(findPluginImLane(pluginId, request)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(captured.assertCurrent).toThrow('IM_BINDING_REQUIRED');
+
+    await bindPluginImConnection(privateBinding);
+    const replacement = await ensurePluginImLane(pluginId, request);
+    expect(replacement.sessionId).not.toBe(original.sessionId);
+    expect(assertPluginImBinding(pluginId, botId).id).not.toBe(captured.binding.id);
+    expect(captured.assertCurrent).toThrow('IM_BINDING_REQUIRED');
+    await expect(relocatePluginImBindings(pluginId, archiveId, true, () => {}))
+      .rejects.toThrow('IM_BINDING_ARCHIVE_CONFLICT');
+    expect(await findPluginImLane(pluginId, request)).toMatchObject({ sessionId: replacement.sessionId });
+  });
+
+  it('rejects a binding confirmation that outlives the approved installation', async () => {
+    const { promise, resolve } = Promise.withResolvers<Array<{ status: string }>>();
+    m.readBotStatus.mockReturnValueOnce(promise);
+    const pending = bindPluginImConnection(binding);
+    m.approval = 'replacement';
+    resolve([{ status: 'active' }]);
+    await expect(pending).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(listActivePluginImBindings(pluginId)).resolves.toEqual([]);
+    expect(m.bindingsChanged).not.toHaveBeenCalled();
+  });
+
   it('restores the companion route under the send lock before clearing the lane override', async () => {
     await bindPluginImConnection(binding);
     const lane = await ensurePluginImLane(pluginId, { ...group, routeOverride: { route: model } }, m.model);

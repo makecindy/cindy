@@ -40,6 +40,7 @@ export type RestorePluginImLaneModel = (
 interface PluginDescriptor {
   name: string;
   enabled: boolean;
+  approval: string;
 }
 
 interface PluginImPorts {
@@ -131,20 +132,23 @@ export async function bindPluginImConnection(payload: unknown): Promise<void> {
     throwIpcError('INVALID_PARAMS', 'INVALID_IM_BINDING');
   }
   const assertOwner = pluginImOwnerGuard();
+  const plugin = ports?.readPlugin(pluginId);
+  if (!plugin?.enabled) throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
   const assertCurrent = () => {
     assertOwner();
-    if (!ports?.readPlugin(pluginId)?.enabled) throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
+    const current = ports?.readPlugin(pluginId);
+    if (!current?.enabled || current.approval !== plugin.approval) {
+      throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
+    }
   };
   assertCurrent();
   await requireActiveBot(botId);
-  const plugin = ports?.readPlugin(pluginId);
-  if (!plugin?.enabled) throwIpcError('PERMISSION_DENIED', 'IM_PLUGIN_UNAVAILABLE');
   const input: BotImPluginBindInput = {
     channel: 'plugin', botId, pluginId, connectionId, allowGroupPluginTools,
     ...(isPluginImExternalId(ownerSenderId) && isPluginImExternalId(ownerRouteKey) ? { ownerSenderId, ownerRouteKey } : {}),
   };
   await connectPluginImBinding(input, plugin.name, assertCurrent);
-  assertOwner();
+  assertCurrent();
   ports?.send(pluginId, { type: PLUGIN_IM_BINDINGS_CHANGED });
   ports?.changed();
 }

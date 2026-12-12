@@ -30,41 +30,54 @@ export interface PluginImStoredLane extends PluginImLaneView {
   archived?: { messageId: string | null };
 }
 
+interface PluginImConnectionDocument {
+  bindings: PluginImBinding[];
+  sourceArchives: Record<string, PluginImBinding[]>;
+}
+
 const MAX_BYTES = 1024 * 1024;
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{12}$/.test(value);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
-function normalizeDocument(value: unknown): { bindings: PluginImBinding[] } {
-  if (!isRecord(value) || !Array.isArray(value.bindings)) return { bindings: [] };
+function normalizeBindings(value: unknown): PluginImBinding[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown): PluginImBinding[] => {
+    if (!isRecord(entry) || !isId(entry.id) || !isId(entry.generation)
+      || !isPluginImExternalId(entry.botId) || !isPluginImExternalId(entry.pluginId)
+      || typeof entry.name !== 'string' || typeof entry.active !== 'boolean') return [];
+    const status = isRecord(entry.status)
+      ? BOT_IM_PLUGIN_STATUSES.find((kind) => kind === (entry.status as Record<string, unknown>).kind)
+      : undefined;
+    const owner = isPluginImExternalId(entry.ownerSenderId) && isPluginImExternalId(entry.ownerRouteKey)
+      ? { ownerSenderId: entry.ownerSenderId, ownerRouteKey: entry.ownerRouteKey } : {};
+    const lanes = Array.isArray(entry.lanes) ? entry.lanes.filter((lane: unknown): lane is PluginImStoredLane =>
+      isRecord(lane) && lane.botId === entry.botId && isPluginImExternalId(lane.routeKey)
+      && isPluginImExternalId(lane.sessionId) && typeof lane.title === 'string'
+      && (lane.target === 'channel' || lane.target === 'canonical')
+      && (lane.chatType === 'direct' || lane.chatType === 'group')
+      && typeof lane.isOwnerLane === 'boolean' && Number.isSafeInteger(lane.revision)) : [];
+    const detail = isRecord(entry.status) && typeof entry.status.detail === 'string' ? entry.status.detail : undefined;
+    return [{
+      id: entry.id, botId: entry.botId, pluginId: entry.pluginId, generation: entry.generation,
+      active: entry.active, name: entry.name, ...owner, lanes, allowGroupPluginTools: entry.allowGroupPluginTools === true,
+      status: { kind: status ?? 'idle', ...(detail ? { detail } : {}) },
+    }];
+  });
+}
+
+function normalizeDocument(value: unknown): PluginImConnectionDocument {
+  const document = isRecord(value) ? value : {};
+  const archives = isRecord(document.sourceArchives) ? Object.entries(document.sourceArchives) : [];
   return {
-    bindings: value.bindings.flatMap((entry: unknown): PluginImBinding[] => {
-      if (!isRecord(entry) || !isId(entry.id) || !isId(entry.generation)
-        || !isPluginImExternalId(entry.botId) || !isPluginImExternalId(entry.pluginId)
-        || typeof entry.name !== 'string' || typeof entry.active !== 'boolean') return [];
-      const status = isRecord(entry.status)
-        ? BOT_IM_PLUGIN_STATUSES.find((kind) => kind === (entry.status as Record<string, unknown>).kind)
-        : undefined;
-      const owner = isPluginImExternalId(entry.ownerSenderId) && isPluginImExternalId(entry.ownerRouteKey)
-        ? { ownerSenderId: entry.ownerSenderId, ownerRouteKey: entry.ownerRouteKey } : {};
-      const lanes = Array.isArray(entry.lanes) ? entry.lanes.filter((lane: unknown): lane is PluginImStoredLane =>
-        isRecord(lane) && lane.botId === entry.botId && isPluginImExternalId(lane.routeKey)
-        && isPluginImExternalId(lane.sessionId) && typeof lane.title === 'string'
-        && (lane.target === 'channel' || lane.target === 'canonical')
-        && (lane.chatType === 'direct' || lane.chatType === 'group')
-        && typeof lane.isOwnerLane === 'boolean' && Number.isSafeInteger(lane.revision)) : [];
-      const detail = isRecord(entry.status) && typeof entry.status.detail === 'string' ? entry.status.detail : undefined;
-      return [{
-        id: entry.id, botId: entry.botId, pluginId: entry.pluginId, generation: entry.generation,
-        active: entry.active, name: entry.name, ...owner, lanes, allowGroupPluginTools: entry.allowGroupPluginTools === true,
-        status: { kind: status ?? 'idle', ...(detail ? { detail } : {}) },
-      }];
-    }),
+    bindings: normalizeBindings(document.bindings),
+    sourceArchives: Object.fromEntries(archives.filter(([id]) => isPluginImExternalId(id))
+      .map(([id, bindings]) => [id, normalizeBindings(bindings)])),
   };
 }
 
 const file = createOverrideSettingsFile({
   filePath: () => ownerScopedUserDataPath('plugin-im-connections.json'),
-  defaults: () => ({ bindings: [] as PluginImBinding[] }),
+  defaults: (): PluginImConnectionDocument => ({ bindings: [], sourceArchives: {} }),
   normalize: normalizeDocument,
   log: desktopMakerLogger.child('plugin-im-connections'),
   label: 'plugin-im-connections',
@@ -105,9 +118,40 @@ async function updateBindings<T>(update: (entries: PluginImBinding[]) => T, asse
       throwIpcError('PRECONDITION_FAILED', 'IM_BINDINGS_CAPACITY_REACHED');
     }
     return { set: { bindings } };
-  }, { assertCurrent });
+  }, { assertCurrent, compactIfOversized: true });
   assertCurrent();
   return result;
+}
+
+export async function relocatePluginImBindings(
+  pluginId: string, archiveId: string, restore: boolean, check: () => void,
+): Promise<void> {
+  const assertOwner = pluginImOwnerGuard();
+  const assertCurrent = () => {
+    assertOwner();
+    check();
+  };
+  await file.commitAtomic(({ value: { bindings, sourceArchives } }) => {
+    const archived = Object.hasOwn(sourceArchives, archiveId) ? sourceArchives[archiveId] : undefined;
+    const live = bindings.filter(entry => entry.pluginId === pluginId);
+    if (restore) {
+      if (!archived) return {};
+      if (live.length || archived.some(entry => entry.pluginId !== pluginId)) {
+        throwIpcError('PRECONDITION_FAILED', 'IM_BINDING_ARCHIVE_CONFLICT');
+      }
+      const nextArchives = { ...sourceArchives };
+      delete nextArchives[archiveId];
+      return { set: { bindings: [...bindings, ...archived.map(entry => ({
+        ...entry, generation: randomBytes(6).toString('hex'),
+      }))], sourceArchives: nextArchives } };
+    }
+    if (!live.length) return {};
+    if (archived) throwIpcError('PRECONDITION_FAILED', 'IM_BINDING_ARCHIVE_CONFLICT');
+    return { set: {
+      bindings: bindings.filter(entry => entry.pluginId !== pluginId),
+      sourceArchives: { ...sourceArchives, [archiveId]: live },
+    } };
+  }, { assertCurrent, compactIfOversized: true });
 }
 
 export function connectPluginImBinding(input: BotImPluginBindInput, name: string, assertCurrent?: () => void): Promise<PluginImBinding> {
