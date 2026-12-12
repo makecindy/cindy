@@ -15,7 +15,7 @@ import type { DbClient } from '../client/DbClient';
 import * as currentDb from '../client/current.js';
 import { reconcileUpdatedMessagePrRefs } from '../messagePrRefs';
 import { tx } from '../worker/opHandlers/tx';
-import { ghostCards, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
+import { ghostCards, mcpAppViewStates, messages, migrationMeta, orcaTeams, orcaWorkers, sessionPrRefs, sessions, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests } from '../schema';
 import { createShareDraftAuthority } from '../../session-share/shareDraftAuthorityCore';
 import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../client/DbTransport';
 import { commitShareImport, createShareImportExecutors, inspectShareFile } from '../../session-share/sessionShareImport';
@@ -28,7 +28,7 @@ import {
 const h = vi.hoisted(() => ({
   client: null as unknown,
   afterCommit: null as (() => void) | null,
-  changed: vi.fn(), close: vi.fn(async (_id: string) => {}), recycle: vi.fn(async () => {}),
+  changed: vi.fn(), close: vi.fn(async (_id: string) => {}), closeSharedTask: vi.fn(async () => {}), recycle: vi.fn(async () => {}),
 }));
 vi.mock('../client/current', () => ({
   getDbClient: () => h.client,
@@ -38,7 +38,7 @@ vi.mock('../client/current', () => ({
 }));
 vi.mock('../../maker-ipc/register.js', () => ({ getHandoffProvisioningService: () => undefined }));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => ({ closeSession: h.close }) }));
-vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask: async () => {} }));
+vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask: h.closeSharedTask }));
 vi.mock('../../cindy-make/manager.js', () => ({ cindyMakeManager: { settleTasksForSession: async () => {} } }));
 vi.mock('../../worktree/sessionRemovalRecycle.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../worktree/sessionRemovalRecycle.js')>(),
@@ -60,7 +60,7 @@ vi.mock('../dialogueWorkspace.js', () => ({ ensureDialogueWorkspaceDir: vi.fn() 
 const root = mkdtempSync(path.join(os.tmpdir(), 'share-pr-refs-'));
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, orcaTeams, orcaWorkers, ghostCards, mcpAppViewStates, projectAliases, botSessionLinks, botProfiles, sessionTaskTags, taskTags, sharedTaskEvents, pluginTaskRequests] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
 }
@@ -73,6 +73,10 @@ const client = {
   drizzle: db,
   query: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(...params),
   queryOne: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).get(...params),
+  exec: async (sql: string, params: unknown[] = [], preSend?: () => void) => {
+    preSend?.();
+    return sqlite.prepare(sql).run(...params);
+  },
   tx: async (name: string, args: unknown) => {
     const result = tx(sqlite, { name, args });
     h.afterCommit?.();
@@ -105,7 +109,7 @@ const visibleAndHiddenRows = (base: number) => [
   } }) }),
 ];
 
-async function bundle(brokenWorker = false) {
+async function bundle(brokenWorker = false, activeSdkSessionId: string | null = null) {
   const zip = new JSZip();
   const leadRows = visibleAndHiddenRows(100);
   const workerRows = visibleAndHiddenRows(200);
@@ -117,7 +121,9 @@ async function bundle(brokenWorker = false) {
   zip.file('manifest.json', JSON.stringify({
     formatVersion: 2, minReaderVersion: 2, appVersion: '9.9.9', platform: 'darwin',
     exportedAt: '2026-11-03T00:00:00.000Z', agentKind: 'cc', title: 'PR import fixture',
-    workspaceKind: 'project', originalWorkingDir: null, sdkSessionIds: [], activeSdkSessionId: null,
+    workspaceKind: 'project', originalWorkingDir: null,
+    sdkSessionIds: activeSdkSessionId ? [activeSdkSessionId] : [],
+    activeSdkSessionId,
     exportFidelity: 'db-only', counts: { messages: leadRows.length, media: 0 }, entries: [], transcripts: [],
     orca: { teamStatus: 'active', workers: [{ index: 0, agentKind: 'cc', title: 'Worker', role: 'developer',
       label: 'fixture', status: 'done', focused: false, sdkSessionIds: [], activeSdkSessionId: null,
@@ -139,6 +145,7 @@ beforeEach(() => {
   h.client = client;
   h.afterCommit = null;
   h.changed.mockReset();
+  h.closeSharedTask.mockReset();
   setPrRefsChangedListener(h.changed);
 });
 afterAll(() => { sqlite.close(); rmSync(root, { recursive: true, force: true }); });
@@ -158,12 +165,43 @@ describe('share import PR associations', () => {
   });
 
   it('reconciles an acknowledged-by-SQLite import with its original document and never imports twice', async ({ onTestFinished }) => {
-    const { draftId } = await bundle();
+    db.insert(sessions).values({
+      id: 'replaced-session', title: 'Previous', workingDir: root, workspaceKind: 'project',
+      status: 'active', sdkSessionId: 'sdk-conflict-1', agentKind: 'cc', createdAt: 1, updatedAt: 1,
+    }).run();
+    const { draftId } = await bundle(false, 'sdk-conflict-1');
+    const finalizedReplaced: Array<Array<{ id: string; status: 'active' | 'archived' }>> = [];
+    let failFinalizeOnce = true;
+    const finalizeHost = vi.fn(async (replaced: Array<{ id: string; status: 'active' | 'archived' }>, check: () => void) => {
+      check();
+      finalizedReplaced.push(replaced);
+      if (failFinalizeOnce) {
+        failFinalizeOnce = false;
+        throw new Error('transient host cleanup failure');
+      }
+    });
     const submit = vi.fn<Parameters<typeof createShareImportExecutors>[1]>((options, guard, onSubmitting) =>
-      commitShareImport({ ...options, projectsRootOverride: path.join(root, 'claude'),
-        sharedMediaRootOverride: path.join(root, 'media') }, { ...scope, assertStillValid: guard, onSubmitting }));
+      commitShareImport(
+        {
+          ...options,
+          projectsRootOverride: path.join(root, 'claude'),
+          sharedMediaRootOverride: path.join(root, 'media'),
+        },
+        {
+          ...scope,
+          assertStillValid: guard,
+          onSubmitting: (submission) => {
+            onSubmitting(submission, (check) => finalizeHost(submission.receipt.replacedSessions, check));
+          },
+        },
+      ));
     const authority = createShareDraftAuthority(createShareImportExecutors(client, submit), () => Date.now());
-    const issuer = { document: {}, origin: 'document' as const, read: assertStillValid, write: assertStillValid };
+    let writeAllowed = true;
+    const assertWriteAllowed = () => {
+      assertStillValid();
+      if (!writeAllowed) throw Object.assign(new Error('write held'), { code: 'PERMISSION_DENIED' });
+    };
+    const issuer = { document: {}, origin: 'document' as const, read: assertStillValid, write: assertWriteAllowed };
     authority.bindInspected(draftId, issuer);
     const clock = vi.spyOn(Date, 'now');
     onTestFinished(() => clock.mockRestore());
@@ -172,15 +210,35 @@ describe('share import PR associations', () => {
       clock.mockReturnValue(afterTimeout);
       throw Object.assign(new Error('lost reply'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
     };
-    const choices = { workingDir: root };
+    const choices = { workingDir: root, overwrite: true };
     await expect(authority.commit(issuer, draftId, choices)).rejects.toMatchObject({ code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    expect(db.select().from(sessionPrRefs).all()).toHaveLength(0);
     clock.mockReturnValue(afterTimeout + 10 * 60_000 - 1);
     await expect(authority.commit({ ...issuer, document: {} }, draftId, choices)).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    await expect(authority.commit(issuer, draftId, { workingDir: null })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(authority.commit(issuer, draftId, { workingDir: null, overwrite: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    writeAllowed = false;
+    await expect(authority.commit(issuer, draftId, choices)).rejects.toThrow('write held');
+    expect(h.closeSharedTask).not.toHaveBeenCalled();
+    expect(db.select().from(sessionPrRefs).all()).toHaveLength(0);
+    expect(finalizeHost).not.toHaveBeenCalled();
+    await expect(commit(draftId)).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
+    expect(submit).toHaveBeenCalledTimes(1);
+    writeAllowed = true;
+    await expect(authority.commit(issuer, draftId, choices)).rejects.toThrow('transient host cleanup failure');
+    expect(h.closeSharedTask).toHaveBeenCalledWith('replaced-session', client);
+    expect(db.select().from(sessionPrRefs).all()).toHaveLength(6);
+    expect(finalizedReplaced).toEqual([[{ id: 'replaced-session', status: 'active' }]]);
+    await expect(commit(draftId)).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
+    expect(submit).toHaveBeenCalledTimes(1);
     const receipt = await authority.commit(issuer, draftId, choices);
     expect(receipt.orcaWorkers).toBe(1);
-    expect(db.select().from(sessions).all().map(row => row.id)).toContain(receipt.sessionId);
-    expect(db.select().from(sessions).all()).toHaveLength(2);
+    expect('replacedSessions' in receipt).toBe(false);
+    expect(finalizeHost).toHaveBeenCalledTimes(2);
+    expect(db.select().from(sessionPrRefs).all()).toHaveLength(6);
+    const activeSessions = db.select().from(sessions).all().filter((row) => row.status !== 'deleted');
+    expect(activeSessions.map((row) => row.id)).toContain(receipt.sessionId);
+    expect(activeSessions).toHaveLength(2);
+    await expect(commit(draftId)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(authority.commit(issuer, draftId, choices)).resolves.toEqual(receipt);
     expect(submit).toHaveBeenCalledTimes(1);
   });
