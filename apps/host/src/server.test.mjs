@@ -1,6 +1,7 @@
 import { releaseFailure } from './agent/profile-hold.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -342,6 +343,53 @@ test('shutdown reaches owner disposal while an admitted request is still pending
   t.mock.timers.reset();
   pending.reject(new Error('late failure'));
   assert.equal((await response).status, 500);
+});
+
+test('shutdown cancels a sign-in admitted after an earlier sign-out before waiting for the request drain', { timeout: 5000 }, async (t) => {
+  const pending = [];
+  let admitted;
+  let cancelled = 0;
+  const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }),
+    agentAuthInvoke: () => { admitted(); return new Promise(resolve => { pending.push(resolve); }); },
+    cancelPendingAuth: async () => { cancelled++; for (const complete of pending.splice(0)) complete({ authenticated: false, errorReason: 'login_cancelled' }); },
+    logout: () => ({ signedOut: true }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { for (const complete of pending.splice(0)) complete({}); server.closeAllConnections(); server.close(); });
+  const { port } = server.address();
+  const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+  const post = (path, body) => new Promise((resolve, reject) => {
+    const req = httpRequest(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers }, response => {
+      response.setEncoding('utf8');
+      let text = '';
+      response.on('data', chunk => { text += chunk; });
+      response.on('end', () => resolve(JSON.parse(text)));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+  const login = () => {
+    const started = new Promise(resolve => { admitted = resolve; });
+    const response = post('/api/agents/login', JSON.stringify({ agentKind: 'claude' }));
+    return { started, response };
+  };
+  const first = login();
+  await first.started;
+  await post('/logout');
+  assert.equal((await first.response).authenticated, false);
+  assert.equal(cancelled, 1);
+
+  const second = login();
+  await second.started;
+  await post('/logout');
+  assert.equal((await second.response).authenticated, false);
+  assert.equal(cancelled, 2);
+
+  const third = login();
+  await third.started;
+  await server.stopAccepting();
+  assert.equal((await third.response).authenticated, false);
+  assert.equal(cancelled, 3);
 });
 
 test('logout requires the bearer and reports server revocation', async (t) => {
@@ -866,4 +914,24 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   const replay = await open('protocol=2&since=0&runtime=' + start.runtime, nativeHeaders);
   assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
   await replay.cancel();
+});
+
+test('an event stream whose reader stopped draining is closed instead of buffered without bound', async (t) => {
+  const events = createEventHub();
+  const server = createHostServer({ token: TOKEN, events, probe: () => ({}) });
+  const request = Object.assign(new EventEmitter(), { method: 'GET', url: '/events',
+    headers: { host: '127.0.0.1', authorization: `Bearer ${TOKEN}` }, socket: { setNoDelay() {} } });
+  t.after(() => request.emit('close'));
+  const written = [];
+  const response = Object.assign(new EventEmitter(), { writableEnded: false, writableLength: 0,
+    setHeader() {}, writeHead() {}, end() { this.writableEnded = true; },
+    write(chunk) { written.push(String(chunk)); this.writableLength += Buffer.byteLength(chunk); return false; } });
+  server.emit('request', request, response);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(written[0], ': connected\n\n');
+  const fill = 'x'.repeat(600 * 1024);
+  for (let index = 0; index < 2; index++) events.publish({ type: 'done', sessionId: 'stalled-task', fill });
+  events.publish({ type: 'done', sessionId: 'stalled-task', marker: 'written-after-the-limit' });
+  assert.equal(response.writableEnded, true);
+  assert.equal(written.some(chunk => chunk.includes('written-after-the-limit')), false);
 });

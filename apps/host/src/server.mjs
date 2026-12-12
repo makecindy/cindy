@@ -117,7 +117,7 @@ export function createHostServer(input) {
     logoutFlight = Promise.all([revoked, closed])
       .then(() => signOutStep('cancel pending sign-in', () => cancelPendingAuth()))
       .then(() => Promise.all([...ownerRequests])).then(() => deps.logout())
-      .finally(() => { releaseStop(); logoutFlight = undefined; });
+      .finally(() => { releaseStop(); logoutFlight = undefined; authDrain = undefined; });
     return logoutFlight;
   };
   const server = createServer(async (request, response) => {
@@ -594,7 +594,7 @@ export function createHostServer(input) {
           }) : undefined;
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
-          if (!isWebAuthorized(request, deps)) { response.end(); return; }
+          if (!isWebAuthorized(request, deps) || response.writableLength > HOST_PROMPT_BUFFER_BYTES) { response.end(); return; }
           writeEvent(event, true);
           response.flush?.();
         });
