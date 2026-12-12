@@ -981,6 +981,7 @@ interface AcquireOptions {
   routedAccountId?: string;
   exclude?: ReadonlySet<string>;
   dryRun?: boolean;
+  onDryRunSelected?: (accountId: string) => void;
 }
 
 interface SelectionMember extends SchedulableMember {
@@ -1191,7 +1192,10 @@ export async function acquirePluginEngineAccount(
     await Promise.race(pending);
     selection = select();
   }
-  if (options.dryRun) return null;
+  if (options.dryRun) {
+    options.onDryRunSelected?.(selection.selected);
+    return null;
+  }
   const { selected, pinned, reserved, pendingKey } = selection;
   const token = randomUUID();
   const key = accountKey(engineKey, selected);
@@ -1590,6 +1594,34 @@ export async function readPluginEngineTaskUsage(
   if (!binding) return options.fallbackToOriginal ? readPluginHarnessUsage(ref.engineKey) : null;
   const state = currentRuntime();
   const usage = await readUsage(state, ref, binding.accountId);
+  assertOwner(state);
+  return usage;
+}
+
+export async function readPluginEngineSeparateProviderUsage(
+  key: string,
+): Promise<GhostHarnessUsage | null> {
+  const ref = resolvePluginEngineProvider(pluginEngineProviderId(key));
+  if (!ref || ref.suffix === null) return null;
+  const engine = liveEngine(ref.engineKey);
+  if (!engine || engine.availability.state === 'unavailable' || !engine.reportsUsage || !engine.accounts?.methods.length) return null;
+  const state = currentRuntime();
+  let selectedId: string | undefined;
+  try {
+    await acquirePluginEngineAccount(ref.providerId, undefined, [], {
+      dryRun: true,
+      onDryRunSelected: (accountId) => { selectedId = accountId; },
+    });
+  } catch {
+    assertOwner(state);
+    const latestPool = readPluginEnginePool(ref.engineKey);
+    selectedId = latestPool
+      ? providerAccounts(latestPool, ref.suffix).find((account) =>
+          !account.paused && admissibleFor(state.status.get(accountKey(ref.engineKey, account.id)), account))?.id
+      : undefined;
+  }
+  if (!selectedId) return null;
+  const usage = await readUsage(state, ref, selectedId);
   assertOwner(state);
   return usage;
 }

@@ -92,6 +92,7 @@ const {
   readLocalPluginAccountQuotaModels,
   readPluginEnginePoolAccountUsages,
   readPluginEnginePoolView,
+  readPluginEngineSeparateProviderUsage,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
@@ -526,6 +527,85 @@ describe('plugin engine account pool', () => {
     expect(await read(hosted)).toEqual(h.usage.get(B));
     expect(await read(hostSessionIdFor('other', 'same-id'))).toEqual(h.usage.get('default'));
     expect(await readPluginEngineTaskUsage(ENGINE, 'unassigned')).toBeNull();
+  });
+
+  it('reads usage for a separate plugin account provider without a session id', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    h.usage.set(A, { updatedAt: 2345, windows: [{ label: 'Quota', remainingPercent: 81 }] });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'expiring' } },
+      placement: { [A]: 'ab12cd34' },
+    }));
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(A));
+    expect(await readPluginEngineSeparateProviderUsage(ENGINE)).toBeNull();
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~deadbeef`)).toBeNull();
+    h.harnesses[0]!.reportsUsage = false;
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toBeNull();
+    h.harnesses[0]!.reportsUsage = true;
+    h.harnesses[0]!.availability = { state: 'unavailable' };
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toBeNull();
+    h.harnesses[0]!.availability = { state: 'available' };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, paused: true } : account),
+    }));
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toBeNull();
+  });
+
+  it('routes separate-provider usage across multi-account suffix groups instead of taking the first account', async () => {
+    h.harnesses[0]!.reportsUsage = true;
+    const now = Date.now();
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'headroom' } },
+      placement: { [A]: 'ab12cd34', [B]: 'ab12cd34' },
+    }));
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 20, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    h.usage.set(B, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 85, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(B));
+
+    resetPluginEngineAccountsRuntimeForTests();
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { ab12cd34: { strategy: 'order' } },
+      placement: { [A]: 'ab12cd34', [B]: 'ab12cd34' },
+    }));
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    h.usage.set(B, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 74, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(B));
+
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set(A, { state: 'signed-out' });
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 99, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(B));
+
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.usage.set(A, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    h.usage.set(B, {
+      updatedAt: now,
+      windows: [{ label: 'Weekly', remainingPercent: 0, windowMinutes: 10_080, resetsAt: now + 3_600_000 }],
+    });
+    expect(await readPluginEngineSeparateProviderUsage(`${ENGINE}~ab12cd34`)).toEqual(h.usage.get(A));
   });
 
   it('reads the quota again right after a sign-in instead of keeping the empty answer for a minute', async () => {

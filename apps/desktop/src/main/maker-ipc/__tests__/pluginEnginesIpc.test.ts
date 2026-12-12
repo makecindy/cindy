@@ -39,14 +39,18 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
     else remoteAccess.allowed.delete(providerId);
   },
 }));
-vi.mock('@cindy/maker-core', async (importOriginal) => ({
-  supportsAcpAutoReview: (await importOriginal<typeof import('@cindy/maker-core')>()).supportsAcpAutoReview,
-  ACP_PERMISSION_MODES: [
-    { id: 'ask', displayName: 'Ask' },
-    { id: 'auto', displayName: 'Auto-review' },
-    { id: 'bypassPermissions', displayName: 'Allow all' },
-  ],
-}));
+vi.mock('@cindy/maker-core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@cindy/maker-core')>();
+  return {
+    acpHarnessKeyFromProviderId: actual.acpHarnessKeyFromProviderId,
+    supportsAcpAutoReview: actual.supportsAcpAutoReview,
+    ACP_PERMISSION_MODES: [
+      { id: 'ask', displayName: 'Ask' },
+      { id: 'auto', displayName: 'Auto-review' },
+      { id: 'bypassPermissions', displayName: 'Allow all' },
+    ],
+  };
+});
 
 import {
   onPluginEnginePrefsChanged,
@@ -467,6 +471,31 @@ describe('plugin engines with accounts', () => {
     expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
     expect(await usage({}, KEY)).toBeNull();
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
+  });
+
+  it('routes sessionless usage queries for separate account providers and fails closed without accounts', async () => {
+    host.owner = `account-sep-usage-${caseIndex += 1}`;
+    host.harnesses = [dsh({ accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } })];
+    const handlers = new Map<string, (event: unknown, ...input: unknown[]) => unknown>();
+    const expected = { updatedAt: 2, balances: [{ currency: 'USD', amount: '2.00' }] };
+    const readSeparateProviderUsage = vi.fn(async () => expected);
+    let deviceLink = false;
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, ...input: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      isDeviceLinkInvoke: () => deviceLink,
+      readSeparateProviderUsage,
+    }));
+    const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
+    expect(await usage({}, `${KEY}~ab12cd34`)).toEqual(expected);
+    expect(readSeparateProviderUsage).toHaveBeenLastCalledWith(`${KEY}~ab12cd34`);
+    deviceLink = true;
+    expect(await usage({}, `${KEY}~ab12cd34`)).toEqual(expected);
+    expect(readSeparateProviderUsage).toHaveBeenCalledTimes(2);
+    host.harnesses = [dsh()];
+    expect(await usage({}, `${KEY}~ab12cd34`)).toBeNull();
+    expect(readSeparateProviderUsage).toHaveBeenCalledTimes(2);
   });
 
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
