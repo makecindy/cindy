@@ -68,6 +68,10 @@ export default {
       await ui.capture('remote');
       return;
     }
+    const allTab = panel.locator('[data-rail-item="all"]');
+    if ((await allTab.count()) > 0 && (await allTab.getAttribute('aria-pressed')) !== 'true') {
+      await allTab.click();
+    }
     const row = page.locator('[data-unified-anchor="model::relay::gpt-5.6"]');
     await row.hover();
     await ui.capture('row-hover');
@@ -88,6 +92,23 @@ export default {
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     assert.ok(await panel.isVisible(), 'Escape closes only the row menu');
+    const rowQuickBtn = row.locator('[data-row-quick-config]');
+    const btnBox = await rowQuickBtn.boundingBox();
+    assert.ok(btnBox, 'row quick config button should have a bounding box');
+    const startX = btnBox.x + btnBox.width / 2;
+    const startY = btnBox.y + btnBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.waitForTimeout(230);
+    await menu.waitFor();
+    assert.equal(await rowQuickBtn.getAttribute('data-scrubbing'), 'true', 'row button enters scrubbing on long-press');
+    await page.mouse.move(startX - 96, startY, { steps: 6 });
+    const draggedVal = await menu.locator('[data-effort-quick-value]').getAttribute('data-effort-quick-value');
+    assert.ok(draggedVal && draggedVal !== 'high', `expected scrubbing left to change effort preview, got ${draggedVal}`);
+    await page.mouse.up();
+    await menu.waitFor({ state: 'detached' });
+    assert.ok(await panel.isVisible(), 'releasing row effort drag keeps the model panel open');
+    assert.notEqual(await row.getAttribute('data-model-selected'), 'true', 'releasing row effort drag does not select the row');
     await row.hover();
     await row.locator('[data-row-customize]').click();
     const flyout = page.locator('[data-testid="unified-model-config-flyout"]');
