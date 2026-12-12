@@ -107,6 +107,7 @@ import {
   type WaylandSystemClipboardSnapshot,
 } from './waylandClipboard.js';
 import { t } from '../i18n.desktop.js';
+import { showWaylandCopiedToClipboardHint } from './waylandCopyHint.js';
 import { resolveWaylandVoicePreferredTrigger } from '../../shared/waylandGlobalShortcuts.js';
 import {
   isWaylandGlobalShortcutsEnvironment,
@@ -2470,6 +2471,8 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
 async function copyTextToWaylandClipboard(
   text: string,
 ): Promise<'copiedToClipboardHidden' | 'clipboardUnconfirmed'> {
+  // 写入与回读期间用户可能点 × 并开始新一轮录音；只有浮窗仍是发起复制的那一轮时才隐藏它。
+  const presentationSeq = overlayPresentationSeq;
   const writeResult = await waylandVoiceClipboard.writeAndVerifyText(text);
   const failureMeta = writeResult.dataControlFailureReason
     ? { dataControlFailureReason: writeResult.dataControlFailureReason }
@@ -2491,11 +2494,15 @@ async function copyTextToWaylandClipboard(
     });
     return 'clipboardUnconfirmed';
   }
-  await hideOverlayWindow();
+  const overlayStillCurrent = overlayPresentationSeq === presentationSeq;
+  if (overlayStillCurrent) await hideOverlayWindow();
+  const hintShown = showWaylandCopiedToClipboardHint();
   log.info('copied global voice input text to Wayland clipboard', {
     chars: text.length,
     backend: writeResult.backend,
-    releasedOverlayFocus: true,
+    releasedOverlayFocus: overlayStillCurrent,
+    ...(overlayStillCurrent ? {} : { overlaySuperseded: true }),
+    hintShown,
     ...failureMeta,
   });
   return 'copiedToClipboardHidden';

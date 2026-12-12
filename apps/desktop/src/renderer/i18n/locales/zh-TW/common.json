@@ -3655,8 +3655,8 @@
         "waylandPortalAvailable": "透過系統全域快捷鍵介面（GlobalShortcuts）按住說話。在 Wayland 下，識別結果會複製到剪貼簿，請按 Ctrl+V 貼上。",
         "waylandPortalHyprlandAvailable": "透過系統全域快捷鍵介面（GlobalShortcuts）按住說話。在 Hyprland 下會自動貼上到目前應用程式，不可用時則改為複製到剪貼簿。",
         "waylandPortalAppIdRequired": "系統無法識別 Cindy，無法透過 GlobalShortcuts 註冊全域語音快捷鍵。請從桌面應用程式選單啟動安裝版 Cindy，或改用應用程式內的語音輸入按鈕。",
-        "waylandPortalBound": "已綁定",
-        "waylandPortalHyprlandHint": "已向 Hyprland 註冊全域快捷鍵，請在 Hyprland 設定中將按鍵綁定至 {{shortcutId}}。範例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
+        "waylandPortalBound": "已繫結",
+        "waylandPortalHyprlandHint": "已向 Hyprland 註冊全域快捷鍵，請在 Hyprland 設定中將按鍵繫結至 {{shortcutId}}。範例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授權",
