@@ -76,6 +76,49 @@ it('cleans obsolete version directories once on cold startup and skips cleanup o
   expect(ports.cleanupObsoleteVersions).toHaveBeenNthCalledWith(2, 'codex', '/userData/codex-package/0.177.1/bin/codex');
 });
 
+it('still runs obsolete version cleanup when an earlier checkEnvironment fails before reaching cleanup', async () => {
+  const { ports } = startup(false);
+  ports.fetchManifest.mockRejectedValueOnce(new Error('manifest fetch aborted'));
+  ports.prepare.mockImplementation(async (kind) => {
+    if (kind === 'claude-code') return { ready: true, path: '/userData/claude-code/2.0.0/claude' };
+    if (kind === 'codex') return { ready: true, path: '/userData/codex-package/0.177.1/bin/codex' };
+    return { ready: false, error: 'runtime_not_installed' };
+  });
+  const engineStartup = createDesktopEngineStartup(ports);
+  await expect(engineStartup.checkEnvironment()).rejects.toThrow('manifest fetch aborted');
+  expect(ports.cleanupObsoleteVersions).not.toHaveBeenCalled();
+
+  await engineStartup.checkEnvironment();
+  await engineStartup.checkEnvironment();
+  expect(ports.cleanupObsoleteVersions).toHaveBeenCalledTimes(2);
+  expect(ports.cleanupObsoleteVersions).toHaveBeenNthCalledWith(1, 'claude-code', '/userData/claude-code/2.0.0/claude');
+  expect(ports.cleanupObsoleteVersions).toHaveBeenNthCalledWith(2, 'codex', '/userData/codex-package/0.177.1/bin/codex');
+});
+
+it('does not run obsolete version cleanup twice across concurrent checkEnvironment calls or reopen after background updates start', async () => {
+  const { ports } = startup(false);
+  const cleanupGate = Promise.withResolvers<void>();
+  ports.prepare.mockImplementation(async (kind) => {
+    if (kind === 'claude-code') return { ready: true, path: '/userData/claude-code/2.0.0/claude' };
+    if (kind === 'codex') return { ready: true, path: '/userData/codex-package/0.177.1/bin/codex' };
+    return { ready: false, error: 'runtime_not_installed' };
+  });
+  ports.cleanupObsoleteVersions.mockImplementationOnce(async () => {
+    await cleanupGate.promise;
+    throw new Error('cleanup lock busy');
+  });
+  const engineStartup = createDesktopEngineStartup(ports);
+  const first = engineStartup.checkEnvironment();
+  const second = engineStartup.checkEnvironment();
+  await second;
+  expect(ports.startBackgroundUpdates).toHaveBeenCalledOnce();
+  cleanupGate.resolve();
+  await expect(first).rejects.toThrow('cleanup lock busy');
+
+  await engineStartup.checkEnvironment();
+  expect(ports.cleanupObsoleteVersions).toHaveBeenCalledOnce();
+});
+
 it('keeps packaged embedded startup on the local engine path when engines are missing', async () => {
   const { ports, installCachedArchive, markUnavailable, subscribeToManifest, prefetch, retryPi } = startup(false);
   const engineStartup = createDesktopEngineStartup(ports);

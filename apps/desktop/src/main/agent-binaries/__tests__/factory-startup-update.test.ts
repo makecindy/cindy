@@ -196,6 +196,28 @@ describe('background downloads handed to the existing installer', () => {
     expect(fs.existsSync(oldPath)).toBe(false);
   });
 
+  it('consumes a rejected hot-update archive so localOnly startup cannot install it or delete the good build', async () => {
+    const oldPath = installLocal('1.0.0', true);
+    const provisioner = createBinaryProvisioner(config);
+    await expect(provisioner.prefetch({ manifest: { app: {} } as never })).resolves.toBe(true);
+    const result = await provisioner.prepare({
+      manifest: { app: {} } as never,
+      checkForUpdates: true,
+      allowDownload: false,
+      preserveExistingVersions: true,
+      verifyBinary: async () => false,
+    });
+    expect(result).toEqual({ ready: true, binaryPath: oldPath });
+    expect(fs.existsSync(path.join(mocks.userDataDir, config.installSubdir, asset.version))).toBe(false);
+    expect(fs.existsSync(path.join(mocks.userDataDir, 'agent-binary-downloads', 'claude', asset.sha256))).toBe(false);
+
+    mocks.getCachedManifest.mockReturnValue({ app: {} });
+    const restarted = createBinaryProvisioner(config);
+    await expect(restarted.prepare({ localOnly: true })).resolves.toEqual({ ready: true, binaryPath: oldPath });
+    expect(fs.existsSync(oldPath)).toBe(true);
+    expect(fs.existsSync(path.join(mocks.userDataDir, config.installSubdir, asset.version))).toBe(false);
+  });
+
   it('shares a simultaneous background and manual prefetch of the same target', async () => {
     let finish!: () => void;
     const started = Promise.withResolvers<void>();

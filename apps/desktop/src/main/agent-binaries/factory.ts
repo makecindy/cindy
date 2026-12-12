@@ -355,13 +355,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           ? path.join(versionDir, `${binaryName}.dist.tar.gz`)
           : path.join(versionDir, useGzMid ? `${binaryName}.gz` : binaryName);
 
-        const prepared = await copyPreparedBinaryDownload(
-          config.vendorKey,
-          asset,
-          downloadDest,
-          opts?.signal,
-          { keepSource: Boolean(opts?.preserveExistingVersions) },
-        );
+        const prepared = await copyPreparedBinaryDownload(config.vendorKey, asset, downloadDest, opts?.signal);
         if (!prepared && usableLocal) {
           emit({ status: 'ready', installedVersion: usableLocal.version, binaryPath: usableLocal.binaryPath }, onProgress);
           if (failedInstallDirectory) fs.rmSync(failedInstallDirectory, { recursive: true, force: true });
@@ -422,17 +416,16 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         if (opts?.verifyBinary) {
           const valid = await opts.verifyBinary(finalBinPath, opts.signal);
           if (!valid) {
+            if (!opts.signal?.aborted) {
+              await clearPreparedBinaryDownloads(config.vendorKey).catch(() => undefined);
+            }
             throw new Error('extracted_binary_verification_failed');
           }
         }
         fs.writeFileSync(getVerifiedMarker(config.installSubdir, asset.version), '', 'utf-8');
         failedInstallDirectory = undefined;
 
-        if (opts?.preserveExistingVersions) {
-          if (prepared) {
-            await clearPreparedBinaryDownloads(config.vendorKey).catch(() => undefined);
-          }
-        } else {
+        if (!opts?.preserveExistingVersions) {
           cleanupOldVersions(config.installSubdir, asset.version);
         }
 

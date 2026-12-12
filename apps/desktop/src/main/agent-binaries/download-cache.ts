@@ -88,11 +88,7 @@ export function prefetchBinaryDownload(vendor: VendorKey, asset: VendorAsset, si
 }
 
 export async function copyPreparedBinaryDownload(
-  vendor: VendorKey,
-  asset: VendorAsset,
-  destination: string,
-  signal?: AbortSignal,
-  opts?: { keepSource?: boolean },
+  vendor: VendorKey, asset: VendorAsset, destination: string, signal?: AbortSignal,
 ): Promise<boolean> {
   if (!hasPreparedBinaryDownload(vendor, asset)) return false;
   const root = rootFor(vendor);
@@ -111,9 +107,7 @@ export async function copyPreparedBinaryDownload(
     }
     await fs.promises.mkdir(path.dirname(destination), { recursive: true });
     await fs.promises.copyFile(archive, destination);
-    if (!opts?.keepSource) {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    fs.rmSync(directory, { recursive: true, force: true });
     return true;
   }, signal);
 }
