@@ -414,6 +414,11 @@ describe('long-session streaming performance invariants', () => {
       '# Heading\n\n' + 'Streaming paragraph with **bold** and [a link](https://example.com).\n'.repeat(40),
       'Intro\n<!-- hidden comment spanning\nmultiple lines -->\n' + 'Body line.\n'.repeat(40),
       'Prefix [unclosed bracket\n' + 'More text '.repeat(120) + '](https://example.com)',
+      '[说明 (详情) ' + 'x'.repeat(500) + '\n' + 'y'.repeat(600) + '](https://example.com)',
+      '[ok](https://a.com) [说明 (详情) ' + 'x'.repeat(500) + '\n' + 'y'.repeat(600) + '](https://example.com)',
+      '[说明 (详情)](https://example.com/' + 'x'.repeat(500) + '\n' + 'y'.repeat(600) + ')',
+      'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + '\n#\n' + 'b'.repeat(900),
+      'a'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 2) + '\n-\n' + 'b'.repeat(900),
       '   \n'.repeat(400) + 'Actual content after blank lines',
     ];
     for (const sample of samples) {
