@@ -113,6 +113,10 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		".github/workflows/dependency-download-check.yml",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
 
+	for (const file of ["docs/host/channel-coverage.md", "docs/host/channel-debt-baseline.json", "docs/host/debt-shards/im/event/key.json"]) {
+		assert.equal(classifyCiChanges([file]).host, true, file);
+	}
+
 	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
 	assert.equal(mobileUi.client, true);
 	assert.equal(mobileUi.mobile_unit, true);
