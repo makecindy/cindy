@@ -206,7 +206,7 @@ export function classifySshError(
     case 'SSH_CONNECT_TIMEOUT':
       return {
         errorCode: 'SSH_CONNECT_TIMEOUT',
-        hint: `没在超时内建立到目标端口的 TCP 连接（卡在网络层，不是认证失败）：${detail}。请确认主机名/端口、安全组或防火墙是否放行，以及本机出口地址是否被服务器封禁（如 fail2ban）。TCP 没通时重试不会变好。`,
+        hint: `没在超时内建立到目标端口的 TCP 连接（卡在网络层，不是认证失败）：${detail}。请先检查目标地址、端口和防火墙或安全组规则，再重试。`,
       };
     case 'SSH_HANDSHAKE_TIMEOUT':
       return {
