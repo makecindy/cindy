@@ -157,6 +157,19 @@ describe('git-review diffParser', () => {
     expect(bulk[1]).toMatchObject({ path: 'diff --git next.txt', status: 'modified', rawPatch: secondPatch });
   });
 
+  it.each([
+    ['an unmerged path', ':100644 000000 67553b7 0000000 U\0a-conflict.txt\0', '* Unmerged path a-conflict.txt\n'],
+    ['a submodule log', ':160000 160000 1111111 2222222 M\0a-module\0', 'Submodule a-module 1111111..2222222:\n  > explain diff --git output\n'],
+  ])('keeps a staged patch after %s', (_, meta, summary) => {
+    const prefix = meta + ':100644 100644 3367afd 3e75765 M\0z-normal.txt\0\0' + summary;
+    const patch = 'diff --git a/z-normal.txt b/z-normal.txt\nindex 3367afd..3e75765 100644\n' +
+      '--- a/z-normal.txt\n+++ b/z-normal.txt\n@@ -1 +1 @@\n-old\n+new\n';
+
+    expect(parseGitDiffs(prefix + patch, { source: 'staged' })).toMatchObject([
+      { path: 'z-normal.txt', status: 'modified', rawPatch: patch, additions: 1, deletions: 1 },
+    ]);
+  });
+
   it('recognizes the actual header line after a text preamble containing a patch marker', () => {
     const patch = 'diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-before\n+after\n';
     const diff = parseGitDiff('Subject: explain diff --git output\n\n' + patch, { source: 'commit' });

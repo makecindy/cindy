@@ -210,10 +210,17 @@ function makeFileId(source: FileDiff['source'], path: string, idPrefix?: string)
 }
 
 export function findGitPatchStart(raw: string): number {
-  if (raw.startsWith('diff --git ')) return 0;
-  const separator = raw.includes('\0') ? '\0\0' : '\n';
-  const boundary = raw.indexOf(`${separator}diff --git `);
-  return boundary < 0 ? -1 : boundary + separator.length;
+  const header = 'diff --git ';
+  if (raw.startsWith(header)) return 0;
+  let patchSection = 0;
+  if (raw.includes('\0')) {
+    const boundary = raw.indexOf('\0\0');
+    if (boundary < 0) return -1;
+    patchSection = boundary + 2;
+    if (raw.startsWith(header, patchSection)) return patchSection;
+  }
+  const line = raw.indexOf(`\n${header}`, patchSection);
+  return line < 0 ? -1 : line + 1;
 }
 
 export function parseGitDiff(raw: string, opts: {
