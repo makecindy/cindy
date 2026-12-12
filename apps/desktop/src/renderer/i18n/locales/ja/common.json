@@ -14994,7 +14994,10 @@
       "portrait": "アバター {{number}}",
       "upload": "画像をアップロード",
       "generateAvatar": "アバターを生成",
-      "useAvatar": "この画像を使う"
+      "useAvatar": "この画像を使う",
+      "liveAvatars": "ライブアバター",
+      "liveBlackCat": "ミニマル黒猫",
+      "liveBlackCatHint": "会話の状態に合わせてリアルタイムに反応"
     },
     "import": {
       "title": "仲間をインポート",

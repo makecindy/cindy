@@ -165,6 +165,25 @@ describe('ephemeral semantic voice exit', () => {
     expect(await readVoiceSessionRoute('canonical')).toBeNull();
   });
 
+  it.each([
+    { change: {}, allowed: true },
+    { change: { agentDeviceId: 'other-device' }, allowed: false },
+    { change: { remoteHostId: 'ssh-host' }, allowed: false },
+    { change: { orcaRole: 'worker' }, allowed: false },
+    { change: { source: 'bot' }, allowed: false },
+    { change: { source: 'shared' }, allowed: false },
+    { change: { hiddenAt: 1 }, allowed: false },
+    { change: { status: 'archived' }, allowed: false },
+  ])('allows only eligible local realtime tasks with a provider share ($change)', async ({ change, allowed }) => {
+    h.query.mockResolvedValue({
+      ...row, source: 'desktop', status: 'active', agentDeviceId: 'share:received-model',
+      orcaRole: null, remoteHostId: null, ...change,
+    });
+    expect(await isVoiceSessionBindingValid('task', true)).toBe(allowed);
+    expect(await isVoiceSessionBindingValid('task')).toBe(false);
+    expect(await readVoiceSessionRoute('task')).toBeNull();
+  });
+
   it('accepts local ACP companion bindings while keeping utility-text route null', async () => {
     h.query.mockResolvedValue({ ...row, agentKind: 'acp', providerId: 'plugin-engine:ag', model: '' });
     expect(await readVoiceCompanionRoute('bot', 'canonical')).toBeNull();

@@ -14994,7 +14994,10 @@
       "portrait": "像 {{number}}",
       "upload": "上呈图",
       "generateAvatar": "造像",
-      "useAvatar": "用此"
+      "useAvatar": "用此",
+      "liveAvatars": "灵动之象",
+      "liveBlackCat": "玄猫极简",
+      "liveBlackCatHint": "随语境实时应答"
     },
     "import": {
       "title": "纳同伴",
