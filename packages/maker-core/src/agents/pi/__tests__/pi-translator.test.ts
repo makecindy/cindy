@@ -1798,7 +1798,7 @@ describe('pi translator', () => {
     const start = events.find((e) => e.type === 'status');
     expect(start).toMatchObject({
       turnScope: 'background',
-      data: expect.objectContaining({ isRunning: true, status: 'Compacting context…' }),
+      data: expect.objectContaining({ isRunning: true, status: 'Compacting...' }),
     });
   });
 
@@ -2174,7 +2174,7 @@ describe('pi translator', () => {
         expect.objectContaining({
           type: 'status',
           data: expect.objectContaining({
-            status: 'Working…',
+            status: 'Thinking...',
             isRunning: true,
             generationActive: true,
           }),
@@ -2182,6 +2182,223 @@ describe('pi translator', () => {
       ]),
     );
     disposePiTranslateContext(ctx);
+  });
+
+  it('pushes phase statuses instead of collapsing every stage into a generic working label', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start' }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '唔' } }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '你好' } }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'e-1', toolName: 'edit', args: {} }), queue, ctx);
+      expect(statuses()[0]).toBe('Thinking...');
+      expect(statuses().filter((s) => s !== 'Thinking...')).toEqual(['Generating...', 'Editing files...']);
+      expect(statuses()).not.toContain(PI_DEFAULT_RUNNING_STATUS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replays a phase the dwell window deferred instead of dropping it', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      vi.advanceTimersByTime(100);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '正文' } }), queue, ctx);
+      expect(statuses()).not.toContain('Generating...');
+      vi.advanceTimersByTime(200);
+      expect(statuses().at(-1)).toBe('Generating...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the deferred request-start phase instead of republishing the generic label', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const statuses = () => events
+      .filter((e) => e.type === 'status')
+      .map((e) => (e.data as { status: string }).status);
+    try {
+      ctx.lastStatusPushAt = Date.now();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      expect(ctx.deferredStatusText).toBe('Thinking...');
+      expect(statuses()).toEqual([]);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Thinking...');
+      expect(statuses()).not.toContain(PI_DEFAULT_RUNNING_STATUS);
+      expect(ctx.deferredStatusText).toBeNull();
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('settles a message on the current phase instead of the generic working label', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ok' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: {
+        role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop',
+        usage: { input: 1, output: 1 }, duration: 400,
+      } }), queue, ctx);
+      const settled = events.filter((e) => e.type === 'status').at(-1)!.data as { status: string };
+      expect(settled.status).toBe('Generating...');
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('leaves the compacting label once compaction ends', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      translatePiEvent(ev({ type: 'compaction_start' }), queue, ctx);
+      expect(ctx.lastRunningStatus).toBe('Compacting...');
+      translatePiEvent(
+        ev({ type: 'compaction_end', reason: 'manual', result: { tokensBefore: 100, estimatedTokensAfter: 20 } }),
+        queue,
+        ctx,
+      );
+      expect(ctx.lastRunningStatus).toBe('Thinking...');
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect((events.filter((e) => e.type === 'status').at(-1)!.data as { status: string }).status)
+        .toBe('Thinking...');
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('does not resurrect a short tool label after the tool ends', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '先说一句话' } }), queue, ctx);
+      vi.advanceTimersByTime(300);
+      expect(statuses().at(-1)).toBe('Generating...');
+      vi.advanceTimersByTime(20);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-short', toolName: 'bash', args: {} }), queue, ctx);
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-short', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
+      vi.advanceTimersByTime(500);
+      expect(statuses().filter((s) => s.includes('bash'))).toEqual([]);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Thinking...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not republish a finished tool label on the next request', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-long', toolName: 'bash', args: {} }), queue, ctx);
+      expect(statuses().at(-1)).toContain('bash');
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-long', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      expect(statuses().at(-1)).not.toContain('bash');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores a still-running parallel tool label when the latest one finishes first', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant' } }), queue, ctx);
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-edit', toolName: 'edit', args: {} }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Editing files...');
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-bash', toolName: 'bash', args: {} }), queue, ctx);
+      expect(statuses().at(-1)).toContain('bash');
+      vi.advanceTimersByTime(400);
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-bash', toolName: 'bash', result: 'done', isError: false }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Editing files...');
+      translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 't-edit', toolName: 'edit', result: 'done', isError: false }), queue, ctx);
+      expect(ctx.lastRunningStatus).toBe('Thinking...');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps Compacting... visible when a deferred phase was queued before compaction starts', () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const statuses = () => events
+        .filter((e) => e.type === 'status')
+        .map((e) => (e.data as { status: string }).status);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 't-slow', toolName: 'bash', args: {} }), queue, ctx);
+      expect(ctx.deferredStatusText).toContain('bash');
+      translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+      expect(statuses().at(-1)).toBe('Compacting...');
+      vi.advanceTimersByTime(1000);
+      expect(statuses().at(-1)).toBe('Compacting...');
+      expect(ctx.deferredStatusText).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the latched turn-start phrase once the run settles', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      pushPiTurnStartStatus(queue, ctx, '买股君, sit tight');
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      expect(ctx.turnStartPhraseActive).toBe(false);
+      events.length = 0;
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_start' }), queue, ctx);
+      const status = (events.filter((e) => e.type === 'status').at(-1)!.data as { status: string }).status;
+      expect(status).toBe('Thinking...');
+      expect(status).not.toContain('买股君');
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
   });
 
   it('reads Pi v0.83 generation duration from timestamp with a live heartbeat', () => {

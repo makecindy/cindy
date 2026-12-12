@@ -162,6 +162,12 @@ export interface PiTranslateContext {
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
   lastRunningStatus: string;
+  turnStartPhraseActive: boolean;
+  lastStatusPushAt: number;
+  streamPhase: 'thinking' | 'generating' | null;
+  deferredStatusText: string | null;
+  deferredStatusTimer: ReturnType<typeof setTimeout> | null;
+  activeToolStatusById: Map<string, string>;
   generationDurationMs: number;
   generationOpenAt: number;
   generationTimingReliable: boolean;
@@ -205,6 +211,22 @@ export function setPiTranslateModel(
 }
 
 export const PI_DEFAULT_RUNNING_STATUS = 'Working…';
+
+const PI_STATUS_THINKING = 'Thinking...';
+const PI_STATUS_GENERATING = 'Generating...';
+const PI_STATUS_EDITING_FILES = 'Editing files...';
+const PI_STATUS_SEARCHING_WEB = 'Searching web...';
+const PI_STATUS_GENERATING_IMAGE = 'Generating image...';
+const PI_STATUS_SPAWNING_AGENT = 'Spawning agent...';
+const PI_STATUS_COMPACTING = 'Compacting...';
+
+const PI_STATUS_MIN_DWELL_MS = 300;
+
+const PI_EDIT_FILE_TOOLS = new Set(['write', 'edit', 'multiedit', 'multi_edit', 'apply_patch', 'applypatch']);
+
+const PI_WEB_TOOLS = new Set(['web_fetch', 'web_search', 'webfetch', 'websearch', 'fetch', 'search']);
+
+const PI_IMAGE_TOOLS = new Set(['generate_image', 'image_generation', 'imagegen', 'generateimage']);
 
 export function createPiTranslateContext(
   logger: Logger,
@@ -258,6 +280,12 @@ export function createPiTranslateContext(
       summarizedThinking: isPiSummarizedThinkingModel(options?.model, options?.api),
     }),
     lastRunningStatus: PI_DEFAULT_RUNNING_STATUS,
+    turnStartPhraseActive: false,
+    lastStatusPushAt: 0,
+    streamPhase: null,
+    deferredStatusText: null,
+    deferredStatusTimer: null,
+    activeToolStatusById: new Map(),
     generationDurationMs: 0,
     generationOpenAt: 0,
     generationTimingReliable: true,
@@ -362,10 +390,17 @@ function settlePiRun(ctx: PiTranslateContext): void {
   ctx.pendingPriceVariants = [];
   ctx.tokenSpeed.stop(ctx.turnMainOutput + ctx.unreportedEstimatedOutput);
   stopPiGenerationHeartbeat(ctx);
+  clearDeferredPhaseStatus(ctx);
+  ctx.activeToolStatusById.clear();
+  ctx.turnStartPhraseActive = false;
+  ctx.streamPhase = null;
+  ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
 }
 
 export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   stopPiGenerationHeartbeat(ctx);
+  clearDeferredPhaseStatus(ctx);
+  ctx.activeToolStatusById.clear();
   ctx.isStreaming = false;
   ctx.pendingHostTurnStartToken = null;
   clearPiHostAbortRequests(ctx);
@@ -427,6 +462,8 @@ export function pushPiTurnStartStatus(
   text: string,
 ): void {
   const current = usageSnapshotOf(ctx);
+  ctx.turnStartPhraseActive = true;
+  ctx.lastStatusPushAt = Date.now();
   pushStatus(queue, ctx, text, true, {
     snapshot: {
       requestUsage: current.requestUsage,
@@ -443,7 +480,70 @@ export function pushPiTurnStartReset(
   ctx: PiTranslateContext,
 ): void {
   ctx.lastRunningStatus = PI_DEFAULT_RUNNING_STATUS;
+  ctx.turnStartPhraseActive = false;
   pushStatus(queue, ctx, 'Done', false);
+}
+
+function clearDeferredPhaseStatus(ctx: PiTranslateContext): void {
+  if (ctx.deferredStatusTimer) {
+    clearTimeout(ctx.deferredStatusTimer);
+    ctx.deferredStatusTimer = null;
+  }
+  ctx.deferredStatusText = null;
+}
+
+function scheduleDeferredPhaseStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+  delayMs: number,
+): void {
+  clearDeferredPhaseStatus(ctx);
+  ctx.deferredStatusText = text;
+  const timer = setTimeout(() => {
+    ctx.deferredStatusTimer = null;
+    const pending = ctx.deferredStatusText;
+    ctx.deferredStatusText = null;
+    if (!pending || ctx.lastRunningStatus === pending) return;
+    ctx.lastStatusPushAt = Date.now();
+    pushStatus(queue, ctx, pending, true);
+  }, delayMs);
+  const unref = (timer as { unref?: () => void }).unref;
+  if (typeof unref === 'function') unref.call(timer);
+  ctx.deferredStatusTimer = timer;
+}
+
+function pushPiPhaseStatus(
+  queue: AsyncQueue<AgentEvent>,
+  ctx: PiTranslateContext,
+  text: string,
+): void {
+  if (ctx.lastRunningStatus === text && !ctx.turnStartPhraseActive) {
+    clearDeferredPhaseStatus(ctx);
+    return;
+  }
+  if (!ctx.turnStartPhraseActive) {
+    const elapsed = Date.now() - ctx.lastStatusPushAt;
+    if (elapsed < PI_STATUS_MIN_DWELL_MS) {
+      scheduleDeferredPhaseStatus(queue, ctx, text, PI_STATUS_MIN_DWELL_MS - elapsed);
+      return;
+    }
+  }
+  clearDeferredPhaseStatus(ctx);
+  ctx.turnStartPhraseActive = false;
+  ctx.lastStatusPushAt = Date.now();
+  pushStatus(queue, ctx, text, true);
+}
+
+function piToolStatusText(toolName: string): string {
+  const name = toolName.toLowerCase();
+  if (PI_EDIT_FILE_TOOLS.has(name)) return PI_STATUS_EDITING_FILES;
+  if (PI_WEB_TOOLS.has(name)) return PI_STATUS_SEARCHING_WEB;
+  if (PI_IMAGE_TOOLS.has(name)) return PI_STATUS_GENERATING_IMAGE;
+  if (name === PI_SUBAGENT_RUNTIME_TOOL_NAME || name === PI_SUBAGENT_TOOL_NAME) {
+    return PI_STATUS_SPAWNING_AGENT;
+  }
+  return `Running ${toolName}…`;
 }
 
 function pushStatus(
@@ -457,6 +557,7 @@ function pushStatus(
   },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
+  else clearDeferredPhaseStatus(ctx);
   queue.push({
     type: 'status',
     data: {
@@ -874,7 +975,8 @@ function translatePiEventInternal(
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
       ctx.streamStopTokenByIndex.clear();
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      ctx.streamPhase = null;
+      if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
       return;
     }
 
@@ -898,7 +1000,10 @@ function translatePiEventInternal(
       const bridgedPriceVariant = priceVariantFromServiceTier(message?.usage?.service_tier);
       ctx.pendingPriceVariants.push(bridgedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard');
       startPiGenerationHeartbeat(ctx);
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      ctx.streamPhase = null;
+      const requestStartStatus = ctx.deferredStatusText ?? ctx.lastRunningStatus;
+      clearDeferredPhaseStatus(ctx);
+      pushStatus(queue, ctx, requestStartStatus, true);
       return;
     }
 
@@ -907,6 +1012,13 @@ function translatePiEventInternal(
       if (!delta || typeof delta.type !== 'string') return;
       if (['text_delta', 'thinking_delta', 'toolcall_start', 'toolcall_delta'].includes(delta.type)) ctx.cacheRecoveryHasOutput = true;
       observePiTokenSpeed(delta, queue, ctx);
+      if (delta.type === 'thinking_delta' && ctx.streamPhase !== 'thinking') {
+        ctx.streamPhase = 'thinking';
+        pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
+      } else if (delta.type === 'text_delta' && ctx.streamPhase !== 'generating') {
+        ctx.streamPhase = 'generating';
+        pushPiPhaseStatus(queue, ctx, PI_STATUS_GENERATING);
+      }
       handleAssistantDelta(delta, queue, ctx);
       return;
     }
@@ -1004,7 +1116,9 @@ function translatePiEventInternal(
         ctx.tokenSpeed.finishUnreportedRequest();
         ctx.lastCalibratedTokens = meterTokens;
       }
-      pushStatus(queue, ctx, PI_DEFAULT_RUNNING_STATUS, true);
+      const settledStatusText = ctx.deferredStatusText ?? ctx.lastRunningStatus;
+      clearDeferredPhaseStatus(ctx);
+      pushStatus(queue, ctx, settledStatusText, true);
       return;
     }
 
@@ -1078,7 +1192,10 @@ function translatePiEventInternal(
         ctx.subagentToolCalls.set(toolUseId, update);
         queue.push({ type: 'agent_task_update', data: update, source: 'pi' });
       }
-      pushStatus(queue, ctx, `Running ${toolName}…`, true);
+      const toolStatusText = piToolStatusText(toolName);
+      if (toolUseId) ctx.activeToolStatusById.set(toolUseId, toolStatusText);
+      pushPiPhaseStatus(queue, ctx, toolStatusText);
+      ctx.streamPhase = null;
       return;
     }
 
@@ -1110,6 +1227,17 @@ function translatePiEventInternal(
 
     case 'tool_execution_end': {
       const toolUseId = String(event.toolCallId ?? '');
+      const finishedToolStatus = toolUseId ? ctx.activeToolStatusById.get(toolUseId) : undefined;
+      if (toolUseId) ctx.activeToolStatusById.delete(toolUseId);
+      if (finishedToolStatus && ![...ctx.activeToolStatusById.values()].includes(finishedToolStatus)) {
+        const cancelledDeferred = ctx.deferredStatusText === finishedToolStatus;
+        if (cancelledDeferred) clearDeferredPhaseStatus(ctx);
+        if (cancelledDeferred || ctx.lastRunningStatus === finishedToolStatus) {
+          const nextToolStatus = [...ctx.activeToolStatusById.values()].at(-1);
+          if (nextToolStatus) pushPiPhaseStatus(queue, ctx, nextToolStatus);
+          else ctx.lastRunningStatus = PI_STATUS_THINKING;
+        }
+      }
       const isError = event.isError === true;
       const rawText = toolResultFullText(event.result);
       const toolName = String(
@@ -1379,13 +1507,16 @@ function translatePiEventInternal(
         ? 'threshold-compaction' : null;
       const background = !ctx.isStreaming;
       ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
-      pushStatus(queue, ctx, 'Compacting context…', true, background ? { turnScope: 'background' } : undefined);
+      clearDeferredPhaseStatus(ctx);
+      ctx.lastStatusPushAt = Date.now();
+      pushStatus(queue, ctx, PI_STATUS_COMPACTING, true, background ? { turnScope: 'background' } : undefined);
       return;
     }
 
     case 'compaction_end': {
       const compact = ctx.activeCompaction;
       ctx.activeCompaction = null;
+      if (ctx.lastRunningStatus === PI_STATUS_COMPACTING) ctx.lastRunningStatus = PI_STATUS_THINKING;
       const belongsToCurrentTurn = !compact || compact.generation === ctx.turnGeneration;
       const background = !belongsToCurrentTurn || (compact?.background ?? !ctx.isStreaming);
       const compactScope = background ? { turnScope: 'background' as const } : undefined;
@@ -1490,7 +1621,7 @@ function translatePiEventInternal(
       if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
         pushStatus(queue, ctx, 'Done', false, compactScope);
       } else if (hasCurrentSnapshot && appendToTurn) {
-        pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true });
+        pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
       }
       return;
     }

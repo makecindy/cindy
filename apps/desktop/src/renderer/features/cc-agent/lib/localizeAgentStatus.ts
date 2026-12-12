@@ -157,5 +157,10 @@ export function localizeAgentStatus(status: string, t: TFunction): string {
     return t('ccAgent.agentStatus.runningTool', { tool: runningTool[1] });
   }
 
+  const prefixedRunningTool = trimmedStatus.match(/^running (.+?)(?:\.{3}|…)$/i);
+  if (prefixedRunningTool) {
+    return t('ccAgent.agentStatus.runningTool', { tool: prefixedRunningTool[1] });
+  }
+
   return status;
 }
