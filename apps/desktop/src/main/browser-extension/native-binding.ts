@@ -49,6 +49,19 @@ export interface NativeBinding {
   status(): NativeBindingState;
 }
 
+function nativeBinarySourceCandidates(
+  binaryDir: string,
+  platform: NodeJS.Platform,
+  arch: string,
+  binaryName: string,
+): string[] {
+  const primary = path.join(binaryDir, platform + '-' + arch, binaryName);
+  if (platform === 'win32' && arch === 'arm64') {
+    return [primary, path.join(binaryDir, 'win32-x64', binaryName)];
+  }
+  return [primary];
+}
+
 export function nativeBindingRoot(
   platform: NodeJS.Platform,
   home: string,
@@ -593,14 +606,18 @@ $values = @(foreach ($key in $keys) {
           return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_HOST_IN_USE' };
         admit();
       }
-      const source = path.join(options.binaryDir, platform + '-' + arch, binaryName);
-      let content: Buffer;
-      try {
-        content = await fs.readFile(source);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-          return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_BINARY_MISSING' };
-        throw error;
+      let content: Buffer | null = null;
+      for (const source of nativeBinarySourceCandidates(options.binaryDir, platform, arch, binaryName)) {
+        try {
+          content = await fs.readFile(source);
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+      }
+      if (content === null) {
+        return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_BINARY_MISSING' };
       }
       admit();
       await privateDirectory(path.join(root, 'connections'), admit);

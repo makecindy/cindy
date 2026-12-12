@@ -1,5 +1,15 @@
 import { MountedMenuContent } from './MountedMenuContent';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type HTMLAttributes,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
 import { ChevronDown, ChevronRight, EllipsisVertical, Play } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -108,6 +118,63 @@ function isAutomationGroupInlineAction(target: EventTarget | null): boolean {
   );
 }
 
+function AutomationGroupTooltipSurface({
+  text,
+  contentClassName,
+  onOpenContextMenu,
+  children,
+  ...rowProps
+}: Omit<
+  HTMLAttributes<HTMLDivElement>,
+  'onContextMenu' | 'onPointerOver' | 'onPointerLeave' | 'onFocusCapture' | 'onBlurCapture'
+> & {
+  text: ReactNode;
+  contentClassName: string;
+  onOpenContextMenu: (event: ReactMouseEvent<HTMLDivElement>, closeTooltip: () => void) => void;
+  children: ReactNode;
+}) {
+  const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = rowTooltipOpen;
+  return (
+    <Tip
+      text={text}
+      side="right"
+      delay={0}
+      controlledOpen={rowTooltipOpen}
+      onOpenChange={setRowTooltipOpen}
+      contentClassName={contentClassName}
+    >
+      <div
+        {...rowProps}
+        onContextMenu={(event) => {
+          onOpenContextMenu(event, () => setRowTooltipOpen(false));
+        }}
+        onPointerOver={(event) => {
+          if (!isAutomationGroupInlineAction(event.target) === openRef.current) return;
+          setRowTooltipOpen(!isAutomationGroupInlineAction(event.target));
+        }}
+        onPointerLeave={() => setRowTooltipOpen(false)}
+        onFocusCapture={(event) => {
+          if (!isAutomationGroupInlineAction(event.target) === openRef.current) return;
+          setRowTooltipOpen(!isAutomationGroupInlineAction(event.target));
+        }}
+        onBlurCapture={(event) => {
+          const nextTarget = event.relatedTarget;
+          const nextOpen =
+            nextTarget instanceof Node &&
+            event.currentTarget.contains(nextTarget) &&
+            !isAutomationGroupInlineAction(nextTarget);
+          if (nextOpen === openRef.current) return;
+          setRowTooltipOpen(nextOpen);
+        }}
+      >
+        {children}
+      </div>
+    </Tip>
+  );
+}
+
 export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessionGroupItemProps>(
   function AutomationSessionGroupItem({
     navigate,
@@ -155,7 +222,6 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     }, [collapsed]);
     const [frozen, setFrozen] = useState<FrozenGroupState | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
-    const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
     const [countdownNowMs, setCountdownNowMs] = useState(() => Date.now());
     const latestSession = useMemo(() => getAutomationGroupLatestSession(group), [group]);
     const latestSessionId = latestSession?.id;
@@ -427,62 +493,41 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
 
     return (
       <div className="flex w-full flex-col gap-0.5">
-        <Tip
+        <AutomationGroupTooltipSurface
           text={rowTooltip}
-          side="right"
-          delay={0}
-          controlledOpen={rowTooltipOpen}
-          onOpenChange={setRowTooltipOpen}
           contentClassName={cn(
             'bg-[var(--surface-elevated)] text-[var(--text-primary)]',
             'border-[var(--border-default)] dark:border-[var(--border-default)] shadow-[shadow:var(--shadow-menu)]',
           )}
+          onMouseDown={(event) => {
+            if (!isAutomationGroupInlineAction(event.target)) {
+              preventMiddleClickAutoscroll(event);
+            }
+          }}
+          onClick={openLatestSession}
+          onAuxClick={(event) => {
+            if (event.button !== 1 || isAutomationGroupInlineAction(event.target)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            openLatestSession(event);
+          }}
+          onOpenContextMenu={(event, closeTooltip) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!hasHoverActions || !hasMoreMenuItems) return;
+            closeTooltip();
+            setMenuOpen(true);
+          }}
+          className={cn(
+            'group relative flex h-8 w-full items-center gap-1.5 rounded-full',
+            sessionVariant === 'list' ? 'px-2.5' : 'pl-3 pr-2',
+            'text-left text-sm font-medium',
+            hasActiveHidden
+              ? 'bg-sidebar-item-active text-[var(--sidebar-item-active-foreground)]'
+              : 'text-foreground hover:bg-sidebar-item-hover',
+            latestSession && 'cursor-pointer',
+          )}
         >
-          <div
-            onMouseDown={(event) => {
-              if (!isAutomationGroupInlineAction(event.target)) {
-                preventMiddleClickAutoscroll(event);
-              }
-            }}
-            onClick={openLatestSession}
-            onAuxClick={(event) => {
-              if (event.button !== 1 || isAutomationGroupInlineAction(event.target)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              openLatestSession(event);
-            }}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              if (!hasHoverActions || !hasMoreMenuItems) return;
-              setRowTooltipOpen(false);
-              setMenuOpen(true);
-            }}
-            onPointerOver={(event) => {
-              setRowTooltipOpen(!isAutomationGroupInlineAction(event.target));
-            }}
-            onPointerLeave={() => setRowTooltipOpen(false)}
-            onFocusCapture={(event) => {
-              setRowTooltipOpen(!isAutomationGroupInlineAction(event.target));
-            }}
-            onBlurCapture={(event) => {
-              const nextTarget = event.relatedTarget;
-              setRowTooltipOpen(
-                nextTarget instanceof Node &&
-                  event.currentTarget.contains(nextTarget) &&
-                  !isAutomationGroupInlineAction(nextTarget),
-              );
-            }}
-            className={cn(
-              'group relative flex h-8 w-full items-center gap-1.5 rounded-full',
-              sessionVariant === 'list' ? 'px-2.5' : 'pl-3 pr-2',
-              'text-left text-sm font-medium',
-              hasActiveHidden
-                ? 'bg-sidebar-item-active text-[var(--sidebar-item-active-foreground)]'
-                : 'text-foreground hover:bg-sidebar-item-hover',
-              latestSession && 'cursor-pointer',
-            )}
-          >
             <span className="flex min-w-0 items-center gap-1.5">
               {taskInfoFields.includes('harness') && (
                 <span
@@ -813,8 +858,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 )}
               </div>
             </div>
-          </div>
-        </Tip>
+        </AutomationGroupTooltipSurface>
         {hasVisibleChildren && (
           <div className="flex flex-col gap-0.5">
             {visibleSessions.map((session: Session, index) => {
