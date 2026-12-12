@@ -9,6 +9,7 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
 
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
+import { formatDirectoryGrants as piExtraDirsPrompt, FULL_ACCESS_DISABLED_GUIDANCE } from '../shared/directory-grants.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -1398,13 +1399,17 @@ function piManagedPackageReceiptPrompt(
   ].join('\n');
 }
 
-function piDirectorySnapshot(read: readonly string[], write: readonly string[], libraryRoot?: string | null) {
+function piDirectorySnapshot(read: readonly string[], write: readonly string[], libraryRoot: string | null | undefined, bypass: boolean) {
   const canonical = (dirs: readonly string[]) => [...new Set(dirs.filter(dir => dir.trim()))].sort();
   const readOnly = canonical(read);
   const writable = canonical(write);
-  const fingerprint = readOnly.length || writable.length
-    ? JSON.stringify([readOnly, writable, libraryRoot && readOnly.includes(libraryRoot) ? libraryRoot : null]) : '';
-  return { fingerprint, declaration: piExtraDirsPrompt(readOnly, writable, libraryRoot) };
+  const fingerprint = bypass || readOnly.length || writable.length
+    ? JSON.stringify([bypass, readOnly, writable, libraryRoot && readOnly.includes(libraryRoot) ? libraryRoot : null]) : '';
+  return {
+    fingerprint,
+    hasDirectories: readOnly.length > 0 || writable.length > 0,
+    declaration: piExtraDirsPrompt(readOnly, writable, libraryRoot, bypass),
+  };
 }
 
 function normalizeTailTurnsToDrop(value: number | undefined): number {
@@ -1502,35 +1507,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
   return { text: textParts.join(' ').trim(), images };
 }
 
-export function piExtraDirsPrompt(
-  readOnlyDirs: readonly string[],
-  writableDirs: readonly string[],
-  libraryRoot?: string | null,
-): string {
-  const sections: string[] = [];
-  const dedupReadOnly = [...new Set(readOnlyDirs.filter((dir) => dir.trim()))];
-  if (dedupReadOnly.length > 0) {
-    const userDirs = typeof libraryRoot === 'string'
-      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
-      : dedupReadOnly;
-    sections.push(
-      '<cindy-extra-reference-directories>',
-      'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
-      ...userDirs.map((dir) => `- ${dir}`),
-      '</cindy-extra-reference-directories>',
-    );
-  }
-  const dedupWritable = [...new Set(writableDirs.filter((dir) => dir.trim()))];
-  if (dedupWritable.length > 0) {
-    sections.push(
-      '<cindy-extra-writable-directories>',
-      'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...dedupWritable.map((dir) => `- ${dir}`),
-      '</cindy-extra-writable-directories>',
-    );
-  }
-  return sections.join('\n');
-}
+export { piExtraDirsPrompt };
 
 interface FailedPiStartupCleanup {
   proc: Pick<PiRpcProcess, 'close'>;
@@ -2995,10 +2972,14 @@ export class PiAgent extends BaseAgent {
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
     let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
-    let directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
+    const currentDirectorySnapshot = () => piDirectorySnapshot(
+      mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot, permissionMode === 'bypassPermissions',
+    );
+    let directorySnapshot = currentDirectorySnapshot();
     const startupDirectoryFingerprint = directorySnapshot.fingerprint;
     let hasDirectoryGrantHistory = Boolean(opts.resumeSessionId || startupDirectoryFingerprint);
-    let deliveredDirectoryFingerprint = hasDirectoryGrantHistory ? undefined : '';
+    let deliveredDirectoryFingerprint = opts.resumeSessionId || directorySnapshot.hasDirectories
+      ? undefined : startupDirectoryFingerprint;
     let directoryContextGeneration = 0;
     let queuedDirectoryDeclaration = false;
     const invalidateDirectoryContext = () => {
@@ -3010,11 +2991,14 @@ export class PiAgent extends BaseAgent {
       if (isExecutablePiSlashCommand(text, manifest)) return { text };
       const { fingerprint, declaration } = directorySnapshot;
       const generation = directoryContextGeneration;
+      const fullAccess = permissionMode === 'bypassPermissions';
       const sections: string[] = [];
       if (fingerprint !== deliveredDirectoryFingerprint) {
+        const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
+        const replacesEarlier = (previous && previous !== fingerprint) || generation > 0 || opts.resumeSessionId;
+        if (replacesEarlier && !fullAccess) sections.push(FULL_ACCESS_DISABLED_GUIDANCE);
         if (declaration) {
-          const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
-          if ((previous && previous !== fingerprint) || generation || opts.resumeSessionId) {
+          if (replacesEarlier) {
             sections.push('The following extra directory grants replace all earlier extra directory grants.');
           }
           sections.push(declaration);
@@ -3028,7 +3012,9 @@ export class PiAgent extends BaseAgent {
         text: [...sections, text].join('\n\n'),
         declaresDirectories: fingerprint !== deliveredDirectoryFingerprint,
         accept: () => {
-          if (generation === directoryContextGeneration) deliveredDirectoryFingerprint = fingerprint;
+          if (generation === directoryContextGeneration) {
+            deliveredDirectoryFingerprint = fingerprint;
+          }
         },
       };
     };
@@ -3230,6 +3216,7 @@ export class PiAgent extends BaseAgent {
       };
       if (permissionPrivilege(requestedPermissionSnapshot.mode) < permissionPrivilege(permissionMode)) {
         permissionMode = requestedPermissionSnapshot.mode;
+        directorySnapshot = currentDirectorySnapshot();
       }
       const gen = ++permissionWriteGen;
       const assertCurrent = pendingExtraDirsGuard;
@@ -3260,6 +3247,7 @@ export class PiAgent extends BaseAgent {
               }
             } catch (rollbackError) {
               permissionMode = 'ask';
+              directorySnapshot = currentDirectorySnapshot();
               const cleanup = await Promise.allSettled([
                 removePermissionFileIfOwned(writtenWriter),
                 proc?.close(),
@@ -3309,12 +3297,12 @@ export class PiAgent extends BaseAgent {
         mutableExtraDirs = [...snapshot.readOnlyRoots];
         mutableLibraryRoot = snapshot.libraryRoot;
         mutableWritableDirs = [...snapshot.writableRoots];
-        directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
-        if (directorySnapshot.fingerprint) hasDirectoryGrantHistory = true;
         if (gen === permissionWriteGen) {
           pendingExtraDirsGuard = undefined;
           permissionMode = snapshot.mode;
         }
+        directorySnapshot = currentDirectorySnapshot();
+        if (directorySnapshot.fingerprint) hasDirectoryGrantHistory = true;
       });
       permissionWriteChain = run.catch(() => {});
       return run;
@@ -3484,7 +3472,9 @@ export class PiAgent extends BaseAgent {
       ['memoryIndex', makerMemoryIndex.trim()],
       ['user', reviewMode ? undefined : opts.botUserProfilePrompt?.trim()],
       ['user', reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt?.trim()],
-      ['directories', piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot)],
+      ['directories', directorySnapshot.declaration
+        ? 'Initial file access. Later permission and directory updates supersede this section.\n' + directorySnapshot.declaration
+        : undefined],
     ];
     const promptSources: PiPromptSource[] = promptSourceEntries.flatMap(([source, text]) =>
       text ? [{ source, text }] : []);

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AcpAgent, createConsoleLogger, type AcpLineTransport, type Session, type SessionMeta } from '@cindy/maker-core';
 
+import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, preparePersistedOrcaSessionStart } from '../../maker-ipc/orcaSessionStartOptions';
 
 import { restoreSessionForGoal, type RestoreGoalSessionDeps } from '../sessionRestore';
@@ -161,8 +162,9 @@ describe('Goal dormant session restore', () => {
     const prompts = sent.filter(event => event.method === 'session/prompt').map(event => event.params.prompt);
     expect(prompts).toEqual([
       [{ type: 'text', text: expect.stringContaining('You lead an Orca team.') }, { type: 'text', text: 'Continue the goal' }],
-      [{ type: 'text', text: 'Continue again' }],
+      [{ type: 'text', text: RESTRICTED_DIRECTORY_REFRESH }, { type: 'text', text: 'Continue again' }],
     ]);
+    expect(prompts[0]?.[0]?.text.endsWith(`\n\n${RESTRICTED_DIRECTORY_REFRESH}`)).toBe(true);
     expect(handoff.hasPending(META.id)).toBe(false);
   });
 
