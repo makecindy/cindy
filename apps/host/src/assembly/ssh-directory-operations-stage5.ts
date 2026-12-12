@@ -50,7 +50,9 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
       const target = captureSshConfigAdmission(check, () => pool.get(id));
       const initial = await disk();
       target();
-      return withSshDirectoryWriteLease({ ...directory, captureWriteAdmission: () => check }, async locked => {
+      const scopeAdmission = () => { admitted(); owner(); };
+      return withSshDirectoryWriteLease({ ...directory, captureWriteAdmission: () => scopeAdmission }, async locked => {
+        const scope = () => { scopeAdmission(); locked.assertCurrent(); };
         const active = () => { check(); locked.assertCurrent(); };
         const before = () => { active(); target(); };
         before();
@@ -72,6 +74,7 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
         const editConnection = config && existing && (existing.hostname !== config.hostname || existing.port !== config.port ||
           existing.user !== config.user || existing.identityFile !== config.identityFile || existing.authMethod !== config.authMethod);
         const commit = () => { before(); ports.noSessionReferences(id); };
+        const committedConfig = change === 'add' || change === 'remove' || Boolean(editConnection);
         if (change === 'add' && config) {
           await addManagedHostWithInclude(config, files.userConfig, files.managedConfig, commit);
         } else if (change === 'remove' || editConnection) {
@@ -80,12 +83,42 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
           if (change === 'remove') await removeManagedHost(id, files.managedConfig, latest.managedConfigWriteToken, commit);
           else if (config) await updateManagedHostFields(config, files.managedConfig, latest.managedConfigWriteToken, commit);
         }
-        active();
-        if (input) await locked.commitPreferences({ type: 'patch', hostId: id, patch: { displayName: input.displayName,
-          ...(input.agentProxy !== undefined && { agentProxy: input.agentProxy }) } }, { warn() {} });
-        else await locked.commitPreferences({ type: 'remove', hostId: id }, { warn() {} });
-        active();
-        const host = await ports.refreshAfterEdit(id, change, original, active);
+        const postCommit = committedConfig ? scope : active;
+        let host: HostSnapshotWithPrefs | null = null;
+        let refreshError: unknown;
+        if (committedConfig) {
+          try {
+            postCommit();
+            host = await ports.refreshAfterEdit(id, change, original, postCommit);
+          } catch (error) {
+            refreshError = error;
+          }
+        }
+        let prefError: unknown;
+        try {
+          postCommit();
+          if (input) await locked.commitPreferences({ type: 'patch', hostId: id, patch: { displayName: input.displayName,
+            ...(input.agentProxy !== undefined && { agentProxy: input.agentProxy }) } }, { warn() {} });
+          else await locked.commitPreferences({ type: 'remove', hostId: id }, { warn() {} });
+        } catch (error) {
+          prefError = error;
+        }
+        if (!committedConfig && prefError === undefined) {
+          try {
+            postCommit();
+            host = await ports.refreshAfterEdit(id, change, original, postCommit);
+          } catch (error) {
+            refreshError = error;
+          }
+        }
+        if (refreshError !== undefined) {
+          active();
+          throwIpcError('SSH_CONFIG_RELOAD_REQUIRED', 'Reload the committed SSH configuration');
+        }
+        if (prefError !== undefined) {
+          active();
+          throw prefError;
+        }
         active();
         if (change === 'remove') return { ok: true };
         if (!host) throwIpcError('SSH_CONFIG_RELOAD_REQUIRED', 'Reload the committed SSH configuration');

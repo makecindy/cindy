@@ -52,18 +52,27 @@ describe('remote SSH managed-host mutation contract', () => {
     const body = handlerBody('ADD', 'UPDATE');
     const guard = body.indexOf('captureLocalSshDocument(event, assertTrustedAppRendererEvent)');
     expect(guard).toBeGreaterThan(-1);
-    expect(guard).toBeLessThan(body.indexOf('return addRemoteSshHost(rawHost, () => assertSshDocument(document));'));
+    expect(guard).toBeLessThan(body.indexOf('return addRemoteSshHost(rawHost, () => assertSshDocument(document), () => assertSshOwner(document));'));
   });
 
   it.each([
-    ['UPDATE', 'REMOVE', 'updateRemoteSshHost(rawHost, {}, () => assertSshDocument(document))'],
-    ['REMOVE', 'CONNECT', 'removeRemoteSshHost(args, () => assertSshDocument(document))'],
+    ['UPDATE', 'REMOVE', 'updateRemoteSshHost(rawHost, {}, () => assertSshDocument(document), () => assertSshOwner(document))'],
+    ['REMOVE', 'CONNECT', 'removeRemoteSshHost(args, () => assertSshDocument(document), () => assertSshOwner(document))'],
   ])('%s validates the app renderer before delegating', (channel, nextChannel, call) => {
     const body = handlerBody(channel, nextChannel);
     const guard = body.indexOf('captureLocalSshDocument(event, assertTrustedAppRendererEvent)');
     const delegation = body.indexOf(`return ${call};`);
     expect(guard).toBeGreaterThan(-1);
     expect(delegation).toBeGreaterThan(guard);
+  });
+
+  it.each([
+    ['STAT_REMOTE_PATH', 'MKDIR_P_REMOTE'],
+    ['MKDIR_P_REMOTE', 'SET_AUTO_CONNECT'],
+    ['LIST_REMOTE_DIR', 'CC_MGR_FORCE_UPGRADE'],
+  ])('%s preserves typed IPC errors before wrapping command failures', (channel, nextChannel) => {
+    const body = handlerBody(channel, nextChannel);
+    expect(body).toContain('if (isIpcError(err)) throw err;');
   });
 
   it('serializes add, update, and remove with config reloads', () => {

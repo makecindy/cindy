@@ -229,6 +229,45 @@ test('restore on the original controller cannot alter either account after a swi
   } finally { controller.deactivate(); }
 });
 
+test('committed Host update and remove finish disconnect and preference cleanup even if the caller closes mid-flight', async t => {
+  for (const operation of ['update', 'remove']) {
+    const f = await fixture(t);
+    const controller = new AbortController();
+    let docAlive = true;
+    const doc = { source: 'local', current: () => docAlive };
+    const api = f.capture(doc, controller.signal);
+    const rename = fs.rename.bind(fs);
+    let closedAfterRename = false;
+    const mock = t.mock.method(fs, 'rename', async (src, dest) => {
+      await rename(src, dest);
+      if (!closedAfterRename && dest === f.file) {
+        closedAfterRename = true;
+        docAlive = false;
+        controller.abort();
+      }
+    });
+    try {
+      await assert.rejects(
+        api[operation]({ id: 'fixture', hostname: 'edited.invalid', user: 'someuser' }),
+        /AbortError|PERMISSION_DENIED/,
+      );
+      assert.equal(closedAfterRename, true);
+      assert.equal(f.state.reloads, 1);
+      assert.notEqual(await readFile(f.file, 'utf8'), f.configuration);
+    } finally {
+      mock.mock.restore();
+    }
+  }
+
+  const f = await fixture(t);
+  f.ports.refreshAfterEdit = async () => { f.state.reloads++; throw Error('refresh failed'); };
+  await assert.rejects(
+    f.api.update({ id: 'fixture', hostname: 'edited.invalid', user: 'someuser' }),
+    /SSH_CONFIG_RELOAD_REQUIRED/,
+  );
+  assert.equal(f.state.reloads, 1);
+});
+
 test('revocation during the last session enumeration or grace period stops the next signal', async () => {
   for (const retireAt of [2, 3, 4]) {
     let polls = 0;

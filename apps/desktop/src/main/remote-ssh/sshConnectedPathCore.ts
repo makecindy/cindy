@@ -10,6 +10,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 export interface SshLocalDocument {
   current(): boolean;
+  ownerCurrent?(): boolean;
   source: 'local' | 'device';
 }
 
@@ -25,12 +26,16 @@ export function captureLocalSshDocument(event: IpcMainInvokeEvent, assertTrusted
   const sameFrame = captureTemplateDocument(event.sender, () => {
     try { assertTrusted(event); return frame === event.sender.mainFrame; } catch { return false; }
   });
+  const ownerCurrent = () => {
+    const session = peekCommittedAppSession();
+    return !!owner && !isAppSessionBoundaryPending() && session?.generation === owner.generation
+      && session.dataOwnerId === owner.dataOwnerId;
+  };
   const document: SshLocalDocument = {
     source: 'local',
+    ownerCurrent,
     current() {
-      const session = peekCommittedAppSession();
-      return !!owner && !isAppSessionBoundaryPending() && session?.generation === owner.generation
-        && session.dataOwnerId === owner.dataOwnerId && sameFrame();
+      return ownerCurrent() && sameFrame();
     },
   };
   assertSshDocument(document);
@@ -41,6 +46,12 @@ export function captureLocalSshDocument(event: IpcMainInvokeEvent, assertTrusted
 export function assertSshDocument(document: SshLocalDocument) {
   if (document.source !== 'local' || !document.current())
     throwIpcError('PERMISSION_DENIED', 'The SSH action no longer belongs to this document');
+}
+
+export function assertSshOwner(document: SshLocalDocument) {
+  const valid = document.ownerCurrent ? document.ownerCurrent() : document.current();
+  if (document.source !== 'local' || !valid)
+    throwIpcError('PERMISSION_DENIED', 'The SSH action no longer belongs to this account');
 }
 
 export async function generateDocumentWorktreeName(document: SshLocalDocument, raw: unknown,
@@ -113,24 +124,6 @@ export async function withReadySshHost<T>(id: string, current: () => void,
   const result = await run(host, check);
   check();
   return result;
-}
-
-const pickedDirectories = new WeakMap<SshLocalDocument, Map<string, { path: string; check(): void }>>();
-
-export function rememberSshDraftDirectory(document: SshLocalDocument, host: Pick<RemoteHost, 'id'>, path: string, check: () => void) {
-  assertSshDocument(document);
-  check();
-  const picks = pickedDirectories.get(document) ?? new Map();
-  picks.delete(host.id);
-  if (picks.size >= 64) picks.delete(picks.keys().next().value!);
-  picks.set(host.id, { path, check });
-  pickedDirectories.set(document, picks);
-}
-
-export function permitsSshDraftDirectory(document: SshLocalDocument, id: string, path: string) {
-  const pick = pickedDirectories.get(document)?.get(id);
-  if (!pick || pick.path !== path) return false;
-  try { pick.check(); return true; } catch { return false; }
 }
 
 export async function statRemotePath(

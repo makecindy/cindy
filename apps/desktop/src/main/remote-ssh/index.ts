@@ -1,4 +1,4 @@
-import { captureLocalSshDocument, assertSshDocument, statRemotePath, listRemoteDir, withReadySshHost, rememberSshDraftDirectory } from './sshConnectedPathCore.js';
+import { captureLocalSshDocument, assertSshDocument, assertSshOwner, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
 import { cleanupPiDaemons } from './piCleanupCore.js';
 import { createSshUpgradeSessions } from './remoteSshUpgradeCore.js';
 import { isDeviceHost, projectSshHost, redactHostLocalPaths, type HostSnapshotWithPrefs } from './remoteSshSnapshotCore.js';
@@ -54,7 +54,7 @@ import {
 
 import { createLogger } from '../logger.js';
 import { throwIpcError, requireString, requireObject, requireEnum } from '../utils/ipcValidate.js';
-import { isIpcErrorCode } from '../../shared/ipc-errors.js';
+import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { and, eq, ne } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -784,7 +784,11 @@ function patchSshHostPrefOrThrow(
   }
 }
 
-export async function addRemoteSshHost(rawHost: unknown, current?: () => void): Promise<{ host: HostSnapshotWithPrefs }> {
+export async function addRemoteSshHost(
+  rawHost: unknown,
+  current?: () => void,
+  scopeCurrent: (() => void) | undefined = current,
+): Promise<{ host: HostSnapshotWithPrefs }> {
   const input = normalizeAddInput(rawHost);
   current?.();
   await ensureHydrated();
@@ -825,7 +829,7 @@ export async function addRemoteSshHost(rawHost: unknown, current?: () => void): 
     }
     let refreshError: unknown;
     try {
-      current?.();
+      scopeCurrent?.();
       await hydrateRemoteHostsUnqueued(new Set(), true, new Set([cfg.id]));
     } catch (err) {
       if (err instanceof SshHostOwnershipConflictError) {
@@ -854,16 +858,29 @@ export async function addRemoteSshHost(rawHost: unknown, current?: () => void): 
       }
       refreshError = err;
     }
-    current?.();
-    patchSshHostPrefOrThrow(cfg.id, {
-      displayName: input.displayName,
-      ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
-    });
+    let prefError: unknown;
+    try {
+      scopeCurrent?.();
+      patchSshHostPrefOrThrow(cfg.id, {
+        displayName: input.displayName,
+        ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
+      });
+    } catch (err) {
+      prefError = err;
+    }
     if (refreshError !== undefined) {
+      current?.();
       throwReloadRequired('新主机', refreshError);
     }
+    if (prefError !== undefined) {
+      current?.();
+      throw prefError;
+    }
     const host = getPool().get(cfg.id);
-    if (!host) throwReloadRequired('新主机', new Error('host missing after refresh'));
+    if (!host) {
+      current?.();
+      throwReloadRequired('新主机', new Error('host missing after refresh'));
+    }
     log.info('audit: remote ssh host added', {
       operation: 'remote_ssh_host_add',
       hostId: cfg.id,
@@ -872,8 +889,9 @@ export async function addRemoteSshHost(rawHost: unknown, current?: () => void): 
       port: cfg.port,
       authMethod: cfg.authMethod,
     });
-    current?.();
+    scopeCurrent?.();
     broadcastStatus(host.snapshot());
+    current?.();
     return { host: withPrefs(host.snapshot()) };
   });
 }
@@ -887,7 +905,12 @@ export async function reloadRemoteSshConfig(): Promise<ReturnType<typeof current
   }, () => {});
 }
 
-export async function updateRemoteSshHost(rawHost: unknown, options: { patch?: boolean } = {}, current?: () => void) {
+export async function updateRemoteSshHost(
+  rawHost: unknown,
+  options: { patch?: boolean } = {},
+  current?: () => void,
+  scopeCurrent: (() => void) | undefined = current,
+) {
   current?.();
   await ensureHydrated();
   const alias = requireString(requireObject(rawHost).id, 'id');
@@ -957,23 +980,35 @@ export async function updateRemoteSshHost(rawHost: unknown, options: { patch?: b
         throwManagedConfigWriteError('update', err);
       }
       try {
-        current?.();
+        scopeCurrent?.();
         if (existing.getStatus() === 'ready') {
           await cleanupRemotePiDaemonsOnHost(existing).catch(() => undefined);
         }
-        current?.();
+        scopeCurrent?.();
         await invalidateHostRuntimeState(input.id);
-        current?.();
+        scopeCurrent?.();
         await hydrateRemoteHostsUnqueued(new Set([input.id]));
       } catch (err) {
         refreshError = err;
       }
-      current?.();
-      patchSshHostPrefOrThrow(cfg.id, {
-        displayName: input.displayName,
-        ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
-      });
-      if (refreshError !== undefined) throwReloadRequired('主机修改', refreshError);
+      let prefError: unknown;
+      try {
+        scopeCurrent?.();
+        patchSshHostPrefOrThrow(cfg.id, {
+          displayName: input.displayName,
+          ...(input.agentProxy !== undefined ? { agentProxy: input.agentProxy } : {}),
+        });
+      } catch (err) {
+        prefError = err;
+      }
+      if (refreshError !== undefined) {
+        current?.();
+        throwReloadRequired('主机修改', refreshError);
+      }
+      if (prefError !== undefined) {
+        current?.();
+        throw prefError;
+      }
     } else {
       current?.();
       patchSshHostPrefOrThrow(cfg.id, {
@@ -982,12 +1017,16 @@ export async function updateRemoteSshHost(rawHost: unknown, options: { patch?: b
       });
     }
     const refreshed = getPool().get(cfg.id);
-    if (!refreshed) throwReloadRequired('主机修改', new Error('host missing after refresh'));
+    if (!refreshed) {
+      current?.();
+      throwReloadRequired('主机修改', new Error('host missing after refresh'));
+    }
     if (!connectionFieldsChanged && input.agentProxy !== undefined && refreshed.getStatus() === 'ready') {
       current?.();
       await applyAgentProxyForHost(refreshed);
     }
-    current?.();
+    if (connectionFieldsChanged) scopeCurrent?.();
+    else current?.();
     broadcastStatus(refreshed.snapshot());
     log.info('audit: remote ssh host updated', {
       operation: 'remote_ssh_host_update',
@@ -998,11 +1037,16 @@ export async function updateRemoteSshHost(rawHost: unknown, options: { patch?: b
       port: cfg.port,
       authMethod: cfg.authMethod,
     });
+    current?.();
     return { host: withPrefs(refreshed.snapshot()) };
   });
 }
 
-export async function removeRemoteSshHost(args: unknown, current?: () => void) {
+export async function removeRemoteSshHost(
+  args: unknown,
+  current?: () => void,
+  scopeCurrent: (() => void) | undefined = current,
+) {
   const obj = requireObject(args);
   const id = requireString(obj.id, 'id');
   current?.();
@@ -1031,14 +1075,14 @@ export async function removeRemoteSshHost(args: unknown, current?: () => void) {
       throwManagedConfigWriteError('remove', err);
     }
     try {
-      current?.();
+      scopeCurrent?.();
       if (host.getStatus() === 'ready') {
         await softClosePiSessionsForHost(id).catch(() => undefined);
         await cleanupRemotePiDaemonsOnHost(host).catch(() => undefined);
       }
-      current?.();
+      scopeCurrent?.();
       await invalidateHostRuntimeState(id);
-      current?.();
+      scopeCurrent?.();
       await hydrateRemoteHostsUnqueued(new Set([id]));
     } catch (err) {
       refreshError = err;
@@ -1049,7 +1093,7 @@ export async function removeRemoteSshHost(args: unknown, current?: () => void) {
       () => removeRemoteMcpForwardPref(id),
     ]) {
       try {
-        current?.();
+        scopeCurrent?.();
         await cleanup();
       } catch (error) {
         log.warn('failed to clean removed SSH host local state', {
@@ -1059,11 +1103,16 @@ export async function removeRemoteSshHost(args: unknown, current?: () => void) {
       }
     }
     for (const listener of hostRemovedListeners) {
-      current?.();
-      try { listener(id); } catch { }
+      try {
+        scopeCurrent?.();
+        listener(id);
+      } catch { }
     }
-    if (refreshError !== undefined) throwReloadRequired('主机删除', refreshError);
-    current?.();
+    if (refreshError !== undefined) {
+      current?.();
+      throwReloadRequired('主机删除', refreshError);
+    }
+    scopeCurrent?.();
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send(REMOTE_SSH_PUSH.HOSTS_CHANGED, currentRemoteSshListResult());
     }
@@ -1071,6 +1120,7 @@ export async function removeRemoteSshHost(args: unknown, current?: () => void) {
       operation: 'remote_ssh_host_remove',
       hostId: id,
     });
+    current?.();
     return { ok: true as const };
   });
 }
@@ -1365,17 +1415,17 @@ export function registerRemoteSshIpc(): void {
 
   ipcMain.handle(REMOTE_SSH_INVOKE.ADD, async (event, rawHost: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
-    return addRemoteSshHost(rawHost, () => assertSshDocument(document));
+    return addRemoteSshHost(rawHost, () => assertSshDocument(document), () => assertSshOwner(document));
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.UPDATE, async (event, rawHost: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
-    return updateRemoteSshHost(rawHost, {}, () => assertSshDocument(document));
+    return updateRemoteSshHost(rawHost, {}, () => assertSshDocument(document), () => assertSshOwner(document));
   });
 
   ipcMain.handle(REMOTE_SSH_INVOKE.REMOVE, async (event, args: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
-    return removeRemoteSshHost(args, () => assertSshDocument(document));
+    return removeRemoteSshHost(args, () => assertSshDocument(document), () => assertSshOwner(document));
   });
 
   ipcMain.handle('maker:remote-ssh:review-host-key', async (event, args: unknown) => {
@@ -1684,10 +1734,10 @@ export function registerRemoteSshIpc(): void {
         async host => (await host.captureReadyHostKey()).assertCurrent, async (host, check) => {
           const result = await statRemotePath(host, inputPath, check);
           check();
-          if (result.kind === 'dir') rememberSshDraftDirectory(document, host, result.resolvedPath, check);
           return result;
         });
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('SSH_EXEC_FAILED', `stat remote path failed: ${String((err as Error).message ?? err)}`);
     }
   });
@@ -1702,10 +1752,10 @@ export function registerRemoteSshIpc(): void {
         async host => (await host.captureReadyHostKey()).assertCurrent, async (host, check) => {
           const result = await mkdirPRemote(host, inputPath, check);
           check();
-          rememberSshDraftDirectory(document, host, result.resolvedPath, check);
           return result;
         });
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('SSH_EXEC_FAILED', `mkdir -p on remote failed: ${String((err as Error).message ?? err)}`);
     }
   });
@@ -1739,10 +1789,10 @@ export function registerRemoteSshIpc(): void {
         async host => (await host.captureReadyHostKey()).assertCurrent, async (host, check) => {
           const result = await listRemoteDir(host, inputPath, check);
           check();
-          rememberSshDraftDirectory(document, host, result.resolvedPath, check);
           return result;
         });
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('SSH_REMOTE_LS_FAILED', `list remote dir failed: ${String((err as Error).message ?? err)}`);
     }
   });

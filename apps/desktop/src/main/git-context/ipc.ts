@@ -1,4 +1,4 @@
-import { captureLocalSshDocument, permitsSshDraftDirectory, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
+import { captureLocalSshDocument, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
 import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
@@ -587,7 +587,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
 
     try {
       const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
-      return await readDocumentSshDraft(document, payload, (hostId, dir) => permitsSshDraftDirectory(document, hostId, dir), {
+      return await readDocumentSshDraft(document, payload, () => true, {
         captureReady: async id => {
           const host = getRemoteSshPool().get(id);
           if (!host) throw new Error('SSH_NOT_CONNECTED');
