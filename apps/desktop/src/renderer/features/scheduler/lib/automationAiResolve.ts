@@ -4,6 +4,8 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import {
   formatSubscriptionResetTime,
   type PrCheckDiagnosis,
+  type PrecheckContext,
+  precheckDetails,
   type ScheduleFailureReasonCategory,
   type ScheduleMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
@@ -28,6 +30,7 @@ export interface AutomationFailureContext {
   sessionId?: string;
   failureKind?: 'precheck' | 'rate-limit' | 'execution';
   preRunBlocked?: true;
+  precheckContext?: PrecheckContext;
   errorMsg?: string;
   missingPlugin?: ScheduleMissingPlugin;
   prCheckDiagnosis?: PrCheckDiagnosis;
@@ -64,6 +67,7 @@ function formatFailureEntry(
       `  missingPlugin: ${item.missingPlugin.name ?? item.missingPlugin.ghostId} (${item.missingPlugin.ghostId}, installed=${Boolean(item.missingPlugin.installed)})`,
     );
   }
+  if (item.preRunBlocked) lines.push(...precheckDetails(item.precheckContext).map(line => '  ' + line));
   if (item.errorMsg?.trim()) {
     const cleanError = redactSensitiveText(item.errorMsg).trim();
     lines.push(`  error: ${cleanError}`);

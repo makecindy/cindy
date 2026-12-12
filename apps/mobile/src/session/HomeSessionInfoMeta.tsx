@@ -10,7 +10,8 @@ import {
 } from 'react';
 import { AppState, StyleSheet, View, type StyleProp, type TextStyle } from 'react-native';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
@@ -34,6 +35,7 @@ import {
   subscribeHomeSessionPr,
   type HomeSessionPrInfo,
 } from './homeSessionPrStore';
+import { createHomeSessionPrScheduler } from './homeSessionPrScheduler';
 import { prStatusVisual } from './prStatusVisual';
 import { useRemoteSessionStoreVisibility, useRemoteSessionUsage, type RemoteSessionUsage } from './remoteSessionStore';
 import { formatRemoteSessionSidebarTime, type RemoteSessionListItem } from './sessionList';
@@ -157,6 +159,13 @@ function pickDefinedUsage(usage: RemoteSessionUsage): RemoteSessionUsage {
   return out;
 }
 
+const subscribeHomeSessionPrSchedule = createHomeSessionPrScheduler({
+  addAppStateListener: (listener) => AppState.addEventListener('change', listener),
+  startInterval: (fn, ms) => setInterval(fn, ms),
+  stopInterval: (timer) => clearInterval(timer),
+  intervalMs: PR_STATUS_REFRESH_INTERVAL_MS,
+});
+
 export function useHomeSessionPr(
   deviceId: string | undefined,
   sessionId: string,
@@ -165,7 +174,8 @@ export function useHomeSessionPr(
   foreground = false,
   includeRelated = false,
 ): HomeSessionPrInfo | null {
-  const link = useDeviceLink();
+  const link = useDeviceLinkActions();
+  const { connectionEpoch, online } = useDeviceLinkPeerConnection(deviceId);
   const { accountGeneration, user } = useAuth();
   const scope = String(accountGeneration);
   const userId = user?.id ?? '';
@@ -180,11 +190,19 @@ export function useHomeSessionPr(
     [key],
   );
   const value = useSyncExternalStore(subscribe, () => (key ? readHomeSessionPr(key) : null));
-  const online = !!deviceId
-    && link.status === 'online'
-    && link.getPresenceAvailability(deviceId) !== false;
   const { isActive, onResume } = useRemoteSessionStoreVisibility();
-  const linkGeneration = useEffectEvent((target: string) => prReadLinkGeneration(link, scope, target));
+  const linkGeneration = useEffectEvent((target: string) =>
+    prReadLinkGeneration(
+      {
+        connectionEpoch,
+        getConnectionEpoch: link.getConnectionEpoch,
+        getDevicePresenceEpoch: link.getDevicePresenceEpoch,
+        getPeerLinkIdentity: link.getPeerLinkIdentity,
+      },
+      scope,
+      target,
+    ),
+  );
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -206,18 +224,17 @@ export function useHomeSessionPr(
       }
     };
     refresh();
-    const timer = setInterval(() => refresh(false, true), PR_STATUS_REFRESH_INTERVAL_MS);
-    const stopResume = onResume(() => refresh(true, false, true));
-    const appState = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refresh(true);
+    const stopSchedule = subscribeHomeSessionPrSchedule({
+      onPeriodic: () => refresh(false, true),
+      onForeground: () => refresh(true, false, !foreground),
     });
+    const stopResume = onResume(() => refresh(true, false, true));
     return () => {
-      clearInterval(timer);
+      stopSchedule();
       if (retry !== undefined) clearTimeout(retry);
       stopResume();
-      appState.remove();
     };
-  }, [deviceId, foreground, includeRelated, isActive, key, link.connectionEpoch, link.invoke, onResume, online, refreshKey, scope, sessionId, userId]);
+  }, [connectionEpoch, deviceId, foreground, includeRelated, isActive, key, link.invoke, onResume, online, refreshKey, scope, sessionId, userId]);
   return value;
 }
 

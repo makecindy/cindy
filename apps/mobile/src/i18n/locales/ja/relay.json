@@ -10,7 +10,13 @@
     "refused": "Agent-Net がこのスマートフォンを拒否したため、当面は Agent-Net を使わずに接続します。再参加すると Agent-Net で接続し直します。",
     "rejoin": "Agent-Net に再参加",
     "rejoining": "Agent-Net に再参加しています…",
-    "rejoinFailed": "Agent-Net に再参加できませんでした。ネットワークを確認して、もう一度お試しください。"
+    "rejoinFailed": "Agent-Net に再参加できませんでした。ネットワークを確認して、もう一度お試しください。",
+    "refusedNeedsApproval": "この端末の Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックし、他の Agent-Net デバイスから接続できません。下から再参加するか、他のデバイスの「マイデバイス」でこの端末を削除してから再参加してください。",
+    "refusedRejoinRequiresRemoval": "この端末の古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこの端末を削除してから、ここで「Agent-Net に再参加」を押してください。",
+    "bannerTitle": "Agent-Net 検証失敗",
+    "bannerHint": "他のデバイスが接続を拒否する場合があります。設定を開いて再参加してください。",
+    "bannerNeedsApprovalHint": "クラウド記録と不一致です。設定を開いて再参加するか旧デバイスを削除してください。",
+    "openSettings": "設定"
   },
   "settings": {
     "sectionTitle": "リレーサービス",
