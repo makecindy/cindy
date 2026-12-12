@@ -533,6 +533,7 @@ export interface AgentInputCoordinatorDeps {
     opts: { retainForRetry: boolean },
   ) => void;
   onRejectedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
+  onBlockedQueueHead?: (sessionId: string, item: AgentInputQueuedMessage, error: string) => void;
   persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) =>
     string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
@@ -1622,12 +1623,18 @@ export class AgentInputCoordinator {
       return { code: 'NOT_FOUND', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Check the target queue and history for this message ID. Retry only if the session is available, the same ID is still the failed head, and delivery is confirmed absent.' };
     }
-    if (state.error && !this.queueHeadWaits.has(state.recovery) && !state.autoResumePending
-      && !isUsageLimitCandidateCurrent(state) && !isNetworkRecoveryCandidateCurrent(state)
+    if (state.error && !this.isQueueHeadWaitingRecovery(state)
       && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|SEND_FAILED): /.test(state.error)) {
       return { code: 'STARTUP_FAILED', queuedMessageId: head.clientId, nextAction: 'list_session_queue',
         message: 'Check the session route and queue head, then retry or withdraw the blocked message.' };
     }
+  }
+
+  private isQueueHeadWaitingRecovery(state: SessionInputState): boolean {
+    return (state.recovery !== null && this.queueHeadWaits.has(state.recovery))
+      || Boolean(state.autoResumePending)
+      || isUsageLimitCandidateCurrent(state)
+      || isNetworkRecoveryCandidateCurrent(state);
   }
 
   getQueuePausedIfRestored(sessionId: string): boolean | undefined {
@@ -5403,6 +5410,7 @@ export class AgentInputCoordinator {
       if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
       state.usageLimitWait = null;
       state.networkRecoveryWait = null;
+      if (startupAdmissionInput) this.notifyBlockedQueueHead(sessionId, startupAdmissionInput, state);
     }
     const releasedAbortLock = state.queueAbortPending;
     this.cancelScheduledDrain(state);
@@ -7297,6 +7305,7 @@ export class AgentInputCoordinator {
             || this.explainDrainBlockGate(sessionId, latest, recovery) !== null) {
             this.queueHeadWaits.delete(recovery);
             this.notifyRejectedUserTurn(sessionId, item);
+            this.notifyBlockedQueueHead(sessionId, item, latest);
             return;
           }
           log.info('retrying local ACP startup after shared service timeout', { sessionId, clientId: item.clientId });
@@ -7419,6 +7428,9 @@ export class AgentInputCoordinator {
           },
           true,
         );
+      }
+      if (!cancelledByUserBoundary && !latest.queueAbortPending) {
+        this.notifyBlockedQueueHead(sessionId, item, latest);
       }
       return;
     }
@@ -10096,7 +10108,10 @@ export class AgentInputCoordinator {
         state.error === message ||
         redactSensitiveText(state.error) === redactSensitiveText(message)),
     );
-    if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
+    if (startupAdmissionInput) {
+      this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
+      this.notifyBlockedQueueHead(sessionId, startupAdmissionInput, state);
+    }
     if (
       state.activeTurn === null &&
       state.recovery?.kind === 'active-turn' &&
@@ -10199,6 +10214,27 @@ export class AgentInputCoordinator {
       this.deps.onRejectedUserTurn?.(sessionId, item);
     } catch (err) {
       log.warn('onRejectedUserTurn failed', {
+        sessionId,
+        clientId: item.clientId,
+        error: errorMessage(err),
+      });
+    }
+  }
+
+  private notifyBlockedQueueHead(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    state: SessionInputState,
+  ): void {
+    if (state.recovery?.kind !== 'queue-head' || state.recovery.clientId !== item.clientId) return;
+    if (state.pendingQueue[0]?.clientId !== item.clientId) return;
+    if (state.queuePaused || this.isQueueHeadWaitingRecovery(state)) return;
+    const error = state.error?.trim();
+    if (!error) return;
+    try {
+      this.deps.onBlockedQueueHead?.(sessionId, item, error);
+    } catch (err) {
+      log.warn('onBlockedQueueHead failed', {
         sessionId,
         clientId: item.clientId,
         error: errorMessage(err),

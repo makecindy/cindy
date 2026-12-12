@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
@@ -34,7 +34,7 @@ import { messageToCamel } from '../../../desktop/src/main/localDb/mapper.js';
 import { markOversizedInputSkippedRow } from '../../../desktop/src/main/localDb/messageMutations.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
-import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
+import { clearUnusedNativeSessionInDrizzle, commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
 import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../../../desktop/src/main/localDb/contextRebuildQueries.ts';
 import { COMPANION_SESSION_IDS_LIMIT } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
@@ -156,26 +156,8 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
         runtime.assertCurrent();
         return getCurrentDbClientSnapshot();
       },
-      clearUnusedNativeSessionInDb: async (id, clearedAt, sdkId) => {
-        const updatedAt = Date.now();
-        const rows = await getDbClient().drizzle
-          .update(sessions)
-          .set({ sdkSessionId: null, contextTokens: 0, updatedAt })
-          .where(and(
-            eq(sessions.id, id),
-            clearedAt === null ? isNull(sessions.clearedAt) : eq(sessions.clearedAt, clearedAt),
-            eq(sessions.sdkSessionId, sdkId),
-            ne(sessions.status, 'deleted'),
-          ))
-          .returning({ id: sessions.id })
-          .all();
-        if (rows.length !== 1) {
-          throw Object.assign(new Error('Session missing or clear-boundary changed: ' + id), {
-            code: 'PRECONDITION_FAILED',
-          });
-        }
-        return { updatedAt };
-      },
+      clearUnusedNativeSessionInDb: (id, clearedAt, sdkId) =>
+        clearUnusedNativeSessionInDrizzle(getDbClient().drizzle, id, clearedAt, sdkId),
       broadcastSessionPatched: (id, patch) => host.publish({ type: 'session_changed', sessionId: id, patch }),
     }, sessionId, expectedClearedAt, expectedSdkSessionId, signal),
     setPendingHandoff: (sessionId, handoff, expectedGeneration) => {

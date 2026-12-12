@@ -24703,16 +24703,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         turnNotificationRegistry.clearSession(sessionId);
         getAgentIslandService()?.releaseSilentTurnHold(sessionId);
       }
-      if (item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
-        void orcaTeamServiceForEvents?.handleWorkerRejectedInput({
-          sessionId,
-          clientId: item.clientId,
-          error: inputCoordinator.getProjection(sessionId).error,
-        }).catch(() => {
-          log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId: item.clientId });
-        });
-      }
       interruptedTurnAutoResumeHooks.onRejectedUserTurn(sessionId, item);
+    },
+    onBlockedQueueHead: (sessionId, item, error) => {
+      if (item.origin?.kind !== 'orca' || item.orcaReportDelivery) return;
+      void orcaTeamServiceForEvents?.handleWorkerRejectedInput({
+        sessionId,
+        clientId: item.clientId,
+        error,
+      }).catch(() => {
+        log.warn('Orca worker undispatched input settlement failed', { sessionId, clientId: item.clientId });
+      });
     },
     persistTerminalSendError: (sessionId, message, attemptToken) => {
       if (attemptToken !== undefined) {

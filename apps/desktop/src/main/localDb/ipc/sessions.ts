@@ -58,6 +58,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 import { DEFAULT_DRAFT_SESSION_TITLE, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 
+import { clearUnusedNativeSessionInDrizzle } from '../contextRebuildPersistence.js';
 import { getDbClient } from '../client/current';
 import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
@@ -1101,29 +1102,12 @@ export async function clearUnusedNativeSessionInDb(
   expectedSdkSessionId: string,
 ): Promise<{ updatedAt: number }> {
   invalidateSessionGetFlight(sessionId);
-  const updatedAt = Date.now();
-  const db = getDbClient().drizzle;
-  const rows = await db
-    .update(sessions)
-    .set({ sdkSessionId: null, contextTokens: 0, updatedAt })
-    .where(
-      and(
-        eq(sessions.id, sessionId),
-        expectedClearedAt === null
-          ? isNull(sessions.clearedAt)
-          : eq(sessions.clearedAt, expectedClearedAt),
-        eq(sessions.sdkSessionId, expectedSdkSessionId),
-        ne(sessions.status, 'deleted'),
-      ),
-    )
-    .returning({ id: sessions.id })
-    .all();
-  if (rows.length !== 1) {
-    throw Object.assign(new Error('Session missing or clear-boundary changed: ' + sessionId), {
-      code: 'PRECONDITION_FAILED',
-    });
-  }
-  return { updatedAt };
+  return clearUnusedNativeSessionInDrizzle(
+    getDbClient().drizzle,
+    sessionId,
+    expectedClearedAt,
+    expectedSdkSessionId,
+  );
 }
 
 let registeredSessionIpcOpts: RegisterSessionIpcOpts = {};

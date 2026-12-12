@@ -1282,6 +1282,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             } else if (source.length === 0 && deps.clearNativeSession) {
               assertReady();
               await deps.clearNativeSession(sessionId, row.clearedAt, row.sdkSessionId, signal);
+              assertReady();
               deps.onRebuilt?.(sessionId);
               deps.log.info('native session recovery cleared unused native session without writing rebuild card', {
                 sessionId,

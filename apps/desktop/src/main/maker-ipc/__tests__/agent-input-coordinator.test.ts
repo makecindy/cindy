@@ -30,7 +30,7 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/ma
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
-import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
+import { HOST_STARTUP_ERROR_REASON, toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { applyQueueHold } from '../queueHoldHandler.js';
@@ -3225,6 +3225,9 @@ function createHarness(opts?: {
   const onRejectedUserTurn = vi.fn<NonNullable<AgentInputCoordinatorDeps['onRejectedUserTurn']>>(
     () => {},
   );
+  const onBlockedQueueHead = vi.fn<NonNullable<AgentInputCoordinatorDeps['onBlockedQueueHead']>>(
+    () => {},
+  );
   const onQueueEmptied = vi.fn<NonNullable<AgentInputCoordinatorDeps['onQueueEmptied']>>(
     () => {},
   );
@@ -3255,6 +3258,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onBlockedQueueHead,
     onQueueEmptied,
     persistTerminalSendError,
     onPersistedSendRejected: opts?.onPersistedSendRejected,
@@ -3375,6 +3379,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onBlockedQueueHead,
     onQueueEmptied,
     persistTerminalSendError,
     onUnconfirmedAutoResumeTurn,
@@ -8317,12 +8322,18 @@ describe('AgentInputCoordinator send transaction', () => {
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledTimes(1);
       expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.onBlockedQueueHead).not.toHaveBeenCalled();
       expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
 
       await vi.advanceTimersByTimeAsync(10_000);
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledTimes(2);
       expect(h.onRejectedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'local-1' }));
+      expect(h.onBlockedQueueHead).toHaveBeenCalledExactlyOnceWith(
+        sid,
+        expect.objectContaining({ clientId: 'local-1' }),
+        'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account cannot be used for this request',
+      );
       expect(h.coordinator.getVisibleQueueBlock(sid)).toEqual({
         code: 'STARTUP_FAILED',
         queuedMessageId: 'local-1',
@@ -8331,6 +8342,33 @@ describe('AgentInputCoordinator send transaction', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does not trigger onBlockedQueueHead when Orca input is skipped by plugin or dropped by startup revocation', async () => {
+    const h = createHarness();
+    const skippedSid = 'local-worker-skipped';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('PLUGIN_TURN_SKIPPED', 'Skipped'));
+    h.coordinator.enqueue(skippedSid, makeItem('skip-1', 'skip me', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'skip me' },
+    }));
+    await flush();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(skippedSid, expect.objectContaining({ clientId: 'skip-1' }));
+    expect(h.onBlockedQueueHead).not.toHaveBeenCalled();
+    expect(h.coordinator.getVisibleQueueBlock(skippedSid)).toBeUndefined();
+
+    const revokedSid = 'local-worker-revoked';
+    const revokedFailure = {
+      ...hostSendFailure('LAZY_CREATE_FAILED', 'binding removed'),
+      [HOST_STARTUP_ERROR_REASON]: 'acp-byok-plugin-binding-removed' as const,
+    };
+    h.sendToAgent.mockResolvedValueOnce(revokedFailure);
+    h.coordinator.enqueue(revokedSid, makeItem('revoked-1', 'run revoked', {
+      origin: { kind: 'orca', senderLabel: 'Lead', displayText: 'run revoked' },
+    }));
+    await flush();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(revokedSid, expect.objectContaining({ clientId: 'revoked-1' }));
+    expect(h.onBlockedQueueHead).not.toHaveBeenCalled();
+    expect(h.coordinator.getQueueControlSnapshot(revokedSid).pendingQueue).toEqual([]);
   });
 
   it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {

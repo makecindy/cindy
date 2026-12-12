@@ -203,6 +203,7 @@ export async function clearNativeSessionRecoveryWithPorts(
   ) {
     throw new Error('context rebuild owner changed after commit');
   }
+  signal?.throwIfAborted();
   ports.broadcastSessionPatched(
     sessionId,
     {
