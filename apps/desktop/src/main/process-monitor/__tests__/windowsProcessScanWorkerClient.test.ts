@@ -19,23 +19,40 @@ afterEach(() => {
 });
 
 describe('runWindowsProcessScanWorker', () => {
-  it('returns PowerShell output and releases the one-shot worker', async () => {
+  it('reuses a persistent worker across healthy scans and terminates it on disposal', async () => {
     const worker = new FakeWorker();
+    const createWorker = vi.fn(() => worker);
     const terminateProcessTree = vi.fn();
-    const result = runWindowsProcessScanWorker({
-      createWorker: () => worker,
+
+    const first = runWindowsProcessScanWorker({
+      createWorker,
       terminateProcessTree,
     });
-
+    expect(worker.postMessage).toHaveBeenCalledWith({ type: 'scan' });
     worker.emit('message', { type: 'started', pid: 1234 });
     worker.emit('message', {
       type: 'result',
       response: { ok: true, stdout: '1|0|1024|0||cindy.exe' },
     });
+    await expect(first).resolves.toBe('1|0|1024|0||cindy.exe');
+    expect(worker.terminate).not.toHaveBeenCalled();
 
-    await expect(result).resolves.toBe('1|0|1024|0||cindy.exe');
+    const second = runWindowsProcessScanWorker({
+      createWorker,
+      terminateProcessTree,
+    });
+    expect(createWorker).toHaveBeenCalledOnce();
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    worker.emit('message', {
+      type: 'result',
+      response: { ok: true, stdout: '2|1|2048|10||node.exe' },
+    });
+    await expect(second).resolves.toBe('2|1|2048|10||node.exe');
     expect(terminateProcessTree).not.toHaveBeenCalled();
     expect(worker.unref).toHaveBeenCalledOnce();
+    expect(worker.terminate).not.toHaveBeenCalled();
+
+    disposeWindowsProcessScanWorkers();
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 

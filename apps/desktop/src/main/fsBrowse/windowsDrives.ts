@@ -3,6 +3,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { createLogger } from '../logger.js';
+import { listWin32LogicalDriveRoots } from '../utils/win32NativeProbe.js';
 
 const log = createLogger('fsBrowse/windowsDrives');
 const execFileAsync = promisify(execFile);
@@ -52,7 +53,20 @@ export function buildDriveOptions(roots: readonly string[], resolvedPath: string
   return drives;
 }
 
-async function queryLogicalDriveRoots(run: DriveCommand): Promise<string[]> {
+type NativeDriveRootLister = () => string[] | null;
+
+async function queryLogicalDriveRoots(
+  listNativeDrives: NativeDriveRootLister,
+  run: DriveCommand,
+): Promise<string[]> {
+  try {
+    const nativeRoots = listNativeDrives();
+    if (nativeRoots !== null) return nativeRoots;
+  } catch (err) {
+    log.warn('native logical drive lookup failed; falling back to PowerShell', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
   const powershell = path.win32.join(
     process.env.SystemRoot ?? 'C:\\Windows',
     'System32',
@@ -76,15 +90,20 @@ async function queryLogicalDriveRoots(run: DriveCommand): Promise<string[]> {
 }
 
 export function createWindowsDriveRootLister(
-  options: { run?: DriveCommand; now?: () => number } = {},
+  options: {
+    run?: DriveCommand;
+    now?: () => number;
+    listNativeDrives?: NativeDriveRootLister;
+  } = {},
 ): () => Promise<string[]> {
+  const listNativeDrives = options.listNativeDrives ?? listWin32LogicalDriveRoots;
   const run = options.run ?? execFileAsync;
   const now = options.now ?? Date.now;
   let cached: { at: number; roots: string[] } | null = null;
   let inflight: Promise<string[]> | null = null;
   return () => {
     if (!cached || now() - cached.at >= DRIVE_CACHE_TTL_MS) {
-      inflight ??= queryLogicalDriveRoots(run)
+      inflight ??= queryLogicalDriveRoots(listNativeDrives, run)
         .then((roots) => {
           cached = { at: now(), roots };
           return roots;
