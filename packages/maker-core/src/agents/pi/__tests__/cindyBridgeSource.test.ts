@@ -485,8 +485,6 @@ function loadRejectedToolCallFilter(): (
   rejectedIds: Set<string>,
 ) => any {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
-  // 切片从常量区开始：drop 的证据判据直接引用闭包里的 isValidatorRejectionText
-  // (与生产记账侧同一份谓词)，切片必须把它包进来。
   const start = source.indexOf('const REJECTED_TOOL_CALL_TEXT');
   const end = source.indexOf("pi.on('before_provider_request'", start);
   if (start < 0 || end <= start) {
@@ -497,13 +495,6 @@ function loadRejectedToolCallFilter(): (
     .map((block: any) => block.text)
     .join('\n')
     .trim();
-  // 校验前缀与文本提取由生产调用点从闭包注入（切片装载拿不到闭包常量），
-  // 测试侧传入与生产 tool_result 记录器一致的字面量与提取逻辑。
-  // 切片终点是 before_provider_request 注册行：其间夹着 tool_result / session_start
-  // 记账钩子的注册语句，引用宿主注入的 pi —— eval 体前置空转桩让注册成为空操作。
-  // 载荷约束：注册表达式只能引用切片内标识符与 pi（handler 体不在注册期求值）；
-  // 若未来在注册期引用其它闭包标识符，这里会 ReferenceError——那是切片边界又漂了，
-  // 届时按整源装载重构，勿再扩桩。
   const raw = new Function(
     'payload', 'rejectedIds', 'join',
     `const pi = { on() {} };\n${ts.transpileModule(source.slice(start, end), {
@@ -518,25 +509,14 @@ function loadRejectedToolCallFilter(): (
     raw(payload, rejectedIds, joinTextBlocks);
 }
 
-// Load the generated bridge's real native hooks, including the Chat wire ID
-// shortening, so the test observes the payload handed to the provider hook.
 let compiledBridgeModuleCode: string | undefined;
 function compiledBridgeModule(): string {
   compiledBridgeModuleCode ??= ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE, {
-    // esModuleInterop：源码用 `import path from 'node:path'` 默认导入；不开 interop
-    // 会编译出 node_path_1.default，对 CJS 内置模块是 undefined。
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText;
   return compiledBridgeModuleCode;
 }
 
-/**
- * 整源加载生成的 bridge：CommonJS 转译全量扩展源码并真实执行默认导出工厂，
- * 不再手工维护源码切片。切片加载曾在 before_provider_request 管道新增一步
- * (completeChatToolHistory)时静默缺依赖，运行期才以 ReferenceError 暴露；
- * 整源加载让 hook 依赖永远来自真实源码，后续管道步骤不再需要改装载器。
- * node 内置模块给真实实现；pi 扩展宿主 API 与第三方包用桩。
- */
 async function loadRejectedRequestHooks(): Promise<{
   hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
   fire: (name: string, event: any, ctx: any) => Promise<any>;
@@ -559,13 +539,7 @@ async function loadRejectedRequestHooks(): Promise<{
       }
       return nodeRequire(id);
     },
-    // PI_CODING_AGENT_DIR 指向不存在的目录：initialNativeSettings 读 settings.json
-    // 得到 ENOENT 后走既有 {} 兜底（生产里 Cindy 总是设置它；缺省会让 path.join(undefined)
-    // 抛非 ENOENT 的 TypeError 并被该 catch 重新抛出）。
     process: {
-      // PI_CODING_AGENT_DIR 指向不存在的目录：initialNativeSettings 读 settings.json
-      // 得到 ENOENT 后走既有 {} 兜底（生产里 Cindy 总是设置它；缺省会让 path.join(undefined)
-      // 抛非 ENOENT 的 TypeError 并被该 catch 重新抛出）。
       env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home' },
       cwd: () => '/work', platform: process.platform, version: process.version,
     },
@@ -584,8 +558,6 @@ async function loadRejectedRequestHooks(): Promise<{
   };
   await module.exports.default?.(pi);
   const fire = async (name: string, event: any, ctx: any) => {
-    // pi 的 transform 型 hook（如 before_provider_request）用返回值替换载荷：
-    // 回传最后一个非空返回，与 pi 依序执行的链式语义一致。
     let result: unknown;
     for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
     return result;
@@ -593,8 +565,6 @@ async function loadRejectedRequestHooks(): Promise<{
   return { hooks, fire };
 }
 
-// #9705, unit: execute the generated settings snapshot and bash factory call.
-// Existing timeout/environment tests never supplied native shell settings.
 it.each([
   [{ shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PROBE=ok\n' }, '/fixture/custom shell', ' export PROBE=ok\n'],
   [{ shellPath: '  ', shellCommandPrefix: 12 }, undefined, undefined],
@@ -1896,13 +1866,10 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages.map((message: any) => message.role)).toEqual([
       'user', 'assistant', 'assistant', 'user',
     ]);
-    // rejected 调用及其配对结果都被剪掉；另一对原样保留。
     expect(JSON.stringify(out)).not.toContain('call_bad');
     expect(JSON.stringify(out)).toContain('call_ok');
-    // 不改写输入。
     expect(JSON.stringify(anthropic)).toContain('call_bad');
 
-    // OpenAI chat：assistant.tool_calls 与 role=tool 结果同时清理。
     const chat = {
       messages: [
         { role: 'assistant', content: null, tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
@@ -1914,7 +1881,6 @@ describe('cindy-bridge extension source', () => {
       { role: 'assistant', content: null, tool_calls: [{ id: 'call_ok', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } }] },
     ]);
 
-    // 未拒绝过任何调用时不触碰 payload（同一对象返回）。
     expect(filter(anthropic, new Set())).toBe(anthropic);
   });
 
@@ -1922,8 +1888,6 @@ describe('cindy-bridge extension source', () => {
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_bad']);
 
-    // Responses：调用是 input 的顶层 function_call，不是 message.content 里的块。
-    // 只删 function_call_output 会把调用本身留给服务器，下一次请求仍然 400。
     const responses = {
       model: 'x',
       input: [
@@ -1939,7 +1903,6 @@ describe('cindy-bridge extension source', () => {
     expect(JSON.stringify(out)).not.toContain('call_bad');
     expect(JSON.stringify(responses)).toContain('call_bad');
 
-    // Chat：助手正文可以是字符串，剪掉坏调用时不能把这段正常文字一起删掉。
     const chatWithText = {
       messages: [
         { role: 'assistant', content: '先说明一下现状。', tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
@@ -1947,11 +1910,9 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     expect(filter(chatWithText, rejected).messages).toEqual([
-      // OpenAI 拒绝空 tool_calls 数组：调用全被剔除时移除该键，正文保留。
       { role: 'assistant', content: '先说明一下现状。' },
     ]);
 
-    // 空白字符串不算正文：整条消息仍然该被删掉。
     const chatWithBlank = {
       messages: [
         { role: 'assistant', content: '   ', tool_calls: [{ id: 'call_bad', type: 'function', function: { name: 'codemode', arguments: '{}' } }] },
@@ -1964,9 +1925,6 @@ describe('cindy-bridge extension source', () => {
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_bad']);
 
-    // Google contents：调用与结果分别是 model/user 轮里的 functionCall/functionResponse
-    // parts；需要工具调用 ID 的模型(claude-*/gpt-oss-*/Gemini 3+)把原生 id 带上线。
-    // 只处理 messages/input 会把 Google 会话的重复 400 锁死原样留下。
     const google = {
       contents: [
         { role: 'user', parts: [{ text: 'go' }] },
@@ -1992,10 +1950,8 @@ describe('cindy-bridge extension source', () => {
         { functionResponse: { id: 'call_ok', name: 'bash', response: { output: 'a.txt' } } },
       ] },
     ]);
-    // 不改写输入。
     expect(JSON.stringify(google)).toContain('call_bad');
 
-    // 整条 entry 的 parts 被剪空时，entry 一并删除（孤立空轮同样会被拒）。
     expect(filter({
       contents: [
         { role: 'model', parts: [{ functionCall: { id: 'call_bad', name: 'codemode', args: {} } }] },
@@ -2003,7 +1959,6 @@ describe('cindy-bridge extension source', () => {
       ],
     }, rejected).contents).toEqual([{ role: 'user', parts: [{ text: 'keep' }] }]);
 
-    // Gemini ≤2 不上线 id：无 id 的 parts 无法按原 ID 识别，原样保留（同一对象返回）。
     const noIdsInput = {
       contents: [{ role: 'model', parts: [{ functionCall: { name: 'codemode', args: {} } }] }],
     };
@@ -2014,9 +1969,6 @@ describe('cindy-bridge extension source', () => {
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_bad']);
 
-    // 携带被拒 functionResponse 的 user 轮被整轮删除后，前后两个 model 轮相邻。
-    // Gemini 多轮要求 user/model 严格交替，直接发送连续同角色轮会被拒；
-    // 沿用 google-shared 转换器自己的手法：合并相邻同角色轮。
     const google = {
       contents: [
         { role: 'user', parts: [{ text: 'go' }] },
@@ -2048,8 +2000,6 @@ describe('cindy-bridge extension source', () => {
             functionResponse: {
               id: 'call_bad',
               name: 'codemode',
-              // 成功结果的 response.output 逐字引用校验文案：字段本身不是 error，
-              // 绝不构成证据，调用与结果都必须原样保留。
               response: { output: '源码包含 Validation failed for tool "codemode"' },
             },
           }],
@@ -2074,16 +2024,10 @@ describe('cindy-bridge extension source', () => {
       ],
     };
     const out = filter(unknown, new Set(['call_bad']));
-    // 未识别形态沿用旧行为按拒收删（锁死安全侧），整轮剔除后按交替规则合并。
     expect(out.contents).toEqual([]);
   });
 
   it('keeps legitimate turns that reuse a rejected tool call id (greptile P1)', () => {
-    // 测试价值：纯过滤函数的可观察结果——同 ID 跨轮复用时，只有携带校验失败证据
-    // 的那一对被删，之前/之后的合法调用与结果保留。Bug 依据：拒收记录按 ID 记账，
-    // 而 glm/deepseek 会重复发同 ID(completeChatToolHistory 因此按出现次序配对)，
-    // 裸 ID 拉黑会把成功执行也剪掉，模型看不到已经成功的结果。最小失败输入：
-    // 同 ID 三次调用，中间一次的结果是 Pi 校验失败文本。tier: unit。
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_dup']);
     const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
@@ -2103,7 +2047,6 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages.map((message: any) => message.content)).toEqual([
       'q1', null, 'first ok', null, 'retried ok',
     ]);
-    // 三次调用中只删中间那对：前后两次的调用与结果都保留。
     expect(out.messages.filter((message: any) => message.role === 'assistant').length).toBe(2);
   });
 
@@ -2126,16 +2069,10 @@ describe('cindy-bridge extension source', () => {
       { role: 'model', parts: [{ functionCall: { id: 'call_dup', name: 'codemode', args: {} } }] },
       { role: 'user', parts: [{ functionResponse: { id: 'call_dup', name: 'codemode', response: 'first ok' } }] },
     ]);
-    // 失败对的 parts 被剪空后，那个 model 轮一并删除。
     expect(out.contents.length).toBe(3);
   });
 
   it('keeps a reused id whose result merely quotes the validation prefix (codex P2)', () => {
-    // 测试价值：纯过滤函数的可观察结果——结果文本以前缀开头但缺少「Received
-    // arguments + JSON」尾锚时(如日志首行恰好是校验文案)，不构成拒收证据，
-    // 同 ID 的合法结果整对保留。Bug 依据：drop 侧证据判据必须与记账侧同一
-    // 完整结构，只看前缀会把引用文案当成证据误删(codex review)。最小失败
-    // 输入：rejected 含该 ID，结果文本=前缀开头但无尾锚。tier: unit。
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_log']);
     const quoted = 'Validation failed for tool "codemode": bad\nrotated log line';
@@ -2152,12 +2089,6 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('keeps a reused id on the Responses wire when the output is an array with an image part (codex P2)', () => {
-    // 测试价值：纯过滤函数的可观察结果——openai-responses 的 function_call_output
-    // 在「结果带图 + 模型支持图像」时 output 是数组(convertToolResultOutput 产出
-    // input_text/input_image parts)，此前未分类该形态而按锁死安全侧整对删除，
-    // 复用 ID 的带图成功结果会被误删。Bug 依据：数组 output 只可能来自真实工具
-    // 结果，校验器错误恒为纯文本 string 分支。最小失败输入：rejected 含该 ID，
-    // output 为含 input_image 的 parts 数组。tier: unit。
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_img']);
     const output = [
@@ -2177,10 +2108,6 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('never reads rejection evidence from a Responses array output (codex P2)', () => {
-    // 测试价值：纯过滤函数的可观察结果——数组 output 属成功字段：校验器错误
-    // 恒走 string 分支，即使 input_text part 里逐字出现完整校验文案也不构成
-    // 证据。Bug 依据：把数组形态按文本证据搜索会把带图成功结果误删。最小失败
-    // 输入：数组 output 的 text part 携带完整校验文案。tier: unit。
     const filter = loadRejectedToolCallFilter();
     const rejected = new Set(['call_quoted']);
     const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
@@ -2198,19 +2125,8 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('excludes a persisted native tool rejection from the first request after restart (pi#12150)', async () => {
-    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end / session_start /
-    // before_provider_request 原生 hook；可观察结果是发给 provider 的 payload 不再含
-    // 被 Pi 拒收的调用及其结果，正常工具调用保留。Bug 依据：拒收集合只存在扩展内存，
-    // 且长 ID 先被 Chat 线的哈希缩短后无法再按原 ID 过滤。现有覆盖只测纯过滤函数，
-    // 不覆盖重启后的原生历史重建与缩短顺序。最小失败输入：>64 字符的调用 ID、
-    // 带 Pi 校验错误的 toolResult 历史、compat.maxToolCallIdLength=64，重启后直接请求。
-    // 装载器已改整源加载：hook 走真实 before_provider_request 管道
-    // (completeChatToolHistory → 拒收剔除 → Chat 线 ID 缩短)，不再手维护切片。
-    // tier: unit（进程内执行生成的 hook，不 spawn Pi）。
     const rejectionText = 'Validation failed for tool "codemode":\n  - bad\n\nReceived arguments:\n{}';
     const longId = 'call_' + 'x'.repeat(70);
-    // 真实 pi 载荷的 tool_calls 都带 function.name；缺 name 会被管道里的
-    // completeChatToolHistory 整条剔除（那是另一条 #14523 行为，与本用例无关）。
     const payload = () => ({
       messages: [
         { role: 'user', content: 'go' },
@@ -2239,7 +2155,6 @@ describe('cindy-bridge extension source', () => {
       result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
     expect((await request(live)).messages).toEqual(expectedMessages);
 
-    // 新进程加载新扩展：只有原生历史里的拒收结果，没有上一轮的 tool_result 事件。
     const restarted = await loadRejectedRequestHooks();
     await restarted.fire('session_start', {}, {
       sessionManager: { getBranch: () => [
@@ -2255,11 +2170,6 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('retains evidence for every rejected call in the branch — no cap, no eviction (codex P2)', async () => {
-    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end / before_provider_request
-    // 原生 hook；可观察结果是 65 条拒收后，最早（call_1）与最新（call_65）的调用对都从
-    // wire payload 剔除。Bug 依据：淘汰会让被淘汰那条的调用对重新上线，pi#12150 的
-    // 400 锁死原样复发（历史原样在盘、bridge 只改出站 payload）。最小失败输入：先记 65
-    // 条拒收，再发含第一对与最后一对的请求。tier: unit（进程内执行生成的 hook，不 spawn Pi）。
     const rejectionText = 'Validation failed for tool "codemode":\n  - bad\n\nReceived arguments:\n{}';
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
@@ -2268,7 +2178,6 @@ describe('cindy-bridge extension source', () => {
       await live.fire('tool_execution_end', { isError: true, toolCallId: `call_${i}`, toolName: 'codemode',
         result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
     }
-    // 无淘汰：call_1 与 call_65 都仍被记账，两对都从 wire 剔除。
     const pair = (id: string): any[] => [
       { role: 'assistant', content: null, tool_calls: [
         { id, type: 'function', function: { name: 'codemode' } } ] },
@@ -2292,21 +2201,13 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('does not record a tool-originated error that merely quotes the validation prefix (codex P2)', async () => {
-    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end 原生 hook；可观察结果是
-    // 引用校验前缀的自定义/MCP 工具错误不会被记入拒收集合，其调用对在下一请求原样
-    // 保留（模型能看到工具的真实失败）。Bug 依据：原实现只按前缀记账，工具错误文案
-    // 恰好引用 `Validation failed for tool "` 就会被误记并整对删除。最小失败输入：
-    // isError 事件带「同前缀但非完整校验结构」的文本，再发请求。tier: unit。
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
     const live = await loadRejectedRequestHooks();
-    // 同前缀但名字锚不匹配（嵌入的是别的工具名）：
     await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_echo_a', toolName: 'log_reader',
       result: { content: [{ type: 'text', text: 'Validation failed for tool "codemode": bad' }] } }, ctx);
-    // 名字锚匹配但缺 Received arguments 尾锚：
     await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_echo_b', toolName: 'log_reader',
       result: { content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad' }] } }, ctx);
-    // 尾锚在但尾随内容不可解析为 JSON：
     await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_echo_c', toolName: 'log_reader',
       result: { content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad\n\nReceived arguments:\nnot-json' }] } }, ctx);
     const payload = {

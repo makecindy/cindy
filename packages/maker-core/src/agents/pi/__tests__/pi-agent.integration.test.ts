@@ -512,16 +512,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  // pi#12150, integration: the rejection rebuild must hold on the real Pi event
-  // chain, not only in the in-process hook simulation. A registered codemode
-  // tool receives one call missing its required `code`; Pi rejects it locally
-  // and the very next wire request must carry neither the bad call nor its
-  // rejection result — the fixture gateway 400s exactly while they are still
-  // on the wire, so a 400 here is the pi#12150 lockout itself. A later
-  // legitimate call reusing the same id must survive the rebuild, the native
-  // session file must keep the original pair untouched (outbound-only fix),
-  // and the first request after reopening the session (fresh bridge process,
-  // empty in-memory set) must be clean too.
   it('rebuilds a validator-rejected codemode call on retry and after resume (pi#12150)', { timeout: 120_000 }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-12150-'));
     const pkg = path.join(root, 'package');
@@ -541,9 +531,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
     const badId = 'toolu_reject12150';
     const REJECTION_MARK = 'Validation failed for tool "codemode"';
-    // Bad-on-wire = the rejection evidence text, or a tool_use block reusing
-    // the rejected id WITHOUT its required argument. The legitimate same-id
-    // call (with `code`) must never trip this.
     const badCallOnWire = (request: any): boolean => {
       if (JSON.stringify(request).includes(REJECTION_MARK)) return true;
       for (const message of request.messages ?? []) {
@@ -563,7 +550,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const agent = new PiAgent(deps);
       handle = await agent.startSession(options);
 
-      // Turn 1, same process: reject → rebuild → legitimate reuse of the same id.
       scriptedResponses.push(
         anthropicToolUseBody('codemode', {}, { toolCallId: badId }),
         anthropicToolUseBody('codemode', { code: 'return 1' }, { toolCallId: badId }),
@@ -581,10 +567,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
       const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
       expect(requests).toHaveLength(3);
-      // Assertion 1 (same process): the retry request carries neither the bad
-      // call nor its rejection result; the follow-up keeps the legitimate
-      // same-id pair (call with code + success result) and never re-adds the
-      // rejection evidence.
       expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
       expect(JSON.stringify(requests[1])).not.toContain(badId);
       expect(JSON.stringify(requests[2])).toContain('CODEMODE_OK_12150');
@@ -596,8 +578,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         })]),
       }));
 
-      // Outbound-only fix: the native session file keeps the original bad
-      // pair verbatim next to the legitimate reuse.
       const nativeId = handle.id;
       const original = readFileSync(nativeId, 'utf8');
       const nativeMessages = original.trim().split('\n').map(line => JSON.parse(line))
@@ -610,9 +590,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }));
       expect(original).toContain('CODEMODE_OK_12150');
 
-      // Assertion 2 (fresh bridge process): first request after reopening the
-      // same session must be clean too — the rejection evidence is replayed
-      // from the persisted branch, not from in-memory state.
       await handle.close();
       handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
       const offsetResumed = seenRequests.length;
@@ -634,7 +611,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           type: 'tool_use', id: badId, input: { code: 'return 1' },
         })]),
       }));
-      // Original history still untouched after the resumed turn.
       expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
     } finally {
       await handle?.close();
@@ -644,9 +620,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #9043: unlike the RPC fake, this exercises generated models.json through
-  // native Google serialization. The loopback always returns synthetic success;
-  // it proves wire compatibility, not real Gemini/Windows App acceptance.
   it('preserves Google off capability through native requests and thinking toggles', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     const model = 'google/gemini-4-argon';
