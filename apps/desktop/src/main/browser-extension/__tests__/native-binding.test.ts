@@ -10,6 +10,7 @@ import { createNativeBinding } from '../native-binding';
 import * as registrationLocks from '../../device-link/crossProcessLock';
 
 const EXT = 'a'.repeat(32);
+const HOST = 'com.example.browser';
 const dirs: string[] = [];
 const servers: net.Server[] = [];
 afterEach(async () => {
@@ -83,6 +84,88 @@ describe('native-binding', () => {
     } finally { await binding.close(); }
   });
 
+  it.each(['discovery', 'registration'] as const)(
+    'keeps the new token and registers later browsers when Edge returns EPERM during %s', async (phase) => {
+      const { dir: home, binaryDir, root } = await fixture();
+      const support = path.join(home, 'Library', 'Application Support');
+      const chrome = path.join(support, 'Google', 'Chrome', 'NativeMessagingHosts');
+      const edge = path.join(support, 'Microsoft Edge', 'NativeMessagingHosts');
+      const brave = path.join(support, 'BraveSoftware', 'Brave-Browser', 'NativeMessagingHosts');
+      for (const dir of [chrome, edge, brave]) await fs.mkdir(path.dirname(dir), { recursive: true });
+      const binding = createNativeBinding({ hostName: HOST, binaryDir, root, home,
+        platform: 'darwin', arch: 'arm64' });
+      const mkdir = fs.mkdir;
+      const denied = vi.spyOn(fs, 'mkdir').mockImplementation((async (dir, options) => {
+        if (phase === 'registration' && dir === edge) {
+          throw Object.assign(new Error('access denied'), { code: 'EPERM' });
+        }
+        return mkdir(dir, options);
+      }) as typeof fs.mkdir);
+      const lstat = fs.lstat;
+      const discovery = vi.spyOn(fs, 'lstat').mockImplementation((async (dir, options) => {
+        if (phase === 'discovery' && dir === path.dirname(edge)) {
+          throw Object.assign(new Error('access denied'), { code: 'EPERM' });
+        }
+        return lstat(dir, options);
+      }) as typeof fs.lstat);
+      const port = 18819;
+      const connection = path.join(root, 'connections', port + '.json');
+      try {
+        await fs.mkdir(path.dirname(connection), { recursive: true });
+        await fs.writeFile(connection, JSON.stringify({ token: 'previous-token', extensionIds: [EXT] }));
+        expect(await binding.install(port, [EXT])).toEqual({ ok: true });
+        expect(binding.status()).toBe('ready');
+        if (phase === 'discovery') {
+          expect(discovery).toHaveBeenCalledWith(path.dirname(edge), { bigint: true });
+          expect(denied).not.toHaveBeenCalledWith(edge, expect.anything());
+        } else {
+          expect(denied).toHaveBeenCalledWith(edge, expect.anything());
+        }
+        await expect(fs.access(path.join(edge, HOST + '.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        for (const dir of [chrome, brave]) {
+          expect(JSON.parse(await fs.readFile(path.join(dir, HOST + '.json'), 'utf8')).path)
+            .toBe(path.join(root, 'cindy-browser-native'));
+        }
+        expect(JSON.parse(await fs.readFile(connection, 'utf8'))).toEqual({ token: binding.token, extensionIds: [EXT] });
+      } finally { discovery.mockRestore(); denied.mockRestore(); await binding.close(); }
+    });
+
+  it('leaves a profile that appears after ownership checks for the next install', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const lateProfile = path.join(dir, 'late-profile');
+    const foreignManifest = path.join(lateProfile, 'NativeMessagingHosts', HOST + '.json');
+    const foreign = JSON.stringify({ path: path.join(dir, 'foreign-binary') });
+    const port = 18819;
+    const connection = path.join(root, 'connections', port + '.json');
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root,
+      profiles: [profile, lateProfile], platform: 'darwin', arch: 'arm64' });
+    const rename = fs.rename;
+    const publish = vi.spyOn(fs, 'rename').mockImplementation(async (source, target) => {
+      await rename(source, target);
+      if (target === connection) {
+        await fs.mkdir(path.dirname(foreignManifest), { recursive: true });
+        await fs.writeFile(foreignManifest, foreign);
+      }
+    });
+    try {
+      expect(await binding.install(port, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(foreignManifest, 'utf8')).toBe(foreign);
+      expect(await binding.install(port, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_HOST_IN_USE' });
+    } finally { publish.mockRestore(); await binding.close(); }
+  });
+
+  it('reports ENOENT and leaves no registration when all macOS browser profiles are absent', async () => {
+    const { dir: home, binaryDir, root } = await fixture();
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root, home,
+      platform: 'darwin', arch: 'arm64' });
+    const port = 18819;
+    expect(await binding.install(port, [EXT])).toMatchObject({ ok: false, reason: 'ENOENT' });
+    expect(binding.status()).toBe('unavailable');
+    await expect(fs.access(path.join(home, 'Library', 'Application Support'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(path.join(root, 'connections', port + '.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('recovers when a macOS browser becomes writable and skips a denied target', async () => {
     const { dir, binaryDir, profile, root } = await fixture();
     const next = path.join(dir, 'next');
@@ -110,6 +193,32 @@ describe('native-binding', () => {
       await fs.rename(next, path.join(dir, 'removed'));
       expect(await binding.install(18819, [EXT])).toMatchObject({ ok: false, reason: 'EPERM' });
       expect(binding.status()).toBe('unavailable');
+    } finally { denied.mockRestore(); await binding.close(); }
+  });
+
+  it('restores the previous token when every installed macOS browser denies registration', async () => {
+    const { dir, binaryDir, profile, root } = await fixture();
+    const second = path.join(dir, 'second');
+    await fs.mkdir(second);
+    const binding = createNativeBinding({ hostName: HOST, binaryDir, root,
+      profiles: [profile, second], platform: 'darwin', arch: 'arm64' });
+    const chmod = fs.chmod;
+    const denied = vi.spyOn(fs, 'chmod').mockImplementation(async (target, mode) => {
+      if (target === path.join(profile, 'NativeMessagingHosts') ||
+          target === path.join(second, 'NativeMessagingHosts')) {
+        throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      }
+      await chmod(target, mode);
+    });
+    const port = 18819;
+    const connection = path.join(root, 'connections', port + '.json');
+    const previous = JSON.stringify({ token: 'previous-token', extensionIds: [EXT] });
+    try {
+      await fs.mkdir(path.dirname(connection), { recursive: true });
+      await fs.writeFile(connection, previous);
+      expect(await binding.install(port, [EXT])).toMatchObject({ ok: false, reason: 'EACCES' });
+      expect(binding.status()).toBe('unavailable');
+      expect(await fs.readFile(connection, 'utf8')).toBe(previous);
     } finally { denied.mockRestore(); await binding.close(); }
   });
 
@@ -718,7 +827,6 @@ describe('native-binding · 准入复核', () => {
 });
 
 describe('native-binding · 回滚所有权', () => {
-  const HOST = 'com.example.browser';
   const registryKeys = [
     'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\' + HOST,
     'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\' + HOST,
@@ -1195,5 +1303,120 @@ describe('native-binding · 回滚所有权', () => {
     expect(await binding.install(18851, [EXT])).toMatchObject({ ok: false, reason: 'REGISTRY_READ_FAILED' });
     expect(calls.filter(args => args[0] === 'ADD')).toHaveLength(0);
     await expect(fs.access(path.join(root, HOST + '.json'))).rejects.toThrow();
+  });
+
+  it('falls back to win32-x64 on win32-arm64 when win32-arm64 binary is absent', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'x64-legacy-binary');
+    const { run } = windowsRegistryFixture([null, null, null]);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => () => null,
+    });
+    try {
+      expect(await binding.install(18852, [EXT])).toEqual({ ok: true });
+      expect(binding.status()).toBe('ready');
+      expect(await fs.readFile(path.join(root, 'cindy-browser-native.exe'), 'utf8')).toBe('x64-legacy-binary');
+    } finally {
+      await binding.close();
+    }
+  });
+
+  it('prefers native win32-arm64 over win32-x64 and upgrades existing fallback binary', async () => {
+    const { binaryDir, root } = await fixture();
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'x64-legacy-binary');
+    const { registry, run } = windowsRegistryFixture([null, null, null]);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => key => registry.get(key) ?? null,
+    });
+    try {
+      expect(await binding.install(18853, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(root, 'cindy-browser-native.exe'), 'utf8')).toBe('x64-legacy-binary');
+
+      await fs.mkdir(path.join(binaryDir, 'win32-arm64'), { recursive: true });
+      await fs.writeFile(path.join(binaryDir, 'win32-arm64', 'cindy-browser-native.exe'), 'arm64-native-binary');
+      expect(await binding.install(18853, [EXT])).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(root, 'cindy-browser-native.exe'), 'utf8')).toBe('arm64-native-binary');
+    } finally {
+      await binding.close();
+    }
+  });
+
+  it('returns NATIVE_BINARY_MISSING on win32-arm64 when both arm64 and x64 binaries are absent', async () => {
+    const { binaryDir, root } = await fixture();
+    const { run } = windowsRegistryFixture([null, null, null]);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => () => null,
+    });
+    expect(await binding.install(18854, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_BINARY_MISSING' });
+    expect(binding.status()).toBe('unavailable');
+  });
+
+  it('fails closed on win32-arm64 when reading native binary fails with EACCES', async () => {
+    const { binaryDir, root } = await fixture();
+    const arm64Binary = path.join(binaryDir, 'win32-arm64', 'cindy-browser-native.exe');
+    await fs.mkdir(path.dirname(arm64Binary), { recursive: true });
+    await fs.writeFile(arm64Binary, 'arm64-native-binary');
+    await fs.mkdir(path.join(binaryDir, 'win32-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'win32-x64', 'cindy-browser-native.exe'), 'x64-legacy-binary');
+    const { run } = windowsRegistryFixture([null, null, null]);
+    const realReadFile = fs.readFile;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      if (target === arm64Binary) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return (realReadFile as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as typeof fs.readFile);
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      platform: 'win32',
+      arch: 'arm64',
+      run,
+      loadWindowsManifestReader: async () => () => null,
+    });
+    try {
+      expect(await binding.install(18855, [EXT])).toMatchObject({ ok: false, reason: 'EACCES' });
+      await expect(fs.access(path.join(root, 'cindy-browser-native.exe'))).rejects.toThrow();
+    } finally {
+      readSpy.mockRestore();
+      await binding.close();
+    }
+  });
+
+  it('does not fall back from arm64 to x64 on non-Windows platforms', async () => {
+    const { dir, profile, root } = await fixture();
+    const binaryDir = path.join(dir, 'x64-only-bin');
+    await fs.mkdir(path.join(binaryDir, 'darwin-x64'), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, 'darwin-x64', 'cindy-browser-native'), 'darwin-x64-binary');
+    const binding = createNativeBinding({
+      hostName: HOST,
+      binaryDir,
+      root,
+      profiles: [profile],
+      platform: 'darwin',
+      arch: 'arm64',
+    });
+    expect(await binding.install(18856, [EXT])).toMatchObject({ ok: false, reason: 'NATIVE_BINARY_MISSING' });
   });
 });

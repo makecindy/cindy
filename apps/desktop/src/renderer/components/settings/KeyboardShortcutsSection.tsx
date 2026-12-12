@@ -81,6 +81,7 @@ import {
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { tokenizeVoiceInputShortcut } from '@/voice-input/shortcut';
@@ -91,6 +92,7 @@ import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from './WorkLouderCodexSettings';
+import { AwayGuardShortcutDescription } from './AwayGuardShortcutRow';
 import {
   isWorkLouderModel,
   VISIBLE_WORKLOUDER_MODELS,
@@ -118,6 +120,7 @@ const CONTEXTUAL_HINT_SHORTCUT_IDS = new Set<AppShortcutId>([
   'open-terminal',
   'close-tab-or-window',
   'search-in-project',
+  'away-guard',
 ]);
 
 const EMPTY_MODIFIERS: AppShortcutModifiers = {
@@ -218,6 +221,7 @@ export function KeyboardShortcutsSection({
     setSearchQuery('');
     setCaptureMode(null);
     setFilterMode('all');
+    const recordRequest = takeShortcutRecordingRequest();
     if (searchEntry.targetId.startsWith('settings-shortcut-')) {
       const targetId = searchEntry.targetId.slice('settings-shortcut-'.length);
       if (SWITCH_SESSION_SET.has(targetId as AppShortcutId)) {
@@ -225,6 +229,7 @@ export function KeyboardShortcutsSection({
       } else if (isAppShortcutId(targetId)) {
         const def = getAppShortcutDefinition(targetId);
         setExpandedUnsetGroups((prev) => ({ ...prev, [def.group]: true }));
+        if (recordRequest === targetId && def.rebindable) startRecording(targetId);
       }
     }
   }, [searchEntry, searchActivation]);
@@ -365,12 +370,12 @@ export function KeyboardShortcutsSection({
       ...Object.keys(overrides).filter(isCompanionShortcutId),
     ]);
     return [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionIds, getAppShortcutDefinition)].filter(
-      (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+      (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
     );
   }, [availableCompanions, overrides, linuxX11, platform]);
 
-  const hasAnyOverride = Object.keys(overrides).length > 0;
   const customizedCount = platformDefs.filter((def) => def.id in overrides).length;
+  const hasAnyOverride = customizedCount > 0;
 
   const itemLabel = useCallback(
     (def: AppShortcutDefinition) => {
@@ -442,12 +447,13 @@ export function KeyboardShortcutsSection({
         platform,
         [],
         linuxX11,
+        window.electronAPI?.osRelease,
       );
       if (conflictId) {
         const conflictDef = getAppShortcutDefinition(conflictId);
         if (
           conflictDef.rebindable &&
-          isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)
+          isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11, window.electronAPI?.osRelease)
         ) {
           return { kind: 'conflict', conflictId };
         }
@@ -595,7 +601,7 @@ export function KeyboardShortcutsSection({
   );
 
   const quickSwitchDefs = SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter(
-    (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+    (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
   );
   const matchedQuickSwitchDefs = quickSwitchDefs.filter(matchesDefFilter);
   const matchesQuickSwitchRange =
@@ -625,7 +631,7 @@ export function KeyboardShortcutsSection({
         def,
         yieldedReason:
           getAppShortcutCombos(def.id).length === 0
-            ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
+            ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11, window.electronAPI?.osRelease)
             : null,
       });
       if (isFiltering || group === 'companions') {
@@ -797,12 +803,19 @@ export function KeyboardShortcutsSection({
                 </span>
               )}
             </div>
-            {showHint && (
-              <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
-                {descriptionText}
-              </p>
-            )}
-            {yieldedMessage && !isRecording && !conflict && !rowError && (
+            {showHint &&
+              (def.id === 'away-guard' ? (
+                <AwayGuardShortcutDescription
+                  description={descriptionText}
+                  yieldedMessage={yieldedMessage}
+                  showStatus={!isRecording && !conflict && !rowError}
+                />
+              ) : (
+                <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
+                  {descriptionText}
+                </p>
+              ))}
+            {def.id !== 'away-guard' && yieldedMessage && !isRecording && !conflict && !rowError && (
               <p id={`shortcut-${def.id}-yielded`} className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
             )}
           </div>
@@ -920,7 +933,7 @@ export function KeyboardShortcutsSection({
                     type="button"
                     onClick={() => startRecording(def.id)}
                     aria-label={t('settings.shortcuts.editAria', { name: labelText })}
-                    aria-describedby={yieldedMessage && !rowError && !conflict ? `shortcut-${def.id}-yielded` : undefined}
+                    aria-describedby={def.id !== 'away-guard' && yieldedMessage && !rowError && !conflict ? `shortcut-${def.id}-yielded` : undefined}
                     className={cn(
                       'group/keycap inline-flex items-center justify-end rounded-lg transition-colors duration-[var(--motion-fast)]',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',

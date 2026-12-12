@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -64,6 +65,31 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
 });
 
+it.each([false, true])('only offers model selection for a confirmed binding removal on the %s history surface', async (past) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const retry = vi.fn();
+  const banner = (reason: string) => <I18nextProvider i18n={i18n}>
+    {past ? <ErrorTailErrorBanner errorText={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} errorReason={reason}
+      onContinue={retry} onDismiss={vi.fn()} onReselectFailedModel={choose} />
+      : <ErrorBanner error={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} errorReason={reason}
+          retryText="original" onRetry={retry} onReselectFailedModel={choose} />}
+  </I18nextProvider>;
+  const { rerender } = render(banner(ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON));
+  expect(screen.getByText(zhCN.chat.errorBanner.byokPluginBindingRemoved)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.retry })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+
+  rerender(banner(ACP_BYOK_MODEL_RELAY_REVOKED_REASON));
+  expect(screen.getByText(zhCN.chat.errorBanner.byokModelRelayRevoked)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it('offers model selection until the refused window is reselected', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -82,6 +108,33 @@ it('offers model selection until the refused window is reselected', async () => 
   rerender(banner());
   fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
   expect(retry).toHaveBeenCalledWith('original');
+});
+
+
+it.each([
+  [undefined, zhCN.chat.errorBanner.upstreamServerError],
+  ['openai', zhCN.chat.errorBanner.upstreamServerErrorWithProvider.replace('{{provider}}', 'OpenAI')],
+] as const)('localizes a confirmed upstream server error and allows retry on both surfaces (%s)', async (providerId, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'The upstream model service returned a server error.';
+  const reason = 'upstream-server-error';
+  const retryBanner = vi.fn();
+  const retryCard = vi.fn();
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason={reason} agentKind="codex" providerId={providerId}
+      retryText="original" onRetry={retryBanner} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retryBanner).toHaveBeenCalledWith('original');
+
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason={reason} providerId={providerId} onRetry={retryCard} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+  expect(retryCard).toHaveBeenCalledOnce();
 });
 
 const upstream550 = zhCN.chat.errorBanner.upstreamStatusError.replace('{{status}}', '550');
@@ -104,6 +157,24 @@ it.each([
 });
 
 const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+it.each(['cc', 'codex', 'pi', 'acp'] as const)('uses dispatch state for an unsent %s input', async agentKind => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = '[REHYDRATE_FAILED] Could not complete the project operation.';
+  const banner = (inputNotDispatched: boolean) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind={agentKind} inputNotDispatched={inputNotDispatched}
+      retryText="original input" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>;
+  const { rerender } = render(banner(true));
+  expect(screen.getByText(zhCN.chat.errorBanner.messageNotSent)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.replyFailed)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('original input', 'original-client');
+  rerender(banner(false));
+  expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.errorBanner.messageNotSent)).toBeNull();
+});
 const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
 it.each([
   [remoteFailure, 'other-computer', true],
@@ -126,6 +197,28 @@ it.each([
   }
   fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+});
+
+it.each([
+  ['invalid configuration: invalid transport\nin `mcp_servers.fb0124_fixture`', 'mcp_servers.fb0124_fixture'],
+  ['codex app-server thread/resume error -32600: failed to load configuration: /fixture/project/.codex/config.toml:1:1: invalid transport', '.codex/config.toml:1:1: invalid transport'],
+])('reports a definite Codex MCP config failure and retries the retained input (%s)', async (cause, detail) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const retry = vi.fn();
+  const error = `LAZY_CREATE_FAILED: Failed to resume Codex thread: ${cause}\nAuthorization: Bearer synthetic-fixture-secret`;
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="codex" queuedSendRecovery inputNotDispatched
+      retryText="原消息" getRecoveryClientId={() => 'original-client'} onRetry={retry} />
+  </I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.messageNotSent)).toBeTruthy();
+  expect(screen.queryByText(zhCN.newChat.pendingQueue.queued)).toBeNull();
+  expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
+  fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(text => text.includes(detail))).toBeTruthy();
+  expect(screen.queryByText(/synthetic-fixture-secret/)).toBeNull();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('原消息', 'original-client');
 });
 
 it('shows the context-full notice on a skipped short input', async () => {
@@ -368,7 +461,7 @@ it('appends the diagnosis prompt to an unsent new-task draft instead of replacin
   const attachment = { id: 'a1', name: 'note.txt', path: '/tmp/note.txt' } as never;
   patchDraft({ workingDir: '/tmp/my-project', extraDirs: ['/tmp/extra'] });
   saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('我写到一半的内容'), attachments: [attachment], pendingGhostId: 'plugin-1' });
-  prefillErrorDiagnosisDraft('请帮我诊断这个错误');
+  const appendState = prefillErrorDiagnosisDraft('请帮我诊断这个错误');
   const draft = getDraft(NEW_MAKER_DRAFT_KEY)!;
   const text = JSON.stringify(draft.text);
   expect(text.indexOf('我写到一半的内容')).toBeGreaterThanOrEqual(0);
@@ -377,12 +470,29 @@ it('appends the diagnosis prompt to an unsent new-task draft instead of replacin
   expect(draft.pendingGhostId).toBe('plugin-1');
   expect(getNewMakerDraft().workingDir).toBe('/tmp/my-project');
   expect(getNewMakerDraft().extraDirs).toEqual(['/tmp/extra']);
+  expect(appendState).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      workingDir: null,
+      explicitNoProject: true,
+      preserveWorkspaceIfSameDevice: true,
+    },
+  });
   clearDraft(NEW_MAKER_DRAFT_KEY);
   patchDraft({ workingDir: '/tmp/my-project', extraDirs: ['/tmp/extra'] });
   saveDraft(NEW_MAKER_DRAFT_KEY, { text: { type: 'doc', content: [{ type: 'paragraph' }] }, attachments: [] });
-  prefillErrorDiagnosisDraft('请帮我诊断这个错误');
-  expect(getNewMakerDraft().extraDirs).toEqual([]);
-  expect(getNewMakerDraft().workingDir).toBeNull();
+  const freshState = prefillErrorDiagnosisDraft('请帮我诊断这个错误');
+  expect(freshState).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  });
+  expect(freshState.workspaceTargetRequest?.preserveWorkspaceIfSameDevice).toBeUndefined();
+  expect(freshState.workspaceTargetRequest?.rememberDeviceWorkspace).toBeUndefined();
   clearDraft(NEW_MAKER_DRAFT_KEY);
 });
 
@@ -626,7 +736,11 @@ it.each(['live', 'tail', 'history'] as const)(
     expect(screen.getByText(/Output blocked by upstream safety policy/)).toBeTruthy();
     expect(screen.queryByText(/sk-secret-value-12345/)).toBeNull();
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
-    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    if (surface === 'live') {
+      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    }
     expect(screen.queryByText(zhCN.sharedTaskRecovery.choose)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(/safety_violation/)).toBeTruthy();
@@ -640,6 +754,7 @@ it.each(['live', 'tail', 'history'] as const)(
     await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
     const cyberRefusal = 'This request was flagged for possible cybersecurity risk.';
     const retry = vi.fn();
+    const switchModelAndRetry = vi.fn();
     render(
       <I18nextProvider i18n={i18n}>
         {surface === 'live' ? (
@@ -649,6 +764,7 @@ it.each(['live', 'tail', 'history'] as const)(
             agentKind="cc"
             retryText="blocked-prompt"
             onRetry={retry}
+            onSwitchModelAndRetry={switchModelAndRetry}
             modelGroupSwitch={{ label: '换到其他模型继续', onSwitch: async () => true }}
           />
         ) : surface === 'tail' ? (
@@ -658,6 +774,7 @@ it.each(['live', 'tail', 'history'] as const)(
             agentKind="cc"
             onContinue={retry}
             onDismiss={vi.fn()}
+            onSwitchModelAndRetry={switchModelAndRetry}
           />
         ) : (
           <ErrorMessageCard message={cyberRefusal} reason="turn-failed" />
@@ -666,10 +783,41 @@ it.each(['live', 'tail', 'history'] as const)(
     );
     expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
-    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    if (surface === 'live') {
+      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
+    } else {
+      expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    }
+    if (surface !== 'history') {
+      const switchButton = screen.getByText(zhCN.chat.errorBanner.switchModelAndRetry);
+      fireEvent.click(switchButton);
+      expect(switchModelAndRetry).toHaveBeenCalledOnce();
+    }
     expect(screen.queryByText(cyberRefusal)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(cyberRefusal)).toBeTruthy();
+
+    if (surface === 'live') {
+      cleanup();
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ErrorBanner
+            error={cyberRefusal}
+            errorReason="provider-safety-refusal"
+            agentKind="cc"
+            retryText="blocked-prompt"
+            onRetry={retry}
+            onSwitchModelAndRetry={switchModelAndRetry}
+            modelSwitchedSinceRefusal
+          />
+        </I18nextProvider>,
+      );
+      expect(screen.queryByText(zhCN.chat.errorBanner.switchModelAndRetry)).toBeNull();
+      const unlockedRetry = screen.getByTitle(zhCN.chat.errorBanner.retryTitle);
+      expect(unlockedRetry).toBeTruthy();
+      fireEvent.click(unlockedRetry);
+      expect(retry).toHaveBeenCalledWith('blocked-prompt');
+    }
 
     cleanup();
     const codexOutputBlock = JSON.stringify({
@@ -706,6 +854,7 @@ it.each(['live', 'tail', 'history'] as const)(
 it.each([
   ['session_event_loop_crashed', 'Session event loop stopped unexpectedly without a terminal event', zhCN.logic.errors.sessionInterrupted],
   ['session_closed_mid_turn', 'Session closed before the current turn delivered a terminal event', zhCN.logic.errors.sessionClosedMidTurn],
+  ['orca_worker_archived_mid_turn', 'Session closed before the current turn delivered a terminal event (Orca Lead requested Worker archive)', zhCN.logic.errors.orcaWorkerArchivedMidTurn],
 ])('names the unfinished turn instead of blaming the model (%s)', async (reason, rawMessage, expected) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

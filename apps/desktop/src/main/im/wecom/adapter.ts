@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 import type { IMMessageEvent, WecomIM } from '@cindy/im';
-import { decodeWecomLane } from '@cindy/im';
+import { decodeWecomLane, encodeWecomGroupLane } from '@cindy/im';
 
+import { companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute';
 import { captureImContext } from '../../../shared/imMessageSource';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import {
@@ -56,8 +57,13 @@ export function buildWecomAdapter(
   wecomIm: WecomIM,
   _interactions: WecomTextInteractions | null,
   config: ImOrchestratorConfig,
-  _options: WecomAdapterOptions = {},
+  options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
+  const connectedBotContext = (botId: string) => {
+    const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+    const status = wecomIm.getStatus();
+    return botId && companion === botId && status.kind === 'connected' && wecomIm.getOwnerUserId() ? status.appId : null;
+  };
   const laneBotIds = new Map<string, string>();
   const botIdForLane = (userId: string): string => {
     const known = laneBotIds.get(userId);
@@ -117,6 +123,20 @@ export function buildWecomAdapter(
       source: 'wecom',
       wecomConversationId: userId,
     }),
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.wecomDirectReply;
+      const appId = connectedBotContext(botId);
+      return appId && direct?.companionId === botId && direct.botContextId === appId &&
+        direct.userId === wecomIm.getOwnerUserId() ? direct.userId : undefined;
+    },
+    connectedChatForLane(botId, routeKey) {
+      const appId = connectedBotContext(botId);
+      if (!appId) return undefined;
+      const prefix = companionConnectionRouteKeyPrefix('wecom', appId) + 'g:';
+      if (!routeKey.startsWith(prefix)) return undefined;
+      const chatId = routeKey.slice(prefix.length);
+      return /^[A-Za-z0-9_-]+$/.test(chatId) ? encodeWecomGroupLane(chatId) : undefined;
+    },
     companionLane: (userId) => {
       let lane: ReturnType<typeof decodeWecomLane> | null = null;
       try {
@@ -132,6 +152,53 @@ export function buildWecomAdapter(
       event.speaker && event.speaker.isOwner !== true
         ? createWecomGuestTurnPermissionPolicy(event.messageId)
         : undefined,
+    channelToolScopeFor: (event) => {
+      let lane: ReturnType<typeof decodeWecomLane> | null = null;
+      try {
+        lane = decodeWecomLane(event.senderId);
+      } catch {
+        lane = null;
+      }
+      const chatId = event.chatId?.trim() || lane?.targetId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
+      const isGroup = lane?.kind === 'group';
+      const owner = wecomIm.getOwnerUserId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        isGroup
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const isCompanion = () => Boolean(
+        typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
+      );
+      const companion = isCompanion();
+      const initialStatus = wecomIm.getStatus?.();
+      const initialAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
+      return {
+        channel: 'wecom',
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId,
+        chatKind: isGroup ? 'group' : 'direct',
+        requesterIsOwner,
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('WECOM_SCOPE_COMPANION_CHANGED');
+          if (typeof wecomIm.getStatus === 'function') {
+            const liveStatus = wecomIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialAppId === null || liveStatus.appId !== initialAppId) {
+              throw new Error('WECOM_CONNECTION_CHANGED');
+            }
+          }
+          if (requesterIsOwner && wecomIm.getOwnerUserId?.() !== owner) {
+            throw new Error('WECOM_OWNER_CHANGED');
+          }
+        },
+      };
+    },
     prepareAgentTurnText: async (event) => {
       const { replyBlock, replyContext } = replyContextParts(event);
       const chatId = groupChatIdOf(event.senderId);

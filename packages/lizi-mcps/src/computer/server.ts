@@ -2129,7 +2129,21 @@ export function createComputerMcpServer(
   function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
     return name === 'type_text'
       || name === 'set_value'
-      || (name === 'press_key' && isPrintableKeyPress(parsedData));
+      || (name === 'press_key' && isPrintableKeyPress(parsedData))
+      || isPasteShortcut(name, parsedData);
+  }
+
+  function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+    const strings = (value: unknown) => Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+    const keys = name === 'hotkey'
+      ? strings(parsedData.keys)
+      : name === 'press_key' && typeof parsedData.key === 'string'
+        ? [parsedData.key, ...strings(parsedData.modifiers)]
+        : [];
+    const chord = new Set(normalizedHotkeyChord(keys).split('+'));
+    return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
   }
 
   function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {

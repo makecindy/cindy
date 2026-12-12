@@ -1,0 +1,162 @@
+import { createContext, useContext, useSyncExternalStore } from 'react';
+import { Bot, Check, Clock3, SquareTerminal, TriangleAlert } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { cn } from '@/lib/utils';
+import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
+import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
+import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
+import { orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { isOrcaTeamModeEnabled } from './orcaTeamMode';
+
+export const OrcaTeamProgressViewContext = createContext<string | null>(null);
+
+function MemberStatus({ member, progress, assignmentReceipt }: {
+  member: TeamEnableMember;
+  progress: OrcaQueuedMemberProgress['progress'];
+  assignmentReceipt?: 'queued' | 'accepted';
+}) {
+  const { t } = useTranslation();
+  const { form } = member;
+  switch (progress.status) {
+    case 'created': {
+      const outcome = progress.dispatchOutcome;
+      const confirmed = outcome?.kind === 'session-dispatch' && outcome.dispatched;
+      const queued = assignmentReceipt === 'queued' || (confirmed && 'wakeKind' in outcome && outcome.wakeKind === 'queued');
+      const dispatched = progress.dispatched === true || confirmed || assignmentReceipt !== undefined;
+      const showDispatchWarning = Boolean(form.initialTask?.trim()) && !dispatched;
+      const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
+        || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
+      const status = queued ? 'orca.teamChatCard.readyQueued'
+        : dispatched ? 'orca.teamChatCard.readyWorking'
+          : showDispatchWarning ? 'orca.teamProgress.status.created' : 'orca.teamChatCard.readyWaiting';
+      return <span className="flex min-w-0 flex-col items-end gap-0.5 text-[var(--status-success)]">
+        <span className="inline-flex items-center gap-1"><Check size={13} aria-hidden />{t(status)}</span>
+        {showDispatchWarning && <span className="text-[var(--warning-fg)]">
+          {t(rejected ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
+        </span>}
+      </span>;
+    }
+    case 'not-created':
+    case 'uncertain': {
+      const cause = progress.error.cause;
+      const projectFailure = remoteWorkerProjectFailure(cause, form);
+      const reason = projectFailure === 'branch' ? t('orca.teamChatCard.branchUnavailable')
+        : getWorkerCreationErrorMessage(cause, t, form, Boolean(form.executionDeviceId));
+      const failed = progress.status === 'not-created';
+      return <span className={cn('inline-flex items-start gap-1', failed ? 'text-[var(--error-fg)]' : 'text-[var(--warning-fg)]')}>
+        <TriangleAlert size={13} className="mt-0.5 shrink-0" aria-hidden />
+        {t(failed ? 'orca.teamChatCard.failed' : 'orca.teamChatCard.unconfirmed', { reason })}
+      </span>;
+    }
+    case 'not-started':
+      return <span className="text-[var(--text-secondary)]">
+        {t('orca.teamChatCard.notStarted', { reason: t(`orca.teamProgress.reason.${progress.reason}`) })}
+      </span>;
+    default:
+      return <span className="text-[var(--text-secondary)]">{t(`orca.teamProgress.status.${progress.status}`)}</span>;
+  }
+}
+
+function retryableFailures(run: TeamEnableRun) {
+  return run.queue.getSnapshot().members
+    .filter(({ id, progress }) => progress.status === 'not-created' && run.queue.canRetry(id))
+    .map(({ id }) => id);
+}
+
+function TeamCreationCard({ run }: { run: TeamEnableRun }) {
+  const { t } = useTranslation();
+  const viewId = useContext(OrcaTeamProgressViewContext);
+  const { queue } = run;
+  const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const firstAssignmentReceipt = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getFirstAssignmentReceipt(run));
+  const assignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
+  useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
+  const running = snapshot.status !== 'finished';
+  const ready = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
+  const total = snapshot.members.length;
+  const allReady = ready === total;
+  const title = t(running ? 'orca.teamChatCard.creating' : allReady ? 'orca.teamChatCard.finished'
+    : ready > 0 ? 'orca.teamChatCard.partial' : 'orca.teamChatCard.incomplete');
+  const canRetry = viewId !== null && retryableFailures(run).length > 0;
+
+  return (
+    <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
+      <header className="mb-1.5 flex items-center justify-between gap-3" aria-live="polite">
+        <h3 className="flex min-w-0 items-center gap-2 text-14 font-semibold">
+          {running ? <Spinner size={15} className="shrink-0" /> : allReady
+            ? <Check size={15} className="shrink-0 text-[var(--status-success)]" aria-hidden />
+            : <TriangleAlert size={15} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+          {title}
+        </h3>
+        <span className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
+          {t('orca.teamChatCard.count', { ready, total })}
+        </span>
+      </header>
+      <ul className="divide-y divide-[var(--border-default)] border-b border-[var(--border-default)]">
+        {snapshot.members.map(({ id, progress }, index) => {
+          const member = run.members[index];
+          const { form, displayName, modelLabel, pluginEngineName } = member;
+          const assignmentReceipt = index === 0 ? firstAssignmentReceipt
+            : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
+          const device = form.executionDeviceName ?? t('orca.createWorker.thisComputer');
+          const model = modelLabel || form.model;
+          const followsCompanion = !!form.botId && !form.model;
+          const customConnection = !!form.modelGroup && !form.providerId;
+          const Icon = form.botId ? Bot : SquareTerminal;
+          return (
+            <li key={id} className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+              <div className="flex min-w-0 grow basis-56 items-center gap-2">
+                <span className="flex size-[22px] shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+                  <Icon size={13} aria-hidden />
+                </span>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-13 font-medium [overflow-wrap:anywhere]">{displayName}</span>
+                  <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    <span>{device}</span>
+                    <span aria-hidden>·</span>
+                    {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
+                      <>
+                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? modelLabel : pluginEngineName} />
+                        {model && <span>{model}</span>}
+                      </>
+                    )}
+                  </span>
+                </div>
+              </div>
+              <div className="ml-auto max-w-full text-right text-12 [overflow-wrap:anywhere]">
+                <MemberStatus member={member} progress={progress} assignmentReceipt={assignmentReceipt} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <footer className="flex flex-wrap items-center justify-end gap-2 pt-3">
+        {ready > 0 && <span className="mr-auto inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+          <Clock3 size={13} className="shrink-0" aria-hidden />{t('orca.teamChatCard.leadMemberUpdates')}
+        </span>}
+        {viewId !== null && <Button size="sm" variant="secondary" compact onClick={() => orcaTeamEnableRuns.view(run, viewId)}>
+          {t('orca.teamChatCard.viewProgress')}
+        </Button>}
+        {canRetry && <Button size="sm" variant="cta" palette="confirmation" compact onClick={() => {
+          const ids = retryableFailures(run);
+          if (ids.length) void queue.retry(ids);
+        }}>
+          {t('orca.teamChatCard.retryFailed')}
+        </Button>}
+      </footer>
+    </section>
+  );
+}
+
+export function OrcaTeamEnableChatCard({ sessionId, runId }: { sessionId?: string; runId?: unknown }) {
+  const run = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => (
+    isOrcaTeamModeEnabled() && sessionId && typeof runId === 'string'
+      ? orcaTeamEnableRuns.findChatCardRun(sessionId, runId)
+      : undefined
+  ));
+  return run ? <TeamCreationCard run={run} /> : null;
+}

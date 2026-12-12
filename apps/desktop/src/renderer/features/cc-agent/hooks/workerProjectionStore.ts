@@ -1,5 +1,5 @@
 import { readOrcaWorkerModelIdentity } from '@cindy/device-link';
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createLogger } from '@/lib/logger';
@@ -22,6 +22,8 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  teamId?: string;
+  leadSessionId?: string;
   sessionId: string;
   role: string;
   bot?: WorkerBotIdentity;
@@ -82,6 +84,7 @@ export interface WorkerCreationRefreshResult {
   status: 'applied' | 'failed';
   workers: WorkerInfo[];
   hardLimit: number | null;
+  softLimit?: number;
 }
 
 const DEFAULT_SOFT_LIMIT = 5;
@@ -109,10 +112,12 @@ interface LeadEntry {
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
+  workersUpdatedAt: number;
   settingsUpdatedAt: number;
 }
 
 interface QueuedRefresh {
+  current?: () => boolean;
   promise: Promise<WorkersRefreshResult>;
   resolve: (value: WorkersRefreshResult) => void;
   timer: number | null;
@@ -122,9 +127,11 @@ interface QueuedRefresh {
 interface WorkerSettingsRefreshResult {
   status: 'applied' | 'failed';
   hardLimit: number | null;
+  softLimit?: number;
 }
 
 interface LocalBatchItem {
+  current?: () => boolean;
   leadSessionId: string;
   requestId: number;
   entry: LeadEntry;
@@ -182,6 +189,7 @@ function getEntry(leadSessionId: string): LeadEntry {
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
       settingsInFlight: null,
+      workersUpdatedAt: 0,
       settingsUpdatedAt: 0,
     };
     entries.set(leadSessionId, entry);
@@ -210,6 +218,8 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const bot = mapWorkerBot(raw.bot);
   return {
     workerId: raw.id as string,
+    ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
+    ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
@@ -237,6 +247,65 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   };
 }
 
+function sameWorkerBot(
+  a: WorkerBotIdentity | undefined,
+  b: WorkerBotIdentity | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.avatar === b.avatar &&
+    a.avatarColor === b.avatarColor
+  );
+}
+
+function sameExecutionDevice(
+  a: WorkerExecutionDevice | undefined,
+  b: WorkerExecutionDevice | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.deviceId === b.deviceId &&
+    a.remoteSessionId === b.remoteSessionId &&
+    a.deviceName === b.deviceName &&
+    a.reachable === b.reachable &&
+    a.workingDir === b.workingDir
+  );
+}
+
+function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
+  return (
+    a.workerId === b.workerId &&
+    a.teamId === b.teamId &&
+    a.leadSessionId === b.leadSessionId &&
+    a.sessionId === b.sessionId &&
+    a.role === b.role &&
+    sameWorkerBot(a.bot, b.bot) &&
+    a.agent === b.agent &&
+    a.providerId === b.providerId &&
+    a.modelGroupRouteName === b.modelGroupRouteName &&
+    a.model === b.model &&
+    a.effort === b.effort &&
+    a.label === b.label &&
+    a.status === b.status &&
+    a.focused === b.focused &&
+    a.idleSince === b.idleSince &&
+    a.agentDeviceId === b.agentDeviceId &&
+    sameExecutionDevice(a.executionDevice, b.executionDevice)
+  );
+}
+
+function sameWorkerList(a: readonly WorkerInfo[], b: readonly WorkerInfo[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!sameWorkerInfo(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 function writeWorkersSnapshot(
   leadSessionId: string,
   entry: LeadEntry,
@@ -245,13 +314,28 @@ function writeWorkersSnapshot(
   workers: WorkerInfo[],
   leadDeviceId?: string,
 ): WorkersRefreshResult {
+  const nextLeadDeviceId = status === 'applied' ? leadDeviceId : entry.snapshot.leadDeviceId;
+  const timestamp = nowMs();
+  entry.workersUpdatedAt = timestamp;
+  if (
+    entry.snapshot.workerStatus === status &&
+    entry.snapshot.leadDeviceId === nextLeadDeviceId &&
+    sameWorkerList(entry.snapshot.workers, workers)
+  ) {
+    return {
+      leadSessionId,
+      requestId,
+      status: status === 'applied' ? 'applied' : 'failed',
+      workers: entry.snapshot.workers,
+    };
+  }
   entry.snapshot = {
     ...entry.snapshot,
     workers,
-    leadDeviceId: status === 'applied' ? leadDeviceId : entry.snapshot.leadDeviceId,
+    leadDeviceId: nextLeadDeviceId,
     workerStatus: status,
     requestId,
-    updatedAt: nowMs(),
+    updatedAt: timestamp,
   };
   emitEntry(entry);
   return { leadSessionId, requestId, status: status === 'applied' ? 'applied' : 'failed', workers };
@@ -278,7 +362,11 @@ function maybeStartQueuedRefresh(leadSessionId: string, entry: LeadEntry): void 
   if (!queued?.ready || entry.inFlight) return;
   entry.queuedRefresh = null;
   if (queued.timer !== null) clearTimer(queued.timer);
-  const request = startLeadRequest(leadSessionId, entry);
+  if (queued.current && !queued.current()) {
+    queued.resolve(failedWorkersResult(leadSessionId, entry));
+    return;
+  }
+  const request = startLeadRequest(leadSessionId, entry, queued.current);
   void request.then(queued.resolve);
 }
 
@@ -339,7 +427,11 @@ async function listLocalWorkersByLeads(
 
 function flushLocalBatch(): void {
   localBatchTimer = null;
-  const batch = [...localBatchQueue.values()];
+  const batch = [...localBatchQueue.values()].filter(item => {
+    if (!item.current || item.current()) return true;
+    item.resolve(failedWorkersResult(item.leadSessionId, item.entry));
+    return false;
+  });
   localBatchQueue.clear();
   if (batch.length === 0) return;
   const leadSessionIds = batch.map((item) => item.leadSessionId);
@@ -348,7 +440,7 @@ function flushLocalBatch(): void {
     .then((raw) => {
       const grouped = normalizeBatchResponse(raw);
       for (const item of batch) {
-        if (item.entry.requestSeq !== item.requestId) {
+        if (item.entry.requestSeq !== item.requestId || (item.current && !item.current())) {
           item.resolve({
             leadSessionId: item.leadSessionId,
             requestId: item.entry.requestSeq,
@@ -403,9 +495,10 @@ function enqueueLocalBatch(
   leadSessionId: string,
   entry: LeadEntry,
   requestId: number,
+  current?: () => boolean,
 ): Promise<WorkersRefreshResult> {
   const request = new Promise<WorkersRefreshResult>((resolve) => {
-    localBatchQueue.set(leadSessionId, { leadSessionId, requestId, entry, resolve });
+    localBatchQueue.set(leadSessionId, { leadSessionId, requestId, entry, resolve, current });
     if (localBatchTimer === null) {
       localBatchTimer = scheduleTimer(flushLocalBatch, 0);
     }
@@ -472,7 +565,7 @@ function requestWorkersProjection(
     mode === 'active' &&
     minFreshMs > 0 &&
     entry.snapshot.workerStatus === 'applied' &&
-    nowMs() - entry.snapshot.updatedAt <= minFreshMs
+    nowMs() - entry.workersUpdatedAt <= minFreshMs
   ) {
     return Promise.resolve({
       leadSessionId,
@@ -507,9 +600,11 @@ function queueWorkersRefresh(
   leadSessionId: string,
   entry: LeadEntry,
   delayMs: number,
+  current?: () => boolean,
 ): Promise<WorkersRefreshResult> {
   const existing = entry.queuedRefresh;
   if (existing) {
+    existing.current = existing.current && current;
     if (delayMs === 0 && !existing.ready) {
       if (existing.timer !== null) clearTimer(existing.timer);
       existing.timer = null;
@@ -528,6 +623,7 @@ function queueWorkersRefresh(
 
   let resolveQueued!: (value: WorkersRefreshResult) => void;
   const queued: QueuedRefresh = {
+    current,
     promise: new Promise<WorkersRefreshResult>((resolve) => {
       resolveQueued = resolve;
     }),
@@ -550,19 +646,20 @@ function queueWorkersRefresh(
 function startLeadRequest(
   leadSessionId: string,
   entry: LeadEntry,
+  current?: () => boolean,
 ): Promise<WorkersRefreshResult> {
   const requestId = entry.requestSeq + 1;
   entry.requestSeq = requestId;
   if (isRemoteSessionSticky(leadSessionId)) {
     return startRemoteLeadRequest(leadSessionId, entry, requestId);
   }
-  return enqueueLocalBatch(leadSessionId, entry, requestId);
+  return enqueueLocalBatch(leadSessionId, entry, requestId, current);
 }
 
-function invalidateLead(leadSessionId: string): void {
+function invalidateLead(leadSessionId: string, current?: () => boolean): void {
   const entry = getEntry(leadSessionId);
   if (entry.ownerCount <= 0) return;
-  void requestWorkersProjection(leadSessionId, { mode: 'event' });
+  void queueWorkersRefresh(leadSessionId, entry, coalesceMs, current && (() => entry.ownerCount > 0 && current()));
 }
 
 export function retainWorkerProjection(leadSessionId: string | undefined): () => void {
@@ -570,7 +667,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   const entry = getEntry(leadSessionId);
   entry.ownerCount += 1;
   if (entry.ownerCount === 1) {
-    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
+    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, current => invalidateLead(leadSessionId, current), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
   }
   return () => {
@@ -640,12 +737,30 @@ export function subscribeWorkerProjection(
   };
 }
 
-export function useWorkerProjection(leadSessionId: string | undefined): WorkersSnapshot {
-  return useSyncExternalStore(
-    (listener) => subscribeWorkerProjection(leadSessionId, listener),
-    () => getWorkerProjectionSnapshot(leadSessionId),
-    () => getWorkerProjectionSnapshot(leadSessionId),
+export function subscribeWorkerProjections(
+  leadSessionIds: readonly string[],
+  listener: () => void,
+): () => void {
+  const ids = stableLeadSessionIds(leadSessionIds);
+  if (ids.length === 0) return () => undefined;
+  const unsubscribes = ids.map((leadSessionId) =>
+    subscribeWorkerProjection(leadSessionId, listener),
   );
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}
+
+export function useWorkerProjection(leadSessionId: string | undefined): WorkersSnapshot {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeWorkerProjection(leadSessionId, listener),
+    [leadSessionId],
+  );
+  const getSnapshot = useCallback(
+    () => getWorkerProjectionSnapshot(leadSessionId),
+    [leadSessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function subscribeAllWorkerProjections(listener: () => void): () => void {
@@ -716,14 +831,20 @@ function requestWorkerSettings(
           ? rawSoftLimit
           : null;
       if (hardLimit === null) return { status: 'failed' as const, hardLimit: null };
-      entry.snapshot = {
-        ...entry.snapshot,
-        hardLimit,
-        ...(softLimit !== null ? { softLimit } : {}),
-      };
+      const nextSoftLimit = softLimit !== null ? softLimit : entry.snapshot.softLimit;
       entry.settingsUpdatedAt = nowMs();
-      emitEntry(entry);
-      return { status: 'applied' as const, hardLimit };
+      if (
+        entry.snapshot.hardLimit !== hardLimit ||
+        entry.snapshot.softLimit !== nextSoftLimit
+      ) {
+        entry.snapshot = {
+          ...entry.snapshot,
+          hardLimit,
+          softLimit: nextSoftLimit,
+        };
+        emitEntry(entry);
+      }
+      return { status: 'applied' as const, hardLimit, ...(softLimit !== null ? { softLimit } : {}) };
     })
     .catch(() => ({ status: 'failed' as const, hardLimit: null }));
   entry.settingsInFlight = request;
@@ -757,6 +878,7 @@ export async function refreshWorkerCreationState(
     status: 'applied',
     workers: workersResult.workers,
     hardLimit: settingsResult.hardLimit,
+    ...(settingsResult.softLimit !== undefined ? { softLimit: settingsResult.softLimit } : {}),
   };
 }
 
@@ -786,11 +908,12 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     entry.unsubscribe?.();
     entry.unsubscribe = null;
     entry.snapshot = { ...DEFAULT_SNAPSHOT };
+    entry.workersUpdatedAt = 0;
     entry.settingsUpdatedAt = 0;
     emitEntry(entry);
 
     if (entry.ownerCount > 0) {
-      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
+      entry.unsubscribe = subscribeOrcaWorkerChanged(id, current => invalidateLead(id, current), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
       void requestWorkersProjection(id);
     } else if (entry.listeners.size === 0) {
       entries.delete(id);

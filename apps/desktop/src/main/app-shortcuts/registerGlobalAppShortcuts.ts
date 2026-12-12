@@ -7,6 +7,7 @@ import {
   type AppShortcutId,
 } from '../../shared/appShortcuts.js';
 import { createLogger } from '../logger.js';
+import { takeAwayGuardShortcut } from '../remote-desktop/awayGuardShortcut.js';
 import { voiceShortcutRegistration } from '../voice-input/voiceShortcutRegistration.js';
 import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore.js';
 import {
@@ -38,11 +39,13 @@ export function registerGlobalAppShortcuts(
     registered.delete(accelerator);
   }
 
+  function dispatch(accelerator: string): void {
+    if (!isAppShortcutRecordingActive()) registered.get(accelerator)?.();
+  }
+
   function claim(id: AppShortcutId, accelerator: string, perform: () => void): boolean {
     try {
-      if (globalShortcut.register(accelerator, () => {
-        if (!isAppShortcutRecordingActive()) registered.get(accelerator)?.();
-      })) {
+      if (globalShortcut.register(accelerator, () => dispatch(accelerator))) {
         registered.set(accelerator, perform);
         return true;
       }
@@ -93,21 +96,32 @@ export function registerGlobalAppShortcuts(
   store.setGlobalShortcutReservation((previous, next) => {
     const before = store.getEffectiveMap(undefined, previous);
     const after = store.getEffectiveMap(undefined, next);
-    const acquired: string[] = [];
-    const rollback = () => acquired.forEach(release);
+    const undo: Array<() => void> = [];
+    const rollback = () => undo.forEach(revert => revert());
     for (const [id, perform] of actions) {
       const combo = after.get(id)?.[0];
       if (!combo) continue;
       if (sameBinding(before.get(id)?.[0], combo) && sameBinding(previous[id], next[id])) continue;
       const accelerator = comboToElectronAccelerator(combo, process.platform);
       if (accelerator && registered.has(accelerator)) continue;
+      if (accelerator && !sameBinding(after.get('away-guard')?.[0], combo)) {
+        const restore = takeAwayGuardShortcut(accelerator, () => dispatch(accelerator));
+        if (restore) {
+          registered.set(accelerator, perform);
+          undo.push(() => {
+            registered.delete(accelerator);
+            restore();
+          });
+          continue;
+        }
+      }
       if (!accelerator || !claim(id, accelerator, perform)) {
         rollback();
         return { unavailable: combo };
       }
-      acquired.push(accelerator);
+      undo.push(() => release(accelerator));
     }
-    return acquired.length ? rollback : undefined;
+    return undo.length ? rollback : undefined;
   });
   let initial = true;
   const unsubscribeVoice = voiceInputDataStore.observeShortcut((shortcut) => {

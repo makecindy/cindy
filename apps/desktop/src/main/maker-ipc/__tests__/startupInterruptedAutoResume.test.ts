@@ -132,6 +132,30 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.deps.resumeSessionNow).toHaveBeenNthCalledWith(2, 'older');
   });
 
+  it('checks every candidate at once so one slow eligibility probe does not delay the others', async () => {
+    const pending = new Map<string, (eligible: boolean) => void>();
+    const onBatchScheduled = vi.fn();
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'older', interruptedAt: 100 },
+        { sessionId: 'slow-ineligible', interruptedAt: 150 },
+        { sessionId: 'newest', interruptedAt: 200 },
+      ]),
+      isEligible: vi.fn((id: string) => new Promise<boolean>((resolve) => pending.set(id, resolve))),
+      onBatchScheduled,
+    });
+
+    const run = h.runner.run();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(h.deps.isEligible).toHaveBeenCalledTimes(3);
+    pending.get('older')!(true);
+    pending.get('newest')!(true);
+    pending.get('slow-ineligible')!(false);
+
+    expect(await run).toEqual({ mode: 'resumed', count: 2 });
+    expect(onBatchScheduled).toHaveBeenCalledExactlyOnceWith(['newest', 'older']);
+  });
+
   it('parks interrupted sessions into durable network recovery when offline at startup', async () => {
     const h = createHarness({
       listCandidates: vi.fn(async () => [

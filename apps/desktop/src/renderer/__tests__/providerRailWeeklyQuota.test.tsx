@@ -284,6 +284,7 @@ describe('provider weekly quota identity and windows', () => {
       plan: 'pro', planDisplayName: providerId === 'anthropic' ? (id === 'a' ? 'Ultra' : 'Pro') : undefined,
       usage: { claude: { sevenDay: { utilization: used } }, codex: { buckets: { codex: { secondary: { windowMinutes: 10080, usedPercent: used } } } } },
     });
+    const average = providerId === 'anthropic' ? '38' : '57';
     const pool = { providerId, kind: providerId === 'anthropic' ? 'anthropic' : 'openai', configured: true,
       accounts: [account('a', 66), account('b', 20), account('paused', 1, true)] };
     const command = vi.fn().mockResolvedValue(pool);
@@ -304,7 +305,7 @@ describe('provider weekly quota identity and windows', () => {
     expect(button.getAttribute('aria-description')).toContain('a@example.test · 每周 · 剩余 34%');
     expect(button.getAttribute('aria-description')).toContain('b@example.test · 每周 · 剩余 80%');
     expect(button.getAttribute('aria-description')).not.toContain('paused@example.test');
-    expect(button.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
+    expect(button.querySelector(`[data-weekly-remaining="${average}"]`)).not.toBeNull();
     expect(view.container.textContent).not.toContain('34% / 80%');
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('a@example.test');
     expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('b@example.test');
@@ -320,16 +321,17 @@ describe('provider weekly quota identity and windows', () => {
       : new Promise<typeof pool>(done => { resolve = done; }));
     act(() => changed({ providerId }));
     await act(async () => {});
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('57%');
-    expect(button.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${average}%`);
+    expect(button.querySelector(`[data-weekly-remaining="${average}"]`)).not.toBeNull();
     const calls = command.mock.calls.length;
     act(() => { changed({ providerId }); changed({ providerId }); });
     expect(command).toHaveBeenCalledTimes(calls);
     await act(async () => resolve({ ...pool, accounts: [account('a', 100), account('b', 100)] }));
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('57%');
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${average}%`);
     await act(async () => resolve({ ...pool, accounts: [account('a', 70), account('b', 30)] }));
-    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe('50%');
-    expect(button.querySelector('[data-weekly-remaining="50"]')).not.toBeNull();
+    const settledAverage = providerId === 'anthropic' ? '34' : '50';
+    expect(screen.getByRole('button', { name: 'subscriptionAccounts.quotaAverage' }).textContent).toBe(`${settledAverage}%`);
+    expect(button.querySelector(`[data-weekly-remaining="${settledAverage}"]`)).not.toBeNull();
   });
   it.each([false, true])('counts a verified login once without hiding slots (one login: %s)', async (oneLogin) => {
     const account = (id: string, accountKey: string, utilization: number) => ({
@@ -1444,6 +1446,51 @@ describe('shared provider rail weekly quota', () => {
     } finally {
       random.mockRestore();
     }
+  });
+
+  it('scopes shared Antigravity weekly and short windows to Gemini without cross-pool throttling', async () => {
+    const now = Date.now();
+    const agyShare: ProviderShareReceived = {
+      ...share,
+      providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+      providerLabel: 'Google Gemini',
+    };
+    sharing.received = [agyShare];
+    const agyInsight = (windows: NonNullable<ProviderShareInsights['quota']>['accounts'][number]['windows']): ProviderShareInsights => ({
+      ...insight(),
+      quota: {
+        group: false,
+        partial: false,
+        accounts: [{ state: 'ready', updatedAt: now, balance: null, windows }],
+      },
+    });
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 88, resetsAt: now + 6 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 75, resetsAt: now + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+    ]));
+    render(<Rail />);
+    await act(async () => {});
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('88');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBeNull();
+
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 88, resetsAt: now + 6 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+    ]));
+    await tick();
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBe('88');
+
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 15, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+    ]));
+    await tick();
+    expect(bar()).toBeNull();
   });
 });
 

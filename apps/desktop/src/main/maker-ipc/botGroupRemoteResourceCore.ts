@@ -1,6 +1,7 @@
 import type { SupportedLocale } from '../../shared/locale.js';
 import { teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
 
@@ -25,9 +26,11 @@ import {
   BOT_GROUP_CHAT_PRIMITIVE,
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
+  botGroupPictureAvatar,
   type ChatMaskAction,
   type BotGroupDetail,
   type BotGroupFailure,
@@ -152,22 +155,6 @@ const COPY = {
     'zh-Hant-x-lzh': '[事] {text}',
     'zh-Hans-x-lzh': '[事] {text}',
   },
-  memberJoined: {
-    en: '{name} joined the group',
-    'zh-CN': '{name}加入了群聊',
-    'zh-TW': '{name}加入了群聊',
-    ja: '{name}さんがグループに参加しました',
-    ko: '{name} 님이 그룹에 참여했습니다',
-
-  "es": "{name} se unió al grupo",
-  "fr": "{name} a rejoint le groupe",
-  "de": "{name} ist der Gruppe beigetreten",
-  "pt-PT": "{name} juntou-se ao grupo",
-  "pt-BR": "{name} se juntou ao grupo",
-  "id": "{name} bergabung ke grup",
-  "zh-Hant-x-lzh": "{name}入群議",
-  "zh-Hans-x-lzh": "{name}入群议",
-},
   sharedReplyYou: {
     en: 'You shared a thread reply',
     'zh-CN': '你贴回了一条话题回复',
@@ -241,9 +228,7 @@ export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedTe
     return localized(plan.currentStepStatus === 'failed' ? COPY.stepFailed : COPY.stepDone, { name: plan.currentBotName });
   }
   const last = group.lastMessage;
-  if (!last) return undefined;
-  if (last.authorKind === 'system' && last.noticeCode === 'member-joined')
-    return localized(COPY.memberJoined, { name: last.authorName });
+  if (!last || (last.authorKind === 'system' && last.noticeCode === 'member-joined')) return undefined;
   if (last.threadShare) {
     return last.authorKind === 'user' && last.isSelf !== false
       ? localized(COPY.sharedReplyYou) : localized(COPY.sharedReply, { name: last.authorName.trim() });
@@ -266,10 +251,12 @@ function localizedText(copy: Copy, vars: (locale: keyof Copy) => Record<string, 
 export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupId: string) => number = () => 0): RemoteCollectionItem {
   const activity = teammateGroupActivity(group);
   const preview = botGroupRemotePreview(group);
+  const avatar = botGroupPictureAvatar(group.name, group.avatarUrl);
   return {
     ref: groupRef(group.id),
     display: {
       title: group.name,
+      ...(avatar ? { avatar } : {}),
       teammateActivity: activity,
       subtitle: group.members.map((member) => member.name).join('、'),
       ...(preview ? { preview } : {}),
@@ -278,18 +265,25 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       ...(group.serverBacked ? {} : { lastReadAt: readPosition(group.id) }),
       ...(group.external === true ? { badges: [{ tone: 'external', label: localized(COPY.externalBadge), accessibilityLabel: localized(COPY.externalBadge) }] } : {}),
     },
-    links: group.members.map((member) => ({
-      rel: BOT_GROUP_MEMBER_LINK_REL,
-      target: {
-        kind: 'resource' as const,
-        ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
-      },
-      label: member.name,
-    })),
-    revision: JSON.stringify([
+    links: [
+      ...group.members.map((member) => ({
+        rel: BOT_GROUP_MEMBER_LINK_REL,
+        target: {
+          kind: 'resource' as const,
+          ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
+        },
+        label: member.name,
+      })),
+      ...(group.assistantSessionIds ?? []).map((sessionId) => ({
+        rel: BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
+        target: { kind: 'session' as const, sessionId },
+      })),
+    ],
+    revision: createHash('sha256').update(JSON.stringify([
       activity.phase,
       group.updatedAt,
       group.name,
+      group.avatarUrl ?? null,
       group.external === true,
       group.members.map((member) => [member.botId, member.name, member.status]),
       group.organizerBotId,
@@ -300,7 +294,8 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.speakingBotIds,
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
-    ]),
+      group.assistantSessionIds ?? [],
+    ])).digest('hex'),
   };
 }
 
@@ -485,7 +480,8 @@ export function createBotGroupRemoteResourceProvider(
               primitive: hostExecution ? BOT_GROUP_EXECUTION_PRIMITIVE
                 : executionAvailable ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_READ_ONLY_PRIMITIVE,
               fallbackMarkdown: fallbackMarkdown(detail),
-              data: { ...botGroupRemoteChatData(detail, executionAvailable), ...(hostExecution ? {
+              data: { ...botGroupRemoteChatData(detail, executionAvailable),
+                ...(hostExecution ? {
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
             }
@@ -582,6 +578,7 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
             division: input.division === true,
@@ -647,6 +644,9 @@ export function createBotGroupRemoteResourceProvider(
           return { result: receipt, effects: [] };
         }
         case 'read': {
+          if (input.failureNoticeId !== undefined) {
+            return { effects: [] };
+          }
           if (!visibleGroup.serverBacked) {
             const at = input.at;
             if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
@@ -659,8 +659,7 @@ export function createBotGroupRemoteResourceProvider(
           const { failureReadAt } = input;
           if (failureReadAt !== undefined && (typeof failureReadAt !== 'number' || !Number.isSafeInteger(failureReadAt) || failureReadAt < 0))
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
-          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId,
-            ...(failureReadAt !== undefined ? { failureReadAt } : {}) } });
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'read', messageId: input.messageId } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }
@@ -675,7 +674,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'chatMode', 'topicPostPermission'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;
@@ -703,9 +702,10 @@ export function createBotGroupRemoteResourceProvider(
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'LIFECYCLE_UNAVAILABLE');
           const self = visibleGroup.members.find(member => member.isSelf);
           if (actionId === 'leave' && !self?.actorId) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'NOT_FOUND');
+          const transferToActorId = typeof input.transferToActorId === 'string' && input.transferToActorId ? input.transferToActorId : undefined;
           const receipt = await current.chatServer.manage({ groupId, action: actionId === 'dissolve'
             ? { type: 'dissolve', expectedRevision: input.expectedRevision as number }
-            : { type: 'member', action: 'leave', actorId: self!.actorId! } });
+            : { type: 'member', action: 'leave', actorId: self!.actorId!, ...(transferToActorId ? { transferToActorId } : {}) } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [{ kind: 'refresh-collection', collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }] };
         }

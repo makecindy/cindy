@@ -28,7 +28,9 @@ export interface TaskDigestSessionFacts {
 
 export interface TaskDigestActivity {
   phase: string;
+  queueBlock?: TaskDigestWire['queue_block'];
   currentTurnActive?: boolean;
+  currentActionSummary?: string | null;
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -74,6 +76,7 @@ export interface TaskDigestDeps {
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
+    readQueueBlock?(deviceId: string, sessionId: string, callerSessionId?: string): Promise<TaskDigestWire['queue_block']>;
     readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
@@ -224,6 +227,9 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
             : await settle(() => remote.deviceName(remoteRoute.provider_device_id!), null);
         }
       }
+      const queueBlock = !facts.shared && !queueState.queuePaused && queueState.queuedCount
+        ? await settle(() => remote.readQueueBlock?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(undefined), undefined)
+        : undefined;
       const remoteFacts = remoteRoute === facts.route ? facts : { ...facts, route: remoteRoute };
       return {
         ok: true,
@@ -233,7 +239,7 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           exchange, prStatus, error,
           local: false,
           device: watched?.deviceName ?? deviceName ?? deviceId,
-          queuedCount: queueState.queuedCount,
+          queuedCount: queueState.queuedCount, queueBlock,
           queuePaused: facts.shared ? undefined : queueState.queuePaused,
           suggestedRoute: null,
           runtimeGeneration: activity?.runtimeGeneration ?? facts.runtimeGeneration ?? null,
@@ -242,7 +248,8 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
     }
 
     const facts = await deps.local.readSession(key);
-    if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这件任务,它可能已被删除' };
+    if (!facts) return { ok: false, errorCode: 'NOT_FOUND', message: '没有找到这件任务，请先核对任务 ID。' };
+    if (facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '这件任务已删除。' };
     const [activity, exchange, prStatus, queuedCount] = await Promise.all([
       settle(() => deps.local.readActivity(key), null),
       settle(() => deps.local.readLastExchange(key), { lastUserAsk: null, lastAssistantLine: null }),
@@ -262,10 +269,14 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         failure: { phase, error: watched?.error ?? null, errorReason: watched?.errorReason ?? null },
       }), null)
       : null;
+    const currentBlock = activity?.queueBlock && !facts.shared && queuedCount !== 0
+      ? (await settle(() => deps.local.readActivity(key), null))?.queueBlock
+      : undefined;
     return {
       ok: true,
       digest: assemble({
         key, now, watched, facts, activity, exchange, prStatus, queuedCount, suggestedRoute, error,
+        queueBlock: currentBlock,
         queuePaused: facts.shared ? undefined : deps.local.queuePaused?.(key),
         local: true,
         device: null,
@@ -286,6 +297,7 @@ function assemble(input: {
   prStatus: string | null;
   queuedCount: number | null;
   queuePaused?: boolean;
+  queueBlock?: TaskDigestWire['queue_block'];
   suggestedRoute: TaskDigestRoute | null;
   runtimeGeneration: number | null;
   local: boolean;
@@ -311,12 +323,16 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
+  const currentActionSummary = !input.facts.shared && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+    ? activity.currentActionSummary.trim()
+    : undefined;
   return {
     session_id: input.key,
     device: input.device,
     ...(input.facts.pinned !== undefined && { pinned: input.facts.pinned }),
     title: watched?.title || input.facts.title,
     phase,
+    ...(currentActionSummary ? { current_action_summary: currentActionSummary } : {}),
     elapsed_minutes: minutesSince(input.now, since),
     idle_minutes: minutesSince(input.now, watched?.lastActivityAt ?? activity?.lastActivityAtMs),
     last_user_ask: input.facts.shared ? null : input.exchange.lastUserAsk,
@@ -329,6 +345,7 @@ function assemble(input: {
     suggested_route: input.suggestedRoute,
     pr_status: input.prStatus,
     queued_count: input.queuedCount,
+    ...(!input.facts.shared && input.queuedCount !== 0 && !input.queuePaused && input.queueBlock && { queue_block: input.queueBlock }),
     ...(input.queuePaused === undefined ? {} : { queue_paused: input.queuePaused }),
     follower_bot_id: watched?.followerBotId ?? null,
     creator_bot_id: watched?.creatorBotId ?? null,

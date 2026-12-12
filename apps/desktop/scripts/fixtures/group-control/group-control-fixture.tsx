@@ -45,6 +45,7 @@ interface GroupData {
   workNoStart?: boolean;
   bodyAnswer?: boolean;
   remoteLimits?: boolean;
+  modelFailures?: boolean;
   name: string;
   members: Array<{ botId: string; name: string }>;
   messages: number;
@@ -69,6 +70,7 @@ interface GroupData {
   readReceiptsFill?: boolean;
   readReceiptsMask?: boolean;
   readReceiptsTeammates?: boolean;
+  topicMode?: 'open' | 'managers-only';
 }
 
 const T0 = 1700000000000;
@@ -308,6 +310,10 @@ function groupFrom(data: GroupData) {
     replyMode: data.workMentioned ? 'mentioned' : 'all',
     speakingMode: 'auto',
     members: [...(data.settings ? [{ botId: '', actorId: 'me', actorKind: 'user', name: 'You', isSelf: true, isOwned: true, role: 'owner', avatar: '', avatarColor: 'gray', status: 'active' }] : []),
+      ...(data.topicMode ? [
+        { botId: 'self-human', actorId: 'self-human', actorKind: 'human', name: 'Nana', isSelf: true, isOwned: true, role: data.topicMode === 'managers-only' ? 'member' : 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
+        { botId: 'peer-human', actorId: 'peer-human', actorKind: 'human', name: 'Ada', isSelf: false, isOwned: false, role: 'owner', avatar: '', avatarColor: 'gray', status: 'active' },
+      ] : []),
       ...data.members.map((member) => ({
       isOwned: !data.planningForeign && !(data.workReadonly && member.botId === 'b'), ...member,
       ...(data.settings ? { actorId: `bot-${member.botId}`, actorKind: 'bot', isOwned: true, role: 'member' } : {}),
@@ -334,7 +340,15 @@ function groupFrom(data: GroupData) {
       ? { id: 'p1', status: 'waiting', currentStep: 4, stepCount: 7, currentBotName: 'Pax', currentStepStatus: 'done', kind: planKind }
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
-    ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
+    ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign || data.topicMode ? { serverBacked: true } : {}),
+    ...(data.topicMode ? {
+      supportsTopicMode: true,
+      supportsMessageDelete: true,
+      chatMode: 'topic' as const,
+      topicPostPermission: data.topicMode === 'managers-only' ? ('managers' as const) : ('all' as const),
+      replyMode: 'mentioned' as const,
+      selfActorId: 'self-human',
+    } : {}),
     ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
     ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null, assistantSelfDeviceId: 'mac',
       assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
@@ -348,6 +362,61 @@ function groupFrom(data: GroupData) {
         authorBotId: data.members[i].botId, authorName: data.members[i].name, content: '',
         noticeCode: 'member-unavailable', runtimeFailureCode, createdAt: T0 + i * MINUTE })) : data.bodyAnswer ? bodyMessages() : data.arrangement ? arrangementMessages(data.arrangement) : data.division ? divisionMessages()
       : receipts ? receipts
+      : data.topicMode ? [
+          message({
+            id: 't1',
+            sequence: 1,
+            authorKind: 'user',
+            authorBotId: 'peer-human',
+            authorName: 'Ada',
+            isSelf: false,
+            title: 'Cindy 云主机已开放：让任务在云端继续跑',
+            content: [
+              '各位同学好：',
+              '',
+              'Cindy 云主机现已面向内部开放。跑脚本、批量处理文件、生成报表，或临时搭个测试环境，都可以交给云主机——合上工作电脑后，云端任务也能继续运行。',
+              '',
+              '**可以用来做什么**',
+              '',
+              '- **跑耗时任务**：批量处理文件、汇总数据、生成报表',
+              '- **搭建临时测试环境**：验证脚本、调试工具、演示原型',
+              '- **执行日常自动化**：定期生成内部报表，运行经授权的数据处理任务',
+              '- **跨端随时续接**：电脑端发起任务，手机端实时跟进进展并审阅结果',
+              '',
+              '有使用问题或建议可以直接回复这个话题，我们统一在这个话题里集中答疑与记录迭代计划。',
+            ].join('\n'),
+            reactions: [
+              { emoji: '👏', count: 12, me: true },
+              { emoji: '👍', count: 5, me: false },
+            ],
+            replyCount: 2,
+            canDelete: true,
+            threadPreview: {
+              replies: [
+                { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '已核对 Desktop 端打包与自动更新链路，全部通过。', attachments: [], createdAt: T0 + 2 * MINUTE },
+                { id: 'tr2', authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: '收到，移动端我这边补完最后两条单测就贴过来。', attachments: [], createdAt: T0 + 4 * MINUTE },
+              ],
+              responders: [
+                { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '', attachments: [], createdAt: T0 + 2 * MINUTE },
+                { id: 'tr2', authorKind: 'user', authorBotId: 'self-human', authorName: 'Nana', isSelf: true, text: '', attachments: [], createdAt: T0 + 4 * MINUTE },
+              ],
+            },
+            createdAt: T0,
+          }),
+          message({
+            id: 't2',
+            sequence: 2,
+            authorKind: 'user',
+            authorBotId: 'self-human',
+            authorName: 'Nana',
+            isSelf: true,
+            title: '周五设计评审议题收集',
+            content: '大群话题模式的卡片流、长文折叠和深浅色对比度已经更新，欢迎直接点进话题提意见。',
+            replyCount: 0,
+            canDelete: true,
+            createdAt: T0 + 10 * MINUTE,
+          }),
+        ]
       : bubbles ? bubbles
         .filter(m => !data.threadRowHit || m.id === 'a1' || m.id === 'q2')
         .map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
@@ -381,6 +450,18 @@ void mountPage({
     const data = ctx.data as unknown as GroupData;
     if (data.reactionRecents) setDataOwnerGeneration('fixture-account');
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.modelFailures) {
+      Object.assign(group, {
+        serverBacked: true,
+        messages: [
+          message({ id: 'ask', sequence: 1, isSelf: true, content: '@Cindy', createdAt: T0 }),
+          message({ id: 'legacy', sequence: 2, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '',
+            runtimeFailureCode: 'MODEL_UNAVAILABLE', noticeCode: 'member-failed', createdAt: T0 + MINUTE }),
+        ],
+        executionFailures: data.members.map(({ botId, name }) => ({ executionId: botId, epoch: 1, sourceMessageId: 'ask',
+          botId, botName: name, code: 'MODEL_UNAVAILABLE', planId: null, updatedAt: T0 + MINUTE })),
+      });
+    }
     if (data.threadWork) {
       group.round = { status: 'running', canContinue: false, speakers: [
         { botId: 'a', executionId: 'thread-a', sourceMessageId: 'reply-a', threadRootId: 'a1', timelineAt: T0 + 3.5 * MINUTE, sessionId: null, activity: 'reply', executionStatus: 'needs_input' },
@@ -467,7 +548,7 @@ void mountPage({
           return { ok: true, group };
         },
         onBotGroupChanged: subscription('botGroupChanged'),
-        sendBotGroupMessage: data.sendStatus ? (input: { text: string; clientId: string }) => new Promise((resolve) => {
+        sendBotGroupMessage: data.sendStatus ? (input: { text: string; title?: string; clientId: string }) => new Promise((resolve) => {
           window.addEventListener('fixture-send-receipt', (event) => {
             if ((event as CustomEvent).detail === 'failed') {
               resolve({ ok: false, errorCode: 'SEND_FAILED', message: 'Fixture send failed' });
@@ -475,10 +556,17 @@ void mountPage({
             }
             const id = `sent-${input.clientId}`;
             group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
+              ...(input.title ? { title: input.title } : {}),
               content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
             resolve({ ok: true, messageId: id });
           }, { once: true });
-        }) : forbid('maker.sendBotGroupMessage'),
+        }) : data.topicMode === 'open' ? async (input: { text: string; title?: string; clientId: string }) => {
+          const id = `sent-${input.clientId}`;
+          group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
+            ...(input.title ? { title: input.title } : {}),
+            content: input.text, createdAt: Date.now(), isSelf: true, canDelete: true }) as (typeof group.messages)[number]];
+          return { ok: true, messageId: id };
+        } : forbid('maker.sendBotGroupMessage'),
         stopBotGroupRound: data.threadWork ? async (_groupId: string, scope?: string) => {
           document.body.dataset.fixtureStopScope = scope ?? 'mine';
           return { ok: true };
@@ -504,7 +592,7 @@ void mountPage({
             if (input.action.type !== 'read') return forbid('maker.chatServer.manage')();
             return { ok: true };
           } : forbid('maker.chatServer.manage'),
-          ...(data.threadPanel || data.readReceipts || data.topicPreview ? { thread, followThread } : {}),
+          ...(data.threadPanel || data.readReceipts || data.topicPreview || data.topicMode ? { thread, followThread } : {}),
           ...(data.sharePending ? { shareToMain: () => new Promise(() => {}) } : {}),
         },
         updateBotGroup: forbid('maker.updateBotGroup'),

@@ -1,7 +1,8 @@
+import { applyModelGroupSwitchOffer, type SwitchOfferApplier } from './switchOfferCore.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { ipcMain } from 'electron';
 
-import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult, type ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
+import { MODEL_GROUPS_IPC, type ModelGroupApplySwitchOfferResult } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -12,9 +13,8 @@ import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtim
 import { markProviderGroupReleased } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
-import { desktopModelGroupRuntime, warmDesktopAutoUsageProfile } from './desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
@@ -24,37 +24,10 @@ export function registerModelGroupPendingSelection(ports: typeof pendingSelectio
   pendingSelectionPorts = ports;
 }
 
-type SwitchOfferApplier = (
-  sessionId: string,
-  expected: ModelGroupSwitchOffer,
-  hint: { providerGroupExhausted?: boolean },
-) => Promise<ModelGroupApplySwitchOfferResult>;
 let switchOfferApplier: SwitchOfferApplier | null = null;
 
 export function registerModelGroupSwitchOfferApplier(applier: SwitchOfferApplier): void {
   switchOfferApplier = applier;
-}
-
-function readExpectedSwitchOffer(raw: unknown): {
-  sessionId: string;
-  expected: ModelGroupSwitchOffer;
-  hint: { providerGroupExhausted?: boolean };
-} {
-  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-  const offer = value.offer && typeof value.offer === 'object' ? value.offer as Record<string, unknown> : null;
-  const text = (input: unknown) => typeof input === 'string' && input.length > 0 && input.length <= 512 ? input : undefined;
-  const sessionId = text(value.sessionId);
-  const selection = offer?.selection && typeof offer.selection === 'object' ? offer.selection as Record<string, unknown> : null;
-  const agentKind = offer?.agentKind;
-  if (!sessionId || !offer || !selection || !text(selection.type) || !text(selection.id) || !text(offer.providerId) || !text(offer.model)
-    || (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')) {
-    throwIpcError('INVALID_PARAMS', 'model group switch offer is invalid');
-  }
-  return {
-    sessionId,
-    expected: offer as unknown as ModelGroupSwitchOffer,
-    hint: value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {},
-  };
 }
 
 const routeNotePorts: ModelGroupRouteNotePorts = {
@@ -86,6 +59,7 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   isDeviceLink: () => isDeviceLinkInvoke(),
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+  readTaskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
   withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
@@ -135,10 +109,16 @@ export function registerModelGroupsIpc(): void {
     desktopModelGroupHandlers.switchOffer(raw, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.APPLY_SWITCH_OFFER, async (event, raw: unknown): Promise<ModelGroupApplySwitchOfferResult> => {
     assertTrustedAppRendererEvent(event);
-    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'model group switch offer can only be applied locally');
-    const { sessionId, expected, hint } = readExpectedSwitchOffer(raw);
-    return switchOfferApplier ? switchOfferApplier(sessionId, expected, hint) : 'failed';
+    return applyModelGroupSwitchOffer(raw, isDeviceLinkInvoke(), () => switchOfferApplier);
   });
   ipcMain.handle(MODEL_GROUPS_IPC.ROUTE_NOTE, (event, raw: unknown) =>
     desktopModelGroupHandlers.routeNote(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_PLAN, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentPlan(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_APPLY, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentApply(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_UNDO, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentUndo(raw, () => assertTrustedAppRendererEvent(event)));
+  ipcMain.handle(MODEL_GROUPS_IPC.ALIGNMENT_PENDING, (event, raw: unknown) =>
+    desktopModelGroupHandlers.alignmentPending(raw, () => assertTrustedAppRendererEvent(event)));
 }

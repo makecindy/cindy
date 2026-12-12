@@ -14,6 +14,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as subagentRuns from '../pi-subagent-runs.js';
 import type { AutoReviewRequest } from '../../shared/auto-review-decision.js';
+import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const captured = vi.hoisted(() => ({
   args: [] as string[],
@@ -1082,6 +1083,83 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(deps.mutatePiManagedPackage).toHaveBeenCalledOnce();
       expect(captured.requests.filter((request) => request.type === 'prompt')).toHaveLength(1);
     } finally { await session.close(); }
+  });
+
+  it('matches parallel plan calls by ID across unrelated starts and expires unused markers', async () => {
+    const handle = await start();
+    const announce = (statusText: string) => captured.onEvent?.({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText,
+    });
+    const begin = (toolCallId: string, toolName = 'update_plan') =>
+      captured.onEvent?.({ type: 'tool_execution_start', toolName, toolCallId });
+    const finish = (toolCallId: string, plan: unknown) => captured.onEvent?.({
+      type: 'tool_execution_end', toolName: 'update_plan', toolCallId, result: { details: { cindyPlan: plan } },
+    });
+    try {
+      await handle.send({ type: 'user', content: 'perform work' });
+      captured.onEvent?.({ type: 'agent_start' });
+      const initial = [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'pending' }];
+      const next = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      announce('a');
+      announce('b');
+      begin('read', 'read');
+      begin('b');
+      begin('a');
+      finish('a', initial);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'read', result: {} });
+      finish('b', next);
+      announce('unused');
+      captured.onEvent?.({ type: 'turn_end' });
+      captured.onEvent?.({ type: 'turn_start' });
+      begin('unused');
+      finish('unused', initial);
+      captured.onEvent?.({ type: 'agent_settled' });
+      const uses = [];
+      for await (const event of handle.events()) {
+        if (event.type === 'tool_use') uses.push(event.data);
+        if (event.type === 'done') break;
+      }
+      expect(uses).toMatchObject([
+        { toolUseId: 'read' },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: initial } },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: next } },
+        { toolName: 'pi:update_plan', toolUseId: 'unused' },
+      ]);
+    } finally { await handle.close(); }
+  });
+
+  it('waits for the existing update_plan extension before stopping and clears progress before exit', async () => {
+    const deps = buildDeps();
+    const agent = new PiAgent(deps);
+    const handle = await agent.startSession({ sessionId: 'plan-stop', workingDir: cwd, model: 'm' });
+    const session = new Session({ id: 'plan-stop', agentKind: 'pi', workDir: cwd,
+      handle, capabilities: agent.capabilities, logger: deps.logger, turnStallMs: 0 });
+    const seen: import('../../../types/events.js').AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      await session.send('perform work');
+      captured.onEvent?.({ type: 'agent_start' });
+      const plan = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      captured.onEvent?.({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText: 'owned' });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'owned', args: { plan } });
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'owned',
+        result: { details: { cindyPlan: plan } } });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'extension' });
+      await vi.waitFor(() => expect(session.getTurnControlSnapshot().activeToolCount).toBe(1));
+      expect(await session.requestGracefulStop()).toMatchObject({ status: 'waiting-for-safe-point' });
+      expect(captured.requests.some(request => request.type === 'abort')).toBe(false);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'extension', result: {} });
+      await vi.waitFor(() => expect(captured.requests.filter(request => request.type === 'abort')).toHaveLength(1));
+      captured.onExit?.({ code: 0, signal: null });
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+      expect(seen.filter(event => event.type === 'tool_use' || event.type === 'done').map(event => event.data))
+        .toMatchObject([
+          { toolName: 'update_plan', input: { plan } },
+          { toolName: 'pi:update_plan', toolUseId: 'extension' },
+          { toolName: 'update_plan', input: { plan: [] } },
+          { status: 'cancelled' },
+        ]);
+    } finally { await handle.close(); }
   });
 
   it.each([{ code: 0, stopped: false }, { code: 1, stopped: false }, { code: 0, stopped: true }, { code: 1, stopped: true }])('settles Pi exit $code after Stop=$stopped without replay', async ({ code, stopped }) => {
@@ -3432,6 +3510,39 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it('answers a read-only group turn that carries Host media and drops attachments outside its scope', async () => {
+    const hash = 'ef'.repeat(32);
+    const blob = path.join(agentHome, 'media', hash.slice(0, 2), `${hash}.png`);
+    const ownerFile = path.join(agentHome, 'owner-private.png');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+    mkdirSync(path.dirname(blob), { recursive: true });
+    writeFileSync(blob, png);
+    writeFileSync(ownerFile, png);
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'group-readonly-media',
+      workingDir: cwd,
+      model: 'm',
+      readOnlyTools: true,
+      extraDirs: [],
+    });
+    try {
+      captured.requests = [];
+      await handle.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'What does this screenshot show?' },
+          { type: 'image', path: blob, managedUrl: `cindy-media://blobs/${hash}.png`, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'image', path: ownerFile, mimeType: 'image/png' },
+        ],
+      });
+      const prompt = captured.requests.find((request) => request.type === 'prompt') as { message: string; images?: unknown[] };
+      expect(prompt.images).toHaveLength(1);
+      expect(prompt.message).toContain(readOnlyOmittedAttachmentsNotice(1));
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps Bot tools and memory independent of global memory while honoring task permissions', async () => {
     const deps = buildDeps(undefined, false, { serverNames: ['cindy_memory', 'cindy_helper'] });
     deps.resolvePiGlobalContextHome = vi.fn(() => { throw new Error('Bot must not read user context'); });
@@ -3979,7 +4090,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     rmSync(replacementWritableDir, { recursive: true, force: true });
   });
 
-  it('sends extra dir full paths in the startup append and per-turn prefix, refreshing after mid-session additions (#8812)', async () => {
+  it('sends full paths at startup and on directory changes, not on unchanged steers (#8812)', async () => {
     const referenceDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-reference-'));
     const writableDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-writable-'));
     const addedDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-added-'));
@@ -4005,7 +4116,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       captured.onEvent?.({ type: 'agent_start' });
       await handle.steer({ type: 'user', content: 'steer' });
       expect(String(captured.requests.findLast((r) => r.type === 'steer')?.message ?? ''))
-        .toContain(`- ${addedDir}`);
+        .toBe('steer');
 
       await handle.close();
     } finally {

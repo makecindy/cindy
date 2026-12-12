@@ -1,5 +1,14 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import { isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
+import {
+  isSessionRightStatusWaitingOrError,
+  type SessionRightStatus,
+} from '@cindy/maker-shared/session-activity';
+import {
+  isAutomationHiddenSidebarSession,
+  isImSidebarSession,
+  resolvePluginPageListActivity,
+  type RemoteSessionLiveActivityPhase,
+} from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
   teammateFolderName,
@@ -10,6 +19,8 @@ import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
+import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
   DIALOGUE_FILTER_KEY,
   harnessFilterPredicate,
@@ -20,6 +31,12 @@ import {
   type FilterVendor,
 } from '../hooks/helpers/sidebarFilterCore';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
+import { sessionRowKey } from '../sidebar/sessionRowKey';
+import {
+  projectSidebarSessionActivity,
+  resolveSidebarRightStatus,
+  type SidebarRightStatusInput,
+} from '../sidebar/sidebarRightStatus';
 import { sessionActivityMs } from './dateSessionGrouping';
 import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
@@ -43,14 +60,78 @@ export interface SidebarDisplayFilterRules {
   lastActivity: FilterLastActivity;
 }
 
+export type SidebarTaskLiveActivity = Omit<NonNullable<SidebarRightStatusInput['liveActivity']>, 'phase'> & {
+  phase: RemoteSessionLiveActivityPhase;
+};
+
+export interface SidebarTaskAttentionSignals {
+  attentionKinds?: ReadonlyMap<string, AttentionKind>;
+  orcaLeadAttentionKinds?: ReadonlyMap<string, AttentionKind>;
+  urgentSessionIds?: ReadonlySet<string>;
+  localActivities?: ReadonlyMap<string, SidebarTaskLiveActivity | null>;
+  remoteActivities?: (
+    sessionId: string,
+    deviceId: string,
+  ) => SidebarTaskLiveActivity | null | undefined;
+  remoteWaitingRows?: ReadonlySet<string>;
+  remoteFailedScheduleRows?: ReadonlySet<string>;
+  failedWorktreeSessionIds?: ReadonlySet<string>;
+  pendingIssueConfirmSessionIds?: ReadonlySet<string>;
+}
+
 export interface SidebarVisibilityContext {
   rules: SidebarDisplayFilterRules;
   hiddenProjectKeys: ReadonlySet<string>;
   pinnedProjectKeys: ReadonlySet<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
   teammatesElsewhere?: readonly string[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   now?: number;
+  attention?: SidebarTaskAttentionSignals;
+}
+
+export function resolveSidebarTaskRightStatus(
+  session: Session,
+  signals?: SidebarTaskAttentionSignals,
+): SessionRightStatus {
+  const isRemote = Boolean(session.deviceLinkDeviceId);
+  const rowKey = isRemote ? sessionRowKey(session) : '';
+  const rawLiveActivity = isRemote
+    ? signals?.remoteActivities?.(session.id, session.deviceLinkDeviceId!) ?? null
+    : signals?.localActivities?.get(session.id) ?? null;
+  const liveActivity = resolvePluginPageListActivity(session, rawLiveActivity);
+  const attentionKind = signals?.attentionKinds?.get(session.id);
+  const remoteWaiting = isRemote && signals?.remoteWaitingRows?.has(rowKey) === true;
+  const remoteFailedSchedule = isRemote && signals?.remoteFailedScheduleRows?.has(rowKey) === true;
+  const hasNotification = attentionKind !== undefined || remoteWaiting;
+  const isUrgent =
+    remoteFailedSchedule
+    || (!isRemote && (
+      signals?.urgentSessionIds?.has(session.id) === true
+      || signals?.failedWorktreeSessionIds?.has(session.id) === true
+    ));
+  const pendingIssueConfirm =
+    !isRemote && !session.remoteHostId && signals?.pendingIssueConfirmSessionIds?.has(session.id) === true;
+  return resolveSidebarRightStatus(projectSidebarSessionActivity({
+    interruption: session,
+    pendingIssueConfirm,
+    sessionId: session.id,
+    title: session.title,
+    recordStatus: session.status,
+    liveActivity,
+    attentionKind: remoteWaiting && !attentionKind ? 'awaiting' : attentionKind,
+    isUrgentFromContext: isUrgent,
+    isRunning: false,
+    hasAttentionNotification: hasNotification,
+  }));
+}
+
+function isTaskCreatedHiddenByFilter(
+  session: Session,
+  attention?: SidebarTaskAttentionSignals,
+): boolean {
+  if (!session.createdBySession) return false;
+  return !isSessionRightStatusWaitingOrError(resolveSidebarTaskRightStatus(session, attention));
 }
 
 const LAST_ACTIVITY_DAY_COUNTS: Record<Exclude<TaskContentFilters['lastActivity'], 'all'>, number> = {
@@ -75,13 +156,14 @@ export function filterSidebarTasks(
   { hideAutomations, hideIm = false, hideTaskCreated = false, creators, lastActivity }: TaskContentFilters,
   creatorIndex: ReadonlyMap<string, ReadonlySet<string>>,
   now = Date.now(),
+  attention?: SidebarTaskAttentionSignals,
 ): Session[] {
   const cutoff = cutoffForLastActivity(lastActivity, now);
   if (!hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
     (!hideAutomations || !isAutomationHiddenSidebarSession(session))
     && (!hideIm || !isImSidebarSession(session))
-    && (!hideTaskCreated || !session.createdBySession)
+    && (!hideTaskCreated || !isTaskCreatedHiddenByFilter(session, attention))
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
     && matchesTaskCreators(session, creators, creatorIndex));
 }
@@ -96,7 +178,8 @@ interface PreparedSidebarVisibility {
   pinnedProjectComparisonKeys: Set<string>;
   demotedFolders: Set<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
+  attention?: SidebarTaskAttentionSignals;
 }
 
 function prepareSidebarVisibility(context: SidebarVisibilityContext): PreparedSidebarVisibility {
@@ -118,6 +201,7 @@ function prepareSidebarVisibility(context: SidebarVisibilityContext): PreparedSi
     demotedFolders: new Set((context.teammatesElsewhere ?? []).map(teammateFolderName)),
     taskCreatorIndex: context.taskCreatorIndex,
     localPlatform: context.localPlatform,
+    attention: context.attention,
   };
 }
 
@@ -178,7 +262,7 @@ function isSessionHiddenWithPrepared(
 
   if (rules.hideAutomations && isAutomationHiddenSidebarSession(normalized)) return true;
   if (rules.hideIm && isImSidebarSession(normalized)) return true;
-  if (rules.hideTaskCreated && Boolean(normalized.createdBySession)) return true;
+  if (rules.hideTaskCreated && isTaskCreatedHiddenByFilter(normalized, prepared.attention)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
   if (vendorPredicate && !vendorPredicate(normalized)) return true;

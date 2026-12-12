@@ -11,6 +11,8 @@ export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean
 }
 
 export const APP_EXIT_INTERRUPTED_REASON = 'app-exit-interrupted';
+export const REMOTE_RUN_ENDED_REASON = 'remote_agent_run_ended';
+export const REMOTE_RUN_MANUAL_RECOVERY_REASON = 'remote_agent_manual_recovery';
 
 export function canContinueFailedTurn(input: {
   error: string | null;
@@ -46,6 +48,11 @@ const CONTINUE_COMMON =
   ' Do not repeat steps that already completed and had external effects' +
   ' (messages or comments already sent, commits already pushed, files already written).';
 
+export const INTERRUPTED_TOOL_RESULT_GUIDANCE =
+  'If the interruption left the last tool call marked as failed, interrupted, canceled, or \'rejected by user\',' +
+  ' that result came from the interruption, not from the user: check what actually took effect,' +
+  ' then continue without asking the user about it.';
+
 export const CONTINUE_AFTER_APP_EXIT_PROMPT =
   `${UI_ACTION_TRIGGER_PREFIX} The previous turn was interrupted because the app exited mid-run.` +
   CONTINUE_COMMON;
@@ -54,16 +61,29 @@ export const CONTINUE_AFTER_ERROR_PROMPT =
   `${UI_ACTION_TRIGGER_PREFIX} The previous turn errored partway through.` +
   CONTINUE_COMMON;
 
+const REMOTE_RUN_ENDED_CONTINUATION_BASE =
+  `${UI_ACTION_TRIGGER_PREFIX} The connection to the device executing this task was interrupted and the remote run has ended. The previous turn may or may not have completed.` +
+  CONTINUE_COMMON;
+
+export const CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT =
+  `${REMOTE_RUN_ENDED_CONTINUATION_BASE} ${INTERRUPTED_TOOL_RESULT_GUIDANCE}`;
+
+export function isRemoteRunEndedContinuationPrompt(text: string): boolean {
+  return text.startsWith(REMOTE_RUN_ENDED_CONTINUATION_BASE);
+}
+
+const CONTINUATION_PROMPTS = [
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_RUN_ENDED_CONTINUATION_BASE,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+];
+
 export function syntheticTriggerKind(text: string): 'continue' | 'generic' | null {
   if (!isSyntheticTriggerText(text)) return null;
-  const isCheckpointContinuation =
-    text.startsWith(`${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n[CINDY_RECOVERY_CHECKPOINT v1]`) ||
-    text.startsWith(`${CONTINUE_AFTER_ERROR_PROMPT}\n\n[CINDY_RECOVERY_CHECKPOINT v1]`);
-  return text === CONTINUE_AFTER_APP_EXIT_PROMPT ||
-    text === CONTINUE_AFTER_ERROR_PROMPT ||
-    isCheckpointContinuation
-    ? 'continue'
-    : 'generic';
+  return CONTINUATION_PROMPTS.some(prompt =>
+    text === prompt || text.startsWith(`${prompt}\n\n[CINDY_RECOVERY_CHECKPOINT v1]`),
+  ) ? 'continue' : 'generic';
 }
 
 export function isContinuationMessage(message: {

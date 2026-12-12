@@ -26,7 +26,12 @@ import { buildImReplyContextBlock } from './replyContext';
 import { captureImContext } from '../../../shared/imMessageSource';
 import { imChannelNoteSourceFromEvent, imMessageOriginFor, type ImChannelNoteSource } from './channelNote';
 import { isLaneTurnScopeChannel, type ChannelToolScope } from './channelToolScope';
-import { isRemoteAgentFailure, terminalErrorText } from './turnRetryNotice';
+import {
+  isQuotaExhaustionFailure,
+  isRemoteAgentFailure,
+  subscriptionAccountErrorNotice,
+  terminalErrorText,
+} from './turnRetryNotice';
 
 export { isStopCommand } from './controlCommands';
 
@@ -405,19 +410,33 @@ export function createMessageHandler(
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
-      const channelToolScope: ChannelToolScope | undefined =
-        adapter.channelToolScopeFor?.(event) ??
-        (isLaneTurnScopeChannel(channel) && turnRunner.companionBotIdFor?.(event.contextId)
+      const isCompanionTurn = Boolean(turnRunner.companionBotIdFor?.(event.contextId));
+      const fallbackRequesterIsOwner = turnPermissionPolicy?.autoReviewContext
+        ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
+        : event.speaker?.isOwner === true;
+      const fallbackChatId = event.chatId?.trim() || event.senderId?.trim() || '';
+      const channelToolScope: ChannelToolScope | undefined = adapter.channelToolScopeFor
+        ? adapter.channelToolScopeFor(event)
+        : isLaneTurnScopeChannel(channel) && fallbackChatId
           ? {
               channel,
               botId: event.contextId,
               laneUserId: event.senderId,
-              chatId: event.chatId?.trim() || event.senderId,
+              chatId: fallbackChatId,
               chatKind: channelNoteSource?.chatKind ?? (event.speaker ? 'group' : 'direct'),
-              requesterIsOwner,
-              companion: true,
+              requesterIsOwner: fallbackRequesterIsOwner,
+              companion: isCompanionTurn,
+              assertCurrent: () => {
+                event.assertCurrent?.();
+                if (event.delivery?.isCancelled?.() === true) {
+                  throw new Error('IM_INPUT_CANCELLED');
+                }
+                if (Boolean(turnRunner.companionBotIdFor?.(event.contextId)) !== isCompanionTurn) {
+                  throw new Error('IM_SCOPE_COMPANION_CHANGED');
+                }
+              },
             }
-          : undefined);
+          : undefined;
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext
         ? buildImReplyContextBlock(event.replyContext, event.text)
         : '';
@@ -540,12 +559,16 @@ export function createMessageHandler(
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`runAgentTurn threw: ${msg}`);
       if (isImAccountScopeClosedError(err)) throw err;
-      const friendlyRemote = !notificationSessionId && isRemoteAgentFailure(err)
-        ? terminalErrorText(err, { surface: 'personal', supportsModelCommand: richIm !== null })
+      const friendlyError = !notificationSessionId
+        ? subscriptionAccountErrorNotice(err) ?? (
+            isQuotaExhaustionFailure(err) || isRemoteAgentFailure(err)
+              ? terminalErrorText(err, { surface: 'personal', supportsModelCommand: richIm !== null })
+              : null
+          )
         : null;
       const errorText = notificationSessionId
         ? adapter.notificationReplyText!.unavailable
-        : friendlyRemote ?? ui.agent.sendInternalError(msg);
+        : friendlyError ?? ui.agent.sendInternalError(msg);
       const openerConsumed = event.groupContextLane
         ? await consumeOpenerWithText(event.senderId, errorText)
         : false;
@@ -575,7 +598,7 @@ export function createMessageHandler(
       }
       const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
-      const work = prev
+      const process = () => prev
         .catch(() => {
         })
         .then(() =>
@@ -590,6 +613,7 @@ export function createMessageHandler(
             log.error(`processOne threw: ${msg}`);
           }),
         );
+      const work = turnRunner.withInputAttempt ? turnRunner.withInputAttempt(process) : process();
       userLocks.set(key, work);
       void work.finally(() => {
         if (userLocks.get(key) === work) userLocks.delete(key);

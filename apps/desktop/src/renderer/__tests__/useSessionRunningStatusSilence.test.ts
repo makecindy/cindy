@@ -148,7 +148,7 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     await emitSnapshot(new Map([['im', status(true)]]));
     storeMock.imSessions.add('im');
     await emitSnapshot(new Map([['im', status(false, true)]]));
-    expect(addSessionAttention).toHaveBeenCalledWith('im', 'error');
+    expect(addSessionAttention).toHaveBeenCalledWith('im', 'error', undefined, { occurredAtMs: expect.any(Number) });
     expect(onSessionError).toHaveBeenCalledExactlyOnceWith('im');
   });
 
@@ -350,7 +350,7 @@ describe('useSessionRunningStatus silenced completion handling', () => {
     await emitSnapshot(new Map([['session-owned-error', status(true)]]));
     await emitSnapshot(new Map([['session-owned-error', status(false, true)]]));
 
-    expect(vi.mocked(addSessionAttention)).toHaveBeenCalledWith('session-owned-error', 'error');
+    expect(vi.mocked(addSessionAttention)).toHaveBeenCalledWith('session-owned-error', 'error', undefined, { occurredAtMs: expect.any(Number) });
     expect(onSessionError).not.toHaveBeenCalled();
   });
 

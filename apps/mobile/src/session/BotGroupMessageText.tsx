@@ -14,11 +14,13 @@ import { HighlightedCodeText } from './HighlightedCodeText';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
-import { fontWeight, monoFont, type ThemeColors } from '@/theme';
+import { fontWeight, monoFont, useTheme, type ThemeColors } from '@/theme';
+import { useWallpaper, wallpaperTableSurface } from '@/theme/wallpaper';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { mobileMarkdownListMarkerText, mobileMarkdownTableToTsv, parseMobileMarkdown, parseMobileMarkdownDocument, type MobileMarkdownBlock, type MobileMarkdownInline } from './messageMarkdown';
@@ -170,6 +172,12 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
   context?: BotGroupMentionContext;
 }) {
   const screenWidth = useWindowWidth();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const tableSurface = useMemo(
+    () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
+    [wallpaper, colors, mode, paperAppearance],
+  );
   const [availableWidth, setAvailableWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     setAvailableWidth(event.nativeEvent.layout.width);
@@ -188,7 +196,7 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
     [measured, availableWidth, minWidth, linkText]);
   const tableSelectable = options.selectable !== false;
   const renderRow = (cells: readonly MobileMarkdownInline[][], key: string, header = false) => (
-    <View key={key} style={[styles.tableRow, header && styles.tableHeaderRow]}>
+    <View key={key} style={[styles.tableRow, header && styles.tableHeaderRow, header && tableSurface && { backgroundColor: tableSurface.headerFill }]}>
       {widths.map((width, index) => (
         <View key={index} style={[styles.tableCell, { width }]}>
           <MarkdownSelectableText selectable={tableSelectable} allowIosUITextView={tableSelectable} style={[styles.tableText, header && styles.tableHeaderText]}>
@@ -200,7 +208,7 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
   );
   return <View style={styles.tableScroll}>
     <ScrollView horizontal style={styles.tableScroll} onLayout={onLayout}>
-      <View style={styles.table}>
+      <View style={[styles.table, tableSurface && { backgroundColor: tableSurface.bodyFill }]}>
         {renderRow(block.header, `${block.key}:header`, true)}
         {block.rows.map(row => renderRow(row.cells, row.key))}
       </View>
@@ -211,7 +219,31 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
   </View>;
 }
 
-function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOptions, diagramLabel: string, context?: BotGroupMentionContext): ReactNode {
+function renderCodeBlock(
+  block: { key?: string; language?: string; text: string },
+  styles: Styles,
+  options: Pick<BodyOptions, 'richContent' | 'interactive' | 'selectable'>,
+): ReactNode {
+  const selectable = options.selectable !== false;
+  if (options.richContent) {
+    const copyable = options.interactive !== false && block.text.trim().length > 0;
+    return <View key={block.key} style={[styles.codeBlock, copyable && styles.codeWithCopy]}>
+      <HighlightedCodeText text={block.text} language={block.language} styles={styles} selectable={selectable} allowIosUITextView={selectable}
+        SpanComponent={selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text} />
+      {copyable ? <MarkdownBlockCopyButton text={block.text} /> : null}
+    </View>;
+  }
+  return renderSourceBlock({ key: block.key ?? '', text: block.text }, styles, selectable);
+}
+
+function renderBlock(
+  block: MobileMarkdownBlock,
+  styles: Styles,
+  options: BodyOptions,
+  diagramLabel: string,
+  context?: BotGroupMentionContext,
+  renderSvgSource?: (text: string) => ReactNode,
+): ReactNode {
   const selectable = options.selectable !== false;
   switch (block.type) {
     case 'heading':
@@ -226,15 +258,7 @@ function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOp
         <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.listText]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>
       </View>;
     case 'code':
-      if (options.richContent) {
-        const copyable = options.interactive !== false && block.text.trim().length > 0;
-        return <View key={block.key} style={[styles.codeBlock, copyable && styles.codeWithCopy]}>
-          <HighlightedCodeText text={block.text} language={block.language} styles={styles} selectable={selectable} allowIosUITextView={selectable}
-            SpanComponent={selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text} />
-          {copyable ? <MarkdownBlockCopyButton text={block.text} /> : null}
-        </View>;
-      }
-      return renderSourceBlock(block, styles, selectable);
+      return renderCodeBlock(block, styles, options);
     case 'mermaid':
       if (options.richContent) return <View key={block.key}>
         <MermaidDiagramWebView active={options.active} source={block.text} cachePreview testID="botGroup.mermaidDiagram" />
@@ -243,6 +267,11 @@ function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOp
           onPress={event => { event?.stopPropagation?.(); options.onOpenDiagram?.(block.text); }} testID="botGroup.openDiagram" /> : null}
       </View>;
       return renderSourceBlock(block, styles, selectable);
+    case 'svg': {
+      if (!options.richContent) return renderCodeBlock({ key: block.key, language: 'svg', text: block.text }, styles, options);
+      return <SvgFenceBlock key={block.key} text={block.text} interactive={options.interactive !== false}
+        renderSource={renderSvgSource ?? (svgText => renderCodeBlock({ language: 'svg', text: svgText }, styles, options))} />;
+    }
     case 'math':
       if (options.richContent) return <MathFormulaWebView active={options.active} key={block.key} source={block.text} testID="botGroup.mathFormula" />;
       return renderSourceBlock(block, styles, selectable);
@@ -252,7 +281,7 @@ function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOp
       return (
         <View key={block.key} style={styles.codeBlock}>
           {block.slides.flatMap((slide, slideIndex) =>
-            slide.map((child) => renderBlock({ ...child, key: `${block.key}:${slideIndex}:${child.key}` }, styles, options, diagramLabel, context)),
+            slide.map((child) => renderBlock({ ...child, key: `${block.key}:${slideIndex}:${child.key}` }, styles, options, diagramLabel, context, renderSvgSource)),
           )}
         </View>
       );
@@ -267,10 +296,11 @@ function renderSourceBlock(block: { key: string; text: string }, styles: Styles,
   </View>;
 }
 
-const BotGroupMarkdownBlock = memo(function BotGroupMarkdownBlock({ block, styles, diagramLabel, context, ...options }: {
+const BotGroupMarkdownBlock = memo(function BotGroupMarkdownBlock({ block, styles, diagramLabel, context, renderSvgSource, ...options }: {
   block: MobileMarkdownBlock; styles: Styles; diagramLabel: string; context?: BotGroupMentionContext;
+  renderSvgSource?: (text: string) => ReactNode;
 } & BodyOptions) {
-  return renderBlock(block, styles, options, diagramLabel, context);
+  return renderBlock(block, styles, options, diagramLabel, context, renderSvgSource);
 });
 
 function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
@@ -338,6 +368,10 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     playHaptic('selection');
     openLinkActionSheet(url);
   }, [suppressMessageLongPress, openLinkActionSheet]);
+  const renderSvgSource = useCallback(
+    (svgText: string) => renderCodeBlock({ language: 'svg', text: svgText }, styles, { richContent, interactive, selectable }),
+    [styles, richContent, interactive, selectable],
+  );
   if (rich) return (
     <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
       <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
@@ -363,6 +397,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}>{blocks.map(block =>
     <BotGroupMarkdownBlock key={block.key} block={block} styles={styles} diagramLabel={diagramLabel}
       context={touch.context} richContent={richContent} interactive={interactive} selectable={selectable}
+      renderSvgSource={block.type === 'svg' || block.type === 'carousel' ? renderSvgSource : undefined}
       onChildLongPress={suppressMessageLongPress}
       onLinkLongPress={openLinkActionSheet}
       active={block.type === 'mermaid' || block.type === 'math' ? active : undefined}

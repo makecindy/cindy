@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend } from '../gitRunner';
+import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 
 vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
@@ -73,6 +73,55 @@ describe('git-review gitRunner', () => {
     expect(spawnedArgs().some((args) => args.includes('--global') || args.includes('safe.directory'))).toBe(false);
   });
 
+  it('adds lock-free read flags only when a caller asks for a read-only run', async () => {
+    vi.mocked(spawn).mockImplementation(() => failedGitChild('') as never);
+
+    await expect(runGit(['status', '--porcelain=v2'], { cwd: '/tmp/repo', readOnly: true })).rejects.toBeInstanceOf(GitRunError);
+    await expect(runGitBuffer(['cat-file', 'blob', 'HEAD:a'], { cwd: '/tmp/repo', readOnly: true })).rejects.toBeInstanceOf(GitRunError);
+    await expect(runGit(['status', '--porcelain=v2'], { cwd: '/tmp/repo', readOnly: false })).rejects.toBeInstanceOf(GitRunError);
+
+    expect(spawnedArgs()).toEqual([
+      ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.splitIndex=false', 'status', '--porcelain=v2'],
+      ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.splitIndex=false', 'cat-file', 'blob', 'HEAD:a'],
+      ['status', '--porcelain=v2'],
+    ]);
+    const envs = vi.mocked(spawn).mock.calls.map((call) => (call[2] as { env: NodeJS.ProcessEnv }).env);
+    expect(envs.map(env => [env.GIT_OPTIONAL_LOCKS, env.GIT_NO_LAZY_FETCH, env.LC_ALL])).toEqual([
+      ['0', '1', 'C'],
+      ['0', '1', 'C'],
+      [process.env.GIT_OPTIONAL_LOCKS, process.env.GIT_NO_LAZY_FETCH, 'C'],
+    ]);
+  });
+
+  it('removes inherited Git configuration from both child environments', async () => {
+    const injected = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_KEY_0',
+      'GIT_CONFIG_VALUE_0', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'];
+    try {
+      for (const key of injected) vi.stubEnv(key, 'fixture');
+      vi.mocked(spawn).mockImplementation(() => failedGitChild('') as never);
+      await expect(runGit(['status'])).rejects.toBeInstanceOf(GitRunError);
+      await expect(runGitBuffer(['status'])).rejects.toBeInstanceOf(GitRunError);
+      expect(spawn).toHaveBeenCalledTimes(2);
+      for (const call of vi.mocked(spawn).mock.calls) {
+        const { env } = call[2] as { env: NodeJS.ProcessEnv };
+        for (const key of injected) expect(env).not.toHaveProperty(key);
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('preserves a signal failure for text and buffer commands even when zero is allowed', async () => {
+    vi.mocked(spawn).mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+        stdin: { end: vi.fn() }, kill: vi.fn() });
+      setImmediate(() => child.emit('close', null, 'SIGTERM'));
+      return child as never;
+    });
+    for (const run of [runGit, runGitBuffer]) {
+      await expect(run(['push'], { cwd: '/repo', allowedExitCodes: [0] }))
+        .rejects.toMatchObject({ name: 'GitRunError', exitCode: 143, signal: 'SIGTERM' });
+    }
+  });
+
   it('settles a timeout at once and ends the process group', async () => {
     vi.useFakeTimers();
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
@@ -126,6 +175,19 @@ describe('git-review gitRunner', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('rejects both local spawn paths when the request retires during argument preparation', async () => {
+    let retired = false;
+    const check = vi.fn((_cwd, args: readonly string[]) => {
+      if (retired) throw new Error('retired ' + args[0]);
+    });
+    const text = withGitReviewDispatchCheck(check, () => runGit(['add', '--', 'a'], { cwd: '/repo' }));
+    const bytes = withGitReviewDispatchCheck(check, () => runGitBuffer(['show', 'HEAD:a'], { cwd: '/repo', readOnly: true }));
+    retired = true;
+    await expect(text).rejects.toThrow('retired add');
+    await expect(bytes).rejects.toThrow('retired show');
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it('isolates request-scoped execution backends from the local runner', async () => {

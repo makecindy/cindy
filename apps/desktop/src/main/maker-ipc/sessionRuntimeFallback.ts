@@ -91,6 +91,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
   broadcastSessionRuntimeProjection(sessionId: string): Promise<unknown>;
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   performSessionAgentSwitch: PerformSessionAgentSwitch;
+  releaseProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string | null }): Promise<void>;
   runtimeSelectionRequiresModelWindowConfirmation(result: Awaited<ReturnType<FallbackRuntimeSelection>>): boolean;
   log: {
     debug(message: string, meta?: Record<string, unknown>): void;
@@ -104,6 +105,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
   readModelGroupFallbackCandidate, readSessionAgentDeviceId, readSessionRuntimeFallbackSettings, getDesktopProviderService,
   pendingSessionRuntimeFallbackRebuilds, applySessionRuntimeSelection, getPendingCredentialSwitchTarget,
   clearPendingCredentialSwitchForSession, broadcastSessionRuntimeProjection, agentSwitchDeps, performSessionAgentSwitch,
+  releaseProviderGroup,
   runtimeSelectionRequiresModelWindowConfirmation, log,
 }: SessionRuntimeFallbackPorts<RuntimeSession>) {
   return async (
@@ -157,7 +159,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (explicitTaskModel) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
       if (groupRecovery?.retrySameSource) return { session: null, outcome: 'unchanged' };
       const unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
-      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId);
+      const allowBotFallback = groupRecovery?.excludeCurrentModel !== true;
+      const botFallback = allowBotFallback
+        ? await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId)
+        : { isBot: false, candidate: null, routeLocked: false };
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       let expectedGeneration = profiles.control.generation;
       let currentForFallback: FallbackRouteProfile = profiles.effective;
@@ -325,12 +330,17 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           );
           if (result.persistedRoute && !result.deferred && !result.superseded &&
               sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
+            const committedProviderId = result.effectiveProviderId === undefined ? selected.providerId : result.effectiveProviderId;
             step?.bindCommittedRoute?.({
               ...selected,
               model: result.effectiveModelId ?? selected.model,
-              providerId: result.effectiveProviderId === undefined ? selected.providerId : result.effectiveProviderId,
+              providerId: committedProviderId,
             });
             await step?.localAccount?.commit().catch(() => undefined);
+            await releaseProviderGroup?.(sessionId, {
+              agentDeviceId: selected.agentDeviceId ?? null,
+              providerId: committedProviderId,
+            }).catch(() => undefined);
           }
           if (requireRouteChange && result.deferred && result.generation !== undefined &&
               cancelPendingSessionRuntimeMutation(sessionId, result.generation)) {
@@ -344,9 +354,11 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           return result;
         });
         const pluginEngineChanges = selected.agentKind === 'acp' && selected.providerId !== currentForFallback.providerId;
+        const cleanSafetyRebuild = groupRecovery?.excludeCurrentModel === true;
         if (selected.agentKind !== currentForFallback.agentKind || pluginEngineChanges
           || (selected.agentDeviceId ?? null) !== (currentForFallback.agentDeviceId ?? null)
-          || step?.localAccount?.changes === true) {
+          || step?.localAccount?.changes === true
+          || cleanSafetyRebuild) {
           let committedGeneration: number | undefined;
           try {
             const result = await withSendToSessionLock(sessionId, async () => {
@@ -354,6 +366,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) return null;
               const localAccount = step?.localAccount;
               const effectiveRetryClientId = retryClientId ?? groupRecovery?.retryClientId;
+              const effectiveRefusedTurnClientId = groupRecovery?.refusedTurnClientId;
               const switched = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId,
                 targetAgentKind: selected.agentKind,
@@ -366,7 +379,9 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 configStaged: true,
                 preserveModelGroupBinding: true,
                 routeChangeAttribution,
+                ...(cleanSafetyRebuild ? { cleanSafetyRebuild: true } : {}),
                 ...(effectiveRetryClientId ? { retryClientId: effectiveRetryClientId } : {}),
+                ...(effectiveRefusedTurnClientId ? { refusedTurnClientId: effectiveRefusedTurnClientId } : {}),
                 ...(localAccount ? {
                   localSubscriptionAccount: {
                     changes: localAccount.changes,

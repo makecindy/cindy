@@ -29,8 +29,11 @@ export {
 } from './rename_sessions.js';
 export {
   registerSendToSessionTool,
+  type SendToRemoteSessionCallback,
   type SendToSessionCallback,
   type SendToSessionDeps,
+  type SessionMessageDelivery,
+  type SessionSteerFallbackReason,
 } from './send_to_session.js';
 export {
   registerArchiveSessionsTool,
@@ -145,6 +148,31 @@ export {
   type ListSessionsToolDeps,
 } from './list_sessions.js';
 export {
+  registerListTasksTool,
+  boundTaskListItems,
+  LIST_TASKS_MAX_BYTES,
+  type HistoryTaskCallerOwner,
+  type HistoryTaskItem,
+  type HistoryTaskListCounts,
+  type HistoryTaskListResult,
+  type HistoryTaskPhaseFilter,
+  type HistoryTaskScope,
+  type HistoryTaskView,
+  type ListTasksArgs,
+  type ListTasksToolDeps,
+} from './list_tasks.js';
+export {
+  registerCompleteSessionsTool,
+  type CompleteSessionItem,
+  type CompleteSessionsDeps,
+  type CompleteSessionsResult,
+} from './complete_sessions.js';
+export {
+  registerOpenSessionTool,
+  type OpenSessionDeps,
+  type OpenSessionResult,
+} from './open_session.js';
+export {
   registerListSessionQueueTool,
   type SessionQueueDeps,
   type SessionQueuedMessageEntry,
@@ -195,6 +223,15 @@ export {
   type TeammateProjectsCallback,
   type TeammateProjectToolDeps,
 } from './teammate_projects.js';
+export {
+  registerListDispatchedTasksTool,
+  boundDispatchedTasks,
+  toDispatchedTaskWire,
+  DISPATCHED_TASKS_MAX_ROWS,
+  type DispatchedTaskHostRow,
+  type DispatchedTaskWire,
+  type ListDispatchedTasksToolDeps,
+} from './list_dispatched_tasks.js';
 export {
   registerGetTaskDigestTool,
   boundTaskDigest,

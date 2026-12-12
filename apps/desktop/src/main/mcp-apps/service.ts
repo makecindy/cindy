@@ -26,10 +26,12 @@ export interface McpAppsServicePorts {
   review?(sessionId: string, serverId: string, tool: string, args: Record<string, unknown>,
     originDescription?: string, toolDefinition?: Pick<Tool, 'name' | 'description' | 'inputSchema'>): Promise<AutoReviewDecision>;
   allowPendingPage?(sessionId: string, requestId: string): void;
+  captureNewInput?: McpAppsHostDeps['captureNewInput'];
   send: McpAppsHostDeps['sendMessage'];
   pluginFiles?: McpAppsHostDeps['pluginFiles'];
   downloadFile?: McpAppsHostDeps['downloadFile'];
   composerDrag?: boolean;
+  localPluginEnvironment: McpAppsHostDeps['localPluginEnvironment'];
   composerCaller?: McpAppsHostDeps['composerCaller'];
   hasComposerAttachment?: McpAppsHostDeps['hasComposerAttachment'];
   sendComposerAttachment?: McpAppsHostDeps['sendComposerAttachment'];
@@ -177,12 +179,15 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
           'destination' in update &&
           update.destination === 'session',
       )
-    )
+    ) {
+      if (!stillCurrent()) throw new Error('MCP_APP_TOOL_DENIED');
       pagePermissionGrants.allow(owner, grant);
+    }
   };
   const host = new McpAppsHost({
     downloadFile: ports.downloadFile,
     composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
+    localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
     composerCaller: ports.composerCaller,
     hasComposerAttachment: ports.hasComposerAttachment,
     sendComposerAttachment: ports.sendComposerAttachment,
@@ -307,6 +312,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
         metadata: (scope) => (source ? { mcpApp: { ...source, scope } } : {}),
       });
     },
+    captureNewInput: ports.captureNewInput,
     sendMessage: send,
     disposeDocument: ports.disposeDocument,
     audit: (method) => createLogger('mcp-apps').debug('App request', { method }),

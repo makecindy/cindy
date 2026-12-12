@@ -11,8 +11,8 @@ export function isSharedTaskAttachment(value: string, sharedTaskId: string): boo
 }
 
 export const SHARED_TASK_CAPABILITY = 'shared-task-v2';
-export const SHARED_TASK_MAX_GUESTS = 2;
-export const SHARED_TASK_MAX_SNAPSHOT_GUESTS = 3;
+export const SHARED_TASK_MAX_GUESTS = 10;
+export const SHARED_TASK_MAX_SNAPSHOT_GUESTS = 64;
 export function sharedTaskTopics<T extends string>(peer: string, topics: readonly T[]): T[] {
   return topics.filter((topic) => !isSharedTaskPeer(peer) || topic !== 'sessions');
 }

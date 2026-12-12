@@ -9,6 +9,7 @@ import { createMobileAgentNetWebRtc } from '@/device-link/agentNetWebRtc';
 const fake = vi.hoisted(() => ({
   module: {} as Record<string, unknown>, relay: false, request: vi.fn(),
   listeners: new Set<(event: NativeRtcEvent) => void>(),
+  relayListeners: new Set<() => void>(),
   state: { currentState: 'active', listeners: new Set<(state: string) => void>() },
 }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => fake.module }));
@@ -20,7 +21,13 @@ vi.mock('react-native', () => ({ AppState: {
 } }));
 vi.mock('@/api/client', () => ({ apiFetchRaw: fake.request }));
 vi.mock('@/config/env', () => ({ getOfficialDeviceLinkApiBaseUrl: () => 'https://official.example.test' }));
-vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.relay ? {} : null }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+  getActiveSelfHostedRelay: () => fake.relay ? {} : null,
+  subscribeSelfHostedRelayRoute: (listener: () => void) => {
+    fake.relayListeners.add(listener);
+    return () => { fake.relayListeners.delete(listener); };
+  },
+}));
 
 const native = {
   rtcOffer: vi.fn(async (_id: string, _servers: unknown) => 'unit-offer'),
@@ -45,7 +52,7 @@ beforeEach(() => {
   Object.assign(fake.module, native);
 });
 afterEach(() => {
-  fake.state.listeners.clear(); fake.listeners.clear(); vi.useRealTimers();
+  fake.state.listeners.clear(); fake.listeners.clear(); fake.relayListeners.clear(); vi.useRealTimers();
 });
 
 it('leaves old binaries, partial native upgrades and self-hosted routes on the original transport', () => {
@@ -194,4 +201,61 @@ it('reads native thermalState when present and falls back to null on older nativ
   fake.module.thermalState = () => { throw new Error('native unavailable'); };
   expect(readNativeThermalState()).toBeNull();
   delete fake.module.thermalState;
+});
+
+it('silences WebRTC offers and retries in background or inactive state and resumes automatically on active', async () => {
+  fake.state.currentState = 'background';
+  const rtc = runtime();
+  const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+  const overlay = new AgentNetWebRtcOverlay({
+    role: 'initiator',
+    runtime: rtc,
+    retryBaseMs: 1_000,
+    onLog: (level, message) => logs.push({ level, message }),
+  });
+  const sendControl = vi.fn();
+  overlay.attachPeer('desktop', { sendControl, deliverDatagram() {}, relayRttMs: () => 20 });
+  overlay.onControl('desktop', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(native.rtcOffer).not.toHaveBeenCalled();
+  expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+  fake.state.currentState = 'inactive';
+  for (const listener of fake.state.listeners) listener('inactive');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(native.rtcOffer).not.toHaveBeenCalled();
+  expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+  fake.request.mockResolvedValue(config('fg'));
+  fake.state.currentState = 'active';
+  for (const listener of fake.state.listeners) listener('active');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(native.rtcOffer).toHaveBeenCalledTimes(1);
+
+  fake.state.currentState = 'background';
+  for (const listener of fake.state.listeners) listener('background');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(native.rtcOffer).toHaveBeenCalledTimes(1);
+  expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+  fake.state.currentState = 'active';
+  for (const listener of fake.state.listeners) listener('active');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(native.rtcOffer).toHaveBeenCalledTimes(2);
+
+  fake.relay = true;
+  for (const listener of fake.relayListeners) listener();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(native.rtcOffer).toHaveBeenCalledTimes(2);
+  expect(logs.filter((entry) => entry.level === 'warn')).toEqual([]);
+
+  fake.relay = false;
+  for (const listener of fake.relayListeners) listener();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(native.rtcOffer).toHaveBeenCalledTimes(3);
+
+  overlay.close();
+  rtc.dispose();
+  expect(fake.relayListeners.size).toBe(0);
 });

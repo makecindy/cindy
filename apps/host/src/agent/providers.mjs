@@ -8,7 +8,7 @@ const HELD_MODELS = Object.freeze({
 });
 
 /** Refresh account facts only. The shared catalog owns provider projection.
- * @param {{ readProviders: (connected: boolean) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined, options?: { persist?: boolean }) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => string[], readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean>, readDisabledProviders?: () => Record<string, boolean>, readHiddenProviders?: () => Record<string, boolean> }} deps
+ * @param {{ readProviders: (connected: boolean, onByokUnavailable: () => void) => Promise<import('@cindy/model-providers').ProviderView[]>, fetchModels: (gateway: {endpoint: string, credential: string}) => Promise<any[]>, applyModels: (models: any[], options: {authoritative: boolean, preservePaymentRequiredRoutes?: boolean, suppressEmbeddingFallback?: boolean}) => void, readModels: () => readonly any[], markModelsUnknown?: () => void, readOwner?: () => { dataOwnerId: string | null, generation: number, pending: boolean }, applyPricedModels?: (models: any[], ownerId: string | undefined, options?: { persist?: boolean }) => void, trackModelsSync?: (sync: Promise<unknown>) => void, isProfileHeld?: () => boolean, readProviderOrder?: () => string[], readModelVisibilityOverrides?: (providers: readonly import('@cindy/model-providers').ProviderView[]) => Record<string, boolean>, readDisabledProviders?: () => Record<string, boolean>, readHiddenProviders?: () => Record<string, boolean> }} deps
  *
  * `applyPricedModels` receives the XD price projection's input where the desktop's applyGatewayModels
  * replaces it (model-access/index.ts): a successful /models round and an account boundary (an empty
@@ -94,7 +94,8 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     } else {
       applyModels(cached?.models ?? [], { authoritative: Boolean(cached), suppressEmbeddingFallback: !cached });
     }
-    const providers = await readProviders(Boolean(options.gateway));
+    let byokReadUnavailable = false;
+    const providers = await readProviders(Boolean(options.gateway), () => { byokReadUnavailable = true; });
     check();
     const providerOrder = readProviderOrder ? readProviderOrder() : providers.map(provider => provider.id);
     const modelVisibilityOverrides = readModelVisibilityOverrides ? readModelVisibilityOverrides(providers) : undefined;
@@ -102,6 +103,7 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     const hiddenProviders = readHiddenProviders ? readHiddenProviders() : undefined;
     return {
       ...owner,
+      ...(byokReadUnavailable ? { byokReadUnavailable } : {}),
       providers,
       providerOrder,
       ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),

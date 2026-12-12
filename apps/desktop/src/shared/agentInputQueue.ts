@@ -24,6 +24,7 @@ import {
   projectLiteralUserText,
   readAgentInputReferences,
   type AgentInputReference,
+  type AgentInputTailRecovery,
   type AgentSendToSessionHint,
   type AgentSessionReadHint,
   type ModelRecoveryAction,
@@ -253,6 +254,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
   held?: true;
@@ -293,6 +295,8 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
+        reportSummary?: string;
+        reportOutcome?: 'done' | 'failed' | 'blocked';
       }
     | {
         kind: 'scheduler';
@@ -307,6 +311,7 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         displayText: string;
         senderSessionTitle?: string;
+        replyUnavailable?: true;
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
@@ -317,6 +322,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
   agentOmitsTriggerPrefix?: true;
@@ -333,7 +339,7 @@ export type AgentInputDelivery = 'turn' | 'steer';
 export type ReconnectHandoff = 'disabled' | 'exhausted';
 
 export type AgentInputRecovery =
-  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string }
+  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string; failedLocalCodexProviderId?: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 
@@ -352,8 +358,9 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 }
 
 export interface AgentInputProjection extends InputDeliveryProjection {
+  hostProjectionVersion?: { host: string; sequence: number };
   sessionId: string;
-  unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
+  unsentInputs?: (UnsentInput<AgentInputQueuedMessage> & { retryBlockedByByokBinding?: true })[];
   withdrawnQueueClientIds?: string[];
   queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
   turnInProgress?: boolean;
@@ -369,6 +376,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
+  errorInstanceId?: string;
   errorPersistId?: string | null;
   errorReason?: string | null;
   reconnectHandoff?: ReconnectHandoff;
@@ -377,6 +385,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  tailRecovery?: AgentInputTailRecovery;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   autoResumePending?: AutoResumeInfo;
   usageLimitWait?: AgentInputUsageLimitWait | null;
@@ -599,6 +608,7 @@ export function updateQueuedMessageContent(
   } else {
     delete merged.agentReferences;
   }
+  if (next.voiceDictation === true) merged.voiceDictation = true;
   const nextMentions = next.mentions ?? entry.mentions;
   if (nextMentions && nextMentions.length > 0) merged.mentions = nextMentions;
   else delete merged.mentions;

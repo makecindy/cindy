@@ -130,6 +130,7 @@ export interface VisiblePluginSummary {
   namespace?: string | null;
   organizationId: string | null;
   defaultInstall: boolean;
+  organizationAdopted?: true;
   currentRelease: PluginReleaseSummary;
   usageStatistics?: PluginUsageStatistics;
   downloadStatistics?: PluginDownloadStatistics;
@@ -149,6 +150,7 @@ export interface VisiblePluginDetail {
   namespace?: string | null;
   organizationId: string | null;
   defaultInstall: boolean;
+  organizationAdopted?: true;
   currentRelease: PluginReleaseDetail;
   readme?: PluginReadmeDelivery | null;
   usageStatistics?: PluginUsageStatistics;
@@ -352,6 +354,7 @@ function parseVisiblePluginBase(
   namespace?: string | null;
   organizationId: string | null;
   defaultInstall: boolean;
+  organizationAdopted?: true;
 } {
   const raw = object(value, path);
   if (!isValidPluginResourceId(raw.id)) throw new PluginProtocolError(`${path}.id 不合法`);
@@ -382,6 +385,7 @@ function parseVisiblePluginBase(
     ...identity,
     organizationId,
     defaultInstall: raw.defaultInstall,
+    ...(scope === 'public' && raw.organizationAdopted === true ? { organizationAdopted: true as const } : {}),
   };
 }
 
@@ -409,9 +413,9 @@ function parseVisiblePluginDetail(value: unknown, path: string, options?: Plugin
     `${path}.currentRelease`,
     options,
   );
-  if (ghostManifestUsesOidcToken(currentRelease.manifest) && parsed.scope !== 'organization') {
+  if (ghostManifestUsesOidcToken(currentRelease.manifest) && parsed.scope === 'personal') {
     throw new PluginProtocolError(
-      `${path}.currentRelease.manifest 的 oidc-token 仅允许 organization scope`,
+      `${path}.currentRelease.manifest 的 oidc-token 不允许 personal scope`,
     );
   }
   if (parsed.namespace !== currentRelease.manifest.namespace) {

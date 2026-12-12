@@ -24,8 +24,9 @@ vi.mock('@/components/chat/PreviewChrome', () => ({
   ),
 }));
 
+const warn = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ warn: vi.fn() }),
+  createLogger: () => ({ warn }),
 }));
 
 vi.mock('../UnrenderablePlaceholder', () => ({
@@ -157,6 +158,33 @@ describe('getPdfRenderPixelRatio', () => {
 });
 
 describe('PdfPreview lazy page rendering', () => {
+  it('reports only the current search failure when an older page read rejects later', async () => {
+    const pending = makeDeferred<{ items: never[] }>();
+    const page = {
+      getViewport: () => ({ width: 600, height: 800, scale: 1 }),
+      getTextContent: vi.fn(() => pending.promise),
+    };
+    const pdf = { numPages: 1, getPage: vi.fn(async () => page) };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve(pdf),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(<PdfPreview workdir="/docs" relPath="test.pdf" size={100} mtimeMs={1} />);
+    fireEvent.click(await view.findByRole('button', { name: 'attachmentPreview.find' }));
+    const input = view.getByRole('textbox', { name: 'attachmentPreview.find' });
+    fireEvent.change(input, { target: { value: 'first' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(page.getTextContent).toHaveBeenCalledTimes(1));
+    pdf.getPage.mockRejectedValueOnce(new Error('page unavailable'));
+    fireEvent.change(input, { target: { value: 'second' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(warn).toHaveBeenCalledWith('pdf search page read failed', {
+      page: 1, error: 'Error: page unavailable',
+    }));
+    await act(async () => pending.reject(new Error('destroyed')));
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('fits lazy placeholders on resize while keeping a manually chosen zoom unchanged', async () => {
     let width = 632;
     let height = 848;
@@ -654,15 +682,17 @@ describe('PdfPreview lazy page rendering', () => {
       getViewport: vi.fn(() => ({ width: 918, height: 1188 })),
       render: vi.fn(() => renderTask),
     };
+    const loadingTask = {
+      promise: Promise.resolve({}),
+      destroy: vi.fn(async () => undefined),
+    };
     const pdf = {
       numPages: 1,
       getPage: vi.fn(async () => page),
-      destroy: vi.fn(async () => undefined),
+      loadingTask,
     };
-    vi.mocked(pdfjs.getDocument).mockReturnValue({
-      promise: Promise.resolve(pdf),
-      destroy: vi.fn(async () => undefined),
-    } as never);
+    loadingTask.promise = Promise.resolve(pdf);
+    vi.mocked(pdfjs.getDocument).mockReturnValue(loadingTask as never);
 
     const { container, getByTestId } = render(
       <PdfPreview workdir="C:/work" relPath="broken.pdf" size={100} mtimeMs={1} />,
@@ -685,7 +715,7 @@ describe('PdfPreview lazy page rendering', () => {
       renderDeferred.reject(new Error('page render failed'));
     });
     await waitFor(() => expect(getByTestId('unrenderable')).toBeTruthy());
-    await waitFor(() => expect(pdf.destroy).toHaveBeenCalled());
+    await waitFor(() => expect(loadingTask.destroy).toHaveBeenCalled());
     expect(observer!.disconnected).toBe(true);
     expect(renderTask.cancel).toHaveBeenCalled();
   });

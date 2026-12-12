@@ -18,6 +18,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type { OpenDialogOptions } from 'electron';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 
+import { isHostClientMode } from '../../host-client-mode.js';
 import { getDbClient, tryGetDbClient } from '../client/current';
 import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
 import { notifyAgentIslandCompanionChanged } from '../agentIslandSessionPatch.js';
@@ -98,7 +99,7 @@ import {
 import { syncBotLanePermission, syncBotLinkedLanePermissions, syncBotPermissionsByBotId } from '../../maker-ipc/botPermissionSync.js';
 import { withSessionPermissionChange } from '../../maker-ipc/sessionPermissionChange.js';
 import { withBotPermissionChangeForBot } from '../../maker-ipc/botPermissionDispatch.js';
-import { broadcastSessionPatched, restoreArchivedSessionForSend } from './sessions.js';
+import { broadcastSessionPatched } from './sessions.js';
 
 import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvatar } from '../../maker-ipc/botCreationDraft.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
@@ -106,15 +107,17 @@ import type { BotPackageOpening } from '../../../shared/botMarket.js';
 import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
-import { getAuthState } from '../../authManager.js';
+import { getAuthState, isPassiveSharedUserDataInstance } from '../../authManager.js';
 import { getMakerIfReady, validateBotCapabilityAdditions } from '../../maker-host/index.js';
 import { getResolvedMainLocale } from '../../i18n.desktop.js';
 import { SUPPORTED_LOCALES, type SupportedLocale } from '../../../shared/locale.js';
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
+import { hasCurrentPendingChoice } from '../../maker-ipc/pendingInteractionRegistry.js';
 import { broadcastBotRemoteResourceChanged } from '../../maker-ipc/botRemoteResourceInvalidation.js';
+import { createBotMemoryCommands } from '../../maker-ipc/botMemoryCommandsCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
-import { privateBotWorkspace, readTeammateProjectMode } from '../../maker-ipc/botWorkspaceRuntime.js';
-import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
+import { readBotMemoryOwner } from '../../maker-ipc/botMemoryOwnerCore.js';
 
 const log = createLogger('bots');
 
@@ -154,18 +157,8 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
     },
     async readBot(botId) {
       const owner = captureBotOperationOwner();
-      const [row] = await getDbClient()
-        .drizzle.select({ status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId })
-        .from(botProfiles)
-        .where(eq(botProfiles.id, botId))
-        .limit(1);
-      owner.assertCurrent();
-      if (!row || row.status === 'deleting') return null;
-      const scopeKey = await readTeammateProjectMode(botId)
-        ? await resolveMemoryScopeKey(path.join(botProfileDir(owner.userDataDir, botId), 'workspace'))
-        : undefined;
-      owner.assertCurrent();
-      return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, ...(scopeKey ? { scopeKey } : {}) };
+      return readBotMemoryOwner(botId, getDbClient(), owner.assertCurrent,
+        () => path.join(botProfileDir(owner.userDataDir, botId), 'workspace'));
     },
     requestRefresh: (sessionId) => requestBotRuntimeEpochRefresh(sessionId, 'resource'),
   });
@@ -173,7 +166,7 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
 }
 
 import { coordinateBotModelSelection } from '../../maker-ipc/botModelSelectionCoordinator.js';
-import { searchConversations } from '../conversationSearch.js';
+import { readCompanionHistory, searchCompanionHistory } from './botHistoryCore.js';
 import { signalBotProfilesChanged } from '../../maker-ipc/botProfilesChangedSignal.js';
 import {
   BOT_FAILURE_REASONS,
@@ -207,7 +200,7 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
   return ensureBotGroupLane({
     captureOwner: () => captureBotOperationOwner(),
     db: () => getDbClient(),
-    readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+    readPrimaryRoute: (config, options, pick) => readEffectiveBotPrimaryRoute(config, options, pick),
     syncLanePermission: id => syncBotLanePermission(id),
     syncLinkedPermissions: id => syncBotLinkedLanePermissions(id),
     sessionCreated: id => emitSessionCreated(id),
@@ -218,9 +211,8 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
 export { findBotChannelLaneSession, type EnsureBotChannelLaneResult } from './botChannelLaneCore.js';
 const channelLanes = createBotChannelLanes({
   captureOwner: captureBotOperationOwner, primaryRoute: config => readEffectiveBotPrimaryRoute(config),
-  restore: id => restoreArchivedSessionForSend(id), syncLane: syncBotLanePermission,
+  syncLane: syncBotLanePermission,
   syncLinked: syncBotLinkedLanePermissions, created: emitSessionCreated,
-  onDeletedArchive: id => log.warn('archived bot lane was deleted before it resumed; starting a new one', { sessionId: id }),
 });
 export const ensureBotChannelLaneSession = channelLanes.ensure;
 
@@ -428,13 +420,19 @@ async function readProfile(
   const canonicalSessionId = canonicalResolution.canonicalSessionId;
   if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
   owner.assertCurrent();
-  return readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
+  const projected = await readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
     isTurnRunning: isBotTurnRunning,
     readModelChain(config) {
       setBotProjectSkillsDir(owner.userDataDir, botId, readBotProjectMode(config));
       return readEffectiveBotModelChain(config);
     },
   });
+  owner.assertCurrent();
+  return { ...projected, hasPendingChoice: botHasPendingChoice(canonicalSessionId) };
+}
+
+function botHasPendingChoice(sessionId: string | null): boolean {
+  return !!sessionId && hasCurrentPendingChoice(sessionId, getMakerIfReady()?.getSession(sessionId) ?? undefined);
 }
 
 function isBotTurnRunning(id: string): boolean {
@@ -536,6 +534,7 @@ export interface BotRemoteResourceSource {
   avatarColor: string;
   status: string;
   canonicalSessionId?: string;
+  hasPendingChoice?: boolean;
   lastMessagePreview: string | null;
   lastMessageAt: number | null;
   lastMessageRole: BotChatRole | null;
@@ -616,6 +615,7 @@ async function readBotRemoteResourceSource(
     avatarColor: profile.avatarColor,
     status: profile.status,
     canonicalSessionId: canonicalSessionId ?? undefined,
+    hasPendingChoice: botHasPendingChoice(canonicalSessionId),
     lastMessagePreview: latest.preview,
     lastMessageAt: latest.createdAt,
     lastMessageRole: latest.role,
@@ -788,7 +788,7 @@ export function broadcastBotTaskListChanged(botId: string): void {
   sendBotProfileChangedToWindows({ botId, change: 'updated' });
 }
 
-function sendBotProfileChangedToWindows(payload: { botId: string; change: 'created' | 'updated' }): void {
+export function sendBotProfileChangedToWindows(payload: { botId: string; change: 'created' | 'updated' }): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
@@ -929,32 +929,7 @@ async function findExistingCindy(client: ReturnType<typeof getDbClient>) {
 }
 
 export async function searchBotHistory(botId: string, query: string, limit: number) {
-  const db = getDbClient().drizzle;
-  const [profile] = await db
-    .select({ id: botProfiles.id })
-    .from(botProfiles)
-    .where(eq(botProfiles.id, botId))
-    .limit(1);
-  if (!profile) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const links = await db
-    .select({ sessionId: botSessionLinks.sessionId })
-    .from(botSessionLinks)
-    .where(and(
-      eq(botSessionLinks.botId, botId),
-      ne(botSessionLinks.role, 'channel'),
-    ));
-  return searchConversations(
-    {
-      query,
-      limit,
-      semanticMode: 'hybrid',
-      filters: {
-        status: 'all',
-        sessionIds: links.map((row) => row.sessionId),
-      },
-    },
-    { sessionSources: null },
-  );
+  return searchCompanionHistory({ ...captureBotOperationOwner(), client: getDbClient() }, botId, query, limit);
 }
 
 export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, initialTitle: string) => void): void {
@@ -1171,6 +1146,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
   });
 
+  ipcMain.handle('local-db:bots:retry-invitation', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    await updateBotProfile({ id: readText(raw, 'botId', 128, true), retryInvitation: true });
+  });
+
   createBotCanonicalSessionImpl = createBotCanonicalSessionCore({
     captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
@@ -1206,13 +1186,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     });
   });
 
-  const memory = getBotMemoryService();
-  const withMemoryOwner = async <T>(run: () => Promise<T>): Promise<T> => {
-    const owner = captureBotOperationOwner();
-    const result = await run();
-    owner.assertCurrent();
-    return result;
-  };
+  const memory = createBotMemoryCommands(getBotMemoryService(), () => captureBotOperationOwner(), isPassiveSharedUserDataInstance);
   for (const operation of ['list', 'set'] as const) {
     ipcMain.handle(`local-db:bots:projects:${operation}`, async (event, rawBotId: unknown, rawId?: unknown, rawLinked?: unknown) => {
       assertTrustedAppRendererEvent(event);
@@ -1239,50 +1213,29 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     owner.assertCurrent();
     return skills;
   });
-  ipcMain.handle('local-db:bots:memory:list', async (event, rawBotId: unknown, rawQuery: unknown) => {
+  ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);
-    const botId = readText(rawBotId, 'botId', 128, true);
-    const query = rawQuery === undefined || rawQuery === null ? '' : readText(rawQuery, 'query', 200);
-    return withMemoryOwner(() => memory.list(botId, query));
+    return memory.list(id, query);
   });
-  ipcMain.handle('local-db:bots:memory:read', async (event, rawBotId: unknown, rawFilename: unknown) => {
+  ipcMain.handle('local-db:bots:memory:read', (event, id, filename) => {
     assertTrustedAppRendererEvent(event);
-    const botId = readText(rawBotId, 'botId', 128, true);
-    return withMemoryOwner(() => memory.read(botId, rawFilename));
+    return memory.read(id, filename);
   });
-  ipcMain.handle('local-db:bots:memory:update', async (event, raw: unknown) => {
+  ipcMain.handle('local-db:bots:memory:update', (event, input) => {
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(raw);
-    const botId = readText(body.botId, 'botId', 128, true);
-    if (typeof body.title !== 'string' || typeof body.body !== 'string') {
-      throwIpcError('INVALID_PARAMS', 'Invalid memory');
-    }
-    return withMemoryOwner(() =>
-      memory.update({
-        botId,
-        filename: body.filename as string,
-        title: body.title as string,
-        body: body.body as string,
-        expectedUpdatedAt: body.expectedUpdatedAt as string,
-      }),
-    );
+    return memory.update(input);
   });
-  ipcMain.handle('local-db:bots:memory:delete', async (event, raw: unknown) => {
+  ipcMain.handle('local-db:bots:memory:delete', (event, input) => {
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(raw);
-    const botId = readText(body.botId, 'botId', 128, true);
-    await withMemoryOwner(() =>
-      memory.delete({
-        botId,
-        filename: body.filename as string,
-        expectedUpdatedAt: body.expectedUpdatedAt as string,
-      }),
-    );
+    return memory.delete(input);
   });
 
   ipcMain.handle('local-db:bots:dm-thread:ensure', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
-    if (!remote) assertTrustedAppRendererEvent(event);
+    if (!remote) {
+      assertTrustedAppRendererEvent(event);
+      if (isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Creating or reopening a topic requires the buddy’s permission writer');
+    }
     const body = requireObject(raw, 'body');
     const botId = readText(body.botId, 'botId', 128, true);
     if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');
@@ -1295,7 +1248,10 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   });
   ipcMain.handle('local-db:bots:dm-thread:list', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
-    if (!remote) assertTrustedAppRendererEvent(event);
+    if (!remote) {
+      assertTrustedAppRendererEvent(event);
+      if (isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Listing topics requires the writer for pending message settlements');
+    }
     const body = requireObject(raw, 'body');
     const botId = readText(body.botId, 'botId', 128, true);
     if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');
@@ -1306,29 +1262,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   ipcMain.handle('local-db:bots:history', async (event, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
-    const db = getDbClient().drizzle;
-    const links = await db
-      .select()
-      .from(botSessionLinks)
-      .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'history')))
-      .orderBy(desc(botSessionLinks.archivedAt));
-    const result = [];
-    for (const link of links) {
-      const [row] = await db
-        .select()
-        .from(sessions)
-        .where(eq(sessions.id, link.sessionId))
-        .limit(1);
-      if (!row) continue;
-      result.push(
-        sessionToCamel({
-          ...row,
-          messageCount: 0,
-          latestMessageContent: null,
-          latestMessageRole: null,
-        }),
-      );
-    }
-    return result;
+    return readCompanionHistory({ ...captureBotOperationOwner(), client: getDbClient() }, botId);
   });
 }

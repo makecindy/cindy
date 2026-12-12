@@ -113,6 +113,9 @@ interface UseCCAgentChatReturn {
       firstMessageIdentity?: { clientId: string; createdAt: string };
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
+      onRemoteAccepted?: () => void;
+      onLocalInputRejected?: () => void;
+      onRemoteInputRejected?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       annotationBurnFailure?: 'abort';
     },
@@ -167,8 +170,11 @@ interface UseCCAgentChatReturn {
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
+  failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
+  errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -391,6 +397,9 @@ export function useCCAgentChat(
         firstMessageIdentity?: { clientId: string; createdAt: string };
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
+        onRemoteAccepted?: () => void;
+        onLocalInputRejected?: () => void;
+        onRemoteInputRejected?: () => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';
       },
@@ -692,7 +701,7 @@ export function useCCAgentChat(
         planWriteTimerRef.current = null;
         if (isRemoteSessionSticky(sessionId)) return;
         window.electronAPI.maker
-          .writePlanFile({ requestId, planFilePath, content })
+          .writePlanFile({ sessionId, requestId, planFilePath, content })
           .then((result) => {
             if (!result.success) {
               const msg = result.error || 'Failed to save plan';
@@ -858,8 +867,11 @@ export function useCCAgentChat(
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
+    inputNotDispatched: lightState.inputNotDispatched,
+    failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
+    errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,

@@ -233,6 +233,7 @@ describe('createSchedulerHost notifyPluginStop', () => {
       isPassive: () => true,
       dialogueWorkspaceRoots: () => [],
       onStarted: () => undefined,
+      runInBackground: (work) => work(),
       touchUserSendInDb: opts.touchUserSendInDb,
       beforeReset: async () => undefined,
     });

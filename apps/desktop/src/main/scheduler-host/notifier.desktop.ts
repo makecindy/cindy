@@ -5,12 +5,15 @@ import {
   classifyScheduleFailureReason,
   isScheduleModelOverloaded,
   localizeScheduleSubscriptionError,
+  precheckDescription,
+  readPrecheckContext,
   readPrCheckDiagnosis,
   scheduleRunMissingPlugin,
   type FailedScheduleRunSnapshot,
 } from '@cindy/maker-shared/schedule-model';
 import { showDesktopSessionEvent } from '../notificationService';
 import { getSessionRowSnapshot } from '../localDb/sessionDispatchSnapshot';
+import { readScheduleNotificationTeammate } from '../localDb/sessionNotificationPreview';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { isSessionProjectMutedSync } from '../projectNotificationMuteStore';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../device-link';
@@ -31,6 +34,7 @@ export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | und
     ...(typeof run.finishedAt === 'number' ? { finishedAt: run.finishedAt } : {}),
     scheduleId: run.scheduleId,
     failureKind: classifyScheduleFailure(run),
+    precheckContext: readPrecheckContext(run.preRunHookResult?.precheckContext),
     ...(run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
     ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
     ...(missingPlugin ? { missingPlugin } : {}),
@@ -63,8 +67,11 @@ export function formatDesktopScheduleFailureBody(run: ScheduleRun): string | und
     }
     case 'pr-check-auth':
       return t('ccAgent.sidebar.inbox.health.automationPrCheckAuthDesc', locale);
-    case 'precheck':
-      return t('ccAgent.sidebar.inbox.health.automationPrecheckDesc', locale);
+    case 'precheck': {
+      const description = precheckDescription(snapshot, failures =>
+        t('chat.unreadFailedScheduleBanner.checkStreak', locale).replaceAll('{{failures}}', String(failures)));
+      return [t('ccAgent.sidebar.inbox.health.automationPrecheckDesc', locale), description].filter(Boolean).join(' ');
+    }
     case 'session-rebuild':
       return t('ccAgent.sidebar.inbox.health.automationSessionRebuildDesc', locale);
     case 'plugin-engine':
@@ -86,6 +93,7 @@ export class DesktopNotifier extends ScheduleNotifier {
       isRunProjectMuted: async ({ sessionId, workingDir }) => isSessionProjectMutedSync(
         sessionId ? await getSessionRowSnapshot(sessionId) : { workingDir },
       ),
+      resolveMobileTeammate: target => readScheduleNotificationTeammate(target),
       showSessionNotification: payload => showDesktopSessionEvent(deps.getMainWindow, payload),
       formatFailureNotificationBody: run => formatDesktopScheduleFailureBody(run),
       sendMobileSessionNotify: payload => sendMobileSessionNotify(payload),

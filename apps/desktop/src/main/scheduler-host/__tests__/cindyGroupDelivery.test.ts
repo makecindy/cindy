@@ -192,7 +192,7 @@ it('offers only groups with an advertised Cindy sender or a locally eligible com
 describe('scheduled Cindy group delivery', () => {
   it('requires confirmation for an existing bound @Cindy group session, then delivers as assistant after confirm', async () => {
     resolveSessionGroupBinding.mockReturnValue({ groupId: GROUP_ID, sender: 'assistant' });
-    const schedule = baseSchedule();
+    const schedule = baseSchedule({ recurring: false });
     const service = mockService();
 
     const preview = await cindyGroupDeliveryPreview(schedule, () => service);
@@ -205,7 +205,7 @@ describe('scheduled Cindy group delivery', () => {
       async () => schedule,
       () => service,
     );
-    expect(await unconfirmed.finish('@Chris 每日汇总：剩 9 条')).toBeUndefined();
+    expect(await unconfirmed.finish('@Chris 每日汇总：剩 9 条')).toEqual({ needsConfirmation: true });
     expect(postScheduledGroupMessage).not.toHaveBeenCalled();
     expect(readGroupRunDeliveries()('run-unconfirmed')).toEqual({ text: 'CONFIRM' });
 
@@ -220,6 +220,7 @@ describe('scheduled Cindy group delivery', () => {
       () => service,
     );
     expect(await authorized.finish('@Chris 每日汇总：剩 9 条')).toBeUndefined();
+    await authorized.finish('@Chris 每日汇总：剩 9 条');
     expect(postScheduledGroupMessage).toHaveBeenCalledTimes(1);
     expect(postScheduledGroupMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -338,7 +339,7 @@ describe('scheduled Cindy group delivery', () => {
       },
     );
     expect(owner).toBeDefined();
-    await owner!(schedule);
+    expect(await owner!(schedule)).toBe('authorized');
     expect(readGroupScheduleGrant(schedule.id)).toBeDefined();
 
     const delivery = await beginScheduledCindyGroupDelivery(

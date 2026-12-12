@@ -88,6 +88,28 @@ it('uses the existing bounded browsing batch for all sources while keeping searc
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ query: 'Tool', cursor: null, limit: 10, counts: false })));
 });
 
+it('lists plugins the organization added in the team tab and counts them with the organization\'s own', async () => {
+  const own: PluginMarketItem = { ...item(0), name: 'Team Tool', scope: 'organization', organizationId: 'org-1', publisherKind: null };
+  const added: PluginMarketItem = { ...item(1), name: 'Added Tool', organizationAdopted: true };
+  const counts = { all: 5, public: 4, organization: 1, personal: 0, custom: 0, official: 4, community: 0 };
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => ({ ...page(0, 5),
+    items: input.counts ? [] : input.scope === 'organization' ? [own, added] : [],
+    counts: input.counts === false ? null : { ...counts, organizationAdopted: 1 }, nextCursor: null }));
+  const { view } = fixture(load);
+  const mounted = render(view('', true, 'organization'));
+  await screen.findByText('Added Tool');
+  screen.getByText('Team Tool');
+  await waitFor(() => expect(sourceChoice(/origin\.organization/).textContent).toMatch(/2$/));
+  expect(sourceChoice(/filterAll/).textContent).toMatch(/5$/);
+  mounted.unmount();
+
+  const older = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => ({ ...page(0, 5),
+    items: input.counts ? [] : input.scope === 'organization' ? [own] : [], counts: input.counts === false ? null : counts, nextCursor: null }));
+  render(fixture(older).view('', true, 'organization'));
+  await screen.findByText('Team Tool');
+  await waitFor(() => expect(sourceChoice(/origin\.organization/).textContent).toMatch(/1$/));
+});
+
 it('combines category and publisher across cursor pages and keeps unclassified plugins accessible', async () => {
   const load = vi.fn(async (input: PluginMarketQuery) => ({
     ...page(0, 3),
@@ -1236,4 +1258,71 @@ it('keeps usable cards on a failed source and shares its pending count across so
   await act(async () => { counts(page(0, 1)); });
   expect(cache.current.counts?.all).toBe(1);
   expect(load.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
+});
+
+it('defers hidden prewarm page reads, counts, and refreshes until the idle callback runs', async () => {
+  vi.useFakeTimers();
+  const idleCallbacks = new Map<number, IdleRequestCallback>();
+  let nextIdleId = 1;
+  const requestIdle = vi.fn((callback: IdleRequestCallback) => {
+    const id = nextIdleId++;
+    idleCallbacks.set(id, callback);
+    return id;
+  });
+  const cancelIdle = vi.fn((id: number) => {
+    idleCallbacks.delete(id);
+  });
+  vi.stubGlobal('requestIdleCallback', requestIdle);
+  vi.stubGlobal('cancelIdleCallback', cancelIdle);
+
+  const load = vi.fn(async (input: PluginMarketQuery) => page(Number(input.cursor ?? 0), 1));
+  const cache = { current: emptyPluginBrowserCache() };
+  const scroll = createRef<HTMLElement | null>();
+  const renderBrowser = (visible: boolean, revision = 'rev-1') => (
+    <main ref={scroll}>
+      <PluginCatalogBrowser
+        cacheRef={cache}
+        ownerKey="owner"
+        revision={revision}
+        query=""
+        scope="all"
+        onScope={() => {}}
+        visible={visible}
+        prewarm
+        showOrganization={false}
+        scrollRef={scroll}
+        loadPage={load}
+        online
+        renderItem={entry => <article>{entry.name}</article>}
+      />
+    </main>
+  );
+
+  const mounted = render(renderBrowser(false, 'rev-1'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(requestIdle).toHaveBeenCalledTimes(1);
+  expect(load).not.toHaveBeenCalled();
+
+  mounted.rerender(renderBrowser(false, 'rev-2'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load).not.toHaveBeenCalled();
+
+  await act(async () => {
+    const callbacks = [...idleCallbacks.values()];
+    idleCallbacks.clear();
+    callbacks.forEach(callback => callback({ didTimeout: false, timeRemaining: () => 50 }));
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load.mock.calls.some(([input]) => input.counts === false)).toBe(true);
+  expect(load.mock.calls.some(([input]) => input.counts === true)).toBe(true);
+
+  const afterFirstIdle = load.mock.calls.length;
+  mounted.rerender(renderBrowser(false, 'rev-3'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load).toHaveBeenCalledTimes(afterFirstIdle);
+
+  mounted.rerender(renderBrowser(true, 'rev-3'));
+  expect(cancelIdle).toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(load.mock.calls.length).toBeGreaterThan(afterFirstIdle);
 });

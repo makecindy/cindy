@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
+import { release } from 'node:os';
 
 import { isLinuxX11Session } from '../linuxX11Session.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
@@ -16,9 +17,14 @@ const linuxX11 = isLinuxX11Session();
 let storeSingleton: AppShortcutStore | null = null;
 let ipcRegistered = false;
 let globalFailures: AppShortcutId[] = [];
+const globalFailuresBySource = new Map<string, readonly AppShortcutId[]>();
 
-export function setGlobalShortcutRegistrationFailures(ids: readonly AppShortcutId[]): void {
-  const next = [...new Set(ids)].sort();
+export function setGlobalShortcutRegistrationFailures(
+  ids: readonly AppShortcutId[],
+  source = 'region-screenshot',
+): void {
+  globalFailuresBySource.set(source, ids);
+  const next = [...new Set([...globalFailuresBySource.values()].flat())].sort();
   if (next.length === globalFailures.length && next.every((id, i) => id === globalFailures[i])) {
     return;
   }
@@ -50,6 +56,7 @@ export function getAppShortcutStore(): AppShortcutStore {
       getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
       platform: process.platform,
       linuxX11,
+      osRelease: release(),
       onChanged: broadcastAppShortcutsChanged,
     });
   }
@@ -75,18 +82,18 @@ export function registerAppShortcutIpc(): void {
     };
   });
 
-  ipcMain.handle('app-shortcuts:set-override', (_event, id: unknown, combo: unknown) => {
-    runStoreMutation(() => store.setOverride(id, combo), id);
+  ipcMain.handle('app-shortcuts:set-override', async (_event, id: unknown, combo: unknown) => {
+    await runStoreMutation(() => store.editLocked(() => store.setOverride(id, combo)), id);
     return { overrides: store.getOverrides() };
   });
 
-  ipcMain.handle('app-shortcuts:clear-override', (_event, id: unknown) => {
-    runStoreMutation(() => store.clearOverride(id));
+  ipcMain.handle('app-shortcuts:clear-override', async (_event, id: unknown) => {
+    await runStoreMutation(() => store.editLocked(() => store.clearOverride(id)));
     return { overrides: store.getOverrides() };
   });
 
-  ipcMain.handle('app-shortcuts:reset-all', () => {
-    runStoreMutation(() => store.resetAll());
+  ipcMain.handle('app-shortcuts:reset-all', async () => {
+    await runStoreMutation(() => store.editLocked(() => store.resetAll()));
     return { overrides: store.getOverrides() };
   });
 
@@ -101,10 +108,10 @@ export function registerAppShortcutIpc(): void {
   });
 }
 
-function runStoreMutation(mutation: () => AppShortcutOverrideRejection | null, id?: unknown): void {
+async function runStoreMutation(mutation: () => Promise<AppShortcutOverrideRejection | null>, id?: unknown): Promise<void> {
   let rejection: AppShortcutOverrideRejection | null;
   try {
-    rejection = mutation();
+    rejection = await mutation();
   } catch (error) {
     throwIpcError(
       'APP_SHORTCUTS_WRITE_FAILED',

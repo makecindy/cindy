@@ -132,6 +132,7 @@ export interface AgentEvent {
   turnAttemptToken?: number;
   sessionTurnGeneration?: number;
   sessionInstanceId?: string;
+  hostTurn?: { runtime: string; seq: number };
   runtimeRecovery?: true;
   hostProjection?: true;
   standaloneText?: true;
@@ -331,6 +332,10 @@ export interface ForkSdkSessionOptions {
   title?: string;
   workingDir?: string;
   stripEncryptedReasoning?: boolean;
+  localStripWriter?: {
+    assertCurrent(): void;
+    registerRollout(receipt: { check(): void; discard(): void }): void;
+  };
   remoteHostId?: string | null;
 }
 

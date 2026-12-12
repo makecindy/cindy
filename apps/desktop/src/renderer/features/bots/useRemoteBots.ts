@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -26,7 +26,11 @@ let cindyIds = new Set<string>();
 const listeners = new Set<() => void>();
 const publish = (next: RemoteBot[]) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
-  snapshot = next.map(bot => ({ ...bot, readAt: getRemoteBotReadAt(bot.deviceId, bot.id) }));
+  snapshot = next.map(bot => ({
+    ...bot,
+    ...(!bot.online ? { hasPendingChoice: undefined, teammateActivity: undefined, generation: undefined } : {}),
+    readAt: getRemoteBotReadAt(bot.deviceId, bot.id),
+  }));
   setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
   const readStatus = getBotReadStateSyncStatus();
   if (owner && !isSecondaryWindow() && readStatus.phase === 'ready'
@@ -34,6 +38,7 @@ const publish = (next: RemoteBot[]) => {
     try { const value = JSON.stringify(snapshot.map(bot => {
       const cached = { ...bot, online: false };
       delete cached.readAt;
+      delete cached.hasPendingChoice;
       return cached;
     }));
       if (value.length <= 256 * 1024) window.localStorage.setItem(CACHE_PREFIX + owner, value);
@@ -329,6 +334,23 @@ export function useRemoteBotSync(): void {
       restoredCheckTimers.forEach(clearTimeout);
     };
   }, [dataOwnerId, isAuthenticated, devices, revoked, dataOwner]);
+  const cloudActorsKey = cloud.enabled ? actorsKey : '';
+  const previousCloudActorsKeyRef = useRef(cloudActorsKey);
+  useEffect(() => {
+    const prev = previousCloudActorsKeyRef.current;
+    previousCloudActorsKeyRef.current = cloudActorsKey;
+    if (prev === cloudActorsKey || !isAuthenticated || !dataOwnerId || !cloud.enabled || !devices) return;
+    const hostsToRefresh = new Set<string>();
+    for (const actor of cloud.actors) {
+      const home = actor.homeDeviceId;
+      if (!home) continue;
+      if (!devices.some(d => d.deviceId === home && !d.isSelf && d.online && d.controlEnabled && d.remoteControlEnabled && !revoked.has(d.deviceId))) continue;
+      if (!snapshot.some(bot => bot.deviceId === home && bot.id === actor.externalId && bot.online)) {
+        hostsToRefresh.add(home);
+      }
+    }
+    for (const deviceId of hostsToRefresh) retryRemoteBotRoster(deviceId);
+  }, [dataOwnerId, isAuthenticated, cloud.enabled, cloud.actors, cloudActorsKey, devices, revoked]);
   useEffect(() => {
     const api = companionCloudApi();
     const requestOwner = isAuthenticated ? dataOwnerId : null;

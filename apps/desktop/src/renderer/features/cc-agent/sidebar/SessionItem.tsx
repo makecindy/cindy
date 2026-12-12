@@ -13,7 +13,14 @@ import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type {
+  DragEvent as ReactDragEvent,
+  HTMLAttributes,
+  MouseEvent as ReactMouseEvent,
+  ReactElement,
+  ReactNode,
+  RefObject,
+} from 'react';
 import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -21,11 +28,13 @@ import { useStableTranslation as useTranslation } from '@/hooks/useStableTransla
 import { cn } from '@/lib/utils';
 import { themeDecorRowProps } from '@/themes/decorationHooks';
 import type { Session } from '@/lib/ccAgent.types';
+import type { SessionPrRef } from '@/lib/gitContext.types';
+import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { SessionRenameInput } from '../SessionRenameInput';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
-import { SessionTooltip } from './SessionTooltip';
+import { SessionTooltip, type SessionTooltipMeta } from './SessionTooltip';
 import {
   DropdownMenu,
   DropdownMenuItem,
@@ -79,7 +88,7 @@ import {
 import { useOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { Tip } from '@/components/ui/tooltip';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
-import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { useSessionAttentionKind, type AttentionKind } from '@/lib/sessionAttentionStore';
 import { useSessionQueuedInput } from '@/hooks/useSessionQueuedInput';
 import {
   mergeOrcaLeadAttentionKind,
@@ -125,6 +134,7 @@ const SESSION_ROW_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [r
 
 export function isNestedSessionRowAction(target: EventTarget | null, row: Element): boolean {
   if (!(target instanceof Element)) return false;
+  if (!row.contains(target)) return true;
   const interactive = target.closest(SESSION_ROW_INTERACTIVE_SELECTOR);
   return interactive !== null && interactive !== row;
 }
@@ -261,10 +271,17 @@ export function SidebarTitleMarquee({ children, className, title }: SidebarTitle
 
 export interface SessionItemProps {
   inboxMode?: boolean;
+  pinnedRow?: boolean;
   inboxRemoteRank?: number;
+  inboxAttention?: AttentionKind;
+  taskInfoMode?: Parameters<typeof useTaskInfoFields>[0];
   hideInboxActions?: boolean;
+  allowInboxActions?: boolean;
   navigationOnly?: boolean;
+  navigationActions?: readonly ReactElement[];
+  registerPrInfo?: boolean;
   sharedTaskRole?: 'owned' | 'joined';
+  scrollAnchorKey?: string;
   session: Session;
   isActive: boolean;
   isNavigationActive?: boolean;
@@ -302,11 +319,62 @@ export function hasSessionSelectionModifier(modifiers?: SessionClickModifiers): 
   return modifiers?.shiftKey === true || modifiers?.metaKey === true || modifiers?.ctrlKey === true;
 }
 
+function SessionRowTooltipSurface({
+  sessionId,
+  prRefs,
+  isAutomationSession,
+  hoverText,
+  meta,
+  rowRef,
+  children,
+  ...rowProps
+}: Omit<HTMLAttributes<HTMLDivElement>, 'onPointerOver' | 'onPointerLeave'> & {
+  [key: `data-${string}`]: string | undefined;
+  sessionId: string;
+  prRefs: readonly SessionPrRef[];
+  isAutomationSession?: boolean;
+  hoverText?: string | null;
+  meta: SessionTooltipMeta;
+  rowRef: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+}) {
+  const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = rowTooltipOpen;
+  return (
+    <SessionTooltip
+      sessionId={sessionId}
+      prRefs={prRefs}
+      isAutomationSession={isAutomationSession}
+      hoverText={hoverText}
+      meta={meta}
+      controlledOpen={rowTooltipOpen}
+      onOpenChange={setRowTooltipOpen}
+    >
+      <div
+        ref={rowRef}
+        {...rowProps}
+        onPointerOver={(event) => {
+          if (!isNestedSessionRowAction(event.target, event.currentTarget) === openRef.current) return;
+          setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget));
+        }}
+        onPointerLeave={() => setRowTooltipOpen(false)}
+      >
+        {children}
+      </div>
+    </SessionTooltip>
+  );
+}
+
 export const SessionItem = withSidebarNavigation<SessionItemProps>(function SessionItem({
   navigate,
   inboxMode = false,
+  pinnedRow = false,
   inboxRemoteRank,
+  inboxAttention,
+  taskInfoMode,
   hideInboxActions = false,
+  allowInboxActions = false,
   session,
   isActive,
   isNavigationActive = isActive,
@@ -325,7 +393,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   hideRemoteIcon = false,
   insideAutomationGroup = false,
   navigationOnly = false,
+  navigationActions,
+  registerPrInfo = true,
   sharedTaskRole,
+  scrollAnchorKey,
 }: SessionItemProps & SidebarNavigationProps) {
   const { t } = useTranslation();
   const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -333,7 +404,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const cindyMakeActivity = useCindyMakeActivity(session);
   const cindyMakePreparing = cindyMakeActivity === 'building' ? undefined : cindyMakeActivity;
   const prRefs = usePrRefsForSession(session.id);
-  const { fields: taskInfoFields } = useTaskInfoFields();
+  const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
     : session.remoteHostId
@@ -345,6 +416,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const rowIdentity = resolveSidebarRowIdentity({
     session,
     taskInfoFields,
+    pinnedRow,
     inboxMode,
     sourceLabel,
     hideRemoteIcon,
@@ -364,8 +436,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     showRemoteIcon,
     showTaskOriginMark,
   } = rowIdentity;
+  const visibleFollowers = showTeammate
+    ? followers
+    : followers.filter((bot) => bot.taskRelation === 'created' || bot.taskRelation === 'owned');
   const { registerPrConsumer } = usePrActions();
-  const wantsPrInfo = taskInfoFields.includes('pr');
+  const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
   useEffect(() => {
     if (!wantsPrInfo) return undefined;
@@ -409,7 +484,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     title: session.title,
     recordStatus: session.status,
     liveActivity: resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity),
-    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
+    attentionKind: inboxAttention ?? (inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined),
     isUrgentFromContext:
       (inboxRemoteRank === undefined && isUrgentFromContext) ||
       remoteSchedule?.hasUnreadFailedRun === true ||
@@ -459,7 +534,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       shortcut={shortcut}
       onMore={() => {
         setTagEditorOpen(true);
-        setMenuPos(null);
+        closeMenu();
       }}
     />
   );
@@ -530,22 +605,31 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         })
       : displayTitle;
   const isArchived = session.status === 'archived';
+  const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
-    inboxMode &&
-    !navigationOnly &&
+    inboxActionsEnabled &&
     Boolean(session.deviceLinkDeviceId) &&
     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
     isRemoteSessionWriteBlocked(session);
-  const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
+  const canQueueOfflineArchive = (!navigationOnly || inboxActionsEnabled) && canQueueOfflineSessionArchive(session);
   const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
   const canQuickArchive =
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
-    inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
+    inboxActionsEnabled && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
 
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
+  const [menuState, setMenuState] = useState<{
+    pos: { x: number; y: number } | null;
+    mounted: boolean;
+  }>({ pos: null, mounted: false });
+  const menuPos = menuState.pos;
+  const openMenuAt = useStableCallback((pos: { x: number; y: number }) => {
+    setMenuState({ pos, mounted: true });
+  });
+  const closeMenu = useStableCallback(() => {
+    setMenuState((prev) => (prev.pos === null ? prev : { pos: null, mounted: prev.mounted }));
+  });
 
   const [archivePending, setArchivePending] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
@@ -614,16 +698,24 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
 
   const [dragContainerState, setDragContainerState] = useState({
     inSortableContainer: true,
-    sortableDragBlocked: false,
+    sortableDragBlocked: true,
     nativeSortable: false,
   });
   useEffect(() => {
     const row = rowRef.current;
-    setDragContainerState({
+    const next = {
       inSortableContainer: Boolean(row?.closest('[data-sortable-id]')),
       sortableDragBlocked: Boolean(row?.closest('[data-no-drag]')),
       nativeSortable: Boolean(row?.closest('[data-sortable-native-dnd]')),
-    });
+    };
+    if (!needsDedicatedSplitGroupDragHandle(next)) return;
+    setDragContainerState((prev) =>
+      needsDedicatedSplitGroupDragHandle(prev) === needsDedicatedSplitGroupDragHandle(next) &&
+      (prev.nativeSortable || !needsDedicatedSplitGroupDragHandle(prev)) ===
+        (next.nativeSortable || !needsDedicatedSplitGroupDragHandle(next))
+        ? prev
+        : next,
+    );
   }, []);
   const needsSplitDragHandle = needsDedicatedSplitGroupDragHandle(dragContainerState);
   const splitDragEnabled = !navigationOnly && isSplitGroupDragSource({
@@ -689,6 +781,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const handleUnarchiveSelect = useStableCallback(() => {
+    if (isArchivedOrcaWorkerSession(session)) return;
     if (remoteWritesBlocked && !pendingOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
@@ -770,13 +863,13 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     session.orcaRole !== 'worker' &&
     !session.deviceLinkDeviceId;
 
-  const exportShareMenuItem = canExportShare ? (
+  const exportShareMenuItem = canExportShare && menuPos !== null ? (
     <DropdownMenuItem onSelect={handleExportShareSelect} className={MENU_ITEM_CLASS}>
       {t('ccAgent.sidebar.sessionMenu.exportShare')}
     </DropdownMenuItem>
   ) : null;
 
-  const moveToProjectSubmenu = canMoveToProject ? (
+  const moveToProjectSubmenu = canMoveToProject && menuPos !== null ? (
     <SessionProjectMoveSubmenu
       projectOptions={projectOptions}
       currentSession={session}
@@ -788,13 +881,14 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     />
   ) : null;
 
-  const canSnooze = inboxMode && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
-  const showUnarchiveAction = isArchived && (!remoteWritesBlocked || pendingOfflineArchive);
+  const canSnooze = inboxActionsEnabled && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
+  const showUnarchiveAction = isArchived && !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const showArchiveAction = canQuickArchive && !inboxMode;
-  const hasHoverActions =
-    !navigationOnly &&
+  const showSessionActions =
+    (!navigationOnly || inboxActionsEnabled) &&
     (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
+  const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   const actionsOpen = menuPos !== null || snoozeOpen;
   const showAutomationRunAction =
     !inboxMode &&
@@ -830,7 +924,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             prefetchRemovalPreflight();
-            setMenuPos({ x: rect.left, y: rect.bottom + 2 });
+            openMenuAt({ x: rect.left, y: rect.bottom + 2 });
           }}
           isActive={isActive}
         >
@@ -872,20 +966,36 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     </>
   );
 
-  const row = (
-    <div
-      ref={rowRef}
+  const showAutomationTooltip = isAutomationGenerated && !insideAutomationGroup;
+  const tooltipMeta = {
+    session,
+    sourceLabel,
+    hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
+    followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+  };
+
+  return (
+    <SessionRowTooltipSurface
+      sessionId={session.id}
+      prRefs={prRefs}
+      isAutomationSession={showAutomationTooltip}
+      hoverText={
+        session.source === 'plugin-page'
+          ? session.pluginPageHoverText
+          : pendingOfflineArchive && !inboxMode
+            ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
+            : undefined
+      }
+      meta={tooltipMeta}
+      rowRef={rowRef}
       data-session-id={session.id}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
+      data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
       data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}
       data-split-group-drag-source={splitDragEnabled ? 'true' : undefined}
       draggable={splitDragEnabled && (dragContainerState.nativeSortable || !needsSplitDragHandle)}
       role="button"
       tabIndex={0}
-      onPointerOver={(event) => {
-        setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget));
-      }}
-      onPointerLeave={() => setRowTooltipOpen(false)}
       onPointerDownCapture={(event) => {
         dragStartTargetRef.current = event.target instanceof Element ? event.target : null;
       }}
@@ -936,7 +1046,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         e.stopPropagation();
         if (!canOpenTaskMenu) return;
         if (!navigationOnly) prefetchRemovalPreflight();
-        setMenuPos({ x: e.clientX, y: e.clientY });
+        openMenuAt({ x: e.clientX, y: e.clientY });
       }}
       className={cn(
         'group relative flex h-8 w-full items-center rounded-full',
@@ -1030,12 +1140,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             {titleContent}
           </SidebarTitleMarquee>
           <TaskTagDots tags={session.tags} />
-          {showTeammate && <BotFollowMark followers={followers} />}
+          {visibleFollowers.length > 0 && <BotFollowMark followers={visibleFollowers} />}
           {showTaskOriginMark && (
             <SessionOriginMark
               session={session}
               isActive={isActive}
-              suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+              suppressTaskOrigin={visibleFollowers.length > 0 && Boolean(session.createdBySession?.botId)}
             />
           )}
           {showRemoteIcon && remoteIconKind && (
@@ -1157,10 +1267,15 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'hidden group-hover:flex group-focus-within/slot:flex',
                   )}
                 >
-                  {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
-                  {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
-                  {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
-                    <span className="size-5 shrink-0" />
+                  {navigationActions?.map(action => <span key={action.key} className="size-5 shrink-0" />)}
+                  {showSessionActions ? (
+                    <>
+                      {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
+                      {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
+                      {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
+                        <span className="size-5 shrink-0" />
+                      ) : null}
+                    </>
                   ) : null}
                 </div>
                 <div
@@ -1171,7 +1286,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
                   )}
                 >
-                  {sessionActionButtons}
+                  {navigationActions}
+                  {showSessionActions ? sessionActionButtons : null}
                 </div>
               </>
             )}
@@ -1190,11 +1306,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         </span>
       )}
 
-      {canOpenTaskMenu && !isEditing && (
+      {canOpenTaskMenu && !isEditing && menuState.mounted && (
         <DropdownMenu
           open={menuPos !== null}
           onOpenChange={(open) => {
-            if (!open) setMenuPos(null);
+            if (!open) closeMenu();
           }}
         >
           <DropdownMenuTrigger asChild>
@@ -1236,34 +1352,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           onOpenChange={setShareExportOpen}
         />
       )}
-    </div>
-  );
-
-  const showAutomationTooltip = isAutomationGenerated && !insideAutomationGroup;
-  const tooltipMeta = {
-    session,
-    sourceLabel,
-    hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
-    followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
-  };
-  return (
-    <SessionTooltip
-      sessionId={session.id}
-      prRefs={prRefs}
-      isAutomationSession={showAutomationTooltip}
-      hoverText={
-        session.source === 'plugin-page'
-          ? session.pluginPageHoverText
-          : pendingOfflineArchive && !inboxMode
-            ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
-            : undefined
-      }
-      meta={tooltipMeta}
-      controlledOpen={rowTooltipOpen}
-      onOpenChange={setRowTooltipOpen}
-    >
-      {row}
-    </SessionTooltip>
+    </SessionRowTooltipSurface>
   );
 });
 

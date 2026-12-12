@@ -683,6 +683,105 @@ describe('messageRenderModel', () => {
       ]);
     });
 
+    it.each([
+      {
+        label: 'continuing tool and thinking',
+        continuationTail: [
+          toolUse('gate', 'Bash', { command: 'python local_delivery.py' }, 6),
+          message({
+            id: 'thinking-live',
+            role: 'thinking',
+            content: { thinking: 'Checking branch refs', isStreaming: true },
+            createdAt: at(7),
+          }),
+        ],
+      },
+      {
+        label: 'settled continuation tool followed by unsealed progress text',
+        continuationTail: [
+          toolUse('gate', 'Bash', { command: 'python local_delivery.py' }, 6),
+          message({
+            id: 'gate-result',
+            role: 'tool_result',
+            toolUseId: 'gate',
+            content: 'ok',
+            createdAt: at(7),
+          }),
+          message({
+            id: 'progress-mid',
+            role: 'assistant',
+            content: '再核对一下日志',
+            createdAt: at(8),
+          }),
+        ],
+      },
+    ])('suppresses action bar on sealed earlier sub-turn replies while the active tail is still streaming ($label)', ({ continuationTail }) => {
+      const messages = [
+        message({ id: 'u0', role: 'user', content: { text: 'prev' }, createdAt: at(1) }),
+        message({
+          id: 'a0',
+          role: 'assistant',
+          content: '上一轮回答',
+          agentMeta: { turnCompleted: true },
+          createdAt: at(2),
+        }),
+        message({ id: 'u1', role: 'user', content: { text: 'current' }, createdAt: at(3) }),
+        toolUse('main-work', 'Read', { file_path: '/repo/a.ts' }, 4),
+        message({
+          id: 'main-summary',
+          role: 'assistant',
+          content: '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项',
+          agentMeta: { turnCompleted: true, turnUsageDetails: { totalTokens: 21_300_000 } },
+          createdAt: at(5),
+        }),
+        ...continuationTail,
+      ];
+
+      expect(turnFinalKeys(buildMobileMessageRenderItems(messages, { isSessionStreaming: true }))).toEqual(['a0']);
+      expect(turnFinalKeys(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }))).toEqual([
+        'a0',
+        'main-summary',
+      ]);
+    });
+
+    it('does not treat steer user messages as turn boundaries when marking turn-final assistants', () => {
+      const messages = [
+        message({ id: 'u1', role: 'user', content: { text: 'q1' }, createdAt: at(1) }),
+        message({
+          id: 'a1',
+          role: 'assistant',
+          content: '先汇报当前进度',
+          agentMeta: { turnCompleted: true },
+          createdAt: at(2),
+        }),
+        message({
+          id: 'steer1',
+          role: 'user',
+          content: { text: '顺便再看下测试' },
+          agentMeta: { delivery: 'steer' },
+          createdAt: at(3),
+        }),
+        toolUse('t2', 'Bash', { command: 'pnpm test' }, 4),
+      ];
+
+      expect(turnFinalKeys(buildMobileMessageRenderItems(messages, { isSessionStreaming: true }))).toEqual([]);
+
+      const unsealed = [
+        message({ id: 'u1', role: 'user', content: { text: 'q1' }, createdAt: at(1) }),
+        message({ id: 'a1', role: 'assistant', content: '中间回复', createdAt: at(2) }),
+        message({
+          id: 'steer1',
+          role: 'user',
+          content: { text: '补充一下' },
+          agentMeta: { delivery: 'steer' },
+          createdAt: at(3),
+        }),
+        message({ id: 'a2', role: 'assistant', content: '最终回复', createdAt: at(4) }),
+      ];
+
+      expect(turnFinalKeys(buildMobileMessageRenderItems(unsealed, { isSessionStreaming: false }))).toEqual(['a2']);
+    });
+
     it('does not mark the tail turn when the loaded tail is actively streaming', () => {
       const messages = [
         message({ id: 'u1', role: 'user', content: { text: 'q' }, createdAt: at(1) }),

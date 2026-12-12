@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const toastMock = vi.hoisted(() => ({
   success: vi.fn(),
+  warning: vi.fn(),
   error: vi.fn(),
 }));
 
@@ -24,6 +25,7 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
   afterEach(() => {
     cleanup();
     toastMock.success.mockReset();
+    toastMock.warning.mockReset();
     toastMock.error.mockReset();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
@@ -80,6 +82,105 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
     await waitFor(() =>
       expect(toastMock.error).toHaveBeenCalledWith(
         'settings.remoteControl.v2.refusedRejoinRequiresRemoval',
+      ),
+    );
+  });
+
+  it('shows backup-and-reset guidance when local Agent-Net credentials are unreadable and requires confirmation before resetting', async () => {
+    const resetUnreadableCredentials = vi.fn(async () => 'rejoined' as const);
+
+    render(
+      <NetworkProtocolCard
+        v2={{
+          enabled: true,
+          onlyEncrypted: true,
+          setEnabled: vi.fn(),
+          changedBy: null,
+          removed: false,
+          identityRefused: false,
+          localCredentialsUnreadable: { identity: true, sharingVault: true },
+          resetUnreadableCredentials,
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText('settings.remoteControl.v2.unreadableCredentials.cardHintOnlyEncrypted'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.remoteControl.v2.refusedRejoin' })).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.cardAction',
+      }),
+    );
+    expect(resetUnreadableCredentials).not.toHaveBeenCalled();
+
+    const confirmButton = await screen.findByRole('button', {
+      name: 'settings.remoteControl.v2.unreadableCredentials.confirmAction',
+    });
+    fireEvent.click(confirmButton);
+
+    await waitFor(() => expect(resetUnreadableCredentials).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        'settings.remoteControl.v2.unreadableCredentials.resetDone',
+      ),
+    );
+  });
+
+  it('warns to remove the stale cloud device when backup-and-reset requires reenrollment approval, and maps IPC storage errors', async () => {
+    const resetUnreadableCredentials = vi
+      .fn<() => Promise<'rejoined' | 'requires-approval' | 'reconnecting'>>()
+      .mockResolvedValueOnce('requires-approval')
+      .mockRejectedValueOnce(new Error('[CREDENTIAL_STORAGE_UNAVAILABLE] Secure storage unavailable'));
+
+    render(
+      <NetworkProtocolCard
+        v2={{
+          enabled: true,
+          onlyEncrypted: true,
+          setEnabled: vi.fn(),
+          changedBy: null,
+          removed: false,
+          identityRefused: false,
+          localCredentialsUnreadable: { identity: true, sharingVault: false },
+          resetUnreadableCredentials,
+        }}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.cardAction',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.confirmAction',
+      }),
+    );
+
+    await waitFor(() =>
+      expect(toastMock.warning).toHaveBeenCalledWith(
+        'settings.remoteControl.v2.refusedRejoinRequiresRemoval',
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.cardAction',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'settings.remoteControl.v2.unreadableCredentials.confirmAction',
+      }),
+    );
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        'settings.remoteControl.relay.errors.SECURE_STORAGE_UNAVAILABLE',
       ),
     );
   });
