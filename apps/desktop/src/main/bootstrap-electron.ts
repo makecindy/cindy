@@ -104,6 +104,10 @@ import {
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
 } from './localDb/ipc/sessions';
+import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktree.js';
+import { startIdleImWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
+import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
+import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
 import {
   app,
@@ -256,6 +260,8 @@ app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
+  stopIdleImMaintenance?.();
+  stopIdleImMaintenance = undefined;
   stopWorktreeRecycleMaintenance();
   stopMultiboxAutoUpdate();
   await waitForTurnChangeSetActions();
@@ -11521,6 +11527,7 @@ if (
   require.cache[__filename] = module;
 }
 
+let stopIdleImMaintenance: (() => void) | undefined;
 let worktreeRuntimeCloseReady = false;
 let lastWorktreeMaintenanceDb: ReturnType<typeof tryGetDbClient> = null;
 const worktreeMaintenanceReadyWindows = new WeakSet<BrowserWindow>();
@@ -11530,6 +11537,19 @@ function startReadyWorktreeMaintenance(): void {
     && worktreeMaintenanceReadyWindows.has(mainWindowRef)
     && worktreeRuntimeCloseReady && getMakerIfReady() !== null && tryGetDbClient() !== null;
   if (!isReady()) return;
+  stopIdleImMaintenance ??= startIdleImWorktreeMaintenance(() => {
+    const client = tryGetDbClient();
+    if (!client || !isReady()) return null;
+    return {
+      client,
+      assertCurrent() {
+        if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
+      },
+      hasBinding: (id, location) => hasActiveHookBinding(id, location),
+      hibernation: desktopHibernationPorts(),
+      policy: () => getWorktreeAutoCleanupPolicy(),
+    };
+  });
   startWorktreeRecycleMaintenance({
     isReady,
     onReady: async () => {

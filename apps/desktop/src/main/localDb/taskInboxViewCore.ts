@@ -1,3 +1,4 @@
+import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import path from 'node:path';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
@@ -486,6 +487,7 @@ export async function queryVisibleTaskInboxRows(
       title: sessions.title,
       status: sessions.status,
       source: sessions.source,
+      ...imRouteColumns(sessions),
       workspaceKind: sessions.workspaceKind,
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
@@ -676,6 +678,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
                 userSendAt: toIso(inputAt),
                 lastActivityAt: toIso(row.lastActivityAt),
                 inboxHandledAt: toIso(row.inboxHandledAt),
+                imInboxBound: isBoundInboxSession(row),
               },
               {
                 waiting: waiting || errored,
@@ -722,12 +725,13 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
       const preview = isShared
         ? undefined
         : (row.summary || row.listPreview || '').trim().slice(0, 120) || undefined;
-      const sortAt = isArchived
+      const inProcessedSection = section === 'archived';
+      const sortAt = inProcessedSection
         ? Math.max(
-            row.archivedAt ?? 0,
+            (isArchived ? row.archivedAt : row.inboxHandledAt) ?? 0,
             row.lastActivityAt ?? 0,
             row.userSendAt ?? 0,
-            row.updatedAt ?? 0,
+            isArchived ? row.updatedAt ?? 0 : 0,
             row.createdAt ?? 0,
           )
         : Math.max(
@@ -740,7 +744,7 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
       const idleMinutes = sortAt > 0
         ? Math.max(0, Math.floor((nowMs - sortAt) / 60_000))
         : undefined;
-      const rank = isArchived ? 4 : liveTaskPriorityRank({ waiting: waiting || errored, unread, running });
+      const rank = inProcessedSection ? 4 : liveTaskPriorityRank({ waiting: waiting || errored, unread, running });
       const snoozedUntilIso = section === 'snoozed' ? toIso(row.snoozedUntil) ?? undefined : undefined;
       const snoozeUntilMs = section === 'snoozed'
         ? taskSnoozeUntil({
@@ -793,13 +797,15 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
         working: running || section === 'working',
         inInbox: section === 'inbox',
         snoozed: section === 'snoozed',
-        archived: section === 'archived',
+        archived: inProcessedSection,
         searchHaystack: `${title} ${project ?? ''} ${preview ?? ''} ${action ?? ''}`.toLowerCase(),
       };
     }),
   );
 
-  const archivedCount = deps.archivedCount ?? entries.filter((e) => e.archived).length;
+  const archivedCount = deps.archivedCount === undefined
+    ? entries.filter((e) => e.archived).length
+    : deps.archivedCount + entries.filter((e) => e.archived && !e.item.archived).length;
   const counts: TaskInboxViewCounts = {
     inbox: entries.filter((e) => e.inInbox).length,
     working: entries.filter((e) => e.working).length,

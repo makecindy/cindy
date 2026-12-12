@@ -1708,6 +1708,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'snoozedUntil',
   'snoozedAt',
   'inboxHandledAt',
+  'imInboxBound',
   'imAttached',
   'taskMove',
   'imChannel',
