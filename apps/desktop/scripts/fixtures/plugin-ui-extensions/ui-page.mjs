@@ -100,7 +100,8 @@ export default {
       export const useOptionalDataOwnerGeneration = () => 0;
     `,
     'src/renderer/lib/makerChatStore': 'export const makerChatStore = { subscribe: () => () => {}, getSnapshot: () => ({}) };',
-    'src/renderer/features/device-link/stickySessionOrigin': 'export const getStickySessionDeviceId = () => undefined;',
+    'src/renderer/features/device-link/stickySessionOrigin':
+      'export const getStickySessionDeviceId = () => undefined; export const clearStickySessionOrigin = () => {};',
     'src/renderer/features/device-link/remoteProjectsStore': { partial: 'export const getSessionDeviceId = () => undefined;' },
   },
   cases: {
