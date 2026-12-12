@@ -357,7 +357,7 @@ test('attachment deletion retries after token refresh only while its original le
     });
     const unused = () => { throw new Error('unexpected port'); };
     const transfer = createMediaTransfer({ deviceLinkApiFetch: api, officialDeviceLinkApiFetch: api,
-      fetch: unused, uploadFetch: unused, requireAppCapability() {} });
+      fetch: unused, uploadFetch: unused, requireAppCapability() {}, mediaRouteForUpload: unused });
     let deletion: Promise<void> | undefined;
     const store = createBotGroupAttachmentStoreCore({ ownerRoot: () => root, db: () => db.drizzle,
       blobStore: { parseBlobUrl: unused, resolveSafe: unused, supportedMime: unused },

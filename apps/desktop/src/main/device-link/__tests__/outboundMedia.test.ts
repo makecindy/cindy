@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
+import { promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
@@ -687,5 +688,382 @@ describe('rewriteOutboundMedia — 失败传播', () => {
         { type: 'user', content: [{ type: 'image', path: 'clipboard://paste-1' }] },
       ]),
     ).rejects.toThrow(/clipboard/);
+  });
+});
+
+describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串行', () => {
+
+  it.each([false, true])('已知大小的小文件无需等待慢盘探测，取消后不启动迟到的文件 (cancel=%s)', async cancel => {
+    const gate = Promise.withResolvers<void>();
+    const slow = '/slow/first.bin';
+    const small = '/batch/second.txt';
+    const controller = new AbortController();
+    const stat = vi.spyOn(fsp, 'stat').mockImplementationOnce(async () => {
+      await gate.promise;
+      return { size: __testing.LARGE_UPLOAD_BYTES + 1 } as Awaited<ReturnType<typeof fsp.stat>>;
+    });
+    uploadLocalFile.mockImplementation(async (file: string) => ({
+      key: `cindy/device-link/u/${path.basename(file)}`, size: 5, contentType: 'text/plain', sha256: SHA256,
+    }));
+    const pending = withSourceFileAccessRecovery(
+      { signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => __testing.rewriteQueued({ files: [{ path: slow }, { path: small, size: 5 }] }),
+    );
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stat).toHaveBeenCalledWith(slow);
+      expect(uploadLocalFile.mock.calls.map(([file]) => file)).toEqual([small]);
+      if (cancel) {
+        controller.abort(new Error('cancel batch'));
+        await expect(pending).rejects.toThrow('cancel batch');
+        expect(removeRemote).toHaveBeenCalledExactlyOnceWith('cindy/device-link/u/second.txt');
+        gate.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(uploadLocalFile).toHaveBeenCalledTimes(1);
+      } else {
+        gate.resolve();
+        const result = await pending as { files: { path: string }[] };
+        expect(result.files.map(file => parseAttachmentOssRef(file.path)?.ossKey)).toEqual([
+          'cindy/device-link/u/first.bin', 'cindy/device-link/u/second.txt',
+        ]);
+      }
+    } finally {
+      gate.resolve();
+      await pending.catch(() => undefined);
+      stat.mockRestore();
+    }
+  });
+
+  it('多附件并发上传上限为 4 且输出严格保持原顺序', async () => {
+    const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+    let active = 0;
+    let maxActive = 0;
+    const started: string[] = [];
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      started.push(file);
+      const gate = Promise.withResolvers<void>();
+      gates.set(file, gate);
+      try {
+        await gate.promise;
+        return { key: `cindy/device-link/u/${path.basename(file)}`, size: 10, contentType: 'text/plain', sha256: SHA256 };
+      } finally {
+        active -= 1;
+      }
+    });
+
+    const content = Array.from({ length: 6 }, (_, i) => ({
+      type: 'file',
+      path: `/batch/file-${i}.txt`,
+      mimeType: 'text/plain',
+    }));
+    const pending = rewriteOutboundMedia('maker:send', ['sess', { type: 'user', content }]);
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    expect(maxActive).toBe(__testing.MAX_CONCURRENT_UPLOADS);
+
+    gates.get('/batch/file-3.txt')!.resolve();
+    gates.get('/batch/file-1.txt')!.resolve();
+    await vi.waitFor(() => expect(started).toHaveLength(6));
+    expect(maxActive).toBe(__testing.MAX_CONCURRENT_UPLOADS);
+
+    gates.get('/batch/file-5.txt')!.resolve();
+    gates.get('/batch/file-2.txt')!.resolve();
+    gates.get('/batch/file-4.txt')!.resolve();
+    gates.get('/batch/file-0.txt')!.resolve();
+
+    const out = await pending;
+    const blocks = (out[1] as { content: Array<{ path: string }> }).content;
+    expect(blocks.map((b) => parseAttachmentOssRef(b.path)?.ossKey)).toEqual([
+      'cindy/device-link/u/file-0.txt',
+      'cindy/device-link/u/file-1.txt',
+      'cindy/device-link/u/file-2.txt',
+      'cindy/device-link/u/file-3.txt',
+      'cindy/device-link/u/file-4.txt',
+      'cindy/device-link/u/file-5.txt',
+    ]);
+  });
+
+  it('超过 10 MiB 的大文件独立限流为 2 且不阻塞排在后面的小文件并行', async () => {
+    const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+    const started: string[] = [];
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      started.push(file);
+      const gate = Promise.withResolvers<void>();
+      gates.set(file, gate);
+      await gate.promise;
+      return { key: `cindy/device-link/u/${path.basename(file)}`, size: 10, contentType: 'application/octet-stream', sha256: SHA256 };
+    });
+
+    const largeSize = __testing.LARGE_UPLOAD_BYTES + 1;
+    const item = {
+      files: [
+        { path: '/batch/large-1.bin', size: largeSize, mimeType: 'application/octet-stream' },
+        { path: '/batch/large-2.bin', size: largeSize, mimeType: 'application/octet-stream' },
+        { path: '/batch/large-3.bin', size: largeSize, mimeType: 'application/octet-stream' },
+        { path: '/batch/small-1.png', size: 1024, mimeType: 'image/png' },
+        { path: '/batch/small-2.png', size: 1024, mimeType: 'image/png' },
+      ],
+    };
+
+    const pending = rewriteOutboundMedia('maker:input:enqueue', ['sess', item]);
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    expect(started).toEqual([
+      '/batch/large-1.bin',
+      '/batch/large-2.bin',
+      '/batch/small-1.png',
+      '/batch/small-2.png',
+    ]);
+
+    gates.get('/batch/small-1.png')!.resolve();
+    gates.get('/batch/small-2.png')!.resolve();
+    await Promise.resolve();
+    expect(started).toHaveLength(4);
+
+    gates.get('/batch/large-1.bin')!.resolve();
+    await vi.waitFor(() => expect(started).toHaveLength(5));
+    expect(started[4]).toBe('/batch/large-3.bin');
+
+    gates.get('/batch/large-2.bin')!.resolve();
+    gates.get('/batch/large-3.bin')!.resolve();
+    const out = await pending;
+    const files = (out[1] as { files: Array<{ path: string }> }).files;
+    expect(files.map((f) => parseAttachmentOssRef(f.path)?.ossKey)).toEqual([
+      'cindy/device-link/u/large-1.bin',
+      'cindy/device-link/u/large-2.bin',
+      'cindy/device-link/u/large-3.bin',
+      'cindy/device-link/u/small-1.png',
+      'cindy/device-link/u/small-2.png',
+    ]);
+  });
+
+  it('同批次重复引用同一附件走单飞去重且 persistedContent 统一改写', async () => {
+    const gate = Promise.withResolvers<void>();
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      await gate.promise;
+      return { key: `cindy/device-link/u/${path.basename(file)}`, size: 12, contentType: 'image/png', sha256: SHA256 };
+    });
+
+    const item = {
+      files: [
+        { path: '/dup/shared.png', mimeType: 'image/png' },
+        { path: '/dup/other.png', mimeType: 'image/png' },
+        { path: '/dup/shared.png', mimeType: 'image/png' },
+      ],
+      persistedContent: JSON.stringify({
+        text: 'dup',
+        files: [{ path: '/dup/shared.png' }, { path: '/dup/other.png' }],
+      }),
+    };
+
+    const pending = rewriteOutboundMedia('maker:input:enqueue', ['sess', item]);
+    await vi.waitFor(() => expect(uploadLocalFile).toHaveBeenCalledTimes(2));
+    gate.resolve();
+    const out = await pending;
+    const rewritten = out[1] as { files: Array<{ path: string }>; persistedContent: string };
+    expect(uploadLocalFile).toHaveBeenCalledTimes(2);
+    expect(rewritten.files[0].path).toBe(rewritten.files[2].path);
+    expect(rewritten.files[0].path).not.toBe(rewritten.files[1].path);
+    const persisted = JSON.parse(rewritten.persistedContent) as { files: Array<{ path: string }> };
+    expect(persisted.files[0].path).toBe(rewritten.files[0].path);
+    expect(persisted.files[1].path).toBe(rewritten.files[1].path);
+  });
+
+  it('并发批次任一附件失败时中止兄弟上传、清理已上传对象且不启动剩余排队项', async () => {
+    let siblingAborted = false;
+    const allSlotsFilled = Promise.withResolvers<void>();
+    const failGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    let waitingSiblings = 0;
+    uploadLocalFile.mockImplementation(async (file: string, opts?: { signal?: AbortSignal }) => {
+      started.push(file);
+      if (file === '/fail/a.txt') {
+        return { key: 'uploaded-a', size: 1, contentType: 'text/plain', sha256: SHA256 };
+      }
+      if (file === '/fail/b.txt') {
+        await failGate.promise;
+        throw new Error('network boom');
+      }
+      if (file === '/fail/c.txt' || file === '/fail/d.txt' || file === '/fail/e.txt') {
+        waitingSiblings += 1;
+        if (waitingSiblings === 3 && started.includes('/fail/b.txt')) allSlotsFilled.resolve();
+        await new Promise<void>((_, reject) => {
+          const onAbort = () => {
+            siblingAborted = true;
+            reject(new Error('UPLOAD_CANCELLED'));
+          };
+          if (opts?.signal?.aborted) onAbort();
+          else opts?.signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      return { key: `uploaded-${path.basename(file)}`, size: 1, contentType: 'text/plain', sha256: SHA256 };
+    });
+
+    const content = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({
+      type: 'file',
+      path: `/fail/${name}.txt`,
+      size: 1,
+    }));
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', { type: 'user', content }]),
+    );
+    await allSlotsFilled.promise;
+    failGate.resolve();
+    await expect(pending).rejects.toThrow('network boom');
+    expect(siblingAborted).toBe(true);
+    expect(started).not.toContain('/fail/f.txt');
+    expect(removeRemote).toHaveBeenCalledExactlyOnceWith('uploaded-a');
+  });
+
+  it('并发批次多个附件同时遇到权限错误时串行弹出授权框，首个取消后不再弹出第二个', async () => {
+    const first = '/private/denied-1.pdf';
+    const second = '/private/denied-2.pdf';
+    const granted = new Set<string>();
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      if (!granted.has(file)) {
+        throw Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+      }
+      return { key: `cindy/device-link/u/${path.basename(file)}`, size: 5, contentType: 'application/pdf', sha256: SHA256 };
+    });
+
+    let activeDialogs = 0;
+    let maxDialogs = 0;
+    const dialogGates = new Map<string, ReturnType<typeof Promise.withResolvers<string | null>>>();
+    const prompted: string[] = [];
+    const selectFile = vi.fn(async (source: string) => {
+      activeDialogs += 1;
+      maxDialogs = Math.max(maxDialogs, activeDialogs);
+      prompted.push(source);
+      const gate = Promise.withResolvers<string | null>();
+      dialogGates.set(source, gate);
+      try {
+        const chosen = await gate.promise;
+        if (chosen) granted.add(chosen);
+        return chosen;
+      } finally {
+        activeDialogs -= 1;
+      }
+    });
+
+    const approved = withSourceFileAccessRecovery(
+      { selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', {
+        type: 'user',
+        content: [{ type: 'file', path: first }, { type: 'file', path: second }],
+      }]),
+    );
+    await vi.waitFor(() => expect(prompted).toHaveLength(1));
+    expect(maxDialogs).toBe(1);
+    const firstPrompted = prompted[0]!;
+    dialogGates.get(firstPrompted)!.resolve(firstPrompted);
+    await vi.waitFor(() => expect(prompted).toHaveLength(2));
+    expect(maxDialogs).toBe(1);
+    const secondPrompted = prompted[1]!;
+    dialogGates.get(secondPrompted)!.resolve(secondPrompted);
+    await expect(approved).resolves.toBeDefined();
+    expect(selectFile).toHaveBeenCalledTimes(2);
+
+    granted.clear();
+    selectFile.mockClear();
+    prompted.length = 0;
+    dialogGates.clear();
+    const cancelled = withSourceFileAccessRecovery(
+      { selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', {
+        type: 'user',
+        content: [{ type: 'file', path: first }, { type: 'file', path: second }],
+      }]),
+    );
+    await vi.waitFor(() => expect(prompted).toHaveLength(1));
+    dialogGates.get(prompted[0]!)!.resolve(null);
+    await expect(cancelled).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+    expect(selectFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('同批次不同 sourceRefKey 指向同一文件时并发遇 EPERM 只弹一次授权框且两个附件都成功上传', async () => {
+    const absPath = '/private/cache/shared-photo.png';
+    const xdtUrl = 'xdt-image://shared-photo.png';
+    resolveSafe.mockReturnValue({ absPath, mimeType: 'image/png' });
+    let authorized = false;
+    const bothFailedFirstRead = Promise.withResolvers<void>();
+    let failedAttempts = 0;
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      if (!authorized) {
+        failedAttempts += 1;
+        if (failedAttempts === 2) bothFailedFirstRead.resolve();
+        throw Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+      }
+      return { key: 'cindy/device-link/u/shared-photo.png', size: 12, contentType: 'image/png', sha256: SHA256 };
+    });
+
+    const dialog = Promise.withResolvers<string | null>();
+    const selectFile = vi.fn(async () => {
+      const chosen = await dialog.promise;
+      if (chosen) authorized = true;
+      return chosen;
+    });
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', {
+        type: 'user',
+        content: [
+          { type: 'image', url: xdtUrl, mimeType: 'image/png', size: 12 },
+          { type: 'file', path: absPath, size: 12 },
+        ],
+      }]),
+    );
+
+    await bothFailedFirstRead.promise;
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    dialog.resolve(absPath);
+
+    const rewritten = await pending as [string, { content: Array<{ path?: string }> }];
+    expect(selectFile).toHaveBeenCalledTimes(1);
+    expect(parseAttachmentOssRef(rewritten[1].content[0]?.path ?? '')?.ossKey).toBe('cindy/device-link/u/shared-photo.png');
+    expect(parseAttachmentOssRef(rewritten[1].content[1]?.path ?? '')?.ossKey).toBe('cindy/device-link/u/shared-photo.png');
+  });
+
+  it('同批次兄弟附件失败时立即中断挂起的授权弹窗并清理已上传对象', async () => {
+    const okFile = '/private/batch/ok.bin';
+    const protectedFile = '/private/batch/protected.bin';
+    const missingFile = '/private/batch/missing.bin';
+    const dialog = Promise.withResolvers<string | null>();
+    const missingGate = Promise.withResolvers<void>();
+    const selectFile = vi.fn(async () => dialog.promise);
+    const missingError = Object.assign(new Error('ENOENT: missing'), { code: 'ENOENT', syscall: 'stat', path: missingFile });
+
+    uploadLocalFile.mockImplementation(async (file: string) => {
+      if (file === okFile) {
+        return { key: 'cindy/device-link/u/ok.bin', size: 10, contentType: 'application/octet-stream', sha256: SHA256 };
+      }
+      if (file === protectedFile) {
+        throw Object.assign(new Error('denied'), { code: 'EPERM', syscall: 'open', path: file });
+      }
+      await missingGate.promise;
+      throw missingError;
+    });
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', {
+        type: 'user',
+        content: [
+          { type: 'file', path: okFile, size: 10 },
+          { type: 'file', path: protectedFile, size: 10 },
+          { type: 'file', path: missingFile, size: 10 },
+        ],
+      }]),
+    );
+
+    await vi.waitFor(() => expect(selectFile).toHaveBeenCalledTimes(1));
+    missingGate.resolve();
+    await expect(pending).rejects.toBe(missingError);
+    expect(removeRemote).toHaveBeenCalledWith('cindy/device-link/u/ok.bin');
+
+    dialog.resolve(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 });
