@@ -129,7 +129,7 @@ export function PanelDragController({
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const dragActiveRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
-  const longPressTimerRef = useRef<number | null>(null);
+  const longPressCancelRef = useRef<(() => void) | null>(null);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const geometryRef = useRef<DragGeometry | null>(null);
@@ -310,6 +310,7 @@ export function PanelDragController({
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      longPressCancelRef.current?.();
       if (dragActiveRef.current) cleanupRef.current?.();
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
@@ -337,7 +338,8 @@ export function PanelDragController({
       }
 
       if (target.closest(LONG_PRESS_EXEMPT_SELECTOR)) return;
-      longPressTimerRef.current = window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        longPressCancelRef.current = null;
         stop();
         activateDrag(sourceKind, startX, startY);
       }, LONG_PRESS_MS);
@@ -350,14 +352,13 @@ export function PanelDragController({
         }
       };
       const stop = () => {
-        if (longPressTimerRef.current != null) {
-          window.clearTimeout(longPressTimerRef.current);
-          longPressTimerRef.current = null;
-        }
+        window.clearTimeout(timer);
+        if (longPressCancelRef.current === stop) longPressCancelRef.current = null;
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', stop);
         document.removeEventListener('pointercancel', stop);
       };
+      longPressCancelRef.current = stop;
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', stop);
       document.addEventListener('pointercancel', stop);
@@ -365,10 +366,8 @@ export function PanelDragController({
 
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => {
-      if (longPressTimerRef.current != null) {
-        window.clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
-      }
+      longPressCancelRef.current?.();
+      longPressCancelRef.current = null;
       document.removeEventListener('pointerdown', onPointerDown, true);
       cleanupRef.current?.();
     };

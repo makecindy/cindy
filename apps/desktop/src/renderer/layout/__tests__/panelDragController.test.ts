@@ -14,6 +14,7 @@ import {
   isPointerInTargetZone,
   PanelDragController,
 } from '../PanelDragController';
+import { TabDragController } from '../../features/right-sidebar/TabDragController';
 
 describe('computeTriggerRange', () => {
   const LEFT = 800;
@@ -135,7 +136,7 @@ function dragSurfaceState() {
 
 const IDLE_SURFACE = { pointerEvents: '', cursor: '', resizingPane: false };
 
-function renderPanelDrag() {
+function renderPanelDrag(extra?: ReturnType<typeof createElement>) {
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     layout: {
       getStateSync: () => ({ layout: RIGHT_SIDEBAR_LAYOUT }),
@@ -143,31 +144,40 @@ function renderPanelDrag() {
     },
   };
   const view = render(
-    createElement(PanelDragController, {
-      rowRef: { current: null },
-      sidebarBlockRef: { current: null },
-      enabled: true,
-    }),
+    createElement(
+      'div',
+      null,
+      createElement(PanelDragController, {
+        rowRef: { current: null },
+        sidebarBlockRef: { current: null },
+        enabled: true,
+      }),
+      extra ?? null,
+    ),
   );
-  view.container.innerHTML = `
+  const mount = view.container.firstElementChild as HTMLElement;
+  mount.innerHTML = `
     <main data-panel-drag-root="chat-main">
       <div data-panel-drag-handle=""><span data-handle-blank="chat">空白</span></div>
     </main>
     <aside data-panel-drag-root="right-tabs">
       <div data-panel-drag-handle="">
-        <div data-tab-pill="system-monitor">系统状态</div>
+        <div data-tab-group-strip="right">
+          <div data-tab-pill="system-monitor">系统状态</div>
+        </div>
         <span data-handle-blank="right">空白</span>
       </div>
     </aside>
   `;
-  const measure = (selector: string, x: number, width: number) => {
-    vi.spyOn(view.container.querySelector(selector)!, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(x, 0, width, 600),
+  const measure = (selector: string, x: number, width: number, height: number) => {
+    vi.spyOn(mount.querySelector(selector)!, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(x, 0, width, height),
     );
   };
-  measure('[data-panel-drag-root="chat-main"]', 0, 400);
-  measure('[data-panel-drag-root="right-tabs"]', 400, 400);
-  return view;
+  measure('[data-panel-drag-root="chat-main"]', 0, 400, 600);
+  measure('[data-panel-drag-root="right-tabs"]', 400, 400, 600);
+  measure('[data-tab-group-strip="right"]', 400, 400, 40);
+  return { ...view, mount, query: (selector: string) => mount.querySelector(selector)! };
 }
 
 afterEach(() => {
@@ -181,7 +191,7 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
   it('拖面板中途窗口失焦(pointerup 不再到达)也收尾,不卡抓手', () => {
     const view = renderPanelDrag();
     try {
-      fireEvent.pointerDown(view.container.querySelector('[data-handle-blank="right"]')!, {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
         button: 0,
         clientX: 500,
         clientY: 18,
@@ -195,10 +205,32 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
     }
   });
 
+  it('页面被切到后台(visibilitychange hidden)也收尾', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
+        button: 0,
+        clientX: 500,
+        clientY: 18,
+      });
+      fireEvent.pointerMove(document, { clientX: 460, clientY: 40, buttons: 1 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      try {
+        fireEvent(document, new Event('visibilitychange'));
+      } finally {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      }
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('pointerup 丢失时,下一次已松开的移动同样收尾', () => {
     const view = renderPanelDrag();
     try {
-      fireEvent.pointerDown(view.container.querySelector('[data-handle-blank="right"]')!, {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
         button: 0,
         clientX: 500,
         clientY: 18,
@@ -214,7 +246,7 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
   it('页签 pill 上的按下不起面板拖拽:一次手势只归一个拖拽控制器', () => {
     const view = renderPanelDrag();
     try {
-      fireEvent.pointerDown(view.container.querySelector('[data-tab-pill="system-monitor"]')!, {
+      fireEvent.pointerDown(view.query('[data-tab-pill="system-monitor"]'), {
         button: 0,
         clientX: 460,
         clientY: 18,
@@ -226,32 +258,43 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
     }
   });
 
-  it('两个手势同时持有拖拽态时,先收尾的一方不把 none / grabbing 写回去', () => {
-    const panelDrag = acquireDragSurface();
-    const tabDrag = acquireDragSurface();
+  it('两个拖拽控制器真的同时跑时,先收尾的一方不把 none / grabbing 写回去', () => {
+    const view = renderPanelDrag(
+      createElement(TabDragController, { enabled: true, sessionId: null }),
+    );
     try {
-      expect(dragSurfaceState().pointerEvents).toBe('none');
-      panelDrag.release();
-      expect(dragSurfaceState().pointerEvents).toBe('none');
-      tabDrag.release();
+      fireEvent.pointerDown(view.query('[data-tab-pill="system-monitor"]'), {
+        button: 0,
+        clientX: 460,
+        clientY: 18,
+      });
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
+        button: 0,
+        clientX: 500,
+        clientY: 18,
+      });
+      expect(getDragSurfaceOwnerCount()).toBe(1);
+      fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+      expect(getDragSurfaceOwnerCount()).toBe(2);
+      fireEvent.pointerUp(document, { clientX: 480, clientY: 300 });
       expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
     } finally {
-      panelDrag.release();
-      tabDrag.release();
+      view.unmount();
     }
   });
 
   it('pointerup 丢了也不用等移动:下一次按下就把上一个手势收尾', () => {
     const view = renderPanelDrag();
     try {
-      fireEvent.pointerDown(view.container.querySelector('[data-handle-blank="right"]')!, {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
         button: 0,
         clientX: 500,
         clientY: 18,
       });
       fireEvent.pointerMove(document, { clientX: 460, clientY: 40, buttons: 1 });
       expect(dragSurfaceState().pointerEvents).toBe('none');
-      fireEvent.pointerDown(view.container.querySelector('[data-panel-drag-root="chat-main"]')!, {
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
         button: 0,
         clientX: 200,
         clientY: 300,
@@ -263,21 +306,88 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
     }
   });
 
-  it('长按还没浮起就卸载:定时器不再起拖,整窗保持可用', () => {
+  it('长按还没浮起就关掉拖拽(组件不再接管):定时器不再起拖', () => {
     vi.useFakeTimers();
     try {
-      const view = renderPanelDrag();
-      fireEvent.pointerDown(view.container.querySelector('[data-panel-drag-root="chat-main"]')!, {
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        layout: {
+          getStateSync: () => ({ layout: RIGHT_SIDEBAR_LAYOUT }),
+          set: vi.fn(async () => ({ persisted: true })),
+        },
+      };
+      const rowRef = { current: null };
+      const sidebarBlockRef = { current: null };
+      const view = render(
+        createElement('div', null, createElement(PanelDragController, {
+          rowRef,
+          sidebarBlockRef,
+          enabled: true,
+        })),
+      );
+      const mount = view.container.firstElementChild as HTMLElement;
+      mount.innerHTML = `
+        <main data-panel-drag-root="chat-main">
+          <div data-panel-drag-handle=""><span data-handle-blank="chat">空白</span></div>
+        </main>
+        <aside data-panel-drag-root="right-tabs">
+          <div data-panel-drag-handle="">
+            <div data-tab-group-strip="right">
+              <div data-tab-pill="system-monitor">系统状态</div>
+            </div>
+            <span data-handle-blank="right">空白</span>
+          </div>
+        </aside>
+      `;
+      const measure = (selector: string, x: number, width: number) => {
+        vi.spyOn(mount.querySelector(selector)!, 'getBoundingClientRect').mockReturnValue(
+          new DOMRect(x, 0, width, 600),
+        );
+      };
+      measure('[data-panel-drag-root="chat-main"]', 0, 400);
+      measure('[data-panel-drag-root="right-tabs"]', 400, 400);
+      fireEvent.pointerDown(mount.querySelector('[data-panel-drag-root="chat-main"]')!, {
         button: 0,
         clientX: 200,
         clientY: 300,
       });
       expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      view.rerender(
+        createElement('div', null, createElement(PanelDragController, {
+          rowRef,
+          sidebarBlockRef,
+          enabled: false,
+        })),
+      );
+      vi.advanceTimersByTime(1000);
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
       view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('长按松手丢了、600ms 内再按一次:旧定时器不会到点起拖', () => {
+    vi.useFakeTimers();
+    let view: ReturnType<typeof renderPanelDrag> | null = null;
+    try {
+      view = renderPanelDrag();
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
+        button: 0,
+        clientX: 200,
+        clientY: 300,
+      });
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="right-tabs"]'), {
+        button: 0,
+        clientX: 500,
+        clientY: 60,
+      });
+      fireEvent.pointerUp(document, { clientX: 500, clientY: 60 });
       vi.advanceTimersByTime(1000);
       expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
       expect(getDragSurfaceOwnerCount()).toBe(0);
     } finally {
+      view?.unmount();
       vi.useRealTimers();
     }
   });
