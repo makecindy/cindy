@@ -779,6 +779,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         locale={locale}
         shareScope={shareScope}
         sharing={sharing}
+        clampLongText
         readOnly={readOnly}
         onEdit={editable ? () => startEditThreadMessage(message) : undefined}
         edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
