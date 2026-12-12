@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -23,6 +23,8 @@ import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-prot
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
+import { spawnWindowsJobProcess } from './windows-background-process.js';
+import type { ObservedProcess } from '../utils/process-observation.js';
 import {
   SCRIPT_FRAME_CAP,
   SCRIPT_MAX_INFLIGHT_CALLS,
@@ -105,6 +107,7 @@ export interface ScriptScheduleRunnerDeps {
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
+  windowsProcessJobAddon?: string;
   residentSupervisor?: Pick<ResidentSupervisor, 'deliver'>;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
@@ -336,17 +339,25 @@ export class ScriptScheduleRunner {
     }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
-    let child: ChildProcess;
+    let owner: ReturnType<typeof ownProcess>;
+    let child: ObservedProcess;
     try {
       assertSchedulerProcessScopeOpen();
-      child = spawn(config.command, {
-        shell: true,
-        cwd: schedule.workingDir,
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildScriptEnv(),
-        detached: process.platform !== 'win32',
-      });
+      const env = buildScriptEnv();
+      if (process.platform === 'win32') {
+        const shell = env.ComSpec || env.COMSPEC || path.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe');
+        const handle = spawnWindowsJobProcess({ file: shell, shellCommand: config.command,
+          cwd: schedule.workingDir, env, addon: this.deps.windowsProcessJobAddon });
+        child = handle.child;
+        owner = ownProcess(handle);
+      } else {
+        const spawned = spawn(config.command, {
+          shell: true, cwd: schedule.workingDir, windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'], env, detached: true,
+        });
+        child = spawned;
+        owner = ownProcess(spawned, { scoped: true });
+      }
     } catch (error) {
       throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);
     }
@@ -360,8 +371,10 @@ export class ScriptScheduleRunner {
       stderrTail = (stderrTail + chunk).slice(-1_000);
     };
     const stderrDecoder = new StringDecoder('utf8');
-    const owner = ownProcess(child);
-    const killTree = (): void => owner.boundCompletion(1_500, () => { void owner.terminate(1_500); });
+    const killTree = (): void => {
+      owner.boundCompletion(1_500, () => {});
+      void owner.terminate(1_500);
+    };
     let completed: CompleteFrame | null = null;
     let completeReceived = false;
     let pendingComplete: CompleteFrame | null = null;
@@ -561,6 +574,14 @@ export class ScriptScheduleRunner {
 
     const timeoutMessage = `script execution timed out after ${timeoutMs}ms` +
       (exit.kind === 'kill-timeout' ? '; process termination unconfirmed' : '');
+    let runnerFinished = false;
+    let ownershipReleased = false;
+    const cleanupCancellation = () => {
+      if (!runnerFinished || !ownershipReleased) return;
+      if (timer) clearTimeout(timer);
+      ctx.signal.removeEventListener('abort', onAbort);
+    };
+    void owner.ownershipReleased.then(() => { ownershipReleased = true; cleanupCancellation(); });
     try {
       const preTerminalError = ctx.signal.aborted
         ? new Error('script execution aborted')
@@ -584,8 +605,8 @@ export class ScriptScheduleRunner {
       if (protocolError) throw protocolError;
       if (timedOut) throw new Error(timeoutMessage);
     } finally {
-      if (timer) clearTimeout(timer);
-      ctx.signal.removeEventListener('abort', onAbort);
+      runnerFinished = true;
+      cleanupCancellation();
       cutoffReject = null;
       this.deps.broker.finalizeActiveCalls?.(ctx.runId);
     }

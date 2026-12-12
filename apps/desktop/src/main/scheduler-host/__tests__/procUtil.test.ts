@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
-import { capAppend, killProcessTree, observeProcess, SchedulerProcessScope } from '../proc-util';
+import { capAppend, killProcessTree, observeProcess, ownProcess, SchedulerProcessScope } from '../proc-util';
 import { ownChildProcess } from '../../utils/process-observation';
 
 describe('capAppend', () => {
@@ -46,6 +46,110 @@ describe('observeProcess', () => {
 });
 
 describe('SchedulerProcessScope', () => {
+  it('retains a POSIX process group after root exit until the group is gone', async () => {
+    vi.useFakeTimers();
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    let empty = false;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0 && empty) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      return true;
+    });
+    try {
+      const scope = new SchedulerProcessScope();
+      const child = Object.assign(new EventEmitter(), { pid: 123, kill: vi.fn() });
+      const owner = ownProcess(child as unknown as ChildProcess, { scoped: true });
+      scope.track(owner);
+      child.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scope.hasChildren).toBe(true);
+      const shutdown = scope.shutdown(200);
+      expect(kill).toHaveBeenCalledWith(-123, 'SIGKILL');
+      empty = true;
+      await vi.advanceTimersByTimeAsync(100);
+      await shutdown;
+      expect(scope.hasChildren).toBe(false);
+      child.emit('close', 0, null);
+    } finally {
+      kill.mockRestore();
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves unscoped POSIX owners dependent only on root exit', async () => {
+    vi.useFakeTimers();
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 123, kill: vi.fn() });
+      const owner = ownProcess(child as unknown as ChildProcess);
+      child.emit('exit', 0, null);
+      await owner.ownershipReleased;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(kill).not.toHaveBeenCalled();
+      child.emit('close', 0, null);
+    } finally {
+      kill.mockRestore();
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('confirms POSIX termination when the opted-in group becomes empty', async () => {
+    vi.useFakeTimers();
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    let empty = false;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0 && empty) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      return true;
+    });
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 123, kill: vi.fn() });
+      const owner = ownProcess(child as unknown as ChildProcess, { scoped: true });
+      const termination = owner.terminate(500);
+      empty = true;
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(termination).resolves.toBe(true);
+      expect(owner.treeConfirmed).toBe(true);
+      child.emit('exit', 0, null);
+      await owner.ownershipReleased;
+      child.emit('close', 0, null);
+    } finally {
+      kill.mockRestore();
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks an injected scope after root exit and releases only when empty', async () => {
+    vi.useFakeTimers();
+    try {
+      const scope = new SchedulerProcessScope();
+      const child = Object.assign(new EventEmitter(), { pid: 123 });
+      let empty = false;
+      const terminate = vi.fn();
+      const owner = ownProcess({ child: child as unknown as ChildProcess, scopeEmpty: () => empty, terminate });
+      scope.track(owner);
+      child.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scope.hasChildren).toBe(true);
+      const shutdown = scope.shutdown(100);
+      await vi.advanceTimersByTimeAsync(100);
+      await shutdown;
+      expect(scope.hasChildren).toBe(true);
+      const retry = scope.shutdown(100);
+      expect(terminate).toHaveBeenCalledTimes(2);
+      empty = true;
+      await vi.advanceTimersByTimeAsync(100);
+      await retry;
+      expect(scope.hasChildren).toBe(false);
+      child.emit('close', 0, null);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('retains strict ownership after exit and bounded shutdown until tree confirmation', async () => {
     vi.useFakeTimers();
     try {
@@ -58,7 +162,7 @@ describe('SchedulerProcessScope', () => {
       for (let i = 0; i < 3; i++) {
         const shutdown = scope.shutdown(100);
         await vi.advanceTimersByTimeAsync(100);
-        await shutdown;
+        expect(await shutdown).toBe(false);
         expect(scope.hasChildren).toBe(true);
         expect(vi.getTimerCount()).toBe(0);
       }
@@ -66,6 +170,7 @@ describe('SchedulerProcessScope', () => {
       owner.confirmTree();
       await owner.ownershipReleased;
       expect(scope.hasChildren).toBe(false);
+      expect(await scope.shutdown(100)).toBe(true);
       child.emit('close', 0, null);
     } finally { vi.useRealTimers(); }
   });

@@ -2,7 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
-import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen } from './proc-util';
+import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen, type SchedulerProcessHandle } from './proc-util';
+import { spawnWindowsJobProcess } from './windows-background-process.js';
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
@@ -11,10 +12,18 @@ import { createSleepTimeoutGate } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
-let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
+let windowsJobAddon: string | undefined;
+export function configurePreRunWindowsJobAddon(addon: string | undefined): void { windowsJobAddon = addon; }
+function requireWindowsJobAddon(): string {
+  if (!windowsJobAddon || !path.isAbsolute(windowsJobAddon)) throw new Error('Windows hook process Job is not configured');
+  return windowsJobAddon;
+}
+
+let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> | SchedulerProcessHandle => {
   if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
+  if (process.platform === 'win32') return spawnWindowsJobProcess({ file: process.execPath, args: [script], cwd, env: env ?? process.env, addon: requireWindowsJobAddon() });
   return spawn(process.execPath, [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
-    env, windowsHide: true, detached: process.platform !== 'win32' });
+    env, windowsHide: true, detached: true });
 };
 export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript): void {
   spawnNodeScript = spawner;
@@ -346,7 +355,8 @@ export async function formatSpawnCwdError(
 ): Promise<string> {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const code = (err as NodeJS.ErrnoException | null)?.code;
-  if ((code !== 'ENOENT' && code !== 'ENOTDIR') || !cwd?.trim()) return rawMessage;
+  const windowsJobSpawnError = process.platform === 'win32' && rawMessage.startsWith('CreateProcessW (job list):');
+  if ((code !== 'ENOENT' && code !== 'ENOTDIR' && !windowsJobSpawnError) || !cwd?.trim()) return rawMessage;
   const cwdError = await probeSpawnWorkingDir(cwd, options);
   return cwdError ?? rawMessage;
 }
@@ -442,7 +452,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       unsubscribeAwake = undefined;
     };
 
-    const settle = (partial: { exitCode: number | null; spawnError?: string }): void => {
+    const settle = (partial: { exitCode: number | null; spawnError?: string; cleanupError?: string }): void => {
       if (settled) return;
       settled = true;
       cancelTimeout();
@@ -452,7 +462,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         ? 'aborted'
         : timedOut
           ? 'timed_out'
-          : partial.spawnError
+          : partial.spawnError || partial.cleanupError
             ? 'failed'
             : exitCode === 0
               ? 'passed'
@@ -479,7 +489,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         aborted,
         spawnError: partial.spawnError,
         error:
-          partial.spawnError ??
+          partial.spawnError ?? partial.cleanupError ??
           (timedOut
             ? `pre-run hook timed out after ${timeoutMs ?? 0}ms`
             : !aborted && exitCode === null
@@ -524,7 +534,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let spawnErrorPending = false;
     const spawnNow = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
-      let child: ReturnType<typeof spawn>;
+      let spawned: ReturnType<typeof spawn> | SchedulerProcessHandle;
       try {
         input.assertCurrent?.();
       } catch (error) {
@@ -540,15 +550,17 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         const nodeScriptEnv = webhookHealthy
           ? { ...(input.env ?? {}), CINDY_PR_WEBHOOK_HEALTHY: '1' }
           : input.env;
-        child = nodeScript
+        spawned = nodeScript
           ? spawnNodeScript(path.resolve(effectiveCwd, nodeScript[1]), effectiveCwd, nodeScriptEnv)
-          : spawn(resolved, {
+          : process.platform === 'win32'
+            ? spawnWindowsJobProcess({ file: process.env.ComSpec || process.env.COMSPEC || path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe'), shellCommand: resolved, cwd: effectiveCwd, env: resolvedEnv.env, addon: requireWindowsJobAddon() })
+            : spawn(resolved, {
               shell: true,
               cwd: effectiveCwd,
               windowsHide: true,
               stdio: ['pipe', 'pipe', 'pipe'],
               env: resolvedEnv.env,
-              detached: process.platform !== 'win32',
+              detached: true,
             });
       } catch (err) {
         spawnErrorPending = true;
@@ -559,6 +571,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
 
+      const child = 'child' in spawned ? spawned.child : spawned;
       child.stdout?.on('data', (chunk: Buffer) => {
         const text = chunk.toString('utf8');
         if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
@@ -569,8 +582,20 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
         stderr = capAppendBase(stderr, text, OUTPUT_CAP);
       });
-      const owner = ownProcess(child);
-      killTree = () => owner.boundCompletion(1_000, () => { void owner.terminate(1_000); });
+      const scoped = 'child' in spawned || !(nodeScript && process.versions.electron);
+      const owner = ownProcess(spawned, { scoped });
+      const managedScope = scoped && ('child' in spawned || (process.platform !== 'win32' && child.pid !== undefined));
+      const scopeCleanup = owner.physicalCompletion.then(async result => {
+        if (result.kind !== 'exit' || !managedScope) return true;
+        owner.checkScopeRelease();
+        if (!owner.treeConfirmed) await owner.terminate(1_000);
+        return (await owner.waitForRelease(1_000)) === true;
+      });
+      killTree = () => {
+        owner.boundCompletion(1_000, () => {});
+        void owner.terminate(1_000);
+        setTimeout(() => { if (!settled) { owner.cleanupStreams(); settle({ exitCode: null }); } }, 1_000).unref?.();
+      };
       void owner.physicalCompletion.then(async result => {
         if (settled) return;
         if (result.kind === 'spawn-failure') {
@@ -582,11 +607,20 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
           return;
         }
         if (nodeScript && process.versions.electron && result.code !== null) cancelTimeout();
-        if (!await owner.drain(1_000)) settle({ exitCode: null });
+        if (!await owner.drain(1_000)) {
+          const released = await scopeCleanup;
+          settle({ exitCode: null, ...(!released ? { cleanupError: 'pre-run hook process scope release was not confirmed' } : {}) });
+        }
       });
       void owner.completion.then(async result => {
         if (spawnErrorPending || result.kind === 'error') return;
         if (result.kind === 'kill-timeout') owner.cleanupStreams();
+        const released = await scopeCleanup;
+        if (settled) return;
+        if (!released && !aborted && !timedOut) {
+          settle({ exitCode: null, cleanupError: 'pre-run hook process scope release was not confirmed' });
+          return;
+        }
         if (nodeScript && result.code === null && !aborted && !timedOut && explicitCwd) {
           const spawnError = await probeSpawnWorkingDir(explicitCwd, {
             timeoutMs: currentRemainingMs(), signal: input.signal,

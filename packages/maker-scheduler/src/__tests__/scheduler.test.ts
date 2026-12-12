@@ -754,6 +754,7 @@ function makeHarness(opts?: {
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
   canTick?: ConstructorParameters<typeof Scheduler>[0]['canTick'];
+  releaseScheduleProcesses?: ConstructorParameters<typeof Scheduler>[0]['releaseScheduleProcesses'];
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
@@ -777,6 +778,7 @@ function makeHarness(opts?: {
     storage,
     runner,
     residentDeliveryOwner: opts?.residentDeliveryOwner,
+    releaseScheduleProcesses: opts?.releaseScheduleProcesses,
     captureFireContext: opts?.captureFireContext,
     clock,
     generateId: opts?.generateId ?? makeIdGen(),
@@ -5729,6 +5731,242 @@ describe('Scheduler', () => {
     const runs = [...local.storage.runs.values()];
     expect(runs).toHaveLength(2);
     expect(runs.every((r) => r.status === 'aborted')).toBe(true);
+  });
+
+  it('releases processes after a completed fire on pause and refuses deletion if release fails', async () => {
+    const release = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('not released')).mockResolvedValueOnce(undefined);
+    const local = makeHarness({ releaseScheduleProcesses: release });
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
+    await local.scheduler.pause(sch.id, { exemptRunId: 'exempt' });
+    expect(release).toHaveBeenLastCalledWith(sch.id, new Set(['exempt']));
+    await expect(local.scheduler.delete(sch.id)).rejects.toThrow('not released');
+    expect(await local.storage.get(sch.id)).not.toBeNull();
+    await local.scheduler.delete(sch.id);
+    expect(await local.storage.get(sch.id)).toBeNull();
+  });
+
+  it.each(['pause', 'delete'] as const)('%s keeps failed process release pending across resume and preserves exempt runs', async action => {
+    const release = vi.fn().mockRejectedValueOnce(new Error('not released'))
+      .mockRejectedValueOnce(new Error('still not released')).mockResolvedValue(undefined);
+    let finish!: () => void;
+    let aborted = false;
+    let fires = 0;
+    const local = makeHarness({
+      releaseScheduleProcesses: release,
+      runnerImpl: (_schedule, ctx) => {
+        if (++fires > 1) return Promise.resolve({ sessionId: 'next' });
+        return new Promise(resolve => {
+          finish = () => resolve({ sessionId: 'caller' });
+          ctx.signal.addEventListener('abort', () => { aborted = true; });
+        });
+      },
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    const exemptRunId = local.fireCalls[0].ctx.runId;
+    try {
+      await expect(local.scheduler[action](sch.id, { exemptRunId })).rejects.toThrow('not released');
+      expect((await local.storage.get(sch.id))?.status).toBe('paused');
+      expect(release).toHaveBeenLastCalledWith(sch.id, new Set([exemptRunId]));
+      await expect(local.scheduler.runNow(sch.id)).rejects.toThrow('release is pending');
+      await expect(local.scheduler.resume(sch.id)).rejects.toThrow('still not released');
+      expect((await local.storage.get(sch.id))?.status).toBe('paused');
+      expect(release).toHaveBeenLastCalledWith(sch.id, new Set([exemptRunId]));
+      await expect(local.scheduler.runNow(sch.id)).rejects.toThrow('release is pending');
+      expect(aborted).toBe(false);
+      expect((await local.scheduler.resume(sch.id)).status).toBe('active');
+      expect(release).toHaveBeenLastCalledWith(sch.id, new Set([exemptRunId]));
+      expect(aborted).toBe(false);
+      finish();
+      await running;
+      await local.scheduler.runNow(sch.id);
+      expect(fires).toBe(2);
+    } finally {
+      finish();
+      await running;
+    }
+  });
+
+  it('uses the new exemption set when deletion retries a failed pause', async () => {
+    const release = vi.fn().mockRejectedValueOnce(new Error('not released')).mockResolvedValue(undefined);
+    const local = makeHarness({
+      releaseScheduleProcesses: release,
+      runnerImpl: (_schedule, ctx) => new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }),
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    const exemptRunId = local.fireCalls[0].ctx.runId;
+    await expect(local.scheduler.pause(sch.id, { exemptRunId })).rejects.toThrow('not released');
+    await local.scheduler.delete(sch.id);
+    await running;
+    expect(release).toHaveBeenLastCalledWith(sch.id, new Set());
+    expect(local.fireCalls[0].ctx.signal.aborted).toBe(true);
+  });
+
+  it.each(['pause', 'delete'] as const)('reclaims an exempt run when expiry arrives during %s release', async action => {
+    let finishRelease!: () => void;
+    let releaseStarted!: () => void;
+    const releasing = new Promise<void>(resolve => { releaseStarted = resolve; });
+    const releaseGate = new Promise<void>(resolve => { finishRelease = resolve; });
+    const release = vi.fn().mockImplementationOnce(async () => { releaseStarted(); await releaseGate; })
+      .mockResolvedValue(undefined);
+    const local = makeHarness({
+      releaseScheduleProcesses: release,
+      runnerImpl: (_schedule, ctx) => new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }),
+    });
+    const expireAt = local.clock.now() + 10_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    const runId = local.fireCalls[0].ctx.runId;
+    let finishExpiry!: () => void;
+    let expiryWritten!: () => void;
+    const expiryGate = new Promise<void>(resolve => { finishExpiry = resolve; });
+    const written = new Promise<void>(resolve => { expiryWritten = resolve; });
+    const update = local.storage.update.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      const result = await update(id, patch, expected);
+      if (patch.status === 'expired') { expiryWritten(); await expiryGate; }
+      return result;
+    });
+    local.clock.setTo(expireAt + 1);
+    const tick = local.scheduler.tick();
+    await written;
+    const mutation = local.scheduler[action](sch.id, { exemptRunId: runId });
+    await releasing;
+    try {
+      expect(release).toHaveBeenNthCalledWith(1, sch.id, new Set([runId]));
+      finishExpiry();
+      await tick;
+      expect(local.fireCalls[0].ctx.signal.aborted).toBe(false);
+      finishRelease();
+      await mutation;
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
+      expect(release).toHaveBeenNthCalledWith(2, sch.id, new Set());
+      await running;
+      expect(local.fireCalls[0].ctx.signal.aborted).toBe(true);
+    } finally {
+      finishExpiry();
+      finishRelease();
+    }
+  });
+
+  it('runs a new expiry cleanup received while the previous retry is releasing', async () => {
+    let finishRun!: () => void;
+    let finishRelease!: () => void;
+    let releaseStarted!: () => void;
+    const releasing = new Promise<void>(resolve => { releaseStarted = resolve; });
+    const releaseGate = new Promise<void>(resolve => { finishRelease = resolve; });
+    const release = vi.fn().mockImplementationOnce(async () => { releaseStarted(); await releaseGate; })
+      .mockResolvedValue(undefined);
+    const local = makeHarness({
+      releaseScheduleProcesses: release,
+      runnerImpl: () => new Promise(resolve => { finishRun = () => resolve({ sessionId: 'done' }); }),
+    });
+    await local.scheduler.start();
+    const expireAt = local.clock.now() + 10_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    let finishWrite!: () => void;
+    let expiryWritten!: () => void;
+    const writeGate = new Promise<void>(resolve => { finishWrite = resolve; });
+    const written = new Promise<void>(resolve => { expiryWritten = resolve; });
+    const update = local.storage.update.bind(local.storage);
+    let gated = false;
+    vi.spyOn(local.scheduler as unknown as { waitForRunSettlement: (pending: () => number) => Promise<number> },
+      'waitForRunSettlement').mockImplementation(async pending => {
+      expect(pending()).toBeGreaterThan(0);
+      return pending();
+    });
+    vi.spyOn(local.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      const result = await update(id, patch, expected);
+      if (!gated && patch.status === 'expired') {
+        gated = true;
+        expiryWritten();
+        await writeGate;
+      }
+      return result;
+    });
+    try {
+      local.clock.setTo(expireAt + 1);
+      finishRun();
+      await written;
+      await local.scheduler.tick();
+      await releasing;
+      finishWrite();
+      await running;
+      finishRelease();
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
+      expect(release).toHaveBeenNthCalledWith(2, sch.id, new Set());
+    } finally {
+      finishWrite();
+      finishRelease();
+      await local.scheduler.stop();
+    }
+  });
+
+  it('retries process release after automatic expiry and blocks new runs until confirmed', async () => {
+    const release = vi.fn().mockRejectedValueOnce(new Error('not released')).mockResolvedValue(undefined);
+    const local = makeHarness({
+      releaseScheduleProcesses: release,
+      runnerImpl: (_schedule, ctx) => new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }),
+    });
+    const expireAt = local.clock.now() + 10_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    local.clock.setTo(expireAt + 1);
+    await local.scheduler.tick();
+    await running;
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+    await expect(local.scheduler.runNow(sch.id)).rejects.toThrow('release is pending');
+    await local.scheduler.tick();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
+    expect((await local.storage.get(sch.id))?.status).toBe('expired');
+  });
+
+  it('releases completed run processes when a one-shot schedule expires on settlement', async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    const local = makeHarness({ releaseScheduleProcesses: release });
+    const sch = await local.scheduler.create({ ...baseInput, recurring: false });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledWith(sch.id, new Set()));
+    expect((await local.storage.get(sch.id))?.status).toBe('expired');
+  });
+
+  it.each(['expiry', 'execution'] as const)('aborts and retries release before committing %s updates', async kind => {
+    const release = vi.fn().mockRejectedValueOnce(new Error('not released')).mockResolvedValue(undefined);
+    const local = makeHarness({
+      releaseScheduleProcesses: release,
+      runnerImpl: (_schedule, ctx) => new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }),
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const running = local.scheduler.runNow(sch.id);
+    await vi.waitFor(() => expect(local.fireCalls).toHaveLength(1));
+    const patch = kind === 'expiry' ? { expireAt: local.clock.now() - 1 } : { preRunHook: { command: 'echo updated' } };
+    await expect(local.scheduler.update(sch.id, patch)).rejects.toThrow('not released');
+    await running;
+    expect((await local.storage.get(sch.id))?.status).toBe('active');
+    await expect(local.scheduler.runNow(sch.id)).rejects.toThrow('release is pending');
+    const updated = await local.scheduler.update(sch.id, patch);
+    expect(release).toHaveBeenCalledTimes(3);
+    if (kind === 'expiry') expect(updated.status).toBe('expired');
+    else expect(updated.preRunHook?.command).toBe('echo updated');
   });
 
   it('delete with exemptRunId leaves caller run running; it completes normally', async () => {
@@ -13103,12 +13341,14 @@ describe('resident lifecycle (持续运行)', () => {
   it('r9 守卫：release 钩子同步 throw 不卡栅栏，pause 报告失败且持久化暂停', async () => {
     const clock = new FakeClock();
     let releaseCalls = 0;
+    let releaseFails = true;
     const h = makeHarness({
       clock,
       ensureResidentExecutor: async () => {},
       releaseResidentExecutor: () => {
         releaseCalls += 1;
-        throw new Error('release exploded synchronously');
+        if (releaseFails) throw new Error('release exploded synchronously');
+        return Promise.resolve();
       },
       runnerImpl: async () => ({ sessionId: 'sess-r' }),
     });
@@ -13119,6 +13359,9 @@ describe('resident lifecycle (持续运行)', () => {
     expect(releaseCalls).toBe(1);
     const row = await h.storage.get(s.id);
     expect(row?.status).toBe('paused');
+    await expect(h.scheduler.resume(s.id)).rejects.toThrow('release exploded synchronously');
+    expect((await h.storage.get(s.id))?.status).toBe('paused');
+    releaseFails = false;
     await h.scheduler.resume(s.id);
     const resumed = await h.storage.get(s.id);
     expect(resumed?.status).toBe('active');
@@ -13126,6 +13369,135 @@ describe('resident lifecycle (持续运行)', () => {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
     expect(fences.size).toBe(0);
+    await h.scheduler.stop();
+  });
+
+  it.each(['pause', 'delete'] as const)('%s blocks resident recovery until the previous executor is released', async action => {
+    const ensure = vi.fn(async () => {});
+    const release = vi.fn().mockRejectedValueOnce(new Error('stop unconfirmed'))
+      .mockRejectedValueOnce(new Error('still running')).mockResolvedValue(undefined);
+    const processRelease = vi.fn().mockResolvedValue(undefined);
+    const h = makeHarness({ ensureResidentExecutor: ensure, releaseResidentExecutor: release, releaseScheduleProcesses: processRelease });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    ensure.mockClear();
+    await expect(h.scheduler[action](s.id)).rejects.toThrow('stop unconfirmed');
+    expect(processRelease).toHaveBeenCalledWith(s.id, new Set());
+    expect((await h.storage.get(s.id))?.status).toBe('paused');
+    await expect(h.scheduler.runNow(s.id)).rejects.toThrow('release is pending');
+    await expect(h.scheduler.resume(s.id)).rejects.toThrow('still running');
+    expect((await h.storage.get(s.id))?.status).toBe('paused');
+    expect(ensure).not.toHaveBeenCalled();
+    expect((await h.scheduler.resume(s.id)).status).toBe('active');
+    expect(ensure).toHaveBeenCalledTimes(1);
+    await h.scheduler.stop();
+  });
+
+  it('bounds recovery and shutdown when an earlier resident release never settles', async () => {
+    vi.useFakeTimers();
+    const release = vi.fn(() => new Promise<void>(() => {}));
+    const ensure = vi.fn(async () => {});
+    const h = makeHarness({ ensureResidentExecutor: ensure, releaseResidentExecutor: release });
+    try {
+      await h.scheduler.start();
+      const s = await h.scheduler.create(residentInput);
+      ensure.mockClear();
+      const pause = h.scheduler.pause(s.id);
+      const pauseRejected = expect(pause).rejects.toThrow('stop unconfirmed');
+      await vi.advanceTimersByTimeAsync(14_000);
+      await pauseRejected;
+      expect(release).toHaveBeenCalledTimes(1);
+      const resume = h.scheduler.resume(s.id);
+      const resumeRejected = expect(resume).rejects.toThrow('stop unconfirmed');
+      await vi.advanceTimersByTimeAsync(14_000);
+      await resumeRejected;
+      expect((await h.storage.get(s.id))?.status).toBe('paused');
+      await expect(h.scheduler.runNow(s.id)).rejects.toThrow('release is pending');
+      const updating = h.scheduler.update(s.id, { name: 'updated' });
+      const updateRejected = expect(updating).rejects.toThrow('stop unconfirmed');
+      await vi.advanceTimersByTimeAsync(14_000);
+      await updateRejected;
+      const deleting = h.scheduler.delete(s.id);
+      const deleteRejected = expect(deleting).rejects.toThrow('stop unconfirmed');
+      await vi.advanceTimersByTimeAsync(14_000);
+      await deleteRejected;
+      expect((await h.storage.get(s.id))?.status).toBe('paused');
+      expect(ensure).not.toHaveBeenCalled();
+      const stopping = h.scheduler.stop();
+      const stopRejected = expect(stopping).rejects.toThrow('release was not confirmed');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await stopRejected;
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ensure).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for a timed-out expiry release before resuming the resident executor', async () => {
+    vi.useFakeTimers();
+    let finishRelease!: () => void;
+    let releaseStarted!: () => void;
+    let releaseFailed!: () => void;
+    const started = new Promise<void>(resolve => { releaseStarted = resolve; });
+    const failed = new Promise<void>(resolve => { releaseFailed = resolve; });
+    const gate = new Promise<void>(resolve => { finishRelease = resolve; });
+    const release = vi.fn(async () => { releaseStarted(); await gate; });
+    const ensure = vi.fn(async () => {});
+    const h = makeHarness({
+      ensureResidentExecutor: ensure, releaseResidentExecutor: release,
+      logger: { warn: message => { if (String(message).includes('resident executor release failed')) releaseFailed(); } },
+    });
+    try {
+      await h.scheduler.start();
+      const expireAt = h.clock.now() + 10_000;
+      const s = await h.scheduler.create({ ...residentInput, expireAt });
+      ensure.mockClear();
+      h.clock.setTo(expireAt + 1);
+      await h.scheduler.tick();
+      await started;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failed;
+      h.clock.setTo(expireAt - 1);
+      const resumed = h.scheduler.resume(s.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ensure).not.toHaveBeenCalled();
+      finishRelease();
+      expect((await resumed).status).toBe('active');
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ensure).toHaveBeenCalledTimes(1);
+      await h.scheduler.stop();
+    } finally {
+      finishRelease();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries an unconfirmed expiry release on ticks with a bounded interval', async () => {
+    let failureLogged!: () => void;
+    let retried!: () => void;
+    const failed = new Promise<void>(resolve => { failureLogged = resolve; });
+    const retriedRelease = new Promise<void>(resolve => { retried = resolve; });
+    const release = vi.fn().mockRejectedValueOnce(new Error('unconfirmed'))
+      .mockImplementation(async () => { retried(); });
+    const h = makeHarness({
+      ensureResidentExecutor: async () => {}, releaseResidentExecutor: release,
+      logger: { warn: message => { if (String(message).includes('resident executor release failed')) failureLogged(); } },
+    });
+    await h.scheduler.start();
+    const expireAt = h.clock.now() + 10_000;
+    await h.scheduler.create({ ...residentInput, expireAt });
+    h.clock.setTo(expireAt + 1);
+    await h.scheduler.tick();
+    await failed;
+    h.clock.advance(29_999);
+    await h.scheduler.tick();
+    expect(release).toHaveBeenCalledTimes(1);
+    h.clock.advance(1);
+    await h.scheduler.tick();
+    await retriedRelease;
+    expect(release).toHaveBeenCalledTimes(2);
     await h.scheduler.stop();
   });
 

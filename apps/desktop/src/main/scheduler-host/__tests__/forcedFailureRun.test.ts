@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import { SchedulerProcessScope } from '../proc-util';
+import { ownChildProcess } from '../../utils/process-observation';
 
 import type { FireContext, Schedule, ScheduleRun, ScheduleRunner } from '@cindy/maker-scheduler';
 
@@ -237,7 +241,7 @@ describe('createSchedulerHost notifyPluginStop', () => {
       touchUserSendInDb: opts.touchUserSendInDb,
       beforeReset: async () => undefined,
     });
-    await host.startScheduler({
+    const deps = {
       maker: {} as never,
       getDb: () => ({ select: vi.fn() }) as never,
       logger: { info: vi.fn(), warn: opts.warn ?? vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -248,10 +252,56 @@ describe('createSchedulerHost notifyPluginStop', () => {
         reason: 'off hours',
         failure: false,
       })),
-    });
+    };
+    await host.startScheduler(deps);
     if (!captured.runner) throw new Error('expected wrapRunner to capture base runner');
-    return { host, runner: captured.runner, promptFire };
+    return { host, runner: captured.runner, promptFire, deps };
   }
+
+  it('reports unconfirmed release after reset cleanup and retries late registrations', async () => {
+    const warn = vi.fn();
+    const { host, deps } = await startHostForPluginStop({ action: 'block', touchUserSendInDb: vi.fn(), notify: vi.fn(), warn });
+    const original = SchedulerProcessScope.prototype.shutdown;
+    let scope: SchedulerProcessScope | undefined;
+    const spy = vi.spyOn(SchedulerProcessScope.prototype, 'shutdown').mockImplementation(function (this: SchedulerProcessScope, budget) {
+      scope = this;
+      return original.call(this, budget);
+    });
+    vi.useFakeTimers();
+    try {
+      await host.resetScheduler();
+      expect(scope).toBeDefined();
+      const child = Object.assign(new EventEmitter(), { pid: 123 });
+      const terminate = vi.fn((done: (confirmed: boolean) => void) => done(false));
+      const owner = ownChildProcess(child as unknown as ChildProcess, { terminate, requireTreeConfirmation: true });
+      scope!.track(owner);
+      child.emit('exit', 0, null);
+      const reset = host.resetScheduler();
+      const result = expect(reset).rejects.toThrow('Scheduler process release was not confirmed');
+      const concurrent = host.resetScheduler();
+      expect(concurrent).toBe(reset);
+      await expect(host.startScheduler({} as never)).rejects.toThrow('Scheduler reset is in progress');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await result;
+      expect(host.getSchedulerIfInitialized()).toBeNull();
+      await expect(host.startScheduler({} as never)).rejects.toThrow('Scheduler process release was not confirmed');
+      expect(terminate).toHaveBeenCalledTimes(2);
+      const retry = host.resetScheduler();
+      const retryResult = expect(retry).rejects.toThrow('Scheduler process release was not confirmed');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await retryResult;
+      expect(terminate).toHaveBeenCalledTimes(3);
+      owner.confirmTree();
+      await owner.ownershipReleased;
+      await expect(host.resetScheduler()).resolves.toBeUndefined();
+      child.emit('close', 0, null);
+      await expect(host.startScheduler(deps)).resolves.toBeDefined();
+      await host.resetScheduler();
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
   it('stamps touchUserSendInDb on schedule.targetSessionId before notifying when plugin stops a run', async () => {
     const order: string[] = [];

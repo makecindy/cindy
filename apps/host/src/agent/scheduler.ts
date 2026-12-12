@@ -21,7 +21,7 @@ import { ResidentScriptExecutor } from '../../../desktop/src/main/scheduler-host
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { DrizzleResidentLeaseStore } from '../../../desktop/src/main/scheduler-host/resident-lease-store.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
-import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import { assertPreRunHookCommandSyntax, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
@@ -152,6 +152,8 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
+
+configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
 
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
@@ -321,6 +323,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const broker = typeof ports.scriptBroker === 'function' ? ports.scriptBroker(leaseStore) : ports.scriptBroker;
       const scriptRunner = new ScriptScheduleRunner({
         ...deps, broker, residentSupervisor: { deliver: (schedule, ctx) => residentSupervisor!.deliver(schedule, ctx) }, notifier, hookEnv: buildHostScheduleHookEnv,
+        windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
       }, { isManagedScheduledTarget, restoreScheduledTarget });
       createResidentSupervisor = () => new ResidentSupervisor({
         async admitGeneration(schedule, signal) {
@@ -855,11 +858,16 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     async start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
       if (stopping && residentSupervisor) await host.resetScheduler({ interrupted: true });
       stopping = false;
-      return host.startScheduler({
-        resolvePluginSkillProjection: ports.resolvePluginSkillProjection,
-        ...deps,
-        logger: ports.logger,
-      });
+      try {
+        return await host.startScheduler({
+          resolvePluginSkillProjection: ports.resolvePluginSkillProjection,
+          ...deps,
+          logger: ports.logger,
+        });
+      } catch (error) {
+        stopping = true;
+        throw error;
+      }
     },
     async holdResidents() {
       await residentSupervisor?.shutdown(2_000);

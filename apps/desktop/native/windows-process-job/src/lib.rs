@@ -9,7 +9,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{JobObjects::*, LibraryLoader::*, Threading::*},
+    System::{JobObjects::*, LibraryLoader::*, SystemServices::JOB_OBJECT_ASSIGN_PROCESS, Threading::*},
 };
 
 #[napi(object)]
@@ -107,6 +107,99 @@ impl Attributes {
 impl Drop for Attributes {
     fn drop(&mut self) {
         unsafe { DeleteProcThreadAttributeList(self.ptr()); }
+    }
+}
+
+#[napi]
+pub struct UtilityJob {
+    job: Option<OwnedHandle>,
+}
+
+#[napi]
+impl UtilityJob {
+    #[napi(constructor)]
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let raw = CreateJobObjectW(null(), null());
+            if raw.is_null() { return Err(os_error("CreateJobObjectW")); }
+            let job = OwnedHandle::from_raw_handle(raw);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            checked(SetInformationJobObject(raw, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32), "SetInformationJobObject")?;
+            Ok(Self { job: Some(job) })
+        }
+    }
+
+    #[napi(getter)]
+    pub fn handle(&self) -> Result<String> {
+        let handle = self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?.as_raw_handle();
+        Ok(format!("{:x}", handle as usize))
+    }
+
+    #[napi]
+    pub fn contains_only_process(&self, pid: u32) -> Result<bool> {
+        if pid == 0 { return Ok(false); }
+        let job = self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?.as_raw_handle();
+        unsafe {
+            let mut list: JOBOBJECT_BASIC_PROCESS_ID_LIST = zeroed();
+            checked(QueryInformationJobObject(job, JobObjectBasicProcessIdList, (&mut list as *mut JOBOBJECT_BASIC_PROCESS_ID_LIST).cast(), size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() as u32, null_mut()), "QueryInformationJobObject (process list)")?;
+            Ok(list.NumberOfProcessIdsInList == 1 && list.ProcessIdList[0] == pid as usize)
+        }
+    }
+
+    #[napi]
+    pub fn active_processes(&self) -> Result<u32> {
+        let job = self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?.as_raw_handle();
+        unsafe {
+            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
+            checked(QueryInformationJobObject(job, JobObjectBasicAccountingInformation, (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(), size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut()), "QueryInformationJobObject")?;
+            Ok(accounting.ActiveProcesses)
+        }
+    }
+
+    #[napi]
+    pub fn terminate(&self, exit_code: u32) -> Result<()> {
+        let job = self.job.as_ref().ok_or_else(|| Error::from_reason("Job released"))?.as_raw_handle();
+        unsafe { checked(TerminateJobObject(job, exit_code), "TerminateJobObject") }
+    }
+
+    #[napi]
+    pub fn release(&mut self) -> Result<bool> {
+        if self.job.is_none() { return Ok(true); }
+        if self.active_processes()? != 0 { return Ok(false); }
+        self.job.take();
+        Ok(true)
+    }
+}
+
+#[napi]
+pub struct UtilityJobHost {
+    host: Option<OwnedHandle>,
+}
+
+#[napi]
+impl UtilityJobHost {
+    #[napi(constructor)]
+    pub fn new(pid: u32) -> Result<Self> {
+        if pid == 0 { return Err(Error::from_reason("Invalid host PID")); }
+        unsafe {
+            let raw = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
+            if raw.is_null() { return Err(os_error("OpenProcess")); }
+            Ok(Self { host: Some(OwnedHandle::from_raw_handle(raw)) })
+        }
+    }
+
+    #[napi]
+    pub fn join(&mut self, handle: String) -> Result<()> {
+        let host = self.host.take().ok_or_else(|| Error::from_reason("Host handle already used"))?;
+        let raw = usize::from_str_radix(&handle, 16).map_err(|_| Error::from_reason("Invalid Job handle"))?;
+        if raw == 0 || raw == usize::MAX { return Err(Error::from_reason("Invalid Job handle")); }
+        unsafe {
+            let mut duplicate = null_mut();
+            checked(DuplicateHandle(host.as_raw_handle(), raw as HANDLE, GetCurrentProcess(), &mut duplicate, JOB_OBJECT_ASSIGN_PROCESS, 0, 0), "DuplicateHandle (Job)")?;
+            let job = OwnedHandle::from_raw_handle(duplicate);
+            checked(AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()), "AssignProcessToJobObject")
+        }
     }
 }
 

@@ -17,6 +17,14 @@ const spawnCalls = vi.hoisted(() => ({ count: 0 }));
 const spawnOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').spawn>) => ReturnType<typeof import('node:child_process').spawn>),
 }));
+const jobOverride = vi.hoisted(() => ({
+  fn: null as null | ((...args: Parameters<typeof import('../windows-background-process.js').spawnWindowsJobProcess>) => ReturnType<typeof import('../windows-background-process.js').spawnWindowsJobProcess>),
+}));
+vi.mock('../windows-background-process.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../windows-background-process.js')>();
+  return { ...actual, spawnWindowsJobProcess: (...args: Parameters<typeof actual.spawnWindowsJobProcess>) =>
+    jobOverride.fn ? jobOverride.fn(...args) : actual.spawnWindowsJobProcess(...args) };
+});
 const shellCheckCalls = vi.hoisted(() => ({ count: 0 }));
 const execFileOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').execFile>) => ReturnType<typeof import('node:child_process').execFile>),
@@ -40,6 +48,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 import {
   assertPreRunHookCommandSyntax,
+  configurePreRunWindowsJobAddon,
   executePreRunHook,
   findShellSyntaxError,
   formatPreRunHookFailure,
@@ -50,6 +59,8 @@ import {
 } from '../pre-run-hook';
 import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 import { installSleepAware } from '../../sleepAware.js';
+
+configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',
@@ -151,11 +162,21 @@ describe('executePreRunHook', () => {
       now: Date.now, getSystemIdleTime: () => Infinity, startSampling: () => () => {}, log,
     });
     const childEvents = new EventEmitter();
+    let empty = false;
+    const exit = (code: number | null) => {
+      empty = true;
+      childEvents.emit('exit', code, null);
+      childEvents.emit('close', code, null);
+    };
     const child = Object.assign(childEvents, {
-      kill: vi.fn(() => childEvents.emit('close', null)),
+      kill: vi.fn(() => exit(null)),
     });
     const spawnHook = vi.fn(() => child as unknown as ReturnType<typeof import('node:child_process').spawn>);
     spawnOverride.fn = spawnHook;
+    jobOverride.fn = () => ({
+      child: spawnHook(), scopeEmpty: () => empty,
+      terminate: done => { child.kill(); done(true); },
+    });
     try {
       const result = executePreRunHook({
         command: 'cindy-node-script "fixture.cjs"', timeoutMs: 180_000, stdinPayload: payload,
@@ -174,7 +195,7 @@ describe('executePreRunHook', () => {
         await vi.advanceTimersByTimeAsync(168_999);
       }
       expect(child.kill).not.toHaveBeenCalled();
-      if (finish) child.emit('close', 0);
+      if (finish) exit(0);
       else await vi.advanceTimersByTimeAsync(1);
       await expect(result).resolves.toMatchObject(finish
         ? { status: 'passed', decision: 'run' }
@@ -183,6 +204,7 @@ describe('executePreRunHook', () => {
       expect(log.mock.calls.some(([message]) => message === 'would-hold')).toBe(mode === 'shadow');
     } finally {
       spawnOverride.fn = null;
+      jobOverride.fn = null;
       stopSleepAware();
       vi.useRealTimers();
     }
@@ -362,7 +384,15 @@ describe('executePreRunHook', () => {
   it('distinguishes TOCTOU deleted cwd from a genuinely missing shell on spawn ENOENT without close dropping spawnError', async () => {
     const { mkdtempSync, rmSync } = await import('node:fs');
     const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-toctou-'));
+    const rawError = process.platform === 'win32'
+      ? 'CreateProcessW (job list): The system cannot find the path specified. (os error 3)'
+      : 'spawn /bin/sh ENOENT';
+    const failJob = (removeCwd: boolean) => () => {
+      if (removeCwd) rmSync(dir, { recursive: true, force: true });
+      throw Object.assign(new Error(rawError), { code: 'GenericFailure' });
+    };
     try {
+      jobOverride.fn = failJob(true);
       spawnOverride.fn = (() => {
         rmSync(dir, { recursive: true, force: true });
         const fakeChild = Object.assign(new EventEmitter(), {
@@ -387,10 +417,11 @@ describe('executePreRunHook', () => {
       expect(toctouResult.decision).toBe('block');
       expect(toctouResult.spawnError).toContain('working directory does not exist');
       expect(toctouResult.spawnError).toContain(dir);
-      expect(toctouResult.spawnError).not.toContain('spawn /bin/sh ENOENT');
+      expect(toctouResult.spawnError).not.toContain(rawError);
 
       const existingDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-existing-'));
       try {
+        jobOverride.fn = failJob(false);
         spawnOverride.fn = (() => {
           const fakeChild = Object.assign(new EventEmitter(), {
             stdout: new EventEmitter(),
@@ -412,12 +443,13 @@ describe('executePreRunHook', () => {
         });
         expect(missingShellResult.status).toBe('failed');
         expect(missingShellResult.decision).toBe('block');
-        expect(missingShellResult.spawnError).toBe('spawn /bin/sh ENOENT');
+        expect(missingShellResult.spawnError).toBe(rawError);
       } finally {
         rmSync(existingDir, { recursive: true, force: true });
       }
     } finally {
       spawnOverride.fn = null;
+      jobOverride.fn = null;
       rmSync(dir, { recursive: true, force: true });
     }
   });

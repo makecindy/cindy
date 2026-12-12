@@ -35,6 +35,7 @@ const result = spawnSync(
     '-O2',
     path.join(source, 'main.c'),
     '-ldl',
+    '-lm',
     '-o',
     temporary,
   ],

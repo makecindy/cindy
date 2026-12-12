@@ -41,6 +41,19 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+vi.mock('../windows-background-process.js', () => ({
+  spawnWindowsJobProcess: (options: { shellCommand: string; cwd: string; env: NodeJS.ProcessEnv }) => {
+    const child = spawnMock(options.shellCommand, { shell: true, cwd: options.cwd, windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'], env: options.env, detached: false });
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    return { child, scopeEmpty: () => exited, terminate: (settled: (confirmed: boolean) => void) => {
+      if (!exited) child.kill('SIGKILL');
+      settled(exited);
+    } };
+  },
+}));
+
 vi.mock('../pre-run-hook', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../pre-run-hook')>()),
   executePreRunHook: executePreRunHookMock,
@@ -841,6 +854,7 @@ describe('ScriptScheduleRunner', () => {
       type: 'complete',
       resultText: 'done',
     })}\n`);
+    child.emit('exit', 0, null);
     child.emit('close', 0);
     await Promise.resolve();
     await Promise.resolve();
@@ -879,6 +893,7 @@ describe('ScriptScheduleRunner', () => {
       type: 'complete',
       resultText: 'done',
     })}\n`);
+    child.emit('exit', 0, null);
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');

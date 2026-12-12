@@ -9,6 +9,7 @@ import { hasModelGroup } from '../model-groups/store.js';
 import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
+import './pre-run-hook-windows.desktop.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
 
@@ -276,6 +277,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     });
     residentSupervisor = supervisor;
     const scriptRunner = new ScriptScheduleRunner({
+      windowsProcessJobAddon: app.isPackaged
+        ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
+        : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),
       residentSupervisor: supervisor,
       broker,
       logger: deps.logger,

@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ afterAll(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  rmSync(tmp, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function detectPython(): { command: string; executable: string } | null {
@@ -126,6 +126,36 @@ async function disposeChild(child: ChildProcess): Promise<void> {
     });
   });
 }
+
+describe.skipIf(!PYTHON || process.platform !== 'win32')('Windows one-shot job lifecycle', () => {
+  it.each([
+    ['abort', 'redirected'], ['timeout', 'redirected'], ['abort', 'inherited'], ['timeout', 'inherited'],
+  ] as const)('terminates a %s descendant with %s output after return', async (mode, output) => {
+    const marker = path.join(tmp, `descendant-${mode}-${output}.pid`);
+    const script = path.join(tmp, `descendant-${mode}-${output}.py`);
+    const descendant = `import os,time; open(${JSON.stringify(marker)},'w').write(str(os.getpid())); time.sleep(30)`;
+    const stdio = output === 'redirected'
+      ? ',stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL'
+      : ',stdin=subprocess.DEVNULL,stdout=sys.stdout,stderr=sys.stderr';
+    writeFileSync(script, `import json,os,subprocess,sys,time\nsubprocess.Popen([sys.executable,'-c',${JSON.stringify(descendant)}],creationflags=subprocess.DETACHED_PROCESS${stdio})\nwhile not os.path.exists(${JSON.stringify(marker)}): time.sleep(.01)\nprint(json.dumps({'protocol':'cindy-script/1','type':'complete','resultText':'done'}),flush=True)\n`);
+    const controller = new AbortController();
+    const runner = new ScriptScheduleRunner({ broker: stubBroker(), logger: {} });
+    const config = schedule(`"${PYTHON!.executable}" "${script}"`);
+    config.scriptConfig!.timeoutMs = mode === 'timeout' ? 3000 : 30000;
+    let pid = 0;
+    try {
+      const started = Date.now();
+      await expect(runner.fire(config, { runId: `job-${mode}`, firedAt: 1, signal: controller.signal })).resolves.toMatchObject({ resultText: 'done' });
+      if (output === 'inherited') expect(Date.now() - started).toBeGreaterThanOrEqual(1_400);
+      pid = Number(readFileSync(marker, 'utf8'));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      if (mode === 'abort') controller.abort();
+      await waitFor(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 6000);
+    } finally {
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
+  }, 12000);
+});
 
 describe.skipIf(!PYTHON)('script automation Python client', () => {
   it('uses the Cindy protocol with a current host and keeps the legacy protocol with an older host', () => {

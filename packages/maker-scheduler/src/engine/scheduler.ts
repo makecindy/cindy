@@ -298,6 +298,7 @@ export interface SchedulerOptions {
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
+  releaseScheduleProcesses?: (scheduleId: string, exemptRunIds: ReadonlySet<string>) => Promise<void>;
   noteMutationCommitted?: () => void;
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
@@ -497,6 +498,7 @@ export class Scheduler extends EventEmitter {
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
   private readonly assertMutationAdmitted?: SchedulerOptions['assertMutationAdmitted'];
+  private readonly releaseScheduleProcesses?: SchedulerOptions['releaseScheduleProcesses'];
   private readonly noteMutationCommitted?: SchedulerOptions['noteMutationCommitted'];
   private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
   private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
@@ -526,6 +528,12 @@ export class Scheduler extends EventEmitter {
   private lastStorageResponseAt = 0;
   private lifecycleGeneration = 0;
   private readonly scheduleMutationTails = new Map<string, Promise<void>>();
+  private readonly pendingProcessReleases = new Map<string, ReadonlySet<string>>();
+  private readonly processReleaseAttempts = new Set<string>();
+  private readonly pendingResidentReleases = new Map<string, { schedule: Schedule }>();
+  private readonly residentReleaseFlights = new Map<string, Promise<void>>();
+  private readonly residentReleaseRetries = new Map<string, number>();
+  private readonly residentReleaseRetryAttempts = new Set<string>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
   private stopRequested = false;
@@ -621,6 +629,7 @@ export class Scheduler extends EventEmitter {
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
     this.assertMutationAdmitted = opts.assertMutationAdmitted;
+    this.releaseScheduleProcesses = opts.releaseScheduleProcesses;
     this.noteMutationCommitted = opts.noteMutationCommitted;
     this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
     this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
@@ -671,6 +680,9 @@ export class Scheduler extends EventEmitter {
   ): Promise<void> {
     if (this.passive) {
       throw new Error('Resident schedules cannot run on a passive instance');
+    }
+    if (this.pendingResidentReleases.has(schedule.id) || this.pendingProcessReleases.has(schedule.id)) {
+      throw new Error('Scheduler process release is pending');
     }
     if (!this.runner.ensureResidentExecutor) {
       throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
@@ -758,6 +770,7 @@ export class Scheduler extends EventEmitter {
 
   private canWarmResident(schedule: Schedule): boolean {
     return schedule.status === 'active' && schedule.lifecycle === 'resident' &&
+      !this.pendingResidentReleases.has(schedule.id) && !this.pendingProcessReleases.has(schedule.id) &&
       this.canManageAutomaticSchedule?.(schedule) !== false;
   }
 
@@ -770,13 +783,62 @@ export class Scheduler extends EventEmitter {
     }
   }
 
+  private async releaseProcesses(id: string, exempt?: ReadonlySet<string>): Promise<void> {
+    const previous = this.pendingProcessReleases.get(id);
+    const preserved = exempt === undefined && previous
+      ? previous
+      : new Set(previous && exempt ? [...exempt].filter(runId => previous.has(runId)) : exempt ?? []);
+    this.pendingProcessReleases.set(id, preserved);
+    await this.abortInflightAndWait(id, preserved);
+    await this.releaseScheduleProcesses?.(id, preserved);
+    if (this.pendingProcessReleases.get(id) === preserved) this.pendingProcessReleases.delete(id);
+  }
+
+  private retireProcesses(row: Schedule | undefined | null): void {
+    if (!row || row.status !== 'expired' || !this.releaseScheduleProcesses) return;
+    const id = row.id;
+    this.pendingProcessReleases.set(id, new Set());
+    this.retryProcessRelease(id);
+  }
+
+  private retryProcessRelease(id: string): void {
+    if (this.processReleaseAttempts.has(id)) return;
+    this.processReleaseAttempts.add(id);
+    let attempted: ReadonlySet<string> | undefined;
+    void this.serializeScheduleMutation(id, async () => {
+      attempted = this.pendingProcessReleases.get(id);
+      if (attempted) await this.releaseProcesses(id);
+    }).catch(error => {
+      this.logger?.warn?.('scheduler: process release failed', { scheduleId: id, error: String(error) });
+    }).finally(() => {
+      this.processReleaseAttempts.delete(id);
+      const pending = this.pendingProcessReleases.get(id);
+      if (pending && pending !== attempted) this.retryProcessRelease(id);
+    });
+  }
+
   private retireResident(row: Schedule | undefined | null, settlingRunId?: string): void {
     if (!row || row.lifecycle !== 'resident' || row.status !== 'expired') return;
     this.abortResidentEnsure(row.id);
     void this.abortInflightAndWait(row.id, settlingRunId ? new Set([settlingRunId]) : new Set()).then(() => {
       const current = this.activeSchedules.get(row.id);
       if (current && current.status !== 'expired') return;
-      void this.releaseResidentExecutorQuiet(row);
+      const pending = { schedule: row };
+      this.pendingResidentReleases.set(row.id, pending);
+      void this.serializeScheduleMutation(row.id, async () => {
+        const latest = this.activeSchedules.get(row.id);
+        if (latest && latest.status !== 'expired') {
+          if (this.pendingResidentReleases.get(row.id) === pending) this.pendingResidentReleases.delete(row.id);
+          return;
+        }
+        try {
+          await this.releaseResidentExecutor(row, true);
+          this.residentReleaseRetries.delete(row.id);
+        } catch (error) {
+          this.residentReleaseRetries.set(row.id, this.clock.now() + 30_000);
+          this.logger?.warn?.('scheduler: resident executor release failed', { scheduleId: row.id, error: String(error) });
+        }
+      });
     });
   }
 
@@ -785,20 +847,35 @@ export class Scheduler extends EventEmitter {
     const graceMs = resolveResidentConfig(schedule.residentConfig).stopGraceMs;
     const capMs = bestEffort ? graceMs : graceMs + Math.min(graceMs, 2_000) + 2_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Resident executor stop unconfirmed after ${capMs}ms`));
+        controller.abort();
+      }, capMs);
+    });
     try {
-      if (this.runner.releaseResidentExecutor) {
-        const timeoutPromise = new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error(`Resident executor stop unconfirmed after ${capMs}ms`));
-            controller.abort();
-          }, capMs);
-        });
-        await Promise.race([
-          this.runner.releaseResidentExecutor({ schedule, signal: controller.signal }),
-          timeoutPromise,
-        ]);
+      for (;;) {
+        const flight = this.residentReleaseFlights.get(schedule.id);
+        if (!flight) break;
+        await Promise.race([flight.catch(() => {}), timeoutPromise]);
+        if (!this.pendingResidentReleases.has(schedule.id)) return;
       }
-      this.residentExecutorHolders.delete(schedule.id);
+      const release = { schedule };
+      this.pendingResidentReleases.set(schedule.id, release);
+      let flight: Promise<void>;
+      try {
+        flight = Promise.resolve(this.runner.releaseResidentExecutor?.({ schedule, signal: controller.signal }));
+      } catch (error) {
+        flight = Promise.reject(error);
+      }
+      this.residentReleaseFlights.set(schedule.id, flight);
+      void flight.then(() => {
+        this.residentExecutorHolders.delete(schedule.id);
+        if (this.pendingResidentReleases.get(schedule.id) === release) this.pendingResidentReleases.delete(schedule.id);
+      }).catch(() => {}).finally(() => {
+        if (this.residentReleaseFlights.get(schedule.id) === flight) this.residentReleaseFlights.delete(schedule.id);
+      });
+      await Promise.race([flight, timeoutPromise]);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -922,7 +999,8 @@ export class Scheduler extends EventEmitter {
       }
     }
     const residentById = new Map<string, Schedule>();
-    for (const s of [...this.activeSchedules.values(), ...this.automaticDispatchSchedules.values(), ...this.residentExecutorHolders.values()]) {
+    for (const s of [...this.activeSchedules.values(), ...this.automaticDispatchSchedules.values(), ...this.residentExecutorHolders.values(),
+      ...[...this.pendingResidentReleases.values()].map(pending => pending.schedule)]) {
       if (s.lifecycle === 'resident') residentById.set(s.id, s);
     }
     const residentStopTargets = [...residentById.values()];
@@ -930,7 +1008,9 @@ export class Scheduler extends EventEmitter {
     await Promise.all(residentStopTargets.map((schedule) => this.abortInflightAndWait(schedule.id, new Set())));
     for (const [holderId, holder] of this.residentExecutorHolders) residentById.set(holderId, holder);
     for (const pendingId of this.residentEnsureControllers.keys()) this.abortResidentEnsure(pendingId);
-    await Promise.all([...residentById.values()].map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
+    const residentReleases = await Promise.allSettled(
+      [...residentById.values()].map(schedule => this.releaseResidentExecutor(schedule, true)),
+    );
     if (options?.interrupted) {
       for (const attempt of [...this.inflightAttempts.values()]) {
         if (attempt.phase === 'finalizing') continue;
@@ -995,12 +1075,35 @@ export class Scheduler extends EventEmitter {
       });
       this.emitEvent({ type: 'changed', scheduleId: run.scheduleId });
     }));
+    const unconfirmed = residentReleases.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (unconfirmed.length) throw new AggregateError(unconfirmed.map(result => result.reason), 'Resident executor release was not confirmed');
   }
 
   async tick(): Promise<void> {
     if (this.canTick?.() === false) return;
+    for (const id of this.pendingProcessReleases.keys()) this.retryProcessRelease(id);
     const tickHandle = this.tickHandle;
     const now = this.clock.now();
+    for (const [id, nextAt] of this.residentReleaseRetries) {
+      if (!this.pendingResidentReleases.has(id)) {
+        this.residentReleaseRetries.delete(id);
+        continue;
+      }
+      if (now < nextAt || this.residentReleaseRetryAttempts.has(id)) continue;
+      this.residentReleaseRetryAttempts.add(id);
+      this.residentReleaseRetries.set(id, now + 30_000);
+      void this.serializeScheduleMutation(id, async () => {
+        const pending = this.pendingResidentReleases.get(id);
+        if (!pending) return;
+        try {
+          await this.releaseResidentExecutor(pending.schedule, true);
+          this.residentReleaseRetries.delete(id);
+        } catch (error) {
+          this.residentReleaseRetries.set(id, this.clock.now() + 30_000);
+          this.logger?.warn?.('scheduler: resident executor release failed', { scheduleId: id, error: String(error) });
+        }
+      }).finally(() => this.residentReleaseRetryAttempts.delete(id));
+    }
     const preGateDeadline = Date.now() + this.preGateStorageTimeoutMs;
     if (this.lastTickAt > 0 && now - this.lastTickAt > SUSPEND_GAP_MS) {
       this.sweepBlockedUntil = now + RUN_HEARTBEAT_STALE_MS;
@@ -1123,7 +1226,8 @@ export class Scheduler extends EventEmitter {
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
-      if (this.residentTeardownFences.has(sch.id)) continue;
+      if (this.residentTeardownFences.has(sch.id) || this.pendingProcessReleases.has(sch.id) ||
+          this.pendingResidentReleases.has(sch.id)) continue;
       if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
       if (this.tickHandle !== tickHandle) return;
       if (this.residentTeardownFences.has(sch.id) || !this.activeSchedules.has(sch.id)) continue;
@@ -1335,6 +1439,7 @@ export class Scheduler extends EventEmitter {
         else {
           this.activeSchedules.delete(schedule.id);
           this.retireResident(current);
+          this.retireProcesses(current);
           if (this.consecutiveDeferrals.delete(schedule.id)) this.emitRuntimeState();
         }
       } else {
@@ -1371,6 +1476,7 @@ export class Scheduler extends EventEmitter {
           else {
             this.activeSchedules.delete(late.id);
             this.retireResident(late);
+            this.retireProcesses(late);
             if (this.consecutiveDeferrals.delete(late.id)) this.emitRuntimeState();
           }
           this.emitScheduleChanged(late.id, late);
@@ -1387,6 +1493,7 @@ export class Scheduler extends EventEmitter {
             else {
               this.activeSchedules.delete(current.id);
               this.retireResident(current);
+              this.retireProcesses(current);
               if (this.consecutiveDeferrals.delete(current.id)) this.emitRuntimeState();
             }
           },
@@ -1833,6 +1940,7 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         consecutiveDeferrals: deferral.count,
       });
+      this.retireProcesses(updated);
       this.emitScheduleChanged(schedule.id, updated?.status === 'expired' ? updated : undefined);
       return;
     }
@@ -2221,6 +2329,7 @@ export class Scheduler extends EventEmitter {
     else {
       this.activeSchedules.delete(schedule.id);
       this.retireResident(updated, runId);
+      this.retireProcesses(updated);
     }
     return updated;
   }
@@ -2231,6 +2340,11 @@ export class Scheduler extends EventEmitter {
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
     const manualAdmissionBypass = !automaticRunNow && !options?.deferToCaller;
+    if (this.pendingProcessReleases.has(id) ||
+        (this.pendingResidentReleases.has(id) && !this.residentTeardownFences.has(id))) {
+      if (automaticRunNow) return { runId, deferred: true };
+      throw new Error(`Scheduler process release is pending (scheduleId=${id})`);
+    }
     if (this.stopRequested) {
       if (automaticRunNow) return { runId, deferred: true };
       throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
@@ -2283,6 +2397,10 @@ export class Scheduler extends EventEmitter {
       if (!run) {
         this.manualContinuations.delete(sessionId);
         return null;
+      }
+      if (this.pendingProcessReleases.has(run.scheduleId) || this.pendingResidentReleases.has(run.scheduleId)) {
+        await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'scheduler process release is pending' });
+        throw new Error('Scheduler process release is pending');
       }
       if (!this.started) {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
@@ -2376,7 +2494,8 @@ export class Scheduler extends EventEmitter {
         throw error;
       }
     }
-    if (!recovery && this.residentTeardownFences.has(schedule.id)) {
+    if (!recovery && (this.residentTeardownFences.has(schedule.id) || this.pendingProcessReleases.has(schedule.id) ||
+        this.pendingResidentReleases.has(schedule.id))) {
       try {
         await this.storage.updateRun(runId, {
           status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
@@ -2610,6 +2729,7 @@ export class Scheduler extends EventEmitter {
         ...(deferReason ? { deferReason } : {}),
         ...(deferral ? { consecutiveDeferrals: deferral.count } : {}),
       });
+      this.retireProcesses(updated);
       this.emitScheduleChanged(schedule.id, updated?.status !== schedule.status ? updated : undefined);
       return { runId, deferred: true };
     }
@@ -2914,6 +3034,8 @@ export class Scheduler extends EventEmitter {
     ) {
       patch = { ...patch, workspaceKind: 'project' };
     }
+    while (this.pendingProcessReleases.has(id)) await this.releaseProcesses(id);
+    const pendingResident = this.pendingResidentReleases.get(id);
     const now = this.clock.now();
     const updates = { ...patch, updatedAt: now } as Partial<Schedule>;
     if (patch.prTrigger) updates.prTrigger = normalizePrTrigger(patch.prTrigger);
@@ -3121,17 +3243,34 @@ export class Scheduler extends EventEmitter {
           resolveResidentConfig(nextSchedule.residentConfig),
           resolveResidentConfig(existing.residentConfig),
         ));
-    if (residentImpacted) {
+    const executionKeys = [
+      'executionMode', 'scriptConfig', 'preRunHook', 'preRunPlugin', 'workingDir', 'workspaceKind',
+      'targetSessionId', 'useWorktree', 'lifecycle', 'residentConfig', 'agentKind', 'modelAgentKind',
+      'modelAgentDeviceId', 'model', 'providerId', 'agentDeviceId', 'modelGroup', 'effort', 'fastMode',
+    ] as const;
+    const processImpacted = Boolean(this.releaseScheduleProcesses) && ((existing.status !== 'expired' &&
+      (nextSchedule.status === 'expired' || hasExpired(nextSchedule, now))) ||
+      executionKeys.some(key => JSON.stringify(existing[key]) !== JSON.stringify(nextSchedule[key])));
+    const teardown = residentImpacted || processImpacted || Boolean(pendingResident);
+    if (teardown) {
       this.activeSchedules.delete(id);
       this.enterResidentTeardownFence(id);
     }
     let updated: Schedule | null | undefined;
     try {
-      if (residentImpacted && !internal?.residentReleased) {
+      if (processImpacted) {
+        try {
+          await this.releaseProcesses(id);
+        } catch (err) {
+          this.rollbackResidentTeardown(existing, now, false);
+          throw err;
+        }
+      }
+      if (pendingResident || (residentImpacted && !internal?.residentReleased)) {
         try {
           this.abortResidentEnsure(id);
           await this.abortInflightAndWait(id, new Set());
-          await this.releaseResidentExecutor(existing);
+          await this.releaseResidentExecutor(pendingResident?.schedule ?? existing);
         } catch (err) {
           this.rollbackResidentTeardown(existing, now, false);
           throw err;
@@ -3166,7 +3305,7 @@ export class Scheduler extends EventEmitter {
         this.retireResident(updated);
       }
     } finally {
-      if (residentImpacted) this.exitResidentTeardownFence(id);
+      if (teardown) this.exitResidentTeardownFence(id);
     }
     if (updated.lifecycle === 'resident') this.runner.refreshResidentSchedule?.(updated);
     if (
@@ -3237,7 +3376,9 @@ export class Scheduler extends EventEmitter {
     try {
       const updated = await this.persistPaused(id);
       this.noteMutationCommitted?.();
-      await this.abortInflightAndWait(id, collectExemptRunIds(opts));
+      if (fenced) this.pendingResidentReleases.set(id, { schedule });
+      const exempt = collectExemptRunIds(opts);
+      await this.releaseProcesses(id, exempt);
       if (fenced) await this.releaseResidentExecutor(schedule);
       return updated;
     } finally {
@@ -3263,6 +3404,9 @@ export class Scheduler extends EventEmitter {
   }
 
   private async resumeUnlocked(id: string, expected?: ScheduleMutationGuard): Promise<Schedule> {
+    while (this.pendingProcessReleases.has(id)) await this.releaseProcesses(id);
+    const pendingResident = this.pendingResidentReleases.get(id);
+    if (pendingResident) await this.releaseResidentExecutor(pendingResident.schedule);
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
@@ -3335,8 +3479,9 @@ export class Scheduler extends EventEmitter {
     }
     try {
       await this.persistPaused(id);
+      if (fenced) this.pendingResidentReleases.set(id, { schedule });
       const exempt = collectExemptRunIds(opts);
-      await this.abortInflightAndWait(id, exempt);
+      await this.releaseProcesses(id, exempt);
       const inflight = this.inflightByschedule.get(id);
       let matchedRunId: string | undefined;
       if (inflight && exempt.size > 0) {
@@ -4053,7 +4198,8 @@ export class Scheduler extends EventEmitter {
 
   private async waitForRunSettlement(pendingCount: () => number): Promise<number> {
     const deadline = this.clock.now() + 5000;
-    while (pendingCount() > 0 && this.clock.now() < deadline) {
+    const wallDeadline = Date.now() + 5000;
+    while (pendingCount() > 0 && this.clock.now() < deadline && Date.now() < wallDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return pendingCount();
@@ -4863,7 +5009,10 @@ export class Scheduler extends EventEmitter {
       status: 'expired',
       nextFireAt: undefined,
     }, row);
-    if (updated?.status === 'expired') this.activeSchedules.delete(scheduleId);
+    if (updated?.status === 'expired') {
+      this.activeSchedules.delete(scheduleId);
+      this.retireProcesses(updated);
+    }
     this.logger?.info?.('scheduler: expired one-shot schedule after stalled run', {
       schedulerInstanceId: this.schedulerInstanceId,
       processId: this.processId,
