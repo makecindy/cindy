@@ -77,7 +77,7 @@ export function readGrantedSettings(root: string, grant: RecoveryGrant): RemoteD
   }
 }
 
-function run(file: string, args: string[], input = ''): Promise<string> {
+function run(file: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, timeout: 8000 });
     let result = '';
@@ -90,7 +90,7 @@ function run(file: string, args: string[], input = ''): Promise<string> {
     child.once('error', fail);
     child.stdin.on('error', fail);
     child.once('close', code => code === 0 ? resolve(result.trim()) : fail());
-    child.stdin.end(input);
+    if (input !== undefined) child.stdin.end(input);
   });
 }
 
@@ -118,7 +118,7 @@ async function systemKey(root: string, create: boolean): Promise<Buffer> {
   } else {
     const args = ['application', 'cindy-remote-desktop', 'profile', id];
     const tool = '/usr/bin/secret-tool';
-    raw = await run(tool, ['lookup', ...args]).catch(() => '');
+    raw = await run(tool, ['lookup', ...args], '').catch(() => '');
     if (!raw && create) {
       raw = randomBytes(32).toString('base64');
       await run(tool, ['store', '--label=Cindy Remote Desktop', ...args], raw);
