@@ -12,14 +12,15 @@ const ThreadWindowContent = memo(function ThreadWindowContent({ index, renderIte
   return renderItem(index);
 });
 
-export function ThreadMessageWindow({ items, renderItem, scrollRef, following, sharing, focus, onLocated }: {
+export function ThreadMessageWindow({ items, renderItem, scrollRef, following, sharing, viewportVisible = true, focus, onLocated }: {
   items: readonly ThreadWindowItem[];
   renderItem: (index: number) => ReactNode;
   scrollRef: RefObject<HTMLDivElement | null>;
   following: MutableRefObject<boolean>;
   sharing: boolean;
+  viewportVisible?: boolean;
   focus?: { messageId: string; nonce: number; personalMention?: boolean } | null;
-  onLocated: (messageId: string, target: HTMLElement) => void;
+  onLocated: (messageId: string, target: HTMLElement) => boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [selecting, setSelecting] = useState(false);
@@ -63,16 +64,15 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
   const located = useRef<number | null>(null);
   const focusIndex = focus ? items.findIndex(item => item.messageId === focus.messageId) : -1;
   useLayoutEffect(() => {
-    if (!focus || focusIndex < 0 || located.current === focus.nonce) return;
+    if (!viewportVisible || !focus || focusIndex < 0 || located.current === focus.nonce) return;
     following.current = false;
     const target = findThreadMessageElement(containerRef.current, focus.messageId);
     if (target) {
-      located.current = focus.nonce;
-      onLocated(focus.messageId, target);
+      if (onLocated(focus.messageId, target)) located.current = focus.nonce;
     } else if (virtualized && !focus.personalMention) {
       virtualizer.scrollToIndex(focusIndex, { align: 'center' });
     }
-  }, [focus, focusIndex, following, onLocated, virtualized, virtualizer, visible, scrollMargin]);
+  }, [viewportVisible, focus, focusIndex, following, onLocated, virtualized, virtualizer, visible, scrollMargin]);
 
   const last = visible[visible.length - 1];
   const full = !virtualized || sharing || selecting;

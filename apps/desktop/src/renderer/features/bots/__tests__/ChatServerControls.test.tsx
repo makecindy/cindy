@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from "@/cindy-brain/PluginUiContributions";
-import { StrictMode, useRef, useState, type ReactNode } from 'react';
+import { StrictMode, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, createEvent, fireEvent, render as renderUI, screen, waitFor, within } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -599,6 +599,48 @@ describe('chat interaction controls', () => {
     fireEvent.pointerDown(main);
     expect(main.dataset.reading).toBe('true');
     expect(aside.dataset.reading).toBe('false');
+  });
+
+  it.each(['focus', 'pointer', 'wheel'] as const)('replays a child layout reading claim for both panes until later %s', interaction => {
+    function Original({ locate }: { locate: boolean }) {
+      const ref = useRef<HTMLButtonElement>(null);
+      useLayoutEffect(() => {
+        if (locate && ref.current) claimGroupMentionPaneReading(ref.current);
+      }, [locate]);
+      return <button ref={ref} type="button">cached original</button>;
+    }
+    function Aside({ panelKey, locate }: { panelKey: string; locate: boolean }) {
+      const ref = useRef<HTMLElement>(null);
+      const reading = useGroupMentionPaneFocus(ref, 'aside', panelKey);
+      return <aside ref={ref} data-testid="aside" data-reading={reading}><Original locate={locate} /></aside>;
+    }
+    function Chat({ panelKey, locate = false }: { panelKey: string | null; locate?: boolean }) {
+      const ref = useRef<HTMLElement>(null);
+      const reading = useGroupMentionPaneFocus(ref, 'main', panelKey);
+      return <>
+        <main ref={ref} data-testid="main" data-reading={reading}>
+          <textarea aria-label="draft" defaultValue="Keep drafting" /><button type="button">main original</button>
+        </main>
+        {panelKey && <Aside panelKey={panelKey} locate={locate} />}
+      </>;
+    }
+    const view = renderUI(<Chat panelKey={null} />);
+    const draft = screen.getByLabelText<HTMLTextAreaElement>('draft');
+    act(() => draft.focus());
+    view.rerender(<Chat panelKey="cached-topic" locate />);
+    expect(screen.getByTestId('main').dataset.reading).toBe('false');
+    expect(screen.getByTestId('aside').dataset.reading).toBe('true');
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe('Keep drafting');
+    const original = screen.getByText('main original');
+    if (interaction === 'focus') act(() => original.focus());
+    else if (interaction === 'pointer') fireEvent.pointerDown(original);
+    else fireEvent.wheel(original);
+    expect(screen.getByTestId('main').dataset.reading).toBe('true');
+    expect(screen.getByTestId('aside').dataset.reading).toBe('false');
+    view.rerender(<Chat panelKey="different-topic" />);
+    expect(screen.getByTestId('main').dataset.reading).toBe('true');
+    expect(screen.getByTestId('aside').dataset.reading).toBe('false');
   });
 
   it('keeps the original single followed-thread shortcut', () => {

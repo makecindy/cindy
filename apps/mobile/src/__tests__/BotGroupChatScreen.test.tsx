@@ -14,6 +14,7 @@ import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
+import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
 
 const testThemeContext = createContext('light');
 
@@ -5947,6 +5948,86 @@ it('prioritizes inline @mention and http(s) link long-press over the whole-messa
   expect(byId('botGroup.thread.context.bot-with-links.action.copy')).not.toBeNull();
 });
 
+it.each([
+  ['android', 'dismiss'],
+  ['android', 'cancel'],
+  ['android', 'copy'],
+  ['ios', 'cancel'],
+] as const)('pauses running and new personal mention dwell during native %s link actions (%s)', async (platform, outcome) => {
+  vi.useFakeTimers();
+  h.platform.OS = platform;
+  h.chat.server = true; h.chat.verified = true;
+  const room = `native-link-mention-${platform}-${outcome}`;
+  const first = message('first-link-mention', 1, {
+    authorKind: 'bot', authorName: 'Nana', authorBotId: 'nana', isSelf: false,
+    content: '@我 [查看详情](https://example.com/mention)',
+  });
+  const second = message('later-link-mention', 2, { authorKind: 'user', authorName: 'Nana', authorBotId: 'nana', isSelf: false, content: '@我 新提醒' });
+  const mention = (item: typeof first) => ({ messageId: item.id, sequence: String(item.sequence), authorName: 'Nana', text: item.content });
+  let unread = [mention(first)];
+  const readIds: string[] = [];
+  h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+    if (input?.readIds) {
+      readIds.push(...input.readIds);
+      unread = unread.filter(item => !input.readIds!.includes(item.messageId));
+    }
+    return { result: { mentions: unread, hasMore: false } };
+  });
+  const data = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [first], hasMoreBefore: false, openPlan: null, plans: [] });
+  const layout = (id: string, y: number) => {
+    (byId('botGroup.row.' + id) as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+    (byId('botGroup.original.' + id) as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+  };
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await render(data, 'ready', undefined, 'mac', room);
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    layout(first.id, 150);
+    h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
+    h.scroll.onTouchStart();
+  });
+  await advance(500);
+  expect(readIds).toEqual([]);
+
+  const link = [...byId('botGroup.row.' + first.id)!.querySelectorAll('span')].find(span => span.textContent === '查看详情')!;
+  await act(async () => link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+  const dismiss = () => {
+    if (platform === 'ios') {
+      h.actionSheet.mock.lastCall![1](2);
+    } else if (outcome === 'dismiss') {
+      h.alert.mock.lastCall![3].onDismiss();
+    } else {
+      h.alert.mock.lastCall![2][outcome === 'copy' ? 1 : 2].onPress();
+    }
+  };
+  try {
+    expect(hasActiveNativeModal()).toBe(true);
+    unread = [mention(second), ...unread];
+    await render({ ...data, messages: [first, second], updatedAt: data.updatedAt + 1 }, 'ready', undefined, 'mac', room);
+    await act(async () => layout(second.id, 250));
+    expect(byId('botGroup.mentionHint')?.textContent).toContain('· 2');
+    await advance(1500);
+    expect(readIds).toEqual([]);
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+  } finally {
+    await act(async () => dismiss());
+  }
+  expect(hasActiveNativeModal()).toBe(false);
+  await advance(800);
+  expect(readIds).toEqual([]);
+  await act(async () => h.scroll.onTouchStart());
+  await advance(799);
+  expect(readIds).toEqual([]);
+  await advance(1);
+  expect(readIds.slice().sort()).toEqual([first.id, second.id].sort());
+  expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+});
+
+it('releases native action presentation if opening the menu throws', () => {
+  expect(() => presentNativeActionMenu(() => { throw new Error('presentation failed'); })).toThrow('presentation failed');
+  expect(hasActiveNativeModal()).toBe(false);
+});
+
 it('keeps time group dividers outside ShareMessageCheckbox so share checkboxes align with message avatars', async () => {
   h.chat.server = true;
   await render(group({
@@ -6179,9 +6260,9 @@ it.each([
 ] as const)('resolves real %s i18n labels in the link long-press action sheet for hosted and hostless URLs', async (lng, openHost, openFallback, copyLink, cancel) => {
   h.chat.server = true;
   h.platform.OS = 'ios';
-  const calledKeys: string[] = [];
+  const translated: Array<{ key: string; options?: Record<string, unknown> }> = [];
   h.translate = (key, options) => {
-    calledKeys.push(key);
+    translated.push({ key, options });
     return i18n.t(key, { ...options, lng });
   };
   await render(group({
@@ -6202,7 +6283,7 @@ it.each([
   expect(hostedSpan).toBeDefined();
   expect(hostlessSpan).toBeDefined();
 
-  calledKeys.length = 0;
+  translated.length = 0;
   await act(async () => {
     hostedSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   });
@@ -6212,6 +6293,7 @@ it.each([
     options: [openHost, copyLink, cancel],
     cancelButtonIndex: 2,
   });
+  await act(async () => h.actionSheet.mock.calls[0]?.[1](2));
 
   await act(async () => {
     hostlessSpan.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -6222,9 +6304,10 @@ it.each([
     options: [openFallback, copyLink, cancel],
     cancelButtonIndex: 2,
   });
+  await act(async () => h.actionSheet.mock.calls[1]?.[1](2));
 
-  for (const key of calledKeys) {
-    expect(i18n.exists(key, { lng }), `${lng} missing key ${key}`).toBe(true);
+  for (const { key, options } of translated) {
+    expect(i18n.exists(key, { ...options, lng }), `${lng} missing key ${key}`).toBe(true);
   }
 });
 

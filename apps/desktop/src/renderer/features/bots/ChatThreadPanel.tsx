@@ -631,10 +631,11 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
     mentionPositionLocked.current = Boolean(personalMention);
     if (personalMention) {
-      if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return; }
+      if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return false; }
       claimGroupMentionPaneReading(target);
     } else flashThreadTarget(target);
     setMentionReading(true);
+    return true;
   }, [focus?.personalMention, mentionHistory, rootId]);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
@@ -914,7 +915,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                     messageId: entry.value.id,
                     keepMounted: editingMessageId === entry.value.id,
                   }),
-            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={locatedFocus} onLocated={onLocated}
+            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} viewportVisible={visible} focus={locatedFocus} onLocated={onLocated}
               renderItem={itemIndex => {
                 if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
                   {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)}

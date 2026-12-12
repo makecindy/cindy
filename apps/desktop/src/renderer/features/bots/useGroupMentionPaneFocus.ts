@@ -1,8 +1,15 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
 
 const PANE_READING_EVENT = 'cindy:group-mention-pane-reading';
+const pendingLayoutClaims = new WeakMap<Document, { target: HTMLElement; focused: Element | null }>();
 
 export function claimGroupMentionPaneReading(target: HTMLElement) {
+  const doc = target.ownerDocument;
+  const claim = { target, focused: doc.activeElement };
+  pendingLayoutClaims.set(doc, claim);
+  queueMicrotask(() => {
+    if (pendingLayoutClaims.get(doc) === claim) pendingLayoutClaims.delete(doc);
+  });
   target.dispatchEvent(new Event(PANE_READING_EVENT, { bubbles: true }));
 }
 
@@ -10,19 +17,25 @@ export function useGroupMentionPaneFocus(anchor: RefObject<HTMLElement | null>, 
   const [active, setActive] = useState(pane === 'aside');
   useLayoutEffect(() => {
     if (!panelKey) return;
+    const doc = anchor.current?.ownerDocument ?? document;
     const contains = (target: EventTarget | null) => target instanceof Node && !!anchor.current?.closest(pane)?.contains(target);
-    const focused = document.activeElement;
-    setActive(focused && focused !== document.body ? contains(focused) : pane === 'aside');
-    const track = (event: Event) => setActive(contains(event.target));
-    document.addEventListener('focusin', track, true);
-    document.addEventListener('pointerdown', track, true);
-    document.addEventListener('wheel', track, { capture: true, passive: true });
-    document.addEventListener(PANE_READING_EVENT, track, true);
+    const focused = doc.activeElement;
+    const claim = pendingLayoutClaims.get(doc);
+    const target = claim?.target.isConnected && claim.focused === focused ? claim.target : focused;
+    setActive(target && target !== doc.body ? contains(target) : pane === 'aside');
+    const track = (event: Event) => {
+      if (event.type !== PANE_READING_EVENT) pendingLayoutClaims.delete(doc);
+      setActive(contains(event.target));
+    };
+    doc.addEventListener('focusin', track, true);
+    doc.addEventListener('pointerdown', track, true);
+    doc.addEventListener('wheel', track, { capture: true, passive: true });
+    doc.addEventListener(PANE_READING_EVENT, track, true);
     return () => {
-      document.removeEventListener('focusin', track, true);
-      document.removeEventListener('pointerdown', track, true);
-      document.removeEventListener('wheel', track, true);
-      document.removeEventListener(PANE_READING_EVENT, track, true);
+      doc.removeEventListener('focusin', track, true);
+      doc.removeEventListener('pointerdown', track, true);
+      doc.removeEventListener('wheel', track, true);
+      doc.removeEventListener(PANE_READING_EVENT, track, true);
     };
   }, [anchor, pane, panelKey]);
   return !panelKey || active;
