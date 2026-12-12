@@ -10,6 +10,8 @@ const state = vi.hoisted(() => ({
   listDir: vi.fn(),
   scroll: vi.fn(),
   pager: null as any,
+  screenOptions: null as Record<string, unknown> | null,
+  sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' },
 }));
 vi.mock('react-native', async () => {
@@ -33,23 +35,37 @@ vi.mock('react-native-safe-area-context', async () => ({
 }));
 vi.mock('expo-router', () => {
   const router = {};
-  return { useLocalSearchParams: () => state.params, useRouter: () => router, useIsFocused: () => true, useFocusEffect: () => {} };
+  return {
+    Stack: {
+      Screen: ({ options }: { options?: Record<string, unknown> }) => {
+        state.screenOptions = options ?? null;
+        return null;
+      },
+    },
+    useLocalSearchParams: () => state.params,
+    useRouter: () => router,
+    useIsFocused: () => true,
+    useFocusEffect: () => {},
+  };
 });
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ SystemNavigationBack: () => null, useSystemNavigationBack: () => false }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }) }));
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, bottomRight: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
 vi.mock('@/auth/AuthContext', () => { const auth = {}; return { useAuth: () => auth }; });
 vi.mock('@/device-link/DeviceLinkContext', () => { const link = { openLink: async () => {} }; return { useDeviceLink: () => link }; });
 vi.mock('@/device-link/unresponsiveDevicesStore', () => { const devices = new Set(); return { useUnresponsiveDevices: () => devices }; });
 vi.mock('@/device-link/remoteRetry', () => ({ withTransientRemoteRetry: (read: () => unknown) => read() }));
 vi.mock('@/device-link/useMobileMakerTransport', () => {
-  const maker = { fileBrowser: { get cacheScope() { return state.scope; }, listDir: state.listDir } };
+  const maker = {
+    getSession: () => new Promise(() => {}),
+    fileBrowser: { get cacheScope() { return state.scope; }, listDir: state.listDir },
+  };
   return { useMobileMakerTransport: () => maker };
 });
-vi.mock('@/session/remoteSessionStore', () => {
-  const sessions = [{ id: 'task', workingDir: '/repo' }];
-  return { useRemoteSessions: () => sessions, remoteSessionStore: {} };
-});
+vi.mock('@/session/remoteSessionStore', () => ({
+  useRemoteSessions: () => state.sessions,
+  remoteSessionStore: {},
+}));
 vi.mock('@/session/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -89,10 +105,15 @@ let root: Root;
 let host: HTMLDivElement;
 let resolveListing: (value: unknown) => void;
 let rejectListing: (error: Error) => void;
+const defaultSessions = [{ id: 'task', workingDir: '/repo' }];
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0; });
   state.scope += 'next';
+  state.params = { sessionId: 'task', deviceId: 'device', relPath: 'README.md' };
+  state.sessions = defaultSessions;
+  state.pager = null;
+  state.screenOptions = null;
   state.scroll.mockClear();
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
   host = document.createElement('div');
@@ -203,6 +224,34 @@ describe('cached file preview presentation', () => {
     expect(state.pager.data[state.pager.initialScrollIndex].relPath).toBe('s.txt');
     expect(state.pager.keyExtractor(state.pager.data[2])).toBe(selectedKey);
     expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: false, offset: 2 * 390 });
+  });
+
+  it('disables iOS full-screen back swipe for HTML and interactive previews while keeping default for ordinary text', async () => {
+    const mixed = [
+      { name: 'README.md', relPath: 'README.md', type: 'file' as const, size: 100, mtimeMs: 1 },
+      { name: 'arcade.html', relPath: 'arcade.html', type: 'file' as const, size: 200, mtimeMs: 1 },
+      { name: 'scene.glb', relPath: 'scene.glb', type: 'file' as const, size: 300, mtimeMs: 1 },
+      { name: 'flow.drawio', relPath: 'flow.drawio', type: 'file' as const, size: 400, mtimeMs: 1 },
+      { name: 'doc.pdf', relPath: 'doc.pdf', type: 'file' as const, size: 500, mtimeMs: 1 },
+    ];
+    storeCachedListing(state.scope, '/repo', '', mixed);
+    await act(async () => { root.render(<Screen />); });
+    const indexOf = (relPath: string) => state.pager.data.findIndex((item: { relPath: string }) => item.relPath === relPath);
+    expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: undefined });
+    for (const relPath of ['arcade.html', 'scene.glb', 'flow.drawio', 'doc.pdf']) {
+      act(() => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 * indexOf(relPath) } } }));
+      expect(state.screenOptions, relPath).toEqual({ fullScreenGestureEnabled: false });
+    }
+    act(() => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 * indexOf('README.md') } } }));
+    expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: undefined });
+  });
+
+  it.each(['arcade.html', 'doc.pdf'])('disables iOS full-screen back swipe immediately while %s preview is still pending', async (relPath) => {
+    state.sessions = [];
+    state.params = { sessionId: 'task', deviceId: 'device', relPath };
+    await open(false);
+    expect(state.pager).toBeNull();
+    expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: false });
   });
 });
 
