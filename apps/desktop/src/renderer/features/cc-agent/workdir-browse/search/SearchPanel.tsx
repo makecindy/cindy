@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { SearchInput } from '@/components/ui/search-input';
 import { Tip } from '@/components/ui/tooltip';
 import { SearchResults } from './SearchResults';
+import { isProjectSearchEscape } from './projectSearchEscape';
 import type { FileResult, SearchStatus } from './hooks/useProjectSearch';
 
 export interface SearchPanelProps {
@@ -49,8 +50,9 @@ export function SearchPanel({
           value={query}
           onChange={onQueryChange}
           onKeyDown={(event) => {
-            if (event.key === 'Escape' && query) {
+            if (query && isProjectSearchEscape(event.nativeEvent)) {
               event.preventDefault();
+              event.stopPropagation();
               onQueryChange('');
             }
           }}
