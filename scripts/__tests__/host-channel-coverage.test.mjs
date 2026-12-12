@@ -1579,3 +1579,45 @@ test('the Pack C format repair preserves frozen inputs and precedes the first re
   assert.deepEqual(check(fixed, changed, reduced).channels, [...reduced]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, shard))).retiredDebt, true);
 });
+
+test('alignment repair moves only the four published contract rows and keeps every debt', t => {
+  const { root, write, commit } = shardRepository(t);
+  const frozen = name => fs.readFileSync(new URL('../../' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const document = frozen(DOC_REL_PATH), seed = frozen(DEBT_BASELINE_REL_PATH);
+  const channels = ['apply', 'pending', 'plan', 'undo'].map(name => 'model-groups:alignment-' + name);
+  const moved = channels.map(channel => '| `' + channel + '` | invoke | contract | — | 0 | `model-groups/ipc.ts` |');
+  const damaged = document.replace(/^\| `model-groups:apply-switch-offer`/m, moved.join('\n') + '\n$&');
+  write(DOC_REL_PATH, damaged);
+  write(formatPath, frozen(formatPath));
+  write(DEBT_BASELINE_REL_PATH, seed);
+  const base = commit('four rows written to frozen table');
+  const rows = new Map([...damaged.matchAll(/^(\| `([^`]+)` \| (invoke|event) \| .*\|)$/gm)]
+    .map(([, line, channel, kind]) => [kind + ':' + channel, line]));
+  const debt = new Set(JSON.parse(seed).channels);
+  const run = (current = rows, debts = debt, checkOnly = false, ref = base) =>
+    reconcileShards(root, current, debts, { base: ref, checkOnly });
+  assert.throws(() => run(), /Frozen channel inventory/);
+  write(DOC_REL_PATH, document);
+  assert.throws(() => run(rows, debt, true), /missing channel shard/);
+  const key = 'invoke:' + channels[0];
+  const incomplete = new Map(rows);
+  incomplete.delete(key);
+  for (const changed of [incomplete, new Map(rows).set(key, moved[1]), new Map(rows).set('invoke:extra', moved[0])]) {
+    assert.throws(() => run(changed), /Alignment relocation/);
+  }
+  assert.throws(() => run(rows, new Set([...debt, 'invoke:extra'])), /New or revived/);
+  assert.throws(() => run(rows, new Set([...debt].slice(1))), /Alignment relocation/);
+  write(DOC_REL_PATH, document + '\n');
+  assert.throws(() => run(), /Frozen channel inventory/);
+  write(DOC_REL_PATH, document);
+  assert.deepEqual(run().channels, [...debt]);
+  assert.deepEqual(run(rows, debt, true).channels, [...debt]);
+  for (const [i, channel] of channels.entries()) {
+    const shard = JSON.parse(fs.readFileSync(path.join(root, shardPath('invoke', channel)), 'utf8'));
+    assert.deepEqual(shard, { kind: 'invoke', channel, row: moved[i], retiredDebt: false });
+  }
+  const repaired = commit('relocate contract rows');
+  assert.deepEqual(run(rows, debt, true, repaired).channels, [...debt]);
+  write(DOC_REL_PATH, damaged);
+  assert.throws(() => run(rows, debt, true, repaired), /Frozen channel inventory/);
+});
