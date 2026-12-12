@@ -5,6 +5,7 @@ import {
   isImDefaultEffort,
   isImDefaultPermissionMode,
   isImDefaultPluginEngineEffort,
+  isImReplyFormat,
   type ImDefaultBuiltinAgentKind,
   type ImDefaultAgentSettings,
   type ImDefaultPluginEngineSettings,
@@ -36,6 +37,13 @@ export function parseImDefaultSettingsPatch(raw: unknown): ImDefaultSettingsPatc
       throwIpcError('INVALID_PARAMS', 'im default groupPermissionMode invalid');
     }
     patch.groupPermissionMode = input.groupPermissionMode;
+  }
+  // 飞书回答形态(card / text)。漏解析 = 开关切了没反应, 与上面两条同理。
+  if ('replyFormat' in input) {
+    if (!isImReplyFormat(input.replyFormat)) {
+      throwIpcError('INVALID_PARAMS', 'im default replyFormat invalid');
+    }
+    patch.replyFormat = input.replyFormat;
   }
   if ('modelGroup' in input) {
     if (input.modelGroup === null) {
