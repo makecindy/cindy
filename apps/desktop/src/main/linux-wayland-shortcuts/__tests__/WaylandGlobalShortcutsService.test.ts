@@ -118,7 +118,7 @@ describe('WaylandGlobalShortcutsService', () => {
     ).toBe('CTRL+ALT+space');
   });
 
-  it('resolves Linux portal app_id consistently with deb, user install, and unpackaged builds', () => {
+  it('resolves Linux portal app_id consistently with deb and unpackaged builds', () => {
     const debResolve = (links: Record<string, string>) => (target: string) => {
       if (target in links) return links[target]!;
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -155,7 +155,11 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'global' })).toBe('cindy');
     expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'cn' })).toBe('cindy');
     expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'dev' })).toBe('cindydev');
+  });
 
+  // 用户安装识别依赖 Linux 的相对符号链接、readlink 结果和文件 uid；Windows 上 Node 会把
+  // 链接目标写成反斜杠且没有 uid 语义，与 linuxInstallation.test.ts 的真实文件系统用例同样不在 win32 跑。
+  it.skipIf(process.platform === 'win32')('resolves the per-prefix portal app_id for a real Linux user install', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-portal-appid-'));
     try {
       const prefix = path.join(tmpHome, '.local', 'opt', 'cindy');
