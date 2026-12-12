@@ -603,9 +603,15 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         }
       } finally {
         if (!readerDone) {
-          void reader.cancel().catch(() => undefined);
+          try {
+            void reader.cancel().catch(() => undefined);
+          } catch {
+          }
         }
-        reader.releaseLock();
+        try {
+          reader.releaseLock();
+        } catch {
+        }
         diagnostics?.finish({ status: upstream.status, reason: 'stream-finished' });
         res.end();
       }

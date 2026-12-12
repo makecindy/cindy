@@ -877,13 +877,29 @@ describe('properties from fix history', () => {
       end(chunk?: string): this { if (chunk) this.chunks.push(String(chunk)); this.ended = true; return this; }
     }
 
-    const scenarios: Array<{ fetchImpl: typeof fetch; expectedStatus: number }> = [
+    const okBody = sse(OK_SSE);
+    const failingBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'response.created', response: { id: 'r_err', model: 'gpt-5.5' } })}\n\n`));
+        controller.error(new Error('mid-stream reset'));
+      },
+    });
+    const scenarios: Array<{ fetchImpl: typeof fetch; expectedStatus: number; body?: ReadableStream<Uint8Array> }> = [
       {
-        fetchImpl: vi.fn(async () => new Response(sse(OK_SSE), {
+        fetchImpl: vi.fn(async () => new Response(okBody, {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
         })) as typeof fetch,
         expectedStatus: 200,
+        body: okBody,
+      },
+      {
+        fetchImpl: vi.fn(async () => new Response(failingBody, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })) as typeof fetch,
+        expectedStatus: 200,
+        body: failingBody,
       },
       {
         fetchImpl: vi.fn(async () => new Response('rate limited', { status: 429 })) as typeof fetch,
@@ -908,6 +924,9 @@ describe('properties from fix history', () => {
       });
       expect(res.status).toBe(scenario.expectedStatus);
       expect(res.listenerCount('close')).toBe(0);
+      if (scenario.body) {
+        expect(scenario.body.locked).toBe(false);
+      }
     }
   });
 

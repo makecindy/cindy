@@ -165,4 +165,133 @@ describe('createAnthropicImageCodec caching', () => {
     await codec.normalize({ data: imgA, ...baseOpts, allowedMediaTypes: ['image/jpeg'] });
     expect(sharpSpy).toHaveBeenCalledTimes(4);
   });
+
+  it('does not persist negative cache entries on transient sharp runtime errors', async () => {
+    let attempts = 0;
+    const sharpSpy = vi.fn((...args: Parameters<typeof sharp>) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error('Cannot allocate memory'), { code: 'ENOMEM' });
+      }
+      return sharp(...args);
+    });
+    const codec = createAnthropicImageCodec({ sharpFactory: () => sharpSpy as unknown as typeof sharp });
+    const input = {
+      data: TINY_PNG,
+      mediaType: 'image/png',
+      maxEdge: 2000,
+      qualities: [80],
+      hardCap: 2 * 1024 * 1024,
+    };
+
+    await expect(codec.normalize(input)).resolves.toBeNull();
+    expect(sharpSpy).toHaveBeenCalledTimes(1);
+
+    await expect(codec.normalize(input)).resolves.toEqual({ data: TINY_PNG, mediaType: 'image/png' });
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+
+    await expect(codec.normalize(input)).resolves.toEqual({ data: TINY_PNG, mediaType: 'image/png' });
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not collide allowedMediaTypes undefined with literal wildcard arrays', async () => {
+    const sharpSpy = vi.fn((...args: Parameters<typeof sharp>) => sharp(...args));
+    const codec = createAnthropicImageCodec({ sharpFactory: () => sharpSpy as unknown as typeof sharp });
+    const base = {
+      data: TINY_PNG,
+      mediaType: 'image/png',
+      maxEdge: 2000,
+      qualities: [80],
+      hardCap: 2 * 1024 * 1024,
+    };
+
+    await expect(codec.normalize(base)).resolves.toEqual({ data: TINY_PNG, mediaType: 'image/png' });
+    await expect(codec.normalize({ ...base, allowedMediaTypes: ['*'] })).resolves.toBeNull();
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('enforces maxCacheBytes eviction, skips oversized single entries, and clears cached and inflight state', async () => {
+    const sharpSpy = vi.fn((...args: Parameters<typeof sharp>) => sharp(...args));
+    const makeOversized = async (background: string) =>
+      (await sharp({ create: { width: 32, height: 32, channels: 3, background } }).png().toBuffer()).toString('base64');
+
+    const imgA = await makeOversized('#112233');
+    const imgB = await makeOversized('#445566');
+    const imgC = await makeOversized('#778899');
+    const probeCodec = createAnthropicImageCodec({ sharpFactory: () => sharpSpy as unknown as typeof sharp });
+    const sample = await probeCodec.normalize({
+      data: imgA,
+      mediaType: 'image/png',
+      maxEdge: 16,
+      qualities: [80],
+      hardCap: 1024 * 1024,
+    });
+    const encodedSize = sample!.data.length;
+    sharpSpy.mockClear();
+
+    const codec = createAnthropicImageCodec({
+      sharpFactory: () => sharpSpy as unknown as typeof sharp,
+      maxCacheBytes: encodedSize * 2 + 10,
+      maxCacheEntries: 10,
+    });
+    const opts = { mediaType: 'image/png', maxEdge: 16, qualities: [80], hardCap: 1024 * 1024 };
+
+    await codec.normalize({ data: imgA, ...opts });
+    await codec.normalize({ data: imgB, ...opts });
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+
+    await codec.normalize({ data: imgA, ...opts });
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+
+    await codec.normalize({ data: imgC, ...opts });
+    expect(sharpSpy).toHaveBeenCalledTimes(3);
+
+    await codec.normalize({ data: imgA, ...opts });
+    await codec.normalize({ data: imgC, ...opts });
+    expect(sharpSpy).toHaveBeenCalledTimes(3);
+
+    await codec.normalize({ data: imgB, ...opts });
+    expect(sharpSpy).toHaveBeenCalledTimes(4);
+
+    const tinyBudgetCodec = createAnthropicImageCodec({
+      sharpFactory: () => sharpSpy as unknown as typeof sharp,
+      maxCacheBytes: encodedSize - 1,
+    });
+    const uncachedFirst = await tinyBudgetCodec.normalize({ data: imgA, ...opts });
+    const uncachedSecond = await tinyBudgetCodec.normalize({ data: imgA, ...opts });
+    expect(uncachedFirst?.mediaType).toBe('image/jpeg');
+    expect(uncachedSecond).toEqual(uncachedFirst);
+    expect(sharpSpy).toHaveBeenCalledTimes(6);
+
+    codec.clear();
+    await codec.normalize({ data: imgB, ...opts });
+    expect(sharpSpy).toHaveBeenCalledTimes(7);
+
+    let releaseMetadata: (() => void) | undefined;
+    let shouldPauseFirst = true;
+    const delayedSharp = vi.fn((...args: Parameters<typeof sharp>) => {
+      const instance = sharp(...args);
+      if (shouldPauseFirst) {
+        shouldPauseFirst = false;
+        const originalMetadata = instance.metadata.bind(instance);
+        instance.metadata = (async () => {
+          await new Promise<void>((resolve) => { releaseMetadata = resolve; });
+          return originalMetadata();
+        }) as typeof instance.metadata;
+      }
+      return instance;
+    });
+    const inflightCodec = createAnthropicImageCodec({
+      sharpFactory: () => delayedSharp as unknown as typeof sharp,
+    });
+    const pending = inflightCodec.normalize({ data: imgA, ...opts });
+    await vi.waitFor(() => expect(releaseMetadata).toBeDefined());
+    inflightCodec.clear();
+    releaseMetadata!();
+    await expect(pending).resolves.toMatchObject({ mediaType: 'image/jpeg' });
+    expect(delayedSharp).toHaveBeenCalledTimes(1);
+
+    await inflightCodec.normalize({ data: imgA, ...opts });
+    expect(delayedSharp).toHaveBeenCalledTimes(2);
+  });
 });

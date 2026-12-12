@@ -280,6 +280,7 @@ export function createResponsesAnthropicHandler(
       const abort = new AbortController();
       const abortUpstream = (): void => abort.abort();
       res.once('close', abortUpstream);
+      try {
       let providerHeaders: Record<string, string> = {};
       let upstream: Response | null = null;
       let imageTierBias = 0;
@@ -308,7 +309,6 @@ export function createResponsesAnthropicHandler(
         try {
           providerHeaders = retryHeaders ?? await provider.buildHeaders();
         } catch (error) {
-          res.off('close', abortUpstream);
           log.error?.('responses-anthropic bridge auth unavailable', {
             model: incoming.model,
             error: error instanceof Error ? error.message : String(error),
@@ -324,7 +324,6 @@ export function createResponsesAnthropicHandler(
             signal: abort.signal,
           });
         } catch (error) {
-          res.off('close', abortUpstream);
           if (abort.signal.aborted) return;
           log.warn?.('responses-anthropic bridge upstream unreachable', {
             model: incoming.model,
@@ -377,7 +376,6 @@ export function createResponsesAnthropicHandler(
         break;
       }
       if (!upstream) {
-        res.off('close', abortUpstream);
         writeJson(res, 502, responsesError(502, 'upstream_unreachable', 'provider request did not return a response'));
         return;
       }
@@ -421,7 +419,6 @@ export function createResponsesAnthropicHandler(
       if (!upstream.ok || !upstream.body) {
         const body = await readBody(upstream);
         await reportUpstreamError(upstream.status, body);
-        res.off('close', abortUpstream);
         const status = upstream.ok ? 502 : upstream.status;
         writeJson(
           res,
@@ -615,7 +612,10 @@ export function createResponsesAnthropicHandler(
             }
             throw error;
           } finally {
-            reader.releaseLock();
+            try {
+              reader.releaseLock();
+            } catch {
+            }
           }
           if (bodyKind === 'unknown') {
             const trimmed = buffer.trimStart();
@@ -650,7 +650,6 @@ export function createResponsesAnthropicHandler(
           for (const output of translator.fail(message)) emit(output);
         }
       } finally {
-        res.off('close', abortUpstream);
         if (incoming.stream === false && !res.headersSent) {
           if (terminalEvent && terminalEvent.response) {
             writeJson(res, 200, terminalEvent.response);
@@ -659,6 +658,9 @@ export function createResponsesAnthropicHandler(
           }
         }
         if (incoming.stream !== false || !res.headersSent) res.end();
+      }
+      } finally {
+        res.off('close', abortUpstream);
       }
     },
   };

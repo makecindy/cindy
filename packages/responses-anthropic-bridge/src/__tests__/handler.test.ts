@@ -768,14 +768,15 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
       'data: {"type":"message_stop"}\n\n',
     ].join('');
     const bytes = Buffer.from(wire, 'utf8');
-    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    const upstreamBody = new ReadableStream<Uint8Array>({
       start(controller) {
         for (let i = 0; i < bytes.length; i += 1) {
           controller.enqueue(bytes.subarray(i, i + 1));
         }
         controller.close();
       },
-    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+    });
+    const fetchImpl = vi.fn(async () => new Response(upstreamBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
 
     const handler = createResponsesAnthropicHandler({
       upstreamBase: 'https://provider.example',
@@ -789,6 +790,8 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
     expect(output).toContain('"delta":"你好🚀"');
     expect(output).toContain('event: response.completed');
     expect(res.ended).toBe(true);
+    expect(upstreamBody.locked).toBe(false);
+    expect(res.listenerCount('close')).toBe(0);
   });
 
   it('enforces the 1 MiB SSE frame byte cap accurately for chunked multi-byte UTF-8 frames', async () => {
@@ -797,14 +800,15 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
       `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${oversized}"}}\n\n`,
       'utf8',
     );
-    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    const upstreamBody = new ReadableStream<Uint8Array>({
       start(controller) {
         for (let off = 0; off < bytes.length; off += 4096) {
           controller.enqueue(bytes.subarray(off, Math.min(off + 4096, bytes.length)));
         }
         controller.close();
       },
-    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+    });
+    const fetchImpl = vi.fn(async () => new Response(upstreamBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
 
     const handler = createResponsesAnthropicHandler({
       upstreamBase: 'https://provider.example',
@@ -816,6 +820,35 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
     expect(res.chunks.join('')).toContain('upstream SSE frame exceeds 1 MiB');
     expect(res.chunks.join('')).toContain('event: response.failed');
     expect(res.ended).toBe(true);
+    expect(upstreamBody.locked).toBe(false);
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
+  it('detaches the close listener when image normalization throws before upstream fetch', async () => {
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const handler = createResponsesAnthropicHandler({
+      upstreamBase: 'https://provider.example',
+      buildHeaders: async () => ({}),
+      imageCodec: {
+        normalize: async () => {
+          throw new Error('codec crashed');
+        },
+      },
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await expect(handler.handle({
+      parsedBody: {
+        model: 'claude',
+        input: [{
+          role: 'user',
+          content: [{ type: 'input_image', image_url: 'data:image/png;base64,AAAA' }],
+        }],
+      },
+      ctx,
+      res: res as never,
+    })).rejects.toThrow('codec crashed');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
   });
 
   it('returns the terminal response for stream=false across many SSE delta events', async () => {

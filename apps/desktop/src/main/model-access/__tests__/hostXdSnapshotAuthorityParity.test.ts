@@ -234,6 +234,7 @@ describe('Host XD snapshot authority matches the desktop', () => {
     expect(h.listExecutableMediaModelsSpy).toHaveBeenCalledWith([], {
       includeDisabled: true,
       forceRefresh: true,
+      includeSharedImages: false,
       gatewayModels: payload.models,
     });
   });
