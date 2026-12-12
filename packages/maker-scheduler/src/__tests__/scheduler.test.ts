@@ -5004,6 +5004,48 @@ describe('Scheduler', () => {
     }
   });
 
+  it('catches up one unexpired one-shot after an automatic hold and still honors an explicit deadline', async () => {
+    let held = true;
+    const local = makeHarness({ canTick: () => !held });
+    await local.scheduler.start();
+    try {
+      const once = { ...baseInput, recurring: false, intervalMs: 60_000 };
+      const missed = await local.scheduler.create(once);
+      const expired = await local.scheduler.create({ ...once, expireAt: local.clock.now() + 120_000 });
+      local.clock.advance(180_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect(await local.storage.get(missed.id)).toMatchObject({ status: 'active', nextFireAt: missed.nextFireAt });
+      held = false;
+      await local.scheduler.tick();
+      await local.scheduler.tick();
+      expect(local.fireCalls.map(call => call.schedule.id)).toEqual([missed.id]);
+      expect(await local.storage.get(missed.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect(await local.storage.get(expired.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect(await local.storage.listRuns(expired.id)).toHaveLength(0);
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('keeps manual and event-only runs available during an automatic hold', async () => {
+    const local = makeHarness({ canTick: () => false });
+    await local.scheduler.start();
+    try {
+      const manual = await local.scheduler.create({ ...baseInput, manual: true });
+      const eventOnly = await local.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
+      const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
+      await local.scheduler.runNow(manual.id);
+      await local.scheduler.runNow(eventOnly.id, { webhook });
+      expect(local.fireCalls.map(call => call.schedule.id)).toEqual([manual.id, eventOnly.id]);
+      expect(local.fireCalls.map(call => call.ctx.timed)).toEqual([undefined, undefined]);
+      expect(local.fireCalls[1]?.ctx.webhook).toEqual(webhook);
+      expect((await local.storage.listRuns(eventOnly.id))[0]?.triggerSource).toBe('webhook');
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('keeps a gated pre-run schedule eligible without waiting for a storage refresh', async () => {
     let online = false;
     const local = makeHarness({
@@ -6411,6 +6453,25 @@ describe('Scheduler preRunHook results', () => {
       runId,
       error: 'SQLITE_BUSY',
     });
+  });
+
+  it('includes the blocked check in the count for both immediate notifications and stored diagnosis', async () => {
+    const storage = Object.assign(new InMemoryStorage(), { previousPrecheckFailures: async () => 3 });
+    let notified: number | undefined;
+    const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+      const outcome = await ctx.onPreRunHookCompleted?.({
+        status: 'failed', decision: 'block', exitCode: 1, durationMs: 1, stdout: '', stderr: 'HTTP 404',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        precheckContext: { script: 'watch.mjs', code: 'HTTP 404' },
+      });
+      notified = outcome?.precheckFailures;
+      throw new Error('pre-run hook failed');
+    } });
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.runNow(sch.id);
+    expect(notified).toBe(4);
+    expect((await h.scheduler.listRuns(sch.id))[0]?.preRunHookResult?.precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404', failures: 4 });
   });
 
   it('runNow fail-closed:检查结果在无 session 时仍落库，run 记 failed 且未读', async () => {
