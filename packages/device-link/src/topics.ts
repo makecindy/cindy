@@ -142,6 +142,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:new-maker-worktree-branch:changed',
   'learn:event',
   'sidebar-settings:project-order-changed',
+  'sidebar-settings:project-imports-changed',
   'local-db:project-aliases:changed',
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   'usage:claude-subscription-changed',

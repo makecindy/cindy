@@ -28166,7 +28166,44 @@
     "mutedToast": "Notificações silenciadas para este projeto",
     "unmutedToast": "Notificações permitidas para este projeto",
     "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
-    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto."
+    "alreadyMutedByProject": "Este projeto já está silenciado. Desative nas configurações do projeto.",
+    "startingClone": "Iniciando clonagem…",
+    "shallowClone": "Clonagem rasa",
+    "shallowCloneHint": "Baixa apenas o commit mais recente (--depth 1). Mais rápido para repositórios grandes.",
+    "importCompletedToast": "O projeto {{name}} está pronto",
+    "importStatus": {
+      "failed": "Falhou"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonagem",
+      "cancelFailed": "Não foi possível cancelar a clonagem",
+      "retry": "Tentar novamente",
+      "dismiss": "Dispensar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimindo",
+        "receiving": "Recebendo",
+        "resolving": "Resolvendo",
+        "checkout": "Extraindo arquivos",
+        "filtering": "Baixando arquivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "A clonagem parou sem progresso por 5 minutos.",
+      "timeout": "Tempo limite da clonagem excedido.",
+      "authFailed": "Falha na autenticação Git. Verifique as credenciais ou chaves SSH.",
+      "notFound": "Repositório não encontrado ou acesso negado.",
+      "networkError": "Erro de rede ao clonar o repositório.",
+      "diskFull": "Espaço em disco insuficiente para clonar este repositório.",
+      "directoryNotEmpty": "A pasta de destino já existe e não está vazia.",
+      "tooManyImports": "Muitas clonagens estão em andamento. Aguarde uma terminar ou cancele.",
+      "unknown": "Não foi possível clonar o repositório. Verifique a URL e o acesso ao Git."
+    }
   },
   "taskManagement": {
     "scope": "Apenas para esta conta neste computador.",

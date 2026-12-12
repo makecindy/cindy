@@ -34,6 +34,7 @@ interface WorkspaceState {
   newSessionPreferencesLoaded: boolean;
   selectDialogueWorkspace(): void;
   selectRecentProject(path: string): void;
+  chooseWorkingDir(path: string): void;
   openProjectBrowse(): void;
   switchDevice(deviceId: string): void;
 }
@@ -66,6 +67,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
     setAttachments: vi.fn(), setAttachmentError: vi.fn(), setBrowseOpen: vi.fn(),
     setBrowseError: vi.fn(), setShowHiddenDirectories: vi.fn(), setWorkspacePickerOpen: vi.fn(),
+    onUserWorkspaceChange: vi.fn(),
   };
   vi.mocked(readNewSessionPreferences).mockImplementation(() => pendingRead);
   vi.mocked(saveNewSessionPreferences).mockClear();
@@ -1247,5 +1249,23 @@ describe('new task page reads the host project catalog', () => {
       }));
     });
     expect(current.selectedDeviceId).toBe('mbp');
+  });
+
+  it('notifies onUserWorkspaceChange on manual workspace selections without firing for internal initial selection', async () => {
+    const page = mountWorkspace();
+    await page.resolvePreferences('project', 'a', { a: '/init/a' });
+    expect(page.bindings.onUserWorkspaceChange).not.toHaveBeenCalled();
+
+    act(() => page.current.selectRecentProject('/manual/other'));
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(1);
+
+    act(() => page.current.selectDialogueWorkspace());
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(2);
+
+    act(() => page.current.chooseWorkingDir('/manual/browsed'));
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(3);
+
+    act(() => page.current.openProjectBrowse());
+    expect(page.bindings.onUserWorkspaceChange).toHaveBeenCalledTimes(4);
   });
 });

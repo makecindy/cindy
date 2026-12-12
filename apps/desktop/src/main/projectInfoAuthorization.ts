@@ -25,6 +25,7 @@ export type ProjectInfoAuthorization =
   | {
       kind: 'renderer';
       assertCurrent?: () => void;
+      assertBackgroundCurrent?: () => void;
       check: (request: ProjectRendererCheck, signal?: AbortSignal) => Promise<void>;
     };
 

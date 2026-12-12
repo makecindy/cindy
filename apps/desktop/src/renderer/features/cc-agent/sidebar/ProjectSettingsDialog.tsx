@@ -1,6 +1,7 @@
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  classifyProjectSettingsSaveErrorKey,
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
   projectCreationDirectoryPreview,
@@ -43,8 +44,10 @@ import {
   projectLettersValue,
   projectSymbolValue,
   type ProjectIconColor,
+  HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_SETTINGS_SET_CHANNEL,
+  type ProjectImportJob,
   projectDirectoryName,
   defaultProjectLetters,
   defaultProjectColor,
@@ -62,6 +65,7 @@ import { SearchInput } from '@/components/ui/search-input';
 import { FormField } from '@/components/ui/form-field';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useProjectInfo } from '../hooks/useProjectInfo';
+import { upsertProjectImport } from '../lib/projectImportStore';
 import type { ProjectNode } from '../lib/projectGrouping';
 import {
   getDataOwnerGeneration,
@@ -98,6 +102,7 @@ export function ProjectSettingsDialog({
   onClose,
   create = false,
   onCreated,
+  onImportStarted,
 }: {
   project: ProjectNode;
   isPinned?: boolean;
@@ -106,6 +111,7 @@ export function ProjectSettingsDialog({
   onRemove?: (project: ProjectNode) => void;
   create?: boolean;
   onCreated?(path: string): void;
+  onImportStarted?(job: ProjectImportJob): void;
   onClose(): void;
 }) {
   const { t } = useTranslation();
@@ -136,17 +142,25 @@ export function ProjectSettingsDialog({
   const [name, setName] = useState(project.displayName);
   const nameEdited = useRef(!!project.displayName.trim());
   const [repositoryUrl, setRepositoryUrl] = useState('');
+  const [shallowClone, setShallowClone] = useState(false);
   const [source, setSource] = useState<'local' | 'repository'>('local');
   const repositoryExpanded = source === 'repository';
   const chooseSource = (next: 'local' | 'repository') => {
     if (next === source) return;
     setSource(next);
     setRepositoryUrl('');
+    setShallowClone(false);
     setDirectory('');
     setDirectories([]);
     setError(null);
   };
   const repositoryCreation = create && (snapshot?.settingsVersion ?? 0) >= 7;
+  const isBrowserHostClient =
+    typeof window !== 'undefined' && window.electronAPI?.hostConnection?.client === 'browser';
+  const supportsAsyncImport =
+    create &&
+    (snapshot?.settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT &&
+    (Boolean(project.deviceLinkDeviceId) || !isBrowserHostClient);
   const automaticDirectory = repositoryCreation && !directory;
   const [conflict, setConflict] = useState<ProjectFolderAvailability | null>(null);
   const formEpoch = useRef(0);
@@ -333,6 +347,7 @@ export function ProjectSettingsDialog({
       JSON.stringify(directories) !== JSON.stringify(initialDirectories)
     )
       value.directories = directories;
+    const isRepositoryImport = create && repositoryExpanded && !!repositoryUrl.trim();
     try {
       if (automaticDirectory && !repositoryExpanded && (snapshot.settingsVersion ?? 0) >= 8 && !createNumbered) {
         const epoch = formEpoch.current;
@@ -350,27 +365,48 @@ export function ProjectSettingsDialog({
           return;
         }
       }
+      const isAsyncRepositoryImport = isRepositoryImport && supportsAsyncImport;
       const request = {
         create,
         ...(create && repositoryUrl.trim() ? { repositoryUrl: repositoryUrl.trim() } : {}),
+        ...(isAsyncRepositoryImport ? { asyncImport: true } : {}),
+        ...(isAsyncRepositoryImport && shallowClone ? { shallow: true } : {}),
         projectKey: key,
         field: 'profile' as const,
         value,
         projectGrantScope,
         ...snapshot.ownerStamp,
       };
-      let result: { createdProjectKey?: string };
+      let result: { createdProjectKey?: string; importJob?: ProjectImportJob };
       if (project.deviceLinkDeviceId) {
         result = (await window.electronAPI.deviceLink.invoke(
           project.deviceLinkDeviceId,
           PROJECT_SETTINGS_SET_CHANNEL,
           [request],
-        )) as { createdProjectKey?: string };
+        )) as { createdProjectKey?: string; importJob?: ProjectImportJob };
         if ('name' in value && directory && isDataOwnerGenerationCurrent(owner))
           await window.electronAPI.localDb.projectAliases.delete(
             deviceLinkProjectKey(project.deviceLinkDeviceId, directory),
           );
       } else result = await window.electronAPI.localDb.projectAliases.updateInfo(request);
+      if (result?.importJob) {
+        if (isDataOwnerGenerationCurrent(owner)) {
+          const currentJob = upsertProjectImport(project.deviceLinkDeviceId, result.importJob);
+          if (currentJob?.status === 'completed') {
+            const createdDirectory = currentJob.createdProjectKey?.startsWith('local:')
+              ? currentJob.createdProjectKey.slice(6)
+              : currentJob.directory;
+            if (create) onCreated?.(createdDirectory);
+          } else if (
+            currentJob &&
+            (currentJob.status === 'cloning' || currentJob.status === 'cancelling')
+          ) {
+            onImportStarted?.(currentJob);
+          }
+          onClose();
+        }
+        return;
+      }
       const createdDirectory = result?.createdProjectKey?.startsWith('local:')
         ? result.createdProjectKey.slice(6)
         : directory;
@@ -379,8 +415,17 @@ export function ProjectSettingsDialog({
         onClose();
       }
     } catch (error) {
-      if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED')
-        setError(label(create ? 'createFailed' : 'failed'));
+      const parsedError = extractIpcError(error);
+      if (parsedError?.code !== 'MUTATION_CANCELLED') {
+        setError(
+          label(
+            classifyProjectSettingsSaveErrorKey(parsedError?.message ?? '', {
+              create,
+              isRepositoryImport,
+            }),
+          ),
+        );
+      }
     } finally {
       lock.current = false;
       setBusy(false);
@@ -643,8 +688,30 @@ export function ProjectSettingsDialog({
                       </FormField>
                       {busy && repositoryUrl && (
                         <p role="status" className="text-13 text-[var(--text-secondary)]">
-                          {label('cloning')}
+                          {label(supportsAsyncImport ? 'startingClone' : 'cloning')}
                         </p>
+                      )}
+                      {supportsAsyncImport && (
+                        <div className="flex items-start justify-between gap-4 pt-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <label
+                              htmlFor="project-shallow-clone-switch"
+                              className="block text-14 font-medium text-[var(--text-primary)]"
+                            >
+                              {label('shallowClone')}
+                            </label>
+                            <p className="text-12 text-[var(--text-secondary)]">
+                              {label('shallowCloneHint')}
+                            </p>
+                          </div>
+                          <Switch
+                            id="project-shallow-clone-switch"
+                            checked={shallowClone}
+                            disabled={busy || !available}
+                            onCheckedChange={setShallowClone}
+                            aria-label={label('shallowClone')}
+                          />
+                        </div>
                       )}
                     </div>
                   )}

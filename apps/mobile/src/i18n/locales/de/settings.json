@@ -635,7 +635,44 @@
     "unmuteNotifications": "Benachrichtigungen erlauben",
     "muteNotificationsHint": "Aufgaben in diesem Projekt bleiben standardmäßig still: normale Abschlüsse senden keine Benachrichtigungen, zeigen keinen ungelesenen Punkt und landen nicht in Ausstehend. Fehler und Rückfragen melden sich wie gewohnt.",
     "muteFailed": "Projektbenachrichtigungen konnten nicht aktualisiert werden. Bitte erneut versuchen.",
-    "mutedBadge": "Stummgeschaltet"
+    "mutedBadge": "Stummgeschaltet",
+    "startingClone": "Klonen wird gestartet…",
+    "shallowClone": "Flaches Klonen",
+    "shallowCloneHint": "Nur den neuesten Commit laden (--depth 1). Schneller bei großen Repositorys.",
+    "importCompletedToast": "Projekt {{name}} ist bereit",
+    "importStatus": {
+      "failed": "Fehlgeschlagen"
+    },
+    "importActions": {
+      "cancel": "Klonen abbrechen",
+      "cancelFailed": "Klonen konnte nicht abgebrochen werden",
+      "retry": "Erneut klonen",
+      "dismiss": "Verwerfen"
+    },
+    "importProgress": {
+      "connecting": "Verbinde…",
+      "cancelling": "Wird abgebrochen…",
+      "phase": {
+        "enumerating": "Objekte zählen",
+        "counting": "Zählen",
+        "compressing": "Komprimieren",
+        "receiving": "Empfangen",
+        "resolving": "Auflösen",
+        "checkout": "Auschecken",
+        "filtering": "Dateien laden"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "Klonen nach 5 Minuten ohne Fortschritt abgebrochen.",
+      "timeout": "Zeitüberschreitung beim Klonen.",
+      "authFailed": "Git-Authentifizierung fehlgeschlagen. Zugangsdaten oder SSH-Schlüssel prüfen.",
+      "notFound": "Repository nicht gefunden oder Zugriff verweigert.",
+      "networkError": "Netzwerkfehler beim Klonen des Repositorys.",
+      "diskFull": "Nicht genügend Speicherplatz zum Klonen dieses Repositorys.",
+      "directoryNotEmpty": "Zielordner existiert bereits und ist nicht leer.",
+      "tooManyImports": "Zu viele Klonvorgänge laufen gleichzeitig. Auf Abschluss warten oder einen abbrechen.",
+      "unknown": "Repository konnte nicht geklont werden. URL und Git-Zugriff prüfen."
+    }
   },
   "navigation": {
     "unavailable": "Die Einstellungen des Zielcomputers konnten nicht geöffnet werden. Prüfe, ob er online ist und Fernsteuerung erlaubt. Aktualisiere Cindy bei einer älteren Version."
@@ -733,6 +770,5 @@
       "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
       "failed": "Senden fehlgeschlagen. Versuche es später erneut."
     }
-
   }
 }

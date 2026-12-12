@@ -40,6 +40,7 @@ export function wireWorktrees(ports: WorktreesServices) {
       serverApi: ports.serverApi, onHold: ports.profileHolds.subscribe, onOwnerStop: ports.ownerBoundary.onStop,
     },
     gitReview: { getWorktree: () => ports.getWorktreeLifecycle(), getSshPool: () => ports.hostSsh?.pool ?? null },
+    projectImports: { onOwnerStop: ports.ownerBoundary.onStop },
     worktreeWrites: {
       ...ports.taskWriteAdmission,
       getLifecycle: () => ports.getWorktreeLifecycle(),

@@ -52,6 +52,17 @@ import { createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/ma
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
+import {
+  PROJECT_IMPORTS_CANCEL_CHANNEL,
+  PROJECT_IMPORTS_CHANGED_CHANNEL,
+  PROJECT_IMPORTS_DISMISS_CHANNEL,
+  PROJECT_IMPORTS_LIST_CHANNEL,
+} from '@cindy/maker-shared/project-alias-sync';
+import {
+  cancelProjectImport,
+  dismissProjectImport,
+  listProjectImports,
+} from '../../desktop/src/main/projectImportCore.js';
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-remote';
@@ -833,6 +844,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       caller: caller ? 'remote' : 'local',
       sourceDeviceId: caller?.controllerDeviceId,
     }, authorize);
+    assertCurrent();
+    return result;
+  });
+  registry.register(PROJECT_IMPORTS_LIST_CHANNEL, async () => {
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = listProjectImports();
+    assertCurrent();
+    return result;
+  });
+  registry.register(PROJECT_IMPORTS_CANCEL_CHANNEL, async ([input]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = cancelProjectImport(input);
+    assertCurrent();
+    return result;
+  });
+  registry.register(PROJECT_IMPORTS_DISMISS_CHANNEL, async ([input]) => {
+    refuseWhileHeld();
+    assertCurrent();
+    assertSameAccountDraftCaller();
+    const result = dismissProjectImport(input);
     assertCurrent();
     return result;
   });
@@ -2469,6 +2503,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (event.channel === RECENT_WORKDIRS_CHANGED_CHANNEL && scope.ownerStamp
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
           emit(RECENT_WORKDIRS_CHANGED_CHANNEL, {});
+        }
+        if (event.channel === PROJECT_IMPORTS_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(PROJECT_IMPORTS_CHANGED_CHANNEL, event.payload);
         }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);

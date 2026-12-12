@@ -635,7 +635,44 @@
     "unmuteNotifications": "许讯告",
     "muteNotificationsHint": "此业下诸差事悉默：常成不报、不点绿标、不入待理；遇错或待君裁夺则仍告之。",
     "muteFailed": "改此业免扰未成，请重试。",
-    "mutedBadge": "已免扰"
+    "mutedBadge": "已免扰",
+    "startingClone": "正在启动克隆…",
+    "shallowClone": "浅克隆",
+    "shallowCloneHint": "仅拉取最新一次提交（--depth 1），大型仓库克隆更快。",
+    "importCompletedToast": "项目「{{name}}」已就绪",
+    "importStatus": {
+      "failed": "失败"
+    },
+    "importActions": {
+      "cancel": "取消克隆",
+      "cancelFailed": "无法取消克隆",
+      "retry": "重新克隆",
+      "dismiss": "移除"
+    },
+    "importProgress": {
+      "connecting": "正在连接…",
+      "cancelling": "正在取消…",
+      "phase": {
+        "enumerating": "枚举对象",
+        "counting": "统计对象",
+        "compressing": "压缩对象",
+        "receiving": "接收数据",
+        "resolving": "解析增量",
+        "checkout": "检出文件",
+        "filtering": "下载文件"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "克隆超过 5 分钟无进展，已自动中止。",
+      "timeout": "克隆超时。",
+      "authFailed": "Git 认证失败，请检查凭据或 SSH 密钥。",
+      "notFound": "仓库不存在或无权访问。",
+      "networkError": "克隆仓库时网络中断。",
+      "diskFull": "磁盘空间不足，无法完成克隆。",
+      "directoryNotEmpty": "目标文件夹已存在且不为空。",
+      "tooManyImports": "同时进行的克隆任务过多，请等待完成或取消其中一项。",
+      "unknown": "无法克隆仓库，请检查链接和 Git 访问权限。"
+    }
   },
   "navigation": {
     "unavailable": "未能开启彼机设置。请验其在线且已允远控；版本旧则先更新 Cindy。"

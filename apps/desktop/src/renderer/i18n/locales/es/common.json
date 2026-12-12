@@ -28165,7 +28165,44 @@
     "mutedToast": "Notificaciones silenciadas para este proyecto",
     "unmutedToast": "Notificaciones permitidas para este proyecto",
     "muteFailed": "No se pudo actualizar el ajuste de notificaciones del proyecto. Inténtalo de nuevo.",
-    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto."
+    "alreadyMutedByProject": "Este proyecto ya está silenciado. Desactívalo en la configuración del proyecto.",
+    "startingClone": "Iniciando clonación…",
+    "shallowClone": "Clonación superficial",
+    "shallowCloneHint": "Descarga solo el último commit (--depth 1). Más rápido para repositorios grandes.",
+    "importCompletedToast": "El proyecto {{name}} está listo",
+    "importStatus": {
+      "failed": "Error"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonación",
+      "cancelFailed": "No se pudo cancelar la clonación",
+      "retry": "Reintentar",
+      "dismiss": "Descartar"
+    },
+    "importProgress": {
+      "connecting": "Conectando…",
+      "cancelling": "Cancelando…",
+      "phase": {
+        "enumerating": "Enumerando",
+        "counting": "Contando",
+        "compressing": "Comprimiendo",
+        "receiving": "Recibiendo",
+        "resolving": "Resolviendo",
+        "checkout": "Extrayendo archivos",
+        "filtering": "Descargando archivos"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "La clonación se detuvo sin progreso durante 5 minutos.",
+      "timeout": "Se agotó el tiempo de espera al clonar.",
+      "authFailed": "Error de autenticación de Git. Revisa las credenciales o claves SSH.",
+      "notFound": "Repositorio no encontrado o acceso denegado.",
+      "networkError": "Error de red al clonar el repositorio.",
+      "diskFull": "No hay suficiente espacio en disco para clonar este repositorio.",
+      "directoryNotEmpty": "La carpeta de destino ya existe y no está vacía.",
+      "tooManyImports": "Hay demasiadas clonaciones en curso. Espera a que termine una o cancélala.",
+      "unknown": "No se pudo clonar el repositorio. Revisa la URL y el acceso a Git."
+    }
   },
   "taskManagement": {
     "scope": "Solo se aplica a esta cuenta en este ordenador.",

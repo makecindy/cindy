@@ -1,5 +1,6 @@
 import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import fs from 'node:fs';
+import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
@@ -59,22 +60,139 @@ export interface HostClient {
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
+function isSyncRepositoryCloneHostRequest(path: string, body: unknown): boolean {
+  if (path !== '/api/project-info/desktop-set' && path !== '/api/project-info/set') return false;
+  const payload =
+    path === '/api/project-info/desktop-set' && body && typeof body === 'object'
+      ? (body as { input?: unknown }).input
+      : body;
+  if (!payload || typeof payload !== 'object') return false;
+  const candidate = payload as { create?: unknown; repositoryUrl?: unknown; asyncImport?: unknown };
+  return candidate.create === true && typeof candidate.repositoryUrl === 'string' && candidate.repositoryUrl.trim().length > 0 && candidate.asyncImport !== true;
+}
+
+function abortSignalError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const error = new Error(
+    typeof signal.reason === 'string' && signal.reason
+      ? signal.reason
+      : 'The operation was aborted',
+  );
+  error.name = 'AbortError';
+  return error;
+}
+
+function postLongRunningHostJson(
+  urlText: string,
+  headers: Record<string, string>,
+  payload: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; status: number; text: string }> {
+  if (signal?.aborted) {
+    return Promise.reject(abortSignalError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let onAbort: (() => void) | null = null;
+    const detachAbort = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
+    };
+    const finishResolve = (value: { ok: boolean; status: number; text: string }) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      resolve(value);
+    };
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      detachAbort();
+      reject(error);
+    };
+    let url: URL;
+    try {
+      url = new URL(urlText);
+    } catch (error) {
+      finishReject(error);
+      return;
+    }
+    const req = http.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || undefined,
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        headers: { ...headers, 'content-length': Buffer.byteLength(payload).toString() },
+        timeout: 0,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          finishResolve({
+            ok: status >= 200 && status < 300,
+            status,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+        res.on('error', finishReject);
+        res.on('aborted', () => {
+          finishReject(
+            signal?.aborted ? abortSignalError(signal) : new Error('Host response aborted'),
+          );
+        });
+      },
+    );
+    req.on('error', finishReject);
+    if (signal) {
+      onAbort = () => {
+        const error = abortSignalError(signal);
+        req.destroy(error);
+        finishReject(error);
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      req.once('close', detachAbort);
+    }
+    req.end(payload);
+  });
+}
+
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
     async request(path, body, signal) {
-      const response = await fetch(`${config.baseUrl}${path}`, {
-        method: 'POST',
-        redirect: 'error',
-        signal,
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${config.token}`,
-          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
-        },
-        body: JSON.stringify(body ?? null),
-      });
-      const text = await response.text();
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${config.token}`,
+        ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
+      };
+      const payload = JSON.stringify(body ?? null);
+      let response: { ok: boolean; status: number };
+      let text: string;
+      if (isSyncRepositoryCloneHostRequest(path, body)) {
+        const result = await postLongRunningHostJson(`${config.baseUrl}${path}`, headers, payload, signal);
+        response = { ok: result.ok, status: result.status };
+        text = result.text;
+      } else {
+        const fetched = await fetch(`${config.baseUrl}${path}`, {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers,
+          body: payload,
+        });
+        response = fetched;
+        text = await fetched.text();
+      }
       if (!response.ok) {
         if (path === HOST_PROJECT_SEARCH.start.path && (response.status === 404 || response.status === 501)) {
           throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host does not support project search');

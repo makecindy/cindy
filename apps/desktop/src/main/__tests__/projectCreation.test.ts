@@ -3,7 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GitRunError } from '../git-review/gitRunner';
-import { inspectProjectFolder, prepareNewProject } from '../projectCreation';
+import {
+  classifyCloneError,
+  inspectProjectFolder,
+  prepareNewProject,
+  reserveNewProject,
+  runReservedRepositoryClone,
+  sanitizeCloneDiagnosticText,
+} from '../projectCreation';
 import {
   isExplicitProjectRepositoryAddress,
   parseProjectRepository,
@@ -233,4 +240,135 @@ it('cancels before using credentials, then imports to the exact confirmed destin
   expect(await readdir(root)).toEqual(['demo']);
   await prepareNewProject(input, () => {}, { ...d, github });
   expect(d.git.mock.calls[0]![0].slice(-2)).toEqual(confirmImport.mock.calls[1]);
+});
+
+it('passes --depth 1 when shallow clone is requested and cleans up on abort', async () => {
+  const d = deps();
+  const controller = new AbortController();
+  d.git.mockImplementationOnce(async (args, options) => {
+    expect(args).toContain('--depth');
+    expect(args).toContain('1');
+    expect(options?.signal).toBe(controller.signal);
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'tmp');
+    throw new GitRunError({ args, aborted: true, exitCode: null, stdout: '', stderr: '' });
+  });
+  await expect(
+    prepareNewProject(
+      {
+        name: 'shallow-repo',
+        repositoryUrl: 'https://github.com/org/repo',
+        shallow: true,
+        signal: controller.signal,
+      },
+      () => {},
+      d,
+    ),
+  ).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+  expect(await readdir(root)).toEqual([]);
+});
+
+it('classifies clone errors and sanitizes credentials in diagnostics', () => {
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], timeoutMs: 300_000, cloneStalled: true, exitCode: null, stdout: '', stderr: '' }),
+    ).reason,
+  ).toBe('stalled_timeout');
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], timeoutMs: 3_600_000, exitCode: null, stdout: '', stderr: '' }),
+    ).reason,
+  ).toBe('timeout');
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], aborted: true, exitCode: null, stdout: '', stderr: '' }),
+    ).reason,
+  ).toBe('cancelled');
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], exitCode: 128, stdout: '', stderr: 'fatal: Authentication failed for https://user:secret@example.com/r.git' }),
+    ).reason,
+  ).toBe('auth_failed');
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], exitCode: 128, stdout: '', stderr: 'ERROR: Repository not found.' }),
+    ).reason,
+  ).toBe('not_found');
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], exitCode: 128, stdout: '', stderr: 'fatal: unable to access: Could not resolve host: github.com' }),
+    ).reason,
+  ).toBe('network_error');
+  expect(
+    classifyCloneError(
+      new GitRunError({ args: ['clone'], exitCode: 128, stdout: '', stderr: 'fatal: write error: No space left on device' }),
+    ).reason,
+  ).toBe('disk_full');
+  expect(sanitizeCloneDiagnosticText('https://user:ghp_secret@github.com/a/b.git')).not.toContain('ghp_secret');
+});
+
+it('never deletes files inside an explicit user-chosen directory when clone fails or is cancelled', async () => {
+  const chosen = path.join(root, 'user-chosen');
+  await mkdir(chosen);
+  const env = deps();
+
+  const reservedBeforeClone = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  expect(reservedBeforeClone.owned).toBe(false);
+  await writeFile(path.join(chosen, 'keep-me.txt'), 'important');
+  await expect(
+    runReservedRepositoryClone(reservedBeforeClone, { assertCurrent: () => {} }, env),
+  ).rejects.toThrow(/empty directory/);
+  await reservedBeforeClone.cleanup();
+  expect(await readFile(path.join(chosen, 'keep-me.txt'), 'utf8')).toBe('important');
+
+  await rm(path.join(chosen, 'keep-me.txt'));
+  env.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(chosen, 'concurrent-user-file.txt'), 'do-not-delete');
+    throw new GitRunError({
+      args,
+      exitCode: 128,
+      stdout: '',
+      stderr: 'fatal: early EOF',
+    });
+  });
+  const reservedMidClone = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  await expect(
+    runReservedRepositoryClone(reservedMidClone, { assertCurrent: () => {} }, env),
+  ).rejects.toThrow();
+  await reservedMidClone.cleanup();
+  expect(await readFile(path.join(chosen, 'concurrent-user-file.txt'), 'utf8')).toBe('do-not-delete');
+
+  await rm(path.join(chosen, 'concurrent-user-file.txt'));
+  const controller = new AbortController();
+  env.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(chosen, 'added-during-clone.txt'), 'keep-on-cancel');
+    throw new GitRunError({
+      args,
+      aborted: true,
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+    });
+  });
+  const reservedCancel = await reserveNewProject(
+    { directory: chosen, repositoryUrl: 'https://github.com/org/repo' },
+    () => {},
+    env,
+  );
+  await expect(
+    runReservedRepositoryClone(
+      reservedCancel,
+      { signal: controller.signal, assertCurrent: () => {} },
+      env,
+    ),
+  ).rejects.toThrow();
+  await reservedCancel.cleanup();
+  expect(await readFile(path.join(chosen, 'added-during-clone.txt'), 'utf8')).toBe('keep-on-cancel');
 });

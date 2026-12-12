@@ -1,4 +1,15 @@
-import { inspectProjectFolder, prepareNewProject, projectCreationRoot } from './projectCreation.js';
+import {
+  inspectProjectFolder,
+  prepareNewProject,
+  projectCreationRoot,
+  reserveNewProject,
+} from './projectCreation.js';
+import {
+  captureAuthorizedImportDirectories,
+  getProjectImportRetryIconDraft,
+  startAsyncProjectImport,
+  verifyProjectImportRetryAuthorization,
+} from './projectImportCore.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -13,7 +24,9 @@ import { readProjectDirectoryIdentities, readProjectDirectories, setProjectDirec
 import {
   projectAliasComparisonKey,
   parseProjectDirectories,
+  parseProjectRepository,
   resolveProjectDirectories,
+  type ProjectDirectory,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
   requireCanonicalProjectDirectory,
@@ -171,6 +184,15 @@ async function writeProjectInfo(
     (typeof body.repositoryUrl !== 'string' || body.repositoryUrl.length > 4096 || !body.create)
   )
     throwIpcError('INVALID_PARAMS', 'Invalid repository URL');
+  if (body.asyncImport !== undefined && typeof body.asyncImport !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid async import mode');
+  if (body.shallow !== undefined && typeof body.shallow !== 'boolean')
+    throwIpcError('INVALID_PARAMS', 'Invalid shallow clone mode');
+  if (
+    body.replaceImportId !== undefined &&
+    (typeof body.replaceImportId !== 'string' || body.replaceImportId.length > 128)
+  )
+    throwIpcError('INVALID_PARAMS', 'Invalid replace import identifier');
   const requestedDirectories =
     'directories' in changes ? parseProjectDirectories(changes.directories) : undefined;
   if (requestedDirectories === null) throwIpcError('INVALID_PARAMS', 'Invalid project directories');
@@ -196,19 +218,54 @@ async function writeProjectInfo(
     requireCanonicalProjectDirectory(lexical.workingDir, physical.workingDir);
   }
   if (automaticCreation) {
-    const checkSelection = (checkOnly: boolean) =>
-      authorizeProjectDirectoryChanges({
+    const requestedSelection: ProjectDirectory[] = [
+      ...(projectKey !== 'local:'
+        ? [{ path: projectKey.slice(6), access: 'write' as const }]
+        : []),
+      ...(directories ?? []),
+    ];
+    const replaceImportId =
+      body.asyncImport === true &&
+      typeof body.replaceImportId === 'string' &&
+      body.replaceImportId.trim()
+        ? body.replaceImportId.trim()
+        : undefined;
+    const parsedRepository =
+      typeof body.repositoryUrl === 'string'
+        ? parseProjectRepository(body.repositoryUrl)
+        : null;
+    let usedRetryAuthorization = false;
+    const checkSelection = async (checkOnly: boolean) => {
+      if (
+        replaceImportId &&
+        parsedRepository &&
+        authorization?.kind === 'renderer' &&
+        requestedSelection.length > 0
+      ) {
+        const retryAuthorized = await verifyProjectImportRetryAuthorization({
+          importId: replaceImportId,
+          owner,
+          repositoryUrl: parsedRepository.url,
+          requested: requestedSelection,
+          projectPaths: [
+            ...(projectKey === 'local:' ? [] : [projectKey.slice(6)]),
+            ...requestedSelection.map((item) => item.path),
+          ],
+        });
+        if (retryAuthorized) {
+          usedRetryAuthorization = true;
+          return;
+        }
+      }
+      usedRetryAuthorization = false;
+      await authorizeProjectDirectoryChanges({
         projectKey,
         authorization,
         previous: [],
         checkOnly,
-        requested: [
-          ...(projectKey !== 'local:'
-            ? [{ path: projectKey.slice(6), access: 'write' as const }]
-            : []),
-          ...(directories ?? []),
-        ],
+        requested: requestedSelection,
       });
+    };
     const confirmImport =
       authorization?.kind === 'renderer' && body.repositoryUrl
         ? async (url: string, directory: string) => {
@@ -220,6 +277,110 @@ async function writeProjectInfo(
         : undefined;
     await checkSelection(!!confirmImport);
     assertCurrent();
+    if (body.asyncImport === true && body.repositoryUrl) {
+      const explicitDirectory = projectKey.slice(6) || undefined;
+      const reserved = await reserveNewProject(
+        {
+          directory: projectKey.slice(6),
+          confirmImport,
+          directories,
+          name: changes.name as string | undefined,
+          repositoryUrl: body.repositoryUrl as string,
+        },
+        assertCurrent,
+      );
+      let authorizedDirectories;
+      try {
+        assertCurrent();
+        if (directories?.length)
+          await validateProjectDirectories(`local:${reserved.directory}`, directories);
+        authorizedDirectories =
+          requestedSelection.length > 0
+            ? await captureAuthorizedImportDirectories(requestedSelection)
+            : [];
+      } catch (error) {
+        await reserved.cleanup();
+        throw error;
+      }
+      const {
+        repositoryUrl: _url,
+        asyncImport: _asyncImport,
+        shallow: _shallow,
+        replaceImportId: _replaceImportId,
+        ...rest
+      } = body;
+      const backgroundAssert =
+        authorization?.kind === 'host'
+          ? authorization.assertCurrent
+          : authorization?.assertBackgroundCurrent;
+      const backgroundAuth: ProjectInfoAuthorization = {
+        kind: 'host',
+        ...(backgroundAssert ? { assertCurrent: backgroundAssert } : {}),
+        ...(preSend ? { preSend } : {}),
+      };
+      const uploadedIconDraft =
+        'icon' in changes && isProjectImageDraft(changes.icon)
+          ? changes.icon
+          : !('icon' in changes) && replaceImportId && reserved.repository
+            ? getProjectImportRetryIconDraft({
+                importId: replaceImportId,
+                owner,
+                repositoryUrl: reserved.repository.url,
+              })
+            : null;
+      const finalizeRest =
+        uploadedIconDraft && !('icon' in changes) && body.field === 'profile'
+          ? {
+              ...rest,
+              value: {
+                ...(rest.value as Record<string, unknown>),
+                icon: uploadedIconDraft,
+              },
+            }
+          : rest;
+      let importJob;
+      try {
+        importJob = startAsyncProjectImport({
+          owner,
+          reserved,
+          name: changes.name as string | undefined,
+          icon:
+            'icon' in changes &&
+            typeof changes.icon === 'string' &&
+            !isProjectImageDraft(changes.icon)
+              ? changes.icon
+              : null,
+          pendingIconDraft: uploadedIconDraft,
+          explicitDirectory,
+          directories,
+          authorizedDirectories,
+          notificationsMuted:
+            'notificationsMuted' in changes && typeof changes.notificationsMuted === 'boolean'
+              ? changes.notificationsMuted
+              : undefined,
+          shallow: body.shallow === true,
+          replaceImportId,
+          requireReplaceFailed: usedRetryAuthorization,
+          assertBackgroundCurrent: () => {
+            backgroundAssert?.();
+          },
+          finalize: () =>
+            writeProjectInfo(
+              { ...finalizeRest, projectKey: `local:${reserved.directory}` },
+              backgroundAuth,
+              `local:${reserved.directory}`,
+            ),
+        });
+      } catch (error) {
+        await reserved.cleanup().catch(() => {});
+        throw error;
+      }
+      assertCurrent();
+      return {
+        ...(await readProjectInfo()),
+        importJob,
+      };
+    }
     const prepared = await prepareNewProject(
       {
         directory: projectKey.slice(6),
@@ -227,6 +388,7 @@ async function writeProjectInfo(
         directories,
         name: changes.name as string | undefined,
         repositoryUrl: body.repositoryUrl as string | undefined,
+        shallow: body.shallow === true,
       },
       assertCurrent,
     );
@@ -238,7 +400,13 @@ async function writeProjectInfo(
       await prepared.cleanup();
       throw error;
     }
-    const { repositoryUrl: _url, ...rest } = body;
+    const {
+      repositoryUrl: _url,
+      asyncImport: _asyncImport,
+      shallow: _shallow,
+      replaceImportId: _replaceImportId,
+      ...rest
+    } = body;
     return writeProjectInfo(
       { ...rest, projectKey: `local:${prepared.directory}` },
       authorization,
