@@ -623,9 +623,10 @@ describe('listAvailableMediaModels', () => {
     resolveFirst(payload);
     resolveSecond({ ...payload, models: [payload.models[1]] });
 
-    await expect(firstA).rejects.toBeInstanceOf(MediaModelCatalogError);
-    await expect(firstB).rejects.toBeInstanceOf(MediaModelCatalogError);
-    await expect(afterReset).resolves.toMatchObject([{ id: 'image-with-guide' }]);
+    const [resA, resB, resReset] = await Promise.all([firstA, firstB, afterReset]);
+    expect(resA.map((m) => m.id)).toEqual(['image-without-guide', 'image-with-guide']);
+    expect(resB.map((m) => m.id)).toEqual(['image-with-guide']);
+    expect(resReset.map((m) => m.id)).toEqual(['image-with-guide']);
 
     const ownerAFlight = listAvailableMediaModels('image.generate');
     await vi.waitFor(() => expect(serverApiFetchMock).toHaveBeenCalledTimes(3));
@@ -715,7 +716,9 @@ describe('listAvailableMediaModels', () => {
     });
     resolveStaleGuides({ guides: [{ modelId: paidModelId, guide }] });
 
-    await expect(staleInflight).rejects.toBeInstanceOf(MediaModelCatalogError);
+    await expect(staleInflight).resolves.toMatchObject({
+      models: [{ id: paidModelId }],
+    });
     expect(isMediaModelExecutable(paidModelId, 'image.generate')).toBe(true);
     await expect(listExecutableMediaModels(['image.generate'])).resolves.toMatchObject({
       models: [{ id: paidModelId }],
@@ -750,7 +753,8 @@ describe('listAvailableMediaModels', () => {
     expect(forced.models).toEqual([]);
 
     resolveStale(payload);
-    await expect(staleAvailable).rejects.toBeInstanceOf(MediaModelCatalogError);
+    const staleResult = await staleAvailable;
+    expect(staleResult.map((m) => m.id)).toEqual(['image-without-guide', 'image-with-guide']);
   });
 
   it('skips shared image catalog lookup and prevents concurrent /models fan-out when includeSharedImages is false', async () => {
@@ -899,5 +903,177 @@ describe('listAvailableMediaModels', () => {
     await expect(accountACoalesced).rejects.toBeInstanceOf(MediaModelCatalogError);
     expect(isMediaModelExecutable(modelB, 'image.generate')).toBe(true);
     expect(isMediaModelExecutable(modelA, 'image.generate')).toBe(false);
+  });
+
+  it('keeps gateway media models when same-scope catalog resets or forceRefresh run alongside local provider models', async () => {
+    const localProviderModel = {
+      id: 'local-byok-image',
+      name: 'Local BYOK Image',
+      providerId: 'byok-provider',
+      mode: 'image_generation' as const,
+      modalities: { input: ['text'], output: ['image'] },
+    };
+    listProviderMediaModelsMock.mockReturnValue([localProviderModel]);
+
+    const guide = {
+      schemaVersion: 1 as const,
+      guideId: 'sync-image-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [
+        {
+          capability: 'image.generate' as const,
+          request: {
+            method: 'POST' as const,
+            path: '/images/generations',
+            bodyEncoding: 'json' as const,
+            bodyModelPath: ['model'],
+            timeoutMs: 1_000,
+            maxRequestBytes: 1_024,
+            maxResponseBytes: 1_024,
+          },
+          response: {
+            mode: 'sync' as const,
+            media: [
+              {
+                path: ['data', '*', 'url'],
+                encoding: 'url' as const,
+                kind: 'image' as const,
+                allowedUrlHosts: ['example.com'],
+              },
+            ],
+          },
+          instructions: '按协议组装请求。',
+          exampleBody: { prompt: 'hello' },
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          officialDocs: 'https://example.com/images-api',
+        },
+      ],
+    };
+
+    let resolveAvail!: (value: unknown) => void;
+    serverApiFetchMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAvail = resolve; }),
+    );
+    const availablePromise = listAvailableMediaModels('image.generate');
+    await vi.waitFor(() => expect(resolveAvail).toBeDefined());
+    resetExecutableMediaModelCache();
+    resolveAvail({ ...payload, models: [payload.models[1]] });
+    const availableModels = await availablePromise;
+    expect(availableModels.map((m) => m.id)).toEqual(['image-with-guide', 'local-byok-image']);
+
+    let resolveExecModels!: (value: unknown) => void;
+    let resolveExecGuides!: (value: unknown) => void;
+    let resolveSyncGuides!: (value: unknown) => void;
+    let guideReqCount = 0;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path.startsWith('/api/model-access/models')) {
+        return new Promise((resolve) => { resolveExecModels = resolve; });
+      }
+      if (path === '/api/model-access/invocation-guides') {
+        guideReqCount += 1;
+        if (guideReqCount === 1) {
+          return new Promise((resolve) => { resolveExecGuides = resolve; });
+        }
+        return new Promise((resolve) => { resolveSyncGuides = resolve; });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const inflightExec = listExecutableMediaModels(['image.generate'], { includeSharedImages: false });
+    await vi.waitFor(() => expect(resolveExecGuides).toBeDefined());
+
+    resetExecutableMediaModelCache();
+    const syncExec = listExecutableMediaModels([], {
+      includeDisabled: true,
+      forceRefresh: true,
+      includeSharedImages: false,
+      gatewayModels: [{ ...payload.models[1], id: 'synced-gateway-image' }],
+    });
+    await vi.waitFor(() => expect(resolveSyncGuides).toBeDefined());
+
+    resolveExecModels({ ...payload, models: [payload.models[1]] });
+    resolveExecGuides({ guides: [{ modelId: 'image-with-guide', guide }] });
+    resolveSyncGuides({ guides: [{ modelId: 'synced-gateway-image', guide }] });
+
+    const [execResult, syncResult] = await Promise.all([inflightExec, syncExec]);
+    expect(execResult.models.map((m) => m.id)).toEqual(['synced-gateway-image', 'local-byok-image']);
+    expect(syncResult.models.map((m) => m.id)).toEqual(['synced-gateway-image', 'local-byok-image']);
+
+    resetExecutableMediaModelCache();
+    let resolveStandaloneModels!: (value: unknown) => void;
+    let resolveStandaloneGuides!: (value: unknown) => void;
+    let standaloneModelsCalls = 0;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path.startsWith('/api/model-access/models')) {
+        standaloneModelsCalls += 1;
+        if (standaloneModelsCalls === 1) {
+          return new Promise((resolve) => { resolveStandaloneModels = resolve; });
+        }
+        return Promise.resolve({ ...payload, models: [payload.models[1]] });
+      }
+      if (path === '/api/model-access/invocation-guides') {
+        if (standaloneModelsCalls === 1) {
+          return new Promise((resolve) => { resolveStandaloneGuides = resolve; });
+        }
+        return Promise.resolve({ guides: [{ modelId: 'image-with-guide', guide }] });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const resetOnlyExec = listExecutableMediaModels(['image.generate'], { includeSharedImages: false });
+    await vi.waitFor(() => expect(resolveStandaloneGuides).toBeDefined());
+    resetExecutableMediaModelCache();
+    resolveStandaloneModels({ ...payload, models: [payload.models[1]] });
+    resolveStandaloneGuides({ guides: [{ modelId: 'image-with-guide', guide }] });
+    const resetOnlyResult = await resetOnlyExec;
+    expect(resetOnlyResult.models.map((m) => m.id)).toEqual(['image-with-guide', 'local-byok-image']);
+    expect(isMediaModelExecutable('image-with-guide', 'image.generate')).toBe(false);
+
+    const followUp = await listExecutableMediaModels(['image.generate'], { includeSharedImages: false });
+    expect(standaloneModelsCalls).toBe(2);
+    expect(followUp.models.map((m) => m.id)).toEqual(['image-with-guide', 'local-byok-image']);
+  });
+
+  it('rejects instead of falling back to local provider models when owner or endpoint changes mid-flight', async () => {
+    const localProviderModel = {
+      id: 'local-byok-image',
+      name: 'Local BYOK Image',
+      providerId: 'byok-provider',
+      mode: 'image_generation' as const,
+      modalities: { input: ['text'], output: ['image'] },
+    };
+    listProviderMediaModelsMock.mockReturnValue([localProviderModel]);
+
+    let resolveAvail!: (value: unknown) => void;
+    serverApiFetchMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAvail = resolve; }),
+    );
+    activeDataOwnerIdMock.mockReturnValue('owner-a');
+    const availablePromise = listAvailableMediaModels('image.generate');
+    await vi.waitFor(() => expect(resolveAvail).toBeDefined());
+    activeDataOwnerIdMock.mockReturnValue('owner-b');
+    resolveAvail(payload);
+    await expect(availablePromise).rejects.toBeInstanceOf(MediaModelCatalogError);
+
+    resetExecutableMediaModelCache();
+    let resolveModels!: (value: unknown) => void;
+    let resolveGuides!: (value: unknown) => void;
+    serverApiFetchMock.mockReset().mockImplementation((path: string) => {
+      if (path.startsWith('/api/model-access/models')) {
+        return new Promise((resolve) => { resolveModels = resolve; });
+      }
+      if (path === '/api/model-access/invocation-guides') {
+        return new Promise((resolve) => { resolveGuides = resolve; });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const execPromise = listExecutableMediaModels(['image.generate'], { includeSharedImages: false });
+    await vi.waitFor(() => expect(resolveGuides).toBeDefined());
+    getClientEndpointMock.mockReturnValue('https://model-access-cn.example.com');
+    resolveModels({ ...payload, models: [payload.models[1]] });
+    resolveGuides({ guides: [] });
+    await expect(execPromise).rejects.toBeInstanceOf(MediaModelCatalogError);
   });
 });

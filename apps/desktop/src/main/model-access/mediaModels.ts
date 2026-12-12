@@ -85,6 +85,13 @@ export class MediaModelCatalogError extends Error {
   }
 }
 
+class MediaCatalogIdentityChangedError extends MediaModelCatalogError {
+  constructor(message = '媒体模型目录身份已变化，请重试。') {
+    super(message);
+    this.name = 'MediaCatalogIdentityChangedError';
+  }
+}
+
 export interface UnavailableMediaModel {
   modelId: string;
   providerId?: string;
@@ -313,11 +320,8 @@ async function fetchGatewayMediaModels(options?: {
   try {
     const models = await flight;
     const afterScope = currentMediaCatalogScope();
-    if (
-      generation !== executableMediaCacheGeneration ||
-      !isSameMediaCatalogScope(scope, afterScope)
-    ) {
-      throw new MediaModelCatalogError('媒体模型目录身份已变化，请重试。');
+    if (!isSameMediaCatalogScope(scope, afterScope)) {
+      throw new MediaCatalogIdentityChangedError();
     }
     return models;
   } finally {
@@ -351,7 +355,9 @@ export async function listAvailableMediaModels(
       .map((model) => ({ ...model, providerId: CINDY_AI_PROVIDER_ID }));
     return mergeMediaModels(gatewayModels, providerModels);
   } catch (error) {
-    if (providerModels.length > 0) return providerModels;
+    if (providerModels.length > 0 && !(error instanceof MediaCatalogIdentityChangedError)) {
+      return providerModels;
+    }
     throw error;
   }
 }
@@ -616,11 +622,37 @@ async function getExecutableMediaSnapshot(
         bypassGatewayModelsInflight: forceRefresh && prefetchedGatewayModels === undefined,
       });
       const afterScope = currentMediaCatalogScope();
-      if (
-        generation !== executableMediaCacheGeneration ||
-        !isSameMediaCatalogScope(scope, afterScope)
-      ) {
-        throw new MediaModelCatalogError('媒体模型目录身份已变化，请重试。');
+      if (!isSameMediaCatalogScope(scope, afterScope)) {
+        throw new MediaCatalogIdentityChangedError();
+      }
+      if (generation !== executableMediaCacheGeneration) {
+        if (
+          executableMediaSnapshot &&
+          isSameMediaCatalogScope(executableMediaSnapshotScope, afterScope)
+        ) {
+          return executableMediaSnapshot;
+        }
+        const newerFlightKey = mediaCatalogFlightKey(executableMediaCacheGeneration, afterScope);
+        if (
+          executableMediaRefreshInflight &&
+          executableMediaRefreshInflight !== flight &&
+          executableMediaRefreshInflightKey === newerFlightKey
+        ) {
+          try {
+            return await executableMediaRefreshInflight;
+          } catch (newerError) {
+            if (
+              newerError instanceof MediaCatalogIdentityChangedError ||
+              !isSameMediaCatalogScope(scope, currentMediaCatalogScope())
+            ) {
+              throw newerError instanceof MediaCatalogIdentityChangedError
+                ? newerError
+                : new MediaCatalogIdentityChangedError();
+            }
+            return snapshot;
+          }
+        }
+        return snapshot;
       }
       executableMediaSnapshot = snapshot;
       executableMediaSnapshotScope = afterScope;
@@ -630,10 +662,12 @@ async function getExecutableMediaSnapshot(
       return snapshot;
     } catch (error) {
       const afterScope = currentMediaCatalogScope();
-      const sameIdentity =
-        generation === executableMediaCacheGeneration &&
-        isSameMediaCatalogScope(scope, afterScope);
-      if (sameIdentity) {
+      if (!isSameMediaCatalogScope(scope, afterScope)) {
+        throw error instanceof MediaCatalogIdentityChangedError
+          ? error
+          : new MediaCatalogIdentityChangedError();
+      }
+      if (generation === executableMediaCacheGeneration) {
         executableMediaRefreshFailures += 1;
         const multiplier = 2 ** Math.min(executableMediaRefreshFailures - 1, 10);
         executableMediaNextRefreshAt =
@@ -643,12 +677,12 @@ async function getExecutableMediaSnapshot(
             MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS,
           );
         executableMediaLastRefreshError = error;
-        if (
-          executableMediaSnapshot &&
-          isSameMediaCatalogScope(executableMediaSnapshotScope, afterScope)
-        ) {
-          return executableMediaSnapshot;
-        }
+      }
+      if (
+        executableMediaSnapshot &&
+        isSameMediaCatalogScope(executableMediaSnapshotScope, afterScope)
+      ) {
+        return executableMediaSnapshot;
       }
       throw error;
     }
@@ -686,7 +720,7 @@ export async function listExecutableMediaModels(
   try {
     snapshot = await getExecutableMediaSnapshot(options.forceRefresh === true, options.gatewayModels);
   } catch (error) {
-    if (providerModels.length > 0) {
+    if (providerModels.length > 0 && !(error instanceof MediaCatalogIdentityChangedError)) {
       return { models: providerModels, unavailable: [], candidateCount: providerModels.length };
     }
     throw error;
