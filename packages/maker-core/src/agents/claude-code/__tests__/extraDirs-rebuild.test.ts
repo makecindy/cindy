@@ -1,6 +1,3 @@
-/**
- * Claude 中途注入 extraDirs 必须走 rewind 同款 resume+fork 续聊,禁止 fresh:true。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -156,11 +153,6 @@ afterEach(async () => {
 });
 
 describe('Claude extraDirs mid-session rebuild', () => {
-  // 测试价值：startSession / send 必须把 hosted 虚拟目录传进 SDK Query，模型才能从原生环境信息看到它们。
-  // Bug：hosted 曾省略 additionalDirectories；PR #8797 修复后又把旧控制端真实路径交给 SDK。
-  // 最小失败输入：虚拟根内目录混入本机真实存在的根外目录，或缺少 mirrorRoot；启动与 setter 后都须隔离。
-  // 原有用例只覆盖虚拟根内目录，无法发现旧协议下供应商同路径目录的 Skill / 说明加载越界。
-  // tier：unit，SDK 用内存 fake，直接检查生产入口生成的 Query 协议与重建行为。
   it.each((['setExtraDirs', 'setWritableDirs'] as const).flatMap((setter) =>
     (['virtual', 'mixed', 'missing-root'] as const).map((scope) => ({ setter, scope })),
   ))('hosted $setter rebuild only exposes virtual directories: $scope', async ({ setter, scope }) => {
@@ -169,7 +161,6 @@ describe('Claude extraDirs mid-session rebuild', () => {
     const workingDir = path.join(mirrorRoot, 'workspace');
     const initialDir = path.join(mirrorRoot, 'additional', 'dir-0');
     const nextDir = path.join(mirrorRoot, 'additional', 'runtime-0');
-    // 同前缀的兄弟目录确实存在：模拟两台电脑用户名相同的旧协议路径，不能靠目录不存在来兜底。
     const outsideDir = `${mirrorRoot}-other`;
     await Promise.all([workingDir, initialDir, nextDir, outsideDir].map((dir) => fs.mkdir(dir, { recursive: true })));
     const foreignDirs = scope === 'virtual' ? [] : [outsideDir];
@@ -306,12 +297,27 @@ describe('Claude extraDirs mid-session rebuild', () => {
     expect(JSON.stringify(next.value.message.content)).toContain(libraryRoot);
 
 
-    const source = await fs.readFile(new URL('../index.ts', import.meta.url), 'utf8');
+    const source = (await fs.readFile(new URL('../index.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
     expect(source).toContain('pendingRewindTo = durableSdkSessionId');
     expect(source).toContain('directoryGrantRebuild ? {} : { resumeSessionAt: resumeAt }');
     expect(source).toContain('extraDirsCopyFallbackEnabled = false');
-    expect(source).toContain('下一 turn 生效,不用 fresh:true');
-    expect(source).not.toContain('每 turn 读最新值传给 SDK options.additionalDirectories — 即时生效');
+    const sendStart = source.indexOf('async send(message: UserMessage');
+    const rebuildCallStart = source.indexOf('q = await buildQuery({', sendStart);
+    const rebuildCallEnd = source.indexOf('});', rebuildCallStart);
+    expect(sendStart).toBeGreaterThan(-1);
+    expect(rebuildCallStart).toBeGreaterThan(sendStart);
+    expect(rebuildCallEnd).toBeGreaterThan(rebuildCallStart);
+    const rebuildCall = source.slice(rebuildCallStart, rebuildCallEnd);
+    expect(rebuildCall).toContain('directoryGrantRebuild ? {} : { resumeSessionAt: resumeAt }');
+    expect(rebuildCall).toContain('forkSession: true');
+    expect(rebuildCall).not.toContain('fresh:');
+    const setExtraDirsStart = source.indexOf('async setExtraDirs(');
+    const setExtraDirsEnd = source.indexOf('async setWritableDirs(', setExtraDirsStart);
+    expect(setExtraDirsStart).toBeGreaterThan(-1);
+    expect(setExtraDirsEnd).toBeGreaterThan(setExtraDirsStart);
+    const setExtraDirsBody = source.slice(setExtraDirsStart, setExtraDirsEnd);
+    expect(setExtraDirsBody).toContain('autoReviewDirectoryGeneration++;');
+    expect(setExtraDirsBody).not.toContain('buildQuery(');
 
     await handle.close();
   });

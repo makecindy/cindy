@@ -1,38 +1,16 @@
-/**
- * cindy_feishu_bot 的轮次内直通工具 —— Agent 在飞书 / Lark 轮次里直接驱动 Open API。
- *
- * 作用域不来自模型参数:渠道在 provider 开始这一轮前登记逐轮作用域(当前 chat / 触发者
- * 是不是主人 / 这条连接自己的 transport),终态释放(桌面 `im/shared/channelToolScope.ts`)。
- * 没有活跃作用域的调用一律 fail closed —— 桌面任务、hook 会话、轮次结束后的迟到调用都
- * 调不动任何 chat。个人设置页 bot 与伙伴自有连接共用这组工具,出站永远走触发本轮的那个 bot。
- *
- * 目标的纪律(与 cindy_telegram_bot 同一信任模型):
- *   - 具名发送工具永远发到本轮所在的 chat / 话题(不接受 chat_id 参数);
- *   - 带 message_id 的工具默认指向触发消息;指定别的 message_id 时先确认它就在本 chat
- *     (只有**主人私聊**触发的轮次放开 —— 群轮次即使主人触发也不放开:群历史 / 引用块把成员
- *     可控文本注入主人轮次,注入可借主人身份把内容发到别的群);
- *   - 置顶 / 取消置顶 / 撤回需要主人触发;
- *   - `call_api` 默认把 chat 钉在当前对话;非主人触发只能读取、在本对话里发消息 / 回复 / 表情 /
- *     上传;鉴权、应用管理、租户管理类接口任何人都不开放;
- *   - `send_file` 在非主人触发的轮次只能发当前任务工作目录内的文件(按 realpath 判定,
- *     与 cindy_telegram_bot 的 send_media 同一裁决)。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import type { FeishuBotLaneScope } from './types.js';
+import type { FeishuBotLaneScope, FeishuReplyFileScope } from './types.js';
 
 const TEXT_MAX_CHARS = 30_000;
 const EMOJI_TYPE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
-/** 任何人都不能经 Agent 调的接口族:换 token / 用户授权 / 应用与租户管理。 */
 const HARD_BLOCKED_PATH_RE = /^open-apis\/(auth|authen|application|admin|tenant|passport|mina|apaas)\b/;
 
-/** 非主人触发的轮次允许的非 GET 接口:在本对话里发消息 / 回复 / 表情,上传图片与文件。 */
 const GUEST_WRITE_PATH_RE =
   /^open-apis\/im\/v1\/(messages(\/[^/]+\/(reply|reactions(\/[^/]+)?))?|images|files)$/;
 
@@ -71,7 +49,6 @@ interface ApiErrorLike {
   message?: string;
 }
 
-/** Open API 错误原样回给模型(业务码 + msg 足够它自纠);其它异常不泄内部细节。 */
 function failure(err: unknown, action: string): ToolResult {
   const e = (err ?? {}) as ApiErrorLike;
   if (e.name === 'FeishuApiError') {
@@ -98,15 +75,10 @@ function normalizePath(path: string): string {
   return path.trim().replace(/^\/+/, '').split('?')[0];
 }
 
-/** 主人私聊轮次可以越出当前对话(与 Telegram call_api 同一裁决)。 */
 function mayLeaveChat(scope: FeishuBotLaneScope): boolean {
   return scope.requesterIsOwner && scope.chatKind === 'direct';
 }
 
-/**
- * message_id 参数 → 本轮可操作的消息 id。缺省回落触发消息;指定别的 id 时(除主人私聊)
- * 先读一遍确认它就在当前 chat,读不到或不在 → 拒绝。
- */
 async function resolveMessageId(
   scope: FeishuBotLaneScope,
   value: string | undefined,
@@ -125,22 +97,17 @@ async function resolveMessageId(
   if (chatId !== scope.chatId) {
     return {
       ok: false,
-      result: denied('message_id 不在本轮所在的对话里; 只有主人私聊触发的轮次可以操作别的对话。'),
+      result: denied('message_id 不在本轮所在的对话里; 只有绑定用户私聊触发的轮次可以操作别的对话。'),
     };
   }
   return { ok: true, messageId };
 }
 
-/** candidate 是 root 本身或在 root 之内(两者都应是 realpath)。 */
 function withinDir(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/**
- * 非主人触发的轮次只能发当前任务工作目录内的文件:两端都取 realpath,工作目录里指向外面的
- * symlink 也拦下。返回校验过的真实路径(出站用它,避免校验后再被换指向),不允许时返回 null。
- */
 async function realPathInsideWorkingDir(workingDir: string | undefined, absPath: string): Promise<string | null> {
   if (!workingDir) return null;
   try {
@@ -157,13 +124,6 @@ function readString(obj: unknown, key: string): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
-/**
- * call_api 的目标钉死:除主人私聊轮次外,path / params / data 里出现的 chat_id 都必须是当前
- * chat;消息列表等按 container 选对话的接口,container_id_type 只能是 chat、container_id 必须是
- * 当前 chat(否则可借 `GET messages?container_id=<别的群>` 读别的群历史);`messages` 创建接口
- * 缺 receive_id 时自动补成当前 chat,指定别的 receive_id(含按 open_id 私发给别人)一律拒绝;
- * 带 message_id 的路径按 resolveMessageId 校验归属。
- */
 async function pinCallApiTarget(
   scope: FeishuBotLaneScope,
   path: string,
@@ -173,17 +133,17 @@ async function pinCallApiTarget(
   if (mayLeaveChat(scope)) return { ok: true, params, data };
   const chatInPath = path.match(/^open-apis\/im\/v1\/chats\/([^/]+)/)?.[1];
   if (chatInPath && chatInPath !== scope.chatId) {
-    return { ok: false, result: denied('只能操作本轮所在的对话; 只有主人私聊触发的轮次可以指定别的 chat_id。') };
+    return { ok: false, result: denied('只能操作本轮所在的对话; 只有绑定用户私聊触发的轮次可以指定别的 chat_id。') };
   }
   for (const source of [params, data]) {
     const chatId = readString(source, 'chat_id');
     if (chatId && chatId !== scope.chatId) {
-      return { ok: false, result: denied('chat_id 必须是本轮所在的对话; 只有主人私聊触发的轮次可以指定别的 chat_id。') };
+      return { ok: false, result: denied('chat_id 必须是本轮所在的对话; 只有绑定用户私聊触发的轮次可以指定别的 chat_id。') };
     }
     const containerIdType = readString(source, 'container_id_type');
     const containerId = readString(source, 'container_id');
     if ((containerIdType && containerIdType !== 'chat') || (containerId && containerId !== scope.chatId)) {
-      return { ok: false, result: denied('container_id 必须是本轮所在的对话(container_id_type=chat); 只有主人私聊触发的轮次可以读别的对话。') };
+      return { ok: false, result: denied('container_id 必须是本轮所在的对话(container_id_type=chat); 只有绑定用户私聊触发的轮次可以读别的对话。') };
     }
   }
   let nextParams = params;
@@ -192,7 +152,7 @@ async function pinCallApiTarget(
     const receiveIdType = readString(params, 'receive_id_type');
     const receiveId = readString(data, 'receive_id');
     if ((receiveIdType && receiveIdType !== 'chat_id') || (receiveId && receiveId !== scope.chatId)) {
-      return { ok: false, result: denied('发消息只能发到本轮所在的对话(receive_id_type=chat_id, receive_id=当前 chat); 只有主人私聊触发的轮次可以发到别处。') };
+      return { ok: false, result: denied('发消息只能发到本轮所在的对话(receive_id_type=chat_id, receive_id=当前 chat); 只有绑定用户私聊触发的轮次可以发到别处。') };
     }
     nextParams = { ...params, receive_id_type: 'chat_id' };
     nextData = { ...((data && typeof data === 'object' ? data : {}) as Record<string, unknown>), receive_id: scope.chatId };
@@ -208,6 +168,7 @@ async function pinCallApiTarget(
 export function registerFeishuLaneTools(
   server: McpServer,
   getLaneScope: () => FeishuBotLaneScope | null,
+  getReplyFileScope?: () => FeishuReplyFileScope | null,
 ): void {
   const replyArg = z
     .string()
@@ -272,22 +233,37 @@ export function registerFeishuLaneTools(
 
   server.tool(
     'send_file',
-    '把本机一个文件(图片按图片消息、其它按文件消息)发到当前飞书 / Lark 对话。目标由本轮作用域钉死; 非主人触发的轮次只能发当前任务工作目录内的文件。',
+    '把本机一个文件(图片按图片消息、其它按文件消息)发到当前飞书 / Lark 对话。目标由本轮作用域钉死; 非绑定用户触发的轮次只能发当前任务工作目录内的文件。',
     {
       path: z.string().min(1).describe('本机文件绝对路径。'),
       display_name: z.string().trim().min(1).max(255).optional().describe('展示文件名; 缺省用原文件名。'),
     },
     async ({ path: absPath, display_name }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      const reply = !scope ? getReplyFileScope?.() : null;
+      if (!scope && !reply) return noScope();
       if (!path.isAbsolute(absPath)) {
         return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
       }
+      if (reply) {
+        try {
+          const sent = await reply.sendFile(absPath, display_name);
+          if (!sent.ok || !sent.messageId) {
+            const code = sent.reason ?? 'DELIVERY_UNKNOWN';
+            return result({ ok: false, errorCode: code,
+              error: code === 'DELIVERY_UNKNOWN'
+                ? '附件未取得可确认的成功回执；状态已保留，请核对原对话记录，不要盲目重发。'
+                : '附件未送达，请按错误处理；不能报告已完成附件交付。',
+            }, true);
+          }
+          return result({ ok: true, messageId: sent.messageId });
+        } catch (err) { return failure(err, 'send_file'); }
+      }
+      if (!scope) return noScope();
       let sendPath = absPath;
-      // 非主人触发的轮次只能发本任务工作目录里的文件: 群成员不能借 bot 把本机任意文件发进群。
       if (!scope.requesterIsOwner) {
         const real = await realPathInsideWorkingDir(scope.workingDir, absPath);
-        if (!real) return denied('非主人触发的轮次只能发送当前任务工作目录内的文件。');
+        if (!real) return denied('非绑定用户触发的轮次只能发送当前任务工作目录内的文件。');
         sendPath = real;
       }
       try {
@@ -402,11 +378,11 @@ export function registerFeishuLaneTools(
   );
 
   const ownerOnly = (what: string) =>
-    denied(`${what}是群管理动作, 需要由主人触发的轮次才能执行。`);
+    denied(`${what}是群管理动作, 需要由绑定用户本人触发的轮次才能执行。`);
 
   server.tool(
     'pin_message',
-    '把当前对话里的一条消息置顶(缺省置顶触发本轮的消息)。需要主人触发的轮次。',
+    '把当前对话里的一条消息置顶(缺省置顶触发本轮的消息)。需要绑定用户本人触发的轮次。',
     { message_id: messageIdArg('要置顶') },
     async ({ message_id }) => {
       const scope = getLaneScope();
@@ -425,7 +401,7 @@ export function registerFeishuLaneTools(
 
   server.tool(
     'unpin_message',
-    '取消当前对话里一条消息的置顶。需要主人触发的轮次。',
+    '取消当前对话里一条消息的置顶。需要绑定用户本人触发的轮次。',
     { message_id: z.string().trim().min(1).max(128).describe('要取消置顶的 message_id。') },
     async ({ message_id }) => {
       const scope = getLaneScope();
@@ -444,7 +420,7 @@ export function registerFeishuLaneTools(
 
   server.tool(
     'recall_message',
-    '撤回本 bot 在当前对话里发出的一条消息(飞书只允许撤回 bot 自己发的)。需要主人触发的轮次; 没有缺省目标。',
+    '撤回本 bot 在当前对话里发出的一条消息(飞书只允许撤回 bot 自己发的)。需要绑定用户本人触发的轮次; 没有缺省目标。',
     { message_id: z.string().trim().min(1).max(128).describe('要撤回的 message_id。') },
     async ({ message_id }) => {
       const scope = getLaneScope();
@@ -463,7 +439,7 @@ export function registerFeishuLaneTools(
 
   server.tool(
     'call_api',
-    '以当前 bot 身份调任意飞书 / Lark Open API(具名工具没覆盖到的能力, 如 urgent 加急、消息卡片 patch、日历 / 云文档等)。path 形如 /open-apis/im/v1/messages/{id}/urgent_app。目标默认钉在当前对话: 非主人私聊轮次里 chat_id / receive_id 必须是当前 chat(发消息缺省自动补); 非主人触发只能 GET 或在本对话里发消息 / 回复 / 表情 / 上传。',
+    '以当前 bot 身份调任意飞书 / Lark Open API(具名工具没覆盖到的能力, 如 urgent 加急、消息卡片 patch、日历 / 云文档等)。path 形如 /open-apis/im/v1/messages/{id}/urgent_app。目标默认钉在当前对话: 非绑定用户私聊轮次里 chat_id / receive_id 必须是当前 chat(发消息缺省自动补); 非绑定用户触发只能 GET 或在本对话里发消息 / 回复 / 表情 / 上传。',
     {
       method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).describe('HTTP 方法。'),
       path: z.string().trim().min(1).max(512).describe('接口路径, 以 /open-apis/ 开头。'),
@@ -481,7 +457,7 @@ export function registerFeishuLaneTools(
         return denied('鉴权 / 应用管理 / 租户管理类接口不开放给 Agent。');
       }
       if (!scope.requesterIsOwner && method !== 'GET' && !GUEST_WRITE_PATH_RE.test(normalized)) {
-        return denied('非主人触发的轮次只能读取, 或在本对话里发消息 / 回复 / 表情 / 上传。');
+        return denied('非绑定用户触发的轮次只能读取, 或在本对话里发消息 / 回复 / 表情 / 上传。');
       }
       const pinned = await pinCallApiTarget(scope, normalized, params ?? {}, data);
       if (!pinned.ok) return pinned.result;

@@ -1,4 +1,3 @@
-/** Counts are disjoint: input excludes cache reads/writes. Missing facts stay absent. */
 export interface AuxiliaryTokens {
   inputTokens?: number;
   outputTokens?: number;
@@ -26,7 +25,6 @@ function object(value: unknown): Record<string, unknown> {
 export function usageTokenCount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
-/** Protocol prompt totals include cached input on OpenAI, but exclude it on Messages. */
 export function parseAuxiliaryTokens(body: unknown, wire: string): AuxiliaryTokens | null {
   const record = object(body);
   const usage = object(
@@ -67,7 +65,6 @@ export function parseAuxiliaryTokens(body: unknown, wire: string): AuxiliaryToke
   };
   return Object.values(tokens).some((value) => value !== undefined) ? tokens : null;
 }
-/** SSE usage is cumulative and often split between message_start and message_delta. */
 export function parseAuxiliaryResponse(
   raw: string,
   wire: string,
@@ -86,13 +83,11 @@ export function parseAuxiliaryResponse(
     try {
       accumulator.observe(JSON.parse(part));
     } catch {
-      /* Keep complete earlier usage when the last frame is truncated. */
     }
   }
   return accumulator.snapshot();
 }
 
-/** Merge raw cumulative counters before splitting cached input from prompt totals. */
 export function createAuxiliaryUsageAccumulator(wire: string) {
   let merged: Record<string, unknown> = {};
   let model: string | undefined;

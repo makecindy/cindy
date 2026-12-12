@@ -4,10 +4,6 @@ import android.content.Context
 import org.json.JSONObject
 import java.util.Locale
 
-/**
- * Loads localized native share feedback strings from incoming-share/strings.json
- * (shared single source of truth with the iOS Share Extension).
- */
 object IncomingShareStrings {
   const val ASSET_PATH = "incoming-share/incoming-share-strings.json"
 

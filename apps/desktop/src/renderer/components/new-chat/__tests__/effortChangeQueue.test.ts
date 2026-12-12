@@ -234,8 +234,6 @@ describe('effort change coordinator', () => {
     const applyRuntime = vi.fn(async () => undefined);
     coordinator.setCommittedEffort('session-a', 'xhigh');
 
-    // 模拟 initialEffort 由其它窗口 / 控制路径的 sessions:patched 更新。没有本地 runtime
-    // 目标时只水合 cache，不因组件首次挂载额外触碰 runtime。
     coordinator.adoptExternalEffort('session-a', 'high', applyRuntime);
 
     expect(coordinator.getCommittedEffort('session-a')).toBe('high');
@@ -253,7 +251,6 @@ describe('effort change coordinator', () => {
     const pipeline = {
       persist: async (sessionId: string, effort: Effort) => {
         if (effort === 'high') {
-          // The first save's sessions:patched echo can be rendered during the second save.
           coordinator.adoptExternalEffort(sessionId, 'medium', applyRuntime);
         }
         savedEffort = effort;

@@ -7,6 +7,10 @@ export default {
   notCovered:
     'Full Worker creation popover, model/device selection, native folder dialog, filesystem discovery, IPC and actual worktree creation',
   cases: {
+    'worker-palette': { about: 'Selected Worker spectrum and uploaded SVG follow the actual pill surface; idle and plain artwork remain unchanged' },
+    'worker-model-identity': { about: '360px: source logo, managed route star, remote signal, legacy fallback, plugin identity, status' },
+    'worker-model-identity-narrow': { about: '203px: source logo, identity, clipped model without hyphen splitting and four states' },
+
     'worker-information': {
       about: 'Worker identity, activity, unread, copy, and both list layouts at standard width',
     },
@@ -44,13 +48,21 @@ export default {
     detached: {
       about: 'Detached HEAD is displayed as a short SHA and allows choosing a real branch',
     },
-    workers: { about: 'Worker project badge appears only for the other project' },
+    workers: { about: 'Worker project rows show both the Lead project and other projects' },
     dialogue: { about: 'Dialogue Lead hides checkbox until a Git project is selected' },
   },
   async ready(page) {
     await page.getByRole('button').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'worker-palette') {
+      await checkWorkerPalette(page, ui);
+      return;
+    }
+    if (ui.case.startsWith('worker-model-identity')) {
+      await checkModelIdentity(page, ui);
+      return;
+    }
     if (ui.case === 'worker-information-offline') {
       await checkUnavailableWorker(page, ui);
       return;
@@ -66,6 +78,7 @@ export default {
     if (ui.case === 'workers') {
       await page.getByRole('button', { name: /frontend/ }).click();
       await page.getByText('design-system', { exact: true }).first().waitFor();
+      await page.getByText('worker-demo', { exact: true }).waitFor();
       await ui.capture('worker-project-badge');
       return;
     }
@@ -85,7 +98,7 @@ export default {
         name: await ui.t('newChat.branchChip.label'),
         exact: true,
       });
-      assert.equal(await sourceBranch.textContent(), 'main');
+      assert.equal(await sourceBranch.getByTestId('create-agent-branch-name').textContent(), 'main');
       await ui.capture('same-repo-source-branch');
       await page.getByRole('button', { name: 'cindy', exact: true }).click();
       await page.getByRole('button', { name: 'cindy /projects/cindy', exact: true }).click();
@@ -158,7 +171,7 @@ export default {
           name: await ui.t('newChat.branchChip.label'),
           exact: true,
         });
-        assert.equal(await branchButton.textContent(), 'main');
+        assert.equal(await branchButton.getByTestId('create-agent-branch-name').textContent(), 'main');
         await ui.capture('detached-pick-branch');
       } else await page.keyboard.press('Escape');
     }
@@ -195,13 +208,110 @@ export default {
       name: await ui.t('newChat.branchChip.label'),
       exact: true,
     });
-    assert.equal(await rememberedBranch.textContent(), 'release/v2');
+    assert.equal(await rememberedBranch.getByTestId('create-agent-branch-name').textContent(), 'release/v2');
     await ui.capture('remembered-source-branch');
   },
 };
 
-// UI regression. The previous error badge and blue dot occupied a different vertical slot
-// from unread. Exercise the actual row, tab and card, plus the trigger's urgent-only aggregation.
+async function checkModelIdentity(page, ui) {
+  const panel = page.getByTestId('identity-panel');
+  const t = key => ui.t(`orca.rolePill.${key}`);
+  const scroller = panel.getByTestId('worker-tabs-scroller');
+  const managed = scroller.getByRole('button', { name: /^researcher/ }).first();
+  await managed.locator('[data-route-source-mark]').waitFor();
+  assert.equal(await managed.locator('[data-remote-source-mark]').count(), 0);
+  const pillChecks = [];
+  const measurePill = async (pill, badge) => {
+    const dimensions = await pill.locator('[data-worker-source-mark]').evaluate(el => {
+      const logo = el.querySelector('svg').getBoundingClientRect();
+      const avatar = el.getBoundingClientRect();
+      const text = el.nextElementSibling.getBoundingClientRect();
+      const star = el.querySelector('[data-route-source-mark] > svg:last-child')?.getBoundingClientRect();
+      const remote = el.querySelector('[data-remote-source-mark] > svg:last-child')?.getBoundingClientRect();
+      return { width: logo.width, height: el.parentElement.getBoundingClientRect().height,
+        gap: text.left - avatar.right, star: star?.width, remote: remote?.width,
+        starTop: star && star.top - el.parentElement.getBoundingClientRect().top };
+    });
+    pillChecks.push(() => {
+      assert.ok(Math.abs(dimensions.width - 12.3) < 0.05 && dimensions.height === 24, JSON.stringify(dimensions));
+      assert.equal(dimensions.gap, badge ? 8 : 6);
+      if (badge === 'route') {
+        assert.equal(dimensions.star, 8);
+        assert.ok(closeTo(dimensions.starTop, 2.5), JSON.stringify(dimensions));
+      } else if (badge === 'remote') {
+        assert.ok(Math.abs(dimensions.remote - 15.744) < 0.05);
+      }
+    });
+  };
+  await measurePill(managed, 'route');
+  await measurePill(scroller.getByRole('button', { name: /^researcher/ }).nth(1), 'remote');
+  await measurePill(scroller.getByRole('button', { name: /^普通来源/ }), null);
+  await measurePill(scroller.getByRole('button', { name: /^Unknown source/ }), null);
+  await ui.capture('source-pills');
+  await managed.hover();
+  const card = page.getByRole('dialog', { name: 'researcher', exact: true });
+  await card.getByText(await t('status.running')).waitFor();
+  await card.getByText('Codex', { exact: true }).waitFor();
+  assert.equal(await card.locator('[data-route-source-mark]').count(), 1);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').first().boundingBox()).width, 13);
+  assert.equal((await card.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 9);
+  await ui.capture('source-detail');
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  const layout = panel.getByRole('button', { name: await t('layoutMenuLabel') });
+  await layout.click();
+  const menuHeader = panel.getByText(await t('workersHeader'), { exact: true });
+  const menu = menuHeader.locator('../..');
+  const check = async () => {
+    const route = menu.getByRole('button', { name: /^researcher #researcher / });
+    const remote = menu.getByRole('button', { name: /^researcher #researcher-2 / });
+    const legacy = menu.getByRole('button', { name: /^Unknown source/ });
+    const normal = menu.getByRole('button', { name: /^普通来源/ });
+    const plugin = menu.getByRole('button', { name: /^Plugin worker/ });
+    await route.locator('[data-route-source-mark]').waitFor();
+    await remote.locator('[data-remote-source-mark]').waitFor();
+    assert.equal(await route.locator('[data-remote-source-mark]').count(), 0);
+    assert.equal(await remote.locator('[data-route-source-mark]').count(), 0);
+    const geometry = el => {
+      const logo = el.children[0].getBoundingClientRect();
+      const signal = el.children[1].getBoundingClientRect();
+      return { logo: [logo.width, logo.height], signal: [signal.width, signal.height],
+        right: signal.right - logo.right, top: signal.top - logo.top };
+    };
+    const reference = page.getByTestId('identity-remote-composer').locator('[data-remote-source-mark]');
+    await reference.waitFor();
+    const remoteGeometry = await remote.locator('[data-remote-source-mark]').evaluate(geometry);
+    const composerGeometry = await reference.evaluate(geometry);
+    for (const key of ['right', 'top']) assert.ok(closeTo(remoteGeometry[key], composerGeometry[key]));
+    assert.deepEqual(remoteGeometry.logo, composerGeometry.logo);
+    assert.deepEqual(remoteGeometry.signal, composerGeometry.signal);
+    assert.equal(await normal.locator('[data-route-source-mark],[data-remote-source-mark]').count(), 0);
+    assert.equal(await legacy.locator('[data-route-source-mark],[data-remote-source-mark]').count(), 0);
+    await plugin.getByRole('img', { name: 'Antigravity' }).waitFor();
+    await route.getByRole('img', { name: 'Codex' }).waitFor();
+    await normal.getByRole('img', { name: await t('errorBadgeAria') }).waitFor();
+    await legacy.getByRole('img', { name: await t('awaitingBadgeAria') }).waitFor();
+    await remote.getByRole('img', { name: await t('unread') }).waitFor();
+    const mark = route.locator('[data-route-source-mark] > svg').first();
+    const bounds = await mark.boundingBox();
+    assert.equal(bounds.width, 13);
+    assert.equal(bounds.height, 13);
+    assert.equal((await route.locator('[data-route-source-mark] > svg').last().boundingBox()).width, 9);
+    assert.equal(await legacy.locator('[data-worker-model-name]').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
+  };
+  await check();
+  await ui.capture('source-tabs-menu');
+  await menu.getByRole('button', { name: await t('layoutDropdown') }).click();
+  const trigger = panel.getByRole('button', { name: /^researcher/ }).first();
+  await trigger.locator('[data-route-source-mark]').waitFor();
+  await measurePill(trigger, 'route');
+  await ui.capture('source-collapsed-trigger');
+  await trigger.click();
+  await check();
+  await ui.capture('source-dropdown-menu');
+  pillChecks.forEach(checkPill => checkPill());
+}
+
 async function checkAttention(page, ui) {
   const tone = ui.case.split('-').at(-1);
   const compact = ui.case.includes('-narrow-');
@@ -286,12 +396,11 @@ async function checkAttention(page, ui) {
     const edit = reviewer.locator('..').getByRole('button', {
       name: await ui.t('orca.rolePill.editWorkerAria', { name: 'reviewer' }), exact: true,
     });
-    const metadata = reviewer.locator('.line-clamp-2');
+    const metadata = reviewer.locator('[data-worker-metadata]');
     const beforeMetadata = await metadata.boundingBox();
     const check = reviewer.locator('svg.lucide-check');
     const selected = await check.count() > 0;
     if (compact && !selected) {
-      // At 195px, a real project + model + effort must fit two lines with a reminder.
       const size = await metadata.evaluate(el => ({
         width: el.clientWidth, shown: el.clientHeight, content: el.scrollHeight, text: el.textContent,
       }));
@@ -355,7 +464,6 @@ async function checkAttention(page, ui) {
   await ui.capture('layout-menu-list');
 }
 
-// Compare actual computed colors with this theme's tokens, including classic and dark palettes.
 async function assertColors(locator, tokens) {
   await locator.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
   const { actual, expected } = await locator.evaluate((el, tokens) => {
@@ -410,7 +518,7 @@ async function checkWorkerInformation(page, ui) {
     await card.getByText('#researcher-2').waitFor();
     await card.getByText('xd-litellm', { exact: true }).waitFor();
     const done = await t('status.done');
-    assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), `Codex · ${done}`);
+    assert.equal((await card.getByText(done, { exact: true }).locator('..').textContent()).trim(), done);
     assert.equal(await card.getByRole('img', { name: unread }).textContent(), '');
     await assertDetailAlignment(card);
     await card.hover();
@@ -423,8 +531,6 @@ async function checkWorkerInformation(page, ui) {
     await page.keyboard.press('Tab');
     const copy = card.getByRole('button', { name: await t('copyIdentifier') });
     assert.equal(await copy.evaluate((element) => element === document.activeElement), true);
-    // The isolated test origin has no native clipboard permission. Capture the content
-    // that the production button passes to the clipboard on an actual keyboard activation.
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -443,6 +549,7 @@ async function checkWorkerInformation(page, ui) {
     await running.hover();
     const remote = page.getByRole('dialog', { name: 'model-routing-regression-review', exact: true });
     await remote.getByText('Mac mini', { exact: true }).waitFor();
+    await remote.getByText('model-routing', { exact: true }).waitFor();
     await remote.getByText(await t('status.running'), { exact: true }).waitFor();
     assert.equal(await remote.locator('.session-status-breathing').count(), 1);
     await assertDetailAlignment(remote);
@@ -471,15 +578,12 @@ async function checkWorkerInformation(page, ui) {
     const bounds = await menu.boundingBox();
     const heading = await menuHeader.boundingBox();
     const count = await menuHeader.locator('xpath=following-sibling::*').boundingBox();
-    // Measure against the scrollport. A classic scrollbar can occupy part of the menu frame.
     const scrollportRight = await menu.evaluate((el) =>
       el.getBoundingClientRect().x + el.clientLeft + el.clientWidth);
     const headerPadding = narrow ? 10 : 14;
     assert.ok(bounds && heading && count && closeTo(heading.x - bounds.x, headerPadding + 1)
       && closeTo(scrollportRight - count.x - count.width, headerPadding));
     if (narrow) {
-      // Regression: the 203px pane should be used on both sides of the trigger. The one-sided
-      // menu broke a short name across lines and hid most project/model text (UI tier).
       assert.ok(panelBounds && bounds.width >= panelBounds.width - 10);
     }
     assert.ok(panelBounds && bounds && bounds.x >= panelBounds.x - 1
@@ -495,6 +599,7 @@ async function checkWorkerInformation(page, ui) {
         const roleBox = role.getBoundingClientRect();
         const identifierBox = identifier.getBoundingClientRect();
         const metadataBox = metadata.getBoundingClientRect();
+        const [project, model] = Array.from(metadata.children);
         const avatarBox = el.firstElementChild.getBoundingClientRect();
         return {
           offsets: [identifierBox.x - roleBox.x, metadataBox.x - roleBox.x],
@@ -505,7 +610,7 @@ async function checkWorkerInformation(page, ui) {
           identifierOnOneLine: identifierBox.height < 20,
           suffixVisible: identifier.children[1]?.textContent === '-2'
             && identifier.children[1].getBoundingClientRect().right <= identifierBox.right,
-          metadataHeight: metadataBox.height,
+          metadataHeights: [project.clientHeight, model.clientHeight],
           overflow: el.scrollWidth > el.clientWidth,
         };
       });
@@ -514,15 +619,17 @@ async function checkWorkerInformation(page, ui) {
         && closeTo(information.avatarCenter, 0)
         && information.roleReadable && information.identifierOnOneLine
         && (narrow ? label !== '#researcher-2' || information.suffixVisible : information.identifierFits)
-        && information.metadataHeight < (narrow ? 36 : 20) && !information.overflow, JSON.stringify(information));
+        && information.metadataHeights.every(height => height > 0 && height < 20) && !information.overflow, JSON.stringify(information));
     }
     const running = menu.getByRole('button', { name: /^model-routing-regression-review/ });
     await running.getByText('Mac mini', { exact: true }).waitFor();
+    await running.getByText('model-routing', { exact: true }).waitFor();
     assert.equal(await running.getByText('#regression', { exact: true }).count(), 0);
     assert.equal(await running.locator('.session-status-breathing').count(), 1);
-    const runningLine = running.getByText('Mac mini', { exact: true }).locator('..');
-    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s·\s/);
-    if (!narrow) assert.ok((await runningLine.boundingBox()).height < 20);
+    const runningLines = await running.locator('[data-worker-metadata] > *').allTextContents();
+    assert.deepEqual(runningLines.slice(0, 2), ['model-routing', 'Mac mini']);
+    assert.match(runningLines[2], /^gpt-6\.2-astra\s/);
+    await running.locator('.lucide-folder').waitFor();
     const unreadRow = menu.getByRole('button', { name: /^researcher #researcher-2 / });
     await assertUnreadCentered(unreadRow, unread);
     if (narrow) {
@@ -530,8 +637,7 @@ async function checkWorkerInformation(page, ui) {
 
       const longModel = menu.getByText('gpt-enterprise-multimodal-evaluation-preview-2026-11-28', { exact: false }).last();
       await longModel.waitFor();
-      const metadata = await longModel.locator('xpath=ancestor::*[contains(@class, "line-clamp-2")][1]').boundingBox();
-      assert.ok(metadata && metadata.height >= 20 && metadata.height < 36);
+      assert.ok(await longModel.evaluate(model => model.scrollWidth > model.clientWidth && model.clientHeight < 20));
       assert.ok(await menu.evaluate((element) =>
         element.scrollHeight > element.clientHeight && element.scrollWidth <= element.clientWidth));
     }
@@ -549,7 +655,6 @@ async function checkWorkerInformation(page, ui) {
     await actionRow.scrollIntoViewIfNeeded();
     await actionRow.hover();
     if (narrow) {
-      // Hover the action while the clipped row still has keyboard focus.
       await actionRow.focus();
       await page.getByRole('tooltip').getByText(name, { exact: true }).waitFor();
     }
@@ -584,8 +689,9 @@ async function checkWorkerInformation(page, ui) {
     await longProject.scrollIntoViewIfNeeded();
     await ui.capture('dropdown-long-text');
     const longRow = longProject.locator('xpath=ancestor::button');
+    await longRow.focus();
     await longRow.hover();
-    const full = page.getByRole('tooltip');
+    const full = page.getByRole('tooltip', { name: /^cross-platform-accessibility-researcher-with-a-long-role-name/ });
     await full.getByText('cross-platform-accessibility-researcher-with-a-long-role-name', { exact: true }).waitFor();
     assert.match(await full.textContent(), /cindy-xd-platform-cross-device-integration-tooling/);
     assert.match(await full.textContent(), /gpt-enterprise-multimodal-evaluation-preview-2026-11-28/);
@@ -619,8 +725,6 @@ async function checkWorkerInformation(page, ui) {
   async function checkTabActionTips() {
     await layout.click();
     await panel.getByRole('button', { name: await t('layoutTabs'), exact: true }).click();
-    // UI regression (DESIGN.md §14.6): these checks distinguish a visible Tip from
-    // the existing accessible name or native title on the real toolbar's buttons.
     const copyLabel = await t('copyIdentifier');
     const tabArchiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' });
     const tabArchive = scroller.getByRole('button', { name: tabArchiveLabel, exact: true });
@@ -683,9 +787,10 @@ async function checkUnavailableWorker(page, ui) {
   const details = page.getByRole('dialog', { name: role, exact: true });
   const status = details.getByText(unavailable, { exact: true });
   await status.waitFor();
-  assert.equal((await status.locator('..').textContent()).trim(), `Codex · ${unavailable}`);
+  assert.equal((await status.locator('..').textContent()).trim(), unavailable);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
   await details.getByText('Mac mini', { exact: true }).waitFor();
+  assert.equal(await details.getByText('model-routing', { exact: true }).count(), 0);
   assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);
   assert.equal(await details.getByText('gpt-6.2-astra', { exact: true }).count(), 0);
   assert.equal(await details.locator('.session-status-breathing').count(), 0);
@@ -697,11 +802,11 @@ async function checkUnavailableWorker(page, ui) {
     const message = panel.getByText(unavailable, { exact: true });
     await message.waitFor();
     const row = message.locator('xpath=ancestor::button');
-    assert.equal((await message.locator('..').textContent()).replaceAll('\u00a0', ' ').trim(), `Mac mini · ${unavailable}`);
+    assert.deepEqual(await row.locator('[data-worker-metadata] > *').allTextContents(), ['Mac mini', unavailable]);
     assert.equal(await panel.getByText(await ui.t('orca.rolePill.workerCountSummary', {
       count: 3, totalCount: 3, activeCount: 0,
     }), { exact: true }).count(), 1);
-    assert.ok((await message.locator('..').boundingBox()).height < 20);
+    assert.ok((await message.boundingBox()).height < 20);
     assert.equal(await row.getByText(/gpt-6\.2-astra/).count(), 0);
     assert.equal(await row.locator('.session-status-breathing').count(), 0);
   }
@@ -750,7 +855,6 @@ async function assertDetailAlignment(card) {
   if (!layout.identifierWraps) assert.ok(closeTo(layout.copyHeight, layout.lineHeight), JSON.stringify(layout));
 }
 
-// Use the button's full rendered height for both the regular and wrapped cells.
 async function assertUnreadCentered(row, unread) {
   const badge = row.getByRole('img', { name: unread });
   await badge.waitFor();
@@ -761,4 +865,51 @@ async function assertUnreadCentered(row, unread) {
   ]);
   assert.ok(cell && signal && content && signal.x > content.x + content.width
     && closeTo(signal.y + signal.height / 2 - cell.y - cell.height / 2, 0));
+}
+
+async function checkWorkerPalette(page, ui) {
+  const { default: sharp } = await import('sharp');
+  const panel = page.getByTestId('palette-panel');
+  const pill = (name) => panel.getByRole('button', { name, exact: true });
+  const mark = (name) => pill(name).locator('[data-worker-source-mark]');
+  const opposite = ui.theme === 'dark' ? 'light' : 'dark';
+  const checks = [];
+  async function spectrum(name, scheme) {
+    const painted = await mark(name).evaluate(el => {
+      const svg = el.querySelector('svg:has(linearGradient)');
+      return [getComputedStyle(svg.querySelector('stop')).stopColor,
+        ...[...svg.querySelectorAll(':scope > path')].map(path => getComputedStyle(path).opacity)];
+    });
+    checks.push(() => assert.deepEqual(painted, scheme === 'dark' ? ['rgb(251, 113, 133)', '0.3', '0.78'] : ['rgb(225, 29, 72)', '0.35', '0.72']));
+  }
+  async function upload(scheme) {
+    const image = sharp(await mark('upload').locator('img').screenshot()).removeAlpha();
+    const { width, height } = await image.metadata();
+    const pixel = await image.extract({ left: Math.floor(width / 2), top: Math.floor(height / 2), width: 1, height: 1 }).raw().toBuffer();
+    const expected = Buffer.from(scheme === 'dark' ? 'ffcc44' : 'a02040', 'hex');
+    checks.push(() => assert.ok(pixel.every((channel, i) => Math.abs(channel - expected[i]) <= 1),
+      `Expected ${scheme} SVG pixel #${expected.toString('hex')}, got #${pixel.toString('hex')}`));
+  }
+  await pill('tester').waitFor();
+  await spectrum('tester', opposite);
+  await spectrum('developer', ui.theme);
+  await upload(ui.theme);
+  await ui.capture('selected-spectrum');
+  await pill('upload').click();
+  await page.mouse.move(0, 0);
+  await upload(opposite);
+  await spectrum('tester', ui.theme);
+  await ui.capture('selected-upload');
+  await pill('plain').click();
+  await page.mouse.move(0, 0);
+  await upload(ui.theme);
+  const fill = await mark('plain').locator('svg > path').first().getAttribute('fill');
+  checks.push(() => assert.equal(fill, 'currentColor'));
+  await ui.capture('selected-plain');
+  await pill('tester').click();
+  await page.getByRole('button', { name: 'Translucent selection' }).click();
+  await page.mouse.move(0, 0);
+  await spectrum('tester', ui.theme);
+  await ui.capture('selected-translucent');
+  checks.forEach(check => check());
 }

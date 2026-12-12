@@ -56,8 +56,6 @@ function recoveryEvents() {
   return { reset, status, presence, responsiveness, subscribe };
 }
 
-// PR #8182 / unit: primary relay status must not close an independent shared
-// recovery gate; real hook must still subscribe and reconcile after resync.
 it('keeps shared content readable through primary outages while same-account content pauses', async () => {
   vi.useFakeTimers();
   const events = recoveryEvents();
@@ -302,8 +300,6 @@ it.each(['relay', 'peer', 'disabled', 'unresponsive'])('releases the local topic
   expect(unsubscribe).toHaveBeenCalledExactlyOnceWith('host', ['session:session']);
 });
 
-// Unit regression: a peer-only reset replays history without a terminal event.
-// Fresh inbound events keep the silence watchdog dormant; ask the pinned host.
 it('settles a completed remote turn after peer-reset history recovery', async () => {
   vi.useFakeTimers();
   const events = recoveryEvents();

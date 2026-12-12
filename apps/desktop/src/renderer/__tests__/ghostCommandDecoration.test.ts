@@ -1,18 +1,3 @@
-/**
- * ghostCommandDecoration.test.ts — 意识指令「确认胶囊」的匹配契约
- * ---------------------------------------------------------------------------
- * 胶囊亮 ⇔ 发送期 expandGhostCommand 会追加硬指令,两者必须永不漂移。本测试
- * 在 ProseMirror state 层锁死 findGhostCommandMatch 的位置语义(对齐
- * serializeEditorContent 的 `.trim()` + ghostCommand.ts 的 COMMAND_RE):
- *   1. `$指令` 命中已唤醒意识 → 胶囊区间精确覆盖触发符 + 指令词;
- *   2. 前导空白 / 空段落被 trim → 仍亮;正文中段的 `$` 不亮;
- *   3. chip 在前(序列化 `@...` 前缀)/ 指令词紧贴 chip(run 未断)→ 不亮;
- *   4. 未装 / 沉睡 / 全角触发符 / 大小写折叠等与 findGhostByCommand 同判;
- *   5. roster 经 meta 推入后 plugin 重算(装/卸即时反映,不依赖 docChanged);
- *   6. Backspace 整体删除只在「胶囊亮 + 光标在胶囊外(尾随空格之后)」接管,
- *      胶囊内(含贴着词尾的位置)与其余情况一律落回原生逐字删——那里是编辑位,
- *      改词能力不能被捷径吃掉。
- */
 import { describe, expect, it } from 'vitest';
 import { Schema, type Node as PMNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
@@ -40,7 +25,6 @@ const schema = new Schema({
   },
 });
 
-/** 与 ChatInput 编辑器同构的最小 doc 构造:字符串 = 文本,标记走辅助函数。 */
 const p = (...children: PMNode[]) => schema.nodes.paragraph.create(null, children);
 const txt = (s: string) => schema.text(s);
 const chip = () => schema.nodes.mentionChip.create();
@@ -75,7 +59,6 @@ const 画图 = makeGhost('画图');
 describe('findGhostCommandMatch — 位置语义与发送期同源', () => {
   it('`$画图 一只猫` 命中:区间精确覆盖 $+指令词', () => {
     const m = findGhostCommandMatch(doc(p(txt('$画图 一只猫'))), [画图]);
-    // 段落内容从 pos 1 起:$ 在 1,词 2 字,to = 1 + 3
     expect(m).toMatchObject({ from: 1, to: 4 });
     expect(m?.ghost.manifest.id).toBe('ghost-画图');
   });
@@ -109,7 +92,6 @@ describe('findGhostCommandMatch — 位置语义与发送期同源', () => {
       from: 3,
       to: 6,
     });
-    // 空首段(nodeSize 2)→ 第二段内容从 pos 3 起
     expect(findGhostCommandMatch(doc(p(), p(txt('$画图 猫'))), [画图])).toMatchObject({
       from: 3,
       to: 6,
@@ -165,7 +147,6 @@ describe('createGhostCommandPlugin — roster meta 与 decoration 生命周期',
     expect(decorationSpecs(plugin, state)).toEqual([]);
 
     state = state.apply(state.tr.setMeta(META_KEY, [画图]));
-    // 两段:隐藏触发符 [1,2) + 胶囊本体 [2,4)
     expect(decorationSpecs(plugin, state)).toEqual([
       { from: 1, to: 2 },
       { from: 2, to: 4 },
@@ -185,11 +166,9 @@ describe('createGhostCommandPlugin — roster meta 与 decoration 生命周期',
     state = state.apply(state.tr.setMeta(META_KEY, [画图]));
     expect(decorationSpecs(plugin, state)).toHaveLength(2);
 
-    // 在词中间插入字符 → `$画X图` 不再命中
     state = state.apply(state.tr.insertText('X', 3, 3));
     expect(decorationSpecs(plugin, state)).toEqual([]);
 
-    // 删回去 → 恢复命中(隐藏触发符 + 胶囊两段)
     state = state.apply(state.tr.delete(3, 4));
     expect(decorationSpecs(plugin, state)).toEqual([
       { from: 1, to: 2 },
@@ -202,12 +181,10 @@ describe('createGhostCommandPlugin — roster meta 与 decoration 生命周期',
     expect(good['data-ghost-cmd-icon']).toBe('');
     expect(good.style).toBe('--ghost-cmd-icon:url("data:image/png;base64,AAAA")');
 
-    // 非 base64 / 含可破坏 CSS 声明字符的值一律不进内联 style
     const bad = ghostPillAttrs(makeGhost('画图', { icon: 'data:image/svg+xml,<svg onload=x>' }));
     expect(bad['data-ghost-cmd-icon']).toBeUndefined();
     expect(bad.style).toBeUndefined();
 
-    // 无头像:保底属性齐全(class / id / title)
     const plain = ghostPillAttrs(画图);
     expect(plain).toMatchObject({
       class: 'ghost-cmd-pill',
@@ -253,7 +230,6 @@ describe('createGhostCommandPlugin — roster meta 与 decoration 生命周期',
     expect(globalsSource).toMatch(/\.ghost-cmd-qualifier\s*\{\s*display:\s*none/);
     expect(globalsSource).toMatch(/\.ghost-cmd-pill\[data-ghost-cmd-origin\]::after\s*\{[^}]*attr\(data-ghost-cmd-origin\)/);
 
-    // 标签未就绪:不收起,避免两颗同名胶囊无从区分
     expect(specs(withText('$sites/xd 发布', null)).map(([from, to]) => [from, to])).toEqual([[1, 2], [2, 10]]);
   });
 
@@ -269,7 +245,6 @@ describe('createGhostCommandPlugin — roster meta 与 decoration 生命周期',
       const attrs = (d as unknown as { type: { attrs: Record<string, string> } }).type.attrs;
       return [d.from, d.to, attrs.class];
     });
-    // The legacy row renders a bare command, so hiding /@root would make the two identical.
     expect(specs).toEqual([
       [1, 2, 'ghost-cmd-sigil'],
       [2, 13, 'ghost-cmd-pill'],
@@ -280,10 +255,6 @@ describe('createGhostCommandPlugin — roster meta 与 decoration 生命周期',
 describe('applyGhostCommandBackspace — 整体删除的接管边界', () => {
   const META_KEY = 'ghostCommandDecoration';
 
-  /**
-   * 在 state 层跑一次 Backspace:推 roster → 放光标 → 调用。view 只需要
-   * state / dispatch 两个面,applyGhostCommandBackspace 不碰 DOM。
-   */
   function backspaceAt(
     initial: PMNode,
     ghosts: InstalledGhost[],
@@ -310,7 +281,6 @@ describe('applyGhostCommandBackspace — 整体删除的接管边界', () => {
     };
   }
 
-  // `$画图 一只猫`:$ 在 1,词尾 4,尾随空格 4,正文自 5 起
   const 带正文 = () => doc(p(txt('$画图 一只猫')));
 
   it('光标在胶囊外(尾随空格之后):整体删,不留孤立空格', () => {
@@ -337,7 +307,6 @@ describe('applyGhostCommandBackspace — 整体删除的接管边界', () => {
       handled: false,
       text: '$画图',
     });
-    // 词尾是 hardBreak:光标在换行后属于下一行行首,退格该合并行而不是删引用
     expect(backspaceAt(doc(p(txt('$画图'), br(), txt('一只猫'))), [画图], 5)).toMatchObject({
       handled: false,
     });
@@ -369,7 +338,6 @@ describe('applyGhostCommandBackspace — 整体删除的接管边界', () => {
       handled: false,
       text: '$画图 一只猫',
     });
-    // 正文中段的 `$` 不是消息起点指令,不整体删
     expect(backspaceAt(doc(p(txt('帮我 $画图 猫'))), [画图], 8)).toMatchObject({ handled: false });
   });
 });

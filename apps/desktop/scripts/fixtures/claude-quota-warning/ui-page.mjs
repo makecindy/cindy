@@ -35,8 +35,6 @@ export default {
     assert.equal((await trigger.textContent()).includes(total), ui.case !== 'normal');
     assert.equal(await trigger.locator('[class*="error-fg"]').count(), ui.case === 'rejected' ? 1 : 0);
     if (ui.case === 'days') {
-      // 剩 4天1小时: 胶囊必须带小时段, 不能向上取整成「5天」(与悬浮窗同串)。
-      // 期望值按当前语言拼, 换 --locale 时断言跟着走。
       const duration = `4${await ui.t('todaySpend.unit.day')} 1${await ui.t('todaySpend.unit.hour')}`;
       const chip = (await trigger.textContent()) ?? '';
       assert.ok(chip.includes(duration), `chip keeps the hour: ${chip}`);

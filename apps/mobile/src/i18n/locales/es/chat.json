@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Reintentando automáticamente",
+    "retryCurrentSource": "Reintentando con la fuente actual",
+    "sourceSwitched": "Se cambió a otra fuente",
+    "tryAnotherSource": "Probando otra fuente…",
+    "retryRecord": "Reintento automático",
+    "retrySucceeded": "El reintento automático tuvo éxito",
+    "retryFailed": "Falló el reintento automático"
+  },
   "imageDelivery": {
     "stored": "Imagen entregada",
     "failed": "Error en la entrega de la imagen. Vuelve a intentar transferir la imagen existente.",
@@ -26,6 +35,7 @@
       "searched": "Buscado",
       "fetched": "Obtenido",
       "used": "Usado",
+      "waited": "Esperado",
       "updateTodos": "Lista de tareas actualizada",
       "listed": "Enumerado",
       "inspect": "Inspeccionar contenido",
@@ -182,7 +192,19 @@
   "workGroup": {
     "working": "Trabajando…",
     "worked": "Trabajó durante {{duration}}",
-    "workDetails": "Detalles del trabajo"
+    "workDetails": "Detalles del trabajo",
+    "rhythm": {
+      "steps_one": "{{count}} paso",
+      "steps_many": "{{count}} pasos",
+      "steps_other": "{{count}} pasos",
+      "kind": {
+        "thinking": "Reflexión",
+        "looking": "Consulta",
+        "acting": "Ejecución",
+        "editing": "Edición",
+        "failed": "Errores"
+      }
+    }
   },
   "teammateProcess": {
     "retry": "Reintentar",
@@ -230,6 +252,8 @@
     "retryIn": "Reintento automático en {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Las cuentas de este modelo están en período de espera. Vuelve a intentarlo cuando termine.",
+    "poolVerification": "Abre los ajustes del proveedor de modelos en el equipo que ejecuta la tarea, completa la verificación de la cuenta y vuelve a intentarlo.",
     "unreachable": "El servicio de cuentas de Codex no responde.",
     "rechecking": "El servicio de cuentas de Codex no responde. Se reintentará a las {{resetAt}}.",
     "poolModelLimited": "Se ha alcanzado el límite de uso de la suscripción para este modelo. Puedes cambiar de modelo.",
@@ -240,8 +264,12 @@
     "limitedUntil": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Restablecimiento previsto: {{resetAt}}. Espera hasta entonces o elige otra fuente de modelos.",
     "loginRequired": "La cuenta de suscripción de esta tarea requiere iniciar sesión de nuevo. Hazlo en el ordenador que ejecuta la tarea y vuelve a intentarlo.",
     "verificationRequired": "La cuenta de Google de esta tarea necesita verificación. Inicia sesión con esa cuenta en Google desde un navegador, completa la verificación y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
+    "licenseRequired": "La cuenta de Google de esta tarea no tiene licencia para este servicio. Si es una cuenta de trabajo o de centro educativo, pide a tu administrador que te asigne una licencia. Si es una cuenta personal, actualiza Antigravity a la última versión, vuelve a iniciar sesión y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
     "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
     "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",
+    "providerGroupMemberPaused": "El ordenador asignado a esta tarea está pausado en su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+    "providerGroupMemberRemoved": "El ordenador asignado a esta tarea se eliminó de su grupo de equipos y no hay ningún reemplazo disponible. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
+    "providerGroupMemberUnavailable": "El ordenador asignado a esta tarea está pausado o ya no está disponible en su grupo de equipos. Revisa la configuración del grupo de equipos o elige otra fuente de modelos.",
     "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."
   }
 }

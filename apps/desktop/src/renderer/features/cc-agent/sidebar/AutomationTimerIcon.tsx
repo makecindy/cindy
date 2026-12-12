@@ -10,12 +10,6 @@ export interface AutomationTimerIconProps {
   className?: string;
 }
 
-/**
- * 自动任务的统一视觉标识。
- *
- * 主图标始终使用 Timer，并固定在 12px 槽内。暂停只叠加右下角状态角标，
- * 不弱化或替换主图标、不改变 flex 占位，与手机版保持同一状态表达。
- */
 export function AutomationTimerIcon({
   size = 10,
   paused = false,

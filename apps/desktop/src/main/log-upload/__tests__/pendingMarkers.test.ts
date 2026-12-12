@@ -1,9 +1,3 @@
-/**
- * 待补传标记的可靠性锁（需求 §4.5 / §6 非功能性）。
- *
- * 用真实文件系统（`os.tmpdir()` + `mkdtemp`）而不是内存 fake：这一层的正确性**全靠 rename
- * 的原子替换语义**，把它换成 Map 的话测的就不是被测行为了。目录逐个用例独立、结束即清理。
- */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,13 +20,6 @@ let dir = '';
 let now = Date.UTC(2026, 7, 4, 12, 0, 0);
 let tokenSeq = 0;
 const warnings: string[] = [];
-/**
- * claim 文件的「落盘时刻」由测试的假时钟决定。
- *
- * 真实 mtime 与注入的 now 是两套时间基准:把 now 拨到未来时,真实 mtime 仍然停在物理
- * 当下,于是每条 claim 都会立刻被判成过期。这里在 rename 时按假时钟记账、statMtimeMs
- * 从账本读——rename / unlink 仍然是真实文件系统调用(原子替换语义正是被测行为,不能 fake)。
- */
 let claimMtimes = new Map<string, number>();
 
 const clockedFs: MarkerFs = {
@@ -56,7 +43,6 @@ function makeStore(pid: number): PendingMarkerStore {
     now: () => now,
     pid,
     appVersion: '1.2.3',
-    // 递增令牌:测试要能预期文件名,同时保持「每条标记令牌唯一」这个真实性质。
     randomToken: () => `tok${(tokenSeq += 1)}`,
     joinPath: (...parts) => path.join(...parts),
     warn: (message) => warnings.push(message),
@@ -162,7 +148,6 @@ describe('resolveClaimed / releaseClaimed', () => {
     makeStore(100).write('crash', now - 5_000);
     const store = makeStore(200);
     const claimed = store.claimAll();
-    // 认领之后,另一个实例(另一次崩溃)又写了一条新标记。
     makeStore(400).write('crash', now - 1_000);
 
     store.resolveClaimed(claimed[0]);
@@ -190,7 +175,6 @@ describe('过期 claim 回收', () => {
     const abandoned = makeStore(200).claimAll();
     expect(abandoned).toHaveLength(1);
 
-    // 时钟前进超过 STALE_CLAIM_MS:这条 claim 视为可回收。
     now += __testing.STALE_CLAIM_MS + 1_000;
 
     const recovered = makeStore(300).claimAll();
@@ -201,7 +185,7 @@ describe('过期 claim 回收', () => {
     makeStore(100).write('crash', now - 5_000);
     makeStore(200).claimAll();
 
-    now += 60_000; // 远小于 STALE_CLAIM_MS
+    now += 60_000;
 
     expect(makeStore(300).claimAll()).toHaveLength(0);
   });
@@ -212,7 +196,7 @@ describe('clearAll', () => {
     const store = makeStore(100);
     store.write('crash', now - 3_000);
     store.write('native-crash', now - 2_000);
-    makeStore(200).claimAll(); // 其中一条变成 claim 文件
+    makeStore(200).claimAll();
 
     const removed = makeStore(300).clearAll();
 

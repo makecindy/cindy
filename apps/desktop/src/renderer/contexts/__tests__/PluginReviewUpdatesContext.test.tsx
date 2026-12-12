@@ -47,7 +47,6 @@ describe('in-app review result indicators', () => {
     expect(screen.getByRole('status').textContent).toBe('approval');
     fireEvent.click(screen.getByText('read result'));
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe(''));
-    // A poll started before/after acknowledgement must not resurrect that same decision.
     fireEvent.click(screen.getByText('refresh'));
     await act(async () => {});
     expect(screen.getByRole('status').textContent).toBe('');
@@ -55,8 +54,6 @@ describe('in-app review result indicators', () => {
     fireEvent.click(screen.getByText('refresh'));
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('rejection'));
   });
-  // #1541 review: public and team results are read separately, so a slow or failing side must
-  // neither delay nor clear the other. Minimal failing input: one side never settles.
   it('shows team results while the public read is pending, and public results while the team read is pending or failing', async () => {
     harness.membershipKind = 'org';
     let finishPublic!: (value: PluginReviewUpdate[]) => void;
@@ -94,9 +91,6 @@ describe('in-app review result indicators', () => {
     await act(async () => { finish([update]); });
     expect(screen.getByRole('status').textContent).toBe('B-result');
   });
-  // Greptile review on #12208: with background throttling off (a running turn or a voice call) a
-  // hidden or minimized window still reports visibilityState 'visible'. Minimal failing input:
-  // Main reports the window hidden, then the 60s poll fires — it must not read.
   it('does not read while Main reports the window hidden, and reads once when it is shown again', async () => {
     vi.useFakeTimers();
     harness.membershipKind = 'org';

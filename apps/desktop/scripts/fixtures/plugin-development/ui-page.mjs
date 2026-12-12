@@ -1,4 +1,27 @@
 import assert from 'node:assert/strict';
+
+async function checkWallpaperText(hint) {
+  const contrast = await hint.evaluate(el => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    function paint(color) {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const channels = Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3), byte => {
+        const value = byte / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    }
+    return ['black', 'white'].map(wallpaper => {
+      paint(wallpaper);
+      const background = paint(getComputedStyle(el.parentElement).backgroundColor);
+      const text = paint(getComputedStyle(el).color);
+      return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+    });
+  });
+  assert.ok(Math.min(...contrast) >= 4.5, `Wallpaper text contrast: ${contrast.join(', ')}`);
+}
+
 export default {
   name: 'plugin-development', entry: './fixture.tsx', viewport: { width: 900, height: 900 },
   real: 'Installed plugin details, development identity label, browser selection and permission rows',
@@ -21,10 +44,23 @@ export default {
     storage: { about: 'Plugin storage disclosure with simulated usage', viewport: { width: 420, height: 940 } },
     'storage-custom': { about: 'Unavailable custom storage on a narrow window', viewport: { width: 360, height: 940 } },
     'surface-alignment': { about: 'Equal plugin section widths and shared wallpaper fill', viewport: { width: 1240, height: 1050 } },
+    'retired-wallpaper': { about: 'The retired simulator shares its wallpaper with the back bar.', viewport: { width: 840, height: 660 } },
     'remote-source': { about: 'Remote plugin provenance without a misleading local detail link', viewport: { width: 360, height: 240 } },
     'host-tool-permissions': { about: 'Install consent for the five Host tool groups', viewport: { width: 360, height: 900 } },
   },
   async check(page, ui) {
+    if (ui.case === 'retired-wallpaper') {
+      const back = page.getByTestId('plugin-detail-top-bar');
+      const canvasFill = () => back.evaluate(el => getComputedStyle(el.parentElement).backgroundColor);
+      const plain = await canvasFill();
+      await page.evaluate(() => { document.documentElement.dataset.wallpaperActive = 'true'; });
+      await ui.capture('wallpaper');
+      if (ui.role === 'before') return;
+      assert.notEqual(plain, 'rgba(0, 0, 0, 0)');
+      assert.equal(await canvasFill(), 'rgba(0, 0, 0, 0)');
+      await checkWallpaperText(page.getByText(await ui.t('settings.ghosts.retirement.embeddedSimulator.dataNotice'), { exact: true }));
+      return;
+    }
     if (ui.case === 'mcp-app-permissions') {
       const record = page.getByRole('region', { name: await ui.t('settings.ghosts.detail.recordTitle'), exact: true });
       const permissions = record.locator('summary').filter({ hasText: await ui.t('settings.ghosts.detail.permissionsTitle') });
@@ -107,6 +143,12 @@ export default {
       assert.notEqual((await backdrop()).filter, 'none');
       await page.evaluate(() => delete document.documentElement.dataset.wallpaperBlur);
       await ui.capture('wallpaper-aligned');
+      if (ui.role !== 'before') {
+        for (const key of ['backgroundTasks', 'controlPoints', 'handoff']) {
+          const hint = page.getByText(await ui.t(`settings.ghosts.${key}.description`), { exact: true });
+          await checkWallpaperText(hint);
+        }
+      }
       await page.evaluate(() => delete document.documentElement.dataset.wallpaperActive);
       assert.equal((await backdrop()).image, 'none');
       const solidBar = await topBar.evaluate(el => getComputedStyle(el).backgroundColor);

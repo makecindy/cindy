@@ -1,0 +1,3 @@
+{
+  "replyChannels": ["maker:remote-ssh:install-agent", "maker:remote-ssh:prepare-codex-daemon"]
+}

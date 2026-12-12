@@ -1,12 +1,3 @@
-/**
- * Ghost card image gallery projection.
- *
- * Card HTML has already been sanitized by Main before it reaches Renderer.
- * This module only projects image references into the host-owned conversation
- * gallery; it does not parse bytes, widen the iframe bridge, or grant plugins
- * any new capability.
- */
-
 import { ghostCardRootCallId } from '../../shared/ghost';
 import type { GhostCardEntry, GhostCardSnapshot } from './ghostCardStore';
 import type { GalleryImage } from '@/components/chat/ImageGalleryContext';
@@ -17,10 +8,6 @@ type ReadyGhostCardEntry = Extract<GhostCardEntry, { status: 'ready' }>;
 type SpawnCard = { callId: string; entry: ReadyGhostCardEntry };
 export type GhostCardSpawnIndex = ReadonlyMap<string, readonly SpawnCard[]>;
 
-/**
- * Returns only images whose click route opens ImageLightbox. Action/link images
- * remain card controls, while model posters continue to open ModelLightbox.
- */
 export function getGhostCardGalleryImages(cardDocument: Document): HTMLImageElement[] {
   return [...cardDocument.querySelectorAll<HTMLImageElement>('img[src]')].filter((img) => {
     const src = img.getAttribute('src')?.trim() ?? '';
@@ -37,7 +24,6 @@ export function extractGhostCardGallerySrcs(html: string): string[] {
   return getGhostCardGalleryImages(cardDocument).map((img) => img.getAttribute('src')!.trim());
 }
 
-/** Stable identity used to locate duplicate URLs at the exact clicked card image. */
 export function ghostCardGalleryId(callId: string, imageIndex: number): string {
   return `ghost-card:${callId}:${imageIndex}`;
 }
@@ -53,7 +39,6 @@ function projectCard(callId: string, entry: ReadyGhostCardEntry, running: boolea
   }));
 }
 
-/** Builds the root → spawned-card lookup once for one session gallery projection. */
 export function createGhostCardSpawnIndex(snapshot: GhostCardSnapshot): GhostCardSpawnIndex {
   const mutable = new Map<string, SpawnCard[]>();
   for (const [callId, entry] of snapshot.byCallId) {
@@ -72,10 +57,6 @@ export function createGhostCardSpawnIndex(snapshot: GhostCardSnapshot): GhostCar
   return mutable;
 }
 
-/**
- * Projects a rendered root card followed by its spawned cards, matching
- * GhostToolCard's DOM order. Only entries belonging to this root call are read.
- */
 export function collectGhostCardGalleryImages(
   rootCallId: string,
   snapshot: GhostCardSnapshot,

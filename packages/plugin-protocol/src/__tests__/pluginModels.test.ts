@@ -4,8 +4,6 @@ import { ghostPublishedModelText, parseGhostModelRoute, parseGhostModelsNeeds, p
 
 const route = { id: 'auto', name: 'Auto', target: { type: 'route' } };
 
-// Runtime routing must use the same explicit source as new-task routing. A malformed
-// location must not silently choose this computer, and request options must survive.
 describe('parseGhostModelRoute', () => {
   const selected = { agentKind: 'pi', model: 'test-model', providerId: 'test-provider' };
 
@@ -23,8 +21,6 @@ describe('parseGhostModelRoute', () => {
   });
 });
 
-// Rule: a plugin's list reaches the model picker only after this parser, so bad input must not
-// get through, and a type this Host cannot run must not hide the models it can.
 describe('parseGhostPublishedModels', () => {
   it('keeps a valid list and only the known fields', () => {
     const parsed = parseGhostPublishedModels({ models: [{ ...route, script: 'x', locales: { 'zh-CN': { name: '自动' } } }] }, ['route']);

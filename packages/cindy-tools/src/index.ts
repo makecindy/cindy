@@ -1,4 +1,12 @@
 export {
+  MCP_NUMERIC_SCHEMA_FORMATS,
+  createMcpAjvInstance,
+  createMcpJsonSchemaValidator,
+  getSharedMcpJsonSchemaValidator,
+  resetSharedMcpJsonSchemaValidatorForTests,
+  type McpJsonSchemaValidatorOptions,
+} from './mcpJsonSchemaValidator.js';
+export {
   buildGhostRosterPrompt,
   createCindyGhostsMcpServer,
   prepareStartupGhostToolInputSchema,
@@ -32,6 +40,8 @@ export type {
   CindyGhostInfoHostResult,
   CindyGhostInfoResult,
   CindyGhostManualErrorCode,
+  CindyGhostManualHit,
+  CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
   CindyGhostSetupAllowedAction,
@@ -42,6 +52,7 @@ export type {
   CindyGhostToolInfo,
   CindyGhostsMcpDeps,
   PluginManagementTarget,
+  PluginUninstallTarget,
   PluginSettingsAction,
   PluginAutomationHostAction,
   CindyMediaCapability,

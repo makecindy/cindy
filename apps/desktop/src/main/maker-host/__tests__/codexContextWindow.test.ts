@@ -9,8 +9,6 @@ const sol = {
   effective_context_window_percent: 95,
 };
 describe('native Codex context facts', () => {
-  // #11716/#4477 unit: the read must belong to this live task and selected model.
-  // Existing native-config fixtures cannot detect a task/model replacement mid-read.
   it.each(['missing', 'engine', 'model', 'provider', 'matching'])('scopes task native facts: %s', async variant => {
     const info = resolveCodexContextWindowInfo(sol, {});
     const session = { agentKind: variant === 'engine' ? 'pi' : 'codex',
@@ -33,8 +31,6 @@ describe('native Codex context facts', () => {
     finish(resolveCodexContextWindowInfo(sol, {}));
     expect(await result).toBeNull();
   });
-  // #11025 unit: BOM-less-only fixtures missed a null context preview when
-  // native config/profile parsing failed. Preserve exact configured thresholds.
   it.each(['config', 'profile'])('reads context overrides from BOM-prefixed %s TOML', async layer => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-bom-context-'));
     try {
@@ -50,8 +46,6 @@ describe('native Codex context facts', () => {
       await fs.rm(home, { recursive: true, force: true });
     }
   });
-  // Unit: changing only the percentage must update the settings preview, not a running turn.
-  // Previous coverage exercised window overrides only; use an isolated native catalog file.
   it('previews a model percentage without requiring a window override and preserves live facts', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-policy-preview-'));
     try {

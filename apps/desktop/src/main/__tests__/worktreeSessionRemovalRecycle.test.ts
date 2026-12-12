@@ -1,11 +1,4 @@
 vi.mock('../worktree/recycleMaintenance', () => ({ auditRegisteredWorktrees: vi.fn() }));
-/**
- * sessionRemovalRecycle 回归(P0 重构:回收唯一驱动点):
- *   - ephemeral worktree 跳过(池生命周期)
- *   - 非 ephemeral → removeWorktreeForSession
- *   - 共享会话进入 archived/deleted 后按安全路径关系重试 owner 回收
- *   - 启动对账:只补收 deleted / 行缺失的孤儿,active / archived 保留;DB 失败零删除
- */
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -453,7 +446,6 @@ describe('sessionRemovalRecycle', () => {
       addSession('archived', 'archived');
       addSession('deleted', 'deleted');
       addSession('bot-deleted', 'deleted', {}, 'bot');
-      // 'missing' 无行 → 视为孤儿; 'eph' 是 ephemeral 不进候选
 
       await mod.reconcileWorktreesForDeletedSessions();
 

@@ -1,15 +1,14 @@
 // @vitest-environment jsdom
-/**
- * 消息来源标签渲染:设备(查看者自己发的不标)、插件、共享任务作者(气泡上方)、
- * 脱敏自动化、本机 IM 卡片(保留普通用户操作)。沿用 pluginAttachmentBubble 的 RN 替身。
- */
+import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
+import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-// This suite renders zh-CN only. Keep the real i18n initializer, Chinese catalog
-// and English fallback without collecting the ten unused locale catalogs.
-// Window geometry is a native boundary; preview placement has its own production-hook suite.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
@@ -24,8 +23,6 @@ vi.mock('@/i18n/locales/zh-Hans-x-lzh', () => ({ default: {} }));
 vi.mock('@/i18n/locales/zh-TW', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ja', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ko', () => ({ default: {} }));
-// Use the production exports needed by this renderer through their narrow
-// entries; the barrels eagerly collect unrelated catalogs and runtime modules.
 vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/filePresentation'),
   ...await import('../../../../packages/maker-shared/src/sessionPrRefs'),
@@ -33,9 +30,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/outputLimitError'),
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
-}));
-vi.mock('@cindy/model-providers', async () => ({
-  ...await import('../../../../packages/model-providers/src/classification'),
+  ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
 }));
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
@@ -45,27 +40,22 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
-// Native playback is covered by NativeVideoPlayer/inlineVideoPlayer; retain this suite's message assertions.
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
-// Fee-button accessibility is rendered by the real component; the unopened
-// native sheet is outside this suite's scope.
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
-// The card entrance is rendered here; the control sheet has its own interaction suite.
 vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
-// Card previews have their own regression suite; this suite preserves the message/source-label assertions.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
-// Model selection has its own card regression; keep native catalogs out of this source-label test.
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 
-// Screen reader toggle and the system action menu availability, for the companion menu case.
 const a11y = vi.hoisted(() => ({ screenReader: null as null | ((enabled: boolean) => void), systemMenu: false }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => undefined));
 import { MessageListVisibilityContext, type MessageListVisibility } from '@/session/messageListVisibility';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 const viewportHarness = vi.hoisted(() => ({
   list: null as any,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
   finishReveal: null as any,
+  markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
   renders: 0,
   captureNativeOpacity: false,
   memoizedCells: false,
@@ -74,12 +64,10 @@ const viewportHarness = vi.hoisted(() => ({
   opacityTargets: new Set<HTMLElement>(),
 }));
 
-// Keep the production list, bubble gate, invocation header, and message model.
-// Only native surfaces and unrelated heavy viewers are replaced for Node rendering.
 vi.mock("react-native", async () => {
   const React = await import("react");
-  // onLongPress 映射到 contextmenu,便于测试长按显示来源 ID。
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+    if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
@@ -87,6 +75,10 @@ vi.mock("react-native", async () => {
         ref: nativeRef,
         "data-testid": testID,
         "data-native-text": nativeText,
+        "data-font-size": layoutStyle.fontSize,
+        "data-line-height": layoutStyle.lineHeight,
+        "data-reading-fill": wall.mode ? layoutStyle.backgroundColor : undefined,
+        "data-reading-ink": wall.mode ? layoutStyle.color : undefined,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -116,7 +108,6 @@ vi.mock("react-native", async () => {
     React.useLayoutEffect(() => {
       const style = Object.assign({}, ...[props.style].flat(Infinity).filter(Boolean));
       if (viewportHarness.captureNativeOpacity && nativeRef.current && style.opacity !== undefined) {
-        // Keep the native target after detachment to model a late native write.
         viewportHarness.opacityTargets.add(nativeRef.current);
       }
     });
@@ -191,7 +182,6 @@ vi.mock("@legendapp/list/react-native", () => ({
         return undefined;
       },
     }));
-    // Model retained native cells: changing renderItem alone need not redraw them.
     return useMemo(() => data.map((item: any, index: number) =>
       createElement("section", { key: item.key }, renderItem({ item, index })),
     ), [data, props.extraData, viewportHarness.memoizedCells ? null : renderItem]);
@@ -229,6 +219,7 @@ vi.mock("lucide-react-native", () => ({
   CircleMinus: () => null, CircleStop: () => null, CircleX: () => null,
   Copy: () => null,
   Ellipsis: () => null,
+  Pencil: () => null,
   ExternalLink: () => null,
   File: () => null,
   Ghost: () => null,
@@ -251,18 +242,15 @@ vi.mock("lucide-react-native", () => ({
   Undo2: () => null,
   X: () => null,
 }));
-vi.mock("react-native-svg", () => ({
-  default: () => null,
-  Circle: () => null,
-}));
+vi.mock("react-native-svg", () => Object.fromEntries(
+  ["default", "Path", "Rect", "Ellipse", "Polygon", "Polyline", "Line", "Circle", "Text", "TSpan"].map(name => [name, () => null]),
+));
 vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
     'data-native-text-view': true,
     'data-selection-menu-label': props.menuActionLabel,
     'data-side-chat-menu-label': props.sideChatMenuActionLabel,
-    // Simulate the native layout and a menu action for a two-character selection.
-    // This exercises the renderer's real quote callback, not UIKit's gestures.
     ...(props.onMenuAction ? { onDoubleClick: (event: any) => {
       event.stopPropagation();
       props.onTextLayout({ nativeEvent: { lines: [event.currentTarget.textContent] } });
@@ -276,8 +264,6 @@ vi.mock("react-native-uitextview", async () => {
   }, createElement(Text, props)) };
 });
 vi.mock("expo-image", () => ({ Image: () => null }));
-// The site-video preview imports this native surface; label tests keep the
-// production renderer but must not load React Native's Flow runtime in Node.
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -297,14 +283,15 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+const wall = vi.hoisted(() => ({ mode: null as ThemeMode | null }));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   const colors = new Proxy({}, { get: () => "#777777" });
   return {
     ...tokens,
     monoFont: "monospace",
-    useTheme: () => ({ colors, mode: "light" }),
-    useThemedStyles: (make: any) => make(colors),
+    useTheme: () => ({ colors: wall.mode ? tokens.palettes[wall.mode] : colors, mode: wall.mode ?? "light" }),
+    useThemedStyles: (make: any) => make(wall.mode ? tokens.palettes[wall.mode] : colors),
   };
 });
 vi.mock("@/components/AppText", async () => ({
@@ -335,14 +322,17 @@ vi.mock("@/session/MobileComposerInputRow", () => ({
   MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0,
   MOBILE_COMPOSER_CONTROL_SIZE: 44,
 }));
-vi.mock("@/session/ImageLightbox", () => ({ ImageLightbox: () => null }));
+vi.mock("@/session/ImageLightbox", () => ({
+  ImageLightbox: ({ initialUrl }: { initialUrl: string }) => (
+    <div data-testid="imageLightbox" data-url={initialUrl} />
+  ),
+}));
 vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
 vi.mock("@/session/mermaidWebView", () => ({ MermaidDiagram: () => null }));
 vi.mock("@/session/mathWebView", () => ({ MathFormulaWebView: () => null }));
 vi.mock("@/session/mediaPlayerWebView", () => ({
   RemoteMediaPlayerWebView: () => null,
 }));
-// 只把菜单项 id 投到 DOM,供删除入口可见性断言;不渲染真实底部面板。
 vi.mock("@/session/MessageActionSheet", () => ({
   MessageActionSheet: ({ items }: any) =>
     createElement("div", {
@@ -357,16 +347,18 @@ vi.mock("@/session/CompanionMessageActions", () => ({
     createElement("div", { "data-testid": "companion.messageActions" },
       actions.some((action: any) => action.id === "add-to-chat")
         ? createElement("button", { "data-testid": "companion.messageReply", onClick: () => onAction("add-to-chat") })
-        : null),
+        : null,
+      actions.filter((action: any) => action.id === "thread").map((action: any) =>
+        createElement("button", {
+          key: action.id,
+          "data-testid": "companion.messageThread",
+          disabled: action.disabled,
+          onClick: () => onAction(action.id),
+        }, action.title))),
 }));
 vi.mock("@/session/CompanionMessageCard", () => ({
   CompanionMessageCard: () => null,
 }));
-// Only the pending-send container is replaced; MessageRenderer's own renderText
-// callback (and its selectable / long-message gates) stays production code under test.
-// The substitute forwards the real bubble's measured `longMessage` contract; the
-// bubble's own measurement and expand state machine is covered separately in
-// PendingSendBubble.touch.test.tsx.
 const pendingBubbleHarness = vi.hoisted(() => ({ longMessage: false, sentInlineText: null as string | null }));
 vi.mock("@/session/PendingSendBubble", () => ({
   PendingSendBubble: ({ item, renderText }: {
@@ -385,13 +377,22 @@ vi.mock("@/session/messageActions", async (original) => ({
 }));
 
 import { i18n } from "@/i18n";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
-import { companionProcessItems } from "@/session/companionConversationPresentation";
+import { collectConversationShareMessages } from "@/session/conversationShareMessages";
+import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
+import {
+  buildConversationShareHtml,
+  type ConversationShareWebViewColors,
+} from "@/session/conversationShareWebViewHtml";
+import { shareSelectionStore } from "@/session/shareSelectionStore";
+import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
+import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
@@ -443,9 +444,87 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
-// Production MessageRenderer entrance, not a copied card predicate. A saved Pi
-// tool call must offer remote controls to the owner, while scoped guest peers
-// cannot use that same entrance. Minimal failure: one Pi tool-use row; UI tier.
+it.each(['light', 'dark'] as const)('keeps message and live work rows transparent over wallpaper while tinting user bubbles in %s mode', mode => {
+  wall.mode = mode;
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const appearance = { visibility: 100, blur: 0 };
+  const items = buildMobileMessageRenderItems([
+    { ...msg('question', 'Ordinary question', null), role: 'user' },
+    { ...msg('answer', 'Ordinary answer\n\n| Col | Val |\n| --- | --- |\n| A | 1 |', null), role: 'assistant' },
+  ], {});
+  items.push({ type: 'work_group', key: 'active-work', isStreaming: true, children: [], deferred: {
+    expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
+    lines: [
+      { kind: 'thinking', key: 'thought', text: 'Reviewing the change' },
+      { kind: 'tool', key: 'read', toolName: 'read', descriptor: { kind: 'generic', toolName: 'read' }, status: 'running' },
+    ],
+  } });
+  function Conversation() {
+    const defaults = useContext(WallpaperContext);
+    return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance }}>
+      <MessageRenderer items={items} />
+    </WallpaperContext.Provider>;
+  }
+  try {
+    act(() => root.render(<Conversation />));
+    const userBubble = host.querySelector<HTMLElement>('[data-testid="message.userBubble"]')!;
+    expect(userBubble.textContent).toContain('Ordinary question');
+    expect(userBubble.dataset.readingFill).toBe(wallpaperRaisedFill(palettes[mode].surfaceElevated, mode, appearance));
+    expect(userBubble.parentElement?.closest('[data-reading-fill^="#"]')).toBeNull();
+    const bubble = host.querySelector<HTMLElement>('[data-testid="message.agentBubble"]')!;
+    expect(bubble.textContent).toContain('Ordinary answer');
+    const tableScroll = host.querySelector<HTMLElement>('[data-testid="message.markdownTable"]')!;
+    const tableSurface = wallpaperTableSurface('custom', palettes[mode], mode, appearance)!;
+    const tableBox = tableScroll.firstElementChild as HTMLElement;
+    expect(tableBox.dataset.readingFill).toBe(tableSurface.bodyFill);
+    expect((tableBox.firstElementChild as HTMLElement).dataset.readingFill).toBe(tableSurface.headerFill);
+    const work = host.querySelector<HTMLElement>('[data-testid="message.workGroupToggle"]')!;
+    const steps = [...host.querySelectorAll<HTMLElement>('[data-testid="message.workLine"]')];
+    expect(steps).toHaveLength(2);
+    expect(steps[0]!.textContent).toContain('Reviewing the change');
+    for (const row of [bubble, work, ...steps]) {
+      expect(row.closest<HTMLElement>('[data-reading-fill^="#"]')).toBeNull();
+    }
+  } finally {
+    act(() => root.unmount());
+    Platform.OS = previousPlatform;
+    wall.mode = null;
+  }
+});
+
+it('rescales native Markdown text in place across body, heading, quote, list and code', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const lines = ['# HeadingOne', '## HeadingTwo', 'BodySample', '> QuoteSample',
+    '- ListSample', 'Before `inlineSample` after', '```txt\nBlockSample\n```'];
+  const layout = buildMessageContentLayout({ screenWidth: 390 });
+  const metrics = (text: string) => {
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (!walker.currentNode.textContent?.includes(text)) continue;
+      const el = walker.currentNode.parentElement?.closest('[data-font-size]');
+      return [Number(el?.getAttribute('data-font-size')), Number(el?.getAttribute('data-line-height'))];
+    }
+    throw new Error('Missing message text: ' + text);
+  };
+  try {
+    for (const [step, multiplier] of [['md', 1], ['xl', 1.25], ['xs', 0.88]] as const) {
+      act(() => root.render(<ReadingScaleContext.Provider value={step}>
+        <MarkdownBody layout={layout} text={lines.join('\n\n')} selectable />
+      </ReadingScaleContext.Provider>));
+      for (const [sample, size, height] of [
+        ['HeadingOne', 20, 28], ['HeadingTwo', 18, 28], ['BodySample', 17, 26],
+        ['QuoteSample', 17, 26], ['ListSample', 17, 26], ['inlineSample', 15, 20], ['BlockSample', 15, 20],
+      ] as const) expect(metrics(sample), sample).toEqual([size * multiplier, height * multiplier]);
+    }
+  } finally { act(() => root.unmount()); }
+});
+
 it.each([
   ['pi', 'subagent'],
   ['codex', 'collab:spawnAgent'],
@@ -474,8 +553,6 @@ it.each([
   }
 });
 
-// Unit regression: the host saves a call as an assistant message with an empty body.
-// Exercise the history renderer so both the collapsed timeline and disclosure are covered.
 it('shows saved voice calls as independent disclosures in the companion timeline', () => {
   const startedAt = Date.parse('2026-11-25T07:07:00Z');
   const turns = [
@@ -505,8 +582,6 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
-// Unit, PR #11917: a card inside a long, still-visible row must see fresh geometry
-// from the mounted LegendList, even when the set of visible row ids stays constant.
 it('publishes viewport geometry on native scroll, list layout and content resize', () => {
   const h = mount([msg('long-row', 'Retained row', {})]);
   const measured: number[] = [];
@@ -548,10 +623,6 @@ it('updates retained companion cells when topic replies change without new messa
   }
 });
 
-// Native replay: opening the keyboard restored opacity=0 on a revealed list.
-// Existing positioning tests checked JS state only. Unit tier: render the real
-// MessageRenderer, complete its reveal, resize, then deliver the stale native
-// opacity write. Messages must remain visible and retain their mounted rows.
 it('keeps revealed messages visible after a late native opacity write and keyboard resize', () => {
   viewportHarness.captureNativeOpacity = true;
   viewportHarness.opacityTargets.clear();
@@ -564,7 +635,6 @@ it('keeps revealed messages visible after a late native opacity write and keyboa
     expect(cover).not.toBeNull();
     act(() => viewportHarness.finishReveal({ finished: true }));
     h.rerender({ bottomOverlayHeight: 320 });
-    // The cover is a sibling of the rows: it must be gone once the reveal ends.
     expect(h.host.querySelector('[data-testid="message.entryCover"]')).toBeNull();
     expect(h.host.contains(cover)).toBe(false);
     for (const target of viewportHarness.opacityTargets) target.style.opacity = '0';
@@ -579,10 +649,6 @@ it('keeps revealed messages visible after a late native opacity write and keyboa
   }
 });
 
-// PR #8082 discussion_r4427054221: exercise normalization and the real message
-// renderer so a screen reader receives the cost type as well as the amount.
-// Existing source-label cases did not cover cost accessibility. Keep this in the
-// existing unit/jsdom suite; native views alone are replaced above.
 it.each([
   {
     name: 'actual cost',
@@ -722,8 +788,6 @@ describe("message delete entry", () => {
     [...html.matchAll(/data-menu-items="([^"]*)"/g)].map((m) => m[1]);
 
   it("stays in the More menu while the session still looks running locally", () => {
-    // 点停止后手机本地运行态可能晚于被控端收敛:删除不能因此被藏起来,
-    // 运行中能否删由被控端 SESSION_RUNNING 判定。
     const messages = [msg("u1", "first", null), msg("u2", "second", null)];
     for (const isSessionStreaming of [true, false]) {
       const items = menus(
@@ -743,8 +807,6 @@ describe("message delete entry", () => {
 });
 
 describe('completed message actions', () => {
-  // Production render/model gate: source scans could pass with an action bar
-  // attached to system cards, or More exposed on an intermediate assistant row.
   it('omits user controls on user-kind system cards and incomplete assistant rows', () => {
     const props = { onForkMessage: vi.fn(), onPreviewRewind: vi.fn(),
       onDeleteMessage: vi.fn(), onCopyMessageLink: vi.fn(), onAddMessageToComposer: vi.fn() };
@@ -761,8 +823,6 @@ describe('completed message actions', () => {
   });
 
   it('reserves the completed action row while an assistant reply streams', () => {
-    // A node-only assertion misses the regression where the empty row collapses.
-    // Compare production styles with the completed control's actual touch height.
     const streaming = mount([
       { ...msg('streaming', 'Working', { isStreaming: true }), role: 'assistant' },
     ], { isSessionStreaming: true });
@@ -815,15 +875,47 @@ describe("sender source labels", () => {
     expect(html).toContain("由自动化发送");
     const authorAt = html.indexOf("message.sharedAuthor");
     expect(authorAt).toBeGreaterThan(-1);
-    // 作者名不再在气泡内:作者标签出现在该条气泡之前。
     const guestBubbleAt = html.indexOf("message.userBubble", authorAt);
     expect(html.indexOf("访客甲")).toBeLessThan(guestBubbleAt);
+  });
+
+  it('only opens public media from a host-stamped Worker report', () => {
+    const publicUrl = 'https://fixture.invalid/result.png';
+    const videoUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.mp4';
+    const content = {
+      orcaSource: 'worker',
+      content: [
+        '![Managed image](xdt-file://open?path=%2Fworkspace%2Fresult.png)',
+        '[Managed video](' + videoUrl + ')',
+        '![Public image](' + publicUrl + ')',
+      ].join('\n\n'),
+    };
+    const resolve = vi.fn();
+    const { host, unmount } = mount([
+      msg('worker-report', content, { origin: { kind: 'orca', senderSessionId: 'worker-device::task' } }),
+    ], { onResolveRemoteMedia: resolve });
+    const viewer = () => host.querySelector('[data-testid="imageLightbox"]');
+    try {
+      const report = host.querySelector('[data-testid="message.agentMessage.worker"]')!;
+      const imageChip = report.querySelector<HTMLElement>('[data-testid="message.markdownInlineImageChip"]')!;
+      const videoLabel = Array.from(report.querySelectorAll<HTMLElement>('[data-native-text]'))
+        .find(element => element.textContent === 'Managed video' && element.children.length === 0)!;
+      expect(imageChip.textContent).toContain('Managed image');
+      act(() => imageChip.click());
+      expect(viewer()).toBeNull();
+      act(() => videoLabel.click());
+      expect(viewer()).toBeNull();
+      expect(resolve).not.toHaveBeenCalled();
+      const preview = report.querySelector<HTMLElement>('[data-testid="message.markdownInlineImage"]')!;
+      act(() => preview.click());
+      expect(viewer()?.getAttribute('data-url')).toBe(publicUrl);
+    } finally {
+      unmount();
+    }
   });
 });
 
 describe("IM source card", () => {
-  // #9266 unit/jsdom regression: render a real local iMessage row through the
-  // model and MessageRenderer; the existing Feishu case missed this platform.
   it.each([
     ["feishu", "飞书"],
     ["imessage", "iMessage"],
@@ -843,8 +935,6 @@ describe("IM source card", () => {
     expect(html).not.toContain("message.userBubble");
   });
 
-  // #9266 unit/jsdom: a host can persist an empty caption with attachments.
-  // Text-only cases miss the bubble gate that also hides the source header.
   it.each([
     ["imessage", "iMessage"],
     ["feishu", "飞书"],
@@ -890,7 +980,6 @@ describe("IM source card", () => {
       props,
     );
     const count = (html: string) => html.split("message.forkButton").length - 1;
-    // 首条普通用户消息本身不挂分叉;本机 IM 行挂,旧 Hook 行不挂。
     expect(count(local)).toBe(1);
     expect(count(legacy)).toBe(0);
   });
@@ -914,8 +1003,6 @@ describe("IM source card", () => {
     expect(html).toContain("#general");
   });
 
-  // unit/jsdom: message-source.md「插件转发的 IM 消息」(2026-11-16). Anti-impersonation on the phone: a
-  // plugin relay uses the owner-style card, and the Host-stamped plugin label still renders with it.
   it("keeps the plugin label on a relayed WeChat card and hides the plugin reference material", () => {
     const text = "发布时间定了吗？";
     const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
@@ -959,7 +1046,7 @@ describe("source labels reveal their ids on long press", () => {
       [msg("app", "run", { sourcePlugin: { pluginId: "mcp-app:reports", name: "Reports" } })],
       "message.sourcePlugin",
     );
-    expect(appSource).toContain("由 MCP App「Reports」发送");
+    expect(appSource).toContain("由交互视图「Reports」发送");
     expect(appSource).toContain("MCP 服务器 ID：reports");
     expect(appSource).not.toContain("mcp-app:reports");
     expect(
@@ -980,7 +1067,7 @@ describe("source labels reveal their ids on long press", () => {
     expect(
       longPress(
         [msg("a1", "tick", { origin: { kind: "scheduler", scheduleId: "sch-7", scheduleName: "心跳" } })],
-        "message.automationOrigin",
+        "message.automationRequestPill",
       ),
     ).toContain("自动化 ID：sch-7");
     expect(
@@ -995,7 +1082,7 @@ describe("source labels reveal their ids on long press", () => {
     const html = render([msg("r1", "tick", { origin: { kind: "scheduler" } })]);
     expect(html).toContain("由自动化发送");
     expect(html).not.toContain("自动化 ID");
-    expect(html).not.toMatch(/data-testid="message.automationOrigin"[^>]*data-hint/);
+    expect(html).not.toMatch(/data-testid="message.automationRequestPill"[^>]*data-hint/);
   });
 });
 
@@ -1012,12 +1099,7 @@ describe('private group reply source', () => {
   });
 });
 
-// Regression: the companion menu disabled native text selection (2026-10-25 user decision).
-// Render the real MessageRenderer with one completed reply and system menus available;
-// verify native selectable text and a working Reply action coexist (unit tier).
 describe("companion text selection and actions", () => {
-  // The short-message case never enters the iOS long-message fallback. Removing
-  // the separate selection sheet must keep partial selection after expansion too.
   it.each([
     ['plain', '可以直接选择这段长消息中的文字。', '可以直接选择这段长消息中的文字。'],
     ['formatted', '**粗体** 和 `value` 与 _斜体_。', '粗体 和 value 与 斜体。'],
@@ -1037,9 +1119,6 @@ describe("companion text selection and actions", () => {
     } finally { h.unmount(); }
   });
 
-  // PR #7094: bounded paragraph runs do not bound code, quotes or table cells.
-  // Expand one oversized block through the same production entry; those native
-  // roots must retain RN Text fallback instead of mounting a giant UITextView.
   it.each(["code", "blockquote", "table"])("keeps the stable fallback for expanded long %s blocks", (kind) => {
     const text = "长内容".repeat(700);
     const markdown = kind === "code" ? `\`\`\`text\n${text}\n\`\`\``
@@ -1077,7 +1156,6 @@ describe("companion text selection and actions", () => {
     }
   });
 
-  // Error notices stay action-free even when the companion exposes reply callbacks.
   it("hides error actions even when reply callbacks are available", () => {
     const onQuote = vi.fn();
     const onAddMessageToComposer = vi.fn();
@@ -1121,12 +1199,22 @@ it('uses group link labels around and inside real rich answers, including image 
   } finally { act(() => root.unmount()); }
 });
 
+describe("svg in assistant replies", () => {
+  const picture = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="8" height="8" fill="#1976d2"/></svg>';
+  const codeNode = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "c", kind: "code", props: { language: "svg", text: picture } }) + "\n```";
+
+  it("previews only the reply's own svg fence and keeps a cindy-ui svg code node as a code block", () => {
+    const h = mount([{ ...msg("svg-split", ["```svg", picture, "```", "", codeNode].join("\n"), { turnCompleted: true }), role: "assistant" }]);
+    try {
+      expect(h.host.querySelectorAll('[data-testid="message.svgBlock"]')).toHaveLength(1);
+      expect(h.host.querySelectorAll('[data-testid="message.svgDrawing"]')).toHaveLength(1);
+      expect(h.host.textContent?.split(picture)).toHaveLength(2);
+      expect(h.host.querySelectorAll('[data-testid="message.markdownCodeCopyButton"]')).toHaveLength(1);
+    } finally { h.unmount(); }
+  });
+});
+
 describe("message body selection actions", () => {
-  // User requirement: own messages and Agent replies expose the same range actions.
-  // Existing coverage checks assistant tables and companion whole-message replies,
-  // not both actions on an ordinary user body. Unit: the real MessageRenderer
-  // receives a native two-character range from a short user/assistant message;
-  // only that range enters the chosen draft and side chat leaves the main draft intact.
   it.each(["user", "assistant"] as const)("routes selected %s text to the chosen draft", (role) => {
     const mainDraft = ["existing draft"];
     const sideDraft: string[] = [];
@@ -1154,10 +1242,23 @@ describe("table-heavy assistant replies", () => {
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
   const rich = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "h", kind: "heading", props: { text: "Mid" } }) + "\n```";
 
-  // Batfree feedback: native ranges stop at each table cell. The real message
-  // must expose an independent whole-table copy action; existing tests only
-  // exercised a cell's quote menu. Unit: prose + a 2x3 table + trailing prose,
-  // with formatted/empty cells, must copy all cells as TSV without surrounding prose.
+  it.each([400, 2801])("keeps Android table text selectable while showing native Markdown at height %i", height => {
+    const originalPlatform = Platform.OS;
+    Platform.OS = "android";
+    const h = mount([{ ...msg("android-table", `Before the table\n\n${table(4)}`, { turnCompleted: true }), role: "assistant" }]);
+    try {
+      act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 360, height } } }));
+      const body = h.host.querySelector('[data-testid="message.markdownBody"]')!;
+      const selectable = [...body.querySelectorAll('[data-selectable="true"]')].map(node => node.textContent);
+      expect(selectable).toContain('Before the table');
+      expect(selectable).toContain('甲春风乙');
+    } finally {
+      h.unmount();
+      viewportHarness.markdownBodyLayout = undefined;
+      Platform.OS = originalPlatform;
+    }
+  });
+
   it("copies every table cell while retaining local selection", async () => {
     vi.mocked(writeClipboardText).mockResolvedValue(undefined);
     const markdown = ["Before the table", "", "| Name | Value | Note |", "| --- | --- | --- |",
@@ -1176,10 +1277,6 @@ describe("table-heavy assistant replies", () => {
     } finally { h.unmount(); }
   });
 
-  // PR #7723's >120-cell fallback removed partial selection and native menu actions.
-  // Existing selectionQuote tests cover menu dispatch in isolation, not whether a large
-  // MessageRenderer reply still exposes it. Unit tier: a >120-cell reply, either one
-  // table or split by rich content, must quote only the native event's selected substring.
   it.each([
     ["single table", table(40)],
     ["tables split by rich content", [table(20), rich, table(20)].join("\n\n")],
@@ -1204,22 +1301,6 @@ const mockAudioViewer = vi.hoisted(() => vi.fn((_props: {
 }) => null));
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: mockAudioViewer }));
 
-// 测试价值
-// - 生产入口与可观察结果：真实 MessageRenderer 的 pending_send 分支通过 renderText
-//   挂真实 MarkdownBody；PendingSendBubble 容器用最小替身转发该回调。用户长按排队
-//   气泡正文应能进入 iOS 原生 UITextView 选区，DOM 上表现为 data-selectable="true"
-//   的原生文本根。
-// - Bug／规则依据：手机端正文直接长按选字是优先能力
-//   (docs/product-rules/cindy-bots-runtime.md §「私聊引用回复」2026-10-25 修订)。
-//   待答 ask 卡锁住输入框时，主人排队中的消息一直是 pending_send 气泡，正文
-//   原先被显式设为不可选，复制/粘贴整条路径都不可达。
-// - 现有覆盖缺口：相邻用例只覆盖完成态消息或自定义引用菜单，没有 pending_send
-//   正文的可选性；pendingSend 触摸用例只验证分享态轻点，不验证原生长按选字。
-// - 最小失败输入：一个 queued pending_send 项 + onQuoteSelection 缺省（模拟
-//   待答 ask 卡的发送锁）；修复前正文渲染 data-selectable="false"。
-// - tier：unit（jsdom 替身验证真实生产组件的原生选择根，真实系统菜单另需设备验收）。
-// - 实测耗时：7.35s 实墙（既有 49 条用例的 RN / LegendList mock 收集约 5s，
-//   本用例只新增一条；未超过 10s 上限）。
 describe("queued message text while an ask card blocks the composer", () => {
   it("keeps pending-send body natively selectable without quote-to-composer", () => {
     const pendingItem = {
@@ -1292,19 +1373,6 @@ describe("queued message text while an ask card blocks the composer", () => {
     return { host, unmount: () => act(() => root.unmount()) };
   }
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 MessageRenderer 的 pending_send renderText 挂真实
-  //   MarkdownBody；替身容器只转发真实气泡实测的 longMessage 判定。展开长正文后，
-  //   普通任务不能出现巨型 iOS UITextView，但正文必须仍在可选中的 RN Text 里完整可读。
-  // - Bug／规则依据：iOS UITextView 在收起→展开骤增为超高复用视图时偶发只留空白；
-  //   完成态正文已用 allowIosUITextView / boundTextRuns 规避，排队正文必须同款保护。
-  // - 现有覆盖缺口：上面的短正文用例只证明可选性；完成态长消息用例走的是另一条分支；
-  //   结构化 atom 正文(没人指出的对称半边)此前没有任何长正文断言。
-  // - 最小失败输入：longMessage=true 的 queued 项；修复前 renderText 恒挂
-  //   UITextView(allowIosUITextView 默认 true)，data-native-text-view 会存在。
-  // - tier：unit（jsdom 替身只替换气泡容器，不替换被验证的 MarkdownBody 选择根）。
-  // - 实测耗时：7.26s 单独运行本文件（既有 50 条用例的 RN / LegendList mock 收集约 5s，
-  //   本组新增 4 条表驱动用例；未超过 10s 上限）。
   it.each(['plain', 'atoms'])('keeps expanded long %s queued text readable without a giant native view', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, atoms: kind === 'atoms' });
     try {
@@ -1315,8 +1383,6 @@ describe("queued message text while an ask card blocks the composer", () => {
     } finally { h.unmount(); }
   });
 
-  // 伙伴长正文展开沿用完成态的有界原生文本分组：仍可部分选字，但每个原生文本根有上界。
-  // 与上一组共用最小失败输入；若只关掉 UITextView 而漏掉 boundTextRuns，本组会红。
   it.each(['plain', 'atoms'])('bounds expanded long %s companion queued text into native runs', (kind) => {
     const h = mountQueuedBody(longQueuedText, { longMessage: true, companion: true, atoms: kind === 'atoms' });
     try {
@@ -1329,23 +1395,9 @@ describe("queued message text while an ask card blocks the composer", () => {
     } finally { h.unmount(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：真实 MessageRenderer 收尾消息的 Copy 动作栏按钮。会话页在
-  //   canUseComposer=false(待答 ask 卡锁输入)时把 onQuoteSelection / onEditMessage /
-  //   onAddMessageToComposer 都置为 undefined；这里显式传入这组入参并真实点击，检查复制
-  //   请求带上正文、按钮转为 Copied 态。
-  // - Bug／规则依据：发送锁不是阅读锁；布局纯函数 + 内存 writer 的旧用例绕过了页面复制入口。
-  // - 现有覆盖缺口：sessionOperationLayout 只断言布局字段，messageActions 只覆盖 helper
-  //   写入，pluginAttachmentBubble 覆盖本地化前缀，均未在发送锁下点击真实 Copy 入口。
-  // - 最小失败输入：上面三个 composer 回调全缺省 + 一条收尾消息；若 Copy 被 composer
-  //   可用性门控，按钮不存在或点击无写入，此用例会红。
-  // - tier：unit（jsdom；原生剪贴板写入由 messageActions.test.ts 覆盖）。
-  // - 实测耗时：同上 7.26s 单独运行本文件，本用例只新增一条。
   it('keeps the real Copy action reachable while the ask card locks the composer', async () => {
     vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
     const text = 'Copy me while the ask card blocks the composer';
-    // 与 app/sessions/[sessionId].tsx 在 canUseComposer=false 时传给 MessageRenderer 的
-    // composer 回调一致：这些引用/编辑入口关闭，复制入口不应跟着关闭。
     const h = mount([msg('locked-copy', text, null)], {
       onQuoteSelection: undefined,
       onEditMessage: undefined,
@@ -1364,7 +1416,6 @@ describe("queued message text while an ask card blocks the composer", () => {
   });
 });
 
-// Regression: tapping a cross-device source must reach the page's routing callback intact.
 it('opens cross-device source labels while redacted sources remain inert', () => {
   const onOpenOriginSession = vi.fn();
   const items = buildMobileMessageRenderItems([
@@ -1424,6 +1475,36 @@ it('opens managed audio on tap and reflects the viewer states on the message car
     expect(resolve).toHaveBeenLastCalledWith(
       { kind: 'audio', url, previewable: false }, { signal: expect.any(AbortSignal), front: true, forceRefresh: true },
     );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it.each([
+  ['generate_image', true],
+  ['Read', false],
+] as const)('places %s process images outside the fold only for generated pictures', (toolName, outside) => {
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-ask`, 'Draw a poster', null), role: 'user' },
+    { ...msg(`${toolName}-step`, { toolName, toolUseId: `${toolName}-step`, acpKind: 'other', input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-result`, JSON.stringify({ text: 'Done', cindy_process_media: [{ kind: 'image', url }] }), null),
+      role: 'tool_result', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-reply`, 'Here is the poster.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rows);
+  expect(items.flatMap((item) => item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.media?.map((media) => media.url) ?? []) : []))
+    .toEqual(outside ? [url] : []);
+  const mounted = mount([], { items });
+  try {
+    const previews = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]');
+    expect(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'))
+      .toHaveLength(outside ? 1 : 0);
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    expect(mounted.host.querySelector('[data-testid="message.toolRow"]')).not.toBeNull();
+    expect(previews()).toHaveLength(1);
   } finally {
     mounted.unmount();
   }
@@ -1540,10 +1621,6 @@ it('opens public audio in the attachment player without a computer resolver', as
   }
 });
 
-// PR #13360 follow-up / unit: normal user messages (including historical rows carrying a
-// non-mismatch dispatchRoute) must not show a route label above the bubble on Mobile; only
-// mismatched fallback sends show ErrorNotice, with a readable plugin engine name and no raw
-// `acp-plugin:...` id.
 it('hides non-mismatch dispatchRoute and shows readable plugin names only on fallback mismatch', () => {
   const normal = mount([
     msg('normal-route', '普通消息', {
@@ -1589,7 +1666,6 @@ it('hides non-mismatch dispatchRoute and shows readable plugin names only on fal
   }
 });
 
-// Scope regression: render the same link and incoming task message through both real chat modes.
 it('keeps the ordinary session task link and message bubble when the companion chip is available', () => {
   const reply = { ...msg('answer', '见[排查任务](cindy://session/example)', null), role: 'assistant' as const };
   const incoming = msg('incoming', '结果已就绪', {
@@ -1621,7 +1697,6 @@ it('keeps the Android companion task title in the selectable paragraph and opens
   try {
     const link = [...mounted.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
       !span.childElementCount && span.textContent?.includes('排查任务'));
-    // Android embeds a child View as an object placeholder in the parent TextView's selection.
     expect(link?.parentElement?.hasAttribute('data-native-text')).toBe(true);
     act(() => link!.click());
     expect(onOpenSessionLink).toHaveBeenCalledWith(url);
@@ -1667,6 +1742,230 @@ it('renders companion task letters as a collapsible left-aligned pill instead of
     expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-1::task-emoji');
   } finally {
     mounted.unmount();
+  }
+});
+
+it('renders scheduled automation requests as a collapsible left-aligned pill in both companion and regular sessions', () => {
+  const promptText = '每天 08:30 汇总昨天 GitHub 与邮件重点，按紧急度排序并输出三行摘要。';
+  const scheduled = msg(
+    'auto-1',
+    promptText,
+    { origin: { kind: 'scheduler', scheduleId: 'sched-daily', scheduleName: '晨间日报' } },
+  );
+  const companionMounted = mount([scheduled], {
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+  });
+  try {
+    expect(companionMounted.host.querySelector('[data-testid="message.userBubble"]')).toBeNull();
+    const row = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    const pill = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]');
+    expect(row?.getAttribute('data-padding-left')).toBe('38');
+    expect(pill?.textContent).toContain('由自动化「晨间日报」发送');
+    expect(companionMounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    act(() => pill!.click());
+    const body = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestBody"]');
+    expect(body?.textContent).toContain(promptText);
+    expect(body?.textContent).toContain('自动化 ID：sched-daily');
+
+    act(() => pill!.click());
+    expect(companionMounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+  } finally {
+    companionMounted.unmount();
+  }
+
+  const regularMounted = mount([scheduled, msg('human-1', '普通用户消息', null)]);
+  try {
+    const row = regularMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute('data-padding-left')).not.toBe('38');
+    expect(regularMounted.host.querySelector('[data-testid="message.automationRequestPill"]')?.textContent).toContain('由自动化「晨间日报」发送');
+    const humanBubble = regularMounted.host.querySelector<HTMLElement>('[data-testid="message.userBubble"]');
+    expect(humanBubble?.textContent).toContain('普通用户消息');
+  } finally {
+    regularMounted.unmount();
+  }
+});
+
+it('opens existing topics from expanded scheduled requests even before their first reply', () => {
+  const rootClientId = 'scheduled-topic-root';
+  const open = vi.fn();
+  const topics = (replyCount?: number) => ({
+    avatar: null, busy: false, open,
+    threads: new Map(replyCount === undefined ? [] : [[rootClientId, { rootClientId, replyCount }]]),
+  });
+  const scheduled = msg(rootClientId, '检查构建结果', {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+  });
+  const h = mount([scheduled], { companion: true, companionThreads: topics() });
+  try {
+    const pill = h.host.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    const action = () => h.host.querySelector<HTMLElement>('[data-testid="companion.messageThread"]');
+    const summary = () => h.host.querySelector<HTMLElement>(`[data-testid="companion.thread.${rootClientId}"]`);
+    act(() => pill.click());
+    expect(action()).toBeNull();
+    expect(summary()).toBeNull();
+
+    h.rerender({ companionThreads: topics(0) });
+    expect(action()?.textContent).toBe(i18n.t('groupChat.thread.open'));
+    expect(summary()).toBeNull();
+    act(() => action()!.click());
+
+    h.rerender({ companionThreads: topics(2) });
+    expect(summary()?.textContent).toContain(i18n.t('groupChat.thread.replyCount', { count: 2 }));
+    act(() => summary()!.click());
+    expect(open.mock.calls).toEqual([
+      [expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) })],
+      [expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) })],
+    ]);
+
+    act(() => pill.click());
+    expect(action()).toBeNull();
+    expect(summary()).toBeNull();
+  } finally {
+    h.unmount();
+  }
+});
+
+it('edits the latest scheduled request from its left-aligned action bar', () => {
+  const onEditMessage = vi.fn();
+  const prompt = '检查构建结果';
+  const mounted = mount([msg('scheduled-edit', prompt, {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+  })], { onEditMessage });
+  try {
+    const row = mounted.host.querySelector('[data-testid="message.automationRequestRow"]')!;
+    const caption = row.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    expect(row.querySelector('[data-testid="message.editButton"]')).toBeNull();
+    act(() => caption.click());
+    const edit = row.querySelector<HTMLElement>('[data-testid="message.editButton"]')!;
+    act(() => edit.click());
+    expect(onEditMessage).toHaveBeenCalledExactlyOnceWith('scheduled-edit', expect.objectContaining({ text: prompt }));
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('keeps the model fallback notice visible when a scheduled request is collapsed or expanded', () => {
+  const warning = '本次使用 Codex · openai · gpt-6-astra，Antigravity · gemini-4-neon 尚未就绪';
+  const mounted = mount([msg('scheduled-fallback', '汇总构建结果', {
+    origin: { kind: 'scheduler', scheduleId: 'sched-build' },
+    dispatchRoute: {
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'openai',
+      agentDeviceId: null,
+      selected: {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: null,
+        engineName: 'Antigravity',
+      },
+      switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out',
+    },
+  })], { companion: true });
+  try {
+    const row = mounted.host.querySelector('[data-testid="message.automationRequestRow"]')!;
+    const caption = row.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]')!;
+    expect(row.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+    expect(row.textContent).toContain(warning);
+    const details = [...row.querySelectorAll<HTMLElement>('div')].find(
+      (node) => node.textContent === i18n.t('session.tail.showErrorDetails') && node.onclick,
+    );
+    expect(details).toBeDefined();
+    act(() => details!.click());
+    expect(row.textContent).toContain('Target preparation timed out');
+    act(() => caption.click());
+    expect(row.textContent).toContain(warning);
+    expect(row.querySelector('[data-testid="message.automationRequestBody"]')?.textContent).toContain('汇总构建结果');
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('preserves a collapsed scheduled automation request body in mobile conversation share image export', () => {
+  const promptText = '每天 08:30 汇总昨天 GitHub 与邮件重点，按紧急度排序。';
+  const replyText = '今早共有 2 项待处理：回归检查通过，测试构建已恢复。';
+  const rawMessages: RemoteMessage[] = [
+    msg('auto-share-1', promptText, {
+      origin: { kind: 'scheduler', scheduleId: 'sched-daily', scheduleName: '晨间日报' },
+    }),
+    { ...msg('auto-reply-1', replyText, null), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rawMessages, { isSessionStreaming: false });
+  const shareColors: ConversationShareWebViewColors = {
+    background: palettes.light.surface,
+    border: palettes.light.border,
+    codeSurface: palettes.light.chatCodeSurface,
+    dark: false,
+    inlineCode: palettes.light.chatInlineCodeText,
+    surfaceChip: palettes.light.surfaceChip,
+    surfaceElevated: palettes.light.surfaceElevated,
+    syntax: {
+      comment: palettes.light.syntaxComment,
+      function: palettes.light.syntaxFunction,
+      keyword: palettes.light.syntaxKeyword,
+      number: palettes.light.syntaxNumber,
+      property: palettes.light.syntaxProperty,
+      string: palettes.light.syntaxString,
+    },
+    textPrimary: palettes.light.textPrimary,
+    textSecondary: palettes.light.textSecondary,
+    textTertiary: palettes.light.textTertiary,
+  };
+  shareSelectionStore.enter('s', 'auto-reply-1');
+  const mounted = mount(rawMessages, { companion: true, shareSelectionActive: true });
+  try {
+    const row = mounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    expect(row).not.toBeNull();
+    expect(mounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    const checkbox = mounted.host.querySelector<HTMLElement>('[data-testid="session.shareImage.checkbox.auto-share-1"]');
+    expect(checkbox).not.toBeNull();
+    act(() => checkbox!.click());
+
+    expect(shareSelectionStore.isSelected('auto-share-1')).toBe(true);
+    expect(mounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    const shareMessages = collectConversationShareMessages(items, () => false);
+    const allShareableIds = shareMessages.map((message) => message.clientId);
+    const selectedMessages = shareSelectionStore
+      .getSelectedIdsInOrder(allShareableIds)
+      .map((clientId) => shareMessages.find((message) => message.clientId === clientId))
+      .filter((message): message is NonNullable<typeof message> => message !== undefined);
+
+    expect(selectedMessages.map((message) => message.clientId)).toEqual(['auto-share-1', 'auto-reply-1']);
+    expect(selectedMessages[0]?.body).toBe(promptText);
+
+    const html = buildConversationShareHtml({
+      allShareableIds,
+      colors: shareColors,
+      contentWidth: 390,
+      selectedMessages,
+    });
+    expect(html).toContain(promptText);
+    expect(html).toContain(replyText);
+    expect(html).not.toContain('sched-daily');
+    expect(html).not.toContain('晨间日报');
+
+    const svgLayout = buildConversationShareSvgLayout({
+      allShareableIds,
+      colors: shareColors,
+      messages: selectedMessages,
+      width: 390,
+    });
+    const svgText = svgLayout.bubbles
+      .flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join('');
+    expect(svgText).toContain(promptText);
+    expect(svgText).toContain(replyText);
+    expect(svgText).not.toContain('sched-daily');
+    expect(svgText).not.toContain('晨间日报');
+  } finally {
+    mounted.unmount();
+    shareSelectionStore.exit();
   }
 });
 
@@ -1759,7 +2058,6 @@ it('renders companion started tasks in the reply footer and standalone card with
     const card = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksCard"]');
     expect(card?.textContent).toContain('交出的任务');
     expect(card?.textContent).toContain('历史已归档任务');
-    // Archived task keeps only the link, no status suffix (Desktop parity).
     expect(card?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
     act(() => card!.querySelector<HTMLElement>('[aria-label="打开任务「共享任务」"]')!.click());
     expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(sharedLink);
@@ -1768,5 +2066,279 @@ it('renders companion started tasks in the reply footer and standalone card with
     mounted.unmount();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);
     remoteSessionStore.setDeviceIdentity([]);
+  }
+});
+
+it('renders clickable send_to_session footer in ordinary tasks and SessionOriginBanner for createdBySession (suppressed for shared guests)', () => {
+  const onOpenOriginSession = vi.fn();
+  const rawRows: RemoteMessage[] = [
+    msg('u1', '回传结果', null),
+    { ...msg('t1', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 's1', input: { name: 'send_to_session' } }, null), role: 'tool_use' },
+    { ...msg('r1', JSON.stringify({ ok: true, target_session_id: 'origin-task', target_title: '原任务', wake_kind: 'queued' }), null), role: 'tool_result', toolUseId: 's1' },
+    { ...msg('a1', '完成，结果已发送至原任务，目前已入队。', { turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems(rawRows, { isSessionStreaming: false }));
+  const mounted = mount([], {
+    items,
+    companion: false,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+  });
+  const sharedPeer = sharedTaskGuestPeer('shared-task', 'guest', 'owner-device');
+  try {
+    const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
+    expect(footerRow?.textContent).toContain('原任务');
+    act(() => footerRow!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('origin-task');
+
+    mounted.rerender({ remoteDeviceId: sharedPeer });
+    expect(mounted.host.querySelector('[data-testid="companion.startedTasksFooter"]')).toBeNull();
+  } finally {
+    mounted.unmount();
+  }
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onOpenOrigin = vi.fn();
+  try {
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'dev-a::origin-42', title: '重写 #14497' },
+      hostDeviceId: 'dev-1',
+      onOpenSession: onOpenOrigin,
+    })));
+    const banner = host.querySelector<HTMLElement>('[data-testid="session.originBanner"]');
+    expect(banner?.textContent).toContain('重写 #14497');
+    act(() => banner!.click());
+    expect(onOpenOrigin).toHaveBeenCalledExactlyOnceWith('dev-a::origin-42');
+
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'origin-42', title: '重写 #14497' },
+      hostDeviceId: sharedPeer,
+      onOpenSession: onOpenOrigin,
+    })));
+    expect(host.querySelector('[data-testid="session.originBanner"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('forwards conversation anchor focusClientId from SessionOriginLabel, CompanionTaskLetterOpen, and SessionOriginBanner', () => {
+  const onOpenOriginSession = vi.fn();
+  const anchoredMsg = msg('m-1', '请看这段对话', {
+    origin: {
+      kind: 'session',
+      senderSessionId: 'dev-A::origin-task',
+      senderMessageClientId: 'origin-turn-19',
+      senderSessionTitle: '来源任务',
+    },
+  });
+  const mounted = mount([anchoredMsg], { onOpenOriginSession });
+  try {
+    const label = mounted.host.querySelector<HTMLElement>('[data-testid="message.sessionOrigin"]');
+    expect(label).not.toBeNull();
+    act(() => label!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-19');
+  } finally {
+    mounted.unmount();
+  }
+
+  onOpenOriginSession.mockClear();
+  const companionMounted = mount([anchoredMsg], { companion: true, onOpenOriginSession });
+  try {
+    const pill = companionMounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+    expect(pill).not.toBeNull();
+    act(() => pill!.click());
+    const openBtn = companionMounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterOpen"]');
+    expect(openBtn).not.toBeNull();
+    act(() => openBtn!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-19');
+  } finally {
+    companionMounted.unmount();
+  }
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onOpenBanner = vi.fn();
+  try {
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'dev-A::origin-task', title: '来源任务', messageClientId: 'origin-turn-20' },
+      hostDeviceId: 'dev-1',
+      onOpenSession: onOpenBanner,
+    })));
+    const banner = host.querySelector<HTMLElement>('[data-testid="session.originBanner"]');
+    expect(banner).not.toBeNull();
+    act(() => banner!.click());
+    expect(onOpenBanner).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-20');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, groupRequest, and groupThread labels', () => {
+  const onOpenSourceGroup = vi.fn();
+  const messageId = '11111111-1111-4111-8111-111111111111';
+  const threadRootId = '22222222-2222-4222-8222-222222222222';
+  const mounted = mount([
+    {
+      ...msg('g-reply', '私聊结论', {
+        sourceGroup: { groupId: 'g-1', name: '设计群', messageId, threadRootId },
+      }),
+      role: 'assistant',
+    },
+    msg('g-req', '请帮我看下', {
+      origin: {
+        kind: 'session',
+        senderSessionId: '',
+        groupRequest: { groupId: 'g-1', groupName: '设计群', speakerId: 'm-1', speakerName: 'Dash', messageId },
+      },
+    }),
+    msg('g-thread', '话题里补充一句', {
+      origin: {
+        kind: 'session',
+        senderSessionId: '',
+        groupThread: { groupId: 'g-2', groupName: '发布群', speakerId: 'm-2', speakerName: 'Ann', messageId, threadRootId },
+      },
+    }),
+  ], { onOpenSourceGroup });
+  try {
+    const groupReplyLabel = mounted.host.querySelector<HTMLElement>('[data-testid="message.groupSource"]');
+    expect(groupReplyLabel?.textContent).toContain('从群聊「设计群」发送');
+    act(() => groupReplyLabel!.click());
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(1, { groupId: 'g-1', messageId, threadRootId });
+
+    const sessionOrigins = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.sessionOrigin"]')];
+    expect(sessionOrigins).toHaveLength(2);
+    expect(sessionOrigins[0]!.textContent).toContain('来自群「设计群」· Dash');
+    expect(sessionOrigins[1]!.textContent).toContain('由「Ann」在群聊「发布群」的话题里发送');
+    act(() => sessionOrigins[0]!.click());
+    act(() => sessionOrigins[1]!.click());
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(2, { groupId: 'g-1', messageId });
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(3, { groupId: 'g-2', messageId, threadRootId });
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('hides the entire action bar including read-aloud more menu on sealed mid-turn replies while streaming', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const readAloud = { messageId: null, start: vi.fn(), stop: vi.fn() };
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderWithStreaming = (isSessionStreaming: boolean) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: readAloud },
+          createElement(MessageRenderer, { items: assistantItems, isSessionStreaming }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderWithStreaming(true);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+
+    renderWithStreaming(false);
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('stops active read-aloud for a message when its action bar hides during streaming or share selection', () => {
+  const messages: RemoteMessage[] = [
+    msg('u-read-stop', '帮我跑门禁', {}),
+    {
+      ...msg('mid-sealed', '## 阶段汇报\n\n- 第一项\n- 第二项\n- 第三项', {
+        turnCompleted: true,
+        turnUsageDetails: { totalTokens: 21_300_000 },
+      }),
+      role: 'assistant',
+      createdAt: '2026-06-01T00:00:02.000Z',
+    },
+    {
+      id: 'tool-live',
+      clientId: 'tool-live',
+      sessionId: 's1',
+      role: 'tool_use',
+      content: { toolUseId: 'tool-live', toolName: 'Bash', input: { command: 'python local_delivery.py' } },
+      toolUseId: 'tool-live',
+      agentMeta: null,
+      createdAt: '2026-06-01T00:00:03.000Z',
+    },
+  ];
+  const stop = vi.fn();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const renderState = (state: { messageId: string | null; isSessionStreaming: boolean; shareSelectionActive?: boolean }) => {
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: state.isSessionStreaming });
+    const assistantItems = items.filter((item) => item.type === 'message' && item.message.kind === 'assistant');
+    act(() =>
+      root.render(
+        createElement(
+          ReplyReadAloudContext.Provider,
+          { value: { messageId: state.messageId, start: vi.fn(), stop } },
+          createElement(MessageRenderer, {
+            items: assistantItems,
+            isSessionStreaming: state.isSessionStreaming,
+            shareSelectionActive: state.shareSelectionActive,
+          }),
+        ),
+      ),
+    );
+  };
+  try {
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).not.toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: true, shareSelectionActive: false });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: null, isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: false });
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    renderState({ messageId: 'mid-sealed', isSessionStreaming: false, shareSelectionActive: true });
+    expect(host.querySelector('[data-testid="message.actionBar"]')).toBeNull();
+    expect(stop).toHaveBeenCalledTimes(2);
+
+    renderState({ messageId: 'other-message', isSessionStreaming: false, shareSelectionActive: false });
+    renderState({ messageId: 'other-message', isSessionStreaming: true, shareSelectionActive: true });
+    expect(stop).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

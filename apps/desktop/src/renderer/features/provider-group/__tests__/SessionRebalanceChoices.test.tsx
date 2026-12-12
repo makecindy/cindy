@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit, provider-groups.md §6.2：原有 mock 只验证发送入口，无法验证真实单选控件与确认框接线。
- * 最小输入为同一提议下选择仅本次/自动/关闭/暂不切换；经真实 Provider 验证最终写入的协议与发送结果。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';

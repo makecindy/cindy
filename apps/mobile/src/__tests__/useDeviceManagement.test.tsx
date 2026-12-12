@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import {
   setMobileAuthOwner,
@@ -12,12 +13,22 @@ import {
 } from '@/auth/authOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
+  encryptedOnly: false,
   renameDevice: vi.fn(),
   removeDevice: vi.fn(),
+  removeDeviceFromDirectory: vi.fn(),
   clearRevoked: vi.fn(),
   getDeviceIdentity: vi.fn(),
   setDeviceIdentity: vi.fn(),
 }));
+const lifecycle = vi.hoisted(() => ({ currentState: 'active', change: (_state: string) => {} }));
+vi.mock('react-native', () => ({ AppState: {
+  get currentState() { return lifecycle.currentState; },
+  addEventListener: (_event: string, change: (state: string) => void) => {
+    lifecycle.change = change;
+    return { remove() { lifecycle.change = () => {}; } };
+  },
+} }));
 vi.mock('@/auth/secureStorage', () => ({
   getSecureItem: vi.fn(),
   setSecureItem: vi.fn(),
@@ -27,11 +38,16 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({
 }));
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
+  MOBILE_VISUAL_MOCK_ENABLED: false,
 }));
 vi.mock('@/device-link/remoteStatus', () => ({
   formatRemoteError: (error: Error) => error.message,
 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: mocks }));
+vi.mock('@/device-link/agentNetPreferences', () => ({
+  getMobileAgentNetPreferences: () => ({ generation: 0 }),
+  mobileAgentNetRequiresEncryption: () => mocks.encryptedOnly,
+}));
 
 const device: DeviceView = {
   deviceId: 'mac/1',
@@ -68,6 +84,7 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
+  mocks.encryptedOnly = false;
   authOwnerTesting.reset();
   mocks.getDeviceIdentity.mockReturnValue([]);
   mocks.setDeviceIdentity.mockImplementation((items) =>
@@ -80,6 +97,39 @@ afterEach(() => {
   act(() => root.unmount());
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('samples current readings on focus and foreground, and stops while hidden', async () => {
+  vi.useFakeTimers();
+  const ids = ['studio'];
+  let rttMs = 18;
+  const read = vi.fn(() => new Map([['studio', { path: 'direct' as const, rttMs }]]));
+  const Meter = ({ focused }: { focused: boolean }) => {
+    const reading = useDeviceConnectionReadings(focused, ids, read).get('studio');
+    return createElement('span', null, reading?.rttMs);
+  };
+  const container = document.createElement('div');
+  const meter = createRoot(container);
+  try {
+    await act(async () => meter.render(createElement(Meter, { focused: true })));
+    expect(container.textContent).toBe('18');
+    act(() => { lifecycle.currentState = 'background'; lifecycle.change('background'); });
+    rttMs = 142;
+    act(() => vi.advanceTimersByTime(7000));
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => { lifecycle.currentState = 'active'; lifecycle.change('active'); });
+    expect(container.textContent).toBe('142');
+    rttMs = 220;
+    act(() => vi.advanceTimersByTime(2000));
+    expect(container.textContent).toBe('220');
+    await act(async () => meter.render(createElement(Meter, { focused: false })));
+    const visibleReads = read.mock.calls.length;
+    act(() => vi.advanceTimersByTime(7000));
+    expect(read).toHaveBeenCalledTimes(visibleReads);
+  } finally {
+    act(() => meter.unmount());
+    lifecycle.currentState = 'active';
+  }
 });
 
 it('keeps the last device list on refresh failure and can retry', async () => {
@@ -191,7 +241,8 @@ it('ignores a list response after leaving the page and refreshes on return', asy
   expect(state.devices).toEqual([device]);
 });
 
-it('deletes once and clears device projections only after server success', async () => {
+it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=%s)', async encryptedOnly => {
+  mocks.encryptedOnly = encryptedOnly;
   await render();
   act(() => state.openDelete(device));
   const removal = deferred<{ deviceId: string; deleted: boolean }>();
@@ -223,6 +274,7 @@ it('deletes once and clears device projections only after server success', async
   });
   expect(state.devices).toEqual([]);
   expect(mocks.removeDevice).toHaveBeenCalledWith(device.deviceId);
+  expect(mocks.removeDeviceFromDirectory.mock.calls).toEqual(encryptedOnly ? [] : [[device.deviceId]]);
   expect(mocks.clearRevoked).toHaveBeenCalledWith(device.deviceId);
 });
 
@@ -386,8 +438,6 @@ it.each(['rename', 'delete'] as const)(
   },
 );
 
-// #7742: exercise the real hook's rejected-delete path. A fresh offline list
-// must not produce the online-device explanation or clear access projections.
 it.each([
   [false, 'offline', 'deleteRejectedWhileOffline'],
   [true, 'offline', 'deleteRejectedWhileOffline'],
@@ -627,11 +677,6 @@ it('does not terminate the new account when the rejected-delete refresh returns 
   }
 });
 
-// PR #14415 r4757482898: pull-to-refresh on list and detail screens must stay active until
-// /api/device-link/devices completes and hand the fresh roster to live probes. Minimal failing
-// inputs: in-flight roster fetch (promise must not settle early), overlapping refresh (stale first
-// response must not settle early), and blur/edit/error (must settle with null and never hang).
-// Tier: unit (jsdom).
 it('keeps refresh() pending until the latest roster fetch settles and returns the reconciled list', async () => {
   await render();
   const first = deferred<{ devices: DeviceView[] }>();
@@ -659,7 +704,6 @@ it('keeps refresh() pending until the latest roster fetch settles and returns th
       return res;
     });
   });
-  // Stale first response arriving after a newer refresh must not overwrite devices or settle early.
   await act(async () => {
     first.resolve({ devices: [{ ...device, appVersion: '1.0.0' }] });
     await Promise.resolve();
@@ -679,7 +723,6 @@ it('keeps refresh() pending until the latest roster fetch settles and returns th
 
 it('settles refresh() with null when skipped while editing, failed, or blurred mid-flight', async () => {
   await render();
-  // Skipped while editing: resolves immediately without issuing a network call.
   const callsBeforeEdit = apiFetch.mock.calls.length;
   act(() => state.openRename(device));
   await act(async () => {
@@ -688,7 +731,6 @@ it('settles refresh() with null when skipped while editing, failed, or blurred m
   expect(apiFetch.mock.calls.length).toBe(callsBeforeEdit);
   act(() => state.closeRename());
 
-  // Blurred mid-flight: settles awaiting pull-to-refresh immediately instead of hanging.
   const inflight = deferred<{ devices: DeviceView[] }>();
   apiFetch.mockReturnValueOnce(inflight.promise);
   let pending!: Promise<DeviceView[] | null>;

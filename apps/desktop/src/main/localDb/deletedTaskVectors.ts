@@ -1,7 +1,5 @@
 import type Database from 'better-sqlite3';
 
-// Keep this function self-contained: the inline worker embeds it in its entry point.
-// Persistent triggers must also work for SQLite writers without the optional vec0 module.
 export function installDeletedTaskVectorCleanup(db: Database.Database): void {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deleted_chat_vector_rows'").get()) return;
   db.exec(`

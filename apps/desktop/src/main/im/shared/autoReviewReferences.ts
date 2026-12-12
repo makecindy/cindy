@@ -6,14 +6,6 @@ import {
 } from '@cindy/maker-shared/auto-review-intent';
 import type { TaskSource } from '@cindy/slack-hook-protocol';
 
-/**
- * Auto-review references for a personal IM message: only what the user pointed at
- * with this message — its delivered attachments (adapters merge the quoted message's
- * media in) and the message it replies to, both taken from the channel adapter's
- * event. Group background stays out of `<referenced_content>` counts/quotes; exact
- * Host-managed file paths from `attachments` and `contextAttachments` are projected
- * strictly as read-only attachment files for this turn.
- */
 export function imAutoReviewReferences(
   event: Pick<IMMessageEvent, 'attachments' | 'replyContext'> & {
     contextAttachments?: readonly (Pick<IMAttachment, 'absPath'> & Partial<IMAttachment>)[];
@@ -40,13 +32,6 @@ export function imAutoReviewReferences(
   });
 }
 
-/**
- * The message an official Hook task answers, read from the server's raw TaskSource
- * before display bounding (`normalizeTaskSource` keeps only the oldest entries).
- * An explicit `replyToMessageId` on the trigger names the parent; a parent missing from
- * the chain is not guessed. Without one, Telegram sends exactly the replied-to message
- * and X/Slack chains end with the message being answered (the current request excluded).
- */
 export function hookReplyTarget(
   source: Pick<TaskSource, 'threadContext' | 'triggerMessageId'> | undefined,
 ): AutoReviewQuotedMessage | undefined {
@@ -65,11 +50,6 @@ export function hookReplyTarget(
     : undefined;
 }
 
-/**
- * Auto-review references for an official Hook task: the reply target captured by the
- * dispatcher and the attachments actually delivered. Servers merge quoted media into
- * the task attachments without a split count.
- */
 export function hookAutoReviewReferences(
   replyTarget: AutoReviewQuotedMessage | undefined,
   delivered: { images: number; files: number },

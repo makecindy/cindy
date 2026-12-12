@@ -7,14 +7,6 @@ import {
 } from "../plugins/pluginSettingsClient";
 import { readPluginSettingsAsset } from "../plugins/pluginSettingsAssets";
 
-/* 测试价值
- * 生产入口与可观察结果：openPluginSettingsClient/readPluginSettingsAsset，目标绑定、原页KV回显和未知保存不重放。
- * Bug／规则依据：plugin-mobile-implementation「配置与授权」；protocol-compatibility「同账号远程插件管理」。
- * 现有覆盖缺口：remotePluginSettings 测Desktop Main；pluginPage 测普通页面，不经过手机专用settings client。
- * 最小失败输入：跨实例文档、轮换中的并发请求、已提交但丢失回执、资源截短、读取中换账号。
- * tier：unit；内存transport/clock，不使用网络、原生应用或真实密钥。
- * 实测耗时：单文件墙钟 2.32s。
- */
 const document = {
   pageId: "page",
   pluginId: "_ns__example__test",
@@ -64,7 +56,6 @@ function fixture() {
   };
 }
 describe("dedicated mobile original settings client", () => {
-  // Real Host ghostFileMime includes charset; the bare-MIME fixture missed this contract.
   it("accepts the Host UTF-8 document and preserves MIME for exact asset verification", () => {
     const hostDocument = {
       ...document,
@@ -215,7 +206,6 @@ describe("dedicated mobile original settings client", () => {
     await expect(client.fetch("/oauth/provider/connect", "POST", "{}")).rejects.toThrow("PLUGIN_SETTINGS_HOST_UPDATE_REQUIRED");
     expect(f.request).not.toHaveBeenCalled();
     expect(onAuthorize).not.toHaveBeenCalled();
-    // Existing configuration reads and writes remain available on older computers.
     await expect(client.fetch("/kv")).resolves.toMatchObject({ status: 200 });
     await client.close();
   });

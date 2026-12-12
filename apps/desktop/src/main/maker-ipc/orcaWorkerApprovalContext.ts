@@ -10,8 +10,6 @@ type ModelCatalog = Extract<Awaited<ReturnType<CatalogLookups['listAvailableMode
 type AgentKind = Exclude<NonNullable<ModelQuery['agent']>, 'acp'>;
 type IsCurrent = () => boolean;
 
-// Built-in model catalogs already send capability and provider invalidations on their Device Link route.
-// Plugin engine availability also has a separate local change source, so it is not used as cached evidence.
 const AGENTS: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
 const MAX_CATALOGS_PER_INPUT = 32;
 const MAX_ROUTES_PER_CATALOG = 512;
@@ -26,7 +24,6 @@ export interface OrcaWorkerApprovalInput {
   planGeneration: number;
 }
 
-/** An accepted input must still be the only input driving this live session. */
 export function readOrcaWorkerApprovalInput(
   owner: object | null | undefined,
   session: Pick<Session, 'isTurnRunning' | 'getTurnGeneration' | 'stablePermissionModeState' | 'stablePlanModeState'> | null | undefined,
@@ -103,7 +100,6 @@ function readCreateWorkerRoute(action: AutoReviewRequest['action']) {
   return { target, agent: agent as AgentKind, model, provider };
 }
 
-/** The catalog facts belong to the exact first-party lookup and live accepted input. */
 export function createOrcaWorkerApprovalContext(ports: {
   readInput(sessionId: string): OrcaWorkerApprovalInput | null;
   captureTargetScope(): BindOrcaCatalogTarget;
@@ -153,8 +149,6 @@ export function createOrcaWorkerApprovalContext(ports: {
       async listAvailableModels(query) {
         const scope = capture(query.callerSessionId);
         const target = query.executionDeviceId;
-        // A route through another provider device can use a continuity snapshot.
-        // Only the executing computer's own catalog proves a source here.
         if (!scope || !remoteDeviceId(target) || query.agent === 'acp' ||
             (query.agentDeviceId != null && query.agentDeviceId !== target)) {
           return deps.listAvailableModels(query);
@@ -176,7 +170,6 @@ export function createOrcaWorkerApprovalContext(ports: {
           result.backgroundCatalogInvalidations === true &&
           (result.agentDeviceId === null || result.agentDeviceId === target) && bindTarget(target);
         if (isCurrent && result.ok) {
-          // One set per engine so identically named models cannot borrow each other's facts.
           for (const agent of agents) {
             const key = routeKey(target, agent);
             if (scope.state.models.get(key) !== lookup) continue;

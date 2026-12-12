@@ -10,7 +10,6 @@ export interface SidebarNavigationProps {
   navigate: NavigateFunction;
 }
 
-/** Keep event handlers stable while retaining the latest router-relative semantics. */
 export function useSidebarNavigate(): NavigateFunction {
   const navigate = useNavigate();
   const latest = useRef(navigate);
@@ -24,7 +23,6 @@ export function useSidebarNavigate(): NavigateFunction {
   }, []);
 }
 
-/** Only this small adapter subscribes to route changes, not the row's UI tree. */
 export function withSidebarNavigation<P extends object>(
   Component: ComponentType<P & SidebarNavigationProps>,
 ) {

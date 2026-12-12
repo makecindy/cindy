@@ -24,8 +24,6 @@ vi.mock('@/lib/makerChatStore', () => ({
     loadOlderMessages: () => {},
   },
 }));
-// 消息列表本身很重；这里只保留它构造会话文件上下文的那一步，看侧栏给出的执行端是否让
-// 本地-only 能力(嵌入媒体的任务目录搜索)按归属开关。
 vi.mock('@/components/chat/MessageStream', () => ({
   MessageStream: (props: { sessionId: string; workingDir: string; remoteHostId?: string | null; ownerDeviceId?: string | null }) => {
     const value = useChatSessionFileValue(props.sessionId, props.workingDir, props.remoteHostId, props.ownerDeviceId);

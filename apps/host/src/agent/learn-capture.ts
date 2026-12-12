@@ -9,16 +9,9 @@ import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDat
 
 type LearnMaker = Pick<Maker, 'getSession' | 'listAgentRuntimeSkills' | 'listAgentSkills'>;
 
-/**
- * The trusted /learn Skill snapshot of a persisted user turn, with the desktop's
- * dependencies one for one (maker-ipc/register.ts captureCindyLearnInvocation). The
- * shared send transaction pins it for the engine and records it on the user message.
- * Its consumer, start_skill_learning, is not on the Host yet (release table row 18).
- */
 export function createHostLearnInvocationCapture(options: { getMaker(): LearnMaker }) {
   return createCindyLearnInvocationCapture({
     getSession: sessionId => options.getMaker().getSession(sessionId),
-    // The built-in Skills the desktop last published (release table rows 2b and 25).
     builtInSkillDescriptors: () => builtInSkillDescriptors(getUserDataDir(), getAppDataDir()),
     isSkillEnabled: isCindySkillEnabled,
     canGrantUnqualifiedClaudeInvocation: canGrantUnqualifiedClaudeLearnInvocation,

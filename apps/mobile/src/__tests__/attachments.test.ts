@@ -18,12 +18,10 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 const SHA256 = 'a'.repeat(64);
 
 describe('mobile remote file attachments', () => {
-  // #9479, unit: mirror text routing for iOS/Android attachments.
   it('recognizes Solidity source without admitting an archive', () => {
     expect(categorizeMobileAttachment('Contract.SOL')).toBe('text');
     expect(categorizeMobileAttachment('Contract.sol.zip')).toBe('file');
   });
-  // #10143, unit: newly recognized text must survive remote preview/attachment classification.
   it.each(['Directory.Build.props', 'App.CSPROJ.USER', '.globalconfig', 'Page.razor', 'Page.axaml',
     'Module.vb', 'script.csx', 'query.gql', 'api.http', 'schema.thrift', 'schema.avsc'])(
     'recognizes .NET text file %s', name => expect(categorizeMobileAttachment(name)).toBe('text'),
@@ -136,8 +134,6 @@ describe('mobile remote file attachments', () => {
       mimeType: 'application/pdf',
     });
 
-    // 字段名必须是 originalName(桌面 ImageRef schema):写成 `name` 会被桌面
-    // renderer 的图片校验静默过滤,手机贴图在桌面版整个不渲染(2026-07 实踩)。
     expect(buildAttachmentPersistImageRefs([image!, file!])).toEqual([
       {
         url: image!.url,
@@ -237,7 +233,6 @@ describe('attachmentOssRef legacy 兼容', () => {
       size: 1,
       sha256: SHA256,
     });
-    // rollout 期间生成面使用旧 scheme，确保旧版桌面端可识别
     expect(fresh!.path.startsWith('xdt-oss-attach://m/')).toBe(true);
   });
 });
@@ -260,21 +255,17 @@ describe('mergeAttachmentsWithinLimit', () => {
   });
 
   it('溢出的附件进 dropped,不静默消失', () => {
-    // 上限是「每条消息」的产品约束,而创建失败的恢复要把 N 条待发消息并进一条草稿:
-    // 溢出不可避免,但必须交给调用方回收中转对象 + 告知用户,不能内部丢掉(review P1)。
     const preferred = Array.from({ length: MOBILE_MAX_ATTACHMENTS }, (_, i) => item(`p${i}`));
     const extra = [item('x'), item('y')];
     const result = mergeAttachmentsWithinLimit(preferred, extra);
     expect(result.merged).toHaveLength(MOBILE_MAX_ATTACHMENTS);
     expect(result.dropped.map((a) => a.id)).toEqual(['x', 'y']);
-    // 一个都不许凭空消失:merged + dropped 覆盖全部输入(去重后)。
     expect(result.merged.length + result.dropped.length).toBe(preferred.length + extra.length);
   });
 
   it('重复 id 不占额度(先去重再判上限)', () => {
     const preferred = Array.from({ length: MOBILE_MAX_ATTACHMENTS }, (_, i) => item(`p${i}`));
     const result = mergeAttachmentsWithinLimit(preferred, [item('p0'), item('z')]);
-    // p0 已在,既不重复也不算溢出;只有真正装不下的 z 进 dropped。
     expect(result.merged).toHaveLength(MOBILE_MAX_ATTACHMENTS);
     expect(result.dropped.map((a) => a.id)).toEqual(['z']);
   });

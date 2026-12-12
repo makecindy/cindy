@@ -1,5 +1,3 @@
-// Run with: pnpm exec tsx scripts/codex-stream-benchmark.ts [--extended]
-// Synchronous translator cost only: no model/network/UI work or queue retention.
 import { performance } from 'node:perf_hooks';
 import {
   newCodexRuntimeState,

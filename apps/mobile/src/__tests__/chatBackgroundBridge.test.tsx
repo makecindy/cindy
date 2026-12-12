@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit/hook: task delivery must not depend on Chat Server availability; stale async work cannot
-// restart delivery after sign-out. The old bridge only configured a chat socket and had no task path.
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ current: true, enabled: true, permission: 'granted', background: true,
@@ -31,9 +29,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('background notification lifecycle', () => {
-  // Unit regression r4512690973: a cold native service can only start while the
-  // Activity has focus. /me still pending when Home is pressed must not delay tasks.
-  // Earlier deadline tests only checked configuration after 8s, missing first startup.
   it('starts tasks before a pending chat lookup, then adds chat after the Activity loses focus', async () => {
     vi.useFakeTimers();
     let resolve!: (actor: string) => void;
@@ -52,10 +47,6 @@ describe('background notification lifecycle', () => {
     expect(native.configureNotifications).toHaveBeenLastCalledWith(expect.objectContaining({ actor: 'actor', chatBase: 'https://chat.example' }));
     expect(running).toBe(true);
   });
-  // Unit regression for PR #9349 / r4512525743: the production hook must bind the
-  // native FCM recipient when /me resolves at 9s, beyond the chat lookup's 8s deadline.
-  // Existing cases only covered immediate success/failure and sign-out before timeout.
-  // Standalone file wall time: 1.42s; fake timers cover the 8s/9s boundary without real waits.
   it.each([true, false])('binds a late chat identity without delaying tasks or enabling a disabled service (background=%s)', async background => {
     vi.useFakeTimers();
     state.background = background;
@@ -101,8 +92,6 @@ describe('background notification lifecycle', () => {
     expect(native.setOwner).toHaveBeenCalledWith('owner:cn');
     expect(native.setIdentity).not.toHaveBeenCalledWith('');
   });
-  // Regression: same-account chat lookup errors must not erase the FCM recipient
-  // identity or the known direct-chat config while task delivery is refreshed.
   it.each([true, false])('preserves same-account chat identity on refresh failure with background=%s', async background => {
     state.background = background;
     renderHook(() => ChatBackgroundBridge());
@@ -127,7 +116,6 @@ describe('background notification lifecycle', () => {
     state.me.mockReturnValue(new Promise<string>(done => { resolve = done; }));
     renderHook(() => ChatBackgroundBridge());
     await waitFor(() => expect(state.me).toHaveBeenCalled());
-    // Task delivery may already be running; sign-out must prevent any later restart.
     native.configureNotifications.mockClear();
     await act(async () => { state.current = false; state.signedOut?.(true); resolve('old-actor'); });
     expect(native.stop).toHaveBeenCalled();

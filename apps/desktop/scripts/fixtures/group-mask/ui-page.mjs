@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { chatActionsInContent, checkChatActionPlacement, checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
 import { readFileSync } from 'node:fs';
-// Personal media is provided only by the local test command, never committed.
 const selfAvatar = process.env.CINDY_MASK_PREVIEW_AVATAR
   ? `data:image/jpeg;base64,${readFileSync(process.env.CINDY_MASK_PREVIEW_AVATAR).toString('base64')}` : null;
 export default {
@@ -12,10 +11,6 @@ export default {
   cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
   async ready(page) { await page.getByTestId('bot-group-content-header').waitFor(); },
   async check(page, ui) {
-    // Regression: production group header had mixed titlebar-icon/text-tertiary
-    // buttons. Existing history cases exercise clicks, but not computed colours
-    // or keyboard/press feedback. Smallest input: one server group with history.
-    // Tier: isolated UI (real Chromium styles; jsdom cannot observe this bug).
     if (ui.case === 'header-icons') {
       const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
       const topics = page.getByTestId('bot-group-threads-button');

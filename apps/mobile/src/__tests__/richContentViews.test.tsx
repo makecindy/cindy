@@ -7,10 +7,14 @@ import { MathFormulaWebView } from '@/session/mathWebView';
 import { RichContentContext } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
+import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
+  onAppStateChange: undefined as ((state: 'active' | 'background') => void) | undefined,
 }));
 vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
@@ -25,7 +29,10 @@ vi.mock('react-native', async () => {
       if (props.accessibilityRole === 'button') state.play = props.onPress;
       return props.children;
     },
-    AppState: { addEventListener: () => ({ remove: () => undefined }) },
+    AppState: { addEventListener: (_event: string, callback: typeof state.onAppStateChange) => {
+      state.onAppStateChange = callback;
+      return { remove: () => { state.onAppStateChange = undefined; } };
+    } },
     Linking: { openURL: state.openURL },
     Image: (props: any) => {
       state.image = props;
@@ -39,7 +46,7 @@ vi.mock('react-native-webview', async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
     state.props = props;
-    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject }));
+    useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, postMessage: vi.fn(), stopLoading: vi.fn() }));
     useEffect(() => { state.mounts++; state.live++; return () => { state.live--; }; }, []);
     return null;
   }) };
@@ -62,11 +69,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let runtime: RichContentRuntime;
 const png = 'iVBORw0KGgo' + 'A'.repeat(30);
-function render(kind: 'mermaid' | 'math', source: string, active = true) {
+function render(kind: 'mermaid' | 'math', source: string, active = true, readingScale: ReadingScale = 'md') {
   act(() => root.render(createElement(RichContentContext.Provider, { value: runtime },
-    kind === 'mermaid'
-      ? createElement(MermaidDiagramWebView, { source, active, cachePreview: true })
-      : createElement(MathFormulaWebView, { source, active }))));
+    createElement(ReadingScaleContext.Provider, { value: readingScale },
+      kind === 'mermaid'
+        ? createElement(MermaidDiagramWebView, { source, active, cachePreview: true })
+        : createElement(MathFormulaWebView, { source, active })))));
   act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
 }
 function tick(ms = 200) { act(() => vi.advanceTimersByTime(ms)); }
@@ -79,8 +87,28 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
 
-// Unit: login was blocked by the actual video component's navigation callback.
-// Existing diagram tests do not exercise site navigation or native cookie policy.
+it('preserves one video renderer retry after resuming an interrupted load and reports a second termination', () => {
+  const onStatusChange = vi.fn();
+  const show = (name: string) => act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'video', url: `https://fixture.invalid/${name}.mp4`, onStatusChange,
+  })));
+  show('first');
+  act(() => state.onAppStateChange!('background'));
+  act(() => state.onAppStateChange!('active'));
+  expect(state.mounts).toBe(2);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(3);
+  expect(onStatusChange).not.toHaveBeenCalled();
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(3);
+  expect(onStatusChange).toHaveBeenCalledExactlyOnceWith({ type: 'xdt-media-player/status', state: 'error' });
+
+  show('second');
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(4);
+  expect(onStatusChange).toHaveBeenCalledTimes(1);
+});
+
 it('keeps video login and return navigation inside the persistent native WebView', () => {
   act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
   expect(state.live).toBe(0);
@@ -145,7 +173,6 @@ it.each([false, true])('isolates formula heights by width and ignores old docume
   tick();
   message(narrow, { kind: 'math-height', stage: 'katex', height: 200 });
   expect(state.height).toBe(60);
-  // The previous width's final height must not suppress the new document's source height.
   message(state.props, { kind: 'math-height', stage: 'source', height: 90 });
   expect(state.height).toBe(90);
   message(state.props, { kind: 'math-height', stage: 'katex', height: 80 });
@@ -160,6 +187,34 @@ it.each([false, true])('isolates formula heights by width and ignores old docume
   act(() => root.render(null));
   render('math', source);
   expect(state.height).toBe(140);
+});
+
+it('reflows the same formula when reading size changes and restores its measured height when switching back', () => {
+  const source = 'E = mc^2';
+  const style = document.createElement('style');
+  const fallback = document.createElement('pre');
+  document.head.append(style);
+  document.body.append(fallback);
+  const fontSizes = (html: string) => {
+    style.textContent = new DOMParser().parseFromString(html, 'text/html').querySelector('style')!.textContent;
+    return [getComputedStyle(document.body).fontSize, getComputedStyle(fallback).fontSize];
+  };
+  try {
+    render('math', source); tick();
+    const standard = state.props;
+    expect(fontSizes(standard.source.html)).toEqual(['15px', '13px']);
+    message(standard, { kind: 'math-height', stage: 'katex', height: 80 });
+    render('math', source, true, 'xl'); tick();
+    expect(fontSizes(state.props.source.html)).toEqual(['18.75px', '16.25px']);
+    message(state.props, { kind: 'math-height', stage: 'katex', height: 100 });
+    message(standard, { kind: 'math-height', stage: 'katex', height: 120 });
+    expect(state.height).toBe(100);
+    render('math', source);
+    expect(state.height).toBe(80);
+  } finally {
+    style.remove();
+    fallback.remove();
+  }
 });
 
 it('ignores stale snapshots and invalidates content, theme and width independently', () => {
@@ -213,6 +268,22 @@ it('reuses formula markup without restarting the current document and rejects la
   expect(state.props.source.html).not.toContain('script.textContent =');
   expect(state.props.source.html).toContain('overflow-x: auto');
   expect(state.props.source.html).not.toContain('wrong');
+});
+
+it('recovers bounded once for math and exposes retry for mermaid when the Android render process is killed', () => {
+  render('math', 'a+b=c'); tick();
+  expect(state.mounts).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(2);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.mounts).toBe(2);
+
+  render('mermaid', 'graph LR; A-->B'); tick();
+  const mermaidMounts = state.mounts;
+  expect(state.live).toBe(1);
+  act(() => state.props.onRenderProcessGone());
+  expect(state.live).toBe(0);
+  expect(state.mounts).toBe(mermaidMounts);
 });
 
 it('keeps full-screen diagrams live and exports through the original request/response handle', async () => {

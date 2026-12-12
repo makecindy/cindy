@@ -1,17 +1,3 @@
-/**
- * VecTableRegistry — vec_table_meta 元信息读写 + 进程内缓存。
- *
- * Phase 1.1 范围:
- *   - registerVecTable 写元信息表 (INSERT OR IGNORE), 内存 cache 同步
- *   - getVecTableMeta(name) 查询 (走内存 cache, miss 时 fallback 查 DB)
- *   - list() 列举所有已注册
- *
- * 不做:
- *   - 不验证 vec0 虚表本身是否存在 (consumer 自己 CREATE VIRTUAL TABLE)
- *   - 不创建 vec 表 (Phase 1.2 consumer 接入时自决)
- *   - 不 reconcile / drop / 版本迁移 (将来如有 schema 演进再说)
- */
-
 import type { createLogger } from '../logger';
 import type { DbClient } from '../localDb/client/DbClient';
 
@@ -19,7 +5,6 @@ export interface VecTableSpec {
   vecTable: string;
   source: string;
   modelId: string;
-  /** 必须严格等于 model.dim, 否则后续 INSERT 会被 vec0 拒绝。 */
   dim: number;
   notes?: string;
 }
@@ -42,7 +27,6 @@ export class VecTableRegistry {
     private readonly log: ReturnType<typeof createLogger>,
   ) {}
 
-  /** 启动时一次性 load 全表到内存 (cheap — 量级几十条以内)。 */
   preload(): void {
     if (this.loaded) return;
     this.loaded = true;
@@ -72,11 +56,6 @@ export class VecTableRegistry {
       });
   }
 
-  /**
-   * 幂等注册一张 vec 表的元信息。
-   * - 同 vec_table 已注册过 → no-op (不报错, 不覆盖, 让 consumer 重启时安心调)
-   * - 跨 source/model/dim 冲突的同名注册 → warn 日志后保留旧值 (consumer 应自己改名)
-   */
   registerVecTable(spec: VecTableSpec): void {
     if (!this.loaded) this.preload();
     const existing = this.cache.get(spec.vecTable);

@@ -4,8 +4,14 @@ import { storedCustomProviderId } from '@cindy/model-providers';
 import { resolveProviderLogoKind, type ProviderLogoRouting } from '@cindy/model-providers/branding';
 import { applyCustomModelEdit } from '../../shared/customModelEdit.js';
 import * as authManager from '../authManager.js';
-import { projectRoutingForDisplay, setCloudPrivateInvokeHandler } from '../device-link/dispatch.desktop.js';
+import {
+  projectRoutingForDisplay,
+  setCloudPrivateInvokeHandler,
+  setDeviceRemoteSettingsRemoteHandler,
+} from '../device-link/dispatch.desktop.js';
+import { createDesktopDeviceRemoteSettingsHandler } from '../host-settings/deviceLinkRuntime.js';
 import { callCloudManagement } from '../host-settings/managementCalls.js';
+import { startCloudManagementMaintenance } from '../host-settings/managementRuntime.js';
 import { modelVisibilityRevision, setModelVisibility } from '../host-settings/modelPresentationDomains.js';
 import { manageAppPreferences } from '../app-settings/preferences.js';
 import { commitPersonalization, currentSettingsOwner, readPersonalization } from '../host-settings/personalization.js';
@@ -23,13 +29,13 @@ import { createImSettingsChannel } from './imSettingsChannel.js';
 import { createStorageUsageChannel } from './storageUsageChannel.js';
 import { createProviderSetup, setProviderSetup } from './providerSetup.js';
 
-/** Managed cloud instances only: the owner's cloud settings page manages providers, the prompt and IM settings, and reads storage usage over DeviceLink. */
-export function registerCloudProviderSettings(): () => void {
+export function registerRemoteDeviceSettings(): () => void {
   const instance = getInstanceConfig();
-  if (!instance) return () => {};
-  const isInstanceOwner = () =>
-    getInstanceConfig()?.membershipId === instance.membershipId &&
-    authManager.getCurrentUserId() === instance.membershipId;
+  const isInstanceOwner = instance
+    ? () =>
+        getInstanceConfig()?.membershipId === instance.membershipId &&
+        authManager.getCurrentUserId() === instance.membershipId
+    : () => Boolean(currentSettingsOwner());
   const setup = createProviderSetup(callCloudManagement);
   setProviderSetup({
     setup,
@@ -38,6 +44,8 @@ export function registerCloudProviderSettings(): () => void {
       return owner ? `${owner.dataOwnerId}:${owner.ownerGeneration}` : null;
     },
   });
+  setDeviceRemoteSettingsRemoteHandler(createDesktopDeviceRemoteSettingsHandler());
+  const stopManagement = startCloudManagementMaintenance();
   setCloudPrivateInvokeHandler(
     createProviderSettingsChannel({
       isInstanceOwner,
@@ -53,8 +61,6 @@ export function registerCloudProviderSettings(): () => void {
       projectRouting: projectRoutingForDisplay,
       resolveLogoKind: (providerId, routing) =>
         resolveProviderLogoKind(providerId, routing as ProviderLogoRouting | undefined),
-      // The window keeps per-model reasoning effort; this is the providers page's own setter.
-      // A window that does not answer leaves the efforts shown as defaults rather than failing the whole list.
       readEfforts: async () => {
         try { return (await manageAppPreferences('model-effort')).modelEfforts ?? {}; }
         catch { return {}; }
@@ -86,7 +92,6 @@ export function registerCloudProviderSettings(): () => void {
       },
     }),
   );
-  // The owner's cloud page edits the instance prompt like the local page (text stays on DeviceLink).
   setCloudPrivateInvokeHandler(
     createPersonalizationChannel({
       isInstanceOwner,
@@ -95,7 +100,6 @@ export function registerCloudProviderSettings(): () => void {
       commit: commitPersonalization,
     }),
   );
-  // The local IM settings handlers for the owner's cloud IM cards (binding stays on tickets).
   setCloudPrivateInvokeHandler(
     createImSettingsChannel({
       isInstanceOwner,
@@ -103,7 +107,6 @@ export function registerCloudProviderSettings(): () => void {
       call: (channel, args, execution) => callCloudManagement(channel, args, execution),
     }),
   );
-  // Read-only storage totals and the instance disk for the owner's cloud storage page.
   setCloudPrivateInvokeHandler(
     createStorageUsageChannel({
       isInstanceOwner,
@@ -115,8 +118,17 @@ export function registerCloudProviderSettings(): () => void {
       },
     }),
   );
-  // The settings half of an instance handover: keep the owner's portable preferences where CIS
-  // can pick them up, and take in what a handover left for this instance.
+  return () => {
+    stopManagement();
+    setDeviceRemoteSettingsRemoteHandler(null);
+    setCloudPrivateInvokeHandler(null);
+    setProviderSetup(null);
+  };
+}
+
+export function registerCloudProviderSettings(): () => void {
+  const instance = getInstanceConfig();
+  if (!instance) return () => {};
   const stopHandoverSettings = startCloudHandoverSettings({
     membershipId: instance.membershipId,
     activeOwnerId: activeDataOwnerId,
@@ -126,7 +138,5 @@ export function registerCloudProviderSettings(): () => void {
   });
   return () => {
     stopHandoverSettings();
-    setCloudPrivateInvokeHandler(null);
-    setProviderSetup(null);
   };
 }

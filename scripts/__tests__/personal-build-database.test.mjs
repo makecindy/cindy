@@ -14,9 +14,6 @@ import {reconcileRunning} from '../personal-build/reconcile-running.mjs';
 import {activatePreparedCandidate} from '../personal-build/activation-stages.mjs';
 import {RecoveryJournal} from '../personal-build/recovery.mjs';
 
-// Script integration tier: actual Git/shared policy, SQLite migration and process failures.
-// Regression: isolated smoke passed but shared launch rejected after the old process stopped.
-// Existing recovery tests do not execute the SQL backup/apply and launch-failure sequence.
 const candidate=fileURLToPath(new URL('../../',import.meta.url));
 const require=createRequire(path.join(candidate,'package.json'));
 const Database=require('better-sqlite3');
@@ -24,11 +21,6 @@ const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ig
 const temporary=()=>fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'personal-handoff-test-')));
 const mkdir=p=>fs.mkdirSync(p,{recursive:true});
 
-// PR #11122: journal-only tests missed the command rejecting its own two allowed repairs.
-// Minimum input: blocked checkout + one committed policy repair changes dataCode.
-// Script integration tier (real Git); stop at an intentional policy rejection, before any DB/live
-// process access. Also prove an unrelated script is rejected before that policy runs.
-// Full file measured at 4.1s locally, including the SQLite/process drill.
 test('reconcile-running permits only the reviewed policy repairs to reach shared preflight',async()=>{
   const dir=temporary();
   try{
@@ -102,7 +94,6 @@ test('actual shared policy rejects before stopping a live process; committed app
     assert.equal(stopCount,0);assert.equal(old.exitCode,null);
     fs.writeFileSync(path.join(dir,'scripts/personal-migration-allowlist.json'),JSON.stringify({journalTags:['0001_extra'],blobs:{[extra]:git(dir,'rev-parse',`HEAD:${extra}`)}}));
     git(dir,'add','.');git(dir,'commit','-m','approve exact migration');release.head=git(dir,'rev-parse','HEAD');
-    // The public policy still refuses unmerged SQL even with a pinned record.
     assert.throws(()=>preflightSharedStartup(c,release),/Shared startup preflight rejected/);
     git(dir,'update-ref','refs/remotes/origin/main','HEAD');
     const plan={migrationSource:{kind:'frozen-pr'},startupApproval:startupApproval(dir)};
@@ -129,7 +120,6 @@ test('real SQLite migration and process failure preserve backup; repaired proces
     const oldRelease={id:'old',directory:baseline,verified:true},release={id:'new',directory:next};
     const plan={authorized:true,dataDir:profile,candidate:release,baseline:oldRelease,pending:m.createMigrationRuntimeManifest(newDir).migrations.slice(1),rehearsalDir:path.join(profile,'personal-upgrade-backups/rehearse'),backupDir:path.join(profile,'personal-upgrade-backups/before')};
     const planFile=path.join(dir,'plan.json');
-    // Resolve the installed dependency rather than assuming this checkout owns node_modules.
     const dependencyRoot=path.dirname(path.dirname(require.resolve('better-sqlite3/package.json')));
     const action=a=>{fs.writeFileSync(planFile,JSON.stringify(plan));return JSON.parse(execFileSync(process.execPath,[worker,planFile,a],{encoding:'utf8',env:{...process.env,NODE_PATH:dependencyRoot},stdio:['ignore','pipe','pipe']}));};
     plan.rehearsal=action('rehearse');plan.databases=plan.rehearsal.databases;
@@ -150,6 +140,45 @@ test('real SQLite migration and process failure preserve backup; repaired proces
     plan.candidate.id=originalId;
     const migrated=new Database(file,{readonly:true});assert.equal(m.checkMigrationCompatibility(migrated,newDir,file).compatible,true);assert.equal(migrated.prepare('SELECT count(*) n FROM sessions').get().n,1);migrated.close();
     const backup=path.join(plan.backupDir,'cindy-test.db'),saved=new Database(backup,{readonly:true});assert.equal(m.checkMigrationCompatibility(saved,oldDir,backup).compatible,true);saved.close();
+    const { cloneDatabaseSnapshot } = await import(pathToFileURL(worker));
+    const walSrc = path.join(dir, 'wal-source.db');
+    const walDb = new Database(walSrc);
+    try {
+      walDb.pragma('journal_mode = WAL');
+      walDb.pragma('wal_autocheckpoint = 0');
+      walDb.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO items VALUES (1, \'from-wal\');');
+      assert.equal(fs.existsSync(`${walSrc}-wal`), true);
+      const nonDarwinCopy = path.join(dir, 'non-darwin.db');
+      assert.equal(cloneDatabaseSnapshot(walSrc, nonDarwinCopy, { Database, platform: 'linux' }), false);
+      assert.equal(fs.existsSync(nonDarwinCopy), false);
+
+      const copyRun = (_cmd, args) => {
+        fs.copyFileSync(args[2], args[3]);
+        return { status: 0 };
+      };
+      const cleanCopy = path.join(dir, 'wal-cloned.db');
+      assert.equal(cloneDatabaseSnapshot(walSrc, cleanCopy, { Database, platform: 'darwin', run: copyRun }), true);
+      assert.equal(fs.existsSync(`${cleanCopy}-wal`), false);
+      const verifyClone = new Database(cleanCopy, { readonly: true });
+      try { assert.equal(verifyClone.prepare('SELECT label FROM items WHERE id = 1').get().label, 'from-wal'); }
+      finally { verifyClone.close(); }
+
+      const raceCopy = path.join(dir, 'wal-race.db');
+      const raceRun = (_cmd, args) => {
+        fs.copyFileSync(args[2], args[3]);
+        if (args[2].endsWith('-wal')) walDb.exec("INSERT INTO items VALUES (2, 'concurrent-write');");
+        return { status: 0 };
+      };
+      assert.equal(cloneDatabaseSnapshot(walSrc, raceCopy, { Database, platform: 'darwin', run: raceRun }), false);
+      assert.equal(fs.existsSync(raceCopy), false);
+      assert.equal(fs.existsSync(`${raceCopy}-wal`), false);
+
+      const failCopy = path.join(dir, 'wal-fail.db');
+      assert.equal(cloneDatabaseSnapshot(walSrc, failCopy, { Database, platform: 'darwin', run: () => ({ status: 1 }) }), false);
+      assert.equal(fs.existsSync(failCopy), false);
+    } finally {
+      walDb.close();
+    }
     assert.throws(()=>store.reconcileRunning(release,{healthy:true}),/current database/);
     repaired=await processFixture();now+=120000;
     store.reconcileRunning(release,{releaseId:release.id,pid:repaired.pid,databaseCompatible:true,sharedPreflight:true,healthy:true,observedMs:120000,requiredMs:120000});

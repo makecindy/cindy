@@ -1,10 +1,3 @@
-/**
- * 单个 IM 渠道的新会话设置。
- *
- * 每个渠道保存自己的 Agent / 模型路由。现有 IM 会话不会因为这里保存而被
- * 静默改写；非 thread 渠道通过 `/new` 显式应用。
- */
-
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import {
   connectedProvidersForAgent,
@@ -55,7 +48,6 @@ function vendorKeyFor(agentKind: ImDefaultAgentKind): 'cc' | 'codex' | 'pi' {
   return agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'cc';
 }
 
-/** AgentSelect 的 vendor → IM 默认配置的 agentKind。 */
 function agentKindOfVendor(vendor: string): ImDefaultBuiltinAgentKind {
   return vendor === 'cc' ? 'claude-code' : vendor === 'pi' ? 'pi' : 'codex';
 }
@@ -67,7 +59,6 @@ export interface ImDefaultSettingsSummary {
   agentDeviceId?: string | null;
 }
 
-/** 机器人页「新任务默认」里一格：小标签 + 表单字段（与群设置的三格同形）。 */
 export function ImBotDefaultsField({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="grid min-w-0 content-start gap-1.5">
@@ -84,23 +75,9 @@ export function ImDefaultSettingsSection({
   variant = 'section',
   onSummaryChange,
 }: {
-  /** Omit to edit the global defaults used by official hook channels. */
   channel?: ImDefaultSettingsChannel;
-  /**
-   * 只换说明文案的键(不影响读写 scope)。
-   *
-   * 官方 hook 卡曾有一个 'officialHook' 变体(写 global scope), 已随「新对话配置」
-   * 区块一并移除 —— 它与目录行的 agent/model/effort 是同一份配置的两个入口, 画成
-   * 平级两套只会让人以为可以分别设。global scope 仍是目录行的兜底层, 只是不再有
-   * UI 入口(与 X 卡今天一致)。
-   */
   descriptionChannel?: ImDefaultSettingsChannel;
   embedded?: boolean;
-  /**
-   * section = 完整的「新对话配置」区块；fields = 机器人页「新任务默认」里的「模型」「权限」两格
-   * （2026-11-30 主人定稿：项目 / 模型 / 权限并排，模型永远显示具体名字）；group-permission = 飞书
-   * 「更多设置」里的「群里新建任务的权限」（原在「新对话配置」里）。
-   */
   variant?: 'section' | 'fields' | 'group-permission';
   onSummaryChange?: (summary: ImDefaultSettingsSummary | null) => void;
 }) {
@@ -162,8 +139,6 @@ export function ImDefaultSettingsSection({
   }, [onSummaryChange, settings]);
 
   const modelsByAgent = useMemo<Record<ImDefaultBuiltinAgentKind, ModelDescriptor[]>>(() => {
-    // 准入口径:IM 默认模型是「从零挑一个」的清单,停用的供应商/模型与能力模型
-    // 不该可选 —— 否则 headless runner 派发时才降级换模型,用户无感(PR #744 review)。
     const fromProviders = {
       'claude-code': deriveModelsFromProviders(providers, 'claude-code', {
         admissionFiltered: true,
@@ -189,9 +164,6 @@ export function ImDefaultSettingsSection({
         (p) => p.id === providerId,
       );
       if (!provider) return null;
-      // 只看 id 是否存在不够(issue #882 第 3 点,2026-07 review 第 18 轮):该来源这份
-      // 具体条目若是非聊天类型,不能落成 IM 渠道的显式默认来源,否则渠道发消息会打进
-      // image/audio/embedding 端点。
       const catalogModel = getModel(provider, modelId, agentKind);
       return catalogModel &&
         isModelSelectableForNewRoute(catalogModel, { userProvider: provider.source === 'user' })
@@ -221,7 +193,6 @@ export function ImDefaultSettingsSection({
   const persist = useCallback(
     async (patch: ImDefaultSettingsPatch) => {
       if (!settings || pending) return false;
-      // A displayed automatic route may use a different engine than the stored empty default.
       if (patch.agents && !patch.agentKind) patch = { ...patch, agentKind: settings.agentKind };
       const previous = settings;
       const version = ++settingsRequestVersion.current;
@@ -272,7 +243,6 @@ export function ImDefaultSettingsSection({
         if (version === settingsRequestVersion.current) setSettings(next);
       })
       .catch(() => {
-        // Retain the last display snapshot; normal settings writes report their own errors.
       });
     return () => {
       if (version === settingsRequestVersion.current) settingsRequestVersion.current++;
@@ -307,8 +277,6 @@ export function ImDefaultSettingsSection({
 
   const activeSettings = activeImDefaultAgentSettings(settings);
   const automaticModel = settings.automaticModel ?? (settings.agentKind !== 'acp' && !activeSettings.model);
-  // 按选中 Agent 的 capabilities 判断:未声明 / 声明了但 supported.supported !== true
-  // 的 Agent(如 Pi / 插件引擎)无法在「无条件挂逐条权限确认」的渠道(个人微信)使用。
   const selectedAgentCaps =
     settings.agentKind === 'claude-code' ? cc : settings.agentKind === 'codex' ? codex : pi;
   const selectedAgentCapabilitiesReady =
@@ -324,9 +292,6 @@ export function ImDefaultSettingsSection({
     selectedAgentCapabilitiesReady &&
     selectedTurnPolicy?.supported.supported === true &&
     selectedTurnPolicy.unsupportedPermissionModes.includes(settings.permissionMode);
-  // 渠道默认权限模式若是换 Agent 后仍不兼容的档位(Claude Code / Codex 的
-  // unsupportedPermissionModes 并集:bypassPermissions / acceptEdits),仅换 Agent
-  // 会在新会话(/new)上再次命中权限模式错误,警告需附加 /permission 提示。
   const modeUnsupportedAfterSwitch =
     settings.permissionMode === 'bypassPermissions' || settings.permissionMode === 'acceptEdits';
   const turnPolicyWarning =
@@ -453,7 +418,6 @@ export function ImDefaultSettingsSection({
   const modelPicker = (
     <ModelSelector
       purpose="im-config"
-      // 列表首行「自动选择」:选中 = 不固定模型，用当前可用的推荐模型(§1.2)。
       fallbackOption={{
         active: automaticModel && !settings.modelGroup,
         label: t('newChat.modelSelector.follow.automatic'),
@@ -461,8 +425,6 @@ export function ImDefaultSettingsSection({
         onSelect: () => applyAutomatic(),
       }}
       remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
-      // 字段上的模型名 / 来源图标按已存路由所在的目录解析(另一台电脑或分享的供应商),
-      // 只传 remoteAgent 时 trigger 只查本机目录,远程模型显示成「模型信息暂不可用」。
       deviceId={builtinAgentDeviceId ?? undefined}
       agentDevice={
         builtinAgentDeviceId
@@ -599,7 +561,6 @@ export function ImDefaultSettingsSection({
   );
 }
 
-/** Native section frame shared by ready, loading and failed cloud reads. */
 export function ImDefaultSettingsSectionFrame({
   descriptionChannel,
   embedded = false,
@@ -648,7 +609,6 @@ export function ImDefaultSettingsSectionFrame({
   );
 }
 
-/** Shared local/cloud presentation; it never reads local settings or credentials. */
 export function ImDefaultSettingsSectionView({
   settings,
   channel,
@@ -707,11 +667,6 @@ export function ImDefaultSettingsSectionView({
         </div>
       </div>
 
-      {/* 飞书专属: 群里新建任务统一用的权限档(默认自动审批) —— 群里 @bot 开话题、
-          群里 /new、群里 /ctr 都以它为准, 上面那个权限档只管私聊。群上下文含成员
-          可控内容; 用户显式选择「完全访问」时群护栏取缔(不挂强确认策略, 直接
-          执行), 防注入过滤仍独立生效。共享 PermissionSelector — 权限语义与
-          新建对话工具栏同一份。 */}
       {channel === 'feishu' && (
         <div className="flex flex-col gap-2">
           <span className="text-12 font-medium text-[var(--text-secondary)]">

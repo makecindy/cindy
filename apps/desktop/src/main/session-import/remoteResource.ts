@@ -1,13 +1,3 @@
-/**
- * 手机远程的任务导入：通过现有远程资源机制提供与设置页同样的列表、导入与结果。
- *
- * - `scan`：可导入的任务（不含隐藏类），只给显示需要的字段：分组名、标题、来源、时间、大小；
- *   不发文件路径、来源内部定位信息（路径与凭证不出电脑），分组键换成不透明的摘要；
- * - `job:<requestId>` / `job:latest`：导入进度与逐项结果；
- * - 动作 `import`（input.keys）开始导入，`cancel`（input.requestId）停止。
- *   原文件夹不存在的任务需要在电脑上选新文件夹，手机上只提示。
- */
-
 import { createHash } from 'node:crypto';
 
 import {
@@ -15,24 +5,33 @@ import {
   RemoteResourceRegistryError,
   type RemoteResourceProvider,
 } from '../device-link/remoteResourceRegistry.js';
-import { cancelImport, importJob, latestImportJob, recoverInterruptedImports, startImport } from './executor.js';
+import { cancelImport, importJob, latestImportJob, beginImportRecovery, recoverInterruptedImports, startImport } from './executor.js';
 import { scanImportSources } from './scan.js';
-import type { ImportJobView } from './types.js';
+import { captureImportRequest } from './sessionImportOwnership.js';
+import { SESSION_IMPORT_KEY_RE, type ImportJobView, type ImportSourceId } from './types.js';
 
 export const SESSION_IMPORT_COLLECTION = 'session-import';
 export const SESSION_IMPORT_PRIMITIVE = 'session-import';
+export const SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE = 'session-import-sources-v2';
+const LEGACY_MOBILE_SOURCES = new Set<ImportSourceId>([
+  'claude', 'codex', 'pi', 'opencode', 'gemini', 'cursor',
+  'qwen', 'kimi', 'factory', 'workbuddy', 'deepseek',
+]);
 const KIND = 'import';
 const MAX_CANDIDATES = 1000;
 const MAX_KEYS = 400;
 
 const groupToken = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 16);
 
-function jobData(job: ImportJobView) {
+function jobData(job: ImportJobView, supportsExtended: boolean) {
+  const items = supportsExtended
+    ? job.items
+    : job.items.filter((it) => LEGACY_MOBILE_SOURCES.has(it.source));
   return {
     kind: 'job' as const,
     requestId: job.requestId,
     status: job.status,
-    items: job.items.map((it) => ({
+    items: items.map((it) => ({
       key: it.key,
       source: it.source,
       title: it.title,
@@ -40,7 +39,8 @@ function jobData(job: ImportJobView) {
       step: it.step,
       messagesWritten: it.messagesWritten,
       mode: it.mode,
-      harness: it.harness,
+      harness: !supportsExtended && it.harness === 'acp' ? 'cc' : it.harness,
+      ...(supportsExtended && it.harnessLabel ? { harnessLabel: it.harnessLabel } : {}),
       issue: it.issue,
       sessionId: it.status === 'ready' || it.status === 'action' ? it.sessionId : null,
     })),
@@ -73,11 +73,14 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
       if (!request.client.primitives.includes(SESSION_IMPORT_PRIMITIVE)) {
         throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'client does not render session import');
       }
+      const supportsExtended = request.client.primitives.includes(SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE);
       const id = request.ref.id;
       if (id === 'scan' || id === 'scan:force') {
-        void recoverInterruptedImports();
+        beginImportRecovery();
         const scan = await scanImportSources(id === 'scan:force');
-        const visible = scan.candidates.filter((c) => !c.hidden).sort((a, b) => b.updatedAt - a.updatedAt);
+        const visible = scan.candidates
+          .filter((c) => !c.hidden && (supportsExtended || LEGACY_MOBILE_SOURCES.has(c.source)))
+          .sort((a, b) => b.updatedAt - a.updatedAt);
         return resource(id, {
           kind: 'scan',
           total: visible.length,
@@ -91,28 +94,34 @@ export function createSessionImportRemoteProvider(): RemoteResourceProvider {
             updatedAt: c.updatedAt,
             archived: c.archived,
             sizeBytes: c.sizeBytes,
-            missingDir: c.missingDir,
+            missingDir: c.missingDir === true,
             unsupported: !!c.unsupportedVersion,
           })),
           hiddenTotal: scan.hiddenCounts.cindy + scan.hiddenCounts.temp + scan.hiddenCounts.internal + scan.hiddenCounts.imported,
         });
       }
       if (id.startsWith('job:')) {
+        const captured = captureImportRequest();
         await recoverInterruptedImports();
+        captured.preSend();
         const requestId = id.slice('job:'.length);
         const job = requestId === 'latest' ? latestImportJob() : importJob(requestId);
-        return resource(id, job ? jobData(job) : { kind: 'job', requestId, status: 'missing', items: [] });
+        const visibleJob = job && (supportsExtended || job.items.some((it) => LEGACY_MOBILE_SOURCES.has(it.source)))
+          ? job
+          : null;
+        return resource(id, visibleJob ? jobData(visibleJob, supportsExtended) : { kind: 'job', requestId, status: 'missing', items: [] });
       }
       throw new RemoteResourceRegistryError('NOT_FOUND', 'unknown session import resource');
     },
     async invoke(_context, request) {
+      const supportsExtended = request.client.primitives.includes(SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE);
       if (request.actionId === 'import') {
         const raw = request.input?.keys;
-        const keys = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === 'string' && /^[a-z]+:[^\s]{1,512}$/.test(k)) : [];
+        const keys = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === 'string' && SESSION_IMPORT_KEY_RE.test(k)) : [];
         if (keys.length === 0 || keys.length > MAX_KEYS) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'keys');
         const job = await startImport(keys);
         return {
-          result: jobData(job),
+          result: jobData(job, supportsExtended),
           effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: SESSION_IMPORT_COLLECTION, kind: KIND, id: `job:${job.requestId}` } } }],
         };
       }

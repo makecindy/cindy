@@ -2,10 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { HostStorageService, type HostStorageProvider } from '../storageService.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 
-// §27 unit: installation approval covers declared snapshots without another
-// confirmation, preserving provider ownership and never crossing revoked or
-// organization scopes. Existing Library/handoff tests cover one instance only.
-// Minimum: two approved same-owner plugins and one three-byte source resource.
 function fixture() {
   let generation = 0;
   const ghost = (id: string): InstalledGhost => ({ enabled: true, dir: `/fixture/${id}`,

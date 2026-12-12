@@ -90,9 +90,6 @@ describe('useSettingsEscape', () => {
     expect(onEscape).toHaveBeenCalledTimes(1);
   });
 
-  // #12342 review PRRT_kwDOTgdRUs67KjKu: StorageManagementCard / PluginSettingsSection moved
-  // from Switch (a button) to the shared native Checkbox. A checkbox takes no text, so Escape
-  // must leave settings on the first press exactly as it did on the Switch, not just blur it.
   it('exits settings on the first Escape while a settings checkbox has focus', () => {
     const onEscape = vi.fn();
     render(
@@ -159,7 +156,6 @@ describe('useSettingsEscape', () => {
     pressEscape(search);
     expect(search.value).toBe('');
     expect(document.activeElement).toBe(search);
-    // 按住不放：连发既不失焦也不退出。
     pressEscape(search, { repeat: true });
     expect(document.activeElement).toBe(search);
 
@@ -201,7 +197,6 @@ describe('useSettingsEscape', () => {
     });
     const onEscape = vi.fn();
     const onBack = vi.fn();
-    // 详情页晚于设置页挂载（真实路径：先进设置，再点开插件），监听注册顺序不能决定归属。
     const { rerender } = render(<Harness onEscape={onEscape} />);
     rerender(
       <Harness onEscape={onEscape}>

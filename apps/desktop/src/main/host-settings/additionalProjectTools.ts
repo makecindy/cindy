@@ -46,7 +46,6 @@ export const nativeProjectToolSettings = {
       if (!known().some(item => item.id === id) || store.inspectUserDefaults().revision !== global.revision) throw new HostSettingsError('CONFLICT');
     };
     const state = await store.commitProjectSettings(workspace.dir, change as { set: Record<string, boolean>; clear: string[] }, { ...options, expectedRevision: before.revision, assertCurrent });
-    // Receipt uses captured defaults and the committed result. No fallible reread after persistence.
     const result = project(workspace, state, global, available);
     if (result.status !== 'ready') throw new HostSettingsError('UNREADABLE');
     return result;

@@ -8,7 +8,6 @@ const adapter = (): PluginObserveAdapter => ({
 });
 const denied = () => { throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' }); };
 
-// unit: request parsing and fail-closed authorization around the adapter; no Host or database.
 it('returns task metadata and opens a task through the guarded adapter', async () => {
   const a = adapter();
   expect(await handlePluginObserveRequest(a, { kind: 'project-tasks', project: '/repo' }, () => {})).toEqual({ ok: true, data: { tasks: [task] } });

@@ -76,7 +76,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
     <div className="app-wallpaper-surface flex h-full min-h-0 flex-col bg-[var(--surface)]">
       {request && (
         <CindyMakePreflightDialog
-          key={ctx.sessionId}
+          key={JSON.stringify([ctx.deviceLinkDeviceId ?? null, ctx.sessionId])}
           request={request}
           sessionId={ctx.sessionId}
           onOpenChange={(open) => !open && setRequest(null)}
@@ -92,7 +92,6 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
           key={ctx.sessionId}
           sessionId={ctx.sessionId}
           workingDir={ctx.workdir}
-          // 宿主给出的执行端：本地-only 能力(如嵌入媒体的任务目录搜索)只在已确认本机时开启。
           remoteHostId={ctx.remoteHostId}
           ownerDeviceId={ctx.deviceLinkDeviceId}
           messages={chat.messages}

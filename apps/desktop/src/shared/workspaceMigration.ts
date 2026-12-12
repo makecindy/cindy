@@ -19,7 +19,6 @@ export type WorkspaceMigrationStartupPhase =
   | 'switching'
   | 'cleaning';
 
-/** Renderer-safe startup projection shown on SplashScreen during cold-start workspace migration. */
 export interface WorkspaceMigrationStartupProgress {
   requestId: string;
   phase: WorkspaceMigrationStartupPhase;
@@ -34,9 +33,7 @@ export interface WorkspaceMigrationStartupProgress {
 
 export interface WorkspaceMigrationStatus {
   botId: string;
-  /** Stable logical path, even when the files live on another disk. */
   source: string;
-  /** Current external location, distinct from the requested target. */
   currentTarget?: string;
   workspaceAvailable: boolean;
   startupWarning?: string;

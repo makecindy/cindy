@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * OpenAI 向导必须以本次显式授权结果为完成边界。
- *
- * 系统 ~/.codex/auth.json 可能已登录，但当前 Cindy 账号尚未绑定该凭证。仅观察到
- * 已登录快照时不能自动关闭向导；否则从 CLI 检测建议进入
- * OpenAI 会出现弹窗一闪即逝，且 provider 仍保持未连接。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React, { useState } from 'react';
 import userEvent from '@testing-library/user-event';
@@ -120,7 +112,6 @@ type ProviderOAuthProgress = {
   url: string | null;
 };
 let providerOAuthProgressListener: ((progress: ProviderOAuthProgress) => void) | null = null;
-/** Connected providers the sign-in step may offer to join (none unless a test adds them). */
 let listedProviders: ProviderView[] = [];
 
 beforeEach(() => {
@@ -169,7 +160,6 @@ afterEach(() => {
 });
 
 describe('AddProviderWizard — OpenAI 授权边界', () => {
-  // #9517: a signed-out default used to hide the only usable recovery action.
   it('offers an independent account when Codex delegates authentication to its provider', async () => {
     const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
     command.mockImplementation(async request => request.action === 'preview'
@@ -189,14 +179,10 @@ describe('AddProviderWizard — OpenAI 授权边界', () => {
     expect(await screen.findByText('subscriptionAccounts.providerManagedAuth')).toBeTruthy();
     expect(screen.queryByText('subscriptionAccounts.signIn.useCodex')).toBeNull();
     fireEvent.click(screen.getByText('subscriptionAccounts.signIn.anotherAccount'));
-    // Nothing of this kind is connected yet, so it becomes its own provider without asking.
     await waitFor(() => expect(subscriptionLogin).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'create', providerId: 'openai' })));
   });
 
-  // 2026-11-13 (subscription-account-pools.md 合并与拿出由用户决定): another account used to join the
-  // built-in provider without asking. With a connected provider of the kind, the user chooses first;
-  // a separate provider stays the default and the wizard opens the provider it ended up in.
   it.each([
     { pick: 0, expected: { action: 'create', providerId: 'openai' }, opened: 'openai-created' },
     { pick: 1, expected: { action: 'connect', providerId: 'openai', target: 'new' }, opened: 'openai' },
@@ -213,19 +199,15 @@ describe('AddProviderWizard — OpenAI 授权边界', () => {
       entry={{ kind: 'builtin', providerId: 'openai' }} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={onDone} />);
     fireEvent.click(await screen.findByText('subscriptionAccounts.signIn.anotherAccount'));
     const choices = await screen.findAllByRole('radio');
-    // Only connected providers of the kind are offered, after the default separate choice.
     expect(choices).toHaveLength(3);
     expect(choices[0].getAttribute('aria-checked')).toBe('true');
     expect(subscriptionLogin).not.toHaveBeenCalled();
-    // Options follow the separate default: OpenAI, then Work GPT (Idle GPT is not connected).
     if (pick) fireEvent.click(choices[pick]!);
     fireEvent.click(screen.getByText('subscriptionAccounts.placement.signInContinue'));
     await waitFor(() => expect(subscriptionLogin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(expected)));
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(opened));
   });
 
-  // Unit regression: cancellation must own the selected default/new CLI operation,
-  // not a different provider's login. Late completions must not close a retry.
   it('keeps the inline cancel action named and enabled during authorization', async () => {
     let finish!: (value: unknown) => void;
     subscriptionLogin.mockReturnValue(new Promise(resolve => { finish = resolve; }));
@@ -260,8 +242,6 @@ describe('AddProviderWizard — OpenAI 授权边界', () => {
     expect(onDone).not.toHaveBeenCalled();
     expect(createAccount).not.toHaveBeenCalled();
   });
-  // #9517, unit: render the actual wizard with the serialized IPC failure; the
-  // existing error matrix did not distinguish provider configuration from login failure.
   it.each(['anthropic', 'openai'].flatMap(providerId => ['SUBSCRIPTION_ACCOUNT_FAILED', 'SUBSCRIPTION_LOGIN_CANCELLED', 'SUBSCRIPTION_CODEX_PROVIDER_AUTH']
     .map(reason => ({ providerId, reason }))))('reports $providerId $reason without completing', async ({ providerId, reason }) => {
     subscriptionLogin.mockRejectedValue(new Error(`Error invoking remote method: Error: [${reason}] Account operation failed`));
@@ -541,7 +521,6 @@ it('wizard focuses search, contains Tab, restores its opener and lets a top dial
   expect(document.activeElement).toBe(custom);
   await user.tab();
   expect(document.activeElement).toBe(search);
-  // Open a second Radix layer without moving focus outside the first modal.
   fireEvent.click(screen.getByRole('button', { name: 'Open child', hidden: true }));
   await user.keyboard('{Escape}');
   expect(screen.getByRole('dialog')).toBeTruthy();

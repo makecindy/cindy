@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { createGhostPageBridge } from '../shared/ghostPageBridge';
 
-// Injected only into the logic page. Main resolves identity from the real sender.
 const bridge = createGhostPageBridge({
+  supportsDownloadConfirm: true,
   ping: () => ipcRenderer.invoke('ghost-pipe:ping'),
   send: payload => ipcRenderer.invoke('ghost-pipe:send', payload),
 });

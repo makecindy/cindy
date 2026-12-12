@@ -1,87 +1,115 @@
-/**
- * Registry of desktop IPC channels that a Host serves through one generic route
- * (`POST /api/ipc/<channel>`).
- *
- * Pure data and validation only: the web client, the desktop proxy and the Host
- * all load this file, and none of them may pull in Node or Electron through it.
- * Handlers are bound on the Node side (`apps/host/src/ipc-bindings/`).
- *
- * Entries live one family per file in `hostIpcEntries/`, listed in
- * HOST_IPC_FAMILIES by family name; entries inside a family are sorted by
- * channel. The registry test keeps both orders and the fingerprint snapshot
- * sorted, so parallel changes land in different places.
- *
- * A registered entry is a long-lived wire contract. A window can be newer or
- * older than the Host it attaches to, for as long as a task keeps that Host
- * running. The fingerprint matches exactly, so:
- * - any change to arguments or result shape, including one added optional
- *   field, changes the fingerprint and the snapshot test fails on purpose;
- * - such a change takes a new channel name. A window on a Host that lacks the
- *   new name treats it as unsupported; a window that still needs the old
- *   Hosts keeps calling the old name until they are gone;
- * - a change of meaning without a shape change bumps `contractVersion`.
- *
- * Handlers receive the checked positional arguments only. Before a write
- * channel or a long-running read is registered, the handler signature must
- * gain a context (caller audience, ingress owner stamp, AbortSignal): today a
- * proxy timeout or abort does not cancel the Host-side handler.
- */
+import * as domains from './hostIpcDomains/index.js';
 
-import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
-import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
+export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
+export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
+export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
+export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
+export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
+export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
+export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 
-/** Who may call an entry. Only the profile bearer (`local-api:*`) exists in batch 1a. */
 export type HostIpcAudience = 'local';
 
-/** Reads only in batch 1a; writes need ordering and no-replay rules first. */
-export type HostIpcAccess = 'read';
+export type HostIpcAccess = 'read' | 'write';
 
-/**
- * Sender admission the desktop proxy applies before forwarding. It names the
- * check the embedded handler uses, or a stricter one where the embedded handler
- * has none, so client mode is never looser.
- */
-export type HostIpcSenderKind = 'trusted-app-renderer';
+export interface HostIpcHandlerContext {
+  readonly caller: HostIpcAudience;
+  readonly callerDocument?: string;
+  readonly pickedProject?: { path: string; canonical: string; ancestors: string[] };
+  readonly nativeHostInstance?: string;
+  readonly focus?: HostIpcFocusRequest;
+  readonly assertCallerAuthorized?: () => void;
+  readonly owner: HostIpcOwnerStamp;
+  readonly signal: AbortSignal;
+  readonly registerReplyCheck?: (check: () => boolean) => void;
+  readonly checkBeforeReply?: (prepare: () => Promise<() => void>) => void;
+  readonly onReplyFinished?: (release: () => void) => void;
+}
+
+export type HostIpcSenderKind = 'trusted-app-renderer' | 'trusted-main-shell-renderer' | 'trusted-main-window-main-frame';
 
 export type HostIpcSchema = (
   | {
     readonly type: 'string'; readonly nonBlank?: boolean; readonly maxLength?: number;
-    /** Closed set of values, e.g. a TypeScript string union. */
     readonly enum?: readonly string[];
   }
   | { readonly type: 'number'; readonly integer?: boolean }
-  | { readonly type: 'boolean' }
-  | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
+  | { readonly type: 'boolean'; readonly literal?: boolean }
+  | { readonly type: 'void' }
+  | { readonly type: 'json' }
+  | {
+    readonly type: 'array';
+    readonly items: HostIpcSchema;
+    readonly maxItems?: number;
+    readonly checkedItems?: number;
+  }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
+  | {
+    readonly type: 'record';
+    readonly values: HostIpcSchema;
+    readonly maxEntries?: number;
+    readonly maxKeyLength?: number;
+  }
+  | {
+    readonly type: 'oneOf';
+    readonly variants: readonly HostIpcSchema[];
+  }
+
 ) & {
-  /** Object property only: may be absent (JSON drops `undefined`). */
   readonly optional?: boolean;
+  readonly encodeUndefinedAsNull?: true;
+  readonly nullable?: boolean;
 };
 
 export interface HostIpcEntry {
   readonly channel: string;
-  /** Bump when the meaning changes without a shape change. */
   readonly contractVersion: number;
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
+  readonly ipcKind?: 'invoke' | 'event';
+  readonly readActionField?: 'type';
+  readonly readActions?: readonly string[];
+  readonly readWhenFalseAt?: number;
   readonly sender: HostIpcSenderKind;
-  /** Positional renderer arguments, checked on the Host before the handler runs. */
+  readonly nativeOnly?: true;
   readonly params: readonly HostIpcSchema[];
-  /** Exact result shape; behaviour tests check real handler output against it. */
   readonly result: HostIpcSchema;
-  /** Proxy timeout. Embedded IPC has none, so the default is generous. */
   readonly timeoutMs?: number;
+  readonly awaitsAcceptedWork?: true | 'write';
 }
 
 export const HOST_IPC_PROTOCOL = 1;
+
+export const HOST_STARTUP_RESUME_CAPABILITY = 'startup-resume-v1';
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
+export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
+export const HOST_GIT_WATCH_STREAM_HEADER = 'x-cindy-host-git-watch-stream';
+export const HOST_IPC_FOCUS_CHANNEL = 'ghosts:session-focused';
+export const HOST_IPC_FOCUS_HEADER = 'x-cindy-ipc-focus';
+
+export interface HostIpcFocusRequest {
+  readonly generation: number;
+  readonly ticket?: string;
+}
+
+export function isHostIpcFocusTicket(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
+}
+
+export function readHostIpcFocusRequest(value: unknown): HostIpcFocusRequest | undefined {
+  if (typeof value !== 'string') return;
+  const [sequence, ticket, extra] = value.split(':');
+  if (!sequence || !/^[1-9][0-9]{0,15}$/.test(sequence) || extra !== undefined
+    || (ticket !== undefined && !isHostIpcFocusTicket(ticket))) return;
+  const generation = Number(sequence);
+  if (Number.isSafeInteger(generation)) return { generation, ticket };
+}
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;
 export const HOST_IPC_MANIFEST_TIMEOUT_MS = 5_000;
 
-/** Route rejections. Business errors from a handler keep their IPC error code. */
 export const HOST_IPC_REJECTION = {
   instanceRequired: 'host_instance_required',
   instanceChanged: 'host_instance_changed',
@@ -103,7 +131,7 @@ export interface HostIpcRequestBody {
 }
 
 export type HostIpcResponseBody =
-  | { readonly ok: true; readonly result: unknown }
+  | { readonly ok: true; readonly result?: unknown }
   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 
 export interface HostIpcManifest {
@@ -112,16 +140,19 @@ export interface HostIpcManifest {
   readonly entries: readonly { readonly channel: string; readonly fingerprint: string }[];
 }
 
-/** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
-export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
-  'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
-  'maker-side-chat': MAKER_SIDE_CHAT_IPC,
-};
+type FamilyRegistry = Readonly<Record<string, readonly HostIpcEntry[]>>;
+const familyDomains: readonly FamilyRegistry[] = Object.values(domains);
+export const HOST_IPC_FAMILIES: FamilyRegistry = Object.fromEntries(
+  familyDomains.flatMap(domain => Object.entries(domain)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+);
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
 
-/** Every registered entry, sorted by channel (the manifest order). */
 export const HOST_IPC_ENTRIES: readonly HostIpcEntry[] = Object.values(HOST_IPC_FAMILIES).flat().sort(byChannel);
+
+export function isSavedSettingsRead(channel: string): boolean {
+  return HOST_IPC_FAMILIES['saved-settings'].some(entry => entry.channel === channel);
+}
 
 export function findHostIpcEntry(channel: string, entries = HOST_IPC_ENTRIES): HostIpcEntry | undefined {
   return entries.find((entry) => entry.channel === channel);
@@ -131,7 +162,6 @@ export function hostIpcPath(channel: string): string {
   return `${HOST_IPC_PATH_PREFIX}${encodeURIComponent(channel)}`;
 }
 
-/** Stable JSON: object keys sorted, so property order never changes a fingerprint. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -142,7 +172,6 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** FNV-1a 64: a compatibility check between cooperating builds, not a security boundary. */
 function fnv1a64(text: string): string {
   let hash = 0xcbf29ce484222325n;
   const bytes = new TextEncoder().encode(text);
@@ -153,10 +182,6 @@ function fnv1a64(text: string): string {
   return hash.toString(16).padStart(16, '0');
 }
 
-/**
- * Contract fingerprint: channel, semantic version, parameter and result shape.
- * Audience, sender and timeout are local policy and stay out of it.
- */
 export function hostIpcFingerprint(entry: HostIpcEntry): string {
   return fnv1a64(canonical({
     channel: entry.channel,
@@ -166,13 +191,37 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
   }));
 }
 
-/**
- * Null when `value` matches `schema`; otherwise where and why it does not. The
- * position names object keys but never values; the Host logs it as is, so a
- * schema with user data as object keys needs a keyless position first.
- */
+export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown[]): HostIpcAccess {
+  if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
+  if (entry.access === 'write' && entry.readActions?.length) {
+    const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+      ? (args[0] as Record<string, unknown>)[entry.readActionField ?? 'action'] : undefined;
+    if (typeof action === 'string' && entry.readActions.includes(action)) return 'read';
+  }
+  return entry.access;
+}
+
+function isJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > 128) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(item => isJsonValue(item, depth + 1));
+  return !!value && typeof value === 'object'
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+    && Object.values(value).every(item => item === undefined || isJsonValue(item, depth + 1));
+}
+
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
+  return checkValue(schema, value, at, true);
+}
+
+function checkValue(schema: HostIpcSchema, value: unknown, at: string, nameUnknownKeys: boolean): string | null {
+  if (schema.nullable && value === null) return null;
   switch (schema.type) {
+    case 'json':
+      return isJsonValue(value) ? null : at + ' must be JSON data';
+    case 'void':
+      return value === undefined ? null : `${at} must be undefined`;
     case 'string':
       if (typeof value !== 'string') return `${at} must be a string`;
       if (schema.enum && !schema.enum.includes(value)) return `${at} is not an allowed value`;
@@ -184,12 +233,15 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (schema.integer && !Number.isInteger(value)) return `${at} must be an integer`;
       return null;
     case 'boolean':
-      return typeof value === 'boolean' ? null : `${at} must be a boolean`;
+      if (typeof value !== 'boolean') return `${at} must be a boolean`;
+      if (schema.literal !== undefined && value !== schema.literal) return `${at} is not an allowed value`;
+      return null;
     case 'array': {
       if (!Array.isArray(value)) return `${at} must be an array`;
       if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at} has too many items`;
-      for (let index = 0; index < value.length; index += 1) {
-        const problem = checkHostIpcValue(schema.items, value[index], `${at}[${index}]`);
+      const checked = schema.checkedItems === undefined ? value.length : Math.min(value.length, schema.checkedItems);
+      for (let index = 0; index < checked; index += 1) {
+        const problem = checkValue(schema.items, value[index], `${at}[${index}]`, nameUnknownKeys);
         if (problem) return problem;
       }
       return null;
@@ -198,24 +250,51 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (!value || typeof value !== 'object' || Array.isArray(value)) return `${at} must be an object`;
       const record = value as Record<string, unknown>;
       for (const key of Object.keys(record)) {
-        if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) return `${at}.${key} is not part of the contract`;
+        if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) {
+          return nameUnknownKeys ? `${at}.${key} is not part of the contract` : `${at} has a field that is not part of the contract`;
+        }
       }
       for (const [key, property] of Object.entries(schema.properties)) {
         if (property.optional && record[key] === undefined) continue;
-        const problem = checkHostIpcValue(property, record[key], `${at}.${key}`);
+        const problem = checkValue(property, record[key], `${at}.${key}`, nameUnknownKeys);
         if (problem) return problem;
       }
       return null;
     }
+    case 'record': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return `${at} must be an object`;
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      if (schema.maxEntries !== undefined && keys.length > schema.maxEntries) return `${at} has too many entries`;
+      for (const key of keys) {
+        if (schema.maxKeyLength !== undefined && key.length > schema.maxKeyLength) return `${at}[*] key is too long`;
+        const problem = checkValue(schema.values, record[key], `${at}[*]`, nameUnknownKeys);
+        if (problem) return problem;
+      }
+      return null;
+    }
+    case 'oneOf': {
+      for (const variant of schema.variants) {
+        if (checkValue(variant, value, at, nameUnknownKeys) === null) return null;
+      }
+      return `${at} did not match any allowed shape`;
+    }
   }
 }
 
-/** Positional arguments: exactly the declared count, each matching its schema. */
 export function checkHostIpcArgs(entry: HostIpcEntry, args: unknown): string | null {
   if (!Array.isArray(args)) return 'args must be an array';
-  if (args.length !== entry.params.length) return `expected ${entry.params.length} argument(s), got ${args.length}`;
+  let minArgs = entry.params.length;
+  while (minArgs > 0 && entry.params[minArgs - 1]!.optional) minArgs -= 1;
+  if (args.length < minArgs || args.length > entry.params.length) {
+    return minArgs === entry.params.length
+      ? `expected ${entry.params.length} argument(s), got ${args.length}`
+      : `expected ${minArgs}..${entry.params.length} argument(s), got ${args.length}`;
+  }
   for (let index = 0; index < args.length; index += 1) {
-    const problem = checkHostIpcValue(entry.params[index]!, args[index], `argument ${index + 1}`);
+    const schema = entry.params[index]!;
+    if (schema.optional && args[index] === undefined) continue;
+    const problem = checkValue(schema, args[index], `argument ${index + 1}`, false);
     if (problem) return problem;
   }
   return null;
@@ -226,4 +305,19 @@ export function isHostIpcOwnerStamp(value: unknown): value is HostIpcOwnerStamp 
   const owner = value as { dataOwnerId?: unknown; ownerGeneration?: unknown };
   return (owner.dataOwnerId === null || typeof owner.dataOwnerId === 'string')
     && Number.isSafeInteger(owner.ownerGeneration) && (owner.ownerGeneration as number) >= 0;
+}
+
+const HOST_GHOST_MIRROR_PUSH = new Set([
+  'ghosts:recommendations-changed', 'ghosts:recent-usage-changed',
+  'ghosts:unread-snapshot', 'ghosts:badge',
+  'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
+]);
+
+export function isHostGhostMirrorPush(channel: unknown): boolean {
+  return typeof channel === 'string' && HOST_GHOST_MIRROR_PUSH.has(channel);
+}
+
+export function matchesHostIpcOwnerStamp(stamp: unknown, active: HostIpcOwnerStamp): boolean {
+  return isHostIpcOwnerStamp(stamp) && stamp.dataOwnerId === active.dataOwnerId
+    && stamp.ownerGeneration === active.ownerGeneration;
 }

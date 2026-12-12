@@ -2,12 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   buildQueuePanelSummary,
   buildQueueRowPresentation,
+  EXECUTION_PAUSE_LOCK_ID,
+  hasBlockingQueueInteractionLock,
   isAutoSentQueueItem,
+  isExecutionPausedLocks,
   isHiddenPendingQueueClientId,
   isOrcaQueueItem,
+  isQueueMoveAnchorStaleError,
+  isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
   queueItemVisibleText,
+  queueMoveAnchor,
   queueMoveTargetIndex,
+  readQueueMoveAnchor,
   stopOptionsForProjection,
 } from '../queue.js';
 import {
@@ -21,8 +28,6 @@ function queued(clientId: string): { clientId: string } {
 }
 
 describe('shared queue presentation model', () => {
-  // unit: plugin context without an image still uses a persisted envelope. The
-  // old files-only decoder exposed that envelope and its raw capture diagnostics.
   it('projects collapsed plugin context in pending rows with or without images', () => {
     const body = 'Look here';
     const text = body + '\n\nWindow details';
@@ -258,7 +263,6 @@ describe('shared queue presentation model', () => {
       },
       queueLength: 2,
     });
-    // 对齐桌面:协同消息不能编辑,但可以插话、调整顺序和删除。
     expect(orca.title).toBe('协同队列 2');
     expect(orca.hint).toBeNull();
     expect(orca.actions.steer).toMatchObject({ disabled: false, disabledReason: null });
@@ -354,6 +358,74 @@ describe('shared queue presentation model', () => {
     expect(row.actions.moveDown.disabled).toBe(false);
     expect(row.actions.remove.disabled).toBe(false);
   });
+
+  it('treats execution-pause as paused without locking queue row removal/edit/reorder', () => {
+    expect(isExecutionPausedLocks([EXECUTION_PAUSE_LOCK_ID])).toBe(true);
+    expect(hasBlockingQueueInteractionLock([EXECUTION_PAUSE_LOCK_ID])).toBe(false);
+    expect(hasBlockingQueueInteractionLock([EXECUTION_PAUSE_LOCK_ID, 'profile-coexistence'])).toBe(true);
+    expect(isQueueEffectivelyPaused({ queuePaused: false, queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID] })).toBe(true);
+    expect(isQueueEffectivelyPaused({ queuePaused: false, queueInteractionLocks: ['session-rewind'] })).toBe(false);
+
+    expect(buildQueuePanelSummary({
+      error: null,
+      errorRetryText: null,
+      pendingQueue: [queued('q-1')],
+      queueAbortPending: false,
+      queueExpanded: false,
+      queuePaused: false,
+      queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID],
+    })).toMatchObject({
+      detail: '1 条消息等待恢复',
+      title: '队列已暂停',
+    });
+
+    const pausedNormal = buildQueueRowPresentation({
+      item: { ...queued('q-1'), text: '普通消息' },
+      originalIndex: 0,
+      queueLength: 2,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID],
+      },
+    });
+    expect(pausedNormal.interactionLocked).toBe(false);
+    expect(pausedNormal.actions.steer.disabled).toBe(true);
+    expect(pausedNormal.actions.edit.disabled).toBe(false);
+    expect(pausedNormal.actions.moveDown.disabled).toBe(false);
+    expect(pausedNormal.actions.remove.disabled).toBe(false);
+
+    const pausedSynthetic = buildQueueRowPresentation({
+      item: { ...queued('q-2'), text: CONTINUE_AFTER_ERROR_PROMPT },
+      originalIndex: 0,
+      queueLength: 1,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID],
+      },
+    });
+    expect(pausedSynthetic.interactionLocked).toBe(false);
+    expect(pausedSynthetic.actions.remove.disabled).toBe(false);
+    expect(pausedSynthetic.actions.edit.disabled).toBe(true);
+    expect(pausedSynthetic.actions.steer.disabled).toBe(true);
+
+    const coexistingLock = buildQueueRowPresentation({
+      item: { ...queued('q-3'), text: '普通消息' },
+      originalIndex: 0,
+      queueLength: 2,
+      projection: {
+        steeringQueueClientIds: [],
+        queueEditLocks: [],
+        queueInteractionLocks: [EXECUTION_PAUSE_LOCK_ID, 'profile-coexistence'],
+      },
+    });
+    expect(coexistingLock.interactionLocked).toBe(true);
+    expect(coexistingLock.actions.remove.disabled).toBe(true);
+    expect(coexistingLock.actions.edit.disabled).toBe(true);
+    expect(coexistingLock.actions.moveDown.disabled).toBe(true);
+    expect(coexistingLock.actions.steer.disabled).toBe(true);
+  });
 });
 
 describe('queueItemVisibleText', () => {
@@ -370,7 +442,6 @@ describe('queueItemVisibleText', () => {
     })).toBe('heartbeat prompt');
   });
 
-  // Bug: a queued answer to a question showed the reply markup sent to the model.
   it.each([
     ['the readable copy saved by the Host', '> Install?\n\nYes'],
     ['the envelope saved by a client', JSON.stringify({ text: '> Install?\n\nYes', images: [], files: [] })],
@@ -408,8 +479,6 @@ describe('queueItemVisibleText', () => {
   });
 });
 
-// Unit: cindy_exec background-command wakeups queue under remote-exec-bg: and
-// must stay invisible in queue UIs without breaking reorder math for visible items.
 describe('hidden pending queue items and reorder index mapping', () => {
   it('marks remote-exec background wakeups and answered card replies as hidden', () => {
     expect(isHiddenPendingQueueClientId(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}batch-1`)).toBe(true);
@@ -434,7 +503,6 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(mapVisibleQueueTargetIndex([h1, a, b], [a, b], 2)).toBe(3);
     expect(mapVisibleQueueTargetIndex([a, b, h3], [a, b], 2)).toBe(2);
 
-    // End-to-end check against pre-removal insertion semantics across [H1, A, H2, B, H3, C].
     const applyVisibleMoveRaw = (full: { clientId: string }[], id: string, visibleTarget: number) => {
       const visible = full.filter((item) => !isHiddenPendingQueueClientId(item.clientId));
       const rawTarget = mapVisibleQueueTargetIndex(full, visible, visibleTarget);
@@ -452,8 +520,42 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(applyVisibleMove(full, 'b', 3)).toEqual(['a', 'c', 'b']);
     expect(applyVisibleMove(full, 'c', 0)).toEqual(['c', 'a', 'b']);
     expect(applyVisibleMove(full, 'c', 1)).toEqual(['a', 'c', 'b']);
-    // Trailing hidden wakeup stays after the visible tail when moving a visible row to the end.
     expect(applyVisibleMoveRaw([a, b, h3], 'a', 2)).toEqual(['b', 'a', h3.clientId]);
+  });
+
+  it('names the row a move jumps over so the host can place it against its current queue', () => {
+    const full = ['a', 'b', 'c', 'd'].map(queued);
+
+    expect(queueMoveAnchor(full, 'c', 1)).toEqual({ beforeClientId: 'b' });
+    expect(queueMoveAnchor(full, 'c', -3)).toEqual({ beforeClientId: 'a' });
+    expect(queueMoveAnchor(full, 'a', 2)).toEqual({ afterClientId: 'b' });
+    expect(queueMoveAnchor(full, 'a', 99)).toEqual({ afterClientId: 'd' });
+    expect(queueMoveAnchor(full, 'b', 1)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'b', 2)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'gone', 0)).toBeUndefined();
+    expect(queueMoveAnchor(full, 'a', Number.NaN)).toBeUndefined();
+    expect(queueMoveAnchor(['legacy item', 'b'].map(queued), 'b', 0)).toBeUndefined();
+    expect(queueMoveAnchor(['a', 'x'.repeat(257)].map(queued), 'a', 2)).toBeUndefined();
+  });
+
+  it('reads a move anchor from options and flags malformed ones', () => {
+    expect(readQueueMoveAnchor(undefined)).toBeUndefined();
+    expect(readQueueMoveAnchor({ expectedClearBoundaryMs: 1 })).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: 'b', expectedClearBoundaryMs: 1 })).toEqual({ beforeClientId: 'b' });
+    expect(readQueueMoveAnchor({ afterClientId: 'b' })).toEqual({ afterClientId: 'b' });
+    expect(readQueueMoveAnchor({ beforeClientId: 'a', afterClientId: 'b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: '' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: ' b' })).toBe('invalid');
+    expect(readQueueMoveAnchor({ beforeClientId: 'x'.repeat(257) })).toBe('invalid');
+    expect(readQueueMoveAnchor(Object.create({ beforeClientId: 'b' }))).toBeUndefined();
+    expect(readQueueMoveAnchor({ beforeClientId: undefined })).toBeUndefined();
+    expect(readQueueMoveAnchor({ afterClientId: 3 })).toBe('invalid');
+  });
+
+  it('recognises the host rejection for a vanished move anchor through Device Link error text', () => {
+    expect(isQueueMoveAnchorStaleError(new Error('[PRECONDITION_FAILED] QUEUE_MOVE_ANCHOR_STALE: b is no longer queued'))).toBe(true);
+    expect(isQueueMoveAnchorStaleError('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED')).toBe(false);
+    expect(isQueueMoveAnchorStaleError(null)).toBe(false);
   });
 
   it('excludes hidden entries from buildQueuePanelSummary counts', () => {

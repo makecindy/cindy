@@ -40,11 +40,11 @@ function worker(overrides: Partial<WorkerInfo> = {}): WorkerInfo {
   };
 }
 
-function openMenu(current: WorkerInfo) {
+function openMenu(current: WorkerInfo, workers = [current]) {
   render(
     <RolePillDropdown
       worker={current}
-      workers={[current]}
+      workers={workers}
       selectedWorkerId={current.workerId}
       activeWorkerCount={1}
       onSwitchFocus={vi.fn()}
@@ -57,26 +57,39 @@ function openMenu(current: WorkerInfo) {
 describe('RolePillDropdown worker on another computer', () => {
   afterEach(() => {
     cleanup();
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  it('names the execution device before the model', () => {
-    openMenu(
-      worker({
-        executionDevice: {
-          deviceId: 'mac-mini',
-          remoteSessionId: 'remote-a',
-          deviceName: 'Mac mini',
-          reachable: true,
-          workingDir: null,
-        },
-      }),
-    );
-    expect(screen.getAllByText('Mac mini').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('claude-opus-5-5').length).toBeGreaterThan(0);
+  it('lists the remote project, execution device and model on separate lines', async () => {
+    const invoke = vi.fn(async () => ({
+      id: 'remote-a', workspaceKind: 'project', projectDir: '/projects/transcription', workingDir: '/scratch/checkout',
+    }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    const current = worker({
+      label: 'transcriber-2',
+      executionDevice: {
+        deviceId: 'mac-mini',
+        remoteSessionId: 'remote-a',
+        deviceName: 'Mac mini',
+        reachable: true,
+        workingDir: '/scratch/checkout',
+      },
+    });
+    openMenu(current, [current, worker({ workerId: 'worker-b', sessionId: 'session-b', label: 'transcriber' })]);
+    const project = await screen.findByText('transcription', { exact: true });
+    const row = project.closest('button')!;
+    const metadata = row.querySelector('[data-worker-metadata]')!;
+    expect([...metadata.children].map((line) => line.textContent?.trim())).toEqual([
+      'transcription', 'Mac mini', expect.stringContaining('claude-opus-5-5'),
+    ]);
+    expect(within(row).getByText('#transcriber-2')).toBeTruthy();
+    expect(within(row).getByRole('img', { name: 'Claude' })).toBeTruthy();
     expect(screen.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
   });
 
   it('shows that status is unavailable instead of the model while unreachable', () => {
+    const invoke = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
     openMenu(
       worker({
         executionDevice: {
@@ -84,16 +97,39 @@ describe('RolePillDropdown worker on another computer', () => {
           remoteSessionId: 'remote-a',
           deviceName: null,
           reachable: false,
-          workingDir: null,
+          workingDir: '/workspaces/former-project',
         },
       }),
     );
     const unavailable = screen.getByText('orca.rolePill.deviceUnreachable');
-    expect(unavailable.parentElement?.textContent).toBe(
-      'orca.rolePill.unknownDevice\u00a0· orca.rolePill.deviceUnreachable',
-    );
+    expect(unavailable.textContent).toBe('orca.rolePill.deviceUnreachable');
+    expect(unavailable.previousElementSibling?.textContent).toBe('orca.rolePill.unknownDevice');
     expect(screen.queryByText('claude-opus-5-5')).toBeNull();
     expect(screen.queryByText(/effortLevels\.high/)).toBeNull();
+    expect(screen.queryByText('former-project')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('removes the remote project label on reopen when the task keeps its directory but leaves the project', async () => {
+    const workingDir = '/workspaces/former-project';
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'project', workingDir })
+      .mockResolvedValueOnce({ id: 'remote-a', workspaceKind: 'dialogue', workingDir });
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    openMenu(worker({ executionDevice: {
+      deviceId: 'mac-mini', remoteSessionId: 'remote-a', deviceName: 'Mac mini', reachable: true, workingDir,
+    } }));
+    expect(await screen.findByText('former-project')).toBeTruthy();
+    const trigger = screen.getByRole('button', { name: 'transcriber' });
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+    await act(async () => {});
+    expect(invoke.mock.calls).toEqual([
+      ['mac-mini', 'local-db:sessions:get', ['remote-a']],
+      ['mac-mini', 'local-db:sessions:get', ['remote-a']],
+    ]);
+    expect(screen.queryByText('former-project')).toBeNull();
+    expect(screen.getByText('Mac mini')).toBeTruthy();
   });
 
   it('explains that archiving keeps the task on the execution device', async () => {
@@ -122,8 +158,6 @@ describe('RolePillDropdown worker on another computer', () => {
   });
 });
 
-// Guard: actual remote session origin + execution-device projection must prevent local
-// project reads/badges. Existing device-name tests did not install a projectLabel endpoint.
 describe('Worker project badge device boundary', () => {
   afterEach(() => {
     cleanup();
@@ -132,13 +166,17 @@ describe('Worker project badge device boundary', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
   it.each(['controlled-lead', 'execution-device', 'local'])(
-    'only queries and displays the local project for %s',
+    'reads the project from the right computer for %s',
     async (location) => {
       const projectLabel = vi
         .fn()
         .mockResolvedValue({ name: 'other-project', path: '/other-project' });
+      const invoke = vi.fn(async (device: string) => device === 'execution-pc'
+        ? { id: 'remote-worker', workspaceKind: 'project', projectDir: '/remote-project' }
+        : { id: 'proxy-a', workspaceKind: 'project', projectDir: '/projects/lead-project', workingDir: '/scratch/worker-checkout' });
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         localDb: { orcaWorkflows: { projectLabel } },
+        deviceLink: { invoke },
       };
       const current = worker(
         location === 'execution-device'
@@ -162,17 +200,22 @@ describe('Worker project badge device boundary', () => {
       if (location === 'local') {
         expect(projectLabel).toHaveBeenCalledWith(current.sessionId);
         expect(screen.getAllByText('other-project').length).toBeGreaterThan(0);
+        expect(invoke).not.toHaveBeenCalled();
       } else {
         expect(projectLabel).not.toHaveBeenCalled();
         expect(screen.queryByText('other-project')).toBeNull();
         expect(screen.getAllByText('claude-opus-5-5').length).toBeGreaterThan(0);
+        if (location === 'controlled-lead') {
+          expect(invoke).toHaveBeenCalledExactlyOnceWith('controlled-pc', 'local-db:sessions:get', [current.sessionId]);
+          expect(screen.getByText('lead-project')).toBeTruthy();
+        } else {
+          expect(invoke).toHaveBeenCalledExactlyOnceWith('execution-pc', 'local-db:sessions:get', ['remote-worker']);
+          expect(screen.getByText('remote-project')).toBeTruthy();
+        }
       }
     },
   );
 
-  // PR #11591 review：插件引擎 Worker 跑在 Lead 所在电脑。生产入口 WorkerListToolbar(经 OrcaWorkerPanel)；
-  // 缺口：控制端以前会取本机图标，详情也未显示引擎名。最小输入是同一引擎在本机与 Lead
-  // 目录中的图标和名称不同。unit/jsdom，用真实工具栏验证图标和详情。
   it('uses the engine icon and name from the Lead computer under Device Link', async () => {
     const REMOTE_ICON = 'data:image/png;base64,UkVNT1RF';
     const engines = (name: string, iconDataUrl: string) => [{
@@ -207,7 +250,7 @@ describe('Worker project badge device boundary', () => {
     const current = worker({ agent: 'acp', providerId: 'acp-plugin:dsh-acp:dsh' });
     const { rerender } = render(toolbar(current));
     await waitFor(() => {
-      const icons = [...document.querySelectorAll('[data-plugin-icon]')];
+      const icons = [...document.querySelectorAll('img[alt=""]')];
       expect(icons.length).toBeGreaterThan(0);
       expect(icons.map((icon) => icon.getAttribute('src'))).toEqual(icons.map(() => REMOTE_ICON));
     });
@@ -221,7 +264,7 @@ describe('Worker project badge device boundary', () => {
       vi.useRealTimers();
     }
     const details = within(screen.getByRole('dialog', { name: 'transcriber' }));
-    expect(details.getByText('Remote DSH ·')).toBeTruthy();
+    expect(details.getByText('Remote DSH')).toBeTruthy();
     rerender(toolbar({ ...current, providerId: 'acp-plugin:uninstalled:engine' }));
     expect(details.getByText('orca.rolePill.status.running').parentElement?.textContent).toBe(
       'orca.rolePill.status.running',

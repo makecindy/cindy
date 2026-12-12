@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
 import { DESKTOP_RTC_SCRIPT } from "../viewerRtc";
 
-// Executes the exact static script embedded in WKWebView, with only RTC/DOM replaced.
 function viewer(
   trickle = true,
   autoConfig = true,
@@ -102,7 +101,7 @@ function viewer(
   });
   api = vm.runInContext(
     `
-    let pc=null,dc=null,generation=0,epoch='lease',statsTimer=null,statsSample=null;
+    let pc=null,dc=null,generation=0,epoch='lease';
     ${DESKTOP_RTC_SCRIPT}
     trickleIce=${trickle};
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,
@@ -402,6 +401,32 @@ it.each([true, false])(
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it("applies iceTransportPolicy from iceConfig to RTCPeerConnection only when relay", async () => {
+  const h = viewer(true, false);
+  const servers = [
+    {
+      urls: ["turns:relay.example.test:5349?transport=tcp"],
+      username: "u",
+      credential: "c",
+    },
+  ];
+  await h.api.start();
+  const first = h.latest("iceConfig");
+  await h.api.config({ ...first, iceServers: servers, iceTransportPolicy: "relay" });
+  expect(h.peers[0].configuration).toMatchObject({
+    iceServers: servers,
+    iceTransportPolicy: "relay",
+  });
+  h.change("failed");
+  await vi.advanceTimersByTimeAsync(net.retryMs[0]);
+  const second = h.latest("iceConfig");
+  await h.api.config({ ...second, iceServers: servers });
+  expect(h.peers[1].configuration).toMatchObject({ iceServers: servers });
+  expect(h.peers[1].configuration).not.toHaveProperty("iceTransportPolicy");
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("never starts media after exit while credentials are pending", async () => {
   const h = viewer(true, false);

@@ -1,15 +1,3 @@
-/**
- * 移动端 i18n 入口 —— 同步 init i18next,导出常量与类型(镜像 desktop renderer/i18n)。
- *
- * 设计要点:
- * - 资源同步 import(零网络/零 IO),i18n.init 同步完成 → 首屏不闪 key。
- * - 首选语言取系统语言(而非 DEFAULT_LOCALE):用户未设置 override 时首帧即正确;
- *   持久化的 override 由 LocaleProvider 挂载后异步读出再切换,切换发生在启动
- *   splash 覆盖层之下,不产生可见闪变。
- * - 单 namespace 'common';fallbackLng = en,缺 key 不显示 key 本身。
- * - 不接 LanguageDetector backend,偏好全部走 languagePreferenceStore(AsyncStorage)。
- */
-
 import esCommon from "./locales/es";
 import frCommon from "./locales/fr";
 import deCommon from "./locales/de";
@@ -18,7 +6,7 @@ import ptBRCommon from "./locales/pt-BR";
 import idCommon from "./locales/id";
 import lzhCommon from "./locales/zh-Hant-x-lzh";
 import lzhHansCommon from "./locales/zh-Hans-x-lzh";
-import i18n from "i18next";
+import i18n, { type Resource } from "i18next";
 import { initReactI18next } from "react-i18next";
 import { BRAND_NAME } from "@cindy/maker-shared/branding";
 
@@ -27,41 +15,93 @@ import zhCNCommon from "./locales/zh-CN";
 import zhTWCommon from "./locales/zh-TW";
 import jaCommon from "./locales/ja";
 import koCommon from "./locales/ko";
-import { DEFAULT_LOCALE } from "./locale";
+import {
+  DEFAULT_LOCALE,
+  isSupportedLocale,
+  requiredLocalesFor,
+  type SupportedLocale,
+} from "./locale";
 import { detectSystemLocale } from "./systemLocale";
 
 export {
   DEFAULT_LOCALE,
   isLocalePreference,
   isSupportedLocale,
+  requiredLocalesFor,
   resolveSystemLocale,
   SUPPORTED_LOCALES,
 } from "./locale";
 export type { LocalePreference, SupportedLocale } from "./locale";
 export { detectSystemLocale } from "./systemLocale";
 
-const resources = {
-  "es": { common: esCommon },
-  "fr": { common: frCommon },
-  "de": { common: deCommon },
-  "pt-PT": { common: ptPTCommon },
-  "pt-BR": { common: ptBRCommon },
-  "id": { common: idCommon },
-  "zh-Hant-x-lzh": { common: lzhCommon },
-  "zh-Hans-x-lzh": { common: lzhHansCommon },
-  en: { common: enCommon },
-  "zh-CN": { common: zhCNCommon },
-  "zh-TW": { common: zhTWCommon },
-  ja: { common: jaCommon },
-  ko: { common: koCommon },
-} as const;
+type LocaleResource = Record<string, unknown>;
 
-// 同步 init —— 没有 backend / detector / suspense,i18n.init 立即返回。
+function loadLocaleResource(locale: SupportedLocale): LocaleResource {
+  switch (locale) {
+    case "en":
+      return enCommon;
+    case "zh-CN":
+      return zhCNCommon;
+    case "zh-TW":
+      return zhTWCommon;
+    case "ja":
+      return jaCommon;
+    case "ko":
+      return koCommon;
+    case "es":
+      return esCommon;
+    case "fr":
+      return frCommon;
+    case "de":
+      return deCommon;
+    case "pt-PT":
+      return ptPTCommon;
+    case "pt-BR":
+      return ptBRCommon;
+    case "id":
+      return idCommon;
+    case "zh-Hant-x-lzh":
+      return lzhCommon;
+    case "zh-Hans-x-lzh":
+      return lzhHansCommon;
+  }
+}
+
+function buildInitialResources(initialLocale: SupportedLocale): Resource {
+  const resources: Resource = {};
+  for (const locale of requiredLocalesFor(initialLocale)) {
+    resources[locale] = { common: loadLocaleResource(locale) };
+  }
+  return resources;
+}
+
+function ensureSingleLocale(locale: string): void {
+  if (!isSupportedLocale(locale)) return;
+  for (const target of requiredLocalesFor(locale)) {
+    if (!i18n.hasResourceBundle(target, "common")) {
+      i18n.addResourceBundle(target, "common", loadLocaleResource(target), true, false);
+    }
+  }
+}
+
+export function ensureLocaleResources(
+  locale: string | readonly string[] | null | undefined,
+): void {
+  if (!locale) return;
+  if (typeof locale === "string") {
+    ensureSingleLocale(locale);
+    return;
+  }
+  for (const item of locale) {
+    ensureSingleLocale(item);
+  }
+}
+
+const initialLocale = detectSystemLocale();
+
 void i18n.use(initReactI18next).init({
-  resources,
-  lng: detectSystemLocale(),
-  // 缺 key 回退英文。
-  // 文言版缺 key 先落其现代底本(繁體 / 简体),再落英文。
+  resources: buildInitialResources(initialLocale),
+  lng: initialLocale,
   fallbackLng: {
     "zh-Hant-x-lzh": ["zh-TW", DEFAULT_LOCALE],
     "zh-Hans-x-lzh": ["zh-CN", DEFAULT_LOCALE],
@@ -70,8 +110,7 @@ void i18n.use(initReactI18next).init({
   defaultNS: "common",
   ns: ["common"],
   interpolation: {
-    escapeValue: false, // React 已转义
-    // 品牌名单一事实源:文案里的 {{appName}} 全部由此注入(与 desktop 同约定)。
+    escapeValue: false,
     defaultVariables: { appName: BRAND_NAME },
   },
   parseMissingKeyHandler(key: string, defaultValue?: string) {
@@ -90,6 +129,41 @@ void i18n.use(initReactI18next).init({
   },
   returnNull: false,
 });
+
+const originalChangeLanguage = i18n.changeLanguage.bind(i18n);
+i18n.changeLanguage = ((lng, callback) => {
+  ensureLocaleResources(lng);
+  return originalChangeLanguage(lng, callback);
+}) as typeof i18n.changeLanguage;
+
+const originalGetFixedT = i18n.getFixedT.bind(i18n);
+i18n.getFixedT = ((lng: string | readonly string[] | null, ns?: unknown, keyPrefix?: unknown) => {
+  ensureLocaleResources(lng);
+  return (originalGetFixedT as (...args: unknown[]) => ReturnType<typeof i18n.getFixedT>)(
+    lng,
+    ns,
+    keyPrefix,
+  );
+}) as typeof i18n.getFixedT;
+
+const originalT = i18n.t.bind(i18n) as unknown as (...params: unknown[]) => unknown;
+i18n.t = (((...args: unknown[]) => {
+  const options = typeof args[1] === "string" ? args[2] : args[1];
+  if (options && typeof options === "object" && "lng" in options) {
+    const lng = (options as { lng?: string }).lng;
+    if (lng) ensureLocaleResources(lng);
+  }
+  return originalT(...args);
+}) as unknown) as typeof i18n.t;
+
+const originalExists = i18n.exists.bind(i18n);
+i18n.exists = ((key: unknown, options?: unknown) => {
+  if (options && typeof options === "object" && "lng" in options) {
+    const lng = (options as { lng?: string }).lng;
+    if (lng) ensureLocaleResources(lng);
+  }
+  return (originalExists as (...params: unknown[]) => boolean)(key, options);
+}) as typeof i18n.exists;
 
 export { i18n };
 export default i18n;

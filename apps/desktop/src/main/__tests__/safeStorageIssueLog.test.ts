@@ -1,7 +1,3 @@
-/**
- * safeStorage 诊断日志载荷的不变式回归(#871 / #912 review P2):
- * 错误只记 code/name,绝不落 err.message(可能携带 userData 绝对路径)或明文。
- */
 import { describe, expect, it } from 'vitest';
 
 import { buildSafeStorageIssueMeta } from '../safeStorageIssueLog';

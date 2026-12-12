@@ -1,5 +1,6 @@
 import type { Session } from '@/lib/ccAgent.types';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
+import * as sessionService from '@/lib/sessionService';
 
 export async function shouldKeepCompletedTaskActive(
   id: string,
@@ -11,4 +12,21 @@ export async function shouldKeepCompletedTaskActive(
     (names) => Boolean(names.get(id)?.length),
     () => false,
   );
+}
+
+export async function markCompletedTaskHandled(
+  id: string,
+  session?: Pick<Session, 'deviceLinkDeviceId' | 'inboxHandledAt' | 'lastActivityAt' | 'userSendAt'>,
+): Promise<boolean> {
+  if (!session) return false;
+  if (session.inboxHandledAt === undefined) return true;
+  const target: sessionService.SessionStatusWriteTarget = session.deviceLinkDeviceId
+    ? { kind: 'device-link', deviceId: session.deviceLinkDeviceId }
+    : { kind: 'local' };
+  try {
+    const updated = await sessionService.patchMeta(id, { inboxHandled: session.lastActivityAt ?? session.userSendAt ?? null }, target);
+    return updated.inboxHandledAt != null;
+  } catch {
+    return false;
+  }
 }

@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Only called for a validated cloud runtime, before relay initialization. Never overwrites user preferences. */
 export function initializeCloudDeviceLinkDefaults(userData: string): void {
   const file = path.join(userData, 'device-link-settings.json');
   let fd: number;

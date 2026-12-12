@@ -1,7 +1,10 @@
 import {
+  findBaseModel,
+  resolveBaseModelReferencePrice,
   resolveModelReferencePrice,
   type AgentKind,
   type CatalogModel,
+  type ModelReferencePrice,
   type ModelRegistry,
 } from '@cindy/model-providers';
 
@@ -10,6 +13,7 @@ import {
   type ModelPriceQuote,
   type ModelPricingCatalog,
   type MoneyCurrency,
+  type RegionalMoney,
 } from './regionalMoney.js';
 import {
   CHATGPT_MODEL_PREFIX,
@@ -31,7 +35,6 @@ function normalizedCostDiscount(value: unknown): number | undefined {
     : undefined;
 }
 
-/** Catalog display prices for platform and enterprise Gateway models; quotes retain list prices. */
 export function effectiveGatewayModelCost(model: Pick<ModelAccessGatewayModel,
   'inputCostPerToken' | 'outputCostPerToken' | 'cacheReadInputTokenCost' |
   'cacheCreationInputTokenCost' | 'costDiscount'>): CatalogModel['cost'] | undefined {
@@ -109,8 +112,6 @@ function gatewayInputTokenPriceBands(
       tier.cacheReadPerMtok !== undefined,
   );
   if (thresholdBands.length === 0) return undefined;
-  // Reference quotes require complete ranges. Only legacy threshold fields omit
-  // the baseline; explicit tier tables above must keep their declared coverage.
   return includeThresholdBaseline ? [{
     minInputTokens: 0,
     maxInputTokens: thresholdBands[0].minInputTokens,
@@ -154,18 +155,10 @@ function gatewayPriorityInputTokenPriceBands(
   }, ...thresholdBands] : thresholdBands;
 }
 
-/** 该条目是否会产生报价(与币种无关;目录币种裁决与覆盖率统计共用此判定)。 */
 export function isPricedGatewayModel(model: ModelAccessGatewayModel): boolean {
-  // 币种不影响“是否有价格”的判断，随便传一个具体币种即可。
   return gatewayModelPriceQuote(model, 'USD') !== undefined;
 }
 
-/**
- * @param fallbackCurrency 该模型未声明 currency 时的回落币种。调用方(gatewayPricingCatalog)
- *   先传同一目录里已声明的币种，让整份目录保持单一币种；整份都没声明时才传账本币种。
- * @param fallbackIsInferred fallbackCurrency 本身是否是猜出来的。为 true 时产出的报价带
- *   currencyInferred 标记，让下游金额降级成估算而不是冒充精确账单。
- */
 export function gatewayModelPriceQuote(
   model: ModelAccessGatewayModel,
   fallbackCurrency: MoneyCurrency,
@@ -193,8 +186,6 @@ export function gatewayModelPriceQuote(
   ) {
     return undefined;
   }
-  // quote 保留标准价供模型选择器展示原价；所有 Gateway 模型统一把
-  // costDiscount 带入计费计算，CatalogModel.cost 继续承载折后展示价。
   const costDiscount = normalizedCostDiscount(model.costDiscount);
   const inputTokenPriceBands = gatewayInputTokenPriceBands(model, options.includeThresholdBaseline);
   const declaredCurrency = model.currency;
@@ -233,25 +224,10 @@ export function gatewayModelPriceQuote(
   };
 }
 
-/**
- * @param ledgerCurrency 整份目录都没声明币种时的回落值。传本账号的账本币种（见
- *   main/usage/ledgerCurrency），**不要**传按区域推出来的值：服务端漏发 currency 时
- *   按区域猜会把 USD 口径的报价数值盖上 CNY 戳，产生 6.7 倍量级的错账。这种回落出来的
- *   报价一律带 currencyInferred 标记。
- */
 export function gatewayPricingCatalog(
   models: readonly ModelAccessGatewayModel[],
   ledgerCurrency: MoneyCurrency,
 ): ModelPricingCatalog {
-  // 整份目录必须是单一币种。
-  //
-  // 同一账号的目录币种本就统一，所以个别模型省略 currency 时跟随同目录已声明的币种，
-  // 而不是各自回落构建区域 —— 否则新旧字段混合的响应(一条声明 USD、一条省略)会产出
-  // 跨币种目录，那些回落成区域币种的模型金额会被账本写入守卫当异币种丢弃。
-  //
-  // 出现两种以上显式声明则整份拒绝:此时 resolveGatewayAccountCurrency 已判定该目录不可信
-  // 并让账本回退构建币种，若这里继续产出混币 catalog，非账本币种的那部分模型会被守卫
-  // 选择性丢弃 —— 形成"按模型漏记账"，比整份没有报价更难发现。
   const declared = new Set(
     models
       .map((model) => model.currency)
@@ -298,7 +274,6 @@ function referencePriceCalendarDate(value: string | Date | undefined): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Selects a dated provider reference tariff, optionally for a specific agent/input size. */
 interface ReferencePriceOptions {
   officialOnly?: boolean;
   agent?: AgentKind;
@@ -363,8 +338,6 @@ export function providerReferencePriceQuote(
 ): ModelPriceQuote | undefined {
   const quote = referencePriceQuoteForVariant(providerId, modelId, registry, options);
   if (!quote || (options.variant ?? 'standard') !== 'standard') return quote;
-  // Usage segments call Fast "priority". Keep the standard quote for display,
-  // and project the independently declared Fast tariff for the cost calculator.
   const fast =
     referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant: 'fast' }) ??
     referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant: 'priority' });
@@ -388,8 +361,6 @@ function referencePriceQuoteForVariant(
   registry: ModelRegistry | null | undefined,
   options: ReferencePriceOptions = {},
 ): ModelPriceQuote | undefined {
-  // 参考价 registry 的 agent 维度只有 claude-code / codex;Pi(动态 BYOM,按 provider/模型
-  // 路由)在此按 agent 无关的参考价解析 —— pi 一律降级为 undefined 传给协议函数。
   const resolved = resolveModelReferencePrice(registry, providerId, modelId, {
     ...options,
     agent: options.agent === 'pi' ? undefined : options.agent,
@@ -442,7 +413,6 @@ function referencePriceQuoteForVariant(
   });
 }
 
-/** `at` 解析某一天生效的路由参考价(历史用量估价)；省略为今天。 */
 export function registryPricingCatalog(
   registry: ModelRegistry | null | undefined,
   at?: string | Date,
@@ -451,8 +421,6 @@ export function registryPricingCatalog(
   if (!registry) return catalog;
   for (const entry of registry.models) {
     for (const route of entry.routes) {
-      // XD/Cindy AI 的售价只认登录账号对应的 Gateway /models 响应。公共 registry
-      // 只提供用户自带 API/OAuth 的参考价，绝不能在 Gateway 离线时伪装成 XD 售价。
       if (route.providerId === 'xd') continue;
       const quote = providerReferencePriceQuote(route.providerId, route.modelId, registry, { at });
       if (!quote) continue;
@@ -464,6 +432,35 @@ export function registryPricingCatalog(
 
 export function modelPricingKey(modelId: string, agent?: AgentKind): string {
   return agent ? `${modelId}\u0000${agent}` : modelId;
+}
+
+export function modelPriceQuoteCandidates(
+  providerId: string,
+  modelId: string,
+  routeModelIds?: readonly string[],
+): string[] {
+  const normalizedProvider = providerId.trim();
+  const normalizedModel = modelId.trim();
+  if (!normalizedProvider || !normalizedModel) return [];
+  const candidates: string[] = [normalizedModel];
+  if (normalizedProvider === 'openai' && normalizedModel.startsWith(CHATGPT_MODEL_PREFIX)) {
+    candidates.push(normalizedModel.slice(CHATGPT_MODEL_PREFIX.length));
+    return candidates;
+  }
+  if (normalizedProvider !== 'anthropic') return candidates;
+  const undatedModel = normalizedModel.replace(/-\d{8}$/, '');
+  if (undatedModel !== normalizedModel) candidates.push(undatedModel);
+  if (normalizedModel === 'opus' || normalizedModel === 'sonnet' || normalizedModel === 'haiku') {
+    const familyPrefix = `claude-${normalizedModel}-`;
+    const seen = new Set(candidates);
+    for (const routeModelId of routeModelIds ?? []) {
+      const routeModel = routeModelId.split('\u0000', 1)[0]!;
+      if (!routeModel.startsWith(familyPrefix) || seen.has(routeModel)) continue;
+      seen.add(routeModel);
+      candidates.push(routeModel);
+    }
+  }
+  return candidates;
 }
 
 export function getModelPriceQuote(
@@ -480,47 +477,78 @@ export function getModelPriceQuote(
   const exactQuote = (candidate: string): ModelPriceQuote | undefined =>
     (agent ? providerPricing[modelPricingKey(candidate, agent)] : undefined) ??
     providerPricing[candidate];
-  const exact = exactQuote(normalizedModel);
-  if (exact) return exact;
-  if (normalizedProvider === 'openai' && normalizedModel.startsWith(CHATGPT_MODEL_PREFIX)) {
-    const bareModel = normalizedModel.slice(CHATGPT_MODEL_PREFIX.length);
-    return exactQuote(bareModel);
-  }
-  if (normalizedProvider === 'anthropic') {
-    // Claude Code may report a dated wire id although the registry route uses the stable id.
-    const undatedModel = normalizedModel.replace(/-\d{8}$/, '');
-    if (undatedModel !== normalizedModel) {
-      const undated = exactQuote(undatedModel);
-      if (undated) return undated;
-    }
-    // Historical Claude sessions can report a bare family alias. The pricing catalog preserves
-    // server registry order, so the first matching route is the server-curated current family.
-    if (normalizedModel === 'opus' || normalizedModel === 'sonnet' || normalizedModel === 'haiku') {
-      const familyPrefix = `claude-${normalizedModel}-`;
-      for (const key of Object.keys(providerPricing)) {
-        const routeModel = key.split('\u0000', 1)[0];
-        if (!routeModel.startsWith(familyPrefix)) continue;
-        // Select the server-curated canonical family route first, then resolve that route through
-        // exactQuote so an agent-specific user override wins over its generic reference quote.
-        const familyQuote = exactQuote(routeModel);
-        if (familyQuote) return familyQuote;
-      }
-    }
+  const candidates = modelPriceQuoteCandidates(normalizedProvider, normalizedModel, Object.keys(providerPricing));
+  for (const candidate of candidates) {
+    const quote = exactQuote(candidate);
+    if (quote) return quote;
   }
   return undefined;
 }
 
-/**
- * 从报价目录推断当前账号的 Gateway 结算币种。
- *
- * 结算币种由服务端按账号所属租户下发,不保证等于客户端发行区域。目录为空或出现
- * 混合币种时返回 null,由调用方回落到当前活动账本币种。
- */
 export function gatewayLedgerCurrency(
   pricing: ModelPricingCatalog | null | undefined,
 ): MoneyCurrency | null {
   const currencies = new Set(Object.values(pricing?.xd ?? {}).map((quote) => quote.currency));
   return currencies.size === 1 ? (currencies.values().next().value ?? null) : null;
+}
+
+function normalizeCatalogReferenceModelId(modelId: string): string {
+  return modelId.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
+}
+
+export function catalogReferenceModelKey(modelId: string, registry: ModelRegistry | null | undefined): string {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  return findBaseModel(registry ?? undefined, normalized)?.id ?? normalized;
+}
+
+export function resolveCatalogModelReferencePrice(
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: { at: Date; aggregateInputTokens: number },
+): ModelReferencePrice | undefined {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  if (!normalized || normalized === 'unknown') return undefined;
+  const { at, aggregateInputTokens } = options;
+  if (!Number.isFinite(at.getTime())) return undefined;
+  const price = (
+    resolveBaseModelReferencePrice(registry, normalized, { at, priceGroup: 'global' }) ??
+    resolveBaseModelReferencePrice(registry, normalized, { at, currency: 'USD' }) ??
+    resolveBaseModelReferencePrice(registry, normalized, { at })
+  )?.price;
+  return price && (price.maxInputTokens === undefined || aggregateInputTokens < price.maxInputTokens)
+    ? price
+    : undefined;
+}
+
+export function computeReferencePriceTokensMoney(
+  raw: unknown,
+  tokens: readonly [number, number, number, number],
+): RegionalMoney | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const price = raw as Record<string, unknown>;
+  if (price.currency !== 'USD' && price.currency !== 'CNY') return undefined;
+  const rates = [
+    price.inputPerMtok,
+    price.outputPerMtok,
+    price.cacheReadPerMtok,
+    price.cacheWritePerMtok,
+  ];
+  let amount = 0;
+  for (const [index, count] of tokens.entries()) {
+    if (!isNonNegativeFinite(count)) return undefined;
+    if (count === 0) continue;
+    const rate = rates[index];
+    if (!isNonNegativeFinite(rate)) return undefined;
+    amount += (count / 1_000_000) * rate;
+  }
+  if (!Number.isFinite(amount)) return undefined;
+  return {
+    amount,
+    currency: price.currency,
+    approximate: true,
+    kind: 'value-estimate',
+    estimateReasons: ['reference-price'],
+  };
 }
 
 export function subscriptionDirectPriceQuote(

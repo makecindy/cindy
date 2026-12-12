@@ -1,16 +1,4 @@
 import type { ViewInstance } from 'react-native';
-/**
- * HomeChromeDrawer —— 首页左上角系统菜单。
- *
- * 从左边滑出,不是下拉卡:承载搜索、设备管理、设置和账号入口。
- * 抽屉必须盖住整个窗口,所以不能是树内 overlay,两端都放进独立窗口:
- * - iOS 系统导航栏在 RN 内容之上,走 react-native-screens FullWindowOverlay
- *   (独立 UIWindow),不用 RN Modal,避免和首页其它 Modal 抢 present/dismiss。
- * - Android 宽屏常驻布局(折叠屏展开等)把首页列表挂在路由树之上的根层
- *   (ResidentHomeList),连接提示也在根层,树内 zIndex 越不过这些兄弟层;
- *   走透明 RN Modal(独立 Dialog 窗口),返回键由 onRequestClose 接管。
- * 新窗口里要自带 GestureHandlerRootView,左滑关闭才有效。动画遵循 reduce-motion。
- */
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -34,6 +22,7 @@ import Animated, {
   runOnUI,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { FullWindowOverlay } from "react-native-screens";
@@ -54,6 +43,7 @@ import {
   iconSize,
   iconStroke,
   lineHeight,
+  mobileDrawerSpring,
   motionDuration,
   motionEasing,
   radius,
@@ -62,6 +52,13 @@ import {
 } from "@/theme/tokens";
 
 import { PluginMenuUnreadDot } from '@/plugins/PluginMenuUnreadDot';
+import type { TestFlightUpdateTarget } from '@/update/testFlightUpdate';
+import {
+  shouldShowTestFlightDrawerCard,
+  useTestFlightUpdateState,
+} from '@/update/testFlightUpdateStore';
+import { TestFlightSettingsUpdateDot } from '@/update/TestFlightUpdateIndicators';
+import { TestFlightUpdateDrawerCard } from '@/update/TestFlightUpdateDrawerCard';
 import { confirmLogout } from './confirmLogout';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
@@ -81,6 +78,7 @@ export function HomeChromeDrawer({
   onOpenDevices,
   onOpenPlugins,
   onOpenSettings,
+  onOpenTestFlightUpdate,
   onLogout,
   hasRunningTasks = false,
   loggingOut = false,
@@ -88,7 +86,6 @@ export function HomeChromeDrawer({
   user,
 }: {
   accountAvatar?: React.ReactNode;
-  /** 去设置时为 true:抽屉留在原地被设置页盖住,自己不播关闭动画。 */
   closeInstant?: boolean;
   footer?: React.ReactNode;
   onClose(): void;
@@ -99,9 +96,8 @@ export function HomeChromeDrawer({
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
-  /** 确认后才调用:抽屉内部先弹 confirmLogout,调用方不要再重复确认。 */
+  onOpenTestFlightUpdate?(target: TestFlightUpdateTarget): void;
   onLogout(): void;
-  /** 退出确认文案用:有运行中任务时额外说明任务会继续在电脑上运行。 */
   hasRunningTasks?: boolean;
   loggingOut?: boolean;
   open: boolean;
@@ -133,6 +129,7 @@ export function HomeChromeDrawer({
   const progress = useSharedValue(0);
   const dragStartProgress = useSharedValue(0);
   const dragging = useSharedValue(false);
+  const gestureClosing = useSharedValue(false);
   const targetOpen = useSharedValue(open);
 
   const finishClose = useCallback(() => {
@@ -166,38 +163,35 @@ export function HomeChromeDrawer({
       return;
     }
     if (!mounted) return;
-    // Wait for FullWindowOverlay to lay out before starting the first frame.
     if (open && !panelReady) return;
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
+      if (!opening && gestureClosing.value && !instant && animate) {
+        return;
+      }
+      gestureClosing.value = false;
       cancelAnimation(progress);
       if (!animate || (!opening && instant)) {
         progress.value = opening ? 1 : 0;
         if (!opening) runOnJS(finishClose)();
         return;
       }
-      progress.value = withTiming(
-        opening ? 1 : 0,
-        {
-          duration: opening ? motionDuration.enter : motionDuration.exit,
-          easing: opening
-            ? Easing.bezier(...motionEasing.out)
-            : Easing.bezier(...motionEasing.in),
-        },
-        (finished) => {
-          if (finished && !opening) runOnJS(finishClose)();
-        },
-      );
+      progress.value = opening
+        ? withSpring(1, mobileDrawerSpring)
+        : withTiming(
+          0,
+          {
+            duration: motionDuration.exit,
+            easing: Easing.bezier(...motionEasing.in),
+          },
+          (finished) => {
+            if (finished && !opening) runOnJS(finishClose)();
+          },
+        );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
 
-  // Android 返回键落在抽屉的 Dialog 窗口上:
-  // - 打开态:转成关闭。
-  // - 退场动画期间(open 已 false、Dialog 还没卸载)这颗键属于底层页面:不能调
-  //   onClose——调用方记下的待执行动作会被它清掉;RN Modal 会吞掉原生 back,
-  //   这里把 hardwareBackPress 补发回 app 的返回键监听链,等价于抽屉已卸载时
-  //   的按下(无人消费时走系统默认返回)。
   const requestClose = useCallback(() => {
     if (openRef.current) {
       onClose();
@@ -216,6 +210,7 @@ export function HomeChromeDrawer({
         .failOffsetY([-16, 16])
         .onStart(() => {
           "worklet";
+          gestureClosing.value = false;
           cancelAnimation(progress);
           dragging.value = true;
           dragStartProgress.value = progress.value;
@@ -231,27 +226,36 @@ export function HomeChromeDrawer({
           const shouldClose =
             progress.value < 1 - DRAWER_CLOSE_DISTANCE_RATIO ||
             event.velocityX < DRAWER_CLOSE_VELOCITY;
+          const releaseVelocity = event.velocityX / panelWidth;
           if (shouldClose) {
+            if (reduceMotion === false) {
+              gestureClosing.value = true;
+              progress.value = withSpring(
+                0,
+                { ...mobileDrawerSpring, velocity: releaseVelocity },
+                (finished) => {
+                  gestureClosing.value = false;
+                  if (finished) runOnJS(finishClose)();
+                },
+              );
+            }
             runOnJS(closeFromGesture)();
           } else {
-            progress.value = reduceMotion === false ? withTiming(1, {
-              duration: motionDuration.fast,
-              easing: Easing.bezier(...motionEasing.move),
-            }) : 1;
+            progress.value = reduceMotion === false
+              ? withSpring(1, { ...mobileDrawerSpring, velocity: releaseVelocity })
+              : 1;
           }
         })
         .onFinalize((_event, success) => {
           "worklet";
           const wasDragging = dragging.value;
           dragging.value = false;
-          if (success || !wasDragging || !targetOpen.value) return;
-          // Interrupted gestures must not strand the panel halfway open.
-          progress.value = reduceMotion === false ? withTiming(1, {
-            duration: motionDuration.fast,
-            easing: Easing.bezier(...motionEasing.move),
-          }) : 1;
+          if (success || !wasDragging || !targetOpen.value || gestureClosing.value) return;
+          progress.value = reduceMotion === false
+            ? withSpring(1, mobileDrawerSpring)
+            : 1;
         }),
-    [closeFromGesture, dragging, dragStartProgress, open, panelWidth, progress, reduceMotion, targetOpen],
+    [closeFromGesture, dragging, dragStartProgress, finishClose, gestureClosing, open, panelWidth, progress, reduceMotion, targetOpen],
   );
 
   const scrimStyle = useAnimatedStyle(() => ({
@@ -268,6 +272,13 @@ export function HomeChromeDrawer({
   const openSettingsImmediately = useCallback(() => {
     onOpenSettings();
   }, [onOpenSettings]);
+  const handleOpenTestFlightUpdate = useCallback(
+    (target: TestFlightUpdateTarget) => {
+      onOpenTestFlightUpdate?.(target);
+    },
+    [onOpenTestFlightUpdate],
+  );
+  const showTestFlightCard = shouldShowTestFlightDrawerCard(useTestFlightUpdateState());
 
   const accountName = user?.name.trim() || user?.email?.trim() || t('settings.header.notSignedIn');
   const isOrg = user?.membershipKind === 'org';
@@ -285,7 +296,6 @@ export function HomeChromeDrawer({
       accessibilityViewIsModal={open}
       accessibilityElementsHidden={!open}
       importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
-      // Keep the exit animation mounted without accepting a second menu/backdrop action.
       pointerEvents={open ? 'auto' : 'none'}
       style={styles.overlay}
       testID="home.chromeDrawer"
@@ -401,6 +411,7 @@ export function HomeChromeDrawer({
               <Text numberOfLines={1} style={styles.menuLabel}>
                 {t("devices.list.menu.settings")}
               </Text>
+              <TestFlightSettingsUpdateDot />
             </Pressable>
 
             <Pressable
@@ -430,7 +441,6 @@ export function HomeChromeDrawer({
               ]}
               testID="home.chromeDrawer.logout"
             >
-              {/* 退出中只显示转圈(标签保留给读屏),不换成「正在退出」文字。 */}
               {loggingOut ? (
                 <ActivityIndicator color={colors.destructive} size="small" />
               ) : (
@@ -442,7 +452,12 @@ export function HomeChromeDrawer({
                 </>
               )}
             </Pressable>
-            {footer ? <View style={{ marginTop: 'auto', padding: spacing.lg }}>{footer}</View> : null}
+            {showTestFlightCard || footer ? (
+              <View style={styles.footerStack}>
+                <TestFlightUpdateDrawerCard onOpen={handleOpenTestFlightUpdate} />
+                {footer}
+              </View>
+            ) : null}
             </ScrollView>
           </View>
         </Animated.View>
@@ -498,7 +513,6 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceElevated,
       borderTopRightRadius: radius.container,
       borderBottomRightRadius: radius.container,
-      // Owner-approved floating-layer exception, confined to this navigation drawer.
       boxShadow: [{ offsetX: spacing.xs, offsetY: 0, blurRadius: spacing.xl, color: colors.homeDrawerShadow }],
       bottom: 0,
       left: 0,
@@ -582,6 +596,11 @@ const makeStyles = (colors: ThemeColors) =>
     },
     dangerMenuLabel: {
       color: colors.destructive,
+    },
+    footerStack: {
+      gap: spacing.sm,
+      marginTop: 'auto',
+      padding: spacing.lg,
     },
     pressed: mobileInteractionStyles.pressed,
   });

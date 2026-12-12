@@ -157,7 +157,6 @@ export function XboxGamepadEntry({
 }) {
   const { t } = useTranslation();
   const ns = gamepadCopyNs(family);
-  // 单独出现时自成一张卡片；配件列表里由外层卡片包住
   const row = (
     <SettingsRow
       onClick={onOpen}

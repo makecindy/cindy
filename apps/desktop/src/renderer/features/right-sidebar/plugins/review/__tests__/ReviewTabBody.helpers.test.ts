@@ -345,9 +345,6 @@ describe('ReviewTabBody compact source dropdown', () => {
 });
 
 describe('ReviewTabBody turn source dropdown', () => {
-  // 轮次 descriptor 与 Git 审查共用同一个来源下拉:轮次态下选中项是
-  // 轮次伪选项,git 来源仍全部可选——这是"从轮次视图切回 git 审查不需要
-  // 关掉重开 tab"的回归钉。
   it('shows the turn pseudo-source as the selected trigger label', () => {
     render(
       createElement(SourceDropdown, {

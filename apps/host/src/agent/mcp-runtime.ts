@@ -6,28 +6,34 @@ import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY, readDisabledBuiltinPluginIds } f
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 
-/** Real HTTP MCP transport and thread identity for native CLI processes. */
 export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemoteMcpBridgeToken(): string | null }) {
   const http = createCodexHttpBridgeRuntime(ports);
   const codex = createCodexEnvironment({ ...http, ...ports });
   const pi = createPiEnvironment(http);
   const logger = createMakerLogger('maker/mcp');
-  // Required: every member is set, and the engine bags in runtime.ts count them as written.
   const codexDeps: Required<Pick<AgentDeps, 'prepareCodexExtraSpawnConfig' | 'registerCodexMcpThreadContext' |
+    'resolveDisabledBuiltinPluginIds' |
     'unregisterCodexMcpThreadContext' | 'closeCodexMcpSessionInstance' | 'prepareCodexMcpToolCancellation' | 'withCodexMcpDiscoveryContext'>> = {
     prepareCodexExtraSpawnConfig: providers => codex.getCodexExtraSpawnConfig({ mcpProviders: providers, logger }),
-    registerCodexMcpThreadContext: ({ threadId, ...context }) => {
+    resolveDisabledBuiltinPluginIds: workingDir => createPluginRegistry().getDisabledRuntimePluginIds(workingDir),
+    registerCodexMcpThreadContext: ({ threadId, refreshDisabledPolicy, ...context }) => {
       const disabled = readDisabledBuiltinPluginIds(context.vendorOptions)
         ?? createPluginRegistry().getDisabledRuntimePluginIds(context.workingDir);
-      codex.registerCodexMcpThreadContext(threadId, { ...context, agentKind: 'codex',
-        vendorOptions: { ...context.vendorOptions, [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabled } });
+      codex.registerCodexMcpThreadContext(
+        threadId,
+        {
+          ...context,
+          agentKind: 'codex',
+          vendorOptions: { ...context.vendorOptions, [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabled },
+        },
+        refreshDisabledPolicy ? { refreshDisabledPolicy: true } : undefined,
+      );
     },
     unregisterCodexMcpThreadContext: codex.unregisterCodexMcpThreadContext,
     closeCodexMcpSessionInstance: codex.closeCodexMcpSessionInstance,
     prepareCodexMcpToolCancellation: codex.prepareCodexMcpToolCancellation,
     withCodexMcpDiscoveryContext: (context, run) => codex.withCodexMcpDiscoveryContext({ ...context, agentKind: 'codex' }, run),
   };
-  // PiAgent calls (providers, ctx); the shared environment also takes the logger.
   const piDeps: Required<Pick<AgentDeps, 'preparePiExtraSpawnConfig'>> = {
     preparePiExtraSpawnConfig: (providers, ctx) => pi.getPiExtraSpawnConfig(providers, logger, ctx),
   };
@@ -35,9 +41,8 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
     codexDeps,
     piDeps,
     prepareCodexMcp: codex.getCodexExtraSpawnConfig,
-    /** Server names of the applied Codex MCP bridge (desktop capability routing reads the same). */
+    shutdownCodexEnvironment: codex.shutdownCodexEnvironment,
     getActiveCodexBridgeServerNames: codex.getActiveCodexBridgeServerNames,
-    /** Auth boundaries drop the Pi bridge built with the previous credentials (desktop: maker-host/index.ts). */
     invalidatePiEnvironment: pi.invalidatePiEnvironment,
     async close() {
       const settled = await Promise.allSettled([codex.shutdownCodexEnvironment(), pi.shutdownPiEnvironment()]);

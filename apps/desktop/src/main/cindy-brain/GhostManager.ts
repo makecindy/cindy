@@ -1,4 +1,7 @@
-import { getPluginToolUi, pluginHasToolUi } from '@cindy/plugin-protocol';
+import type { MarketRouteChange } from '../plugin-market/ledger.js';
+import { navIconMotion } from './navIconStatic.js';
+import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
+import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { FeatureRetirementStore } from './featureRetirementStore.js';
@@ -24,7 +27,9 @@ import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
+  installedGhostPhysicalRelId,
   installedGhostStoragePart,
+  isPluginInstanceKey,
   isValidPluginInstallRelId,
   isValidPluginStoragePart,
   LOCAL_PLUGIN_NAMESPACE,
@@ -64,6 +69,7 @@ import {
   type GhostManifest,
   type GhostManifestLocaleResource,
   type GhostTrustInfo,
+  type GhostControlPointId,
   type InstalledGhost,
   declaredAutoApproveTools,
   declaredGhostControlPoints,
@@ -81,14 +87,18 @@ import {
   resolveGhostContentPathSync,
   type GhostDirEntryKind,
 } from './ghostContentTree.js';
-import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { readBoundedFileNoFollowSync, readBoundedFileNoFollowSyncWithStat } from '../utils/readBoundedFile.js';
+import { buildCompactIconDataUrl, compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
 import {
+  adoptContentInstall,
   createPluginInstanceRegistryStore,
   findBlockingInstance,
   findInstanceByContentRelId,
   findReusableInstance,
+  parsePluginInstanceRegistryDocument,
   pluginInstanceRegistryPath,
+  reconcileInstanceReceipt,
   type InstanceConfirmationEvidence,
   type PluginInstanceCensus,
   type PluginInstanceReceiptFact,
@@ -117,10 +127,15 @@ import {
   collectRootInstallCensusCandidates,
   PluginInstanceRegistryService,
 } from './pluginInstanceRegistryService.js';
+import { LedgerBusy } from '../plugin-market/ledgerWriteLock.js';
+import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import {
   assertManagedPluginParentSync,
+  type ApprovedPluginSkillSnapshot,
   approvedCindyModelActionsField,
   approvedHarnessesField,
+  approvedByokModelRelayField,
+  runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
@@ -128,13 +143,14 @@ import {
   GhostInstallReceiptStore,
   hashApprovedSkillContent,
   isValidGhostSourceStateArchiveId,
+  matchesUninstallApproval,
   readLegacyInstallTrust,
   type GhostInstallReceipt,
   type GhostInstallReceiptReadResult,
   type GhostPendingMutation,
 } from './ghostInstallReceipt.js';
-import { parseInstalledGhostManifest } from '../installedGhostManifest.js';
-import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
+import { parseInstalledGhostManifest, readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
+import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 import { pluginDeclaresCapability, type PluginTaskCapability } from './taskCapability.js';
 import {
   decodeGhostManualMarkdown,
@@ -142,32 +158,26 @@ import {
 } from './ghostManualValidation.js';
 import { installedFileModeFromZip, isZipSymbolicLinkMode } from './ghostZipPermissions.js';
 
-/** receipt 里批准过、manifest 仍声明为 `approval: "auto"` 的工具。 */
 function approvedAutoToolsProjection(receipt: Pick<GhostInstallReceipt, 'approvedAutoTools' | 'manifest'>) {
   const approved = new Set(receipt.approvedAutoTools ?? []);
   const tools = declaredAutoApproveTools(receipt.manifest).filter((tool) => approved.has(tool));
   return tools.length > 0 ? { approvedAutoTools: tools } : {};
 }
 
-/** receipt 里批准过、manifest 仍声明、当前 Host 也认识的控制节点。 */
 function approvedControlPointsProjection(receipt: Pick<GhostInstallReceipt, 'approvedControlPoints' | 'manifest'>) {
   const approved = new Set(receipt.approvedControlPoints ?? []);
   const points = declaredGhostControlPoints(receipt.manifest).filter((point) => !isGhostRuntimeControlPoint(point) && approved.has(point));
   return points.length > 0 ? { approvedControlPoints: points } : {};
 }
 
-/** 普通沙箱插件维持小包上限；随包 Node/CLI 允许更大的预打包产物。 */
 export const MAX_BASIC_CINDY_FILE_BYTES = 8 * 1024 * 1024;
 export const MAX_NODE_CINDY_FILE_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
-/** 身份卡本身只应是小 JSON；先限流读取，避免在识别包类型前被单文件撑爆内存。 */
 const MAX_GHOST_MANIFEST_BYTES = GHOST_MANIFEST_MAX_BYTES;
 
 async function readRegularFileStableWithLimit(
   filePath: string,
   maxBytes: number,
 ): Promise<Buffer> {
-  // 顶层 .cindy 路径允许是用户选择的 symlink；确认前后由整包 sha256 对账，
-  // 单次读取则始终绑定同一个已打开句柄，避免 stat/read 的二次解析窗口。
   const handle = await fs.promises.open(
     filePath,
     fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
@@ -200,14 +210,11 @@ async function readRegularFileStableWithLimit(
     await handle.close().catch(() => undefined);
   }
 }
-/** 解压后总大小/条目数上限；Node 包允许携带已打包 CLI，但仍有硬闸。 */
 export const MAX_BASIC_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 export const MAX_NODE_UNCOMPRESSED_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES;
 export const MAX_BASIC_ZIP_ENTRIES = 256;
 export const MAX_NODE_ZIP_ENTRIES = PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES;
-/** 停用标记文件名(安装目录内;存在即停用)。 */
 const DISABLED_MARKER_FILE = '.disabled';
-/** 安装时由主机写入的信任快照与权限 receipt；作者包不能提供。 */
 export const TRUST_METADATA_FILE = '.cindy-trust.json';
 
 function isZipSymbolicLink(entry: JSZip.JSZipObject): boolean {
@@ -220,7 +227,6 @@ function relIdFromUpdatingBackupName(name: string): string | null {
   return pluginInstanceInstallRelId(match[1]);
 }
 
-/** 只有宿主安装/播种路径可以写入的 Cindy 官方身份。 */
 export const CINDY_OFFICIAL_GHOST_TRUST: GhostTrustInfo = Object.freeze({
   level: 'cindy-official',
   publisherSigned: true,
@@ -231,13 +237,6 @@ export const CINDY_OFFICIAL_GHOST_TRUST: GhostTrustInfo = Object.freeze({
 
 export type GhostHostTrustOverride = 'cindy-official';
 
-/**
- * 判断一个已投影的 trust 是否确实来自完整官方 receipt。
- *
- * 这是 gh-cli 凭证路径的共同安全谓词：不能只看 level，否则残缺或被篡改
- * 的 `.cindy-trust.json` 可能被误当成官方插件。其它 trust level 仍保留其
- * 原有兼容字段语义；只有官方 level 要求这组不可缺省的完整字段。
- */
 export function isCindyOfficialTrustInfo(
   trust: GhostTrustInfo | null | undefined,
 ): boolean {
@@ -250,7 +249,6 @@ export function isCindyOfficialTrustInfo(
   );
 }
 
-/** Shared gh-cli eligibility for plugin networking and host connection recovery. */
 export function canUseGithubHostCredentials(
   ghost: Pick<InstalledGhost, 'manifest' | 'namespaceState' | 'approval'>,
 ): boolean {
@@ -260,7 +258,6 @@ export function canUseGithubHostCredentials(
     ghost.manifest.network?.secrets?.some(secret => secret.source === 'gh-cli') === true;
 }
 
-/** Shared glab-cli eligibility for plugin connection networking and /connections listing. */
 export function canUseGitlabHostCredentials(
   ghost: Pick<InstalledGhost, 'manifest' | 'namespaceState' | 'approval'>,
 ): boolean {
@@ -270,7 +267,6 @@ export function canUseGitlabHostCredentials(
     ghost.manifest.network?.connections?.some(conn => conn.source === 'glab-cli') === true;
 }
 
-/** 完整校验官方 Host receipt；只看 level 会把损坏 receipt 误当成已回填。 */
 export function hasCindyOfficialTrustMetadata(dir: string): boolean {
   try {
     const bytes = readBoundedFileNoFollowSync(path.join(dir, TRUST_METADATA_FILE), 64 * 1024);
@@ -282,22 +278,33 @@ export function hasCindyOfficialTrustMetadata(dir: string): boolean {
   }
 }
 
-/** 注入式日志接口 —— manager 不直接依赖 main/logger,单测零 electron。 */
 export interface GhostManagerLogger {
   info(message: string, meta?: Record<string, unknown>): void;
   warn(message: string, meta?: Record<string, unknown>): void;
-  /** 可选:仅用于"本该收敛却失败"的状态(如撤销批准失败后转进程内隔离)。 */
   error?(message: string, meta?: Record<string, unknown>): void;
+}
+
+function declaredReceiptManifest(receipt: GhostInstallReceipt): GhostManifest {
+  return receipt.declaredDownloadHosts
+    ? { ...receipt.manifest, network: { ...receipt.manifest.network, hosts: receipt.declaredDownloadHosts } }
+    : receipt.manifest;
 }
 
 export interface ApprovedGhostInstallEvidence {
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
-  /** Immutable package hash when the approval came from a modern install/update. */
   packageSha256: string | null;
-  /** Unlocalized manifest frozen in the Host approval receipt. */
   approvedManifest: GhostManifest;
-  /** True only when the completed one-time migration explicitly recorded this id. */
+  declaredDownloadHosts?: readonly string[];
   legacyMigrated: boolean;
+}
+
+export interface InstalledGhostAppAuth {
+  dir: string;
+  manifest: GhostManifest;
+  enabled: boolean;
+  approval: { state: 'approved'; revision: string };
+  packageSha256: string | null;
+  uiCapabilityApproved?: true;
 }
 
 interface ParsedGhostPackage {
@@ -316,142 +323,85 @@ interface ParsedGhostPackage {
   prefix: string;
 }
 
-/** Keep canonical metadata intact; only the runtime/consent projection loses invalid UI. */
 function withoutToolUi(manifest: GhostManifest): GhostManifest {
   return { ...manifest, mcpApps: { ...(manifest.mcpApps as Record<string, unknown>), ui: undefined } };
 }
 
 function cloneParsedGhostPackage(parsed: ParsedGhostPackage): ParsedGhostPackage {
   const { allEntries, ...metadata } = parsed;
-  // ZIP objects stay private to the manager. Callers must never mutate the
-  // validated metadata retained for another inspect/install of these bytes.
   return { ...structuredClone(metadata), allEntries };
 }
 
+export interface InstalledGhostTargetFacts {
+  dir: string;
+  instanceKey: string;
+  enabled: boolean;
+  manifest: GhostManifest;
+  approval: { state: 'approved'; revision: string };
+  approvedControlPoints?: GhostControlPointId[];
+  namespaceState: PluginInstanceRecord['namespaceState'];
+  namespace?: string | null;
+}
+
 export interface GhostManagerOptions {
-  /** Read-only source projections. Does not affect running, installation, or publishing ACL. */
   sourcesForInstance?: (record: PluginInstanceRecord, receipt: PluginInstanceReceiptFact | null | undefined) =>
-    Pick<InstalledGhost, 'publishingSource' | 'installationSource'>;
-  /** One listing's source facts, discarded after the scan; never runtime authorization. */
+    Pick<InstalledGhost, 'publishingSource' | 'installationSource' | 'defaultSidebarPlacement' | 'organizationAdopted'>;
   prepareListingSources?: () => {
     project: NonNullable<GhostManagerOptions['sourcesForInstance']>;
     isCurrent: () => boolean;
   };
-  /** 意识仓库根目录(生产:userData/cindy-brain;测试:os.tmpdir 下临时目录)。 */
   getRootDir: () => string;
-  /** Host 批准状态根；必须位于插件安装根之外。 */
+  getRootDirForRead?: () => string | null;
   getStateDir?: () => string;
-  /**
-   * 当前 owner 的稳定代际键。生产接线使用 activeOwnerScopeKey，使同一账号被重新
-   * commit 时也能使排队中的旧 mutation 失效；测试可只依赖动态 content/state root。
-   */
   getOwnerContextKey?: () => string;
-  /** 受管根重检窗口用的时钟；测试注入固定时间，避免断言依赖真实耗时。 */
   now?: () => number;
-  /** 装/卸成功后通知(index.ts 用它广播 ghosts:changed 到所有窗口)。 */
   onChanged?: (ghosts: InstalledGhost[]) => void;
-  /** 当前宿主语言；插件未提供时由 shared 契约固定回退英文。 */
   getLocale?: () => string;
-  /**
-   * `approveTrustedBundledInstall` 的 builtin-only 边界:id 是否对应一颗随包种子。
-   * 该入口不经用户安装动作就固化验证记录，因此 id 与 source 都必须由
-   * 生产接线明确放行。
-   */
   isTrustedBundledId?: (id: string) => boolean;
-  /** Historical seed ownership only restricts namespace inference; it never grants approval. */
+  prepareTrustedBundledIds?: () => (id: string) => boolean;
   wasBuiltinSeeded?: (id: string) => boolean;
-  /**
-   * tokenBroker 装入闸。缺省拒绝（测试夹具须显式注入）。生产接线问
-   * first-party 判据：名称前缀不构成资格。
-   */
   isTokenBrokerAuthorized?: (manifest: GhostManifest) => boolean;
-  /** Classify a pending pre-namespace install using market/org facts. */
   classifyPendingNamespace?: (
     ghostId: string,
     marketSyncCompleted?: boolean,
   ) => NamespaceClassification;
-  /**
-   * Facts that may move an unconfirmed instance back to confirmed.
-   * Undefined or null means the facts are not ready. This is not a census.
-   */
   readUnconfirmedConfirmationEvidence?: (
     record: PluginInstanceRecord,
   ) => InstanceConfirmationEvidence | null | undefined;
   captureLegacyFirstPartyEligibility?: (ghostId: string, approvedPackageSha256: string) => boolean;
-  /** True when runtime/OAuth/install work should delay a first-time namespace stamp. */
   isNamespaceMigrationBusy?: (ghostId: string) => boolean;
-  /**
-   * Market plugin id for this exact instance. A same-name install in another
-   * namespace must not be returned.
-   */
   marketIdentityForInstance?: (instance: {
     ghostId: string;
     contentRelId: string;
     namespace: string | null;
     packageSha256: string | null;
   }) => { pluginId: string } | null;
-  /** Capture ledger facts only for one uninterrupted synchronous registry scan. */
   marketIdentityForScan?: () => NonNullable<GhostManagerOptions['marketIdentityForInstance']>;
-  /**
-   * Market evidence that a bare-id library left by an organization install
-   * removed before the registry existed belongs to this organization plugin.
-   */
   canReclaimLegacyBareInstance?: (input: { ghostId: string; namespace: string; pluginId: string }) => boolean;
   canResumePendingResidentOffline?: (ghostId: string) => boolean;
   onResumePendingResidentOffline?: (ghost: InstalledGhost) => void;
   preparePendingResidentForMigration?: (ghostId: string) => Promise<boolean>;
   onPendingResidentMigrationDeferred?: (ghostId: string) => void;
   onPendingResidentMigrationSettled?: (ghostId: string, committed: boolean) => void;
-  /** Best-effort side effect after the receipt and registry census commit. */
   onNamespaceCommitted?: (ghostId: string, namespace: string | null) => void;
   beforeNamespaceCommit?: (ghostId: string, namespace: string | null) => void;
   onArchiveSourceState?: (fromPart: string, archivePart: string) => Promise<void>;
-  /**
-   * Idempotent post-commit cleanup for a committed source-change archive (e.g.
-   * clearing stale task-page activity relocated to `archivePart`). Runs before
-   * clearing the durable pending-mutation journal and is retried on startup
-   * recovery only for confirmed committed archives (never on rollback).
-   */
   onCommittedSourceArchive?: (archivePart: string) => Promise<void>;
-  /** Clean owner state while the journal isolates the source. Return false to defer
-   * non-credential state cleanup without retaining the package. */
   onUninstallSourceState?: (fromPart: string, context: GhostUninstallStateContext) => Promise<boolean | void>;
-  /** sourceDir 是否就是该 id 的随包只读种子目录，而非任意本机可变目录。 */
   isTrustedBundledSource?: (id: string, sourceDir: string) => boolean;
-  /** Persist the user's builtin-uninstall intent before approval/content removal. */
   recordBuiltinTombstone?: (id: string) => void;
-  /** Complete a user-initiated builtin restore before the install journal commits. */
   clearBuiltinTombstone?: (id: string) => void;
-  /** Cindy 维护的发布者/审核公钥表；缺省为空，签名仍验完整性但不抬身份等级。 */
   trustRegistry?: GhostTrustRegistry;
   log?: GhostManagerLogger;
-  /** Test-only stable snapshot mutation seam; production defaults to the worker. */
   mutateSnapshot?: ConstructorParameters<typeof GhostInstallReceiptStore>[1];
-  /**
-   * 安装/更新事务里目录整体 rename 的瞬时错误重试策略(#5026)。Windows 上刚解包的目录
-   * 在短窗口内会被杀软扫描或目录监视持有句柄,staging→final 的 rename 吃 EPERM/EBUSY/
-   * EACCES;缺省仅 win32 启用有界退避重试(其它平台的 EPERM 通常是永久性权限问题)。
-   * 只重试 rename 本身,不改事务顺序、安装布局、receipt 与 journal 格式。测试可覆盖。
-   */
   renameRetry?: { enabled?: boolean; delaysMs?: readonly number[] };
 }
 
-/** Windows 目录句柄竞争的典型瞬时错误码;其它错误码原样上抛,不重试。 */
 const TRANSIENT_RENAME_ERROR_CODES: ReadonlySet<string> = new Set(['EPERM', 'EBUSY', 'EACCES']);
-/**
- * 有界退避:累计约 9.75s。#5026 的对照实验是「等 5s 失败、等 10s 成功」,且失败与包体量
- * 强相关(100MB+ 稳定失败,安全软件扫描窗口随解包体量变长),预算需覆盖到 10s 量级。
- * 等待发生在安装 loading 态、互斥锁内,仍保持有界、只认瞬时码;测试可通过 `renameRetry` 覆盖。
- */
 export const DEFAULT_RENAME_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 3000, 3000];
-/**
- * 受管根的物理身份(realpath)缓存窗口。每次取用都要 lstat + realpath,而实例核对、路径
- * 拼接、批准 receipt 读取几乎每个动作都会走到这里;一次用户操作足够多次复用,1s 又足以
- * 让目录被搬走/重定向后自行恢复。
- */
 const MANAGED_ROOT_RECHECK_MS = 1000;
+const MAX_REGISTRY_READ_BYTES = 0x7fff_ffff;
 
-/** 重试耗尽后附在 io 拒绝原因上的用户提示,否则用户看到的仍是裸 `EPERM`。 */
 export const RENAME_RETRY_EXHAUSTED_HINT = '文件可能被安全软件或其它程序占用,请稍后重试';
 
 const STARTUP_UNINSTALL_CLEANUP_PENDING = {
@@ -459,7 +409,6 @@ const STARTUP_UNINSTALL_CLEANUP_PENDING = {
   reason: '上次卸载尚未完成。Cindy 会在下次启动时继续清理，清理完成后可重新安装',
 } as const;
 
-/** install / update 的失败分类 —— IPC 层据此映射错误码。 */
 export type InstallRejection =
   | { code: 'source-not-found'; reason: string }
   | { code: 'file-invalid'; reason: string }
@@ -474,18 +423,9 @@ export type InstallRejection =
   | {
       code: 'io';
       reason: string;
-      /**
-       * 更新失败后连旧版本目录都没能滚回原位(Windows 文件锁/AV 等):此时安装目录
-       * 可能是新字节或缺失,调用方**不得**按"旧版本还在"重启运行时。
-       */
       rollbackFailed?: boolean;
     };
 
-/**
- * Reversible side effect prepared after the new package directory is in place.
- * Durable writes happen before this object is returned; `commit` only publishes
- * best-effort notifications after the receipt has committed.
- */
 export interface GhostPackageCommitPreparation {
   commit(): void;
   rollback(): void;
@@ -502,25 +442,22 @@ export type UninstallResult = { ok: true } | { rejection: UninstallRejection };
 
 export interface GhostUninstallOptions {
   notify?: boolean;
-  /** Runs in the mutation lane just before creating the uninstall journal. */
   assertCurrent?: () => void;
-  /** Explicit uninstall discards private plugin data. Seed reconciliation retains it. */
+  confirmedPackage?: { approval: string; fingerprint?: string; assertCurrent(): void };
   cleanupPrivateState?: true;
-  /**
-   * User-initiated removal records a builtin tombstone by default. Host
-   * reconciliation may explicitly skip it when removing a currently ineligible
-   * seed; that is lifecycle cleanup, not a durable user uninstall decision.
-   */
   recordBuiltinTombstone?: boolean;
 }
 
 export interface GhostUninstallStateContext {
   readonly cleanupPrivateState: boolean;
-  /** Recheck the owner and uninstall target after a wait, before removing state. */
   assertCurrent(): void;
 }
 
 type GhostPendingUninstall = Extract<GhostPendingMutation, { kind: 'uninstall' }>;
+
+function uninstallTrashPath(installDir: string, trashId: string): string {
+  return path.join(path.dirname(installDir), '.cindy-uninstall-' + trashId);
+}
 
 export interface LegacyGhostApprovalProjection {
   manifest: GhostManifest;
@@ -641,16 +578,10 @@ function readLegacyIconDataUrlForApproval(
     if (bytes === null) return undefined;
     return buildIconDataUrl(manifest.icon, bytes) ?? undefined;
   } catch {
-    // Icon data is presentation-only. A broken optional icon must not make an
-    // otherwise valid legacy approval ineligible for zero-operation migration.
     return undefined;
   }
 }
 
-/**
- * Read the complete legacy approval fact once. Recovery freezes only its digest,
- * then both the pre-rename gate and receipt backfill re-read this same projection.
- */
 export async function readLegacyGhostApprovalProjection(
   dir: string,
   id: string,
@@ -675,9 +606,6 @@ export async function readLegacyGhostApprovalProjection(
   } catch (error) {
     throw new Error(`invalid manifest JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  // Installed legacy manifests may carry the pre-manual top-level metadata
-  // field. Keep the compatibility rule identical across discovery and the
-  // approval projection freeze; all other manifest validation stays strict.
   const validated = parseInstalledGhostManifest(raw);
   if (!validated.ok) throw new Error(`invalid manifest: ${validated.reason}`);
   if (validated.manifest.id !== id) throw new Error('manifest id != install dir name');
@@ -701,17 +629,15 @@ export async function readLegacyGhostApprovalProjection(
   return { projection, sha256: hashLegacyGhostApprovalProjection(projection) };
 }
 
-/**
- * `runExclusiveMutation` 回调内唯一可用的嵌套 mutation capability。
- * capability 在回调结束后立即失效，避免调用者绕过串行 lane 或复用旧 owner 上下文。
- */
 export interface GhostExclusiveMutation {
+  setEnabled: GhostManager['setEnabled'];
   writeDisabledMarker(id: string): void;
   publishTrustedBundledSeed(
     id: string,
     sourceDir: string,
     options: {
       disabled: boolean;
+      assertCurrent?: () => void;
       installedRelId?: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
@@ -719,18 +645,12 @@ export interface GhostExclusiveMutation {
   approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean>;
   removeInstallApproval(id: string): Promise<boolean>;
   uninstall(id: string, options?: GhostUninstallOptions): Promise<UninstallResult>;
 }
 
-/**
- * 区分“包本身坏了”和“包使用了更新版 Cindy 才认识的契约”。
- *
- * 这里只识别未来 schemaVersion。v3 未知顶层字段由 manifest 校验器保留但
- * 不解释；v2 未知 slot 则单独保留供兼容诊断，两者都不拒绝整份插件。
- */
 export function ghostManifestHostUnsupportedReason(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -744,25 +664,6 @@ export function ghostManifestHostUnsupportedReason(raw: unknown): string | null 
   return null;
 }
 
-/**
- * 插件仓库的 main 端管理者:一个插件一个内容目录(rootDir/<id>/)，Host
- * receipt 才是 manifest / trust / enabled / revision 的授权事实。
- *
- * 设计要点:
- * - **目录只证明在装**:list() 实扫内容目录，但可运行的安装验证状态来自
- *   安装根之外的 receipt；旧安装优先自动迁移，无法恢复时保持不可运行并引导重新安装；
- * - **装载先落 staging 再切正式**(对齐 skillhub/installService 的做法):
- *   解压全程发生在 `.cindy-installing-*` 临时目录,校验全过才 rename 到
- *   rootDir/<id>,任何一步失败都不会留下半截安装;
- * - **防 zip 三件套**:条目数 / 解压总量上限防 zip bomb,路径归一化 +
- *   越界检查防 zip-slip(压缩包里的 ../ 路径跳不出 staging);
- * - **卸载防御**:id 先过格式校验(shared/ghost 同一份规则),再确认
- *   目标是 rootDir 的直接子目录,杜绝借 id 删任意路径。
- */
-/**
- * The bare key is free when no record holds it. A user-confirmed reattach may
- * also replace an inactive record that never belonged to an organization.
- */
 function canTakeBareKey(
   registry: PluginInstanceRegistry,
   ghostId: string,
@@ -774,7 +675,10 @@ function canTakeBareKey(
   return allowInactiveRootHolder && holders.every((record) => !record.active && record.namespace === null);
 }
 
+type NavIconSources = Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl' | 'navIconPlaybackDurationMs'>;
+
 export class GhostManager {
+  private readonly navIcons = new Map<string, { stamp: string; icons: NavIconSources }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -783,9 +687,7 @@ export class GhostManager {
   private readonly retirements = new FeatureRetirementStore(() => this.receiptStore.rootDir());
   private ownerContextKey: string;
   private mutationTail: Promise<void> = Promise.resolve();
-  /** 已完成的互斥变更（安装、更新、卸载、启停、批准等）次数；变更结束、放行下一个之前前进。 */
   private completedMutations = 0;
-  /** One small archive, for the inspect → consent → install path only. */
   private parsedPackageCache: {
     manifestSource?: 'stored-release';
     packageSha256: string;
@@ -799,16 +701,8 @@ export class GhostManager {
     contentRoot: string;
     stateRoot: string;
   } | null = null;
-  /**
-   * 本进程内被判定"批准状态不可信"的插件 id。
-   *
-   * 用途只有一个:撤销陈旧批准**失败**时的兜底。撤销失败的成因(状态根不可写)与
-   * 写批准失败的成因是同一个,所以不能再指望往状态根写任何东西来表达"已失效" ——
-   * 内存标记是此时唯一还能用的机制。下次启动重新对账,成功即自愈;仍然失败就仍然
-   * 隔离,始终 fail closed。
-   */
+  private readonly contendedUninstalls = new Map<string, string>();
   private readonly untrustedApprovals = new Set<string>();
-  /** Owner namespaces whose mutation journal could not be authoritatively scanned. */
   private readonly recoveryBlockedApprovalNamespaces = new Set<string>();
   private readonly pendingRecoverySideEffects = new Set<Promise<void>>();
   private readonly pendingMutationRecoveries = new Set<string>();
@@ -841,27 +735,10 @@ export class GhostManager {
     },
   });
 
-  /**
-   * 进程内隔离集合的键:以**当前 owner 的状态根**为命名空间。集合是 manager 级
-   * 单例、owner 切换不重建 —— 裸用 id 会让 A 账号的隔离污染 B 账号的同 id 插件
-   * (B 无辜被投影成 invalid);而切换边界时清空集合又是反方向的 fail open
-   * (切回 A 时隔离丢失,盘上陈旧 receipt 复活)。按状态根命名空间两头都对:
-   * B 的键不命中,切回 A 键重新命中、隔离持续到自愈。
-   */
   private isolationKey(id: string): string {
     return `${this.receiptStore.rootDir()}\u0000${id}`;
   }
 
-  /**
-   * 事务目录 rename(staging→final / final→backup / backup→final)。瞬时错误按
-   * `options.renameRetry` 有界重试;重试耗尽或非瞬时错误照常抛出,由各调用点的
-   * 既有回滚/journal 逻辑处理。不做任何 rm/复制,失败时源目录保持原样。
-   *
-   * `beforeAttempt` 在**每次**尚未提交的 rename 尝试之前同步执行(含首次):新装发布的
-   * 取消/有效性检查必须覆盖退避等待窗口,否则「等待重试期间取消」仍会在下一次尝试
-   * 把包发布出去并写成功 receipt。它抛出即视为非瞬时错误、立即上抛,不再重试;一旦
-   * rename 成功就不再调用,已提交的发布不会被误报成取消失败。回滚路径不传此钩子。
-   */
   private async renameManagedDir(
     from: string,
     to: string,
@@ -886,7 +763,6 @@ export class GhostManager {
         const code = (error as NodeJS.ErrnoException).code;
         const transient = Boolean(code && TRANSIENT_RENAME_ERROR_CODES.has(code));
         if (transient && delays.length > 0 && attempt >= delays.length) {
-          // 重试耗尽:保留 errno code 供调用点分类,只在 message 上附用户提示。
           this.options.log?.warn('ghost transaction rename retry exhausted', {
             id, stage, code, attempts: attempt + 1,
           });
@@ -902,15 +778,39 @@ export class GhostManager {
     }
   }
 
+  private archiveHandlers?: {
+    captureArchiveAdmission(): () => void;
+    settleMarketReplacement(relId: string, change: MarketRouteChange, revision: string, check: () => void): void;
+    onArchiveSourceState(from: string, to: string, check?: () => void): Promise<void>;
+    onCommittedSourceArchive(id: string, check?: () => void): Promise<void>;
+  };
+  configureSourceArchive(handlers: NonNullable<GhostManager['archiveHandlers']>) {
+    this.archiveHandlers = handlers;
+  }
+  private settleMarketReplacement(id: string, change: MarketRouteChange, receipt: GhostInstallReceipt, check?: () => void) {
+    if (!this.archiveHandlers) throw new Error('Market replacement recovery requires admission');
+    if (change.next) {
+      const snapshot = readInstalledGhostManifestSnapshot(this.contentPath(id), MAX_GHOST_MANIFEST_BYTES);
+      if (!snapshot.ok || snapshot.snapshot.rawManifestSha256 !== change.next.rawManifestSha256 ||
+          change.next.version !== receipt.manifest.version) throw new Error('Market receipt or manifest changed');
+    }
+    this.archiveHandlers.settleMarketReplacement(id, change, receipt.revision, check ?? this.archiveHandlers.captureArchiveAdmission());
+  }
+  private moveSourceState(from: string, to: string, check?: () => void) {
+    return this.archiveHandlers ? this.archiveHandlers.onArchiveSourceState(from, to, check) : this.options.onArchiveSourceState!(from, to);
+  }
+  private settleSourceArchive(id: string, check?: () => void) {
+    return this.archiveHandlers ? this.archiveHandlers.onCommittedSourceArchive(id, check) : this.options.onCommittedSourceArchive?.(id);
+  }
+
   constructor(private readonly options: GhostManagerOptions) {
     this.receiptStore = new GhostInstallReceiptStore(
       () => this.stateRootDir(),
       this.options.mutateSnapshot,
     );
-    const contentRoot = this.resolveContentRoot();
-    const stateRoot = this.resolveStateRoot();
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots();
     this.assertDisjointRoots(contentRoot, stateRoot);
-    this.ownerContextKey = this.currentOwnerContextKey();
+    this.ownerContextKey = this.ownerContextKeyForRoots(contentRoot, stateRoot);
     this.recoverInterruptedMutationsSync();
   }
 
@@ -922,18 +822,8 @@ export class GhostManager {
     return this.resolvePhysicalRoots().stateRoot;
   }
 
-  /**
-   * 返回 realpath:state/content root 可以位于 symlinked 祖先之下(重定位的
-   * Home/AppData),而 bounded 读取的 containWithin 必须是 realpath 产物,
-   * 否则合法文件会被判在根外而把已批准插件当成 invalid。
-   *
-   * 解析成本是每次一个 lstat + realpath,而每次内容/状态路径取用都会经过这里,所以按
-   * 「逻辑根 + owner key」缓存物理身份:逻辑输入不变就复用,跨过重检窗口或被换成软链/
-   * 无法解析时才重新判定。过期的物理根只会 fail closed(目标不存在而读取失败),不会把
-   * 根外的路径判成根内。
-   */
-  private resolvePhysicalRoots(force = false): { contentRoot: string; stateRoot: string } {
-    const key = this.managedRootInputKey();
+  private resolvePhysicalRoots(force = false, rootDir = this.options.getRootDir()): { contentRoot: string; stateRoot: string } {
+    const key = this.managedRootInputKey(rootDir);
     const now = this.options.now?.() ?? Date.now();
     const cached = this.physicalRoots;
     if (
@@ -947,7 +837,7 @@ export class GhostManager {
       return cached;
     }
     const contentRoot = this.assertManagedRootPath(
-      path.resolve(this.options.getRootDir()),
+      path.resolve(rootDir),
       'ghost content root',
     );
     const stateRoot = this.options.getStateDir
@@ -963,10 +853,6 @@ export class GhostManager {
     return this.physicalRoots;
   }
 
-  /**
-   * 命中也要确认缓存的物理根仍是普通目录：根在窗口内被换成本机软链/junction 时，
-   * 子目录判定会静默穿透祖先链接。写入事务另用 force 重解析，不受窗口保护。
-   */
   private isStillRealDir(root: string): boolean {
     try {
       return classifyGhostDirEntrySync(root) === 'directory';
@@ -975,8 +861,8 @@ export class GhostManager {
     }
   }
 
-  private managedRootInputKey(): string {
-    const rootDir = path.resolve(this.options.getRootDir());
+  private managedRootInputKey(root: string): string {
+    const rootDir = path.resolve(root);
     const stateDir = this.options.getStateDir ? path.resolve(this.options.getStateDir()) : '';
     return `${this.options.getOwnerContextKey?.() ?? ''}\u0000${rootDir}\u0000${stateDir}`;
   }
@@ -988,8 +874,28 @@ export class GhostManager {
     stateRoot: string;
   } | null = null;
 
+  private activeReadRoots: { ownerContextKey: string; contentRoot: string; stateRoot: string } | null = null;
+  private readOnlyRegistryView: { registry: PluginInstanceRegistry; blocked: boolean } | null = null;
+
+  private withResolvedReadRootsSync<T>(run: (roots: { contentRoot: string; stateRoot: string }) => T): T {
+    const roots = this.ensureCurrentOwnerContextSync();
+    const ownerKey = this.ownerContextKey;
+    const previous = this.activeReadRoots;
+    this.activeReadRoots = { ownerContextKey: ownerKey, ...roots };
+    try {
+      return run(roots);
+    } finally {
+      this.activeReadRoots =
+        previous && previous.ownerContextKey === this.ownerContextKey ? previous : null;
+    }
+  }
+
   private contentRootDir(): string {
-    return this.activeMutationContext?.contentRoot ?? this.resolveContentRoot();
+    if (this.activeMutationContext) return this.activeMutationContext.contentRoot;
+    if (this.activeReadRoots && this.activeReadRoots.ownerContextKey === this.ownerContextKey) {
+      return this.activeReadRoots.contentRoot;
+    }
+    return this.resolveContentRoot();
   }
 
   private contentPath(relId: string): string {
@@ -1025,9 +931,8 @@ export class GhostManager {
     return [...this.unavailableContentRoots].some((root) => relId === root || relId.startsWith(root + '/'));
   }
 
-  private listContentEntries(): Array<{ relId: string; dir: string }> {
+  private listContentEntries(root = this.contentRootDir()): Array<{ relId: string; dir: string }> {
     this.unavailableContentRoots.clear();
-    const root = this.contentRootDir();
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(root, { withFileTypes: true });
@@ -1073,16 +978,20 @@ export class GhostManager {
     };
   }
 
-  /** Load the instance registry. A corrupt file is not rewritten and not used to invent keys. */
   private syncInstanceRegistry(): PluginInstanceRegistry {
     return this.instanceRegistryService.sync();
   }
 
   private instanceRecordForAddress(id: string): PluginInstanceRecord | null {
+    const view = this.readOnlyRegistryView;
+    if (view) return view.blocked ? null : this.instanceRegistryService.recordIn(view.registry, id);
     return this.instanceRegistryService.recordForAddress(id);
   }
 
-  /** Physical provenance only; an unconfirmed namespace never grants capabilities. */
+  private registryBlockedForReaders(): boolean {
+    return this.readOnlyRegistryView?.blocked ?? this.instanceRegistryService.isBlocked();
+  }
+
   readInstanceForContent(relId: string): Readonly<PluginInstanceRecord> | null {
     this.ensureCurrentOwnerContextSync();
     const record = this.instanceRecordForAddress(relId);
@@ -1090,7 +999,6 @@ export class GhostManager {
     return record?.contentRelId === relId ? { ...record } : null;
   }
 
-  /** Author management must not turn an unreadable installation scan into "not installed". */
   assertContributionReadAvailable(ghostId?: string): void {
     this.ensureCurrentOwnerContextSync();
     const registry = this.instanceRegistryStore().read();
@@ -1111,8 +1019,6 @@ export class GhostManager {
       const approval = this.readApproval(relId);
       if (approval.state === 'invalid') throw new Error('plugin approval evidence is unavailable');
       if (approval.state === 'approved') continue;
-      // list() may skip an unreadable legacy manifest. Do not interpret that
-      // omitted entry as proof that the user's corresponding plugin is absent.
       try {
         const manifestPath = resolveGhostContentPathSync(dir, GHOST_MANIFEST_FILE, {
           expect: 'file', label: 'installed manifest',
@@ -1130,15 +1036,17 @@ export class GhostManager {
 
 
   private instanceProjection(relId: string, ghostId: string, approval: GhostInstallReceiptReadResult,
-    sources = this.options.sourcesForInstance): {
+    sources = this.options.sourcesForInstance,
+    registry = this.instanceRegistryService.isBlocked() ? null : this.instanceRegistryService.current()): {
     instanceKey?: string;
     publishingSource?: InstalledGhost['publishingSource'];
     installationSource?: InstalledGhost['installationSource'];
+    defaultSidebarPlacement?: InstalledGhost['defaultSidebarPlacement'];
+    organizationAdopted?: InstalledGhost['organizationAdopted'];
     namespace?: string | null;
     namespaceState?: PluginInstanceRecord['namespaceState'];
   } {
-    const registry = this.instanceRegistryService.current();
-    if (this.instanceRegistryService.isBlocked() || !registry) return {};
+    if (!registry) return {};
     const record = findInstanceByContentRelId(registry, relId);
     if (!record || record.ghostId !== ghostId) return {};
     const fact = this.receiptFact(relId, approval);
@@ -1180,8 +1088,6 @@ export class GhostManager {
       }
       const reusable = findReusableInstance(registry, { ghostId, namespace, source, pluginId });
       if (reusable) return { kind: 'ok', instanceKey: reusable.instanceKey, relId: reusable.contentRelId };
-      // The same organization plugin takes the bare key back, so its leftover
-      // library opens again: by market evidence, or because the user said so.
       if (namespace !== null && source === 'market' && pluginId &&
           canTakeBareKey(registry, ghostId, userConfirmedBareReclaim) &&
           (userConfirmedBareReclaim ||
@@ -1192,13 +1098,6 @@ export class GhostManager {
     return { kind: 'ok', instanceKey, relId };
   }
 
-  /**
-   * Whether the library left under the bare id may move to an installed
-   * instance in this namespace. `in-use` means an install still runs under the
-   * bare id (for example the local copy), so its library is not left behind.
-   * A record of another organization never gives the bare id away. The caller
-   * asks the user.
-   */
   bareLibraryOffer(ghostId: string, namespace: string | null): 'available' | 'in-use' | 'unavailable' {
     this.ensureCurrentOwnerContextSync();
     const registry = this.syncInstanceRegistry();
@@ -1216,10 +1115,6 @@ export class GhostManager {
     }
   }
 
-  /**
-   * Whether an organization market install could take the bare key if the
-   * user confirms. No evidence is checked here; the caller asks the user.
-   */
   canOfferBareReclaim(ghostId: string, namespace: string, pluginId: string): boolean {
     this.ensureCurrentOwnerContextSync();
     const registry = this.syncInstanceRegistry();
@@ -1232,12 +1127,6 @@ export class GhostManager {
       return false;
     }
   }
-
-  /**
-   * Pending is only the upgrade census. A missing ledger means this process
-   * has not recorded the census yet, so bare directories present now are it.
-   * Once the ledger exists, a directory is pending only while its entry is.
-   */
 
   private publishInstalledInstance(record: PluginInstanceRecord): void {
     try {
@@ -1259,8 +1148,6 @@ export class GhostManager {
     try {
       return this.instanceRegistryService.confirmNamespace(relOrKey, namespace, revision, packageSha256);
     } catch (error) {
-      // Receipt is already committed. A registry write failure must not turn
-      // that success into a migration error; the next list() adopts the row.
       this.options.log?.warn('plugin instance registry confirm failed after namespace commit', {
         instanceKey: relOrKey,
         error: error instanceof Error ? error.message : String(error),
@@ -1288,7 +1175,6 @@ export class GhostManager {
     return this.instanceRegistryService.ensureCensus();
   }
 
-  /** True after a corrupt registry was quarantined. Market placement must wait. */
   isInstanceRegistryBlocked(): boolean {
     return this.instanceRegistryService.isBlocked();
   }
@@ -1325,7 +1211,6 @@ export class GhostManager {
   }
 
 
-  /** After the update's source ledger commits, restore only this instance using positive evidence. */
   async confirmUpdatedInstanceNamespace(ghost: InstalledGhost, replacementPluginId?: string): Promise<InstalledGhost> {
     if (ghost.namespaceState !== 'unconfirmed') return ghost;
     const instanceKey = installedGhostStoragePart(ghost);
@@ -1345,9 +1230,6 @@ export class GhostManager {
         if (approval.state !== 'approved') return undefined;
         if (hasDeliveryNamespace(approval.receipt)) return { namespace: approval.receipt.namespace ?? null };
         const classification = this.options.classifyPendingNamespace?.(record.ghostId, true);
-        // An orphan cannot gain census-only Forge-prefix or manual adoption
-        // privileges. A market-derived candidate still needs independent positive
-        // evidence (same approved package, namespace and current organization).
         if (classification?.kind !== 'commit' || classification.basis === 'forge-current-org' ||
             classification.basis === 'manual-after-sync' || classification.basis === 'builtin') return undefined;
         return { namespace: classification.namespace };
@@ -1369,9 +1251,6 @@ export class GhostManager {
       throw new Error('plugin instance namespace confirmation failed');
     }
     if (result.unresolvedPending > 0) {
-      // Evidence may stay absent until the owner/market changes. Preserve the
-      // pending install and let independent maintenance retry, rather than
-      // triggering the startup coordinator's full-batch retry loop.
       this.options.log?.warn('pending plugin instances await namespace evidence', {
         pendingCount: result.unresolvedPending,
       });
@@ -1426,11 +1305,6 @@ export class GhostManager {
         (this.options.isTrustedBundledId?.(ghostId) || this.options.wasBuiltinSeeded?.(ghostId))))) {
       const approval = this.readApproval(ghostId);
       if (approval.state === 'approved' && !hasDeliveryNamespace(approval.receipt)) {
-        // A roster/tombstone id is not root provenance. Pre-namespace bundled
-        // receipts use the approved directory hash, while market/manual packages
-        // use the archive hash. Verify the old seed's actual approved bytes so a
-        // newer bundle can still migrate it without adopting a same-name market
-        // install when its ledger is absent (also after seed withdrawal).
         if (!isCindyOfficialTrustInfo(approval.receipt.trust) ||
             approval.receipt.installOrigin === 'agent-forge' || !approval.receipt.packageSha256 ||
             await hashApprovedDirectory(this.contentPath(ghostId)) !== approval.receipt.packageSha256) {
@@ -1505,7 +1379,11 @@ export class GhostManager {
   }
 
   private stateRootDir(): string {
-    return this.activeMutationContext?.stateRoot ?? this.resolveStateRoot();
+    if (this.activeMutationContext) return this.activeMutationContext.stateRoot;
+    if (this.activeReadRoots && this.activeReadRoots.ownerContextKey === this.ownerContextKey) {
+      return this.activeReadRoots.stateRoot;
+    }
+    return this.resolveStateRoot();
   }
 
   private assertDisjointRoots(contentRoot: string, stateRoot: string): void {
@@ -1519,11 +1397,6 @@ export class GhostManager {
     }
   }
 
-  /**
-   * Managed roots themselves must be real directories (or not exist yet), but their ancestors may
-   * be links: relocated Home/AppData is a supported OS layout. Return a physical identity by
-   * resolving the nearest existing ancestor so lexical aliases cannot bypass the disjointness gate.
-   */
   private assertManagedRootPath(absPath: string, label: string): string {
     const resolved = path.resolve(absPath);
     try {
@@ -1554,20 +1427,34 @@ export class GhostManager {
     }
   }
 
-  /**
-   * The manager is retained by IPC closures, while owner-scoped roots are resolved
-   * dynamically by the host. Re-run synchronous recovery whenever that namespace
-   * changes before any list/mutation can consume the new owner's files.
-   */
-  private ensureCurrentOwnerContextSync(): void {
-    if (this.activeMutationContext) return;
-    const next = this.currentOwnerContextKey();
-    if (next === this.ownerContextKey) return;
-    this.assertDisjointRoots(this.resolveContentRoot(), this.resolveStateRoot());
+  private uninstallReadRoots: { contentRoot: string; stateRoot: string } | null = null;
+
+  private ensureCurrentOwnerContextSync(): { contentRoot: string; stateRoot: string } {
+    if (this.uninstallReadRoots) return this.uninstallReadRoots;
+    if (this.activeMutationContext) {
+      return {
+        contentRoot: this.activeMutationContext.contentRoot,
+        stateRoot: this.activeMutationContext.stateRoot,
+      };
+    }
+    const roots = this.resolvePhysicalRoots();
+    const next = this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot);
+    if (next === this.ownerContextKey) return roots;
+    this.assertDisjointRoots(roots.contentRoot, roots.stateRoot);
     this.ownerContextKey = next;
     this.notificationIndex.dispose();
     this.instanceRegistryService.clear();
-    this.recoverInterruptedMutationsSync();
+    const previousReadRoots = this.activeReadRoots;
+    this.activeReadRoots = { ownerContextKey: next, ...roots };
+    try {
+      this.recoverInterruptedMutationsSync();
+    } finally {
+      this.activeReadRoots =
+        previousReadRoots && previousReadRoots.ownerContextKey === this.ownerContextKey
+          ? previousReadRoots
+          : null;
+    }
+    return roots;
   }
 
   retryInterruptedMutationsAfterDbReady(): Promise<void> {
@@ -1598,19 +1485,19 @@ export class GhostManager {
       this.pendingRecoverySideEffects.size > 0;
   }
 
+  private ownerContextKeyForRoots(contentRoot: string, stateRoot: string): string {
+    return `${this.options.getOwnerContextKey?.() ?? ''}\u0000${contentRoot}\u0000${stateRoot}`;
+  }
+
   private currentOwnerContextKey(): string {
-    return `${this.options.getOwnerContextKey?.() ?? ''}\u0000${this.resolveContentRoot()}\u0000${this.resolveStateRoot()}`;
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots();
+    return this.ownerContextKeyForRoots(contentRoot, stateRoot);
   }
 
   private approvalNamespaceKey(): string {
     return this.activeMutationContext?.ownerContextKey ?? this.ownerContextKey;
   }
 
-  /**
-   * A journal scan failure cannot identify which installed id may be between
-   * content publication and receipt commit. Quarantine every real installed id
-   * for this owner until a later manager instance can complete recovery.
-   */
   private quarantineAllInstalledApprovalsSync(): void {
     let entries: fs.Dirent[];
     try {
@@ -1631,26 +1518,9 @@ export class GhostManager {
     }
   }
 
-  /**
-   * 启动一次性:恢复装入/更新的"目录已 rename、receipt 还没写"崩溃现场。构造期同步跑
-   * (目录极小,与 resolveGhostRepoRoot 的启动期迁移同一先例)。
-   *
-   * **事务标记(状态根内)是权威判据**:装入/更新在 rename 动盘前落标记、写完 receipt
-   * 清标记,标记带本次 `packageSha256`。恢复时同步读 receipt,`receipt.packageSha256 ===
-   * marker.packageSha256` 即"已提交":
-   * - install 未提交 → finalDir 是不完整安装,删掉(否则迁移会把它当 legacy 收编,而
-   *   崩溃窗口内 manifest 可能已被同权限进程改写 = 检查 A 却固化 B);已提交 → 保留;
-   * - update 未提交 → 回滚到 backup(旧字节+旧 receipt 自洽);已提交 → 回收陈旧 backup。
-   *   这修掉了"final 在位就删 backup"把"新字节+旧 receipt"固化成"按旧批准跑新代码"的洞。
-   *
-   * 无标记的孤儿 `.cindy-updating-*`(journal 之前的崩溃残留)沿用原启发式兜底:final
-   * 缺位且唯一 backup → 搬回(§5 插件不得凭空消失);final 在位 → 陈旧 backup 回收。
-   * `.cindy-installing-*` staging 残留一律回收(从未发布)。
-   */
   private recoverInterruptedMutationsSync(): void {
     const root = this.contentRootDir();
 
-    // 1) 标记驱动恢复(权威)。
     const handledBackupNames = new Set<string>();
     const blockedMutationIds = new Set<string>();
     const pendingScan = this.receiptStore.listPendingMutationIdsSync();
@@ -1674,16 +1544,12 @@ export class GhostManager {
         'invalid ghost mutation journal marker blocks orphan-backup heuristics',
       );
     } else {
-      // The journal namespace is authoritative again. Known pending ids still
-      // receive per-id isolation below if their individual recovery fails.
       this.recoveryBlockedApprovalNamespaces.delete(this.approvalNamespaceKey());
     }
     for (const id of pendingScan.ids) {
       const markerResult = this.receiptStore.readPendingMutationSync(id);
       const finalDir = path.join(root, ...id.split('/'));
       if (markerResult.state === 'missing') continue;
-      // A pending transaction means the receipt cannot authorize finalDir until
-      // recovery proves commit/rollback and clears the marker.
       this.untrustedApprovals.add(this.isolationKey(id));
       if (markerResult.state !== 'valid') {
         blockedMutationIds.add(id);
@@ -1699,30 +1565,85 @@ export class GhostManager {
       if (marker.kind === 'update' && marker.simulatorPreviousRelId) {
         this.untrustedApprovals.add(this.isolationKey(marker.simulatorPreviousRelId));
       }
+      if (marker.kind !== 'uninstall' && marker.marketRouteChange && !this.archiveHandlers) {
+        recoveryHeuristicsBlocked = true;
+        continue;
+      }
       try {
         if (marker.kind === 'uninstall') {
-          // 卸载崩在半途:把批准与内容目录都删净(幂等,顺序无关)。撤批准已在卸载时
-          // 先行,这里兜住"receipt 或目录仍残留"的任意组合 —— 收尾后该 id 干净消失。
-          const fromPart = this.prepareInterruptedUninstall(id, marker);
-          this.receiptStore.removeSync(id);
-          if (fromPart !== undefined) {
+          using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
+          if (JSON.stringify(markerResult) !== JSON.stringify(this.receiptStore.readPendingMutationSync(id))) {
+            this.contendedUninstalls.set(this.isolationKey(id), id);
+            continue;
+          }
+          const trashDir = marker.trashId && uninstallTrashPath(finalDir, marker.trashId);
+          const packageDir = trashDir || finalDir;
+          const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(finalDir) !== 'missing';
+          const current = this.receiptStore.readForRecovery(id, undefined, true);
+          const isLegacyJournal = marker.approval === undefined;
+          const removePackage = () => {
+            const target = isLegacyJournal ? trashDir : packageDir;
+            if (target && this.recoveryEntryKind(target) === 'directory') {
+              fs.rmSync(target, { recursive: true, force: true });
+            }
+          };
+          if (isLegacyJournal ? this.recoveryEntryKind(finalDir) !== 'missing' || current.state !== 'missing' :
+              !matchesUninstallApproval(current, marker.approval, marker.approvalFingerprint)) {
+            blockedMutationIds.add(id);
+            this.contendedUninstalls.set(this.isolationKey(id), id);
+            continue;
+          }
+          if (replacementPresent() && !isLegacyJournal) {
+            removePackage();
+            this.receiptStore.clearPendingMutationSync(id);
+            this.contendedUninstalls.delete(this.isolationKey(id));
+            this.untrustedApprovals.delete(this.isolationKey(id));
+            continue;
+          }
+          const revokeCorrupt = current.state === 'invalid';
+          const fromPart = revokeCorrupt ? undefined : this.prepareInterruptedUninstall(id, marker);
+          if (current.state === 'approved') this.receiptStore.removeSync(id);
+          if (revokeCorrupt || fromPart !== undefined) {
             const recoveryKey = this.isolationKey(id);
             if (!this.pendingMutationRecoveries.has(recoveryKey)) {
               const recoveryOwner = this.currentOwnerContextKey();
               this.pendingMutationRecoveries.add(recoveryKey);
-              const recovery = this.runExclusiveMutation(async () => {
+              const recovery = this.runExclusiveMutation(() => this.withInstallApprovalLock(id, async () => {
                 if (this.currentOwnerContextKey() !== recoveryOwner ||
                     JSON.stringify(this.receiptStore.readPendingMutationSync(id)) !== JSON.stringify(markerResult)) {
                   throw new Error('uninstall recovery transaction superseded');
                 }
-                const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart);
-                if (this.recoveryEntryKind(finalDir) === 'directory') fs.rmSync(finalDir, { recursive: true, force: true });
+                const assertPackage = () => {
+                  if (replacementPresent() ||
+                      (isLegacyJournal && this.recoveryEntryKind(finalDir) !== 'missing')) {
+                    throw new Error('plugin installation replaced during uninstall recovery');
+                  }
+                };
+                assertPackage();
+                let recoveryPart = fromPart;
+                if (revokeCorrupt) {
+                  if (!matchesUninstallApproval(this.receiptStore.readForRecovery(id, undefined, true),
+                    marker.approval, marker.approvalFingerprint)) throw new Error('uninstall approval changed');
+                  recoveryPart = this.prepareInterruptedUninstall(id, marker);
+                  await this.receiptStore.remove(id, marker.approval, marker.approvalFingerprint);
+                }
+                const assertNoReplacement = () => {
+                  assertPackage();
+                  if (this.receiptStore.readForRecovery(id, undefined, true).state !== 'missing') {
+                    throw new Error('uninstall approval changed');
+                  }
+                };
+                assertNoReplacement();
+                const cleanupComplete = recoveryPart === undefined ||
+                  await this.cleanupUninstallSourceState(id, recoveryPart, assertNoReplacement);
+                assertNoReplacement();
+                removePackage();
                 if (!cleanupComplete) {
                   this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id });
                   return;
                 }
                 this.completeInterruptedUninstall(id);
-              }).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
+              })).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
                 id, error: error instanceof Error ? error.message : String(error),
               }));
               this.pendingRecoverySideEffects.add(recovery);
@@ -1734,9 +1655,7 @@ export class GhostManager {
             }
             continue;
           }
-          if (this.recoveryEntryKind(finalDir) === 'directory') {
-            fs.rmSync(finalDir, { recursive: true, force: true });
-          }
+          removePackage();
           this.completeInterruptedUninstall(id);
           continue;
         } else {
@@ -1751,9 +1670,13 @@ export class GhostManager {
             );
             continue;
           }
+          if (marker.marketRouteChange) {
+            if (!this.archiveHandlers) throw new Error('Market replacement recovery requires admission');
+            this.archiveHandlers.captureArchiveAdmission()();
+            if (approval.state === 'approved' && approval.receipt.revision === marker.receiptRevision &&
+                approval.receipt.packageSha256 !== marker.packageSha256) throw new Error('Market receipt digest changed');
+          }
           if (marker.kind === 'install') {
-            // 未提交装入(无已批准 receipt)= 不完整安装,删 finalDir;有已批准 receipt = 完整
-            // 安装,保留(绝不删有有效批准的插件)。只删真目录,junction/链接跳过(避免穿透)。
             const finalKind = this.recoveryEntryKind(finalDir);
             const receiptCommitted =
               approval.state === 'approved' &&
@@ -1764,6 +1687,7 @@ export class GhostManager {
             if (receiptCommitted && finalKind !== 'directory') {
               throw new Error('committed install receipt has no published directory');
             }
+            if (committed && marker.marketRouteChange) this.settleMarketReplacement(id, marker.marketRouteChange, approval.receipt);
             if (committed && marker.clearBuiltinTombstone) {
               if (!this.options.clearBuiltinTombstone) {
                 throw new Error('builtin install recovery has no tombstone clearer');
@@ -1787,6 +1711,7 @@ export class GhostManager {
                   (marker.oldPackageSha256 !== undefined
                     ? marker.oldPackageSha256 !== marker.packageSha256
                     : marker.phase === 'published'));
+            if (committed && marker.marketRouteChange) this.settleMarketReplacement(id, marker.marketRouteChange, approval.receipt);
             if (marker.simulatorPreviousRelId) {
               const previousId = marker.simulatorPreviousRelId;
               const previousDir = this.contentPath(previousId);
@@ -1799,7 +1724,6 @@ export class GhostManager {
                 this.receiptStore.removeSync(previousId);
                 if (backupKind === 'directory') fs.rmSync(backupPath, { recursive: true, force: true });
               } else {
-                // A new receipt without its directory, or an unrelated receipt, must not be overwritten.
                 if (approval.state === 'approved') throw new Error('Simulator migration receipt changed');
                 const previousApproval = this.receiptStore.readForRecovery(previousId);
                 if (previousApproval.state !== 'approved' ||
@@ -1822,7 +1746,7 @@ export class GhostManager {
               continue;
             }
             if (marker.sourceStateArchiveId !== undefined) {
-              if (!this.options.onArchiveSourceState) throw new Error('source archive recovery callback unavailable');
+              if (!this.archiveHandlers && !this.options.onArchiveSourceState) throw new Error('source archive recovery callback unavailable');
               if (backupKind !== 'directory' && backupKind !== 'missing') {
                 throw new Error('managed update backup is not a real directory');
               }
@@ -1842,10 +1766,12 @@ export class GhostManager {
                 const recoveryOwner = this.currentOwnerContextKey();
                 const fromPart = this.storageKeyForContent(id);
                 const archivePart = marker.sourceStateArchiveId;
+                const admission = this.archiveHandlers?.captureArchiveAdmission();
                 this.pendingMutationRecoveries.add(recoveryKey);
                 const recovery = this.runExclusiveMutation(async () => {
                   let expectedMarker = marker;
                   const assertRecoveryCurrent = () => {
+                    admission?.();
                     if (this.currentOwnerContextKey() !== recoveryOwner) {
                       throw new Error('source archive recovery owner changed');
                     }
@@ -1858,13 +1784,13 @@ export class GhostManager {
                     }
                   };
                   assertRecoveryCurrent();
-                  await this.options.onArchiveSourceState!(
-                    committed ? fromPart : archivePart, committed ? archivePart : fromPart,
+                  await this.moveSourceState(
+                    committed ? fromPart : archivePart, committed ? archivePart : fromPart, assertRecoveryCurrent,
                   );
                   assertRecoveryCurrent();
                   if (committed) {
-                    if (this.options.onCommittedSourceArchive) {
-                      await this.options.onCommittedSourceArchive(archivePart);
+                    if (this.archiveHandlers || this.options.onCommittedSourceArchive) {
+                      await this.settleSourceArchive(archivePart, assertRecoveryCurrent);
                       assertRecoveryCurrent();
                     }
                     if (this.recoveryEntryKind(backupPath) === 'directory') {
@@ -1898,12 +1824,11 @@ export class GhostManager {
             }
             if (committed) {
               if (backupKind === 'directory') {
-                fs.rmSync(backupPath, { recursive: true, force: true }); // 陈旧旧字节
+                fs.rmSync(backupPath, { recursive: true, force: true });
               } else if (backupKind !== 'missing') {
                 throw new Error('managed update backup is not a real directory');
               }
             } else {
-              // 回滚:finalDir 可能是未提交新字节,删;backup 若在则搬回(旧字节+旧 receipt)。
               if (
                 marker.receiptRevision !== undefined &&
                 approval.state === 'approved' &&
@@ -1912,18 +1837,12 @@ export class GhostManager {
               ) {
                 throw new Error('committed update receipt has no published directory');
               }
-              // A prepared (or legacy phase-less) marker with no backup means the
-              // process crashed before final -> backup. Preserve the old final and
-              // receipt instead of deleting valid installed bytes.
               if (backupKind === 'missing' && finalKind === 'directory') {
                 if (marker.phase === 'prepared') {
                   this.receiptStore.clearPendingMutationSync(id);
                   this.untrustedApprovals.delete(this.isolationKey(id));
                   continue;
                 }
-                // A legacy v1 marker has no phase information. Preserve the
-                // marker and block heuristics rather than guessing whether the
-                // final bytes are old or newly published.
                 throw new Error('managed update final present without backup at an unknown phase');
               }
               if (finalKind === 'directory') {
@@ -1934,8 +1853,6 @@ export class GhostManager {
               if (backupKind === 'directory') {
                 fs.renameSync(backupPath, finalDir);
               } else if (backupKind === 'missing') {
-                // Neither side is available; keep the journal and receipt for a
-                // later retry rather than deleting authorization state.
                 throw new Error('managed update final and backup are both missing');
               } else {
                 throw new Error('managed update backup is not a real directory');
@@ -1946,7 +1863,7 @@ export class GhostManager {
         this.receiptStore.clearPendingMutationSync(id);
         this.untrustedApprovals.delete(this.isolationKey(id));
       } catch (err) {
-        // 动盘失败:留着标记,下次启动幂等重试。
+        if (marker.kind === 'uninstall' && err instanceof LedgerBusy) this.contendedUninstalls.set(this.isolationKey(id), id);
         blockedMutationIds.add(id);
         recoveryHeuristicsBlocked = true;
         (this.options.log?.error ?? this.options.log?.warn)?.call(
@@ -1961,16 +1878,32 @@ export class GhostManager {
       }
     }
 
-    // Any unreadable/invalid journal means the state-root view is not authoritative.
-    // Do not run unjournaled backup/staging heuristics in that condition.
+    for (const [key, id] of this.contendedUninstalls) {
+      if (key !== this.isolationKey(id) || pendingScan.blocked) continue;
+      try {
+        using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
+        if (!this.isRealDirChildRel(id)) continue;
+        const journal = this.receiptStore.readPendingMutationSync(id);
+        const receipt = this.receiptStore.read(id);
+        if (receipt.state !== 'approved') continue;
+        if (journal.state !== 'missing' && !(journal.state === 'valid' && journal.mutation.kind === 'uninstall' &&
+            journal.mutation.approval !== approvalTokenFor(receipt))) continue;
+        const file = resolveGhostContentPathSync(this.contentPath(id), GHOST_MANIFEST_FILE, { expect: 'file', label: 'installed manifest' });
+        const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES);
+        const installed = bytes && parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
+        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, declaredReceiptManifest(receipt.receipt)) ||
+            approvalTokenFor(this.receiptStore.read(id)) !== 'approved:' + receipt.receipt.revision) continue;
+        this.untrustedApprovals.delete(key);
+        this.contendedUninstalls.delete(key);
+      } catch { continue; }
+    }
     if (recoveryHeuristicsBlocked) return;
 
-    // 2) 无标记的孤儿 backup + staging 残留。
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(root, { withFileTypes: true });
     } catch {
-      return; // 根目录还不存在 = 没装过任何插件
+      return;
     }
     const backups = entries.filter(
       (entry) => entry.name.startsWith('.cindy-updating-') && !handledBackupNames.has(entry.name),
@@ -1986,10 +1919,6 @@ export class GhostManager {
         continue;
       }
       const finalDir = path.join(root, ...id.split('/'));
-      // 按解析后的 id 精确比对,不能用前缀 startsWith:合法 id 允许带 `-`,
-      // `.cindy-updating-foo-<hex>` 是 `.cindy-updating-foo-bar-<hex>` 的前缀,
-      // 若用前缀匹配,foo 与 foo-bar 同时留有 backup 时,foo 的唯一 backup 会被
-      // 误统计成多个而判为"多备份,留待人工",崩溃后 foo 持续消失(评审 P1)。
       const siblings = backups.filter((other) => relIdFromUpdatingBackupName(other.name) === id);
       let finalKind: GhostDirEntryKind | 'missing';
       try {
@@ -2057,12 +1986,10 @@ export class GhostManager {
       try {
         fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
       } catch {
-        // staging 残留清不掉只占磁盘,不影响正确性;下次启动再试。
       }
     }
   }
 
-  /** `<root>/<id>` 是否真目录(非链接/junction;判据同 ghostContentTree,避免穿透删除)。 */
   private resolvePhysicalRelId(id: string, allowLegacyRoot = false): string | null {
     const identity = parsePluginInstallRelId(id) ?? parsePluginStoragePart(id);
     if (!identity) return null;
@@ -2084,7 +2011,6 @@ export class GhostManager {
     return logicalRel;
   }
 
-  /** Receipts live under install rel id (helper or _ns/acme/helper), including in-place org dirs. */
   private approvalRelIdFor(id: string): string | null {
     const record = this.instanceRecordForAddress(id);
     if (record) return record.contentRelId;
@@ -2106,7 +2032,6 @@ export class GhostManager {
     }
   }
 
-  /** Recovery distinguishes a missing path from transiently unreadable state. */
   private recoveryEntryKind(absPath: string): GhostDirEntryKind | 'missing' {
     try {
       const root = this.contentRootDir();
@@ -2119,17 +2044,6 @@ export class GhostManager {
     }
   }
 
-  /**
-   * 从 `.cindy` 包的内存投影算技能字节指纹(P0-8)。
-   *
-   * 固化基线必须取自**合法安装事务已校验、且不可再被本机进程改写**
-   * 的来源。旧写法在
-   * staging→final 发布之后才从 finalDir 首读 —— publish 与首次 hash 之间被换掉的
-   * SKILL.md 正文/辅助文件会同时成为 receipt 指纹与快照,后续校验全自洽,篡改被
-   * 洗成批准事实。包投影(JSZip 内存条目)在 inspect 时已被 packageSha256 钉住、
-   * 与安装入口校验的是同一份字节;据它算指纹后,发布后的目录漂移会在快照落盘对账时
-   * 如实 fail closed(拒装),而不是被钉进批准。
-   */
   private async hashSkillContentFromPackage(
     manifest: GhostManifest,
     allEntries: JSZip.JSZipObject[],
@@ -2152,16 +2066,18 @@ export class GhostManager {
     return result;
   }
 
-  /** Forge 等 Host 能力必须排除的受管根（内容根 + 批准状态根）。 */
   managedRootDirs(): string[] {
     return [this.contentRootDir(), this.receiptStore.rootDir()];
+  }
+
+  withInstallApprovalLock<T>(relId: string, run: () => Promise<T>): Promise<T> {
+    return withApprovalLock(this.receiptStore.rootDir(), relId, run);
   }
 
   approvalStateRoot(): string {
     return this.receiptStore.rootDir();
   }
 
-  /** 只认显式 Forge 安装写入的来源；未知/手动来源一律按 manual。 */
   readEffectiveInstallOrigin(id: string): 'manual' | 'agent-forge' {
     this.ensureCurrentOwnerContextSync();
     const relId = this.approvalRelIdFor(id);
@@ -2175,24 +2091,18 @@ export class GhostManager {
     }
   }
 
-  /**
-   * Registry view used by privilege fallback. A missing row or a blocked
-   * registry is unknown, so callers may still parse a path. unconfirmed is
-   * explicit and must not be treated as unknown.
-   */
   readNamespaceState(id: string): 'confirmed' | 'pending' | 'unconfirmed' | 'unknown' {
     this.ensureCurrentOwnerContextSync();
-    if (this.instanceRegistryService.isBlocked()) return 'unknown';
+    if (this.registryBlockedForReaders()) return 'unknown';
     const record = this.instanceRecordForAddress(id);
     return record?.namespaceState ?? 'unknown';
   }
 
-  /** Trusted receipt namespace. undefined means the delivery field is absent. */
   readDeliveryNamespace(id: string): string | null | undefined {
     this.ensureCurrentOwnerContextSync();
     const record = this.instanceRecordForAddress(id);
     if (record) return record.namespaceState === 'confirmed' ? record.namespace : undefined;
-    if (this.instanceRegistryService.isBlocked()) return undefined;
+    if (this.registryBlockedForReaders()) return undefined;
     const relId = this.approvalRelIdFor(id);
     if (!relId) return undefined;
     try {
@@ -2228,10 +2138,6 @@ export class GhostManager {
     return record?.active === true && record.namespaceState === 'pending';
   }
 
-  /**
-   * 自动接管只能把一份成功读取且仍为 approved 的 receipt 当作来源证据。
-   * 与授权链的宽松投影不同，这里任何缺失、损坏或 I/O 异常都必须上抛。
-   */
   readApprovedInstallOriginStrict(id: string): 'manual' | 'agent-forge' {
     this.ensureCurrentOwnerContextSync();
     const relId = this.approvalRelIdFor(id);
@@ -2260,11 +2166,6 @@ export class GhostManager {
     }
   }
 
-  /**
-   * Host-owned evidence for reconnecting an installation to retained source metadata.
-   * A pending package mutation or an invalid approval fails closed. Legacy provenance
-   * is accepted only from the completed one-time migration's explicit id list.
-   */
   approvedInstallEvidence(id: string): ApprovedGhostInstallEvidence | null {
     this.ensureCurrentOwnerContextSync();
     const identity = parsePluginStoragePart(id) ?? parsePluginInstallRelId(id);
@@ -2279,6 +2180,7 @@ export class GhostManager {
       packageSha256:
         packageSha256 && /^[a-f0-9]{64}$/.test(packageSha256) ? packageSha256 : null,
       approvedManifest: approval.receipt.manifest,
+      ...(approval.receipt.declaredDownloadHosts ? { declaredDownloadHosts: approval.receipt.declaredDownloadHosts } : {}),
       ...(approval.receipt.simulatorMarketRelease ? { simulatorMarketRelease: approval.receipt.simulatorMarketRelease } : {}),
       legacyMigrated: Boolean(
         migration
@@ -2288,28 +2190,74 @@ export class GhostManager {
     };
   }
 
-  /**
-   * 启停投影:receipt 为主,安装目录 `.disabled` 镜像**只往停用方向覆盖**(读时合并)。
-   *
-   * 为什么在读侧合并而不是只信 receipt:停用必须永远能成功(规则 §3 收敛方向不对称)。
-   * 状态根不可写时 `setEnabled(false)` 仍能写镜像;若 list() 只读 receipt,那次停用会在
-   * 重启后静默复活 —— fail open。镜像只能把启停态往下拉,不能往上翻(重新启用只有
-   * setEnabled(true) 成功写 receipt 一条路),与随包对账的合并规则同向。
-   */
+  readInstalledInstanceAppAuth(instanceKey: string): InstalledGhostAppAuth | null | undefined {
+    return this.withResolvedReadRootsSync(() => {
+      if (this.instanceRegistryService.isBlocked()) return undefined;
+      const registry = this.instanceRegistryService.current();
+      if (!registry) return undefined;
+      const record = registry.instances[instanceKey];
+      if (
+        !record?.active ||
+        record.instanceKey !== instanceKey ||
+        !isValidPluginInstallRelId(record.contentRelId) ||
+        !isPluginInstanceKey(record.instanceKey)
+      ) {
+        return null;
+      }
+      const identity = parsePluginInstallRelId(record.contentRelId);
+      if (
+        !identity ||
+        record.ghostId !== identity.ghostId ||
+        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey
+      ) {
+        return null;
+      }
+      if (this.hasPendingMutationJournal(record.contentRelId)) return null;
+      let dir: string;
+      try {
+        dir = this.contentPath(record.contentRelId);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+      } catch {
+        return null;
+      }
+      const approval = this.readApproval(record.contentRelId);
+      if (approval.state !== 'approved') return null;
+      const receipt = approval.receipt;
+      const packageSha256 =
+        receipt.packageSha256 && /^[a-f0-9]{64}$/.test(receipt.packageSha256)
+          ? receipt.packageSha256
+          : null;
+      const retired = findFeatureRetirement(receipt.manifest);
+      const enabled = !retired && this.effectiveEnabled(dir, receipt.enabled);
+      const manifest = this.applyAvailableToolUi(
+        receipt.manifest,
+        receipt.unavailableUiResources,
+        dir,
+      );
+      return {
+        dir,
+        manifest,
+        enabled,
+        approval: { state: 'approved', revision: receipt.revision },
+        packageSha256,
+        ...(receipt.uiCapabilityApproved === true && pluginHasToolUi(manifest)
+          ? { uiCapabilityApproved: true as const }
+          : {}),
+      };
+    });
+  }
+
   private effectiveEnabled(dir: string, receiptEnabled: boolean): boolean {
     return receiptEnabled && !this.isDisabledMarkerPresentSync(dir);
   }
 
-  /** Compatibility marker reads fail closed and never follow a link/non-regular entry. */
   private isDisabledMarkerPresentSync(dir: string): boolean {
     const marker = path.join(dir, DISABLED_MARKER_FILE);
     try {
-      // A regular marker means disabled; any non-regular entry also fails closed.
       classifyGhostDirEntrySync(marker);
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      return true;
+      return (error as NodeJS.ErrnoException).code !== 'ENOENT';
     }
   }
 
@@ -2328,13 +2276,6 @@ export class GhostManager {
     fs.writeFileSync(marker, '');
   }
 
-  /**
-   * 读批准状态的**唯一入口**:进程内隔离优先于磁盘上的 receipt。
-   *
-   * 所有消费方(list / setEnabled / update 的 token 比对)都必须走这里 —— 各自直接
-   * 调 receiptStore.read() 会让隔离在某条路径上失效,那类"同一判定散落多处"的分叉
-   * 正是本 PR 前几轮反复出问题的原因。
-   */
   private readApproval(
     id: string,
     readReceipt = (relId: string) => this.receiptStore.read(relId),
@@ -2342,19 +2283,12 @@ export class GhostManager {
     if (this.recoveryBlockedApprovalNamespaces.has(this.approvalNamespaceKey())) {
       return { state: 'invalid', reason: 'ghost mutation journal namespace is unreadable' };
     }
-    if (this.untrustedApprovals.has(this.isolationKey(id))) {
+    if (this.untrustedApprovals.size > 0 && this.untrustedApprovals.has(this.isolationKey(id))) {
       return { state: 'invalid', reason: '批准状态已被判定不可信(撤销失败)' };
     }
     return readReceipt(id);
   }
 
-  /**
-   * 技能链接对账前重新核验批准快照。
-   *
-   * `list()` 是首帧同步 API,不能在里面流式重算目录摘要；因此由异步 reconciler
-   * 对每个准备挂链的插件调用本入口。receipt revision 若已变化、快照缺失/不可读、
-   * 含非普通条目或字节不符一律 false,让对账器撤掉已有链接并拒绝新建。
-   */
   async verifyApprovedSkillSnapshot(ghost: InstalledGhost): Promise<boolean> {
     this.ensureCurrentOwnerContextSync();
     if (
@@ -2380,12 +2314,6 @@ export class GhostManager {
     return this.receiptStore.skillSnapshotMatchesReceipt(current.receipt, expectedRoot);
   }
 
-  /**
-   * Serialize content-directory and approval-receipt mutations as one Host transaction lane.
-   * The owner generation and both roots are captured after queue wait and remain fixed for the
-   * whole callback, so a concurrent session commit cannot redirect later awaits into another
-   * owner's namespace.
-   */
   async runExclusiveMutation<T>(
     operation: (mutation: GhostExclusiveMutation) => Promise<T>,
   ): Promise<T> {
@@ -2408,8 +2336,6 @@ export class GhostManager {
       ) {
         throw new Error('ghost owner context changed while mutation was queued');
       }
-      // 写事务必须在队列让位后重新核验物理根：窗口内的根替换（例如把根换成指向
-      // 根外的 junction）会让递归删除落到根外，不能沿用读路径的缓存结果。
       const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
       this.assertDisjointRoots(contentRoot, stateRoot);
       this.activeMutationContext = {
@@ -2426,6 +2352,13 @@ export class GhostManager {
         }
       };
       const mutation: GhostExclusiveMutation = {
+        setEnabled: async (id, enabled, approval, check, afterDisabled) => {
+          assertCapabilityActive();
+          check?.();
+          const result = await this.setEnabledUnlocked(id, enabled, approval, check);
+          if (!enabled && 'ok' in result) await afterDisabled?.();
+          return result;
+        },
         writeDisabledMarker: (id) => {
           assertCapabilityActive();
           if (!isValidPluginInstallRelId(id) || !this.isRealDirChildRel(id)) {
@@ -2445,8 +2378,6 @@ export class GhostManager {
           const changed = await this.approveTrustedBundledInstallUnlocked(manifest, markerEnabled, {
             ...options, installedRelId: relId,
           });
-          // A proven seed's first receipt must also finish its legacy census;
-          // pending identity would still block its existing Host credentials.
           if (pendingNamespace) {
             const committed = await this.commitPendingNamespaceUnlocked(manifest.id, null, 'builtin');
             if (!committed.ok) throw new Error(`Builtin namespace confirmation deferred: ${committed.reason}`);
@@ -2472,33 +2403,10 @@ export class GhostManager {
     }
   }
 
-  /**
-   * 已装集合与批准状态的变更代次：每完成一次互斥变更就前进（只增，进程内）。读取方据此判断一个在途读取是否早于
-   * 某次变更，不读盘、不扫描。
-   */
   installationRevision(): number {
     return this.completedMutations;
   }
 
-  /**
-   * 一次性 legacy backfill 迁移(docs/dev-rules/plugin-security-and-authoring.md 第 5 节
-   * 红线的落地)。#1080 把授权事实从可变安装目录搬到 Host receipt,升级前装的插件没有
-   * receipt —— 若不迁移,它们会一律落到 `legacy-unapproved`、被列停用、要用户逐个
-   * 重新安装(这正是 #1080 被回滚的原因)。这里从旧的三份事实源(`ghost.json` /
-   * `.cindy-trust.json` / `.disabled`)重建等价 receipt,让存量插件升级后**无感可用**。
-   *
-   * 三条不变量:
-   * - **全局一次性**:状态根有迁移 ledger 即视为已迁过,此后缺 receipt 一律 fail closed,
-   *   不再迁。理由见 `GhostLegacyMigrationLedger` 头注释(否则删 receipt 就能骗一次
-   *   "从可变安装目录重建授权")。
-   * - **不扩权**:receipt 中的 manifest = 当前 `ghost.json` 声明，只重建旧安装已有的
-   *   等价运行事实；此后 manifest 变化只能由新的合法安装／更新事务固化。
-   * - **只写状态根、绝不动安装目录**:三份旧文件原样保留,因此回滚到旧客户端时它照旧
-   *   从安装目录判定启停,不会错位(§5 兜底第 4 条 回滚余地)。
-   *
-   * 同名随包种子不替代旧安装事实：先恢复原批准，不推断 namespace 或包摘要。
-   * provisioning 只有核实可信种子字节后，才可通过原入口补成种子批准。
-   */
   async migrateLegacyApprovalsOnce(): Promise<{
     migrated: string[];
     skipped: string[];
@@ -2508,7 +2416,6 @@ export class GhostManager {
     return this.runExclusiveMutation(() => this.migrateLegacyApprovalsUnlocked());
   }
 
-  /** True only while the durable migration ledger still carries retry work. */
   hasPendingLegacyApprovalMigration(): boolean {
     return this.receiptStore.readMigrationLedger()?.state === 'in-progress';
   }
@@ -2525,22 +2432,8 @@ export class GhostManager {
       failed: [] as string[],
       retryPending: [] as string[],
     };
-    // 一次性门(状态机见 GhostLegacyMigrationLedger 头注释),判据缺一不可:
-    // 1) 台账 completed(或存在但读不出)= 迁过,不再迁;in-progress = 上一轮中途
-    //    崩溃,按钉死的 pendingIds 续跑 —— receipt 首写自动落台账的守卫(见
-    //    receiptStore.write)只在"完全没有台账"时动笔,不会把 in-progress 焊死。
-    // 2) 首轮必须先扫描完整安装根,不能因**任意一个**有效 receipt 提前关门。#1080
-    //    曾经写出 receipt 却没有 migration ledger；那类历史 mixed 状态里 A 已批准、B
-    //    仍是 legacy，提前 completed 会让 B 永久失效。新代码通过 receipt 提交前先写
-    //    ledger 保证不再自然产生这种状态；能删 ledger 的状态根写者本就能伪造 receipt，
-    //    不属于安装根可变这一条威胁模型新增的能力。
-    // 之所以"安装根为空/未诞生时不落台账":为 owner 命名空间的 legacy 恢复流程留门
-    // (它会在之后才把旧目录搬进来);这个留门被"装一个插件→删 receipt"利用的路由
-    // 第 2 道判据 + receipt 首写自动落台账挡住。
     if (this.receiptStore.migrationDoorClosed()) {
       if (this.receiptStore.hasMigrationLedger() && !this.receiptStore.readMigrationLedger()) {
-        // 台账存在但读不出:门保守关死(成因与保守方向见 migrationDoorClosed 注释),
-        // 但这必须可观测 —— 它意味着状态根被外力改写过。
         (this.options.log?.error ?? this.options.log?.warn)?.call(
           this.options.log,
           'legacy migration ledger unreadable; migration door kept closed',
@@ -2561,34 +2454,21 @@ export class GhostManager {
       entries = fs.readdirSync(root, { withFileTypes: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        // 安装根未诞生:全新用户,或 legacy 恢复流程还没把旧目录搬进来。没有可迁
-        // 对象,也**不写台账** —— 门要给随后搬入的旧目录留着(见头注释)。
-        // (in-progress 续跑轮走不到这里出 ENOENT 的话,门保持 in-progress,下轮再试。)
         return result;
       }
-      // EACCES/EIO 等真实故障:本轮放弃且不改台账,下次启动重试。吞掉错误照写
-      // 台账会把迁移永久封死在一次环境抖动上。
       throw err;
     }
 
-    // 先收候选、后动笔:in-progress 台账必须在**首个 backfill 之前**原子落盘,
-    // 否则第一份 receipt 的自动落账守卫就会把门写成 completed,中途崩溃即焊死。
     const candidates: string[] = [];
     const blockedByPendingJournal: string[] = [];
     const unreadableReceiptIds: string[] = [];
     const preMigrated: string[] = [];
     let sawApprovedNonBundledInstall = false;
-    // 续跑只对白名单内、且本轮仍可观察到的对象建重试队列；已消失的目录视为
-    // 已被卸载/清理，不应把全局迁移门永久卡在一个不存在的 id 上。
     const pendingForRetry = new Set<string>();
     for (const entry of entries) {
       const id = entry.name;
       if (id.startsWith('.') || !isValidGhostId(id)) continue;
-      // 判据走 ghostContentTree(lstat 分类),不信 Dirent 类型位:根子项是 junction/
-      // 链接时一律不进迁移,也与 §3「只有真目录才算安装」同向。
       if (classifyGhostDirEntrySync(path.join(root, ...id.split('/'))) !== 'directory') continue;
-      // 续跑轮只认动笔前钉死的清单:清单外的 id(迁移窗口期间新装再删 receipt 的)
-      // 骗不到续跑重铸,保持 fail closed。
       if (resumePending && !resumePending.has(id)) {
         result.skipped.push(id);
         continue;
@@ -2596,17 +2476,11 @@ export class GhostManager {
       const approval = this.receiptStore.readForRecovery(id);
       if (approval.state === 'approved') {
         sawApprovedNonBundledInstall = true;
-        // 首轮:迁移前不该有,防御性跳过。续跑轮:上一轮崩溃前已写出的 receipt,
-        // 计入 migrated 让最终台账如实反映"这些是迁移铸出的"。
         (resumePending ? preMigrated : result.skipped).push(id);
         pendingForRetry.delete(id);
         continue;
       }
       if (approval.state === 'unreadable') {
-        // 暂时读不动批准事实不等于 legacy。尤其不能把它放进普通 pendingIds:
-        // 若 receipt 随后消失，续跑会把可变安装目录误当成旧授权事实重新铸批准。
-        // 记为确定性 fail-closed 审计项；原 receipt 恢复可读时仍自然生效，真的丢失
-        // 则只能通过新的合法安装／更新事务恢复，不能自动 backfill。
         result.failed.push(id);
         pendingForRetry.delete(id);
         unreadableReceiptIds.push(id);
@@ -2616,16 +2490,11 @@ export class GhostManager {
         });
         continue;
       }
-      // 有未清的事务标记 = 一次装入/更新崩在半途、启动恢复还没收干净(通常恢复已在
-      // 构造期把它清掉,这里兜住"恢复删 finalDir 失败"的残留)。绝不迁移这种目录 ——
-      // 它的字节来源不是已完成的旧安装，而是一次未完成事务的中间态。
       if (this.hasPendingMutationJournal(id)) {
         result.skipped.push(id);
         blockedByPendingJournal.push(id);
         continue;
       }
-      // Per-id 迁移标记:新模型 receipt 落账时同步写入。无 receipt 但有标记 = 新模型
-      // 安装后 receipt 被删,不是 legacy —— 绝不从可变安装目录重铸批准。
       if (this.receiptStore.hasMigrationMarker(id)) {
         result.skipped.push(id);
         continue;
@@ -2639,8 +2508,6 @@ export class GhostManager {
       blockedByPendingJournal.length === 0 &&
       unreadableReceiptIds.length === 0
     ) {
-      // 历史 mixed 状态若只剩有效 receipt，补写 completed 收口；空目录
-      // 仍不落台账，给 owner legacy 恢复流程留门。
       if (sawApprovedNonBundledInstall) {
         await this.receiptStore.writeMigrationLedger({
           version: 1,
@@ -2690,14 +2557,6 @@ export class GhostManager {
         (migrated ? result.migrated : result.skipped).push(id);
         pendingForRetry.delete(id);
       } catch (err) {
-        // 错误分类决定这个 id 的余生,不能一锅端:
-        // - 带 errno 的环境错(EACCES/ENOSPC/EBUSY…,状态根写不动、文件被占等)是
-        //   **瞬时**故障,不属于 §5 的"旧事实读不出/自相矛盾" —— 记 retryPending,
-        //   台账停在 in-progress,下次启动自动续跑;写进 completed 的 failedIds 会把
-        //   一次环境抖动永久封成"需要用户重新安装"。
-        // - 无 errno 的校验错(manifest 不合法、技能目录含链接、locale 装入后损坏)
-        //   与 ENOENT(声明的文件缺失 = 内容状态,不是抖动)是**确定性**内容无效,
-        //   记 failed、fail closed,走每插件恢复 UI。
         const transient = isTransientBackfillError(err);
         if (transient) {
           result.retryPending.push(id);
@@ -2721,19 +2580,10 @@ export class GhostManager {
       }
     }
 
-    // 收尾状态机(原子改写):
-    // - 有瞬时失败 → 台账停在 in-progress,pendingIds = 仅剩的重试对象,下次启动
-    //   自动续跑(§5 兜底第 1 条"能自动就别打扰用户");确定性 failed 不进 pendingIds,
-    //   续跑白名单挡住"迁移窗口期间新装再删 receipt"的老路。
-    // - 全部落定(只剩确定性 failed 或全成功)→ completed;续跑轮把上一轮已记的
-    //   failedIds 一并带上,台账始终如实反映全量。
     const migratedIds = [...new Set([...result.migrated, ...preMigrated])].sort();
     const failedIds = [...new Set([...result.failed, ...(resumeLedger?.failedIds ?? [])])].sort();
     for (const id of blockedByPendingJournal) pendingForRetry.add(id);
     const retryIds = [...pendingForRetry].sort();
-    // Preserve frozen recovery digests for pending ids that still need retry.
-    // The generic retry path (migrateLegacyApprovalsOnce) reads these back
-    // and passes expectedApprovalProjectionSha256 to backfillLegacyApproval.
     const nextRecoveryDigests =
       retryIds.length > 0 && resumeLedger?.recoveryApprovalProjectionSha256ById
         ? Object.fromEntries(
@@ -2761,23 +2611,6 @@ export class GhostManager {
     return result;
   }
 
-  /**
-   * legacy 恢复流程(owner 命名空间认领旧布局目录)专用的 backfill 旁路。
-   *
-   * 为什么允许绕过一次性 ledger 门:`ids` 来自恢复流程**刚从旧布局根搬进安装根**的
-   * 目录 —— 这个来源本身就是旧世界的授权事实(与首轮迁移同一信任级),不是可变安装
-   * 目录里凭空冒出来的目录。调用方只传本次恢复实际搬动/新增的 id;逐 id 仍然只在
-   * 没有有效 receipt 时 backfill，不因同名种子跳过。结果并进 ledger,
-   * 事后可分辨来源。
-   */
-  /**
-   * 有未清事务标记 = 一次装入/更新崩在半途、启动恢复还没收干净。任何会**写 receipt**
-   * 的入口(主迁移、legacy backfill、新的安装／更新事务)都必须让路:绝不对一次
-   * 未完成事务的
-   * 中间态字节铸出批准 —— 否则 journal 之后的恢复会回滚字节却留下这份 receipt/技能快照,
-   * 形成永不自愈的错位授权(约束 B-2/B-5/I-1)。启动负责恢复；重装仅可续跑同一物理
-   * 实例已删包的卸载日志，恢复完成后才能写新的批准。
-   */
   private hasPendingMutationJournal(id: string): boolean {
     return this.receiptStore.readPendingMutationSync(id).state !== 'missing';
   }
@@ -2786,10 +2619,12 @@ export class GhostManager {
     ids: readonly string[],
     options: {
       includePending?: boolean;
+      assertCurrent?: () => void;
       expectedApprovalProjectionSha256ById: Readonly<Record<string, string>>;
     },
   ): Promise<{ migrated: string[]; failed: string[]; pending?: string[] }> {
     return this.runExclusiveMutation(async () => {
+      options.assertCurrent?.();
       const out = { migrated: [] as string[], failed: [] as string[] };
       const retryIds: string[] = [];
       const root = this.contentRootDir();
@@ -2805,11 +2640,6 @@ export class GhostManager {
           isValidGhostId(id) &&
           !permanentlyBlockedIds.has(id),
       );
-      // Persist the complete recovery work queue before the first backfill. If the
-      // first receipt write or subsequent processing crashes, receiptStore.write()
-      // cannot auto-close the migration door and the remaining ids are still durable.
-      // Frozen digests are persisted alongside pending ids so that the generic
-      // retry path in migrateLegacyApprovalsOnce can verify content hasn't changed.
       const queuedIds = [...new Set([...pendingForRetry, ...workIds])].sort();
       const hadQueuedWork = queuedIds.length > 0;
       if (queuedIds.length > 0) {
@@ -2821,10 +2651,6 @@ export class GhostManager {
           state: 'in-progress',
           pendingIds: queuedIds,
           recoveryApprovalProjectionSha256ById: (() => {
-            // Merge carried-over digests from the previous ledger with the current
-            // call's frozen digests. A later recovery pass for a different id must
-            // not drop older digests, or the generic retry path will backfill without
-            // the pre-rename baseline.
             const merged: Record<string, string> = {
               ...prev?.recoveryApprovalProjectionSha256ById,
             };
@@ -2834,19 +2660,17 @@ export class GhostManager {
             }
             return merged;
           })(),
-        });
+        }, options.assertCurrent);
         for (const id of queuedIds) pendingForRetry.add(id);
       }
       for (const id of workIds) {
+        options.assertCurrent?.();
         const approval = this.receiptStore.readForRecovery(id);
         if (approval.state === 'approved') {
           pendingForRetry.delete(id);
           continue;
         }
         if (approval.state === 'unreadable') {
-          // This id demonstrably had a receipt, so it is not eligible for legacy
-          // auto-approval. Keeping it in pendingIds would let a later receipt
-          // deletion turn mutable installed bytes into a new authorization fact.
           out.failed.push(id);
           pendingForRetry.delete(id);
           this.options.log?.warn('recovered legacy receipt unreadable; automatic backfill blocked', {
@@ -2856,8 +2680,6 @@ export class GhostManager {
           continue;
         }
         if (this.hasPendingMutationJournal(id)) {
-          // 与主迁移循环 candidates 阶段同一道闸:恢复未收敛前绝不对中间态字节铸批准,
-          // 留在重试队列,等启动恢复收敛 journal 后下一轮再处理。
           retryIds.push(id);
           pendingForRetry.add(id);
           this.options.log?.warn('recovered legacy ghost has an unsettled mutation journal; will retry', {
@@ -2877,16 +2699,14 @@ export class GhostManager {
           }
           if (
             await this.backfillLegacyApproval(targetDir, id, {
-              expectedApprovalProjectionSha256,
+              expectedApprovalProjectionSha256, assertCurrent: options.assertCurrent,
             })
           ) {
             out.migrated.push(id);
           }
           pendingForRetry.delete(id);
         } catch (err) {
-          // 与主迁移循环同一分类:瞬时 IO 抖动不记 failed(否则写进 completed 台账就
-          // 把一次环境抖动永久封成"需要用户重新安装"),只记日志、留待下次恢复触发重试;
-          // 确定性内容无效才 fail closed。
+          options.assertCurrent?.();
           if (isTransientBackfillError(err)) {
             retryIds.push(id);
             pendingForRetry.add(id);
@@ -2917,18 +2737,11 @@ export class GhostManager {
           migratedAt: new Date().toISOString(),
           migratedIds: [...new Set([...(prev?.migratedIds ?? []), ...out.migrated])].sort(),
           ...(failedIds.length > 0 ? { failedIds } : {}),
-          // 旁路 backfill 的瞬时失败也必须进入持久化 work queue；目录已经搬入安装根，
-          // 下一轮不会再次出现在”刚恢复”清单里，不能只靠内存日志重试。
-          // 同时钉死恢复冻结的批准投影摘要，确保重试时内容未变。
           state: pendingForRetry.size > 0 ? 'in-progress' : 'completed',
           ...(pendingForRetry.size > 0
             ? {
                 pendingIds: [...pendingForRetry].sort(),
                 recoveryApprovalProjectionSha256ById: (() => {
-                  // Merge carried-over digests from the previous ledger with the
-                  // current call's frozen digests. An id pending from a prior
-                  // recovery pass won't appear in options but must retain its
-                  // pre-rename baseline for the generic retry path.
                   const merged: Record<string, string> = {
                     ...prev?.recoveryApprovalProjectionSha256ById,
                   };
@@ -2944,7 +2757,7 @@ export class GhostManager {
                 })(),
               }
             : {}),
-        });
+        }, options.assertCurrent);
       }
       if (out.migrated.length > 0) this.options.onChanged?.(this.list());
       const pending = [...new Set(retryIds)].sort();
@@ -2952,27 +2765,10 @@ export class GhostManager {
     });
   }
 
-  /**
-   * 从旧安装目录的三份事实源重建一份等价 receipt。返回是否真的写了 receipt。
-   *
-   * 分级 fail 策略(对齐 §5"读不出核心事实才 fail closed,展示元数据缺失则降级"):
-   * - `ghost.json` 读不出/不合法 → 抛错 → 调用方计入 failed、保持 fail closed;
-   * - `.disabled` 镜像 → 旧模型的启停事实(不存在=启用);
-   * - `.cindy-trust.json` 缺失/损坏 → 保守 `unverified`(展示信号,能力由 slot 授予);
-   * - locale 声明存在但文件损坏 → 抛错 → fail closed。装入流程本就逐个校验声明的
-   *   locale、不合格拒装(见 `install` 里 `locale 文件不合格` 分支),所以旧安装天然不含
-   *   坏 locale;迁移时读到坏 locale 只可能是**装入后被损坏**,属 §5 的"自相矛盾即
-   *   fail closed",也与 receipt「localeResources 键集必须等于 manifest.locales」的
-   *   不变量一致(跳过坏 locale 会写出被 validateReceipt 拒绝的 receipt);
-   * - `packageSha256` **不回填**：旧安装目录无法反推出原始 `.cindy` 整包 SHA。省略后，
-   *   组织市场 Broker 资格会 fail closed，直到一次经校验的市场更新写入新来源指纹；
-   *   既有 organization-market OIDC 仍沿用 manifestDigest，不受影响。其它运行期字节判据
-   *   `skillContentSha256` 仍逐字节计算，技能目录含链接等异常会在那里如实 fail closed。
-   */
   private async backfillLegacyApproval(
     dir: string,
     id: string,
-    options: { expectedApprovalProjectionSha256?: string } = {},
+    options: { expectedApprovalProjectionSha256?: string; assertCurrent?: () => void } = {},
   ): Promise<boolean> {
     const { projection, sha256 } = await readLegacyGhostApprovalProjection(dir, id);
     if (
@@ -2991,7 +2787,7 @@ export class GhostManager {
         skillContentSha256: projection.skillContentSha256,
         ...(projection.iconDataUrl !== undefined ? { iconDataUrl: projection.iconDataUrl } : {}),
       }),
-      { skillSourceDir: dir, relId: id },
+      { skillSourceDir: dir, relId: id, assertCurrent: options.assertCurrent },
     );
     this.options.log?.info('legacy ghost approval migrated', {
       id,
@@ -3002,22 +2798,311 @@ export class GhostManager {
     return true;
   }
 
-  /** Synchronous first-frame projection; share disk reads only within this call. */
+  notifyRosterChanged(): void {
+    this.options.onChanged?.(this.list());
+  }
+
   list(): InstalledGhost[] {
     return this.scanInstalled().ghosts;
   }
 
-  /**
-   * Background discovery only. Fresh receipt IO runs off the main thread, with
-   * at most four reads in flight. Projection yields between plugins; it shares
-   * the sync list's approval/isolation rules, never a completed approval cache.
-   * Do not call from inside runExclusiveMutation: discovery waits for that lane.
-   */
+  readUninstallRoster(): InstalledGhost[] | null {
+    const cached = this.physicalRoots;
+    if (!cached || this.ownerContextKeyForRoots(cached.contentRoot, cached.stateRoot) !== this.ownerContextKey) return null;
+    if (this.activeMutationContext && this.activeMutationContext.ownerContextKey !== this.ownerContextKey) return null;
+    const roots = this.resolvePhysicalRoots(true);
+    if (this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot) !== this.ownerContextKey) return null;
+    const previous = this.uninstallReadRoots;
+    this.uninstallReadRoots = roots;
+    try {
+      const { ghosts, registryBlocked } = this.scanInstalled(true);
+      return registryBlocked || !this.isInstallationScanComplete() ? null : ghosts;
+    } finally {
+      this.uninstallReadRoots = previous;
+    }
+  }
+
+  listReadOnly(locale?: string): InstalledGhost[] {
+    return this.scanInstalled(true, locale).ghosts;
+  }
+
+  private damagedRosterSources(isolatedPaths: ReadonlySet<string>, observe: (file: string) => void) {
+    try {
+      const root = this.contentRootDir();
+      observe(root);
+      for (const name of fs.readdirSync(root)) {
+        if (!name.startsWith('.cindy-updating-')) continue;
+        const target = relIdFromUpdatingBackupName(name);
+        if (!target || !isolatedPaths.has(target)) return;
+        const dir = path.join(root, name);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return;
+        const manifest = path.join(dir, GHOST_MANIFEST_FILE);
+        observe(dir);
+        observe(manifest);
+        if (classifyGhostDirEntrySync(manifest) !== 'file') return;
+        const bytes = readBoundedFileNoFollowSync(manifest, MAX_GHOST_MANIFEST_BYTES, { containWithin: dir });
+        if (!bytes || JSON.parse(bytes.toString('utf8'))?.id !== parsePluginInstallRelId(target)?.ghostId) return;
+      }
+      const saved = this.instanceRegistryStore().read();
+      if (saved.kind !== 'ok') return;
+      const others = Object.values(saved.registry.instances).filter(record =>
+        record.active && !isolatedPaths.has(record.contentRelId));
+      for (const record of others) observe(path.dirname(path.join(root, record.contentRelId)));
+      return others;
+    } catch { return; }
+  }
+
+  captureSettledRoster() {
+    const version = (file: string) => {
+      try {
+        const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs].join(':');
+      } catch { return null; }
+    };
+    const capture = () => {
+      const observed = new Map<string, ReturnType<typeof version>>();
+      const observe = (file: string) => { if (!observed.has(file)) observed.set(file, version(file)); };
+      const owner = this.currentOwnerContextKey();
+      const pending = this.receiptStore.listPendingMutationIdsSync(observe);
+      if (pending.state !== 'ok' || pending.blocked) return;
+      const isolatedPaths = new Set(pending.ids);
+      for (const id of isolatedPaths) {
+        observe(this.receiptStore.pendingMutationPath(id));
+        const marker = this.receiptStore.readPendingMutationSync(id);
+        if (marker.state !== 'invalid' && marker.state !== 'unreadable') return;
+        const identity = parsePluginInstallRelId(id);
+        if (!identity || validSimulatorMigration(LEGACY_SIMULATOR_ID, identity.ghostId, identity.namespace)) return;
+      }
+      const sourceRecords = isolatedPaths.size ? this.damagedRosterSources(isolatedPaths, observe) : [];
+      if (!sourceRecords) return;
+      const unchanged = () => owner === this.currentOwnerContextKey()
+        && [...observed].every(([file, before]) => before !== null && version(file) === before);
+      const { ghosts, registry, registryBlocked } = this.scanInstalled(true);
+      const isolated = new Set<string>();
+      if (isolatedPaths.size) {
+        if (registryBlocked || !this.isInstallationScanComplete()) return;
+        const visiblePaths = new Map(ghosts.map(ghost => [installedGhostStoragePart(ghost), installedGhostPhysicalRelId(ghost)]));
+        if (sourceRecords.some(record => visiblePaths.get(record.instanceKey) !== record.contentRelId)) return;
+        for (const id of isolatedPaths) isolated.add(pluginInstallStoragePart(id));
+        for (const record of Object.values(registry.instances)) {
+          if (isolatedPaths.has(record.contentRelId)) isolated.add(record.instanceKey);
+        }
+        for (const ghost of ghosts) {
+          if (isolatedPaths.has(installedGhostPhysicalRelId(ghost))) isolated.add(installedGhostStoragePart(ghost));
+        }
+      }
+      const settled = isolated.size ? ghosts.filter(ghost => !isolated.has(installedGhostStoragePart(ghost))) : ghosts;
+      if (unchanged()) return { ghosts: settled, isolated, unchanged, owner };
+    };
+    const first = capture();
+    if (!first) return;
+    let unchanged = first.unchanged;
+    return { ghosts: first.ghosts, isolated: first.isolated, current: () => {
+      if (unchanged()) return true;
+      const next = capture();
+      if (!next || next.owner !== first.owner || !isDeepStrictEqual(first.isolated, next.isolated)
+        || !isDeepStrictEqual(first.ghosts, next.ghosts)) return false;
+      unchanged = next.unchanged;
+      return true;
+    } };
+  }
+
+  readHandoffStorageKey(id: string, visible: (manifest: GhostManifest) => boolean): string | null {
+    try {
+      const root = this.options.getRootDirForRead ? this.options.getRootDirForRead() : this.options.getRootDir();
+      if (!root) return null;
+      const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true, root);
+      if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== this.ownerContextKey) return null;
+      const read = createPluginInstanceRegistryStore(pluginInstanceRegistryPath(stateRoot)).read();
+      if (read.kind !== 'ok') return null;
+      const all = Object.values(read.registry.instances);
+      const rel = pluginInstanceInstallRelId(id);
+      const exact = all.filter(record => record.instanceKey === id || record.contentRelId === rel);
+      if (exact.length > 1) return null;
+      let candidates = exact;
+      if (!exact.length) {
+        if (!isValidGhostId(id)) return null;
+        const entries = this.listContentEntries(contentRoot);
+        if (!this.isInstallationScanComplete()) return null;
+        candidates = all.filter(record => record.active && record.ghostId === id);
+        if (entries.some(entry => parsePluginInstallRelId(entry.relId)?.ghostId === id &&
+          !candidates.some(record => record.contentRelId === entry.relId))) return null;
+      }
+      const receipts = new GhostInstallReceiptStore(() => stateRoot);
+      const keys = [];
+      for (const { active, instanceKey, ghostId, contentRelId, receiptRevision } of candidates) {
+        if (!active || parsePluginInstallRelId(contentRelId)?.ghostId !== ghostId ||
+          !assertManagedPluginParentSync(contentRoot, contentRelId) ||
+          classifyGhostDirEntrySync(path.join(contentRoot, contentRelId)) !== 'directory' ||
+          receipts.readPendingMutationSync(contentRelId).state !== 'missing') return null;
+        const approval = this.readApproval(contentRelId, () => receipts.read(contentRelId));
+        if (approval.state !== 'approved' || approval.receipt.id !== ghostId || approval.receipt.revision !== receiptRevision) return null;
+        if (visible(approval.receipt.manifest)) keys.push(instanceKey);
+      }
+      return keys.length === 1 ? keys[0] : null;
+    } catch { return null; }
+  }
+
+  readRegisteredGhostStates(): ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null {
+    try {
+      const owner = this.ownerContextKey;
+      const mutation = this.mutationTail;
+      const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+      if (this.activeMutationContext || this.ownerContextKeyForRoots(contentRoot, stateRoot) !== owner) return null;
+      type EntryKind = 'directory' | 'file' | 'marker';
+      const inputs: Array<{ file: string; kind: EntryKind; version: string | null }> = [];
+      const versionOf = (stat: fs.BigIntStats) => {
+        if (stat.ino === 0n) throw new Error('Unable to verify Ghost roster identity');
+        return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
+      };
+      const readVersion = (file: string, kind: EntryKind) => {
+        let stat: fs.BigIntStats;
+        try {
+          stat = fs.lstatSync(file, { bigint: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        }
+        if ((kind === 'directory' && !stat.isDirectory()) || (kind === 'file' && !stat.isFile())) {
+          throw new Error('Unable to verify Ghost roster entry type');
+        }
+        return versionOf(stat);
+      };
+      const observePath = (file: string, kind: EntryKind) => {
+        const version = readVersion(file, kind);
+        inputs.push({ file, kind, version });
+        return version;
+      };
+      const observeFile = (file: string, stat: fs.BigIntStats) => {
+        inputs.push({ file, kind: 'file', version: versionOf(stat) });
+      };
+      if (observePath(contentRoot, 'directory') === null || observePath(stateRoot, 'directory') === null) return null;
+      const registryFile = pluginInstanceRegistryPath(stateRoot);
+      const registry = readBoundedFileNoFollowSyncWithStat(registryFile, MAX_REGISTRY_READ_BYTES, { containWithin: stateRoot });
+      if (!registry) return null;
+      observeFile(registryFile, registry.stat);
+      const read = parsePluginInstanceRegistryDocument(JSON.parse(registry.bytes.toString('utf8')));
+      if (read.kind !== 'ok' || !read.registry.census) return null;
+      const installed = Object.values(read.registry.instances).filter(record => record.active);
+      const installedIds = new Set(installed.map(record => record.contentRelId));
+      if (read.registry.census.pendingRelIds.some(id => !installedIds.has(id))) return null;
+      const receipts = new GhostInstallReceiptStore(() => stateRoot);
+      const states = [];
+      for (const record of installed) {
+        const relId = record.contentRelId;
+        const identity = parsePluginInstallRelId(relId);
+        if (identity?.ghostId !== record.ghostId || !assertManagedPluginParentSync(contentRoot, relId)
+          || observePath(receipts.pendingMutationPath(relId), 'marker') !== null) return null;
+        const dir = path.join(contentRoot, relId);
+        if (observePath(dir, 'directory') === null) return null;
+        const approval = this.readApproval(relId, () => receipts.read(relId, observeFile));
+        if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId
+          || approval.receipt.revision !== record.receiptRevision) return null;
+        const disabled = observePath(path.join(dir, DISABLED_MARKER_FILE), 'marker') !== null;
+        const { manifest, enabled } = approval.receipt;
+        states.push({ id: manifest.id, name: manifest.name, enabled: enabled && !disabled && !findFeatureRetirement(manifest) });
+      }
+      const roots = this.resolvePhysicalRoots(true);
+      if (inputs.some(input => readVersion(input.file, input.kind) !== input.version)
+        || this.mutationTail !== mutation || this.ownerContextKey !== owner
+        || this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot) !== owner) return null;
+      return states;
+    } catch {
+      return null;
+    }
+  }
+
+  isReadOnlyRosterTargetCurrent(target: InstalledGhost): boolean {
+    return this.withResolvedReadRootsSync(() => {
+      const relId = installedGhostPhysicalRelId(target);
+      const identity = parsePluginInstallRelId(relId);
+      if (!identity || identity.ghostId !== target.manifest.id || target.approval.state !== 'approved') return false;
+      const dir = this.contentPath(relId);
+      if (dir !== target.dir || classifyGhostDirEntrySync(dir) !== 'directory' || this.hasPendingMutationJournal(relId)) return false;
+      const approval = this.readApproval(relId);
+      if (approval.state !== 'approved' || approval.receipt.revision !== target.approval.revision
+        || !this.effectiveEnabled(dir, approval.receipt.enabled) || findFeatureRetirement(approval.receipt.manifest)) return false;
+
+      const read = this.instanceRegistryStore().read();
+      let record: PluginInstanceRecord | null = null;
+      if (read.kind === 'ok' || read.kind === 'missing') {
+        const registry = read.kind === 'ok' ? read.registry : undefined;
+        const existing = registry && findInstanceByContentRelId(registry, relId);
+        const receipt = this.receiptFact(relId, approval) ?? null;
+        record = existing
+          ? reconcileInstanceReceipt(existing, { directoryPresent: true, receipt })
+          : adoptContentInstall({ relId, ghostId: identity.ghostId, receipt,
+            pendingMigration: registry?.census ? registry.census.pendingRelIds.includes(relId) : relId === identity.ghostId });
+      }
+      if (record && record.ghostId !== identity.ghostId) return false;
+      const namespace = record?.namespaceState === 'confirmed' || record?.namespaceState === 'unconfirmed'
+        ? record.namespace : undefined;
+      return (record?.instanceKey ?? pluginInstallStoragePart(relId)) === installedGhostStoragePart(target)
+        && record?.namespaceState === target.namespaceState && namespace === target.namespace;
+    });
+  }
+
+  readOnlyRoster(locale?: string): { ghosts: InstalledGhost[]; readFacts<T>(run: () => T): T } {
+    const { ghosts, registry, registryBlocked } = this.scanInstalled(true, locale);
+    const view = { registry, blocked: registryBlocked };
+    return {
+      ghosts,
+      readFacts: (run) => {
+        const previous = this.readOnlyRegistryView;
+        this.readOnlyRegistryView = view;
+        try {
+          return run();
+        } finally {
+          this.readOnlyRegistryView = previous;
+        }
+      },
+    };
+  }
+
   async listAsync(): Promise<InstalledGhost[]> {
     return (await this.scanInstalledAsync()).ghosts;
   }
 
-  /** Topic discovery only; never use these candidates to authorize execution. */
+  async listApprovedSkillSnapshotsReadOnly(
+    allowManifest: (manifest: GhostManifest) => boolean,
+    expected?: ApprovedPluginSkillSnapshot,
+  ) {
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+    const owner = this.ownerContextKeyForRoots(contentRoot, stateRoot);
+    const mutation = this.mutationTail;
+    const receipts = new GhostInstallReceiptStore(() => stateRoot);
+    const result: Array<ApprovedPluginSkillSnapshot & { items: NonNullable<GhostManifest['skill']>['items'] }> = [];
+    const entries = expected
+      ? [{ relId: expected.relId, dir: path.join(contentRoot, expected.relId) }]
+      : await this.listContentEntriesAsync(contentRoot);
+    for (const { relId, dir } of entries) {
+      const readActiveReceipt = () => {
+        if (!parsePluginInstallRelId(relId) || !assertManagedPluginParentSync(contentRoot, relId)
+          || classifyGhostDirEntrySync(dir) !== 'directory' || !this.effectiveEnabled(dir, true)
+          || receipts.readPendingMutationSync(relId).state !== 'missing') return undefined;
+        const approval = this.readApproval(relId, () => receipts.read(relId));
+        return approval.state === 'approved' && approval.receipt.enabled ? approval.receipt : undefined;
+      };
+      try {
+        const receipt = readActiveReceipt();
+        if (!receipt?.manifest.skill?.items.length || findFeatureRetirement(receipt.manifest)
+          || !allowManifest(receipt.manifest)) continue;
+        const { revision, skillContentSha256 } = receipt;
+        const root = receipts.skillSnapshotRoot(relId, revision);
+        if (expected && (expected.revision !== revision || expected.root !== root
+          || !isDeepStrictEqual(expected.skillContentSha256, skillContentSha256))) continue;
+        if (!await receipts.skillSnapshotMatchesReceipt(receipt, root)) continue;
+        const current = readActiveReceipt();
+        if (current?.revision === revision && isDeepStrictEqual(current.skillContentSha256, skillContentSha256)) {
+          result.push({ relId, revision, root, skillContentSha256, items: receipt.manifest.skill.items });
+        }
+      } catch { }
+    }
+    const current = this.resolvePhysicalRoots(true);
+    return this.ownerContextKeyForRoots(current.contentRoot, current.stateRoot) === owner
+      && this.mutationTail === mutation ? result : [];
+  }
+
   listNotificationCandidatesAsync(): Promise<InstalledGhost[]> {
     this.ensureCurrentOwnerContextSync();
     return this.notificationIndex.read();
@@ -3031,7 +3116,6 @@ export class GhostManager {
     this.notificationIndex.dispose();
   }
 
-  /** Only the caller's current market refresh retains this read-only view. */
   createBackgroundRefresh(): GhostBackgroundRefresh {
     return createGhostBackgroundRefresh({
       state: () => this.backgroundScanState(),
@@ -3043,8 +3127,6 @@ export class GhostManager {
     return {
       owner: this.currentOwnerContextKey(),
       mutation: this.mutationTail,
-      // Registry/census changes can happen without a content transaction. Use
-      // their value, not parsed-object identity, so unchanged reloads still share.
       identity: JSON.stringify([
         this.options.getLocale?.(),
         this.instanceRegistryService.current(),
@@ -3062,8 +3144,6 @@ export class GhostManager {
     const contentRoot = this.options.getRootDir();
     const stateRootOption = this.options.getStateDir?.();
     const assertOwner = (checkPhysicalRoots = false) => {
-      // Per-turn checks are cheap. Re-resolve filesystem identities at commit
-      // and return, rather than synchronously stat-ing both roots per plugin.
       if (this.options.getOwnerContextKey?.() !== ownerKey ||
           this.options.getRootDir() !== contentRoot ||
           this.options.getStateDir?.() !== stateRootOption ||
@@ -3102,8 +3182,6 @@ export class GhostManager {
       }));
       assertOwner(true);
       if (mutations !== this.mutationTail) continue;
-      // This short commit has no await: an intervening Host install, disable or
-      // removal invalidates the entire preparation before registry publication.
       this.unavailableContentRoots.clear();
       const readReceipt = (relId: string) => approved.get(relId)!;
       const registry = this.instanceRegistryService.sync({
@@ -3113,8 +3191,9 @@ export class GhostManager {
       });
       const result: InstalledGhost[] = [];
       const sources = this.createListingSources();
+      const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
       for (const entry of entries) {
-        result.push(...this.projectListedEntries([entry], readReceipt, disabled, sources?.project));
+        result.push(...this.projectListedEntries([entry], readReceipt, disabled, sources?.project, isTrustedBundledId));
         await new Promise<void>((resolve) => setImmediate(resolve));
         assertOwner();
         if (mutations !== this.mutationTail) break;
@@ -3140,8 +3219,6 @@ export class GhostManager {
     let snapshot: ReturnType<typeof prepare> | undefined;
     return {
       project: (record, receipt) => {
-        // Empty scans and skipped entries must not depend on ledger readability.
-        // Share one snapshot only after a projected instance actually needs it.
         snapshot ??= prepare();
         return snapshot.project(record, receipt);
       },
@@ -3183,89 +3260,110 @@ export class GhostManager {
     return listed;
   }
 
-  private scanInstalled(): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry } {
-    this.ensureCurrentOwnerContextSync();
-    const entries = this.listContentEntries();
-    const receipts = new Map<string, GhostInstallReceiptReadResult>();
-    const readReceipt = (relId: string): GhostInstallReceiptReadResult => {
-      let receipt = receipts.get(relId);
-      if (!receipt) {
-        receipt = this.receiptStore.read(relId);
-        receipts.set(relId, receipt);
-      }
-      return receipt;
-    };
-    // Registry facts and the list projection consume the same validated bytes.
-    // No cache survives this synchronous scan; isolation checks still run below.
-    const registry = this.instanceRegistryService.sync({
-      listContentEntries: () => entries,
-      receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
-      isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
+  private scanInstalled(readOnly = false, locale?: string): { ghosts: InstalledGhost[]; registry: PluginInstanceRegistry; registryBlocked: boolean } {
+    return this.withResolvedReadRootsSync(() => {
+      let registryBlocked = false;
+      const entries = this.listContentEntries();
+      const receipts = new Map<string, GhostInstallReceiptReadResult>();
+      const readReceipt = (relId: string): GhostInstallReceiptReadResult => {
+        let receipt = receipts.get(relId);
+        if (!receipt) {
+          receipt = this.receiptStore.read(relId);
+          receipts.set(relId, receipt);
+        }
+        return receipt;
+      };
+      const registry = this.instanceRegistryService.sync({
+        listContentEntries: () => entries,
+        receiptFact: (relId) => this.receiptFact(relId, readReceipt(relId)),
+        isPresenceUnknown: (relId) => this.isContentPresenceUnknown(relId),
+      }, { readOnly, onReadOnlyBlocked: () => { registryBlocked = true; } });
+      const isTrustedBundledId = this.options.prepareTrustedBundledIds?.() ?? this.options.isTrustedBundledId;
+      const result = this.projectListedEntries(entries, readReceipt, undefined,
+        this.createListingSources()?.project, isTrustedBundledId, readOnly ? registry : undefined, locale);
+      result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+      return { ghosts: result, registry, registryBlocked };
     });
-    const result = this.projectListedEntries(entries, readReceipt, undefined,
-      this.createListingSources()?.project);
-    result.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
-    return { ghosts: result, registry };
   }
 
-  /**
-   * One active instance by its registry key, projected exactly as list() does
-   * but without rescanning every install. Undefined means the cached registry
-   * cannot answer, so the caller must fall back to list().
-   */
   findInstalledInstance(instanceKey: string): InstalledGhost | undefined {
-    this.ensureCurrentOwnerContextSync();
+    return this.withResolvedReadRootsSync(() => {
+      if (this.instanceRegistryService.isBlocked()) return undefined;
+      const record = this.instanceRegistryService.current()?.instances[instanceKey];
+      if (!record?.active || !isValidPluginInstallRelId(record.contentRelId)) return undefined;
+      let dir: string;
+      try {
+        dir = this.contentPath(record.contentRelId);
+        if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+      } catch {
+        return undefined;
+      }
+      const [ghost] = this.projectListedEntries([{ relId: record.contentRelId, dir }]);
+      return ghost && installedGhostStoragePart(ghost) === instanceKey ? ghost : undefined;
+    });
+  }
+
+  private readApprovedInstanceRecord(
+    instanceKey: string,
+  ): { dir: string; record: PluginInstanceRecord; receipt: GhostInstallReceipt } | null | undefined {
     if (this.instanceRegistryService.isBlocked()) return undefined;
-    const record = this.instanceRegistryService.current()?.instances[instanceKey];
-    if (!record?.active || !isValidPluginInstallRelId(record.contentRelId)) return undefined;
+    const registry = this.instanceRegistryService.current();
+    if (!registry) return undefined;
+    const record = registry.instances[instanceKey];
+    if (
+      !record?.active ||
+      record.instanceKey !== instanceKey ||
+      !isValidPluginInstallRelId(record.contentRelId) ||
+      !isPluginInstanceKey(record.instanceKey)
+    ) {
+      return null;
+    }
+    const identity = parsePluginInstallRelId(record.contentRelId);
+    if (!identity || record.ghostId !== identity.ghostId ||
+        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return null;
     let dir: string;
     try {
       dir = this.contentPath(record.contentRelId);
-      if (classifyGhostDirEntrySync(dir) !== 'directory') return undefined;
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
     } catch {
-      return undefined;
+      return null;
     }
-    const [ghost] = this.projectListedEntries([{ relId: record.contentRelId, dir }]);
-    return ghost && installedGhostStoragePart(ghost) === instanceKey ? ghost : undefined;
+    const approval = this.readApproval(record.contentRelId);
+    if (approval.state !== 'approved') return null;
+    return { dir, record, receipt: approval.receipt };
   }
 
-  /**
-   * 契约 V2.10（远程归属复核）：一个已装实例当前的批准事实。只读实例注册表（内存）、实例目录类型（一次 stat）和该
-   * 实例的批准记录，不做完整实例投影：不读安装来源、不读市场账本、不读其它实例。批准经 readApproval，与 list() 同
-   * 一口径（隔离中的换装读作不可信）。注册表答不了、目录不在或批准不是 approved 时返回 undefined。
-   */
+  readInstalledInstanceTarget(instanceKey: string): InstalledGhostTargetFacts | null | undefined {
+    return this.withResolvedReadRootsSync(() => {
+      const approved = this.readApprovedInstanceRecord(instanceKey);
+      if (approved === undefined) return undefined;
+      if (!approved) return null;
+      const { dir, record, receipt } = approved;
+      const enabled = !findFeatureRetirement(receipt.manifest) &&
+        this.effectiveEnabled(dir, receipt.enabled);
+      return {
+        dir,
+        instanceKey: record.instanceKey,
+        enabled,
+        manifest: receipt.manifest,
+        approval: { state: 'approved', revision: receipt.revision },
+        ...approvedControlPointsProjection(receipt),
+        namespaceState: record.namespaceState,
+        ...(record.namespaceState === 'confirmed' || record.namespaceState === 'unconfirmed'
+          ? { namespace: record.namespace } : {}),
+      };
+    });
+  }
+
   readInstalledInstanceApproval(
     instanceKey: string,
   ): { revision: string; manifest: GhostManifest } | undefined {
-    this.ensureCurrentOwnerContextSync();
-    if (this.instanceRegistryService.isBlocked()) return undefined;
-    const record = this.instanceRegistryService.current()?.instances[instanceKey];
-    if (!record?.active || !isValidPluginInstallRelId(record.contentRelId)) return undefined;
-    // 与实例投影（instanceProjection）同一口径：注册表里这份内容目录对应的正是这个实例键、同一个 ghostId。迁移后的
-    // 模拟器实例键沿用旧名而内容目录是新名，不能按目录名推实例键。
-    const identity = parsePluginInstallRelId(record.contentRelId);
-    const registry = this.instanceRegistryService.current();
-    if (!identity || !registry || record.ghostId !== identity.ghostId ||
-        findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== instanceKey) return undefined;
-    try {
-      if (classifyGhostDirEntrySync(this.contentPath(record.contentRelId)) !== 'directory') return undefined;
-    } catch {
-      return undefined;
-    }
-    const approval = this.readApproval(record.contentRelId);
-    return approval.state === 'approved'
-      ? { revision: approval.receipt.revision, manifest: approval.receipt.manifest }
-      : undefined;
+    return this.withResolvedReadRootsSync(() => {
+      const approved = this.readApprovedInstanceRecord(instanceKey);
+      return approved ? { revision: approved.receipt.revision, manifest: approved.receipt.manifest } : undefined;
+    });
   }
 
-  /**
-   * Resolve the physical skill-projection `storagePart` (`instanceKey`) for the unique active,
-   * approved, enabled, namespace-confirmed plugin matching `identity`.
-   *
-   * Reads the owner's plugin instance registry and verifies the matched instance's live approval
-   * receipt; never infers logical namespace from a bare directory name. Returns `null` when the
-   * registry is blocked, no unique confirmed match exists, or the live approval disagrees.
-   */
   resolveConfirmedSkillProjectionStoragePart(identity: PluginLogicalIdentity): string | null {
     this.ensureCurrentOwnerContextSync();
     if (this.instanceRegistryService.isBlocked()) return null;
@@ -3284,8 +3382,6 @@ export class GhostManager {
     }
     const contentIdentity = parsePluginInstallRelId(record.contentRelId);
     if (!contentIdentity || contentIdentity.ghostId !== record.ghostId) return null;
-    // Non-bare content directories (_ns/_root/<id> or _ns/<ns>/<id>) must agree with the
-    // confirmed logical namespace; bare directories may carry an in-place confirmed org namespace.
     if (record.contentRelId !== record.ghostId && contentIdentity.namespace !== record.namespace) {
       return null;
     }
@@ -3315,7 +3411,11 @@ export class GhostManager {
     readReceipt?: (relId: string) => GhostInstallReceiptReadResult,
     disabledMarkers?: ReadonlyMap<string, boolean>,
     sources = this.options.sourcesForInstance,
+    isTrustedBundledId = this.options.isTrustedBundledId,
+    registry?: PluginInstanceRegistry | null,
+    locale?: string,
   ): InstalledGhost[] {
+    const readOnly = registry !== undefined;
     const result: InstalledGhost[] = [];
     for (const listed of listedDirs) {
       const { relId, dir } = listed;
@@ -3327,19 +3427,19 @@ export class GhostManager {
         const enabled = disabledMarkers
           ? receipt.enabled && disabledMarkers.get(dir) === false
           : this.effectiveEnabled(dir, receipt.enabled);
-        const localizedManifest = this.projectAvailableToolUi(receipt, dir);
+        const localizedManifest = this.projectAvailableToolUi(receipt, dir, locale);
         const retired = findFeatureRetirement(receipt.manifest);
         let retirement: InstalledGhost['retirement'];
         if (retired) {
           try {
-            retirement = this.retirements.observe(
-              retired.id,
-              pluginInstallStoragePart(relId),
-              enabled,
-            );
+            retirement = readOnly
+              ? this.retirements.observeReadOnly(retired.id, pluginInstallStoragePart(relId), enabled)
+              : this.retirements.observe(
+                retired.id,
+                pluginInstallStoragePart(relId),
+                enabled,
+              );
           } catch (error) {
-            // Do not consume the observation on failed IO. The original receipt
-            // remains intact and the next scan retries, while execution stays off.
             this.options.log?.warn('feature retirement record unavailable; will retry', {
               id: receipt.id,
               error: String(error),
@@ -3353,8 +3453,9 @@ export class GhostManager {
         }
         result.push({
           manifest: localizedManifest,
+          ...this.readNavIcon(dir, localizedManifest),
           dir,
-          ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
+          ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
           enabled: !retired && enabled,
           ...(retirement ? { retirement } : {}),
           approval: { state: 'approved', revision: receipt.revision },
@@ -3369,6 +3470,10 @@ export class GhostManager {
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
+          ...approvedByokModelRelayField(receipt.approvedByokModelRelay, receipt.manifest),
+          ...(receipt.declaredDownloadHosts ? { deferredDownloadHosts: receipt.declaredDownloadHosts
+            .filter(host => !receipt.manifest.network?.hosts.includes(host)) } : {}),
+          ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
@@ -3381,7 +3486,7 @@ export class GhostManager {
               }
             : {}),
           ...(receipt.iconDataUrl !== undefined ? { iconDataUrl: receipt.iconDataUrl } : {}),
-          ...(identity.namespace === null && this.options.isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
+          ...(identity.namespace === null && isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
         });
         continue;
       }
@@ -3392,12 +3497,8 @@ export class GhostManager {
         });
       }
 
-      // 老安装没有 Host 批准快照，或快照损坏：只读取清单用于设置页恢复，
-      // 不把 live manifest / trust / enabled 当成运行授权。
       let raw: unknown;
       try {
-        // 我们的逐段 no-follow 路径解析(拒符号链接段)+ main 的单句柄限量读(拒链接、
-        // 拒无界字节):已安装目录可能被外部/同步盘改动,list() 每次市场快照都跑,两道叠加。
         const manifestPath = resolveGhostContentPathSync(dir, GHOST_MANIFEST_FILE, {
           expect: 'file',
           label: 'installed manifest',
@@ -3431,24 +3532,19 @@ export class GhostManager {
         });
         continue;
       }
-      // 历史 manifest / receipt 中可能保留已移除的资源搜索元数据；它不参与当前
-      // 运行时入口，插件本体与已批准的其它能力仍按现有授权照常可用。
       const manifest = v.manifest;
       const retired = findFeatureRetirement(manifest);
-      // icon 读失败只降级为无图标(warn),不影响意识本体可用。
-      // receipt 模型:无有效批准的安装一律 enabled:false + approval:{state},不按
-      // .disabled 镜像判运行(那是被 revert 的旧模型、#636 漏洞路径)。trust 只在
-      // 已批准投影里由 receipt 给出,legacy 投影不借安装目录 hostMetadata 冒充可信。
       const iconDataUrl = this.readInstalledIconDataUrl(dir, v.manifest);
       const localizedManifest = this.readInstalledLocalizedManifest(dir, v.manifest);
       result.push({
         manifest: localizedManifest,
+        ...this.readNavIcon(dir, localizedManifest),
         dir,
-        ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources),
+        ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
         enabled: false,
-        approval: { state: approvalResult.state },
+        approval: approvalResult.state === 'invalid' && approvalResult.fingerprint
+          ? { state: 'invalid', fingerprint: approvalResult.fingerprint } : { state: approvalResult.state },
         ...(retired ? { retirement: { id: retired.id, eligible: false, unread: false } } : {}),
-        // 未批准安装目录里的 trust 镜像是可变字节，不能作为可信展示事实。
         trust: {
           level: 'unverified',
           publisherSigned: false,
@@ -3456,18 +3552,12 @@ export class GhostManager {
           reviewed: false,
         },
         ...(iconDataUrl !== null ? { iconDataUrl } : {}),
-        ...(identity.namespace === null && this.options.isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
+        ...(identity.namespace === null && isTrustedBundledId?.(identity.ghostId) ? { builtin: true } : {}),
       });
     }
     return result;
   }
 
-  /**
-   * Mutation callers may immediately use the returned object to spawn a
-   * resident runtime.  Always return the same authorization projection that
-   * list()/runtime lookup can currently observe instead of a hand-built
-   * "approved" object that could bypass an active quarantine.
-   */
   private projectCommittedMutationResult(fallback: InstalledGhost): {
     ghost: InstalledGhost;
     list: InstalledGhost[];
@@ -3497,12 +3587,14 @@ export class GhostManager {
     this.options.onChanged?.(this.list());
   }
 
-  /** Invalid historical pages only narrow runtime UI; never invalidate the installed receipt. */
-  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string): GhostManifest {
-    const manifest = this.localizeApprovedManifest(receipt);
+  private applyAvailableToolUi(
+    manifest: GhostManifest,
+    unavailableUiResources: true | undefined,
+    dir: string,
+  ): GhostManifest {
     const ui = getPluginToolUi(manifest);
     if (!ui) return manifest;
-    if (receipt.unavailableUiResources) return withoutToolUi(manifest);
+    if (unavailableUiResources) return withoutToolUi(manifest);
     try {
       for (const resource of ui.resources) {
         const file = resolveGhostContentPathSync(dir, resource.file, { expect: 'file', label: 'plugin App HTML' });
@@ -3510,14 +3602,19 @@ export class GhostManager {
       }
       return manifest;
     } catch {
-      // Missing historical pages never invalidate the plugin or its ordinary tools.
       return withoutToolUi(manifest);
     }
   }
 
-  /** receipt 内的 base manifest + 已批准 locale 资源；不再读取可变安装目录。 */
-  private localizeApprovedManifest(receipt: GhostInstallReceipt): GhostManifest {
-    const requestedLocale = this.options.getLocale?.();
+  private projectAvailableToolUi(receipt: GhostInstallReceipt, dir: string, locale?: string): GhostManifest {
+    return this.applyAvailableToolUi(
+      this.localizeApprovedManifest(receipt, locale),
+      receipt.unavailableUiResources,
+      dir,
+    );
+  }
+
+  private localizeApprovedManifest(receipt: GhostInstallReceipt, requestedLocale = this.options.getLocale?.()): GhostManifest {
     const runtimeManifest = withGhostResolvedLocale(receipt.manifest, requestedLocale);
     const localePath = ghostLocalePathFor(receipt.manifest, requestedLocale);
     const fallbackPath = receipt.manifest.locales?.en;
@@ -3531,10 +3628,6 @@ export class GhostManager {
     return runtimeManifest;
   }
 
-  /**
-   * 读取当前宿主语言对应的 locale 文件。已安装目录被用户手工改坏时不让
-   * 整个插件消失：记录告警并回退原 manifest；正常安装路径已在 parse 阶段严验。
-   */
   private readInstalledLocalizedManifest(dir: string, manifest: GhostManifest): GhostManifest {
     const requestedLocale = this.options.getLocale?.();
     const runtimeManifest = withGhostResolvedLocale(manifest, requestedLocale);
@@ -3546,9 +3639,6 @@ export class GhostManager {
     ];
     for (const candidatePath of candidates) {
       try {
-        // 逐段 no-follow 解析(判据与批准侧、技能目录同源,链接一律拒)+ 单句柄限量读:
-        // 我们的 resolveGhostContentPathSync 拒符号链接段,main 的 readBoundedFileNoFollowSync
-        // 单句柄一次完成"限量 + no-follow + containWithin",消掉 lstat→readFileSync 的 TOCTOU。
         const absPath = resolveGhostContentPathSync(dir, candidatePath, {
           expect: 'file',
           label: 'ghost locale',
@@ -3578,7 +3668,6 @@ export class GhostManager {
     return runtimeManifest;
   }
 
-  /** Called only after Host permission UI confirms this exact installed revision. */
   async approveTaskCapability(id: string, revision: string, isCurrent: () => boolean, capability: PluginTaskCapability = 'tasks'): Promise<boolean> {
     return this.runExclusiveMutation(async () => {
       const relId = this.approvalRelIdFor(id);
@@ -3606,7 +3695,6 @@ export class GhostManager {
     });
   }
 
-  /** Explicit interactive-page confirmation, bound to the same owner and installed revision. */
   async approveUiCapability(id: string, revision: string, isCurrent: () => boolean): Promise<boolean> {
     return this.runExclusiveMutation(async () => {
       const relId = this.approvalRelIdFor(id);
@@ -3622,14 +3710,6 @@ export class GhostManager {
     });
   }
 
-  /**
-   * 启用 / 停用一张意识。停用不删任何东西,只把批准 receipt 的 enabled 翻过来
-   * (安装目录里的 `.disabled` 只作为旧版本兼容镜像同步维护)。幂等。
-   *
-   * 两个方向不对称:**启用需要有效安装验证状态**(无法自动恢复时先重新安装),
-   * **停用必须永远能成功** —— 停用是安全的收敛方向,不能因为技能快照
-   * 被外部删掉之类的环境问题把插件卡在"既不能用也不能关"。
-   */
   async setEnabled(
     id: string,
     enabled: boolean,
@@ -3637,18 +3717,15 @@ export class GhostManager {
     assertCurrent?: () => void,
     afterDisabled?: () => Promise<void>,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
-    return this.runExclusiveMutation(async () => {
-      assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval);
-      if (!enabled && 'ok' in result) await afterDisabled?.();
-      return result;
-    });
+    return this.runExclusiveMutation(mutation =>
+      mutation.setEnabled(id, enabled, expectedInstalledApproval, assertCurrent, afterDisabled));
   }
 
   private async setEnabledUnlocked(
     id: string,
     enabled: boolean,
     expectedInstalledApproval?: string,
+    assertCurrent?: () => void,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
     const identity = parsePluginInstallRelId(id);
     if (!identity) {
@@ -3656,10 +3733,6 @@ export class GhostManager {
     }
     const relId = this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
     const dir = this.contentPath(relId);
-    // pathExists(fs.access)跟随链接:`<root>/<id>` 被换成 junction 时,下面对
-    // `<dir>/.disabled` 的写/删会穿透到安装根之外的目标。判据改用 ghostContentTree 的
-    // lstat 分类(与 list()「只有真目录才算安装」同源):不存在(ENOENT→抛错)或非真目录
-    // (链接/文件)一律按未装入拒,标记读写不越过安装根边界。
     let dirKind: GhostDirEntryKind | null;
     try {
       dirKind = classifyGhostDirEntrySync(dir);
@@ -3693,21 +3766,12 @@ export class GhostManager {
         },
       };
     }
-    // Re-check immediately before touching the compatibility mirror. This does not
-    // replace OS-level handle protection, but prevents a stale initial classification
-    // from authorizing a link/file target in the common race window.
     if (!this.isRealDirChildRel(relId)) {
       return { rejection: { code: 'not-installed', reason: `意识 ${identity.ghostId} 未装入` } };
     }
     const marker = path.join(dir, DISABLED_MARKER_FILE);
-    // 回滚基准取"镜像先前是否在盘上",不是 receipt.enabled:两者可以背离(旧客户端
-    // 只写镜像 → receipt=true + 镜像在,读时合并 = 停用)。按 receipt 回滚会在
-    // "启用失败"后把镜像永久丢掉 —— 有效状态从停用静默翻成启用,还带不回来。
     const markerExisted = this.isDisabledMarkerPresentSync(dir);
-    // 阶段 1:镜像。两阶段的错误必须分开 —— 镜像写失败时**什么都还没落盘**,
-    // 把它报成"已停用"是谎报:重启后按 receipt.enabled=true 原样复活,而用户
-    // 以为已经关掉了。停用方向的"必须永远能成功"指的是不被环境卡死在"既不能用
-    // 也不能关",不是"任何失败都谎称成功"。
+    assertCurrent?.();
     try {
       if (enabled) {
         try {
@@ -3736,20 +3800,14 @@ export class GhostManager {
         },
       };
     }
-    // 阶段 2:receipt。走到这里镜像已确认落盘,catch 里才允许按"镜像已生效"降级。
     if (receiptResult.state === 'approved') {
       try {
-        // 启用时验证／重建快照，仍按批准的内容指纹核对。停用只保留已有快照，
-        // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
-          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
+          { skillSourceDir: dir, requireSkillSnapshot: enabled, relId, assertCurrent },
         );
       } catch (err) {
         if (!enabled) {
-          // 停用降级成功的前提是阶段 1 已确认镜像在盘上:list() 的读时合并会把
-          // 启停态压成停用(重启后依然),旧客户端也按镜像判 —— 停用已经生效,
-          // 如实返回 ok,receipt 留待下次成功写入收敛。
           this.options.log?.warn('ghost disable persisted via mirror only; receipt write failed', {
             id,
             error: err instanceof Error ? err.message : String(err),
@@ -3757,13 +3815,8 @@ export class GhostManager {
           this.options.onChanged?.(this.list());
           return { ok: true };
         }
-        // 启用方向 fail closed:receipt 没写成就不算启用,镜像原样放回 ——
-        // 有效启停态(读时合并)与旧客户端(只认镜像)都回到操作前。
         if (markerExisted) {
           await fs.promises.writeFile(marker, '').catch((rollbackErr) => {
-            // 回滚也写不动的终态要可观测:receipt 仍是停用(读时合并 fail closed
-            // 不受影响),但只认镜像的旧客户端会把它看成启用 —— 状态不一致,升级
-            // error 级,不静默。
             (this.options.log?.error ?? this.options.log?.warn)?.call(
               this.options.log,
               'ghost enable failed and mirror rollback also failed; old clients may see it enabled',
@@ -3774,6 +3827,7 @@ export class GhostManager {
             );
           });
         }
+        assertCurrent?.();
         return {
           rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
         };
@@ -3784,16 +3838,43 @@ export class GhostManager {
     return { ok: true };
   }
 
-  /**
-   * 按清单声明读安装目录里的 icon,转 data URL。未声明 / 文件缺失 / 超限 /
-   * 读失败一律返回 null(仅 warn 降级,不拖垮 list)。
-   */
+  private readNavIcon(dir: string, manifest: GhostManifest): NavIconSources {
+    const file = manifest.mainView?.navIcon;
+    if (!file) return {};
+    try {
+      const target = resolveGhostContentPathSync(dir, file, { expect: 'file', label: 'navigation icon' });
+      const stampOf = (stat: fs.BigIntStats) => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      const cached = this.navIcons.get(target);
+      if (cached && cached.stamp === stampOf(fs.lstatSync(target, { bigint: true }))) {
+        return cached.icons;
+      }
+      const read = readBoundedFileNoFollowSyncWithStat(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
+      if (!read) throw new Error('missing or oversized');
+      const result = sanitizeNavIconFile(read.bytes, file);
+      const icons: NavIconSources = {};
+      const dataUrl = (svg: string) => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+      if (result.ok) {
+        const motion = navIconMotion(result.svg);
+        icons.navIconDataUrl = motion?.playback
+          ? 'data:image/svg+xml,' + encodeURIComponent(motion.playback.svg)
+          : dataUrl(motion?.staticSvg ?? result.svg);
+        if (motion) icons.navIconStaticDataUrl = dataUrl(motion.staticSvg);
+        if (motion?.playback) icons.navIconPlaybackDurationMs = motion.playback.durationMs;
+      }
+      if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
+      this.navIcons.delete(target);
+      if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
+      this.navIcons.set(target, { stamp: stampOf(read.stat), icons });
+      return icons;
+    } catch {
+      this.options.log?.warn('ghost navigation icon unavailable', { id: manifest.id });
+      return {};
+    }
+  }
+
   private readInstalledIconDataUrl(dir: string, manifest: GhostManifest): string | null {
     if (manifest.icon === undefined) return null;
     try {
-      // 逐段 no-follow 解析(拒符号链接段,判据与技能目录 / locale 同源)+ 单句柄限量读:
-      // stat 后再 readFileSync 是两次独立打开,并发方可在其间把 icon 换成指向宿主任意
-      // 文件的链接,字节会被包成 dataURL 经 IPC 送进 Renderer。containWithin 堵中间目录链接。
       const iconPath = resolveGhostContentPathSync(dir, manifest.icon, {
         expect: 'file',
         label: 'ghost icon',
@@ -3815,23 +3896,14 @@ export class GhostManager {
     }
   }
 
-  /**
-   * 只验不装:读 .cindy → 解包 → 校验清单,返回清单(含 icon data URL),
-   * 零副作用。设置页 / 拖入 / 双击三个装入入口都先 inspect，校验通过后
-   * 才 install；能力知情面由安装后的插件详情统一展示。
-   */
   async inspect(lizFilePath: string, manifestSource?: 'stored-release'): Promise<
     | {
         manifest: GhostManifest;
-        /** 包内原始清单，仅供 Main 安全比较。 */
         canonicalManifest: GhostManifest;
-        /** v2 声明但当前 Host 未映射的 slot；只用于兼容诊断。 */
         unsupportedLegacySlots: string[];
         trust: GhostTrustInfo;
         packageSha256: string;
-        /** SHA-256 of the exact ghost.json entry bytes in this package. */
         rawManifestSha256: string;
-        /** Exact normalized shape emitted by the released v0.1.61 v2 validator. */
         releasedLegacyDigestFormat: unknown;
         iconDataUrl?: string;
       }
@@ -3851,11 +3923,7 @@ export class GhostManager {
     };
   }
 
-  /** 装入的前半程(读文件 / 解包 / 校验清单),inspect 与 install 共用。 */
   private async parse(lizFilePath: string, manifestSource?: 'stored-release'): Promise<ParsedGhostPackage | { rejection: InstallRejection }> {
-    // 1) 读源文件(带体积上限)。stat 后再 readFile 是两次独立打开,期间文件
-    // 可被换成超大文件绕过上限——单句柄限量读。允许跟随链接:用户拖入的
-    // .cindy 本身可以是链接,防篡改由 expectedPackageSha256 对账负责。
     let buf: Buffer;
     try {
       buf = await readRegularFileStableWithLimit(lizFilePath, MAX_NODE_CINDY_FILE_BYTES);
@@ -3876,8 +3944,6 @@ export class GhostManager {
       };
     }
 
-    // Always reread the complete, stable source before reuse: a pathname or mtime
-    // is not evidence that the package approved before consent is still present.
     const packageSha256 = crypto.createHash('sha256').update(buf).digest('hex');
     const locale = this.options.getLocale?.();
     const trustRegistry = structuredClone(this.options.trustRegistry ?? {});
@@ -3892,7 +3958,6 @@ export class GhostManager {
     }
     this.parsedPackageCache = null;
 
-    // 2) 解析 zip + 找 ghost.json(容忍"压缩时多包了一层文件夹"的常见做法)
     let zip: JSZip;
     try {
       zip = await JSZip.loadAsync(buf);
@@ -3911,10 +3976,6 @@ export class GhostManager {
         },
       };
     }
-    // 检查/签名/保留文件对账都按原始条目名,解压却按 canonical 路径落盘;
-    // 若二者可指向不同文件,恶意包就能「检查一份清单、装入另一份」
-    // (如根部放无害 ghost.json,再用 x/../ghost.json 在 staging 里盖掉它)。
-    // 读清单之前一刀切拒绝非规范路径,让后续所有按名对账都可信。
     const nonCanonicalEntry = allEntries.find((entry) => hasNonCanonicalZipPath(entry.name));
     if (nonCanonicalEntry) {
       return {
@@ -3923,9 +3984,6 @@ export class GhostManager {
     }
 
     const prefix = detectSingleTopFolderPrefix(allEntries.map((e) => e.name));
-    // ZIP 条目名在检查阶段区分大小写，但 Windows / 默认 macOS 解压落盘不区分。
-    // 折叠后撞同一路径会让后写条目覆盖先写条目（包括 ghost.json），必须在
-    // 读取清单前整体拒绝。
     const seenEntryPaths = new Set<string>();
     const aliasedEntry = allEntries.find((entry) => {
       const rel = entry.name.slice(prefix.length).replace(/\/$/, '');
@@ -3943,8 +4001,6 @@ export class GhostManager {
         },
       };
     }
-    // 这两个点文件只属于主机：包若能自带它们，就可伪造停用状态或覆盖
-    // 签名信任快照。大小写也折叠检查，避免在 Windows/macOS 上撞同一文件。
     const reservedHostFile = allEntries.find((entry) => {
       if (entry.dir || !entry.name.startsWith(prefix)) return false;
       const rel = entry.name.slice(prefix.length).toLowerCase();
@@ -3965,7 +4021,6 @@ export class GhostManager {
       };
     }
 
-    // 3) 校验清单
     let manifestRaw: unknown;
     let manifestBytes: Buffer;
     try {
@@ -3991,6 +4046,9 @@ export class GhostManager {
     const v = manifestSource === 'stored-release' ? validateStoredGhostManifest(manifestRaw) : validateGhostManifest(manifestRaw);
     if (!v.ok) {
       return { rejection: { code: 'file-invalid', reason: `清单不合格:${v.reason}` } };
+    }
+    if (hasInvalidGhostNavIcon(manifestRaw)) {
+      this.options.log?.warn('ghost navigation icon path ignored', { id: v.manifest.id });
     }
     const transportError = ghostDeclaredNetworkTransportRejection(v.manifest);
     if (transportError) return { rejection: { code: 'file-invalid', reason: `NETWORK_INSECURE_ORIGIN: ${transportError}` } };
@@ -4121,8 +4179,6 @@ export class GhostManager {
       ? MAX_NODE_UNCOMPRESSED_BYTES
       : MAX_BASIC_UNCOMPRESSED_BYTES;
     try {
-      // inspect 阶段先用流式解压把总量算清。这样恶意压缩包不能借
-      // 签名/图标读取，在“检查上限之前”先撑出一个超大内存块。
       await assertZipUncompressedLimit(allEntries, maxUncompressedBytes);
     } catch (err) {
       return {
@@ -4133,8 +4189,6 @@ export class GhostManager {
       };
     }
 
-    // 5) 签名是包级完整性闸：无签名允许但标未验证；一旦带了签名却对不上
-    // 任一文件/版本/公钥，直接拒装，不能静默降级成“无签名”。
     const signature = await verifyGhostZipSignatures(
       zip,
       prefix,
@@ -4145,8 +4199,6 @@ export class GhostManager {
       return { rejection: { code: 'file-invalid', reason: `签名验证失败:${signature.reason}` } };
     }
 
-    // 4) 清单声明了 icon → 包内必须真有,且不超限(装入前就把账算清,
-    //    不留"装完没图标"的哑弹)。
     let iconDataUrl: string | undefined;
     if (v.manifest.icon !== undefined) {
       const iconEntry = zip.file(`${prefix}${v.manifest.icon}`);
@@ -4169,13 +4221,9 @@ export class GhostManager {
           },
         };
       }
-      iconDataUrl = buildIconDataUrl(v.manifest.icon, iconData) ?? undefined;
+      iconDataUrl = (await buildCompactIconDataUrl(v.manifest.icon, iconData)) ?? undefined;
     }
 
-    // 5) skill 能力:声明的每个技能目录必须真有 SKILL.md,且 frontmatter 与清单
-    //    声明逐字一致——安装事务校验的必须就是 Agent 实际读到的,装入前把账算清。
-    //    对未本地化的 v.manifest 校验即可:skill 字段不在本地化白名单
-    //    (GhostManifestLocaleResource)内,localizedManifest 与之恒等。
     for (const skillItem of v.manifest.skill?.items ?? []) {
       const relPath = `${skillItem.dir}/SKILL.md`;
       const skillEntry = zip.file(`${prefix}${relPath}`);
@@ -4213,8 +4261,6 @@ export class GhostManager {
       }
     }
 
-    // 5.5) manual:声明目录内只允许普通 Markdown 文件；逐文件限量并严格
-    // 校验 UTF-8/二进制内容。入口固定为 MANUAL.md，装入前一次性对账。
     const validatedManualEntries = new Set<string>();
     for (const manualItem of v.manifest.manual?.items ?? []) {
       const unitPrefix = `${prefix}${manualItem.dir}/`;
@@ -4302,7 +4348,6 @@ export class GhostManager {
       allEntries,
       prefix,
     };
-    // Large bundled CLI archives must not become a long-lived memory cache.
     if (buf.byteLength <= MAX_BASIC_CINDY_FILE_BYTES) {
       this.parsedPackageCache = {
         manifestSource,
@@ -4322,16 +4367,16 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
-      /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
+      notify?: boolean;
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
-      /** Control points whose permission row the user saw in this confirmation. */
       approvedControlPoints?: readonly string[];
-      /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4340,16 +4385,12 @@ export class GhostManager {
       expectedPackageSha256?: string;
       trustOverride?: GhostHostTrustOverride;
       installOrigin?: 'manual' | 'agent-forge';
-      /** Market installs record this so a later reinstall can find the same instance. */
       registrySource?: PluginInstanceSource;
       pluginId?: string | null;
       namespace?: string | null;
-      /** The user agreed to reattach the library left under the bare id. */
       reclaimLegacyBareInstance?: boolean;
-      /**
-       * Synchronous live-authority / cancellation check run immediately before **every**
-       * not-yet-committed placement attempt (first try and each transient-error retry).
-       */
+      marketRouteChange?: MarketRouteChange;
+      assertMutationCurrent?: () => void;
       beforePackagePlacement?: () => void;
     },
   ) {
@@ -4362,16 +4403,16 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
-      /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
+      notify?: boolean;
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
-      /** Control points whose permission row the user saw in this confirmation. */
       approvedControlPoints?: readonly string[];
-      /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4380,18 +4421,16 @@ export class GhostManager {
       expectedPackageSha256?: string;
       trustOverride?: GhostHostTrustOverride;
       installOrigin?: 'manual' | 'agent-forge';
-      /** Market installs record this so a later reinstall can find the same instance. */
       registrySource?: PluginInstanceSource;
       pluginId?: string | null;
       namespace?: string | null;
-      /** The user agreed to reattach the library left under the bare id. */
       reclaimLegacyBareInstance?: boolean;
+      marketRouteChange?: MarketRouteChange;
+      assertMutationCurrent?: () => void;
       beforePackagePlacement?: () => void;
     },
   ): Promise<{ ghost: InstalledGhost } | { rejection: InstallRejection }> {
-    // 装入初始启用态由调用方决定；缺省 true 保持既有调用方语义不变。
     const initiallyEnabled = opts?.initiallyEnabled ?? true;
-    // 1–3) 读文件 / 解包 / 校验清单(与 inspect 共用)
     const parsed = await this.parse(lizFilePath, opts?.manifestSource);
     if ('rejection' in parsed) return parsed;
     if (
@@ -4421,7 +4460,6 @@ export class GhostManager {
       ? CINDY_OFFICIAL_GHOST_TRUST
       : parsed.trust;
 
-    // 4) 目标目录冲突检查
     const root = this.contentRootDir();
     const identity = createPluginLogicalIdentity(opts?.namespace ?? null, manifest.id);
     const registrySource = opts?.registrySource ??
@@ -4437,13 +4475,22 @@ export class GhostManager {
     }
     const instanceKey = placement.instanceKey;
     const relId = placement.relId;
-    const pending = this.receiptStore.readPendingMutationSync(relId);
-    if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
-      if (this.isRealDirChildRel(relId)) return { rejection: STARTUP_UNINSTALL_CLEANUP_PENDING };
-      if (!await this.recoverUninstallBeforeInstall(relId, pending.mutation)) {
-        return { rejection: { code: 'uninstall-cleanup-pending', reason: '上次插件卸载未完成，请稍后重试安装' } };
+    const recoveryResult = await this.withInstallApprovalLock(relId, async () => {
+      opts?.assertMutationCurrent?.();
+      const pending = this.receiptStore.readPendingMutationSync(relId);
+      if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
+        if (this.isRealDirChildRel(relId)) return 'startup-pending';
+        if (!await this.recoverUninstallBeforeInstall(relId, pending.mutation)) return 'cleanup-pending';
+      } else if (pending.state !== 'missing') {
+        return 'io';
       }
-    } else if (pending.state !== 'missing') {
+      return 'proceed';
+    });
+    if (recoveryResult === 'startup-pending') return { rejection: STARTUP_UNINSTALL_CLEANUP_PENDING };
+    if (recoveryResult === 'cleanup-pending') {
+      return { rejection: { code: 'uninstall-cleanup-pending', reason: '上次插件卸载未完成，请稍后重试安装' } };
+    }
+    if (recoveryResult === 'io') {
       return { rejection: { code: 'io', reason: '意识正在恢复，请稍后重试' } };
     }
     if (findInstalledGhostByIdentity(preflight.ghosts, identity)) {
@@ -4467,9 +4514,6 @@ export class GhostManager {
     await fs.promises.mkdir(path.dirname(finalDir), { recursive: true });
     this.contentPath(relId);
 
-    // 4.5) 显式指令查重(2026-07-09 Lizi 定案):command 由意识作者自定,
-    // 与本机已装意识撞名即拒——不静默改名(确定性),由用户抽离旧的或
-    // 作者换名解决。大小写折叠比较,防 /Draw 与 /draw 并存互踩。
     if (manifest.command !== undefined) {
       const holder = findConflictingGhostCommand(this.list(), manifest.command, {
         incomingNamespace: identity.namespace,
@@ -4484,18 +4528,13 @@ export class GhostManager {
       }
     }
 
-    // 5) 解压到 staging(zip-slip / zip bomb 防御),全过才切正式目录
     const stagingDir = path.join(
       root,
       `.cindy-installing-${pluginStoragePart(identity)}-${crypto.randomBytes(4).toString('hex')}`,
     );
     const receiptRevision = crypto.randomUUID();
-    // receipt 在内容落到 finalDir 之后才创建:技能字节指纹必须从这次批准的内容
-    // 目录现算,不能凭空构造。
     let receipt: GhostInstallReceipt | undefined;
     try {
-      // 初始沉睡:标记在 staging 阶段就位,rename 后首个广播即沉睡态,
-      // 不存在"先启用一帧再熄灯"的跳变(规则 7)。
       await this.extractToStaging(allEntries, prefix, stagingDir, {
         disabled: !initiallyEnabled,
         maxUncompressedBytes: manifest.node
@@ -4503,21 +4542,16 @@ export class GhostManager {
           : MAX_BASIC_UNCOMPRESSED_BYTES,
         trust,
       });
-      // 事务标记必须在 rename 动盘**之前**落:否则 rename→写 receipt 之间崩溃会留下
-      // "有 finalDir、无 receipt、无 ledger"的目录,与 legacy 安装无法区分,被迁移当
-      // 存量批准掉(而崩溃窗口内同权限进程可改写 finalDir 的 manifest)。带 packageSha256
-      // 让启动恢复能判定 receipt 是否已提交。
+      opts?.assertMutationCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'install',
         packageSha256,
         receiptRevision,
         ...(clearBuiltinTombstoneOnCommit ? { clearBuiltinTombstone: true } : {}),
+        ...(opts?.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
       });
       this.untrustedApprovals.add(this.isolationKey(relId));
       try {
-        // 取消/有效性检查(beforePackagePlacement)接在每次尚未提交的发布尝试之前:
-        // 首次尝试前与每次瞬时错误退避之后都会重查。等待重试期间取消 → 这里抛出,
-        // 下面按「没有发布任何字节」清理,不写成功 receipt,插件可重新安装。
         await this.renameManagedDir(
           stagingDir,
           finalDir,
@@ -4526,11 +4560,6 @@ export class GhostManager {
           opts?.beforePackagePlacement,
         );
       } catch (error) {
-        // rename 没成功(或发布前检查拒绝)就没有发布任何字节(#5026):此时若留下 install
-        // journal 与内存隔离标记,之后每次审批检查都会判 invalid、插件停在停用态,且用户
-        // 手工放入目录也没有正常入口恢复。只有 lstat 明确 ENOENT 才能清;目录已出现
-        // (rename 半途成功)或 lstat 本身报权限/IO 错误时都保留 journal 交给启动恢复——
-        // journal 正是用来阻止无 receipt 的目录被迁移当作存量批准,不能凭"看不见"就清。
         const finalDirAbsent = await fs.promises
           .lstat(finalDir)
           .then(() => false)
@@ -4540,7 +4569,6 @@ export class GhostManager {
             await this.receiptStore.clearPendingMutation(relId);
             this.untrustedApprovals.delete(this.isolationKey(relId));
           } catch (clearError) {
-            // Keep the in-process quarantine while the durable journal remains.
             this.options.log?.warn('ghost install journal cleanup failed after placement error', {
               id: manifest.id,
               error: clearError instanceof Error ? clearError.message : String(clearError),
@@ -4563,13 +4591,14 @@ export class GhostManager {
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
+          approvedByokModelRelay: opts?.approvedByokModelRelay,
+          deferredDownloadHosts: opts?.deferredDownloadHosts,
+          approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
           ...(opts?.checksCapabilityApproved === true && approvedManifest.agent?.checks === true ? { checksCapabilityApproved: true as const } : {}),
           trust,
-          // 指纹取自包投影而不是刚发布的 finalDir:发布后被换的字节应当在快照
-          // 对账时被拒,而不是被首读钉成批准基线(P0-8)。
           skillContentSha256: await this.hashSkillContentFromPackage(
             approvedManifest,
             allEntries,
@@ -4581,7 +4610,7 @@ export class GhostManager {
           ...(opts?.installOrigin ? { installOrigin: opts.installOrigin } : {}),
           ...this.persistedNamespaceFields(opts ?? {}, null),
         });
-        await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId });
+        await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId, assertCurrent: opts?.assertMutationCurrent });
         let tombstoneClearPending = false;
         if (clearBuiltinTombstoneOnCommit) {
           try {
@@ -4598,19 +4627,14 @@ export class GhostManager {
             );
           }
         }
-        // receipt 已就位 = 事务提交,清标记。清失败只多留一份标记,下轮恢复见
-        // receipt.packageSha256 与标记相符即判已提交、幂等清理。
         if (!tombstoneClearPending) {
           try {
+            if (opts?.marketRouteChange) this.settleMarketReplacement(relId, opts.marketRouteChange, receipt, opts.assertMutationCurrent);
             await this.receiptStore.clearPendingMutation(relId);
             this.untrustedApprovals.delete(this.isolationKey(relId));
           } catch {
-            // Keep quarantine while the durable journal remains.
           }
         } else {
-          // The receipt and installed bytes are committed.  The remaining
-          // journal only records a deferred builtin tombstone side effect and
-          // must not keep an otherwise valid builtin disabled in-process.
           this.untrustedApprovals.delete(this.isolationKey(relId));
         }
       } catch (error) {
@@ -4619,10 +4643,6 @@ export class GhostManager {
           await this.receiptStore.clearPendingMutation(relId);
           this.untrustedApprovals.delete(this.isolationKey(relId));
         } catch (rollbackError) {
-          // Keep the install journal whenever rollback cannot prove the published
-          // directory is gone. Migration treats that journal as a hard block, and
-          // startup recovery can finish the cleanup without re-minting approval
-          // from uncommitted mutable bytes.
           (this.options.log?.error ?? this.options.log?.warn)?.call(
             this.options.log,
             'ghost install approval failed and rollback remains pending',
@@ -4662,6 +4682,7 @@ export class GhostManager {
     });
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       instanceKey,
       enabled: initiallyEnabled,
@@ -4672,56 +4693,44 @@ export class GhostManager {
     };
     this.options.log?.info('ghost installed', { id: manifest.id, version: manifest.version });
     const projected = this.projectCommittedMutationResult(ghost);
-    this.options.onChanged?.(projected.list);
+    if (opts?.notify !== false) this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
   }
 
-  /**
-   * 原位更新一个已装意识(装入的姊妹操作,同一 .cindy 契约):
-   * - 目标必须已装且 id 一致(装没装以目录为准,与 list 同一事实源);
-   * - 唤醒/沉睡状态延续当前值(更新 ≠ 重新授权运行,也不偷偷点亮);
-   * - 换目录走「旧目录改名备份 → staging 转正 → 删备份」,任何一步失败
-   *   都把旧版原样滚回,不存在"旧的删了新的没就位"的中间态;
-   * - 布局位置天然保留(panelKind 由 id 决定,id 未变)。
-   * 调用方(IPC 层)负责先熄灯沙箱,更新后由下一次派活/渲染拉起新代码。
-   */
   async update(
     lizFilePath: string,
     opts: {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
-      /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
+      notify?: boolean;
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
-      /** Control points whose permission row the user saw in this confirmation. */
       approvedControlPoints?: readonly string[];
-      /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
       expectedInstalledApproval: string;
-      /** Main-selected instance key; never a renderer-supplied path or a logical namespace address. */
       expectedInstalledInstanceId?: string;
-      /** Host-only recovery of a retained market instance overwritten by this bundled source. */
       seededMarketRecovery?: { pluginId: string; sourceDir: string };
       expectedPackageSha256?: string;
       trustOverride?: GhostHostTrustOverride;
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
-      /** Acquire the existing credential lock only after entering the mutation lane. */
+      marketRouteChange?: MarketRouteChange;
       withCredentialMutation?: <T>(operation: () => Promise<T>) => Promise<T>;
-      /** Host-only official market transition; package authors cannot request this. */
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
+      assertMutationCurrent?: () => void;
       beforePackageCommit?: () => GhostPackageCommitPreparation | void;
-      /** 目录换位完成后、任何通知或运行时收尾前触发。 */
       onPackagePlaced?: () => void;
     },
   ) {
@@ -4736,16 +4745,16 @@ export class GhostManager {
       taskCapabilityApproved?: true;
       targetCapabilityApproved?: true;
       uiCapabilityApproved?: boolean;
-      /** Main-only provenance: immutable market release or shared installed snapshot, never local authoring. */
+      notify?: boolean;
       manifestSource?: 'stored-release';
       delegationCapabilityApproved?: true;
-      /** Control points whose permission row the user saw in this confirmation. */
       approvedControlPoints?: readonly string[];
-      /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedByokModelRelay?: readonly string[];
+      deferredDownloadHosts?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4758,11 +4767,11 @@ export class GhostManager {
       installOrigin?: 'manual' | 'agent-forge';
       namespace?: string | null;
       sourceStateArchiveId?: string;
+      marketRouteChange?: MarketRouteChange;
       simulatorPreviousRelId?: string;
       simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
-      /** 新目录已换位、旧目录仍可回滚时执行；抛错会恢复旧版本。 */
+      assertMutationCurrent?: () => void;
       beforePackageCommit?: () => GhostPackageCommitPreparation | void;
-      /** 目录换位完成后、任何通知或运行时收尾前触发。 */
       onPackagePlaced?: () => void;
     },
   ): Promise<{ ghost: InstalledGhost } | { rejection: InstallRejection }> {
@@ -4794,9 +4803,6 @@ export class GhostManager {
 
     const root = this.contentRootDir();
     const identity = createPluginLogicalIdentity(opts.namespace ?? null, manifest.id);
-    // Updating an existing instance must retain its physical directory and data
-    // key, including legacy installs whose receipt was rewritten by an old client.
-    // The retained namespace selects an address; it does not authorize new capabilities.
     const selectedInstance = opts.expectedInstalledInstanceId === undefined ? undefined
       : this.syncInstanceRegistry().instances[opts.expectedInstalledInstanceId];
     if (opts.expectedInstalledInstanceId !== undefined &&
@@ -4804,8 +4810,6 @@ export class GhostManager {
           selectedInstance.instanceKey !== opts.expectedInstalledInstanceId ||
           selectedInstance.ghostId !== manifest.id ||
           !isValidPluginInstallRelId(selectedInstance.contentRelId) ||
-          // An unlabeled pending instance may only retain that unknown state;
-          // an explicit root/org request cannot claim it by its directory key.
           (selectedInstance.namespaceState === 'pending'
             ? opts.namespace !== undefined
             : selectedInstance.namespace !== opts.namespace))) {
@@ -4830,7 +4834,7 @@ export class GhostManager {
     const archiveId = opts.sourceStateArchiveId;
     if (archiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(archiveId) || archiveId === fromPart ||
-          !this.options.onArchiveSourceState)) {
+          !this.archiveHandlers && !this.options.onArchiveSourceState)) {
       return { rejection: { code: 'io', reason: 'source state archive identity or callback unavailable' } };
     }
     const finalDir = this.contentPath(relId);
@@ -4853,9 +4857,6 @@ export class GhostManager {
         approvalResult.receipt.namespace === null &&
         this.options.isTrustedBundledId?.(manifest.id) === true &&
         this.options.isTrustedBundledSource?.(manifest.id, recovery.sourceDir) === true;
-      // A retained namespace is an address, not an approval. Only the actual
-      // root seed may be replaced through this recovery path; the incoming
-      // market package still requires the normal consent and SHA checks.
       if (!mayRecover || !approvalResult.receipt.packageSha256 ||
           await hashApprovedDirectory(recovery.sourceDir) !== approvalResult.receipt.packageSha256 ||
           await hashApprovedDirectory(sourceDir) !== approvalResult.receipt.packageSha256 ||
@@ -4880,23 +4881,17 @@ export class GhostManager {
         },
       };
     }
-    // 来源描述的是本次明确选择的装入通道，而不是 id 的永久资格。手动更新
-    // 不继承旧 Forge 来源，否则新增 OIDC host 可绕过 Forge 的窄确认。
     const installOrigin = opts.installOrigin;
     const retainedSimulatorRelId = previousRelId ??
       (approvalResult.state === 'approved' ? approvalResult.receipt.simulatorPreviousRelId : undefined);
-    // 延续当前唤醒/沉睡状态。旧安装尚无 receipt 时，重新安装仍采用原
-    // `.disabled` 镜像；损坏 receipt 一律保持停用。
     const enabled =
       approvalResult.state === 'approved'
-        ? // 读时合并后的有效值:receipt 可能因状态根短暂不可写而停在陈旧的 enabled=true,
-          // 用户的停用镜像不能被一次更新静默冲掉。
+        ?
           this.effectiveEnabled(sourceDir, approvalResult.receipt.enabled)
         : approvalResult.state === 'legacy-unapproved'
           ? !this.isDisabledMarkerPresentSync(sourceDir)
           : false;
 
-    // 指令查重同 install,但豁免自己(新版本沿用/改名自己的指令都合法)。
     if (manifest.command !== undefined) {
       const holder = findConflictingGhostCommand(this.list(), manifest.command, {
         incomingNamespace: identity.namespace,
@@ -4934,12 +4929,9 @@ export class GhostManager {
       };
     }
 
-    // 事务标记在两次 rename 动盘**之前**落:staging→final 之后、写 receipt 之前崩溃会
-    // 留下"新字节 + 旧 receipt";恢复器旧逻辑(final 在位就删 backup)会把它固化成"按旧
-    // 批准跑新代码"。标记带本次 packageSha256 + backup 目录名,让恢复能判定 receipt 是否
-    // 已提交:未提交则回滚到 backup。
     const receiptRevision = crypto.randomUUID();
     try {
+      opts?.assertMutationCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -4948,6 +4940,7 @@ export class GhostManager {
         phase: 'prepared',
         ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
         ...(archiveId !== undefined ? { sourceStateArchiveId: archiveId } : {}),
+        ...(opts.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
         ...(approvalResult.state === 'approved' && approvalResult.receipt.packageSha256
           ? { oldPackageSha256: approvalResult.receipt.packageSha256 }
           : {}),
@@ -4958,11 +4951,6 @@ export class GhostManager {
         rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
       };
     }
-    // The durable update journal is the start of the live transaction, not just
-    // a restart-recovery hint.  Quarantine the id before the first directory
-    // exchange so concurrent list/spawn/host calls cannot project the old
-    // receipt onto the new finalDir while the new receipt and skill snapshot
-    // are still being committed.
     this.untrustedApprovals.add(this.isolationKey(relId));
     this.untrustedApprovals.add(this.isolationKey(sourceRelId));
     const clearUpdateQuarantineAfterRollback = async (): Promise<void> => {
@@ -4972,13 +4960,11 @@ export class GhostManager {
         this.untrustedApprovals.delete(this.isolationKey(relId));
         this.untrustedApprovals.delete(this.isolationKey(sourceRelId));
       } catch {
-        // Keep the in-process quarantine if the journal cannot be cleared;
-        // restart recovery must see the marker before authorization resumes.
       }
     };
-    // 换目录:旧版先挪去备份位,新版 rename 失败即滚回,保证任何时刻都有一份完整版本在位。
+    const publishTogether = Boolean(opts.marketRouteChange && opts.assertMutationCurrent);
     try {
-      await this.renameManagedDir(sourceDir, backupDir, 'update backup', manifest.id);
+      if (!publishTogether) await this.renameManagedDir(sourceDir, backupDir, 'update backup', manifest.id, opts.assertMutationCurrent);
     } catch (err) {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       await clearUpdateQuarantineAfterRollback();
@@ -4986,10 +4972,7 @@ export class GhostManager {
         rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
       };
     }
-    // Advance the durable phase after the old directory is safely in backup. If
-    // this write is interrupted, recovery can infer the same state from the
-    // presence of the backup and will never treat a pre-rename final as new code.
-    await this.receiptStore
+    if (!publishTogether) await this.receiptStore
       .writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -4998,6 +4981,7 @@ export class GhostManager {
         phase: 'backed-up',
         ...(previousRelId ? { simulatorPreviousRelId: previousRelId } : {}),
         ...(archiveId !== undefined ? { sourceStateArchiveId: archiveId } : {}),
+        ...(opts.marketRouteChange ? { marketRouteChange: opts.marketRouteChange } : {}),
         ...(approvalResult.state === 'approved' && approvalResult.receipt.packageSha256
           ? { oldPackageSha256: approvalResult.receipt.packageSha256 }
           : {}),
@@ -5013,7 +4997,7 @@ export class GhostManager {
         );
       });
     try {
-      await this.renameManagedDir(stagingDir, finalDir, 'update placement', manifest.id);
+      if (!publishTogether) await this.renameManagedDir(stagingDir, finalDir, 'update placement', manifest.id, opts.assertMutationCurrent);
     } catch (err) {
       let rolledBack = true;
       await this.renameManagedDir(backupDir, sourceDir, 'update rollback', manifest.id).catch((rollbackErr) => {
@@ -5029,8 +5013,6 @@ export class GhostManager {
         );
       });
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      // 只有回滚成功时才能清标记。回滚失败必须保留 journal，让下次启动继续收敛；
-      // 清掉它会让 orphan-backup 启发式把新字节与旧 receipt 固化在一起。
       if (rolledBack) {
         await clearUpdateQuarantineAfterRollback();
       }
@@ -5042,10 +5024,6 @@ export class GhostManager {
         },
       };
     }
-    // Durable side effects (currently OAuth client migration) join the package
-    // transaction after the new manifest is in place but before its receipt is
-    // committed. Later failures compensate both this side effect and the
-    // directory swap; either rollback failure keeps journal + quarantine.
     let packageCommitPreparation: GhostPackageCommitPreparation | undefined;
     let archiveAttempted = false;
     let archiveCompleted = false;
@@ -5053,7 +5031,7 @@ export class GhostManager {
     try {
       if (archiveId !== undefined) {
         archiveAttempted = true;
-        await this.options.onArchiveSourceState!(fromPart, archiveId);
+        await this.moveSourceState(fromPart, archiveId, opts.assertMutationCurrent);
         archiveCompleted = true;
       }
       packageCommitPreparation = opts.beforePackageCommit?.() ?? undefined;
@@ -5071,13 +5049,10 @@ export class GhostManager {
           approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true ? { targetCapabilityApproved: true as const } : {}),
         ...((opts.delegationCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.delegationCapabilityApproved === true)) &&
           approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? { delegationCapabilityApproved: true as const } : {}),
-        // 已批准节点随同一实例延续(仍声明的才保留，receipt 构造时按新 manifest 过滤)；
-        // 本次确认新显示的节点并入。换源归档(archiveId)不继承旧批准。
         approvedControlPoints: [
           ...(opts.approvedControlPoints ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedControlPoints ?? [] : []),
         ],
-        // 免确认工具同口径：同实例延续已批准项，本次确认新显示的并入，换源不继承。
         approvedAutoTools: [
           ...(opts.approvedAutoTools ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedAutoTools ?? [] : []),
@@ -5086,16 +5061,22 @@ export class GhostManager {
           ...(opts.approvedCindyModelActions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedCindyModelActions ?? [] : []),
         ],
-        // 执行引擎同口径：同实例延续已批准 id(按新 manifest 过滤)，本次确认新显示的并入，换源不继承。
         approvedFileOpenerExtensions: [
           ...(opts.approvedFileOpenerExtensions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
         ],
+        deferredDownloadHosts: opts.deferredDownloadHosts,
+        approvedByokModelRelay: [
+          ...(opts.approvedByokModelRelay ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedByokModelRelay ?? [] : []),
+        ],
         approvedHarnesses: [
           ...(opts.approvedHarnesses ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedHarnesses ?? [] : []),
         ],
+        approvedRuntimeDefaultOn: opts.approvedRuntimeDefaultOn === true ||
+          (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.approvedRuntimeDefaultOn === true),
         ...((opts.observeCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.observeCapabilityApproved === true)) &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...((opts.companionsCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.companionsCapabilityApproved === true)) &&
@@ -5103,7 +5084,6 @@ export class GhostManager {
         ...((opts.checksCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.checksCapabilityApproved === true)) &&
           approvedManifest.agent?.checks === true ? { checksCapabilityApproved: true as const } : {}),
         trust,
-        // 同 install:指纹取自包投影,发布后的目录漂移在快照对账时 fail closed(P0-8)。
         skillContentSha256: await this.hashSkillContentFromPackage(
           approvedManifest,
           allEntries,
@@ -5118,12 +5098,24 @@ export class GhostManager {
           ? { legacyFirstPartyEligible: true } : {}),
         ...this.persistedNamespaceFields(opts, approvalResult.state === 'approved' ? approvalResult.receipt : null),
       });
-      await this.receiptStore.write(receipt, { skillSourceDir: finalDir, relId });
+      await this.receiptStore.write(receipt, {
+        skillSourceDir: publishTogether ? stagingDir : finalDir, relId, assertCurrent: opts.assertMutationCurrent,
+        publishWithPackage: publishTogether ? publishReceipt => {
+          if (approvalTokenFor(this.receiptStore.read(sourceRelId)) !== opts.expectedInstalledApproval)
+            throw new Error('Plugin approval changed before publication');
+          fs.renameSync(sourceDir, backupDir);
+          try {
+            fs.renameSync(stagingDir, finalDir);
+            try { publishReceipt(); }
+            catch (error) { fs.renameSync(finalDir, stagingDir); throw error; }
+          } catch (error) { fs.renameSync(backupDir, sourceDir); throw error; }
+        } : undefined,
+      });
     } catch (err) {
       let archiveRestored = !archiveAttempted;
       if (archiveCompleted && archiveId !== undefined) {
         try {
-          await this.options.onArchiveSourceState!(archiveId, fromPart);
+          await this.moveSourceState(archiveId, fromPart, opts.assertMutationCurrent);
           const pending = this.receiptStore.readPendingMutationSync(relId);
           if (pending.state !== 'valid' || pending.mutation.kind !== 'update') {
             throw new Error('source archive rollback journal unavailable');
@@ -5157,7 +5149,10 @@ export class GhostManager {
         }
       }
       let directoryRolledBack = false;
-      if (sideEffectRolledBack) {
+      if (publishTogether) {
+        directoryRolledBack = this.recoveryEntryKind(backupDir) === 'missing';
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      } else if (sideEffectRolledBack) {
         directoryRolledBack = true;
         await fs.promises.rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
         await this.renameManagedDir(backupDir, sourceDir, 'update receipt rollback', manifest.id).catch((rollbackErr) => {
@@ -5173,10 +5168,6 @@ export class GhostManager {
           );
         });
       } else {
-        // Preserve the normal interrupted-update shape (new final + old backup)
-        // when the side effect cannot be compensated. Startup first restores the
-        // old package from this journal, then OAuth reconciliation can safely
-        // restore only accounts tagged for that rolled-back client transition.
         (this.options.log?.error ?? this.options.log?.warn)?.call(
           this.options.log,
           'ghost update left package swap for startup recovery after side-effect rollback failure',
@@ -5195,24 +5186,20 @@ export class GhostManager {
         },
       };
     }
-    // receipt 已就位 = 事务提交,先完成已提交归档的幂等清理再清标记并回收 backup;
-    // 任一步失败均保留 journal 与 quarantine,重启或 DB 就绪后幂等重试。
     try {
-      if (archiveId !== undefined && this.options.onCommittedSourceArchive) {
-        await this.options.onCommittedSourceArchive(archiveId);
+      if (opts.marketRouteChange) this.settleMarketReplacement(relId, opts.marketRouteChange, receipt, opts.assertMutationCurrent);
+      if (archiveId !== undefined && (this.archiveHandlers || this.options.onCommittedSourceArchive)) {
+        await this.settleSourceArchive(archiveId, opts.assertMutationCurrent);
       }
       if (previousRelId) await this.receiptStore.remove(previousRelId);
       await this.receiptStore.clearPendingMutation(relId);
       this.untrustedApprovals.delete(this.isolationKey(relId));
       this.untrustedApprovals.delete(this.isolationKey(sourceRelId));
     } catch {
-      // Keep quarantine while the durable journal remains; recovery retries it.
     }
     try {
       packageCommitPreparation?.commit();
     } catch (err) {
-      // Receipt and package bytes are already committed. Notification failure
-      // must not report a false update rollback to the caller.
       this.options.log?.warn('ghost update side-effect commit notification failed', {
         id: manifest.id,
         error: err instanceof Error ? err.message : String(err),
@@ -5222,6 +5209,7 @@ export class GhostManager {
 
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       enabled,
       approval: { state: 'approved', revision: receipt.revision },
@@ -5232,7 +5220,7 @@ export class GhostManager {
     opts?.onPackagePlaced?.();
     this.options.log?.info('ghost updated', { id: manifest.id, version: manifest.version });
     const projected = this.projectCommittedMutationResult(ghost);
-    this.options.onChanged?.(projected.list);
+    if (opts?.notify !== false) this.options.onChanged?.(projected.list);
     return { ghost: projected.ghost };
   }
 
@@ -5241,28 +5229,16 @@ export class GhostManager {
     if (!isValidGhostId(id) || (installedRelId !== undefined && installedRelId !== id && installedRelId !== rootRelId)) {
       throw new Error('builtin target must be the matching legacy or root installation');
     }
-    // The provisioner supplies its exact target. Keep legacy callers compatible.
     return installedRelId ?? (this.isRealDirChildRel(id) ? id
       : this.isRealDirChildRel(rootRelId) ? rootRelId : id);
   }
 
-  /**
-   * 随包种子已经由 provisioning 层逐字节对账后，为其建立 Host 安装验证状态。
-   * 该入口不得用于市场包或任意本地目录；id 必须落在注入的
-   * 随包种子清单里(`isTrustedBundledId`)。
-   *
-   * `markerEnabled` 是安装目录 `.disabled` 兼容镜像的读数,**只往停用方向合并,
-   * 不往启用方向翻**:receipt 才是授权事实,镜像文件可被外部因素移除(AV 隔离
-   * 恢复/同步冲突解析/手动清理),拿它覆写 receipt 会让用户显式停用的插件在下一轮
-   * 对账被静默重新启用 —— 无用户操作、无审计,且带 skill 能力的插件会随之重新挂进全局
-   * 技能链。反方向(镜像说停用、receipt 说启用)必须照办:停用是安全方向,而且
-   * 旧客户端只会写镜像文件。重新启用只有用户显式 `setEnabled(true)` 一条路。
-   */
   private async publishTrustedBundledSeedUnlocked(
     id: string,
     sourceDirInput: string,
     options: {
       disabled: boolean;
+      assertCurrent?: () => void;
       installedRelId?: string;
       trust?: typeof CINDY_OFFICIAL_GHOST_TRUST;
     },
@@ -5309,12 +5285,14 @@ export class GhostManager {
         );
       }
       if (finalKind === 'missing') {
+        options.assertCurrent?.();
         await this.receiptStore.writePendingMutation(relId, { kind: 'install', packageSha256 });
         this.untrustedApprovals.add(this.isolationKey(relId));
-        await this.renameManagedDir(stagingDir, finalDir, 'seed install placement', id);
+        await this.renameManagedDir(stagingDir, finalDir, 'seed install placement', id, options.assertCurrent);
         return;
       }
 
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -5322,14 +5300,16 @@ export class GhostManager {
         phase: 'prepared',
       });
       this.untrustedApprovals.add(this.isolationKey(relId));
-      await this.renameManagedDir(finalDir, backupDir, 'seed update backup', id);
+      await this.renameManagedDir(finalDir, backupDir, 'seed update backup', id, options.assertCurrent);
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
         backupDirName: path.basename(backupDir),
         phase: 'backed-up',
       });
-      await this.renameManagedDir(stagingDir, finalDir, 'seed update placement', id);
+      await this.renameManagedDir(stagingDir, finalDir, 'seed update placement', id, options.assertCurrent);
+      options.assertCurrent?.();
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'update',
         packageSha256,
@@ -5352,14 +5332,12 @@ export class GhostManager {
           await this.receiptStore.clearPendingMutation(relId);
           this.untrustedApprovals.delete(this.isolationKey(relId));
         } catch {
-          // Keep the journal for startup recovery when rollback cannot complete now.
         }
       } else if (backupKind === null && publishedKind === null) {
         try {
           await this.receiptStore.clearPendingMutation(relId);
           this.untrustedApprovals.delete(this.isolationKey(relId));
         } catch {
-          // Keep the in-process quarantine while the journal remains.
         }
       }
       throw error;
@@ -5369,7 +5347,7 @@ export class GhostManager {
   async approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean> {
     return this.runExclusiveMutation((mutation) =>
       mutation.approveTrustedBundledInstall(manifest, markerEnabled, options),
@@ -5379,7 +5357,7 @@ export class GhostManager {
   private async approveTrustedBundledInstallUnlocked(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void>; assertCurrent?: () => void },
   ): Promise<boolean> {
     if (this.options.isTrustedBundledId?.(manifest.id) !== true) {
       throw new Error(
@@ -5415,13 +5393,13 @@ export class GhostManager {
     ) {
       throw new Error('approveTrustedBundledInstall source manifest does not match approval');
     }
-    // v2 作者清单仍带 slots，进入运行时后则会被投影成直接能力字段。批准链只比较、
-    // 持久化规范化结果，避免同一份 v2 清单因作者格式和运行时格式不同而被误判为扩权。
     const approvedManifest = expectedManifest.manifest;
     const transportError = ghostDeclaredNetworkTransportRejection(approvedManifest);
     if (transportError) throw Object.assign(new Error(transportError), { code: 'NETWORK_INSECURE_ORIGIN' });
     const localeResources = this.readApprovedLocaleResources(sourceDir, approvedManifest);
-    const iconDataUrl = this.readInstalledIconDataUrl(sourceDir, approvedManifest) ?? undefined;
+    const iconDataUrl = await compactIconDataUrlForRemote(
+      this.readInstalledIconDataUrl(sourceDir, approvedManifest) ?? undefined,
+    );
     const packageSha256 = await hashApprovedDirectory(sourceDir);
     const skillContentSha256 = await hashApprovedSkillContent(approvedManifest, sourceDir);
     const pendingPublish = this.receiptStore.readPendingMutationSync(relId);
@@ -5440,16 +5418,11 @@ export class GhostManager {
     }
     const trust = CINDY_OFFICIAL_GHOST_TRUST;
     const current = this.readApproval(relId);
-    // priorEnabled 直接读盘上的 receipt 而不是 readApproval 的投影:进程内隔离态的
-    // receipt 不可作授权事实,但"曾经停用"这个位只用于往下拉,是 fail closed 方向,
-    // 采纳它只会更保守 —— 否则"隔离 + 镜像同时丢失"的组合会让自愈把插件带回启用。
     const persisted =
       current.state === 'approved' ? current : this.receiptStore.read(relId);
     const priorEnabled = persisted.state === 'approved' ? persisted.receipt.enabled : undefined;
     const enabled = priorEnabled === undefined ? markerEnabled : markerEnabled && priorEnabled;
     if (enabled !== markerEnabled) {
-      // receipt 钉着停用而镜像丢了:把 `.disabled` 补写回去,守住"回滚到旧客户端时
-      // 按镜像判启停"的降级承诺。写不进不影响批准事实,receipt 仍是权威。
       try {
         this.writeDisabledMarkerSync(dir);
       } catch (err) {
@@ -5468,54 +5441,27 @@ export class GhostManager {
       current.receipt.packageSha256 === packageSha256 &&
       current.receipt.iconDataUrl === iconDataUrl
     ) {
-      // Receipt equality is not enough for a no-op: the skill snapshot is a
-      // separately materialized authorization projection and may have been
-      // deleted or modified by an external cleanup/sync process. Re-enter the
-      // normal receipt writer when the derived snapshot is unhealthy so the
-      // immutable bundled seed can rebuild it without user action.
       const snapshotHealthy =
         (approvedManifest.skill?.items.length ?? 0) === 0 ||
         (await this.receiptStore.skillSnapshotMatchesReceipt(
           current.receipt,
           this.receiptStore.skillSnapshotRoot(relId, current.receipt.revision),
         ));
-      if (!snapshotHealthy) {
-        // Snapshot repair must persist the same one-way disabled merge as the
-        // healthy-snapshot path. Otherwise deleting the compatibility marker
-        // after this early return could silently re-enable the plugin.
+      if (!snapshotHealthy || current.receipt.enabled !== enabled) {
+        await options.beforeChange?.();
         await this.receiptStore.write(
-          {
-            ...current.receipt,
-            enabled,
-          },
-          { skillSourceDir: sourceDir, relId },
-        );
-        await this.finishTrustedBundledPublish(relId, pendingPublish);
-        this.untrustedApprovals.delete(this.isolationKey(relId));
-        return true;
-      }
-      if (current.receipt.enabled !== enabled) {
-        await this.receiptStore.write(
-          {
-            ...current.receipt,
-            enabled,
-          },
-          { skillSourceDir: sourceDir, relId },
+          { ...current.receipt, enabled },
+          { skillSourceDir: sourceDir, relId, assertCurrent: options.assertCurrent },
         );
         await this.finishTrustedBundledPublish(relId, pendingPublish);
         this.untrustedApprovals.delete(this.isolationKey(relId));
         return true;
       }
       await this.finishTrustedBundledPublish(relId, pendingPublish);
-      // Receipt already matches the immutable seed — no write needed,
-      // but the process-internal untrusted approval quarantine from
-      // publishTrustedBundledSeed must still be cleared.  The other
-      // two branches (full write and enabled toggle) both clear it;
-      // without it here, the no-op path leaves the plugin quarantined
-      // until the next restart (P1, PRRT_kwDOTgdRUs6YcxiH).
       this.untrustedApprovals.delete(this.isolationKey(relId));
       return false;
     }
+    await options.beforeChange?.();
     await this.receiptStore.write(
       createGhostInstallReceipt({
         manifest: approvedManifest,
@@ -5531,11 +5477,9 @@ export class GhostManager {
           approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true ? { targetCapabilityApproved: true as const } : {}),
         ...(current.state === 'approved' && current.receipt.delegationCapabilityApproved === true &&
           approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? { delegationCapabilityApproved: true as const } : {}),
-        // 随包种子由 Cindy 自己发布，声明的控制节点与免确认工具视为已随版本批准。
         approvedControlPoints: approvedManifest.subscribe?.hooks?.filter(point => !isGhostRuntimeControlPoint(point)) ?? [],
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
-        // 随包种子与控制节点同口径：Cindy 自己发布，声明的执行引擎随版本视为已批准。
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
@@ -5547,7 +5491,7 @@ export class GhostManager {
         ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
         namespace: null,
       }),
-      { skillSourceDir: sourceDir, relId },
+      { skillSourceDir: sourceDir, relId, assertCurrent: options.assertCurrent },
     );
     await this.finishTrustedBundledPublish(relId, pendingPublish);
     this.untrustedApprovals.delete(this.isolationKey(relId));
@@ -5573,24 +5517,17 @@ export class GhostManager {
     }
   }
 
-  /**
-   * 撤销 Host 批准。**契约是"调用返回后该插件一定不再被授权运行"**：正常路径删掉
-   * receipt 与技能快照；删不掉(状态根不可写等)时退回进程内隔离，不把失败原样抛给
-   * 调用方去自己 fail closed —— 那正是上一版留下 fail-open 的地方。
-   */
   async removeInstallApproval(id: string): Promise<boolean> {
     return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
   }
 
-  private async removeInstallApprovalUnlocked(id: string): Promise<boolean> {
+  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string, fingerprint?: string): Promise<boolean> {
     try {
-      await this.receiptStore.remove(id);
+      await this.receiptStore.remove(id, expectedApproval, fingerprint);
       this.untrustedApprovals.delete(this.isolationKey(id));
       return true;
     } catch (err) {
       this.untrustedApprovals.add(this.isolationKey(id));
-      // 这行是"插件已转进程内隔离"的唯一可观测信号,不能因为注入的 logger 没实现
-      // error 就静默丢掉 —— 退化到 warn。
       const log = this.options.log;
       (log?.error ?? log?.warn)?.call(
         log,
@@ -5609,8 +5546,6 @@ export class GhostManager {
     const realDir = fs.realpathSync(dir);
     for (const localePath of Object.values(manifest.locales ?? {})) {
       if (!localePath) continue;
-      // 逐段解析:只 lstat 最终段挡不住"中间段被换成链接"——那会把插件目录之外的
-      // JSON 读成已批准的界面文案钉进 receipt。判据与技能目录同源。
       const absPath = resolveGhostContentPathSync(dir, localePath, {
         expect: 'file',
         label: 'bundled locale',
@@ -5627,7 +5562,6 @@ export class GhostManager {
     return resources;
   }
 
-  /** 解压 zip 条目到 staging 目录(install / update 共用;含 zip-slip / bomb 防御)。 */
   private async extractToStaging(
     allEntries: JSZip.JSZipObject[],
     prefix: string,
@@ -5642,7 +5576,7 @@ export class GhostManager {
     let totalBytes = 0;
     for (const entry of allEntries) {
       const relName = entry.name.slice(prefix.length);
-      if (relName.length === 0) continue; // 顶层包裹文件夹本身
+      if (relName.length === 0) continue;
       const dest = safeJoin(stagingDir, relName);
       if (!dest) throw new InstallExtractError(`压缩包内有非法路径:${entry.name}`);
       if (entry.dir) {
@@ -5656,15 +5590,6 @@ export class GhostManager {
       }
       await fs.promises.mkdir(path.dirname(dest), { recursive: true });
       await fs.promises.writeFile(dest, data);
-      // 签名与 mode 的关系是**有意如此**,别当成漏改:statement 只覆盖
-      // (path, sha256, bytes),mode 不在其中,所以归档 mode 属未认证元数据。
-      // 仍然采纳它,是因为在 `installedFileModeFromZip` 的钳位之后,能篡改包
-      // 字节的攻击者只剩下「翻转 r / x 位」:内容改不了、文件增删不了(白名单
-      // + 逐文件哈希)、特殊位剥掉、group/other 写位钳掉、owner 读写强制保留。
-      // 去掉 +x 只是他本来就能造成的可用性破坏(改坏一字节即验签失败);加上
-      // +x 作用在他无法选择内容的文件上,而执行流指向哪个文件由签名覆盖的
-      // manifest 与插件自身代码决定 —— 拿不到代码执行。若日后有任何逻辑开始
-      // 依赖 mode 做安全判断,这个前提就失效,届时须把归一化 mode 签进 statement。
       const mode = installedFileModeFromZip(entry.unixPermissions);
       if (mode !== null) await fs.promises.chmod(dest, mode);
     }
@@ -5683,12 +5608,6 @@ export class GhostManager {
     );
   }
 
-  /**
-   * 卸下一个意识(删除其目录;布局树里的位置记录由布局引擎保留)。
-   *
-   * Host 需要在内置意识卸载后先写 tombstone，再向 renderer 发布一份
-   * 已安装 + 可恢复相互一致的快照。notify=false 只延后广播，不改变卸载语义。
-   */
   async uninstall(id: string, options: GhostUninstallOptions = {}) {
     return this.runExclusiveMutation(() => this.uninstallUnlocked(id, options));
   }
@@ -5710,10 +5629,10 @@ export class GhostManager {
   private completeInterruptedUninstall(relId: string): void {
     this.forgetPendingNamespaceMigration(relId);
     this.receiptStore.clearPendingMutationSync(relId);
+    this.contendedUninstalls.delete(this.isolationKey(relId));
     this.untrustedApprovals.delete(this.isolationKey(relId));
   }
 
-  /** File delivery can encounter the old package before choosing install or update. */
   startupUninstallRejection(relId: string): InstallRejection | undefined {
     if (!isValidPluginInstallRelId(relId)) return;
     const pending = this.receiptStore.readPendingMutationSync(relId);
@@ -5722,8 +5641,6 @@ export class GhostManager {
     }
   }
 
-  /** Replay the previous uninstall in the install's existing mutation lane.
-   * The incoming package still requires its own installation approval. */
   private async recoverUninstallBeforeInstall(relId: string, marker: GhostPendingUninstall): Promise<boolean> {
     const owner = this.approvalNamespaceKey();
     const journal = JSON.stringify({ state: 'valid', mutation: marker });
@@ -5742,11 +5659,12 @@ export class GhostManager {
     };
     try {
       assertCurrent();
+      const current = this.receiptStore.readForRecovery(relId, undefined, true);
+      if (!matchesUninstallApproval(current, marker.approval, marker.approvalFingerprint)) return false;
       this.untrustedApprovals.add(this.isolationKey(relId));
       const fromPart = this.prepareInterruptedUninstall(relId, marker);
       assertCurrent();
-      // Unlike constructor recovery, this path can wait for the snapshot worker.
-      await this.receiptStore.remove(relId);
+      if (current.state !== 'missing') await this.receiptStore.remove(relId, marker.approval, marker.approvalFingerprint);
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       if (fromPart !== undefined && !await this.cleanupUninstallSourceState(relId, fromPart, assertPackageAbsent)) {
@@ -5754,6 +5672,10 @@ export class GhostManager {
       }
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
+      if (marker.trashId) {
+        const trashDir = uninstallTrashPath(finalDir, marker.trashId);
+        if (this.recoveryEntryKind(trashDir) === 'directory') fs.rmSync(trashDir, { recursive: true, force: true });
+      }
       this.completeInterruptedUninstall(relId);
       return true;
     } catch (error) {
@@ -5799,23 +5721,32 @@ export class GhostManager {
     if (!identity) {
       return { rejection: { code: 'invalid-id', reason: '非法意识 id' } };
     }
-    const relId = this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
+    const confirmed = options.confirmedPackage;
+    const relId = confirmed ? id : this.resolvePhysicalRelId(id) ?? pluginInstallRelId(identity);
+    const owner = this.currentOwnerContextKey();
+    return this.withInstallApprovalLock(relId, async () => {
+      if (this.currentOwnerContextKey() !== owner) {
+        return { rejection: { code: 'approval-required', reason: 'The confirmed plugin installation changed' } };
+      }
+      return this.uninstallWithApprovalLock(relId, identity, options);
+    });
+  }
+
+  private async uninstallWithApprovalLock(
+    relId: string, identity: PluginLogicalIdentity, options: GhostUninstallOptions,
+  ): Promise<UninstallResult> {
+    const confirmed = options.confirmedPackage;
     const dir = this.contentPath(relId);
     const pending = this.receiptStore.readPendingMutationSync(relId);
     const existingUninstall = pending.state === 'valid' && pending.mutation.kind === 'uninstall'
       ? pending.mutation : null;
-    if (pending.state !== 'missing' && !existingUninstall) {
+    if (pending.state !== 'missing' && (!existingUninstall || confirmed || existingUninstall.trashId)) {
       this.untrustedApprovals.add(this.isolationKey(relId));
       return { rejection: { code: 'io', reason: '意识正在恢复，请稍后重试' } };
     }
     if (!this.isRealDirChildRel(relId)) {
       return { rejection: { code: 'not-installed', reason: `意识 ${identity.ghostId} 未装入` } };
     }
-    // 顺序是安全要点:先撤批准(receipt + 快照 + 隔离),再删内容目录。反过来(旧写法)
-    // 若崩在两步之间,会留下"孤立 approved receipt + 目录暂缺";之后同 id 路径被恢复/
-    // 同权限进程新建目录时,list() 会拿这份陈旧 receipt 授权那个目录(manifest/slots/
-    // trust 全来自 receipt),等于卸载过的插件被"借尸还魂"。事务标记让崩溃后的启动恢复
-    // 把这次卸载收尾干净。
     const builtinTombstone = existingUninstall ? existingUninstall.builtinTombstone === true :
       options.recordBuiltinTombstone !== false && identity.namespace === null &&
       this.options.isTrustedBundledId?.(identity.ghostId) === true;
@@ -5823,18 +5754,53 @@ export class GhostManager {
     if (cleanupPrivateState && !this.options.onUninstallSourceState) {
       return { rejection: { code: 'io', reason: 'Plugin uninstall cleanup is unavailable' } };
     }
-    // A renamed installation may keep the old storage key. Record it before
-    // removing the receipt so recovery needs neither the receipt nor the registry.
     const fromPart = existingUninstall?.privateStateStoragePart ??
       (this.options.onUninstallSourceState ? this.storageKeyForContent(relId) : '');
     options.assertCurrent?.();
     const previouslyQuarantined = this.untrustedApprovals.has(this.isolationKey(relId));
+    const changed = { rejection: { code: 'approval-required' as const, reason: 'The confirmed plugin installation changed' } };
+    const observed = this.receiptStore.readForRecovery(relId, undefined, true);
+    if (observed.state === 'unreadable' || (existingUninstall && existingUninstall.approval === undefined)) return changed;
+    const approval = existingUninstall?.approval ?? confirmed?.approval ??
+      (observed.state === 'missing' ? 'legacy-unapproved' : approvalTokenFor(observed));
+    const fingerprint = existingUninstall ? existingUninstall.approvalFingerprint : confirmed ? confirmed.fingerprint :
+      observed.state === 'invalid' ? observed.fingerprint : undefined;
+    if (approval === 'invalid' && fingerprint === undefined) return changed;
+    const allowMissingReceipt = Boolean(existingUninstall) || approval === 'legacy-unapproved';
+    const currentMatches = () => matchesUninstallApproval(
+      this.receiptStore.readForRecovery(relId, undefined, true), approval, fingerprint, allowMissingReceipt);
+    if (!matchesUninstallApproval(observed, approval, fingerprint, allowMissingReceipt)) return changed;
+    const trashId = confirmed && crypto.randomUUID();
+    const trashDir = trashId && uninstallTrashPath(dir, trashId);
     if (!existingUninstall || (cleanupPrivateState && existingUninstall.privateStateStoragePart === undefined)) {
       await this.receiptStore.writePendingMutation(relId, {
-        kind: 'uninstall',
+        kind: 'uninstall', approval,
+        ...(fingerprint !== undefined ? { approvalFingerprint: fingerprint } : {}),
         ...(builtinTombstone ? { builtinTombstone: true } : {}),
         ...(cleanupPrivateState ? { privateStateStoragePart: fromPart } : {}),
+        ...(trashId ? { trashId } : {}),
       });
+    }
+    const abandonClaim = async () => {
+      if (!existingUninstall) await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+    };
+    try {
+      confirmed?.assertCurrent();
+    } catch {
+      await abandonClaim();
+      return changed;
+    }
+    if (!this.isRealDirChildRel(relId) || !currentMatches()) {
+      await abandonClaim();
+      return changed;
+    }
+    if (trashDir) {
+      try {
+        fs.renameSync(dir, trashDir);
+      } catch (error) {
+        if (!existingUninstall) await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+        return { rejection: { code: 'io', reason: error instanceof Error ? error.message : String(error) } };
+      }
     }
     this.untrustedApprovals.add(this.isolationKey(relId));
     if (builtinTombstone) {
@@ -5844,6 +5810,10 @@ export class GhostManager {
         }
         this.options.recordBuiltinTombstone(identity.ghostId);
       } catch (err) {
+        if (trashDir) {
+          this.options.log?.warn('detached plugin uninstall left journal for builtin tombstone', { id: relId });
+          return { ok: true };
+        }
         if (!existingUninstall) {
           const journalCleared = await this.receiptStore
             .clearPendingMutation(relId)
@@ -5856,24 +5826,42 @@ export class GhostManager {
         };
       }
     }
-    // 走同一个撤销入口:成功即清掉隔离记录,失败由该入口转进程内隔离并记日志。撤批准
-    // 在删目录之前 —— 即便随后删目录失败/崩溃,也不会留下"目录在 + 旧 receipt 授权"。
-    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId);
+    const approvalRemoved = existingUninstall && observed.state === 'missing'
+      ? true : await this.removeInstallApprovalUnlocked(relId, approval, fingerprint);
+    if (!approvalRemoved && (approval === 'invalid' || !currentMatches())) {
+      if (!trashDir) return { rejection: { code: 'io', reason: 'Plugin approval cleanup did not finish' } };
+      if (options.notify !== false) this.notifyRosterChanged();
+      return { ok: true };
+    }
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
+    const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(dir) !== 'missing';
     let cleanupComplete = true;
     try {
-      if (this.options.onUninstallSourceState) cleanupComplete = await this.cleanupUninstallSourceState(relId, fromPart);
-      await fs.promises.rm(dir, { recursive: true, force: true });
+      if (this.options.onUninstallSourceState) cleanupComplete = await this.cleanupUninstallSourceState(relId, fromPart, () => {
+        if (replacementPresent()) throw new Error('plugin installation replaced during uninstall cleanup');
+      });
     } catch (err) {
-      // 批准已撤、标记还在:插件此刻已 fail closed(list 无 receipt → legacy-unapproved),
-      // 下次启动恢复据标记把残留目录删净。如实报 io,不假装卸载完成。
-      return {
-        rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
-      };
+      if (!trashDir) return { rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) } };
+      cleanupComplete = false;
     }
-    // Keep the journal after package removal until approval and private state
-    // cleanup both finish. Replay must settle the old instance before reinstall.
-    if (!cleanupComplete) {
+    try {
+      await fs.promises.rm(trashDir || dir, { recursive: true, force: true });
+    } catch (err) {
+      if (!trashDir) return { rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) } };
+      this.options.log?.warn('detached plugin uninstall left journal for package cleanup', { id: relId });
+      return { ok: true };
+    }
+    if (replacementPresent()) {
+      try {
+        const pending = this.receiptStore.readPendingMutationSync(relId);
+        if (pending.state === 'valid' && pending.mutation.kind === 'uninstall' && pending.mutation.trashId === trashId) {
+          this.receiptStore.clearPendingMutationSync(relId);
+        }
+        this.untrustedApprovals.delete(this.isolationKey(relId));
+      } catch (error) {
+        this.options.log?.warn('detached plugin uninstall journal cleanup failed', { id: relId, code: ghostUninstallStorageErrorCode(error) });
+      }
+    } else if (!cleanupComplete) {
       this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id: relId });
     } else if (approvalRemoved) {
       try {
@@ -5891,12 +5879,11 @@ export class GhostManager {
       this.options.log?.warn('ghost uninstall left journal for approval cleanup', { id: relId });
     }
     this.options.log?.info('ghost uninstalled', { id: relId });
-    if (options.notify !== false) this.options.onChanged?.(this.list());
+    if (options.notify !== false) this.notifyRosterChanged();
     return { ok: true };
   }
 }
 
-/** staging 期的"内容不合格"错误(与环境 IO 错误区分,映射 file-invalid)。 */
 class InstallExtractError extends Error {}
 
 function approvalTokenFor(result: GhostInstallReceiptReadResult): string {
@@ -5908,7 +5895,6 @@ function approvalTokenFor(result: GhostInstallReceiptReadResult): string {
     : ghostInstallApprovalToken({ state: result.state });
 }
 
-/** 流式读取 zip 单条目；超过上限立刻停流，不先分配整个恶意条目。 */
 async function readZipEntryBufferWithLimit(
   entry: JSZip.JSZipObject,
   maxBytes: number,
@@ -5927,7 +5913,6 @@ async function readZipEntryBufferWithLimit(
   return Buffer.concat(chunks, total);
 }
 
-/** 流式核对整个包的真实解压总量；JSZip 同时会校验声明大小与真实输出一致。 */
 async function assertZipUncompressedLimit(
   entries: JSZip.JSZipObject[],
   maxBytes: number,
@@ -5945,7 +5930,6 @@ async function assertZipUncompressedLimit(
   }
 }
 
-/** 把 JSZip 的 Node 流收成 Promise，并保证回调抛错时终止继续解压。 */
 async function consumeZipEntry(
   entry: JSZip.JSZipObject,
   onChunk: (chunk: Buffer, stream: NodeJS.ReadableStream & { destroy(): void }) => void,
@@ -5975,7 +5959,6 @@ async function consumeZipEntry(
   });
 }
 
-/** icon 字节 → data URL(扩展名白名单已由清单校验保证,mime 不命中返回 null 兜底)。 */
 function buildIconDataUrl(iconPath: string, data: Buffer): string | null {
   const mime = ghostIconMimeType(iconPath);
   if (!mime) return null;
@@ -5991,23 +5974,11 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
-/**
- * legacy backfill 的错误分类:**带 errno 且非 ENOENT** = 瞬时环境故障
- * (EACCES/EBUSY/EIO/ENOSPC…,状态根写不动、文件被占等),应下次启动自动重试,不能
- * 记进 completed 台账的 failedIds 永久封死(§5 瞬时故障自动重试)。无 errno 的校验错
- * (manifest 不合法、技能目录含链接、locale 装入后损坏)与 ENOENT(声明文件缺失 = 内容
- * 状态)是**确定性**内容无效,fail closed 走每插件恢复 UI。
- *
- * 前提:`backfillLegacyApproval` 及其调用链对 fs 错误原样传播、保留 errno —— 一旦某处
- * 把它包成不带 code 的 `new Error()`,瞬时故障就会被误判成确定性 failed(本函数的判据
- * 就落空了),这正是被修掉的 P1。
- */
 function isTransientBackfillError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return typeof code === 'string' && code !== 'ENOENT';
 }
 
-/** Copy a bundled seed without following links; dot entries are Host state and are skipped. */
 async function copyBundledSeedDirectory(from: string, to: string): Promise<void> {
   await fs.promises.mkdir(to, { recursive: true });
   for (const entry of await fs.promises.readdir(from, { withFileTypes: true })) {
@@ -6023,15 +5994,6 @@ async function copyBundledSeedDirectory(from: string, to: string): Promise<void>
   }
 }
 
-/**
- * 安装目录内容指纹(`packageSha256`,审计用的漂移检测器,不作授权判据)。
- *
- * 遍历、类型判定与指纹格式全部取自 `ghostContentTree`,与技能指纹
- * `hashApprovedSkillContent`、随包种子指纹 `fingerprintDirContent` 同一份实现;
- * 这里的显式策略是"点开头条目不算内容、非普通条目一律拒"。跟随链接在这条路径上
- * 最多多写一次批准、不构成绕过,判据对齐是因为"同一判据散落多处且各处不一致"
- * 本身就是缺陷温床。
- */
 async function hashApprovedDirectory(root: string): Promise<string> {
   const tree = await collectGhostContentFiles(root, {
     dotEntries: 'skip',
@@ -6041,16 +6003,12 @@ async function hashApprovedDirectory(root: string): Promise<string> {
   return hashGhostContentFiles(root, tree.files, tree.rootIdentity);
 }
 
-/**
- * 检测所有条目是否都在同一个顶层文件夹下(用户右键压缩常见形态),
- * 是则返回该前缀(含尾部 /),否则返回空串。
- */
 function detectSingleTopFolderPrefix(names: string[]): string {
   let top: string | null = null;
   for (const name of names) {
     const normalized = name.replace(/\\/g, '/');
     const slash = normalized.indexOf('/');
-    if (slash <= 0) return ''; // 根部就有文件 → 没有统一包裹层
+    if (slash <= 0) return '';
     const first = normalized.slice(0, slash);
     if (top === null) top = first;
     else if (top !== first) return '';
@@ -6058,11 +6016,6 @@ function detectSingleTopFolderPrefix(names: string[]): string {
   return top === null ? '' : `${top}/`;
 }
 
-/**
- * 非规范 zip 条目路径:绝对路径、盘符、`.`/`..` 段或空段(`a//b`)。
- * 这些名字解析(canonical)后可与原始名指向不同文件,必须整包拒绝。
- * 目录条目的尾部 `/` 是 zip 的合法形态,不算空段。
- */
 function hasNonCanonicalZipPath(name: string): boolean {
   const normalized = name.replace(/\\/g, '/');
   if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return true;
@@ -6072,7 +6025,6 @@ function hasNonCanonicalZipPath(name: string): boolean {
   );
 }
 
-/** 防 zip-slip:解压目标必须严格落在 dest 内部(不含 dest 本身),越界返回 null。 */
 function safeJoin(dest: string, relPath: string): string | null {
   const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
   const resolved = path.resolve(dest, normalized);

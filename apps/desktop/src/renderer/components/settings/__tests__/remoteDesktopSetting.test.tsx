@@ -9,6 +9,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('offers a local disconnect for a daemon session without changing the remote desktop setting (#15119)', async () => {
+  vi.useFakeTimers();
+  const disconnect = Promise.withResolvers<void>();
+  const state = vi.fn()
+    .mockResolvedValueOnce({ enabled: true, daemonSession: 'controlling' })
+    .mockResolvedValue({ enabled: true });
+  const stop = vi.fn(() => disconnect.promise);
+  const enable = vi.fn();
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { state, stop, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByText('remoteDesktop.beingControlled')).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'remoteDesktop.disconnect' });
+  fireEvent.click(button);
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => disconnect.resolve());
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(enable).not.toHaveBeenCalled();
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'remoteDesktop.disconnect' })).toBeNull();
+});
+
 it('probes service status only while settings are mounted and after setup', async () => {
   vi.useFakeTimers();
   let support = 'missing';
@@ -39,8 +61,6 @@ it('probes service status only while settings are mounted and after setup', asyn
   expect(state).toHaveBeenCalledTimes(calls);
 });
 
-// Unit: enabling on Windows must show fresh service status before the next poll,
-// even if an older settings read is still outstanding.
 it('shows the Windows service on enable and discards the older settings read', async () => {
   vi.useFakeTimers();
   let complete!: (value: { enabled: boolean; active: null }) => void;
@@ -66,8 +86,6 @@ it('shows the Windows service on enable and discards the older settings read', a
   expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
 });
 
-// Unit: a user can switch off before the enable-time probe finishes. Its old
-// result must not switch remote desktop back on or expose the service action.
 it('keeps the switch off when the preceding enable-time probe finishes late', async () => {
   vi.useFakeTimers();
   const probe = Promise.withResolvers<{ enabled: boolean; windowsSupport: string }>();
@@ -85,8 +103,6 @@ it('keeps the switch off when the preceding enable-time probe finishes late', as
   expect(screen.queryByRole('button', { name: 'remoteDesktop.windowsDisable' })).toBeNull();
 });
 
-// Unit: closing settings during service setup used to start another native
-// probe when the administrator action finished, even though the row was gone.
 it('skips the service refresh if setup finishes after unmount', async () => {
   vi.useFakeTimers();
   const setup = Promise.withResolvers<void>();

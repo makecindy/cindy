@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_LEARN_SOURCE_DESCRIPTION } from '../../../shared/cindyBuiltInSkills';
 import { DesktopCommandRegistry } from '../../../main/commands/registry';
@@ -39,10 +40,11 @@ afterEach(() => {
 
 function stubCommandLists(
   skillResult: { success: boolean; skills?: UnifiedCommand[] },
-  sources: { desktopCommands?: UnifiedCommand[]; agentCommands?: UnifiedCommand[] } = {},
+  sources: { desktopCommands?: UnifiedCommand[]; agentCommands?: UnifiedCommand[]; hostClientMode?: boolean } = {},
 ) {
   vi.stubGlobal('window', {
     electronAPI: {
+      hostClientMode: sources.hostClientMode,
       maker: {
         listDesktopCommands: vi.fn(async () => ({
           success: true,
@@ -55,8 +57,6 @@ function stubCommandLists(
   });
 }
 
-// Unit: repeated palette consumers previously logged each identical conflict.
-// Existing merge tests checked precedence but not repeated renderer log IPC.
 it('warns once per conflict while preserving command precedence across rebuilds', () => {
   const logToMain = vi.fn();
   vi.stubGlobal('window', { electronAPI: { logToMain } });
@@ -67,6 +67,31 @@ it('warns once per conflict while preserving command precedence across rebuilds'
   expect(warnings()).toHaveLength(1);
   expect(mergeCommands([], [{ kind: 'agent-builtin', name: preferred.name, description: 'builtin' }], [preferred])).toEqual([preferred]);
   expect(warnings()).toHaveLength(2);
+});
+
+it.each([false, true])('filters official Learn in client mode when the desktop source rejects (%s)', async (rejectDirectory) => {
+  const personal = skill({ name: 'learn', source: 'user' });
+  const jumpSkill = skill({ name: 'jump-session' });
+  const jump: UnifiedCommand = { kind: 'desktop', name: 'jump-session', description: '' };
+  const agent: UnifiedCommand = { kind: 'agent-builtin', name: 'compact', description: '' };
+  stubCommandLists({ success: true, skills: [
+    jumpSkill,
+    skill({ name: 'learn', builtIn: true, description: CINDY_LEARN_SOURCE_DESCRIPTION }),
+    personal,
+  ] }, { desktopCommands: [jump], agentCommands: [agent], hostClientMode: true });
+  if (rejectDirectory) {
+    vi.mocked(window.electronAPI.maker.listDesktopCommands).mockRejectedValueOnce(Error('fixture IPC unavailable'));
+  }
+  await expect(loadAllCommands('claude-code', null))
+    .resolves.toEqual([jumpSkill, personal, ...(rejectDirectory ? [] : [jump]), agent]);
+});
+
+it('keeps the parent embedded name precedence and official Learn', async () => {
+  const jumpSkill = skill({ name: 'jump-session' });
+  const jump: UnifiedCommand = { kind: 'desktop', name: 'jump-session', description: '' };
+  const learn = skill({ name: 'learn', builtIn: true, description: CINDY_LEARN_SOURCE_DESCRIPTION });
+  stubCommandLists({ success: true, skills: [jumpSkill, learn] }, { desktopCommands: [jump] });
+  await expect(loadAllCommands('claude-code', null)).resolves.toEqual([learn, jumpSkill]);
 });
 
 describe('loadAllCommands Learn fallback', () => {
@@ -89,9 +114,6 @@ describe('loadAllCommands Learn fallback', () => {
   });
 });
 
-// #13507 unit regression: the real registry projection must retain its Cindy source through
-// loadAllCommands; existing merge tests used anonymous desktop fixtures and missed this boundary.
-// Minimal failure input: one registered /goal beside one engine command and one user Skill.
 describe('Desktop registry source labels', () => {
   it('carries Cindy metadata through loadAllCommands without relabeling other sources', async () => {
     const registry = new DesktopCommandRegistry();
@@ -113,10 +135,6 @@ describe('Desktop registry source labels', () => {
   });
 });
 
-// 用户要求（2026-11-25）：插件引擎任务的 `/` 也列出 Cindy Skill，由执行电脑上的引擎按人名展开
-// （maker-core acp/skill-invocation.ts）。覆盖缺口：此前插件引擎直接跳过 Skill 清单。
-// Review (#12732, Codex P2)：清单向插件引擎自己要（`acp`），不借 Pi 的清单；本机 Pi 不可用时 Pi 那份会失败而菜单为空。
-// 最小失败输入：草稿仍是 Claude 身份的插件引擎，引擎返回一个项目 Skill（unit）。
 describe('plugin engine Skills', () => {
   it('asks the plugin engine for its Skills and lists them by their human name, ready to send', async () => {
     const path = '/repo/.agents/skills/deploy/SKILL.md';
@@ -133,8 +151,6 @@ describe('plugin engine Skills', () => {
   });
 });
 
-// Unit: the creator's click-time name is not its final invocation identity.
-// Resolve through the production IPC catalog after engine/task-computer changes.
 describe('routed built-in draft dispatch', () => {
   const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
   it('resolves a Pi draft to the official Claude alias on the final task computer', async () => {
@@ -306,7 +322,6 @@ describe('filterSlashCommands', () => {
 
     expect(filterSlashCommands(commands, 'draw').slice(0, 2).map((command) => command.name))
       .toEqual(['draw/@root', 'draw/acme']);
-    // The full qualified token still matches what will be inserted.
     expect(filterSlashCommands(commands, 'draw/acme').map((command) => command.name)).toEqual(['draw/acme']);
   });
 
@@ -793,7 +808,6 @@ describe('plugin Skill setup rows', () => {
     expect(isSlashCommandUnavailable(row)).toBe(false);
     expect(pluginSkillSetupName(row)).toBe('pr');
     expect(pluginSkillSetupName(result[0])).toBeUndefined();
-    // Filtering keeps the same row object, so selection still recognizes it.
     expect(pluginSkillSetupName(filterSlashCommands(result, 'pr')[0])).toBe('pr');
   });
 
@@ -815,5 +829,51 @@ describe('plugin Skill setup rows', () => {
 
   it('does not mark an ordinary desktop command of the same shape', () => {
     expect(pluginSkillSetupName({ kind: 'desktop', name: 'pr', description: 'x' })).toBeUndefined();
+  });
+});
+
+describe('filterSlashCommands properties from fix history', () => {
+  const nameArb = fc.string({ unit: fc.constantFrom('a', 'A', 'b', 'B', '-', ':', '图'), minLength: 1, maxLength: 5 });
+  const commandArb: fc.Arbitrary<UnifiedCommand> = fc.oneof(
+    fc.record({ name: nameArb, runtimeCommandName: fc.option(nameArb, { nil: undefined }) }).map(({ name, runtimeCommandName }) => ({
+      kind: 'agent-skill' as const, name, source: 'skill' as const, ...(runtimeCommandName ? { runtimeCommandName } : {}),
+    }) as UnifiedCommand),
+    fc.record({ name: nameArb, label: fc.option(nameArb, { nil: undefined }) }).map(({ name, label }) => ({
+      kind: 'desktop' as const, name, description: '', ...(label ? { label } : {}),
+    }) as UnifiedCommand),
+  );
+  const visibleNames = (command: UnifiedCommand): string[] => {
+    const names = [command.name];
+    if (command.kind === 'agent-skill' && command.runtimeCommandName) names.push(command.runtimeCommandName);
+    if (command.kind === 'desktop' && command.label) names.push(command.label);
+    return names.map((name) => name.toLowerCase());
+  };
+  const bestRank = (command: UnifiedCommand, q: string): number => {
+    const ranks = visibleNames(command).map((name) => (name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3));
+    return Math.min(...ranks);
+  };
+
+  it('returns exactly the commands any visible name of which contains the query, best match first', () => {
+    fc.assert(
+      fc.property(
+        fc.array(commandArb, { maxLength: 12 }),
+        fc.string({ unit: fc.constantFrom('a', 'B', '-', ':', '图'), maxLength: 3 }),
+        fc.constantFrom('', ' '),
+        (commands, rawQuery, pad) => {
+          const q = rawQuery.toLowerCase();
+          const result = filterSlashCommands(commands, `${pad}${rawQuery}${pad}`);
+          const expected = commands.filter((command) => !q || bestRank(command, q) < 3);
+          expect(new Set(result)).toEqual(new Set(expected));
+          expect(result).toHaveLength(expected.length);
+          if (!q) return;
+          for (let i = 1; i < result.length; i += 1) {
+            const [prev, next] = [bestRank(result[i - 1], q), bestRank(result[i], q)];
+            expect(prev).toBeLessThanOrEqual(next);
+            if (prev === next) expect(commands.indexOf(result[i - 1])).toBeLessThan(commands.indexOf(result[i]));
+          }
+        },
+      ),
+      { seed: 0x9c01, numRuns: 400 },
+    );
   });
 });

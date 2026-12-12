@@ -26,9 +26,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-codex-rewind-', async (dir) 
 
 async function initRepo() {
   const dir = await repoTemplate.createCopy();
-  // 仓库级覆写 core.excludesFile:宿主机全局 gitignore(常见如 *.tmp)会吞掉
-  // 未跟踪文件,让 status 断言在部分开发机上失真。复制后再写绝对路径，
-  // 避免模板仓库路径泄漏进副本配置。
   const excludesOverride = path.join(dir, '.git', 'xdt-test-empty-excludes');
   await fs.writeFile(excludesOverride, '', 'utf8');
   await gitExec(['config', 'core.excludesFile', excludesOverride], dir);
@@ -200,8 +197,6 @@ describe('executeCodexFileRewindPlan', () => {
     );
 
     expect(result.threadRollback).toEqual({ sdkSessionId: 'thread-ok' });
-    // The lock protects rollback, not the caller's later promise continuation.
-    // A queued writer may already run after rollback succeeds and before this await.
     await queuedTask;
     expect(queuedRan).toBe(true);
   }, REAL_GIT_TEST_TIMEOUT_MS);

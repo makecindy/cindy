@@ -17,7 +17,6 @@ function conversationSession(item: RemoteCollectionItem): string | undefined {
   return link?.target.kind === 'session' ? link.target.sessionId : undefined;
 }
 
-/** Uses the same directory, resource projection and authenticated IPC tunnel as the clients. */
 export function createTeammateDirectory(deps: {
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   invoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
@@ -42,7 +41,6 @@ export function createTeammateDirectory(deps: {
       const unavailableDevices: Awaited<
         ReturnType<TeammateDirectory['list']>
       >['unavailableDevices'] = [];
-      // Bound fanout independently of how many devices an account has registered.
       for (let offset = 0; offset < devices.length; offset += 3) {
         await Promise.all(
           devices.slice(offset, offset + 3).map(async (row) => {

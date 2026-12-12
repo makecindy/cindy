@@ -1,14 +1,13 @@
-// #8356 r4436061999. Execute the production WebView document in a VM and observe
-// page dimensions. Existing route/source tests never run the reader script.
-// Unit tier: injected PDF engine, no native WebView/network/canvas startup.
 import { createContext, runInContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import { buildPdfWebViewHtml } from "@/session/pdfWebViewHtml";
 
-vi.mock("@/session/documentPreviewAssets.generated", () => ({
-  MOBILE_PDF_JS: "",
-  MOBILE_PDF_CSS: "",
-  MOBILE_PDF_BINARY_ASSETS: {},
+vi.mock("@/session/webviewRuntimeAssets", () => ({
+  getCachedPdfRuntime: () => ({
+    js: "",
+    css: "",
+    binaryAssets: {},
+  }),
 }));
 
 it.each([
@@ -83,8 +82,6 @@ it.each([
   },
 );
 
-// 手机去掉缩放按钮后,缩放只靠阅读器自己的手势:松手后按新倍率重新排版(而非 WebView
-// 把已画好的 canvas 拉大发糊),双击在适应与放大之间切换。
 it("zooms by pinch and double tap, re-laying out pages at the new scale", async () => {
   const elements: Array<{ style: Record<string, string>; dataset: Record<string, unknown>; replaceChildren: () => void; getBoundingClientRect: () => DOMRect }> = [];
   const listeners = new Map<string, (event: unknown) => void>();
@@ -139,21 +136,19 @@ it("zooms by pinch and double tap, re-laying out pages at the new scale", async 
   touch("touchstart", [[150, 200], [250, 200]]);
   touch("touchmove", [[100, 200], [300, 200]]);
   expect(pagesStyle.transform).toBe("translate(0px,0px) scale(2)");
-  expect(height()).toBe(fit); // 捏合中只做预览缩放,不重排。
+  expect(height()).toBe(fit);
   touch("touchend", [[100, 200]]);
   expect(pagesStyle.transform).toBe("");
   expect(height()).toBeCloseTo(fit * 2);
-  expect(scrollBy).toHaveBeenCalled(); // 手指下的内容留在原处。
+  expect(scrollBy).toHaveBeenCalled();
 
-  // 双指边捏合边平移:预览跟着两指中点走,松手后以最后的中点为锚点补滚动。
   scrollBy.mockClear();
   touch("touchstart", [[150, 200], [250, 200]]);
   touch("touchmove", [[150, 260], [250, 260]]);
   expect(pagesStyle.transform).toBe("translate(0px,60px) scale(1)");
   touch("touchend", [[150, 260]]);
-  expect(scrollBy).toHaveBeenCalledWith(-0, -60); // 倍率没变:不重排,只按两指移动的距离补滚动。
+  expect(scrollBy).toHaveBeenCalledWith(-0, -60);
 
-  // 双击回到适应,再双击放大。
   for (let i = 0; i < 2; i++) {
     touch("touchstart", [[200, 300]]);
     touch("touchend", []);
@@ -164,4 +159,135 @@ it("zooms by pinch and double tap, re-laying out pages at the new scale", async 
     touch("touchend", []);
   }
   expect(height()).toBeCloseTo(fit * 2.5);
+});
+
+it("polyfills ReadableStream async iteration for WebKit when missing without clobbering existing support", async () => {
+  const released: string[] = [];
+  const cancelled: string[] = [];
+
+  class FakeReadableStream<T> {
+    constructor(
+      private readonly id: string,
+      private readonly chunks: T[],
+    ) {}
+
+    getReader() {
+      let index = 0;
+      return {
+        read: async () =>
+          index < this.chunks.length
+            ? { done: false, value: this.chunks[index++] }
+            : { done: true, value: undefined },
+        cancel: async () => {
+          cancelled.push(this.id);
+        },
+        releaseLock: () => {
+          released.push(this.id);
+        },
+      };
+    }
+  }
+
+  const context = createContext({
+    Symbol,
+    ReadableStream: FakeReadableStream,
+    innerWidth: 390,
+    innerHeight: 640,
+    atob: () => "",
+    window: {
+      document: {
+        createElement: () => ({ style: {}, dataset: {}, replaceChildren: () => {} }),
+      },
+    },
+    document: { getElementById: () => ({ append: () => {} }) },
+    addEventListener: () => {},
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 0,
+          getPage: async () => ({ getViewport: () => ({ width: 612, height: 792 }) }),
+        }),
+      }),
+    },
+  });
+
+  const html = buildPdfWebViewHtml("", { surface: "#fff", textPrimary: "#000" });
+  runInContext(
+    html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")),
+    context,
+  );
+
+  const fullStream = new FakeReadableStream("full", ["alpha", "beta"]);
+  const valuesDescriptor = Object.getOwnPropertyDescriptor(
+    FakeReadableStream.prototype,
+    "values",
+  );
+  const asyncIterDescriptor = Object.getOwnPropertyDescriptor(
+    FakeReadableStream.prototype,
+    Symbol.asyncIterator,
+  );
+  expect(valuesDescriptor?.enumerable).toBe(false);
+  expect(asyncIterDescriptor?.enumerable).toBe(false);
+  const collected: string[] = [];
+  for await (const item of fullStream as unknown as AsyncIterable<string>) {
+    collected.push(item);
+  }
+  expect(collected).toEqual(["alpha", "beta"]);
+  expect(released).toEqual(["full"]);
+  expect(cancelled).toEqual([]);
+
+  const earlyBreakStream = new FakeReadableStream("early", ["one", "two", "three"]);
+  const partial: string[] = [];
+  for await (const item of earlyBreakStream as unknown as AsyncIterable<string>) {
+    partial.push(item);
+    break;
+  }
+  expect(partial).toEqual(["one"]);
+  expect(cancelled).toEqual(["early"]);
+  expect(released).toEqual(["full", "early"]);
+
+  const existingIterator = vi.fn();
+  class NativeReadableStream {}
+  Object.defineProperty(NativeReadableStream.prototype, Symbol.asyncIterator, {
+    value: existingIterator,
+    configurable: true,
+    writable: true,
+  });
+  const nativeContext = createContext({
+    Symbol,
+    ReadableStream: NativeReadableStream,
+    innerWidth: 390,
+    innerHeight: 640,
+    atob: () => "",
+    window: {
+      document: {
+        createElement: () => ({ style: {}, dataset: {}, replaceChildren: () => {} }),
+      },
+    },
+    document: { getElementById: () => ({ append: () => {} }) },
+    addEventListener: () => {},
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    pdfjsLib: {
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 0,
+          getPage: async () => ({ getViewport: () => ({ width: 612, height: 792 }) }),
+        }),
+      }),
+    },
+  });
+  runInContext(
+    html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")),
+    nativeContext,
+  );
+  expect(
+    Reflect.get(NativeReadableStream.prototype, Symbol.asyncIterator),
+  ).toBe(existingIterator);
 });

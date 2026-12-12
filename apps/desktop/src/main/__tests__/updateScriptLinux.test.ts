@@ -36,8 +36,6 @@ describe('shellSingleQuote', () => {
   });
 });
 
-// #9723: a Wayland-only desktop entry starts Cindy with --ozone-platform=wayland.
-// Relaunching without it makes Electron exit(1) before any window or log line.
 describe('linuxRelaunchDisplayArgs', () => {
   it('keeps the launcher display switches and drops URLs, task and debug arguments', () => {
     expect(linuxRelaunchDisplayArgs([
@@ -92,10 +90,8 @@ describe('buildLinuxUpdateScript structure', () => {
   });
 
   it('never hands the user-replaceable log path to the elevated root shell', () => {
-    // 只取 ELEVATED 提权段本体(到结束引号为止),外层用户 shell 的重定向不在此列。
     const elevated = script.slice(script.indexOf('ELEVATED='), script.indexOf("fi'", script.indexOf('ELEVATED=')) + 3);
     expect(elevated).not.toContain('cindy-update.log');
-    // 日志重定向由外层用户 shell 完成,提权进程只写 stdout/stderr。
     expect(script).toContain(
       `"$PKEXEC" /bin/bash -c "$ELEVATED" bash '${STAGED_SHA}' '/tmp/cindy-0.0.2-amd64.deb' ${STAGED_SIZE} >> '/tmp/cindy-update.log' 2>&1`,
     );
@@ -116,7 +112,6 @@ describe('buildLinuxUpdateScript structure', () => {
   it('opens the staged source atomically with nofollow and a size-bounded copy', () => {
     const elevated = script.slice(script.indexOf('ELEVATED='), script.indexOf('"$PKEXEC" /bin/bash'));
     expect(elevated).toContain('if [ -L "$2" ] || [ ! -f "$2" ]; then');
-    // 权威防线:dd 用 O_NOFOLLOW + O_NONBLOCK 原子打开,count 按清单大小封顶。
     expect(elevated).toContain('dd if="$2" of="$TMP/update.deb" iflag=nofollow,nonblock');
     expect(elevated).toContain('if [ "$WRITTEN" != "$3" ]; then');
     expect(script).toContain(
@@ -126,7 +121,6 @@ describe('buildLinuxUpdateScript structure', () => {
 
   it('does not run dpkg/apt outside the elevated pkexec shell', () => {
     const outside = script.slice(script.indexOf('ELEVATED='));
-    // 除 ELEVATED 内的安装器,外层脚本里只允许 pkexec /bin/bash 一条特权调用。
     const pkexecCalls = outside.match(/"\$PKEXEC"/g) ?? [];
     expect(pkexecCalls).toHaveLength(1);
     expect(outside).toContain('"$PKEXEC" /bin/bash -c "$ELEVATED"');
@@ -137,34 +131,22 @@ describe('buildLinuxUpdateScript structure', () => {
     const pkexecIdx = script.indexOf('"$PKEXEC" /bin/bash');
     expect(lockIdx).toBeGreaterThan(-1);
     expect(pkexecIdx).toBeGreaterThan(lockIdx);
-    // 锁内容带 $$(updater shell 自己的 PID),bootstrap 据此判定持有者是否存活。
     const heartbeatLines = script.split('\n').filter((l) => l.includes('echo updating'));
     expect(heartbeatLines.length).toBeGreaterThanOrEqual(2);
     expect(script).toContain('LOCK_HEARTBEAT_PID=$!');
     expect(script).toContain('trap cleanup EXIT');
     expect(script).toContain("rm -f '/tmp/cindy-update.lock'");
-    // 心跳先看父 bash 存活;父死后按进程组扫描(输出落文件,pgrep 自排除,
-    // 心跳辅助进程不会误计),组里还有活成员(含孤儿 apt/dpkg 后代)就以
-    // $BASHPID 写锁继续持锁。心跳自己也被排除在扫描外,不会让 cleanup
-    // 误判成「还有别人」。
     expect(script).toContain('if kill -0 "$LOCK_PARENT" 2>/dev/null; then');
     expect(script).toContain('scan_group_others()');
     expect(script).toContain('GROUPFILE=');
     expect(script).toContain('echo updating "$BASHPID" >');
     expect(script).toContain('[ "$GPID" = "$LOCK_HEARTBEAT_PID" ] && continue');
-    // 组文件用 mktemp 私有临时文件,不用可预测的 <lock>.group 路径;
-    // 枚举失败(mktemp 失败或 pgrep 重定向失败)必须 fail closed 成
-    // OTHERS=1,当作「安装链可能还在」,绝不能清锁让新实例在 apt 还在
-    // 替换文件时启动。
     expect(script).toContain('GROUPFILE=$(mktemp "');
     expect(script).toContain('|| { OTHERS=1; return 0; }');
     expect(script).toContain('if ! pgrep -g "$LOCK_PGID" > "$GROUPFILE" 2>/dev/null; then');
     expect(script).not.toContain('cindy-update.lock.group');
-    // 拉起走 relaunch_app:先杀心跳清锁,再 setsid 脱离本进程组,
-    // 新 Cindy 不会被误判成安装链,也不会卡在自己的锁上。
     expect(script).toContain('relaunch_app()');
     expect(script).toContain('setsid nohup');
-    // 锁和心跳在任何日志 append 之前就位:日志被换成 FIFO 也不影响持锁。
     const logIdx = script.indexOf("Update script started");
     expect(lockIdx).toBeGreaterThan(-1);
     expect(logIdx).toBeGreaterThan(lockIdx);
@@ -191,8 +173,6 @@ describe('buildLinuxUpdateScript structure', () => {
   });
 
   it('releases the lock before relaunch and verifies by spawned child pid', () => {
-    // 先放锁再拉起:新进程不会卡在 bootstrap 等自己的锁;之后按启动的
-    // 子 PID(kill -0)验证,等锁的旧实例不会被误判。
     const relaunchStart = script.indexOf('relaunch_app() {');
     const relaunch = script.slice(relaunchStart, script.indexOf('\n}', relaunchStart));
     const rmIdx = relaunch.indexOf(`rm -f '/tmp/cindy-update.lock'`);
@@ -203,16 +183,12 @@ describe('buildLinuxUpdateScript structure', () => {
   });
 
   it('waits for the heartbeat to exit before removing the lock', () => {
-    // kill 只发信号不保证退出,bash 在 sleep 里会推迟 SIGTERM;relaunch_app 与
-    // cleanup 都必须在 rm 锁之前 wait 心跳,避免它醒来后再写一次锁。
     const killIdx = script.indexOf(`kill "$LOCK_HEARTBEAT_PID" 2>/dev/null`);
     expect(killIdx).toBeGreaterThan(-1);
     const waitIdx = script.indexOf(`wait "$LOCK_HEARTBEAT_PID" 2>/dev/null`);
     expect(waitIdx).toBeGreaterThan(killIdx);
-    // wait 必须在任何 rm 锁之前。
     const firstLockRm = script.indexOf(`rm -f '/tmp/cindy-update.lock'`);
     expect(firstLockRm).toBeGreaterThan(waitIdx);
-    // relaunch_app 与 cleanup 两处都应 wait(≥2 处)。
     const waitCount = (script.match(/wait "\$LOCK_HEARTBEAT_PID" 2>\/dev\/null/g) ?? []).length;
     expect(waitCount).toBeGreaterThanOrEqual(2);
   });

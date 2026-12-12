@@ -1,14 +1,3 @@
-/**
- * ghostCardRenderItems.test.ts — 卡槽③在 buildRenderItems 里的配对/锚定/抑制。
- * 纯函数直测(与 buildRenderItemsKeyStability 同 pattern):
- * - settled:tool_result 顶层 xdt_card_id + store ready → ghost_card item +
- *   该调用的媒体贡献被抑制(同段其它工具不受影响);missing → 不抑制走 generic;
- *   loading/未知 → 抑制但不出卡(等取件落定);
- * - in-flight:claude 精确 toolUseId 锚 / codex 同 ghostId 启发式按序认领;
- *   已 settled 的卡不被活卡锚定重复认领;
- * - key 稳定性:`ghostcard-${clientId}`。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { buildRenderItems, buildCachedRenderItems, type RenderItem } from '../components/chat/MessageStream';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -95,9 +84,18 @@ function cardPersistence(id: string, onCreated?: (payload: unknown) => void) {
 }
 
 describe('ghost_card · live persisted tool identity', () => {
-  // ACP harness §4, unit: reloading a corrected row used to work, but merging
-  // its messages:created echo kept the old card. A truncated remote echo is
-  // not authoritative and must not hide the card with the same missing key.
+  it('pairs a cached ACP row with the MCP name from a truncated echo', () => {
+    const cached = { ...mkGhostCall('g1'), toolName: 'Generate', acp: { kind: 'edit' } };
+    const echo = { ...cached, acp: undefined, toolInput: {}, mcpToolName: 'mcp:cindy:ghost_call', remoteContentTruncated: true };
+    const merged = makerChatStore.__hydratePersistedMessageForTest(cached, echo);
+    expect(merged.toolInput).toBe(cached.toolInput);
+    const items = itemsOf([merged, mkResult('r1', 'tu-g1', { xdt_card_id: 'card' })], snapshot({ card: readyEntry() }));
+    expect(items.filter(item => item.type === 'ghost_card')).toHaveLength(1);
+    expect(merged.acp).toBeUndefined();
+    expect(makerChatStore.__hydratePersistedMessageForTest(merged, { ...echo, mcpToolName: 'mcp:cindy:stale' }).mcpToolName)
+      .toBe(echo.mcpToolName);
+  });
+
   it.each(['complete local row', 'truncated remote row'] as const)('hydrates a corrected ACP tool name from a %s', async (source) => {
     const id = 'card-identity-live';
     const deviceId = 'card-identity-device';
@@ -165,10 +163,6 @@ describe('ghost_card · live persisted tool identity', () => {
 });
 
 describe('ghost_card · settled 配对', () => {
-  // ACP harness §4, unit: feed real ACP translations with friendly titles
-  // and mixed results through the stream persister and history renderer.
-  // #13597: the foreground case missed the separate background insert, which
-  // dropped mcpToolName when a titled ghost_call began between turns.
   it.each(['turn', 'background'] as const)('reopens %s ACP tool history with the original title and two correctly paired cards', async (scope) => {
     const translator = new AcpUpdateTranslator({
       blockIdPrefix: 'acp-card-fixture',
@@ -197,8 +191,6 @@ describe('ghost_card · settled 配对', () => {
       ['receipt-first', 'first'], ['native-second', 'second'],
     ]);
   });
-  // Unit: the result uses the ordinary Host card id, while the named MCP call
-  // carries only args. Progressive ghost_call fixtures do not cover this route.
   it('renders the Host card returned by a named startup plugin tool', () => {
     const call: ChatMessage = {
       ...mkGhostCall('startup'),
@@ -233,8 +225,6 @@ describe('ghost_card · settled 配对', () => {
       __resetGhostCardStoreForTest();
     }
   });
-  // Unit regression: tool media and cindy-ui independently displayed the same
-  // generated video. The existing Markdown image cases do not cover components.
   it('prefers a completed rich video over its tool fallback within the same turn', () => {
     const url = `cindy-media://blobs/${HASH}.mp4`;
     const body = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: url } }) + '\n```';
@@ -246,8 +236,6 @@ describe('ghost_card · settled 配对', () => {
     expect(media([...tool, { clientId: 'next', role: 'user', content: 'again' }, answer])).toHaveLength(2);
   });
 
-  // An unanchored mail push used to flash under an unrelated Gmail schema/read
-  // call. Mail waits for its exact tool identity/result, unlike progress cards.
   it('does not guess which in-flight mailbox call owns a mail card', () => {
     const entry = { ...readyEntry('gmail'), html: `<div data-cindy-mail="${JSON.stringify({
       accountId: 'a', draftId: 'd', key: '12345678-1234-1234-1234-123456789abc', from: '',
@@ -262,8 +250,6 @@ describe('ghost_card · settled 配对', () => {
     expect(itemsOf([call], { ...snap, liveCards: [{ ...snap.liveCards[0], toolUseId: 'tu-schema' }] })
       .filter(i => i.type === 'ghost_card')).toHaveLength(1);
   });
-  // Same-draft reads used to accumulate "draft updated" rows. Only the latest
-  // view belongs in the transcript; unrelated mail and ordinary cards remain.
   it('omits superseded mail cards and their tool/media fallback in live and persisted history', () => {
     const mailEntry = (supersededBy?: string): GhostCardEntry => ({ ...readyEntry('gmail'), html:
       `<div data-cindy-mail="${JSON.stringify({ accountId: 'a', draftId: 'd', key: '12345678-1234-1234-1234-123456789abc',
@@ -282,13 +268,11 @@ describe('ghost_card · settled 配对', () => {
     ]));
     expect(live.some(i => i.type === 'ghost_card' || i.type === 'tool_segment')).toBe(false);
   });
-  // A plugin card moved to the latest reply (pr_card to_latest) used to leave its old frame in place.
   it('hides a plugin card the Host marked superseded, and never lets it claim the call it moved to', () => {
     const moved: GhostCardEntry = { ...readyEntry('cindy-github'), html: '<div data-cindy-superseded-by="new" hidden></div><div>octo/repo</div>' };
     const cards = { old: moved, new: readyEntry('cindy-github') };
     const settled = itemsOf([mkGhostCall('old', 'cindy-github', 'pr_card'), mkResult('r-old', 'tu-old', { xdt_card_id: 'old' })], snapshot(cards));
     expect(settled.some(i => i.type === 'ghost_card' || i.type === 'tool_segment')).toBe(false);
-    // The old card's update arrives first; the in-flight call without a tool ID still gets the new card.
     const live = itemsOf([mkGhostCall('cur', 'cindy-github', 'pr_card')], snapshot(cards, [
       { callId: 'old', ghostId: 'cindy-github', sessionId: 'session-a', toolUseId: null, receivedAt: 1 },
       { callId: 'new', ghostId: 'cindy-github', sessionId: 'session-a', toolUseId: null, receivedAt: 2 },
@@ -394,9 +378,6 @@ describe('ghost_card · in-flight 锚定', () => {
     ...over,
   });
 
-  // Regression: the global live pool let a second conversation borrow the first
-  // conversation's mail before its own result arrived. Existing tests had one
-  // session only. Exercise real render projection with interleaved pushes (unit).
   it.each([null, 'tu-mail'])('isolates concurrent conversations before tool results (%s)', (toolUseId) => {
     const call = mkGhostCall('mail');
     const first = live('card-a', { toolUseId });
@@ -608,7 +589,6 @@ describe('ghost_card · 媒体回锚(xdt_anchor_card_id)', () => {
     expect(card && card.type === 'ghost_card' ? card.media : undefined).toBeUndefined();
   });
   const VIDEO = `cindy-media://blobs/${'c'.repeat(64)}.mp4`;
-  // 提交调用(开卡)+ 轮询调用(出媒体带锚)的标准两段式消息流。
   const submitAndPoll = (pollBody: Record<string, unknown>, pollGhostId = 'xd-mivo') => [
     mkGhostCall('g1', 'xd-mivo', 'submit_gen_video'),
     mkResult('r1', 'tu-g1', { ok: true, xdt_card_id: 'call-1' }),
@@ -616,8 +596,6 @@ describe('ghost_card · 媒体回锚(xdt_anchor_card_id)', () => {
     mkResult('r2', 'tu-g2', pollBody),
   ];
 
-  // Unit / render items: two tool calls with readable titles still anchor media
-  // to the first card. Untitled calls alone missed the machine-name fallback.
   it.each([false, true])('anchors same-plugin media (readable titles=%s)', (readableTitles) => {
     const items = itemsOf(
       submitAndPoll({ ok: true, xdt_anchor_card_id: 'call-1', xdt_video_urls: [VIDEO] }).map(message =>
@@ -823,9 +801,6 @@ describe('ghost_card · 行合并(卡片是该次调用的唯一呈现)', () => 
   });
 });
 
-// Unit: the PR card ("要发 PR 吗") sat above the turn's changed-files card, so the
-// decision the user had to make was buried mid-turn. A card that declares
-// data-ghost-placement="turn-end" moves after that card, live and settled; others stay put.
 describe('ghost_card · data-ghost-placement="turn-end"', () => {
   const turnEnd = { ...readyEntry('cindy-github'), html: '<div data-ghost-placement="turn-end"><p>pr</p></div>' };
   const changeSet: TurnChangeSetSummary = {

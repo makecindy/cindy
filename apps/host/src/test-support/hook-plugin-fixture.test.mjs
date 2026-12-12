@@ -1,10 +1,3 @@
-// Integration, real headless Chromium through the Host's plugin sandbox (plugins/chromium-sandbox.ts)
-// and the shared GhostRuntime: the hook fixture the 8i tests will use (release table row 33). Rule: the
-// fixture starts as a logic plugin, answers the hook it is asked with the verdict it was written with,
-// takes no delivery once stopped, and closing the sandbox leaves no browser process behind.
-// Gap: no Host test started a plugin that answers hooks; the 8i tests need one that comes and goes
-// cleanly. Minimal input: one plugin, one will-user-message event. Skipped without a Chromium build
-// (CINDY_TEST_CHROMIUM), never a user's browser.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

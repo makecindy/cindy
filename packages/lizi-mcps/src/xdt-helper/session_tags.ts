@@ -21,7 +21,6 @@ export function registerSessionTagTools(
   const id = z.string().trim().min(1).max(128);
   const sessionIds = stringArrayParam(z.array(id).min(1).max(100)).optional();
   const tagIds = stringArrayParam(z.array(id).min(1).max(32));
-  // Plugins act on the account without a current task; they name every target.
   const targets = (sessionIds: string[] | undefined) => {
     if (sessionIds) return sessionIds;
     const current = deps.getSessionContext().sessionId;

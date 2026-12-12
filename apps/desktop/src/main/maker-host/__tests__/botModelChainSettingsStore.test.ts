@@ -58,9 +58,6 @@ afterEach(async () => {
 });
 
 describe('bot model chain settings store', () => {
-  // unit regression: a new-task draft change used to switch existing teammates,
-  // including unattended routine sends. Exercise the actual default resolver
-  // and reset with a different harness/source/model/tuning in the draft.
   it('keeps teammate defaults independent of new-task selections, including after reset', async () => {
     const rootPath = await testRoot();
     const providers = [{
@@ -100,7 +97,6 @@ describe('bot model chain settings store', () => {
       routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
       models: { codex: [{ id: 'gpt-5.6-sol', mode: 'chat', status: 'active', efforts: ['medium'], defaultEffort: 'medium' }] },
     }] as ProviderView[];
-    // Teammates can resolve defaults before any new-task draft has synchronized.
     setNewMakerDraftCache({ lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
     const state = await readBotModelChainSettingsState({ rootPath, providers });
     expect(state.isCustomized).toBe(false);
@@ -158,7 +154,6 @@ describe('bot model chain settings store', () => {
       },
     ];
 
-    // 2026-11-26 单模型决定：旧端可能仍送多条，只保留第一条。
     await writeBotModelChainSettings(modelChain, { rootPath });
     const stored = modelChain.slice(0, 1);
 
@@ -218,7 +213,6 @@ describe('bot model chain settings store', () => {
     expect(await readBotModelChainSettingsState({ rootPath: otherRoot })).toMatchObject({
       isCustomized: true, value: { modelChain: custom },
     });
-    // Repeating restore is safe and never writes a default snapshot.
     expect((await resetBotModelChainSettings({ rootPath, providers })).isCustomized).toBe(false);
   });
 
@@ -288,7 +282,6 @@ describe('bot model chain settings store', () => {
           })),
         },
       }) as unknown as ProviderView;
-    // 管理员把 Auto 的目标从号池模型切到平台模型。
     const providers = [
       view('xd', 'builtin', ['auto', AUTO]),
       view('org-pool', 'organization', ['pool-model']),
@@ -303,7 +296,6 @@ describe('bot model chain settings store', () => {
 
     it('伙伴自己存的路由在使用时改用新来源，不改写资料里的值', async () => {
       const rootPath = await testRoot();
-      // 2026-11-26 单模型决定：伙伴只有一条路由。
       const config = { modelChainOverride: [route('org-pool')] };
       expect(await readEffectiveBotModelChain(config, { rootPath, providers })).toEqual([
         route('xd'),
@@ -311,8 +303,6 @@ describe('bot model chain settings store', () => {
       expect(config.modelChainOverride[0].providerId).toBe('org-pool');
     });
 
-    // unit: #6355 / discussion_r4316083415。已有用例只传同步目录，未覆盖读目录时切账号。
-    // 真实读取入口必须拒绝旧账号的结果；deferred 精确控制退出/切账号，不做真实等待。
     it.each([
       ['owner-b:2', false],
       ['signed-out:2', false],
@@ -337,7 +327,6 @@ describe('bot model chain settings store', () => {
         else finish(providers);
         await rejected;
         expect(config.modelChainOverride).toEqual([route('org-pool')]);
-        // 下一次读取在新账号下独立解析，不复用刚丢弃的目录。
         providerService.listProviders.mockResolvedValueOnce([
           view('xd', 'builtin', ['auto']),
           view('org-pool', 'organization', [AUTO]),
@@ -359,7 +348,6 @@ describe('bot model chain settings store', () => {
       expect(
         await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers }),
       ).toEqual([route('xd')]);
-      // 保存的设置文件仍是原值。
       expect(
         (await readBotModelChainSettingsState({ rootPath, providers: [] })).value.modelChain[0],
       ).toMatchObject({ providerId: 'org-pool' });
@@ -379,10 +367,6 @@ describe('bot model chain settings store', () => {
   });
 });
 
-// PR #11683 Codex review (model-groups.md §6.2): new companion conversations pass model admission with the
-// route they start on. A group's saved model may have been disconnected while the group has another usable
-// source. Production entry: readEffectiveBotPrimaryRoute (bots.ts creation paths). Minimal input: a chain whose
-// primary is a group; preview returns B / null / throws. tier: unit.
 describe('primary route for a new companion conversation', () => {
   afterEach(() => setBotModelGroupPreview(null));
   const saved = { harness: 'codex' as const, model: 'saved-a', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'grp' };
@@ -404,9 +388,6 @@ describe('primary route for a new companion conversation', () => {
   });
 });
 
-// model-groups.md §6.2, user 2026-11-20「漏了补全客户端」: a phone or another computer records only the group; this
-// computer fills its current source when saving. Production entry: fillBotModelGroupRoutes (remote save/create).
-// Minimal inputs: a deleted group, a usable group, a group with nothing usable. tier: unit.
 describe('filling model groups chosen from another device', () => {
   afterEach(() => { setBotModelGroupPreview(null); modelGroups.config = { routes: [] }; });
   const plain = { harness: 'pi' as const, model: 'previous', providerId: 'xd', effort: '', fastMode: false };

@@ -56,8 +56,6 @@ function renderRoute(initialPath = '/cc-agent') {
   return { router, importPage, preloadPluginPage, module, resolvePage, open };
 }
 
-// Unit / 工程约定 §7: the shared page loader must retain the outlet with no
-// placeholder even for a slow import, and reuse the loaded module through history.
 it('keeps the task during a slow import, then restores the plugin route through history', async () => {
   vi.useFakeTimers();
   const { router, importPage, open, resolvePage } = renderRoute();
@@ -81,8 +79,6 @@ it('keeps the task during a slow import, then restores the plugin route through 
   expect(importPage).toHaveBeenCalledTimes(1);
 });
 
-// Unit / 工程约定 §7: a stale lazy navigation cannot replace the current task.
-// The history test resolves the import before leaving, so it misses this ordering.
 it('keeps the current task when an unfinished plugin navigation is superseded', async () => {
   const { router, importPage, open, resolvePage } = renderRoute();
   const task = screen.getByText('Old task');
@@ -143,8 +139,6 @@ it('shares an unfinished intent load and shows its error in the active navigatio
   }
 });
 
-// Unit / 工程约定 §7: a rejected hover request must not poison the first click.
-// The in-flight failure case leaves navigation waiting before the rejection.
 it('retries an intent import that already failed when Plugins is clicked', async () => {
   const { importPage, preloadPluginPage, open, resolvePage } = renderRoute();
   importPage.mockRejectedValueOnce(new Error('fixture hover import failed'));

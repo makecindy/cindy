@@ -570,7 +570,6 @@ describe("createXaiModelInputSanitizeTransform", () => {
     };
     const out = transform(body, ctx) ?? body;
     expect(out).toEqual(expected);
-    // Direct subscriptions and recovery may sanitize the same body again.
     expect(transform(out, ctx)).toBeNull();
     expect(transform({ ...body, model: "gpt-5.5" }, ctx)).toBeNull();
   });

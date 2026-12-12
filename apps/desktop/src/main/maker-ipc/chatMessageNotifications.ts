@@ -1,6 +1,5 @@
 import { chatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 
-/** Live chat notifications. Server reads/mute state win over delayed or replayed socket events. */
 export interface ChatMessageNotification {
   groupId: string;
   groupName: string;
@@ -24,10 +23,6 @@ export interface ChatAttentionSnapshot<M extends ChatNotificationMessage> {
   reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }>;
 }
 
-/**
- * One eligibility rule for native notifications and the island's unread projection:
- * a message the group's notification setting would not alert never reaches the island either.
- */
 export function isChatMessageAttention<M extends ChatNotificationMessage>(snapshot: ChatAttentionSnapshot<M>, message: M, selfId: string): boolean {
   const main = snapshot.reads?.find(read => read.thread_key === 'main');
   if (!snapshot.reads || snapshot.room.archived || snapshot.room.dissolved_at || main?.muted
@@ -39,7 +34,6 @@ export function isChatMessageAttention<M extends ChatNotificationMessage>(snapsh
   return !message.threadRootId || read?.following === true || mentioned;
 }
 
-/** An unread mention wins; otherwise show the newest eligible message, regardless of snapshot order. */
 export function selectChatAttentionMessage<M extends ChatNotificationMessage>(snapshot: ChatAttentionSnapshot<M>, selfId: string): M | null {
   let selected: M | null = null;
   for (const message of snapshot.messages) {
@@ -93,17 +87,12 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
         const presentation = await deps.present(groupId, message);
         if (!current()) return;
         if (!stillCurrent()) throw new Error('CHAT_NOTIFICATION_CHANGED');
-        // A second flush can pass the pre-await handled check for the same id
-        // while this presentation is still loading. Claim it with no await
-        // between the recheck and notify, so both flushes cannot toast.
         if (handled.has(id)) continue;
         deps.notify({ ...presentation, groupId, groupName: snapshot.room.name, messageId: message.id,
           ...(message.threadRootId ? { threadRootId: message.threadRootId } : {}) }, stillCurrent);
         remember(id);
       }
     } catch {
-      // A transient disconnect must not consume a live notice. Retry a bounded
-      // window with fresh authorization/read state, preserving arrivals during the request.
       if (!current()) return;
       const remaining = pending.get(groupId) ?? new Set<string>();
       for (const id of ids) {

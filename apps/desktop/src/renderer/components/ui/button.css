@@ -1,6 +1,3 @@
-/* Shared action feedback: only this background layer moves; the hitbox and
-   children remain stationary. Face values are theme-token aliases supplied by
-   Button / ChromeIconButton / SidebarIconButton, not a second theme registry. */
 :where(.cindy-button-frame) {
   position: relative;
   isolation: isolate;

@@ -80,6 +80,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -162,8 +163,18 @@ describe('makerQueueState', () => {
     expect(getDrainableQueueHead(s)).toBeNull();
   });
 
-  it('treats pending steer markers as busy for new sends', () => {
-    const s = state({ steeringQueueClientIds: ['steer-1'] });
+  it('treats a projection-applied stop point as not drainable', () => {
+    const held = { ...queued('held'), held: true as const };
+
+    expect(getDrainableQueueHead(state({ pendingQueue: [held, queued('after')] }))).toBeNull();
+    expect(
+      getDrainableQueueHead(
+        state({ pendingQueue: [{ ...queued('head') }, { ...held, clientId: 'held-2' }] }),
+      )?.clientId,
+    ).toBe('head');
+  });
+
+  it('treats pending steer markers as busy for new sends', () => {    const s = state({ steeringQueueClientIds: ['steer-1'] });
 
     expect(isDispatchBoundaryBusy(s)).toBe(true);
     expect(isSendBusyForQueue(s)).toBe(true);
@@ -386,6 +397,27 @@ describe('isQueuePausedWithPending', () => {
         state({
           queuePaused: true,
           pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('is true when execution-pause holds visible pending messages even with queuePaused=false', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [queued('a')],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [],
         }),
       ),
     ).toBe(false);

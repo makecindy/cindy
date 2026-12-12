@@ -29,6 +29,29 @@ describe('Windows local cursor frames', () => {
       decodeWindowsCursorFrame(frame({ ...cursor, shape: 'x'.repeat(33) }), 2, () => png),
     ).toMatchObject({ cursor: { png: png.toString('base64') } });
   });
+  it('passes the negotiated PNG through with live positions and rejects mismatched dimensions', () => {
+    const encode = vi.fn(() => png);
+    const raster = {
+      ...cursor,
+      width: 1,
+      height: 1,
+      hotX: 0,
+      hotY: 0,
+      bgra: undefined,
+      png: png.toString('base64'),
+    };
+    for (const x of [0.25, 0.75]) {
+      expect(decodeWindowsCursorFrame(frame({ ...raster, x }), 2, encode)).toMatchObject({
+        jpeg: 'anBlZw==',
+        cursor: { x, width: 0.5, height: 0.5, png: raster.png },
+      });
+    }
+    expect(decodeWindowsCursorFrame(frame({ ...raster, width: 2 }), 1, encode)).toEqual({
+      jpeg: 'anBlZw==',
+      cursor: null,
+    });
+    expect(encode).not.toHaveBeenCalled();
+  });
   it.each([1, 1.25, 1.5, 2])(
     'preserves raster and position while converting %s DPI geometry to points',
     (scale) => {

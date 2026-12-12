@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 
 const channels = ['discord', 'telegram', 'dingtalk', 'wecom'];
+const wecomNotice = '[data-wecom-connection-card] div[role="status"]';
+const recoveryNotice = (page, channel) => channel === 'wecom'
+  ? page.locator(wecomNotice)
+  : page.getByRole('alert');
 export default {
   name: 'im-connection-recovery',
   entry: './fixture.tsx',
@@ -9,7 +13,7 @@ export default {
   notCovered: 'Live IM services, credentials and unrelated model/Telegram behavior settings',
   stubs: {
     'src/renderer/components/settings/ImDefaultSettingsSection':
-      'export const ImDefaultSettingsSection = () => null;',
+      'export const ImDefaultSettingsSection = () => null; export const ImBotDefaultsField = ({ children }) => children;',
     'src/renderer/components/settings/TelegramBehaviorSettings':
       'export const TelegramBehaviorSettings = () => null; export const TelegramGroupActivationSettings = () => null; export const TelegramPersonaSettings = () => null;',
     'src/renderer/components/settings/TelegramRemoteDevices':
@@ -55,8 +59,7 @@ export default {
     ]),
   ),
   async ready(page) {
-    // Recovery cases open on a failure alert; the save-timeout case opens on an empty form.
-    await page.locator('[role="alert"], [data-fixture="save-timeout"] input').first().waitFor();
+    await page.locator(`[role="alert"], ${wecomNotice}, [data-fixture="save-timeout"] input`).first().waitFor();
   },
   async check(page, ui) {
     if (ui.data.saveTimeout) {
@@ -71,25 +74,21 @@ export default {
       assert.equal(await alert.innerText(), await ui.t('settings.telegramBot.connectTimedOut'));
       assert.equal(await token.inputValue(), '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ');
       assert.equal(await owner.inputValue(), '4242');
-      // Nothing was saved: no "reconnect saved binding" or unbind entry, only the same Connect.
       for (const key of ['settings.imConnection.reconnect', 'settings.telegramBot.disconnectAria']) {
         assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), 0);
       }
       await ui.capture('timed-out');
-      // The published frame is the last one: timeout cases stop here, `-retry` shows the result.
       if (!ui.data.retry) return;
       await connect.click();
       await alert.waitFor({ state: 'hidden' });
-      // 连上后状态与用户 ID 同在一行(「已连接 · 我的用户 ID …」)。
       await page.getByText(await ui.t('settings.telegramBot.status.connected')).first().waitFor();
       await ui.capture('connected');
       return;
     }
     const channel = ui.data.channel;
     const reconnectKey =
-      channel === 'wecom' || channel === 'dingtalk'
-        ? `settings.${channel}Bot.reconnect`
-        : 'settings.imConnection.reconnect';
+      channel === 'wecom' ? 'settings.wecomBot.saved.reconnect'
+        : channel === 'dingtalk' ? 'settings.dingtalkBot.reconnect' : 'settings.imConnection.reconnect';
     const retry = page.getByRole('button', { name: await ui.t(reconnectKey), exact: true });
     assert.ok(await retry.isEnabled());
     const details = page.getByRole('button', {
@@ -107,7 +106,7 @@ export default {
       ownerUserId: '12345678901234567',
       botId: 'example_bot',
     });
-    await page.getByRole('alert').waitFor({ state: 'hidden' });
+    await recoveryNotice(page, channel).waitFor({ state: 'hidden' });
     await ui.capture('recovered');
   },
 };

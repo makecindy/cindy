@@ -1,7 +1,3 @@
-/**
- * 只转发明确的同账号管理操作，不重放写请求；链接在本机 Main 登记后才能复制。
- * 本机生成的链接由本机弹审批窗(provider-sharing.md §4.1)：生成后关注那条分享，本机处理过的申请随即移除。
- */
 import { PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_LINK_TTL_MS } from '@cindy/device-link';
 
 import type { ProviderManagementReply, ProviderManagementRequest } from '../../shared/providerManagement.js';
@@ -23,7 +19,6 @@ export async function invokeProviderManagement(
   assertOwner();
   if (!response.ok) {
     const message = response.error?.message ?? '';
-    // 旧版组所在电脑不认识新的分享命令(如 usage-history)时回 `[INVALID_PARAMS] Unknown command`：同样是需要更新。
     if (
       response.error?.code === 'CHANNEL_NOT_ALLOWED'
       || /unknown provider group action/.test(message)
@@ -64,7 +59,6 @@ export async function invokeProviderManagement(
   return reply.result;
 }
 
-/** 原始生成和重启恢复共用同一只读通道；仍在发送前与回包后核对当前账号。 */
 export async function readProviderManagementShares(invoke: ProviderGroupRemoteInvoke, deviceId: string) {
   const snapshot = await invokeProviderManagement(invoke, deviceId, {
     action: 'manage-share', command: { action: 'owned', range: '7d' },

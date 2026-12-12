@@ -11,10 +11,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('../../remote-desktop/nativeAudioStream', () => ({ nativeAudioStream: vi.fn() }));
 vi.mock('../captureRecorder', () => ({ CaptureRecorder: vi.fn() }));
 
-// Unit regression: the actual Pause button must release the capture host, not
-// merely pause muxing. PCM unit tests cannot cover UI/IPC ordering, retry or a
-// late resume after Finish/unmount. Minimal input: one frame and deferred IPC.
-// Standalone file: 1.93 s on Windows (2026-11-04); fake timers, no real waits.
 afterEach(() => {
   cleanup();
   vi.useRealTimers();

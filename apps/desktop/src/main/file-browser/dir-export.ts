@@ -1,17 +1,3 @@
-/**
- * dir-export — 远程文件夹下载的被控端执行体(remote-op `exportDirStart` / `exportDirStatus`)。
- *
- * 打包 + 传输是分钟级长任务,与 exportFile 同样走两段式:Start 立即回 transferId,
- * 后台先把目录打成 tar(dir-archive.ts),再按 2GB 分段推给发起下载的控制端——
- * 每段先试直连附件,不行回落 OSS,与跨电脑复制任务同一套传输(sendParts)。
- * 控制端轮询 Status 拿进度,终态带回分段引用,由控制端取件、解包。
- *
- * 生命周期:
- *  - 临时 tar 与分段都在被控端临时目录下的任务专属目录里,终态即删;
- *  - 控制端超过 ABANDON_MS 没来问进度(断线、关窗、退出)视为放弃,中止打包 / 传输;
- *  - 终态 job 保留一段时间,让回包丢失后的重查仍拿到同一结果(与 exportFile 同理)。
- */
-
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
@@ -41,14 +27,10 @@ const ABANDON_MS = 2 * 60 * 1000;
 
 export interface DirExportStatus {
   state: 'packing' | 'sending' | 'done' | 'error';
-  /** 打包阶段已写出的 tar 字节。 */
   packed: number;
-  /** 传输阶段已送出的字节;total 为 tar 总大小(打包完成前为 0)。 */
   sent: number;
   total: number;
-  /** 读不出而跳过的条目数。 */
   skipped: number;
-  /** 已推给控制端的分段(含失败终态):控制端放弃下载时据此清掉已收到的直连分段。 */
   parts: MigrationFileRef[];
   file?: MigrationFile;
   message?: string;
@@ -57,14 +39,11 @@ export interface DirExportStatus {
 interface Job extends DirExportStatus {
   polledAt: number;
   abort: AbortController;
-  /** The existing background chain, including terminal status and cleanup. */
   settled?: Promise<void>;
 }
 
 export interface DirExportDeps {
-  /** 本任务专属临时目录的父目录(app temp)。 */
   tempRoot(): string;
-  /** 把一段文件推给 controller:先直连,不行回落 OSS;返回分段引用。 */
   sendPart(
     controller: string,
     file: string,
@@ -83,7 +62,6 @@ function finish(id: string, job: Job, patch: Partial<DirExportStatus>): void {
   timer.unref?.();
 }
 
-/** 开始导出 `dir`(调用方已完成 workdir 授权与 realpath 越界校验)。 */
 export function startDirExport(dir: string, controller: string, deps: DirExportDeps): string {
   const id = `dir_${randomUUID()}`;
   const job: Job = {
@@ -112,7 +90,6 @@ export function startDirExport(dir: string, controller: string, deps: DirExportD
   return id;
 }
 
-/** 幂等读取进度;顺带刷新「控制端仍在等」的心跳。 */
 export function getDirExportStatus(id: string): DirExportStatus | null {
   const job = jobs.get(id);
   if (!job) return null;
@@ -168,7 +145,7 @@ async function runDirExport(
       },
       signal,
     );
-    uploaded.length = 0; // 交给控制端取件后删除
+    uploaded.length = 0;
     return file;
   } finally {
     for (const key of uploaded) deps.removeRemote(key);
@@ -176,7 +153,6 @@ async function runDirExport(
   }
 }
 
-/** 生产依赖:直连附件优先,回落 OSS(与跨电脑复制任务的分段发送同语义)。 */
 export function createDirExportDeps(): DirExportDeps {
   return {
     tempRoot: () => app.getPath('temp'),
@@ -196,7 +172,7 @@ export function createDirExportDeps(): DirExportDeps {
         if (!parsed) throw new Error('DIR_EXPORT_TRANSFER_FAILED');
         return { ref: peer, size: parsed.size, sha256: parsed.sha256 };
       }
-      onProgress(0); // 回落 OSS:本段重新计数
+      onProgress(0);
       const up = await uploadLocalFile(file, {
         maxBytes: (await fsp.stat(file)).size,
         onProgress,

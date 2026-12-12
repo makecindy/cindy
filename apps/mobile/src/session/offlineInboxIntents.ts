@@ -1,9 +1,3 @@
-/**
- * Persistent per-account queue and reconnect replayer for offline inbox actions on Mobile.
- * Uses AsyncStorage keyed by userId with a logout writeEpoch guard (same pattern as
- * mobileHomeListCache.ts) and shares all projection/replay rules via @cindy/maker-shared.
- */
-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 import {
@@ -18,6 +12,7 @@ import {
 } from '@cindy/maker-shared/offline-inbox-intent';
 import {
   isDeviceUnresponsiveRemoteError,
+  isTaskBusyArchiveBlockedError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
@@ -137,7 +132,6 @@ export async function hydrateMobileOfflineInboxIntents(userId: string): Promise<
     const parsed = JSON.parse(raw) as { intents?: unknown };
     replaceIntents([...intentsByKey.values(), ...normalizeOfflineInboxIntents(parsed?.intents)]);
   } catch {
-    // Corrupt local storage drops cleanly without blocking inbox usage.
   }
 }
 
@@ -282,17 +276,14 @@ export interface MobileOfflineInboxReplayDeps {
   getCachedFreshSession(deviceId: string, sessionId: string): RemoteSession | undefined;
   fetchFreshSession(deviceId: string, sessionId: string): Promise<RemoteSession | null>;
   isRunning(sessionId: string): boolean;
-  /** Authoritatively query the target host for active bound automation status. */
   checkActiveBoundAutomation(
     deviceId: string,
     session: RemoteSession,
   ): Promise<MobileAutomationCheckResult>;
-  /** Authoritatively query the target host for active owned shared-task status. */
   checkActiveOwnedSharedTask(
     deviceId: string,
     sessionId: string,
   ): Promise<MobileSharedTaskCheckResult>;
-  /** Authoritatively query the target host for worktree removal preflight status. */
   preflightWorktree(
     deviceId: string,
     sessionId: string,
@@ -317,11 +308,6 @@ function isTransientReplayError(err: unknown): boolean {
   return isOfflineInboxTransientError(err);
 }
 
-/**
- * Replay queued offline inbox intents for a reconnected device on Mobile.
- * Serialized per device; transient errors keep the intent queued for the next sync.
- * Destructive `complete` replay fails closed on every host precondition check.
- */
 export function replayMobileOfflineInboxIntentsForDevice(
   deps: MobileOfflineInboxReplayDeps,
 ): Promise<void> {
@@ -332,7 +318,6 @@ export function replayMobileOfflineInboxIntentsForDevice(
     try {
       await deps.removeIntent(userId, deviceId, sessionId);
     } catch {
-      // Do not abort replay of other intents if clearing local storage fails.
     }
   };
   const run = (async () => {
@@ -348,8 +333,6 @@ export function replayMobileOfflineInboxIntentsForDevice(
     for (const intent of intents) {
       if (!isIntentCurrent(intent)) continue;
 
-      // For destructive `complete`, always fetch the authoritative single session from the target
-      // host so `imAttached`, status, and activity anchors reflect real-time host state.
       let freshSession: RemoteSession | null =
         intent.kind === 'snooze'
           ? (deps.getCachedFreshSession(deviceId, intent.sessionId) ?? null)
@@ -414,9 +397,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
         continue;
       }
 
-      // decision.action === 'apply-complete'
       if (!freshSession) continue;
-      // Pinned tasks settle without archiving (task-inbox.md): mark read and preserve pin/worktree.
       const automationStatus =
         freshSession.pinnedAt != null
           ? 'active'
@@ -431,13 +412,20 @@ export function replayMobileOfflineInboxIntentsForDevice(
       if (automationStatus === 'active') {
         try {
           await deps.markAutomationTaskRead(deviceId, freshSession);
+          if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
+            const updated = await deps.patchMeta(deviceId, intent.sessionId, {
+              inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,
+            });
+            if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
+            deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
+          }
           if (isIntentCurrent(intent)) {
             await safeRemoveIntent(intent.sessionId);
           }
         } catch (err) {
-          if (isTransientReplayError(err)) continue;
+          if (!isIntentCurrent(intent) || isTransientReplayError(err)) continue;
           await safeRemoveIntent(intent.sessionId);
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, 'complete-failed');
         }
         continue;
       }
@@ -485,7 +473,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
         if (isTransientReplayError(err)) continue;
         await safeRemoveIntent(intent.sessionId);
         if (!isExplicitRemoteNotFoundError(err)) {
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
       }
     }

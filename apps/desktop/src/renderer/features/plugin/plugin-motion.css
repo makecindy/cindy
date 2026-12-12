@@ -2,12 +2,10 @@
   --plugin-icon-surface: color-mix(in srgb, var(--surface-elevated) 78%, transparent);
 }
 
-/* GitHub's package icon is a monochrome mark; invert only the mark in dark themes. */
 .dark .plugin-icon--github {
   filter: invert(1);
 }
 
-/* Keep disclosure content mounted so collapse can ease out instead of jumping. */
 .plugin-installed-overflow {
   display: grid;
   grid-template-rows: 0fr;
@@ -59,7 +57,6 @@
   margin-left: 0;
 }
 
-/* Catalog chrome responds to the actual main pane, including when the sidebar stays open. */
 .plugin-management-layout-root {
   container: plugin-management / inline-size;
 }
@@ -132,7 +129,6 @@
   }
 
   .plugin-detail-frame .plugin-detail-actions {
-    /* Keep a readable title even when update/result actions wrap on the right. */
     max-width: calc(100cqi - 64px - 160px - 2.5rem);
     justify-content: flex-end;
   }
@@ -297,6 +293,10 @@
   }
 }
 
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugin-wallpaper-note {
+  color: var(--text-primary-emphasis);
+}
+
 .plugin-catalog-frame {
   padding-block-start: var(--space-1_5);
 }
@@ -315,7 +315,7 @@
 }
 
 .plugin-catalog-heading {
-  --wallpaper-glass-fill: var(--surface);
+  container: plugin-catalog-heading / scroll-state;
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
@@ -324,6 +324,12 @@
   gap: var(--space-3);
   min-block-size: var(--space-11);
   background-color: var(--surface);
+}
+
+@container plugin-catalog-heading not scroll-state(stuck: top) {
+  html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true'], [data-desktop-background='true']) .plugin-catalog-heading > .plugin-wallpaper-scroll-mask {
+    visibility: hidden;
+  }
 }
 
 .plugin-catalog-heading::after {
@@ -394,6 +400,60 @@
   }
 }
 
+.plugin-catalog-source-tabs.cindy-segmented {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: calc(100% + 2 * var(--space-1_5));
+  margin-inline: calc(-1 * var(--space-1_5));
+  overflow: visible;
+  padding: 0;
+  gap: var(--space-1) var(--space-3);
+  border-radius: 0;
+  background: transparent;
+}
+
+.plugin-catalog-source-tabs-compact.cindy-segmented {
+  gap: var(--space-1);
+}
+
+.plugin-catalog-filters > .plugin-catalog-source-tabs {
+  margin-inline-end: var(--space-1_5);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-plate {
+  display: none;
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option {
+  padding-inline: var(--space-1_5);
+  border: 0;
+  color: var(--text-tertiary);
+  transition: color var(--motion-fast);
+}
+
+.plugin-catalog-source-tabs.cindy-segmented > .cindy-segmented-option[data-selected='false']:enabled:hover {
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option[data-selected='true'] {
+  color: var(--text-primary);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option .plugin-catalog-source-count {
+  color: var(--text-tertiary);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option:enabled:active {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plugin-catalog-source-tabs > .cindy-segmented-option {
+    transition: none;
+  }
+}
+
 .plugin-management-tabs > .cindy-segmented-option:focus-visible {
   outline-offset: 0;
 }
@@ -410,7 +470,6 @@
   max-inline-size: 100%;
 }
 
-/* Keep the leading slot stable when search replaces the tab labels. */
 .plugin-catalog-heading-navigation > [aria-hidden='true'] {
   visibility: hidden;
 }
@@ -539,7 +598,6 @@
 .plugin-installed-row-description { grid-area: description; align-self: start; }
 .plugin-installed-row-actions { grid-area: actions; align-self: center; }
 
-/* The action band can shorten the description without changing the identity line. */
 .plugin-installed-row[data-fixed-actions='true'] {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-areas: 'icon identity identity identity' 'icon description hover fixed';
@@ -701,4 +759,24 @@
 
 .plugin-publish-icon {
   flex-shrink: 0;
+}
+
+.plugin-market-categories.cindy-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  overflow: visible;
+  padding: 0;
+  background: transparent;
+}
+.plugin-market-categories > .cindy-segmented-plate {
+  display: none;
+}
+.plugin-market-categories > .cindy-segmented-option {
+  height: var(--space-8);
+  background: var(--surface-chip);
+}
+.plugin-market-categories > .cindy-segmented-option[data-selected='true'] {
+  background: var(--accent-cta-bg);
+  color: var(--accent-pure-cta-fg);
 }

@@ -1,18 +1,12 @@
 import type { ImportItem } from './types.js';
 
-/** Walk JSON without copying an item graph or building a snapshot-sized string.
- * Native JSON.stringify still owns escaping/scalar semantics. Only the known
- * file-byte fields are replaced, exactly as in the compact checkpoint format. */
 function* snapshotJson(items: ImportItem[], encodeBytes: (bytes: Buffer) => unknown): Generator<string> {
   const ancestors = new Set<object>();
   function* quoted(value: string): Generator<string> {
-    // Most metadata consists of short keys/values. Keep them in one bounded
-    // fragment instead of visiting separate quotes and contents for each field.
     if (value.length <= 16 * 1024) { yield JSON.stringify(value); return; }
     yield '"';
     for (let start = 0; start < value.length;) {
       let end = Math.min(start + 16 * 1024, value.length);
-      // Splitting a surrogate pair would change native JSON/UTF-8 semantics.
       if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1]!) && /[\uDC00-\uDFFF]/.test(value[end]!)) end--;
       yield JSON.stringify(value.slice(start, end)).slice(1, -1);
       start = end;
@@ -40,7 +34,6 @@ function* snapshotJson(items: ImportItem[], encodeBytes: (bytes: Buffer) => unkn
       } else {
         yield '{';
         let first = true;
-        // Avoid Object.entries/map materializing another wide metadata array.
         for (const field in value) {
           if (!Object.hasOwn(value, field)) continue;
           let child = (value as Record<string, unknown>)[field];
@@ -60,8 +53,6 @@ function* snapshotJson(items: ImportItem[], encodeBytes: (bytes: Buffer) => unkn
   yield* visit(items, 'items');
 }
 
-/** Byte-bounded work between event-loop turns; cancellation never retains a
- * partial preview or continues a retry under a different signed-in owner. */
 export async function visitSnapshotJson(
   items: ImportItem[], encodeBytes: (bytes: Buffer) => unknown,
   consume: (text: string) => void, assertOwner: () => void = () => {},

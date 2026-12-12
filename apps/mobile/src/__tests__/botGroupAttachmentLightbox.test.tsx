@@ -5,27 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 
-// This suite exercises attachments; MCP App's native WebView is covered by mcpAppCard.test.tsx.
-// Window geometry is a native boundary; preview placement has its own production-hook suite.
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
 }) }));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
-// Card previews have their own regression suite; do not load Expo's native viewer in this attachment suite.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
-// Model selection has its own card regression; keep native catalogs out of this attachment test.
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
-// The shared message renderer also imports the site-video native surface.
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
-  // The message cost sheet reaches Expo Blur; its native view is not part of attachment behavior.
   requireNativeViewManager: () => () => null,
 }));
 
-// Group attachments open the real shared ImageLightbox here (#5875): the timeline strip, the payload
-// conversion and the viewer are production code; only native surfaces and unrelated views are replaced.
 const runtime = vi.hoisted(() => ({
   alerts: [] as unknown[][],
   accountGeneration: 1,
@@ -211,7 +203,6 @@ beforeEach(() => {
   clearAttachmentIntrinsicSizes();
 });
 
-// Placeholder for a short-lived authorized address; never a real signed URL.
 const signedImageUrl = 'https://chat.example.invalid/media/group-picture.png?signature=placeholder';
 const serverAttachment: BotGroupAttachment = { id: 'media-1', name: '1.png', category: 'file', mimeType: '', size: 0, url: null, path: null };
 
@@ -230,8 +221,6 @@ const click = (element: Element | null | undefined) => act(async () => { (elemen
 const loadFailedKey = 'message.lightbox.loadFailed';
 
 describe('Chat Server group image attachments (#5875)', () => {
-  // PR #7145: ScrollView mounts offscreen history too. Existing tests had no viewport.
-  // The real strip must not mount an image (or request its URL) until its row is visible.
   it('loads only visible messages and preserves loaded previews when scrolling back', async () => {
     const visibility = new MessageListVisibility();
     const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
@@ -274,7 +263,6 @@ describe('Chat Server group image attachments (#5875)', () => {
       id, name: '1.png', category: 'image', mimeType: 'image/png', size: 10, url: signedImageUrl, path: null,
     }));
     const container = await render({ resolveServerMedia });
-    // Unknown media becomes a real thumbnail after authorization, without a tap.
     expect(container.querySelector('img')?.getAttribute('src')).toBe(signedImageUrl);
     expect(container.querySelector('[data-testid="message.imageLightbox"]')).toBeNull();
     expect(resolveServerMedia).toHaveBeenCalledTimes(1);
@@ -298,9 +286,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     expect(container.querySelector('[data-testid="message.imageLightbox"] img')?.getAttribute('src')).toBe(signedImageUrl);
   });
 
-  // PR #7145 review r4371267451 / media-storage-and-protocols: a native image
-  // failure after successful authorization was not covered by authorization errors.
-  // Unit: one signed image + onError must refresh once, then allow manual recovery.
   it('refreshes a failed native preview once, then repairs the list on an explicit tap', async () => {
     const refreshedUrl = `${signedImageUrl}&refreshed=1`;
     const tappedUrl = `${signedImageUrl}&refreshed=2`;
@@ -351,8 +336,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
-  // PR #7145 r4371557412: the first automatic request has no cached preview.
-  // A successful tap must populate the group list even if that request fails or hangs.
   it.each(['late-success', 'late-failure', 'already-failed'])('keeps the tapped preview before initial authorization completes (%s)', async (outcome) => {
     let finishInitial!: (value: BotGroupAttachment) => void;
     let failInitial!: (error: Error) => void;
@@ -394,7 +377,7 @@ describe('Chat Server group image attachments (#5875)', () => {
       await click(container.querySelector('[data-testid="message.filePreviewButton"]'));
       await click(container.querySelector('[data-testid="message.imageLightboxCloseButton"]'));
       await act(async () => runtime.imageEvents.get(tappedUrl)!.onError?.());
-      expect(targetCalls).toBe(2); // retry waits behind the three original authorizations
+      expect(targetCalls).toBe(2);
       await act(async () => failInitial(new Error('older request failed')));
       expect(targetCalls).toBe(3);
       expect(container.querySelector('img')?.getAttribute('src')).toBe(refreshedUrl);
@@ -456,7 +439,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     }
   });
 
-  // CloudCompanionScreen selects this policy even if its row is visible.
   it('keeps cloud transcript media tap-only, including after returning from the viewer', async () => {
     const resolveServerMedia = vi.fn(async () => ({ ...serverAttachment, category: 'image' as const, url: signedImageUrl }));
     const container = await render({ resolveServerMedia, previewServerImages: false });
@@ -511,8 +493,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
-  // PR #7145 r4371434693: three stalled requests must not block another page
-  // until their 20s timeout. Unit through the real strip; old tests settled them first.
   it.each(['message', 'account'])('aborts old preview jobs and frees slots before stale requests settle (%s)', async (change) => {
     const signals: Array<AbortSignal | undefined> = [];
     const finishes: Array<(value: BotGroupAttachment) => void> = [];
@@ -571,7 +551,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     act(() => runtime.imageEvents.get(signedImageUrl)!.onLoad?.({ source: { width: 800, height: 400 } }));
     expect(attachmentIntrinsicSizeCache.get(stableCacheKey!)).toEqual({ width: 800, height: 400 });
 
-    // Simulate navigating away or list cell recycling (complete unmount + remount).
     act(() => root!.unmount());
     root = undefined;
     host!.remove();
@@ -583,12 +562,10 @@ describe('Chat Server group image attachments (#5875)', () => {
     expect(remountedImg.getAttribute('src')).toBe(signedImageUrl);
     expect(remountedImg.getAttribute('data-cache-key')).toBe(stableCacheKey);
     expect(remountedImg.getAttribute('data-recycling-key')).toBe(stableCacheKey);
-    // Intrinsic dimensions were restored immediately from cache before any new onLoad.
     expect(remountedImg.parentElement?.style.height).not.toBe('180px');
     expect(Number(remountedImg.parentElement?.getAttribute('data-width') ?? 0) || attachmentIntrinsicSizeCache.get(stableCacheKey!)?.width).toBe(800);
   });
 
-  // A recycled row may mount offscreen even when the session already knows its signed URL.
   it('waits for visibility before mounting a cached image', async () => {
     const cached = { ...serverAttachment, category: 'image' as const, url: signedImageUrl };
     setCachedServerMedia('gen:1', 'room-1', cached);
@@ -601,7 +578,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     expect(resolveServerMedia).not.toHaveBeenCalled();
   });
 
-  // Background renewal and the retry after a native error can settle in either order.
   it.each(['pending', 'failed'])('recovers a failed stale thumbnail when its renewal succeeds (retry %s)', async (retryState) => {
     const cached = { ...serverAttachment, category: 'image' as const, url: signedImageUrl };
     const renewed = { ...cached, url: signedImageUrl + '&renewed=1' };
@@ -642,7 +618,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     host!.remove();
     host = undefined;
 
-    // Advance past 180s - 60s safety window -> must renew signed URL.
     vi.advanceTimersByTime(150_000);
 
     const renewed = await render({ roomId: 'room-1', resolveServerMedia });
@@ -669,7 +644,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     act(() => runtime.imageEvents.get(url1)!.onLoad?.({ source: { width: 500, height: 250 } }));
     expect(attachmentIntrinsicSizeCache.has(keyBeforeRevoke)).toBe(true);
 
-    // Room access loss (leave / 403 / hide) clears mounted preview, intrinsic size and native cache.
     await act(async () => { forgetChatServerMediaRoom('room-1'); });
     expect(first.querySelector('img')).toBeNull();
     expect(attachmentIntrinsicSizeCache.has(keyBeforeRevoke)).toBe(false);
@@ -681,14 +655,12 @@ describe('Chat Server group image attachments (#5875)', () => {
     host!.remove();
     host = undefined;
 
-    // Re-entering after re-join must re-authorize and use a new room-epoch cacheKey.
     const rejoined = await render({ roomId: 'room-1', resolveServerMedia });
     expect(resolveServerMedia).toHaveBeenCalledTimes(2);
     const keyAfterRejoin = rejoined.querySelector('img')!.getAttribute('data-cache-key')!;
     expect(keyAfterRejoin).not.toBe(keyBeforeRevoke);
     expect(rejoined.querySelector('img')?.getAttribute('src')).toBe(url2);
 
-    // Switching account immediately clears cache and forces fresh authorization under the new owner.
     act(() => root!.unmount());
     root = undefined;
     host!.remove();
@@ -726,7 +698,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     const resolveServerMedia = vi.fn(async () => ({
       ...serverAttachment, category: 'image' as const, url: signedImageUrl,
     }));
-    // Warm cache from a group chat first.
     await render({ roomId: 'room-1', resolveServerMedia });
     expect(resolveServerMedia).toHaveBeenCalledTimes(1);
     act(() => root!.unmount());
@@ -734,7 +705,6 @@ describe('Chat Server group image attachments (#5875)', () => {
     host!.remove();
     host = undefined;
 
-    // CloudCompanionScreen uses previewServerImages={false}: must stay tap-only and never display cached inline image.
     const cloud = await render({ roomId: 'room-1', resolveServerMedia, previewServerImages: false });
     expect(cloud.querySelector('img')).toBeNull();
     expect(resolveServerMedia).toHaveBeenCalledTimes(1);

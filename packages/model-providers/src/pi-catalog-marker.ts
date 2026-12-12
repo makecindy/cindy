@@ -1,6 +1,5 @@
 import type { PiModelApi, ProviderRuntimeModelConfig, ProviderWireProtocol } from './types.js';
 
-/** Preserve omission as a distinct state: Pi has no implicit protocol default. */
 export function effectivePiWireProtocol(
   value: ProviderWireProtocol | undefined,
 ): ProviderWireProtocol | undefined {
@@ -21,11 +20,6 @@ export interface ResolvedPiModelRoute {
   requestPath?: string;
 }
 
-/**
- * Resolve the portable Pi model API to the provider wire protocol used by host-side probes and
- * visual requests. A model override is authoritative over a route/provider default. Google uses
- * a native Pi SDK surface that these HTTP bridges do not implement, so it fails closed here.
- */
 export function resolvePiModelWireProtocol(
   model: PiProtocolModelLike | undefined,
   providerDefault: ProviderWireProtocol | undefined,
@@ -50,7 +44,6 @@ export function resolvePiModelWireProtocol(
   }
 }
 
-/** Resolve the effective HTTP target as one unit so protocol and endpoint cannot drift apart. */
 export function resolvePiModelRoute(
   model: PiProtocolModelLike | undefined,
   providerDefault: { baseUrl: string; wireProtocol: ProviderWireProtocol | undefined },
@@ -59,8 +52,6 @@ export function resolvePiModelRoute(
   if (!wireProtocol) return null;
   const modelRouteMatchesProtocol = model?.route?.wireProtocol === wireProtocol;
   return {
-    // An explicit portable override is authoritative. Legacy configs may pair it with a stale
-    // route from the previous protocol; only reuse that endpoint when the route still agrees.
     baseUrl: modelRouteMatchesProtocol
       ? (model.route?.baseUrl ?? providerDefault.baseUrl)
       : providerDefault.baseUrl,
@@ -82,14 +73,6 @@ function projectedPiCatalogFields(model: ProviderRuntimeModelConfig): object {
   };
 }
 
-/**
- * Whether an edited model list still represents the same catalog-backed models.
- *
- * New models and presentation-only edits may coexist with the catalog snapshot, but every
- * previously saved model must still exist with the same catalog-projected fields. First-wins
- * duplicate handling mirrors custom-provider persistence normalization, so a duplicate row cannot
- * hide a replacement or metadata override from the main-process check.
- */
 export function preservesPiCatalogModels(
   previous: readonly ProviderRuntimeModelConfig[] | undefined,
   next: readonly ProviderRuntimeModelConfig[] | undefined,

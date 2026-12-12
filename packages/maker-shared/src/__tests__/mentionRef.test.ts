@@ -1,10 +1,3 @@
-/**
- * mention token 识别侧(切词 + 解析)。
- *
- * 与 renderer/lib/mentionRefFormat 的序列化侧必须保持对称:那边只把 `"` 转义成
- * `\"`(与 maker-core quotedMentionText 逐字节对齐),这里就只还原 `\"`,不能把
- * `\` 当通用转义前缀,否则 Windows 含空格路径的反斜杠会被吞掉。
- */
 import { describe, expect, it } from 'vitest';
 
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '../mentionRef';
