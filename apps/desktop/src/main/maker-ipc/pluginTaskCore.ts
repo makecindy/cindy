@@ -263,7 +263,6 @@ function lookupGatewayCostDiscount(
   if (!normalized) return undefined;
   const liveQuote = getModelPriceQuote(gatewayPricing, 'xd', normalized);
   if (liveQuote) {
-    // 实时价格表命中该模型时以它为准：未带折扣就是全价，不能再回落到目录折扣。
     const fromPricing = liveQuote.costDiscount;
     return typeof fromPricing === 'number' && Number.isFinite(fromPricing) && fromPricing > 0 && fromPricing < 1
       ? fromPricing
@@ -278,10 +277,6 @@ function lookupGatewayCostDiscount(
   return undefined;
 }
 
-/**
- * 网关实扣金额还原为折前金额。仅按每行实扣金额与当前价格表折扣反推，不用目录价重算整轮：
- * 整轮重算无法分辨 Fast 加价与长上下文分档，会低估评测费用。
- */
 function restoreGatewayRowDiscounts(
   costRows: readonly UsageCostRow[],
   details: Record<string, unknown> | null,
@@ -312,7 +307,6 @@ function supplementalMissingPerModelMoney(
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const none = { rows: [], unpriced: false };
   if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return none;
-  // 带空模型名的行是无法归属到具体模型的差额，可能已含子代理费用；此时补算会重复计费，保守跳过。
   if (!costRows.every(entry => entry.model.trim().length > 0)) return none;
   const { entries, complete } = extractTurnTokenEntries(details);
   if (entries.length <= 1) return none;
@@ -323,7 +317,6 @@ function supplementalMissingPerModelMoney(
     !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
   );
   if (missingEntries.length === 0) return none;
-  // 分模型用量合计与整轮用量对不上时，补算金额不可信，整轮按未定价处理。
   if (!complete) return { rows: [], unpriced: true };
   return referenceMoneyForTurnTokenEntries(
     missingEntries,

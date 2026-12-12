@@ -363,7 +363,6 @@ describe('collaboration results across the plugin task pipe', () => {
       reason: null,
     });
 
-    // 轮次步数或轨迹只覆盖主请求，不能证明整轮是单请求：高档上下文不得按单次请求计价。
     const unprovenSingleRequestHighTier = summarizePluginSessionMessages([{
       sessionId: 'codex-single',
       role: 'assistant',

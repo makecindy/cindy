@@ -77,7 +77,6 @@ export interface RecordSessionClaudeTurnUsageDeps {
   readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
-/** 请求边界未知时，只有整轮输入也低于最低分档门槛，才能确定每个请求都落在基础档。 */
 function wholeTurnStaysBelowFirstBand(
   deltas: { inputTokens: number; cacheReadTokens: number; cacheCreateTokens: number },
   quote: { inputTokenPriceBands?: readonly { minInputTokens: number }[] } | undefined,
