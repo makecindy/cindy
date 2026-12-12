@@ -75,8 +75,8 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
       clientX: 100,
       clientY: 20,
     });
-    fireEvent.pointerMove(document, { clientX: 480, clientY: 300 });
-    fireEvent.pointerMove(document, { clientX: 860, clientY: 300 });
+    fireEvent.pointerMove(document, { clientX: 480, clientY: 300, buttons: 1 });
+    fireEvent.pointerMove(document, { clientX: 860, clientY: 300, buttons: 1 });
     const highlighted = queryByTestId('tab-drop-zone') !== null;
     fireEvent.pointerUp(document, { clientX: 860, clientY: 300 });
     expect(getTabGroup('side-a')).toBe('right');

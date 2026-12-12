@@ -1,11 +1,18 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
 
+import { fireEvent, render } from '@testing-library/react';
+import { createElement } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { Layout } from '../../../shared/layoutTree';
+import { acquireDragSurface, getDragSurfaceOwnerCount } from '../../lib/dragSurfaceLock';
 import {
   computePanelDropIntent,
   computePanelDropZone,
   computeTriggerRange,
   isDroppableRect,
   isPointerInTargetZone,
+  PanelDragController,
 } from '../PanelDragController';
 
 describe('computeTriggerRange', () => {
@@ -92,7 +99,7 @@ describe('根级区域换位落点', () => {
     ).toBeNull();
   });
 
-  it('高亮整块根级区域(聊天列时是整列,不是列里的单个 pane),四边内缩 6px', () => {
+  it('高亮整块根级区域(聊天列时是整列,而不是列里的单个 pane),四边内缩 6px', () => {
     const columnRect = { left: 80, top: 80, width: 440, height: 640, right: 520, bottom: 720 };
     expect(computePanelDropZone(columnRect)).toEqual({
       left: 86,
@@ -100,5 +107,178 @@ describe('根级区域换位落点', () => {
       width: 428,
       height: 628,
     });
+  });
+});
+
+const RIGHT_SIDEBAR_LAYOUT: Layout = {
+  schemaVersion: 1,
+  sidebar: { type: 'pane', id: 'side', panelKind: 'session-list', edge: 'left' },
+  content: {
+    type: 'split',
+    id: 'root',
+    direction: 'row',
+    children: [
+      { fraction: 0.5, node: { type: 'pane', id: 'chat', panelKind: 'chat-main' } },
+      { fraction: 0.5, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ],
+  },
+  float: [],
+};
+
+function dragSurfaceState() {
+  return {
+    pointerEvents: document.body.style.pointerEvents,
+    cursor: document.documentElement.style.cursor,
+    resizingPane: document.body.classList.contains('resizing-pane'),
+  };
+}
+
+const IDLE_SURFACE = { pointerEvents: '', cursor: '', resizingPane: false };
+
+function renderPanelDrag() {
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    layout: {
+      getStateSync: () => ({ layout: RIGHT_SIDEBAR_LAYOUT }),
+      set: vi.fn(async () => ({ persisted: true })),
+    },
+  };
+  const view = render(
+    createElement(PanelDragController, {
+      rowRef: { current: null },
+      sidebarBlockRef: { current: null },
+      enabled: true,
+    }),
+  );
+  view.container.innerHTML = `
+    <main data-panel-drag-root="chat-main">
+      <div data-panel-drag-handle=""><span data-handle-blank="chat">空白</span></div>
+    </main>
+    <aside data-panel-drag-root="right-tabs">
+      <div data-panel-drag-handle="">
+        <div data-tab-pill="system-monitor">系统状态</div>
+        <span data-handle-blank="right">空白</span>
+      </div>
+    </aside>
+  `;
+  const measure = (selector: string, x: number, width: number) => {
+    vi.spyOn(view.container.querySelector(selector)!, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(x, 0, width, 600),
+    );
+  };
+  measure('[data-panel-drag-root="chat-main"]', 0, 400);
+  measure('[data-panel-drag-root="right-tabs"]', 400, 400);
+  return view;
+}
+
+afterEach(() => {
+  document.body.removeAttribute('style');
+  document.body.classList.remove('resizing-pane');
+  document.documentElement.removeAttribute('style');
+  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+});
+
+describe('拖拽收尾后整窗仍可点可滚', () => {
+  it('拖面板中途窗口失焦(pointerup 不再到达)也收尾,不卡抓手', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.container.querySelector('[data-handle-blank="right"]')!, {
+        button: 0,
+        clientX: 500,
+        clientY: 18,
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { clientX: 460, clientY: 40, buttons: 1 });
+      fireEvent(window, new Event('blur'));
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('pointerup 丢失时,下一次已松开的移动同样收尾', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.container.querySelector('[data-handle-blank="right"]')!, {
+        button: 0,
+        clientX: 500,
+        clientY: 18,
+      });
+      fireEvent.pointerMove(document, { clientX: 460, clientY: 40, buttons: 1 });
+      fireEvent.pointerMove(document, { clientX: 450, clientY: 42, buttons: 0 });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('页签 pill 上的按下不起面板拖拽:一次手势只归一个拖拽控制器', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.container.querySelector('[data-tab-pill="system-monitor"]')!, {
+        button: 0,
+        clientX: 460,
+        clientY: 18,
+      });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('两个手势同时持有拖拽态时,先收尾的一方不把 none / grabbing 写回去', () => {
+    const panelDrag = acquireDragSurface();
+    const tabDrag = acquireDragSurface();
+    try {
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      panelDrag.release();
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      tabDrag.release();
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      panelDrag.release();
+      tabDrag.release();
+    }
+  });
+
+  it('pointerup 丢了也不用等移动:下一次按下就把上一个手势收尾', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.container.querySelector('[data-handle-blank="right"]')!, {
+        button: 0,
+        clientX: 500,
+        clientY: 18,
+      });
+      fireEvent.pointerMove(document, { clientX: 460, clientY: 40, buttons: 1 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerDown(view.container.querySelector('[data-panel-drag-root="chat-main"]')!, {
+        button: 0,
+        clientX: 200,
+        clientY: 300,
+      });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('长按还没浮起就卸载:定时器不再起拖,整窗保持可用', () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderPanelDrag();
+      fireEvent.pointerDown(view.container.querySelector('[data-panel-drag-root="chat-main"]')!, {
+        button: 0,
+        clientX: 200,
+        clientY: 300,
+      });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      view.unmount();
+      vi.advanceTimersByTime(1000);
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

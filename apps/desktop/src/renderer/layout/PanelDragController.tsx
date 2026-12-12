@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { swapRootSplitChildrenByKind, type LayoutNode } from '../../shared/layoutTree';
+import { acquireDragSurface } from '@/lib/dragSurfaceLock';
 import { toast } from '@/lib/toast';
 
 const LONG_PRESS_MS = 600;
@@ -128,6 +129,7 @@ export function PanelDragController({
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const dragActiveRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const geometryRef = useRef<DragGeometry | null>(null);
@@ -205,16 +207,14 @@ export function PanelDragController({
       let targetIntentNow: PanelDropIntent | null = null;
       pointRef.current = { x: startX, y: startY };
       setDrag({ targetKind: null, zone: null });
-      document.body.classList.add('resizing-pane');
-      const prevUserSelect = document.body.style.userSelect;
-      const prevBodyPointerEvents = document.body.style.pointerEvents;
-      const prevRootCursor = document.documentElement.style.cursor;
-      document.body.style.userSelect = 'none';
-      document.body.style.pointerEvents = 'none';
-      document.documentElement.style.cursor = 'grabbing';
+      const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
       const onMove = (e: PointerEvent) => {
+        if (typeof e.buttons === 'number' && e.buttons === 0) {
+          finish({ commit: false, suppressClick: false });
+          return;
+        }
         moveGhost(e.clientX, e.clientY);
         const geo = geometryRef.current;
         if (!geo) return;
@@ -244,17 +244,19 @@ export function PanelDragController({
         }
       };
 
+      let finished = false;
       const finish = (opts: { commit: boolean; suppressClick: boolean }) => {
+        if (finished) return;
+        finished = true;
         dragActiveRef.current = false;
         geometryRef.current = null;
         setDrag(null);
-        document.body.classList.remove('resizing-pane');
-        document.body.style.userSelect = prevUserSelect;
-        document.body.style.pointerEvents = prevBodyPointerEvents;
-        document.documentElement.style.cursor = prevRootCursor;
+        dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
         document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('visibilitychange', onHidden);
+        window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
         cleanupRef.current = null;
         if (opts.commit && targetKindNow && targetIntentNow) {
@@ -292,18 +294,23 @@ export function PanelDragController({
       };
       const onUp = () => finish({ commit: true, suppressClick: true });
       const onCancel = () => finish({ commit: false, suppressClick: false });
+      const onHidden = () => {
+        if (document.visibilityState === 'hidden') finish({ commit: false, suppressClick: false });
+      };
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') finish({ commit: false, suppressClick: false });
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
       document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('visibilitychange', onHidden);
+      window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
       cleanupRef.current = () => finish({ commit: false, suppressClick: false });
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (dragActiveRef.current) return;
+      if (dragActiveRef.current) cleanupRef.current?.();
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -319,13 +326,18 @@ export function PanelDragController({
       const onHandleSurface = !!target.closest('[data-panel-drag-handle]');
 
       if (onHandleSurface) {
-        if (target.closest('button, a, input, textarea, select, [role="menuitem"]')) return;
+        if (
+          target.closest(
+            'button, a, input, textarea, select, [role="menuitem"], [role="tab"], [data-tab-pill]',
+          )
+        )
+          return;
         activateDrag(sourceKind, startX, startY);
         return;
       }
 
       if (target.closest(LONG_PRESS_EXEMPT_SELECTOR)) return;
-      const timer = window.setTimeout(() => {
+      longPressTimerRef.current = window.setTimeout(() => {
         stop();
         activateDrag(sourceKind, startX, startY);
       }, LONG_PRESS_MS);
@@ -338,7 +350,10 @@ export function PanelDragController({
         }
       };
       const stop = () => {
-        window.clearTimeout(timer);
+        if (longPressTimerRef.current != null) {
+          window.clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', stop);
         document.removeEventListener('pointercancel', stop);
@@ -350,6 +365,10 @@ export function PanelDragController({
 
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => {
+      if (longPressTimerRef.current != null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
       document.removeEventListener('pointerdown', onPointerDown, true);
       cleanupRef.current?.();
     };

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import { resolveSessionDragPreviewPalette } from '@/features/cc-agent/splitGroupDnd';
+import { acquireDragSurface } from '@/lib/dragSurfaceLock';
 import { moveTabToGroup } from './moveTab';
 import { TAB_GROUP_IDS, type TabGroupId } from './tabGroups';
 
@@ -173,16 +174,14 @@ export function TabDragController({
       if (previewApi?.beginDragPreview && palette) {
         void previewApi.beginDragPreview(label, palette).catch(() => undefined);
       }
-      document.body.classList.add('resizing-pane');
-      const prevUserSelect = document.body.style.userSelect;
-      const prevPointerEvents = document.body.style.pointerEvents;
-      const prevCursor = document.documentElement.style.cursor;
-      document.body.style.userSelect = 'none';
-      document.body.style.pointerEvents = 'none';
-      document.documentElement.style.cursor = 'grabbing';
+      const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
       const onMove = (e: PointerEvent) => {
+        if (typeof e.buttons === 'number' && e.buttons === 0) {
+          finish(false);
+          return;
+        }
         moveGhost(e.clientX, e.clientY);
         lastScreen = { x: e.screenX, y: e.screenY };
         const nextOutside =
@@ -195,16 +194,17 @@ export function TabDragController({
           setDrag({ label, zone: next, outside: nextOutside });
         }
       };
+      let finished = false;
       const finish = (commit: boolean) => {
+        if (finished) return;
+        finished = true;
         activeRef.current = false;
         setDrag(null);
-        document.body.classList.remove('resizing-pane');
-        document.body.style.userSelect = prevUserSelect;
-        document.body.style.pointerEvents = prevPointerEvents;
-        document.documentElement.style.cursor = prevCursor;
+        dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
         document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('visibilitychange', onHidden);
         window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
         cleanupRef.current = null;
@@ -241,12 +241,16 @@ export function TabDragController({
         finish(true);
       };
       const onCancel = () => finish(false);
+      const onHidden = () => {
+        if (document.visibilityState === 'hidden') finish(false);
+      };
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') finish(false);
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
       document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('visibilitychange', onHidden);
       window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
       cleanupRef.current = () => finish(false);
