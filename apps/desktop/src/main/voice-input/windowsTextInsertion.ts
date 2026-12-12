@@ -1,4 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Rectangle } from 'electron';
 
 import { createLogger } from '../logger.js';
@@ -11,13 +14,26 @@ import { normalizeFocusedWindowFrame } from './overlayPlacement.js';
 
 const log = createLogger('voice-input-windows-insertion');
 
-const DEFAULT_START_TIMEOUT_MS = 4000;
+const DEFAULT_START_TIMEOUT_MS = 12000;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 1200;
 const DEFAULT_PASTE_TIMEOUT_MS = 2500;
 const DEFAULT_RESTORE_TIMEOUT_MS = 1500;
 const MAX_CONTEXT_BEFORE_CHARS = 500;
 const MAX_CONTEXT_SELECTED_CHARS = 1000;
 const MAX_CONTEXT_AFTER_CHARS = 500;
+
+const INPUT_KEYBOARD = 1;
+const KEYEVENTF_KEYUP = 0x0002;
+const VK_CONTROL = 0x11;
+const VK_V = 0x56;
+const GA_ROOT = 2;
+const SW_RESTORE = 9;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const INITIAL_IMAGE_NAME_CHARS = 1024;
+const MAX_IMAGE_NAME_CHARS = 32 * 1024;
+const FOCUS_RESTORE_POLL_ATTEMPTS = 8;
+const FOCUS_RESTORE_POLL_DELAY_MS = 15;
 
 export type WindowsPasteTarget = {
   processName: string;
@@ -59,6 +75,7 @@ export type WindowsFocusRestoreResult = {
 
 type HelperRequestPayload =
   | { id: number; command: 'capture-target'; withFocusedFrame: boolean }
+  | { id: number; command: 'capture-context' }
   | { id: number; command: 'paste-verified'; hwnd?: string; pid?: number; processName?: string }
   | { id: number; command: 'restore-focus'; hwnd?: string; pid?: number };
 
@@ -451,8 +468,17 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
   }>();
   private stdoutBuffer = '';
 
+  constructor(
+    private readonly script: string = WINDOWS_HELPER_POWERSHELL_SCRIPT,
+    private readonly startTimeoutMs: number = DEFAULT_START_TIMEOUT_MS,
+  ) {}
+
   get isAlive(): boolean {
     return Boolean(this.child && !this.child.killed && this.child.exitCode === null);
+  }
+
+  get isReady(): boolean {
+    return this.isAlive && !this.startPromise;
   }
 
   start(): Promise<void> {
@@ -471,7 +497,7 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
             '-ExecutionPolicy',
             'Bypass',
             '-Command',
-            WINDOWS_HELPER_POWERSHELL_SCRIPT,
+            this.script,
           ],
           {
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -499,7 +525,7 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
           this.teardownChild('Windows text insertion helper startup timed out.', child);
           reject(new Error('Windows text insertion helper startup timed out.'));
         });
-      }, DEFAULT_START_TIMEOUT_MS);
+      }, this.startTimeoutMs);
 
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
@@ -623,10 +649,461 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
   }
 }
 
+const WINDOWS_UIA_CONTEXT_POWERSHELL_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)',
+  '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+  'Add-Type -AssemblyName UIAutomationClient',
+  'Add-Type -AssemblyName UIAutomationTypes',
+  'function Clamp-Head([string]$text, [int]$maxChars) {',
+  '  if ([string]::IsNullOrEmpty($text)) { return "" }',
+  '  if ($text.Length -le $maxChars) { return $text }',
+  '  return $text.Substring(0, $maxChars)',
+  '}',
+  'function Clamp-Tail([string]$text, [int]$maxChars) {',
+  '  if ([string]::IsNullOrEmpty($text)) { return "" }',
+  '  if ($text.Length -le $maxChars) { return $text }',
+  '  return $text.Substring($text.Length - $maxChars)',
+  '}',
+  'function Read-FocusedContext {',
+  '  try {',
+  '    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement',
+  '    if ($null -eq $focused) { return $null }',
+  '    $isPassword = $false',
+  '    try { $isPassword = [bool]$focused.Current.IsPassword } catch { $isPassword = $false }',
+  '    $controlType = ""',
+  '    try { if ($null -ne $focused.Current.ControlType) { $controlType = [string]$focused.Current.ControlType.ProgrammaticName } } catch {}',
+  '    if ($isPassword) {',
+  '      return @{ isPassword = $true; focusedRole = $controlType }',
+  '    }',
+  '    [object]$patternObj = $null',
+  '    if ($focused.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$patternObj) -and ($patternObj -is [System.Windows.Automation.TextPattern])) {',
+  '      $selections = $patternObj.GetSelection()',
+  '      if ($null -ne $selections -and $selections.Length -gt 0) {',
+  '        $sel = $selections[0]',
+  '        $selectedText = Clamp-Head ([string]$sel.GetText(1000)) 1000',
+  '        $beforeRange = $sel.Clone()',
+  '        $beforeRange.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $sel, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)',
+  '        [void]$beforeRange.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start, [System.Windows.Automation.Text.TextUnit]::Character, -500)',
+  '        $selectionBefore = Clamp-Tail ([string]$beforeRange.GetText(500)) 500',
+  '        $afterRange = $sel.Clone()',
+  '        $afterRange.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start, $sel, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End)',
+  '        [void]$afterRange.MoveEndpointByUnit([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, [System.Windows.Automation.Text.TextUnit]::Character, 500)',
+  '        $selectionAfter = Clamp-Head ([string]$afterRange.GetText(500)) 500',
+  '        return @{ selectionBefore = $selectionBefore; selectedText = $selectedText; selectionAfter = $selectionAfter; focusedRole = $controlType; contextSource = "uia-text-pattern" }',
+  '      }',
+  '    } elseif ($focused.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$patternObj) -and ($patternObj -is [System.Windows.Automation.ValuePattern])) {',
+  '      $isEdit = ($controlType -eq "ControlType.Edit") -or ($controlType -eq "ControlType.Document")',
+  '      if ($isEdit -and -not $patternObj.Current.IsReadOnly) {',
+  '        $val = Clamp-Tail ([string]$patternObj.Current.Value) 500',
+  '        return @{ selectionBefore = $val; selectedText = ""; selectionAfter = ""; focusedRole = $controlType; contextSource = "uia-value-pattern" }',
+  '      }',
+  '    }',
+  '  } catch {}',
+  '  return $null',
+  '}',
+  '[Console]::Out.WriteLine((ConvertTo-Json -Compress @{ event = "ready" }))',
+  '[Console]::Out.Flush()',
+  'while (($line = [Console]::In.ReadLine()) -ne $null) {',
+  '  if ([string]::IsNullOrWhiteSpace($line)) { continue }',
+  '  $id = 0',
+  '  try {',
+  '    $req = ConvertFrom-Json -InputObject $line',
+  '    if ($null -ne $req.id) { $id = [int]$req.id }',
+  '    $ctx = Read-FocusedContext',
+  '    $resp = @{ id = $id; ok = $true; context = $ctx }',
+  '    [Console]::Out.WriteLine((ConvertTo-Json -Compress -Depth 6 $resp))',
+  '    [Console]::Out.Flush()',
+  '  } catch {',
+  '    $errResp = @{ id = $id; ok = $false; reason = $_.Exception.Message }',
+  '    [Console]::Out.WriteLine((ConvertTo-Json -Compress $errResp))',
+  '    [Console]::Out.Flush()',
+  '  }',
+  '}',
+].join('\n');
+
+export type WindowsInsertionWin32Handle = number | bigint;
+export type WindowsInsertionWin32Call = (...args: unknown[]) => WindowsInsertionWin32Handle;
+
+export interface WindowsInsertionWin32Library {
+  func(signature: string): WindowsInsertionWin32Call;
+}
+
+export interface WindowsInsertionKoffiBinding {
+  load(name: string): WindowsInsertionWin32Library;
+  sizeof(type: string): number;
+}
+
+export interface WindowsNativeInsertionBackend {
+  captureTarget(withFocusedFrame: boolean): HelperRawResponse;
+  restoreFocus(hwndRaw?: string, targetPid?: number): Promise<HelperRawResponse>;
+  pasteVerified(hwndRaw?: string, targetPid?: number): Promise<HelperRawResponse>;
+}
+
+export interface WindowsReadyHelperTransport extends WindowsHelperTransport {
+  readonly isReady: boolean;
+}
+
+function toHandleBigInt(value: WindowsInsertionWin32Handle): bigint {
+  return typeof value === 'bigint' ? value : BigInt(Math.trunc(value));
+}
+
+function isInvalidProcessHandle(handle: WindowsInsertionWin32Handle): boolean {
+  const value = toHandleBigInt(handle);
+  return value === 0n || value === -1n || value === 0xffffffffn || value === 0xffffffffffffffffn;
+}
+
+function parseHwnd(raw?: string): bigint {
+  if (typeof raw !== 'string') return 0n;
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/.test(trimmed)) return 0n;
+  try {
+    return BigInt(trimmed);
+  } catch {
+    return 0n;
+  }
+}
+
+function stripExeExtension(filePath: string): string {
+  const base = path.win32.basename(filePath);
+  return base.toLowerCase().endsWith('.exe') ? base.slice(0, -4) : base;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createWindowsNativeInsertionBackend(
+  binding: WindowsInsertionKoffiBinding,
+  options?: { sleep?: (ms: number) => Promise<void> },
+): WindowsNativeInsertionBackend {
+  const pointerSize = binding.sizeof('void *') === 4 ? 4 : 8;
+  const inputSize = pointerSize === 4 ? 28 : 40;
+  const keybdOffset = pointerSize === 4 ? 4 : 8;
+  const sleep = options?.sleep ?? defaultSleep;
+
+  const user32 = binding.load('user32.dll');
+  const kernel32 = binding.load('kernel32.dll');
+
+  const getForegroundWindow = user32.func('intptr_t GetForegroundWindow()');
+  const getWindowThreadProcessId = user32.func('uint32_t GetWindowThreadProcessId(intptr_t, void *)');
+  const getWindowRect = user32.func('int GetWindowRect(intptr_t, void *)');
+  const isWindow = user32.func('int IsWindow(intptr_t)');
+  const isIconic = user32.func('int IsIconic(intptr_t)');
+  const showWindow = user32.func('int ShowWindow(intptr_t, int)');
+  const setForegroundWindow = user32.func('int SetForegroundWindow(intptr_t)');
+  const getAncestor = user32.func('intptr_t GetAncestor(intptr_t, uint32_t)');
+  const sendInput = user32.func('uint32_t SendInput(uint32_t, void *, int)');
+
+  const openProcess = kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)');
+  const queryFullProcessImageNameW = kernel32.func(
+    'int QueryFullProcessImageNameW(intptr_t, uint32_t, void *, void *)',
+  );
+  const getLastError = kernel32.func('uint32_t GetLastError()');
+  const closeHandle = kernel32.func('int CloseHandle(intptr_t)');
+
+  function readWindowPid(hwnd: bigint): number {
+    if (hwnd === 0n) return 0;
+    const pidBuf = Buffer.alloc(4);
+    getWindowThreadProcessId(hwnd, pidBuf);
+    return pidBuf.readUInt32LE(0);
+  }
+
+  function tryGetProcessName(pid: number): string {
+    if (!Number.isInteger(pid) || pid <= 0) return '';
+    const handle = openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (isInvalidProcessHandle(handle)) return '';
+    try {
+      let chars = INITIAL_IMAGE_NAME_CHARS;
+      const lenBuf = Buffer.alloc(4);
+      while (chars <= MAX_IMAGE_NAME_CHARS) {
+        const imageBuf = Buffer.alloc(chars * 2);
+        lenBuf.writeUInt32LE(chars, 0);
+        if (Number(queryFullProcessImageNameW(handle, 0, imageBuf, lenBuf)) !== 0) {
+          const written = Math.min(lenBuf.readUInt32LE(0), chars);
+          const fullPath = imageBuf.toString('utf16le', 0, written * 2).replace(/\0+$/, '').trim();
+          return fullPath ? stripExeExtension(fullPath) : '';
+        }
+        if (Number(getLastError()) !== ERROR_INSUFFICIENT_BUFFER || chars >= MAX_IMAGE_NAME_CHARS) {
+          break;
+        }
+        chars = Math.min(MAX_IMAGE_NAME_CHARS, chars * 2);
+      }
+      return '';
+    } finally {
+      closeHandle(handle);
+    }
+  }
+
+  function matchesTarget(
+    currentHwnd: bigint,
+    currentPid: number,
+    targetHwnd: bigint,
+    targetPid: number,
+  ): boolean {
+    if (currentHwnd === 0n) return false;
+    if (targetHwnd !== 0n) {
+      if (currentHwnd === targetHwnd) return true;
+      const curRoot = toHandleBigInt(getAncestor(currentHwnd, GA_ROOT));
+      const tgtRoot = toHandleBigInt(getAncestor(targetHwnd, GA_ROOT));
+      return curRoot !== 0n && curRoot === tgtRoot;
+    }
+    return targetPid > 0 && currentPid === targetPid;
+  }
+
+  async function ensureForegroundTarget(
+    targetHwnd: bigint,
+    targetPid: number,
+  ): Promise<{ ok: boolean; reason: string; currentHwnd: bigint; currentPid: number }> {
+    let currentHwnd = toHandleBigInt(getForegroundWindow());
+    let currentPid = readWindowPid(currentHwnd);
+    if (targetHwnd !== 0n && Number(isWindow(targetHwnd)) === 0) {
+      return { ok: false, reason: 'target_window_closed', currentHwnd, currentPid };
+    }
+    if (matchesTarget(currentHwnd, currentPid, targetHwnd, targetPid)) {
+      return { ok: true, reason: 'already_focused', currentHwnd, currentPid };
+    }
+    if (targetHwnd !== 0n) {
+      if (Number(isIconic(targetHwnd)) !== 0) {
+        showWindow(targetHwnd, SW_RESTORE);
+      }
+      setForegroundWindow(targetHwnd);
+      for (let i = 0; i < FOCUS_RESTORE_POLL_ATTEMPTS; i += 1) {
+        await sleep(FOCUS_RESTORE_POLL_DELAY_MS);
+        currentHwnd = toHandleBigInt(getForegroundWindow());
+        currentPid = readWindowPid(currentHwnd);
+        if (matchesTarget(currentHwnd, currentPid, targetHwnd, targetPid)) {
+          return { ok: true, reason: 'focus_restored', currentHwnd, currentPid };
+        }
+      }
+    }
+    return { ok: false, reason: 'focus_not_on_target', currentHwnd, currentPid };
+  }
+
+  function encodeCtrlVInputs(): Buffer {
+    const inputs = Buffer.alloc(inputSize * 4);
+    const events: ReadonlyArray<{ wVk: number; dwFlags: number }> = [
+      { wVk: VK_CONTROL, dwFlags: 0 },
+      { wVk: VK_V, dwFlags: 0 },
+      { wVk: VK_V, dwFlags: KEYEVENTF_KEYUP },
+      { wVk: VK_CONTROL, dwFlags: KEYEVENTF_KEYUP },
+    ];
+    for (let i = 0; i < events.length; i += 1) {
+      const base = i * inputSize;
+      inputs.writeUInt32LE(INPUT_KEYBOARD, base);
+      inputs.writeUInt16LE(events[i]!.wVk, base + keybdOffset);
+      inputs.writeUInt32LE(events[i]!.dwFlags, base + keybdOffset + 4);
+    }
+    return inputs;
+  }
+
+  return {
+    captureTarget(withFocusedFrame: boolean): HelperRawResponse {
+      const hwnd = toHandleBigInt(getForegroundWindow());
+      if (hwnd === 0n) {
+        return { ok: false, reason: 'no_foreground_window' };
+      }
+      const pid = readWindowPid(hwnd);
+      const processName = tryGetProcessName(pid);
+      let frame: { x: number; y: number; width: number; height: number } | undefined;
+      if (withFocusedFrame) {
+        const rectBuf = Buffer.alloc(16);
+        if (Number(getWindowRect(hwnd, rectBuf)) !== 0) {
+          const left = rectBuf.readInt32LE(0);
+          const top = rectBuf.readInt32LE(4);
+          const right = rectBuf.readInt32LE(8);
+          const bottom = rectBuf.readInt32LE(12);
+          const width = right - left;
+          const height = bottom - top;
+          if (width > 0 && height > 0) {
+            frame = { x: left, y: top, width, height };
+          }
+        }
+      }
+      return {
+        ok: processName.length > 0 || pid > 0,
+        target: {
+          processName,
+          pid,
+          hwnd: hwnd.toString(),
+        },
+        frame,
+      };
+    },
+    async restoreFocus(hwndRaw?: string, targetPidRaw?: number): Promise<HelperRawResponse> {
+      const targetHwnd = parseHwnd(hwndRaw);
+      const targetPid =
+        typeof targetPidRaw === 'number' && Number.isFinite(targetPidRaw)
+          ? Math.trunc(targetPidRaw)
+          : 0;
+      const ensured = await ensureForegroundTarget(targetHwnd, targetPid);
+      return {
+        ok: ensured.ok,
+        reason: ensured.reason,
+        currentHwnd: ensured.currentHwnd.toString(),
+        currentPid: ensured.currentPid,
+      };
+    },
+    async pasteVerified(hwndRaw?: string, targetPidRaw?: number): Promise<HelperRawResponse> {
+      const targetHwnd = parseHwnd(hwndRaw);
+      const targetPid =
+        typeof targetPidRaw === 'number' && Number.isFinite(targetPidRaw)
+          ? Math.trunc(targetPidRaw)
+          : 0;
+      let currentHwnd: bigint;
+      let currentPid: number;
+      if (targetHwnd !== 0n || targetPid > 0) {
+        const ensured = await ensureForegroundTarget(targetHwnd, targetPid);
+        currentHwnd = ensured.currentHwnd;
+        currentPid = ensured.currentPid;
+        if (!ensured.ok) {
+          return {
+            ok: false,
+            outcome: 'target_changed',
+            reason: ensured.reason,
+            commandIssued: false,
+            currentHwnd: currentHwnd.toString(),
+            currentPid,
+            currentProcessName: tryGetProcessName(currentPid),
+          };
+        }
+      } else {
+        currentHwnd = toHandleBigInt(getForegroundWindow());
+        currentPid = readWindowPid(currentHwnd);
+      }
+
+      const inputs = encodeCtrlVInputs();
+      const sent = Number(sendInput(4, inputs, inputSize));
+      const issued = sent === 4;
+      return {
+        ok: issued,
+        outcome: issued ? 'command_issued' : 'failed',
+        reason: issued ? 'send_input_ok' : 'send_input_incomplete',
+        commandIssued: issued,
+        currentHwnd: currentHwnd.toString(),
+        currentPid,
+        currentProcessName: tryGetProcessName(currentPid),
+      };
+    },
+  };
+}
+
+let cachedNativeInsertionBackend: WindowsNativeInsertionBackend | null | undefined;
+
+function getDefaultNativeInsertionBackend(): WindowsNativeInsertionBackend | null {
+  if (process.platform !== 'win32') return null;
+  if (cachedNativeInsertionBackend !== undefined) return cachedNativeInsertionBackend;
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const binding = createRequire(filename)('koffi') as WindowsInsertionKoffiBinding;
+    cachedNativeInsertionBackend = createWindowsNativeInsertionBackend(binding);
+  } catch (error) {
+    log.debug('windows native text insertion backend unavailable; falling back to powershell', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    cachedNativeInsertionBackend = null;
+  }
+  return cachedNativeInsertionBackend;
+}
+
+export class HybridWindowsHelperTransport implements WindowsHelperTransport {
+  private readonly getNativeBackend: () => WindowsNativeInsertionBackend | null;
+  private readonly uiaTransport: WindowsReadyHelperTransport;
+  private readonly fallbackTransport: WindowsHelperTransport;
+
+  constructor(options?: {
+    nativeBackend?: WindowsNativeInsertionBackend | null;
+    uiaTransport?: WindowsReadyHelperTransport;
+    fallbackTransport?: WindowsHelperTransport;
+  }) {
+    this.getNativeBackend =
+      options && 'nativeBackend' in options
+        ? () => options.nativeBackend ?? null
+        : getDefaultNativeInsertionBackend;
+    this.uiaTransport =
+      options?.uiaTransport ??
+      new PowerShellWindowsHelperTransport(
+        WINDOWS_UIA_CONTEXT_POWERSHELL_SCRIPT,
+        DEFAULT_START_TIMEOUT_MS,
+      );
+    this.fallbackTransport =
+      options?.fallbackTransport ??
+      new PowerShellWindowsHelperTransport(
+        WINDOWS_HELPER_POWERSHELL_SCRIPT,
+        DEFAULT_START_TIMEOUT_MS,
+      );
+  }
+
+  get isAlive(): boolean {
+    if (this.getNativeBackend() !== null) return true;
+    return this.fallbackTransport.isAlive;
+  }
+
+  start(): Promise<void> {
+    if (this.getNativeBackend() !== null) {
+      return this.uiaTransport.start();
+    }
+    return this.fallbackTransport.start();
+  }
+
+  async send(payload: HelperRequestPayload, timeoutMs: number): Promise<HelperRawResponse> {
+    const native = this.getNativeBackend();
+    if (!native) {
+      return this.fallbackTransport.send(payload, timeoutMs);
+    }
+    if (payload.command === 'paste-verified') {
+      return {
+        ...(await native.pasteVerified(payload.hwnd, payload.pid)),
+        id: payload.id,
+      };
+    }
+    if (payload.command === 'restore-focus') {
+      return {
+        ...(await native.restoreFocus(payload.hwnd, payload.pid)),
+        id: payload.id,
+      };
+    }
+    if (payload.command === 'capture-context') {
+      return this.uiaTransport.send(payload, timeoutMs);
+    }
+    const captured = native.captureTarget(payload.withFocusedFrame);
+    if (!captured.ok) {
+      return { ...captured, id: payload.id };
+    }
+    if (this.uiaTransport.isReady) {
+      try {
+        const ctxResp = await this.uiaTransport.send(
+          { id: payload.id, command: 'capture-context' },
+          timeoutMs,
+        );
+        if (ctxResp.ok && ctxResp.context) {
+          return { ...captured, id: payload.id, context: ctxResp.context };
+        }
+      } catch (error) {
+        log.debug('windows uia context capture failed; continuing with native target', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return { ...captured, id: payload.id, context: null };
+    }
+    void this.uiaTransport.start().catch((error) => {
+      log.debug('windows uia context helper background warm failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return { ...captured, id: payload.id, context: null };
+  }
+
+  stop(): void {
+    this.uiaTransport.stop();
+    this.fallbackTransport.stop();
+  }
+}
+
 export class WindowsTextInsertionClient {
   private nextRequestId = 1;
 
-  constructor(private readonly transport: WindowsHelperTransport = new PowerShellWindowsHelperTransport()) {}
+  constructor(private readonly transport: WindowsHelperTransport = new HybridWindowsHelperTransport()) {}
 
   prewarm(): void {
     void this.transport.start().catch((error) => {
