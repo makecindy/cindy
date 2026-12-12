@@ -4912,6 +4912,36 @@ describe('codex proxy host', () => {
     }
   });
 
+  it('keeps native disabled reasoning only when the selected Codex model advertises persistent', async () => {
+    const host = await freshCodexProxyHost();
+    const { setDiscoveredCodexModels } = await import('../active-catalog.js');
+    const { mapCodexModelsToCatalog } = await import('../codexModelMapping.js');
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    const model = 'gpt-6.3-astra';
+    const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: {}, upstreamBase: 'https://chatgpt.com/backend-api/codex' };
+    try {
+      for (const supported of [true, false]) {
+        setDiscoveredCodexModels(mapCodexModelsToCatalog({ models: [{
+          slug: model, visibility: 'list', supported_in_api: true,
+          supported_reasoning_levels: (supported ? ['high', 'persistent'] : ['high']).map(effort => ({ effort })),
+        }] }));
+        let body: unknown = { model, input: [], reasoning: { effort: 'disabled', context: 'all_turns' } };
+        for (const transform of mockState.createAnthropicCompatProxy.mock.calls[0][0].transformRequest) {
+          body = transform(body, ctx) ?? body;
+        }
+        expect(body).toHaveProperty('reasoning', supported
+          ? { effort: 'disabled', context: 'all_turns' }
+          : { context: 'all_turns' });
+      }
+    } finally {
+      setDiscoveredCodexModels([]);
+    }
+  });
+
   it('reconciles a saved Responses effort on every catalog refresh without borrowing another route', async () => {
     const host = await freshCodexProxyHost();
     const { buildUserProvider } = await import('@cindy/model-providers');

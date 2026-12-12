@@ -1163,6 +1163,7 @@ function reconcileResponsesReasoningEffort(
   efforts: readonly Effort[],
 ): Record<string, unknown> {
   if (!isPlainObject(body.reasoning) || !Object.hasOwn(body.reasoning, 'effort')) return body;
+  if (body.reasoning.effort === 'disabled' && efforts.includes('persistent')) return body;
   const effort = reconcileOutboundReasoningEffort(body.reasoning.effort, efforts);
   return effort === body.reasoning.effort ? body : applyReasoningEffortOverride(body, effort ?? null);
 }
