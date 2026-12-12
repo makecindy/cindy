@@ -98,6 +98,7 @@ const {
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
+  pluginUsageState,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
@@ -439,6 +440,66 @@ describe('plugin engine account pool', () => {
     } finally {
       read.mockRestore();
     }
+  });
+
+  it('keeps a newer registry snapshot when an account refresh fails and retries after backoff', async () => {
+    const { createPluginHarnessRegistry, PLUGIN_USAGE_WORKER_FAILURE } =
+      await vi.importActual<typeof pluginHarnesses>('../../cindy-brain/pluginHarnesses.js');
+    const { validateGhostManifest } = await import('../../../shared/ghost.js');
+    const manifest = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'dsh-plugin', name: 'DSH', version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'engine.js' }],
+    });
+    if (!manifest.ok) throw new Error(manifest.reason);
+    h.harnesses[0]!.reportsUsage = true;
+    h.status.set('default', { state: 'signed-in' });
+    const start = Date.now();
+    let now = start;
+    const snapshot = { updatedAt: start, windows: [{ label: 'Weekly', remainingPercent: 70 }] };
+    const depleted = { updatedAt: start + 20_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
+    const worker = vi.fn().mockResolvedValueOnce(snapshot).mockResolvedValueOnce(depleted)
+      .mockResolvedValueOnce(PLUGIN_USAGE_WORKER_FAILURE).mockResolvedValueOnce(snapshot);
+    const registry = createPluginHarnessRegistry({
+      listGhosts: () => [{ manifest: manifest.manifest, dir: '/plugins/dsh', enabled: true,
+        approvedHarnesses: ['dsh'], approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } }],
+      isAvailable: () => true, uiLocale: () => 'en', spawn: vi.fn(),
+      readAvailability: () => ({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }),
+      now: () => now, readUsage: worker,
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const read = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(registry.readUsage);
+    try {
+      const send = () => refreshPluginEngineAccountForSend(ENGINE, 'default');
+      await send();
+      now += 20_000;
+      expect(await registry.readUsage(ENGINE, undefined, { force: true })).toEqual(depleted);
+      now += 20_000;
+      const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, refreshUsageAccountId: 'default' });
+      expect(view.accounts.find(account => account.id === 'default')?.usage?.plugin).toEqual(depleted);
+      now = start + 59_999;
+      await send();
+      expect(read).toHaveBeenCalledTimes(2);
+      now++;
+      await send();
+      expect(read).toHaveBeenCalledTimes(3);
+      now = start + 339_999;
+      await send();
+      expect(worker).toHaveBeenCalledTimes(3);
+      now++;
+      await send();
+      expect(worker).toHaveBeenCalledTimes(4);
+    } finally {
+      read.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it('stops applying a depleted quota window at its exact reset time', () => {
+    const resetsAt = 1_000_000;
+    const usage = { updatedAt: resetsAt - 1000, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt }] };
+    expect(pluginUsageState(usage, undefined, resetsAt - 1)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(usage, undefined, resetsAt)).toMatchObject({ limited: false, resetAtMs: null });
   });
 
   it('returns the selected quota before its model scopes and keeps the last reading on timeout', async () => {
