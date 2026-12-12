@@ -3,6 +3,7 @@ import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, Sc
 export class ScheduleQueueInterruptedError extends Error {}
 
 export interface PreRunHookCompletionOutcome {
+  precheckFailures?: number;
   quietFailure?: boolean;
   persistentBackoffMs?: number;
   consecutivePersistentFailures?: number;

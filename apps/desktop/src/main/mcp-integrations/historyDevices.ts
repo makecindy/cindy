@@ -9,6 +9,7 @@ import { classifyRemoteHistoryError } from './remoteChatHistory.js';
 
 export function createHistoryRemoteDeps(deps: {
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
+  getLocalDeviceId?(): string | null;
   captureAccess(): () => void;
   invoke(
     deviceId: string,
@@ -19,6 +20,7 @@ export function createHistoryRemoteDeps(deps: {
 }): HistoryRemoteDeps {
   return {
     captureAccess: deps.captureAccess,
+    getLocalDeviceId: deps.getLocalDeviceId,
     async listDevices() {
       const assertCurrent = deps.captureAccess();
       const { devices } = await deps.listDevices();

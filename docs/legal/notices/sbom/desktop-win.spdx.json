@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/b22dd63125606e35c6af7cf88a2733218767cbbcfd4db79fa30936524f88475f",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/83eb2ba9be3195c34321403bad55b6e38d878e586a31186dba142fd9ab51be93",
   "creationInfo": {
-    "created": "2026-12-11T05:14:06Z",
+    "created": "2026-12-11T11:34:40Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7345,8 +7345,8 @@
     },
     {
       "name": "@napi-rs/canvas",
-      "SPDXID": "SPDXRef-Package-dee8902d5acaddd6",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-d65a8e6230b2cbe6",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -7356,14 +7356,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas@1.2.1"
         }
       ]
     },
     {
       "name": "@napi-rs/canvas-win32-x64-msvc",
-      "SPDXID": "SPDXRef-Package-c0071cef3155f32a",
-      "versionInfo": "0.1.100",
+      "SPDXID": "SPDXRef-Package-3271573bf9adba85",
+      "versionInfo": "1.2.1",
       "downloadLocation": "https://github.com/Brooooooklyn/canvas",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -7373,7 +7373,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40napi-rs/canvas-win32-x64-msvc@0.1.100"
+          "referenceLocator": "pkg:npm/%40napi-rs/canvas-win32-x64-msvc@1.2.1"
         }
       ]
     },
@@ -17902,8 +17902,8 @@
     },
     {
       "name": "pdfjs-dist",
-      "SPDXID": "SPDXRef-Package-055ffab7d4480e98",
-      "versionInfo": "5.7.284",
+      "SPDXID": "SPDXRef-Package-140a0785e9e4d248",
+      "versionInfo": "6.5.438",
       "downloadLocation": "https://github.com/mozilla/pdf.js",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -17913,7 +17913,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/pdfjs-dist@5.7.284"
+          "referenceLocator": "pkg:npm/pdfjs-dist@6.5.438"
         }
       ]
     },
@@ -23532,12 +23532,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-dee8902d5acaddd6"
+      "relatedSpdxElement": "SPDXRef-Package-d65a8e6230b2cbe6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c0071cef3155f32a"
+      "relatedSpdxElement": "SPDXRef-Package-3271573bf9adba85"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -26637,7 +26637,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-055ffab7d4480e98"
+      "relatedSpdxElement": "SPDXRef-Package-140a0785e9e4d248"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

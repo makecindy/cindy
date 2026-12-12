@@ -7,6 +7,7 @@ import type { BrowserControlRequest } from '@cindy/browser-control-runtime';
 
 import {
   USER_BROWSER_CAPABILITIES,
+  USER_BROWSER_DIRECTIONAL_SCROLL_VERSION,
   USER_BROWSER_PARITY_CAPABILITIES,
   UserBrowserBackend,
   extensionSupportsParity,
@@ -707,6 +708,81 @@ describe('UserBrowserBackend · 读取与动作', () => {
     ).toMatchObject({ ok: true, data: { result: { ok: true, length: 4000, capped: true } } });
     fake.responses.delete('evaluate');
     fake.responses.delete('extract');
+  });
+
+  it('旧版扩展只接受默认的整页下滚,其余滚动明确拒绝且不下发', async () => {
+    const fake = fakeControl({ version: '0.4.75' });
+    const b = backend(fake.control);
+    await call(b, { action: 'tabs' });
+    const base = { url: 'https://example.test/a', browser: 'client-aaaaaaaa', tabId: 7 };
+    const act = (request: Record<string, unknown>) =>
+      call(b, { action: 'act', targetId: 't1', request });
+
+    expect(await act({ kind: 'scroll' })).toMatchObject({ ok: true, data: { direction: 'down', deltaX: 0, deltaY: 600 } });
+    expect(fake.jobs.at(-1)).toEqual([
+      'scroll',
+      { ...base, direction: 'down', pixels: 600, deltaX: 0, deltaY: 600 },
+    ]);
+    const sent = fake.jobs.length;
+    for (const request of [
+      { kind: 'scroll', direction: 'up', pixels: 800 },
+      { kind: 'scroll', deltaY: 1200 },
+      { kind: 'scroll', selector: '#feed' },
+      { kind: 'scroll', ref: 'r4' },
+    ]) {
+      expect(await act(request)).toMatchObject({
+        ok: false,
+        errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST',
+        message: expect.stringContaining(USER_BROWSER_DIRECTIONAL_SCROLL_VERSION),
+      });
+    }
+    expect(fake.jobs).toHaveLength(sent);
+  });
+
+  it('新版扩展按方向、距离与区域滚动,并带回扩展报告的位置与目标', async () => {
+    const fake = fakeControl({ version: USER_BROWSER_DIRECTIONAL_SCROLL_VERSION });
+    const b = backend(fake.control);
+    await call(b, { action: 'tabs' });
+    const base = { url: 'https://example.test/a', browser: 'client-aaaaaaaa', tabId: 7 };
+    const act = (request: Record<string, unknown>) =>
+      call(b, { action: 'act', targetId: 't1', request });
+
+    await act({ kind: 'scroll', direction: 'up', pixels: 300, selector: '#feed' });
+    expect(fake.jobs.at(-1)).toEqual([
+      'scroll',
+      { ...base, selector: '#feed', direction: 'up', pixels: 300, deltaX: 0, deltaY: -300 },
+    ]);
+
+    const position = { x: 40, y: 0, maxX: 40, maxY: 0, movedX: 40, movedY: 0, atTop: true, atBottom: true, atLeft: false, atRight: true };
+    fake.responses.set('scroll', () => ({
+      ok: true, execution: 'executed', kind: 'scroll', target: 'element', scroll: { ...position, href: 'https://private.test' },
+    }));
+    const reported = await act({ kind: 'scroll', ref: 'r4', deltaX: 40, deltaY: 0 });
+    expect(fake.jobs.at(-1)).toEqual([
+      'scroll',
+      { ...base, ref: 'r4', direction: 'right', pixels: 40, deltaX: 40, deltaY: 0 },
+    ]);
+    expect(reported).toMatchObject({ ok: true, data: { scrolled: true, target: 'element', scroll: position } });
+    expect((reported.data as { scroll: Record<string, unknown> }).scroll).not.toHaveProperty('href');
+
+    fake.responses.set('scroll', () => ({ ok: true, execution: 'executed', target: 'page', scroll: { ...position, movedX: 0, movedY: 0 } }));
+    expect(await act({ kind: 'scroll', direction: 'down', pixels: 1200 })).toMatchObject({
+      ok: true,
+      data: { scrolled: false, target: 'page', scroll: { atBottom: true } },
+    });
+
+    fake.responses.set('scroll', () => ({
+      ok: false, error: 'CHROME_OPERATION_FAILED', cause: 'TAB_OR_WINDOW_GONE', message: 'the tab is gone',
+    }));
+    expect(await act({ kind: 'scroll' })).toMatchObject({
+      ok: false,
+      data: { error: 'CHROME_OPERATION_FAILED', cause: 'TAB_OR_WINDOW_GONE' },
+    });
+    fake.responses.set('scroll', () => ({ ok: false, error: 'CHROME_OPERATION_FAILED', cause: 'No tab with id: 7 at https://private.test' }));
+    expect((await act({ kind: 'scroll' })).data).not.toHaveProperty('cause');
+    fake.responses.delete('scroll');
+
+    expect(await act({ kind: 'scroll', query: { role: 'list' } })).toMatchObject({ ok: false });
   });
 
   it('「我的浏览器」文字读取遵守 timeoutMs:页面无响应时按失败返回,两条路径共用剩余时间', async () => {

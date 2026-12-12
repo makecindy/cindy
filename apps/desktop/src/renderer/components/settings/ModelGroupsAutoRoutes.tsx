@@ -20,18 +20,25 @@ import {
   SettingsRowIcon,
   SettingsSection,
 } from '@/components/ui/settings-rows';
-import { useLocalProviderGroups, useLocalProviderGroupsState } from '@/features/provider-group/useLocalProviderGroups';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
-import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import type { StandaloneProvider } from '@/features/model-groups/relationGraph';
 import { remoteAccountPoolKey, useRemoteProviderAccountPools } from '@/features/model-groups/providerAccountPools';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
-import { useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
-import { useDevicesProviders } from '@/hooks/useDevicesProviders';
-import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
-import { useProviders } from '@/hooks/useProviders';
+import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
+import type { useProviders } from '@/hooks/useProviders';
+import {
+  useModelGroupsTarget,
+  useRouteDevices,
+  useRouteDevicesPluginEngines,
+  useRouteDevicesProviders,
+  useRoutePluginEngines,
+  useRouteProviderGroups,
+  useRouteProviderGroupsState,
+  useRouteProviders,
+  useRouteReceivedShares,
+} from '@/features/model-groups/modelGroupsTarget';
 import { isPluginEngineSelectable } from '@/lib/pluginEngineSelection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
@@ -255,11 +262,12 @@ export function useSourceOptions(
 ) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
-  const { providers, loading, loadFailed, error } = useProviders();
-  const { keyChecks } = useLocalProviderGroupsState();
-  const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
+  const target = useModelGroupsTarget();
+  const { providers, loading, loadFailed, error } = useRouteProviders();
+  const { keyChecks } = useRouteProviderGroupsState();
+  const { devices } = useRouteDevices();
   const deviceIds = useMemo(() => (devices ?? []).map((device) => device.deviceId), [devices]);
-  const catalogs = useDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
+  const catalogs = useRouteDevicesProviders(deviceIds, { retainDisplaySnapshot: true });
   const remotePoolTargets = useMemo(() => configuredSources.flatMap(({ agentDeviceId, providerId }) => {
     if (!agentDeviceId) return [];
     const provider = catalogs.get(agentDeviceId)?.providers.find(item => item.id === providerId);
@@ -268,18 +276,20 @@ export function useSourceOptions(
       ? [{ deviceId: agentDeviceId, providerId }] : [];
   }), [configuredSources, catalogs]);
   const remotePools = useRemoteProviderAccountPools(remotePoolTargets);
-  const localPluginEngines = usePluginEngines(true);
+  const localPluginEngines = useRoutePluginEngines(true);
   const { devices: selectableDevices } = useSelectableDevices();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices(rememberedDeviceIds);
-  const { received: receivedShares } = useProviderShareReceived();
-  const pluginDeviceList = useMemo(() => [
-    ...selectableDevices
-      .filter((device) => device.online && !isProviderShareAgentDeviceId(device.deviceId) && !isSharedTaskPeer(device.deviceId))
-      .map((device) => ({ deviceId: device.deviceId, name: device.name || device.deviceId })),
-    ...sharedPluginEngineDevices,
-  ], [selectableDevices, sharedPluginEngineDevices]);
+  const { received: receivedShares } = useRouteReceivedShares();
+  const pluginDeviceList = useMemo(() => (target
+    ? (devices ?? []).map((device) => ({ deviceId: device.deviceId, name: device.name || device.deviceId }))
+    : [
+        ...selectableDevices
+          .filter((device) => device.online && !isProviderShareAgentDeviceId(device.deviceId) && !isSharedTaskPeer(device.deviceId))
+          .map((device) => ({ deviceId: device.deviceId, name: device.name || device.deviceId })),
+        ...sharedPluginEngineDevices,
+      ]), [target, devices, selectableDevices, sharedPluginEngineDevices]);
   const pluginDeviceIds = useMemo(() => pluginDeviceList.map((device) => device.deviceId), [pluginDeviceList]);
-  const { catalogues: remotePluginCatalogues, read: readRemotePluginCatalogues } = useDevicesPluginEngines(pluginDeviceIds, true);
+  const { catalogues: remotePluginCatalogues, read: readRemotePluginCatalogues } = useRouteDevicesPluginEngines(pluginDeviceIds, true);
   useEffect(() => {
     if (pluginDeviceIds.length > 0) readRemotePluginCatalogues();
   }, [pluginDeviceIds, readRemotePluginCatalogues]);
@@ -579,11 +589,12 @@ export interface StandaloneSharedPluginEngine extends StandaloneProvider {
 }
 
 export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): StandaloneSharedPluginEngine[] {
+  const target = useModelGroupsTarget();
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
-  const { received: receivedShares } = useProviderShareReceived();
+  const { received: receivedShares } = useRouteReceivedShares();
   const shareDeviceIds = useMemo(
-    () => sharedPluginEngineDevices.map((device) => device.deviceId),
-    [sharedPluginEngineDevices],
+    () => (target ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
+    [target, sharedPluginEngineDevices],
   );
   const { catalogues, read } = useDevicesPluginEngines(shareDeviceIds, true);
   useEffect(() => {
@@ -591,7 +602,7 @@ export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): Sta
   }, [shareDeviceIds, read]);
 
   return useMemo(() => {
-    if (sharedPluginEngineDevices.length === 0) return [];
+    if (target || sharedPluginEngineDevices.length === 0) return [];
     const mergedKeys = new Set(
       (config.sourceRoutes ?? [])
         .filter((route) => !route.hidden)
@@ -628,7 +639,7 @@ export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): Sta
       });
     }
     return out;
-  }, [sharedPluginEngineDevices, catalogues, receivedShares, config.sourceRoutes]);
+  }, [target, sharedPluginEngineDevices, catalogues, receivedShares, config.sourceRoutes]);
 }
 
 function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine }) {
@@ -652,9 +663,9 @@ function SharedPluginEngineRow({ item }: { item: StandaloneSharedPluginEngine })
 }
 
 export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }) {
-  const { providers } = useProviders();
-  const engines = usePluginEngines();
-  const groups = useLocalProviderGroups();
+  const { providers } = useRouteProviders();
+  const engines = useRoutePluginEngines();
+  const groups = useRouteProviderGroups();
   const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
   const members = new Set((config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
@@ -800,7 +811,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const localGroups = useLocalProviderGroups();
+  const localGroups = useRouteProviderGroups();
   const patchOwn = (patch: (current: ModelGroupSourceRoute) => ModelGroupSourceRoute) => save((latest) => ({
     ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? patch(item) : item)),
   }));

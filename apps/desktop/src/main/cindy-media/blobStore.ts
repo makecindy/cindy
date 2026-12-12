@@ -125,11 +125,12 @@ export function createBlobStore(ports: BlobStorePaths) {
       }
       if (bytes === 0) throw new Error('cindy-media: empty buffer');
       const hash = hasher.digest('hex');
-      const { dir, dest } = await prepareBlobDestination(hash, ext, params.scope);
+      const { dir, dest } = await prepareBlobDestination(hash, ext, params.scope, params.assertStillValid);
 
       return await withDestLock(dest, async () => {
         let deduplicated = false;
         const tmpPath = path.join(dir, `.tmp-${hash}-${process.pid}-${randomUUID()}`);
+        params.assertStillValid?.();
         try {
           if (source) {
             const output = await fs.open(tmpPath, 'wx', 0o600);
@@ -150,7 +151,7 @@ export function createBlobStore(ports: BlobStorePaths) {
           } catch (err) {
             const code = (err as NodeJS.ErrnoException)?.code;
             if (code === 'EEXIST') {
-              deduplicated = await reconcileExistingBlob(tmpPath, dest, hash, bytes);
+              deduplicated = await reconcileExistingBlob(tmpPath, dest, hash, bytes, params.assertStillValid);
             } else {
               const destExists = await fs.lstat(dest).then(
                 () => true,
@@ -160,9 +161,9 @@ export function createBlobStore(ports: BlobStorePaths) {
                 },
               );
               if (destExists) {
-                deduplicated = await reconcileExistingBlob(tmpPath, dest, hash, bytes);
+                deduplicated = await reconcileExistingBlob(tmpPath, dest, hash, bytes, params.assertStillValid);
               } else {
-                await publishByRename(tmpPath, dest, hash, bytes);
+                await publishByRename(tmpPath, dest, hash, bytes, params.assertStillValid);
               }
             }
           }
@@ -251,12 +252,13 @@ export function createBlobStore(ports: BlobStorePaths) {
     return st;
   }
 
-  async function ensureChildDir(parent: string, name: string): Promise<string> {
+  async function ensureChildDir(parent: string, name: string, assertStillValid?: () => void): Promise<string> {
     const child = path.join(parent, name);
     try {
       await ensureContainedDir(child, parent);
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+      assertStillValid?.();
       try { await fs.mkdir(child, { recursive: false }); }
       catch (mkdirErr) { if ((mkdirErr as NodeJS.ErrnoException)?.code !== 'EEXIST') throw mkdirErr; }
       await ensureContainedDir(child, parent);
@@ -264,12 +266,12 @@ export function createBlobStore(ports: BlobStorePaths) {
     return child;
   }
 
-  async function prepareBlobDestination(hash: string, ext: string, scope: BlobScope = 'blobs'): Promise<{ dir: string; dest: string }> {
+  async function prepareBlobDestination(hash: string, ext: string, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<{ dir: string; dest: string }> {
     getBlobsRoot(scope);
     const userData = await resolveUserDataRoot();
-    const mediaRoot = await ensureChildDir(userData, 'cindy-media');
-    const root = await ensureChildDir(mediaRoot, scope);
-    const dir = await ensureChildDir(root, hash.slice(0, 2));
+    const mediaRoot = await ensureChildDir(userData, 'cindy-media', assertStillValid);
+    const root = await ensureChildDir(mediaRoot, scope, assertStillValid);
+    const dir = await ensureChildDir(root, hash.slice(0, 2), assertStillValid);
     const dest = path.join(dir, `${hash}${ext}`);
     if (!path.resolve(dest).startsWith(root + path.sep)) {
       throw new Error('cindy-media: blob path out of bounds');
@@ -385,11 +387,12 @@ export function createBlobStore(ports: BlobStorePaths) {
     dest: string,
     expectedHash: string,
     expectedSize: number,
+    assertStillValid?: () => void,
   ): Promise<boolean> {
     const existing = await inspectExistingBlob(dest, expectedHash, expectedSize);
     if (existing.kind === 'ok') return true;
     if (existing.kind === 'missing' || existing.kind === 'corrupt') {
-      await publishByRename(tmpPath, dest, expectedHash, expectedSize);
+      await publishByRename(tmpPath, dest, expectedHash, expectedSize, assertStillValid);
       return false;
     }
     const again = await rereadOnce(dest, expectedHash, expectedSize);
@@ -414,6 +417,7 @@ export function createBlobStore(ports: BlobStorePaths) {
     dest: string,
     expectedHash: string,
     expectedSize: number,
+    assertStillValid?: () => void,
   ): Promise<void> {
     let destStat: Stats | null;
     try {
@@ -428,6 +432,7 @@ export function createBlobStore(ports: BlobStorePaths) {
       throw existingBlobError(again.kind === 'invalid' ? again : { kind: 'invalid', reason: 'replaced' });
     }
 
+    assertStillValid?.();
     try {
       await fs.rename(tmpPath, dest);
     } catch (err) {
@@ -694,12 +699,13 @@ export function createBlobStore(ports: BlobStorePaths) {
     return stat;
   }
 
-  async function deleteBlobFile(hash: string, ext: string, scope: BlobScope = 'blobs'): Promise<void> {
+  async function deleteBlobFile(hash: string, ext: string, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<void> {
     let { absPath } = resolveHashRef(hash, ext, scope);
     if (scope !== 'blobs') {
       try { absPath = await assertBlobPathContained(absPath, scope); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     }
+    assertStillValid?.();
     await fs.rm(absPath, { force: true });
   }
 
@@ -717,11 +723,12 @@ export function createBlobStore(ports: BlobStorePaths) {
     return stale;
   }
 
-  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs'): Promise<number> {
+  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<number> {
     let removed = 0;
     for (const abs of await listStaleTmpFiles(maxAgeMs, scope)) {
       try {
         const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
+        assertStillValid?.();
         await fs.rm(verifiedPath, { force: true });
         removed++;
       } catch {

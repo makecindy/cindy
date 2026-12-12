@@ -7,7 +7,7 @@ import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton, MainWindowOptionButton } from '@/components/MobilePrimitives';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   controlPiSubagent,
   piSubagentAvailableActions,
@@ -38,7 +38,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLink(target.deviceId);
+  const { invoke } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
   const [run, setRun] = useState<SubagentRunDetail | null>(null);
   const [loading, setLoading] = useState(true);

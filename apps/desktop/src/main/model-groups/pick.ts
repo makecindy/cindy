@@ -115,6 +115,7 @@ const AUTO_KEEP_QUOTA_GAP = 0.25;
 const KEEP_HEADROOM_GAP = 20;
 
 interface AutoRowInput {
+  preservesContext: boolean;
   candidate: ModelGroupRoute['candidates'][number];
   index: number;
   key: string;
@@ -161,7 +162,10 @@ function pickWithinTier<T extends AutoRowInput>(
     const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
     if (options.keepKey) {
       const kept = band.find((item) => item.row === keep);
-      return { picked: (kept ?? byUrgency).row, why: 'expiring' };
+      const nearby = band
+        .filter(item => item.row.preservesContext && item.row.running <= byUrgency.row.running)
+        .sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency!)[0];
+      return { picked: (kept ?? nearby ?? byUrgency).row, why: 'expiring' };
     }
     const minRunning = Math.min(...band.map((item) => item.row.running));
     const idleBand = band.filter((item) => item.row.running === minRunning);
@@ -203,7 +207,10 @@ function pickWithinTier<T extends AutoRowInput>(
   if (options.keepKey) {
     const best = scored.reduce((top, item) => item.quotaScore > top.quotaScore ? item : top);
     const kept = scored.find((item) => item.row === keep);
-    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : best;
+    const nearby = scored.filter(item => item.row.preservesContext && item.row.running <= best.row.running
+      && best.quotaScore - item.quotaScore <= AUTO_SOFT_ROTATE_GAP)
+      .sort((a, b) => b.quotaScore - a.quotaScore)[0];
+    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : nearby ?? best;
     return { picked: winner.row, why: winner.effectiveUrgency === null ? 'autoBalance' : 'expiring' };
   }
 
@@ -314,6 +321,7 @@ export function pickModelGroupCandidate(
     now: number;
     lastPickedKey?: string | null;
     lastPickedRowKey?: string | null;
+    preservesContext?: (candidate: ModelGroupRoute['candidates'][number]) => boolean;
     needsImage?: boolean;
     weightCounters?: ReadonlyMap<string, number>;
     usageProfile?: AutoUsageProfileSnapshot | null;
@@ -340,6 +348,7 @@ export function pickModelGroupCandidate(
     const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
+      preservesContext: options.preservesContext?.(candidate) ?? false,
       noVision: anyVision && fact?.acceptsImage !== true,
       usable: !candidate.off && fact?.available === true && !(anyVision && fact?.acceptsImage !== true),
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
