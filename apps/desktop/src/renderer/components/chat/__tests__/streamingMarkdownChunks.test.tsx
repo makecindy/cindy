@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
+import ReactMarkdown from 'react-markdown';
 import type { Element, Root } from 'hast';
 import type { Plugin, PluggableList } from 'unified';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
+vi.mock('react-markdown', async (importOriginal) => {
+  const original = await importOriginal<typeof import('react-markdown')>();
+  return { ...original, default: vi.fn(original.default) };
+});
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -23,6 +28,201 @@ import {
 } from '../streamingMarkdownChunks';
 
 afterEach(cleanup);
+
+it.each(['same message', 'new session'])('finishes Markdown like cold history with reciprocal footnotes: %s', transition => {
+  const history = 'Note[^n].\n\n> [^n]: footnote\n\n~~~js\nconst a=1;\n~~~';
+  const reply = (content: string, isStreaming: boolean, currentSessionId: string) =>
+    <MarkdownRenderer key="reply" workingDir="" {...{ content, isStreaming, currentSessionId }} />;
+  const view = render(reply(history, false, 'one'));
+  const check = () => {
+    const section = view.container.querySelector('section[data-footnotes]')!;
+    const pre = view.container.querySelector('pre')!;
+    expect(pre.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const reference = view.container.querySelector<HTMLAnchorElement>('sup a')!;
+    const back = section.querySelector<HTMLAnchorElement>('a')!;
+    expect(reference.hash).toBe('#' + back.closest('li')!.id);
+    expect(back.hash).toBe('#' + reference.id);
+  };
+  check();
+  const long = history.replace('a=1', 'a=' + '1'.repeat(9000));
+  view.rerender(reply(long, true, 'one'));
+  view.rerender(reply(long, false, transition === 'same message' ? 'one' : 'two'));
+  check();
+  const cold = render(reply(long, false, 'one'));
+  expect(view.container.querySelector('pre')!.outerHTML).toBe(cold.container.querySelector('pre')!.outerHTML);
+  expect(view.container.querySelector('section[data-footnotes]')!.outerHTML).toBe(cold.container.querySelector('section[data-footnotes]')!.outerHTML);
+});
+
+it.each([
+  ['across the deferral threshold', '~~~js', 'const first = 1; //' + 'x'.repeat(8160), '.hljs-keyword'],
+  ['in a non-standalone deferred fence', 'prose\n~~~js title=example', 'const first = ' + '1'.repeat(9000), ''],
+])('preserves the original range %s through append and seal', async (_label, opening, initial, token) => {
+  const reply = (body: string) => <MarkdownRenderer workingDir="" content={opening + '\n' + body} isStreaming />;
+  const view = render(reply(initial));
+  const code = view.container.querySelector('pre code')!;
+  const selected = (token ? code.querySelector(token)! : code).firstChild!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(selected, 0);
+  range.setEnd(selected, 5);
+  selection.addRange(range);
+  const appended = initial + '\nconst appended = 2;';
+  try {
+    for (const sealed of [false, true]) {
+      const body = sealed ? appended + '\nconst final = 3;' : appended;
+      view.rerender(reply(body + (sealed ? '\n~~~\n\nafter' : '')));
+      if (sealed) await waitFor(() => expect(view.container.lastElementChild?.lastElementChild?.textContent).toBe('after'));
+      await waitFor(() => expect(code.textContent?.trimEnd()).toBe(body));
+      expect(range.startContainer).toBe(selected);
+      expect(range.collapsed).toBe(false);
+      expect(selection.getRangeAt(0)).toBe(range);
+      expect(selection.toString()).toBe('const');
+    }
+  } finally {
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+  }
+  expect(view.container.querySelectorAll('pre code .hljs-keyword')).toHaveLength(3);
+});
+
+describe.each([64, 9000])('selected %i-byte fence body', length => {
+  it.each([
+    ['\nafter', 'p', 'after'],
+    ['\n\n- next', 'ul > li', 'next'],
+  ])('keeps its range when sealed with %j', async (suffix, selector, expected) => {
+    const open = '~~~js\n' + 'const first = 1;\nconst last = 2;'.padEnd(length, ' ');
+    const finished = open + '\n~~~' + suffix;
+    const reply = (content: string, isStreaming: boolean) => <MarkdownRenderer workingDir="" {...{ content, isStreaming }} />;
+    const view = render(reply(open, true));
+    const pre = view.container.querySelector('pre')!;
+    const code = pre.querySelector('code')!;
+    const selected = (code.querySelector('.hljs-keyword') ?? code).firstChild!;
+    const range = document.createRange();
+    const selection = window.getSelection()!;
+    range.setStart(selected, 0);
+    range.setEnd(selected, 5);
+    selection.addRange(range);
+    try {
+      view.rerender(reply(finished, true));
+      await waitFor(() => expect(view.container.querySelector(selector)?.textContent).toBe(expected));
+      expect(view.container.querySelector('pre')).toBe(pre);
+      expect(pre.querySelector('code')).toBe(code);
+      expect(selection.getRangeAt(0)).toBe(range);
+      expect(range.startContainer).toBe(selected);
+      expect(range.collapsed).toBe(false);
+      expect(selection.toString()).toBe('const');
+    } finally {
+      act(() => {
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+    }
+    const baseline = render(reply(finished, false));
+    expect(view.container.querySelector('pre code')!.innerHTML).toBe(baseline.container.querySelector('pre code')!.innerHTML);
+    view.rerender(reply(finished, false));
+    expect(view.container.innerHTML).toBe(baseline.container.innerHTML);
+  });
+});
+
+it('shows the final line from the sealing update without disturbing the selected prefix', async () => {
+  const body = 'const first = 1;\n' + ' '.repeat(9000) + 'work();';
+  const reply = (suffix: string) => <MarkdownRenderer workingDir="" content={'~~~js\n' + body + suffix} isStreaming />;
+  const view = render(reply(''));
+  const code = view.container.querySelector('pre code')!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(code.firstChild!, 0);
+  range.setEnd(code.firstChild!, 5);
+  selection.addRange(range);
+  try {
+    view.rerender(reply('\nconst FINAL_LINE = true;\n~~~'));
+    await waitFor(() => expect(code.textContent).toBe(body + '\nconst FINAL_LINE = true;\n'));
+    expect(selection.toString()).toBe('const');
+    expect(selection.getRangeAt(0)).toBe(range);
+    expect(code.querySelector('span')).toBeNull();
+  } finally {
+    selection.removeAllRanges();
+  }
+});
+
+it.each(['collapse', 'move'])('keeps an intersecting selection through seal and append until %s', async action => {
+  const open = '~~~js\nconst value = "' + 'x'.repeat(9000) + '";';
+  const reply = (content: string) => <MarkdownRenderer workingDir="" content={content} isStreaming />;
+  const view = render(reply(open));
+  const code = view.container.querySelector('pre code')!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.setStart(code.firstChild!, 0);
+  range.setEnd(code.firstChild!, 5);
+  selection.addRange(range);
+  view.rerender(reply(open + '\n~~~'));
+  view.rerender(reply(open + '\n~~~\n\nafter'));
+  await waitFor(() => expect(view.container.querySelector('p')?.textContent).toBe('after'));
+  expect(view.container.querySelector('pre code')).toBe(code);
+  expect(selection.toString()).toBe('const');
+  expect(code.querySelector('span')).toBeNull();
+  act(() => {
+    selection.removeAllRanges();
+    if (action === 'move') selection.selectAllChildren(view.container.querySelector('p')!);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  expect(view.container.querySelector('.hljs-keyword')?.textContent).toBe('const');
+  selection.removeAllRanges();
+});
+
+it.each(['closure', 'stop without a closer'])('keeps code layout and restores tokens on %s', async (finish) => {
+  const prefix = '~~~ts\nconst short = 1;\n~~~\n\n';
+  const raw = 'const value = "' + 'x'.repeat(9000) + '";';
+  const open = prefix + '~~~~ts\n' + raw + '\n~~~';
+  const { container, rerender } = render(<MarkdownRenderer content={open} isStreaming workingDir="" />);
+  const blocks = () => container.querySelectorAll('pre code');
+  expect(blocks()[0].querySelector('.hljs-keyword')).not.toBeNull();
+  const code = blocks()[1];
+  const pre = code.closest('pre')!;
+  const layout = { pre: pre.className, code: code.className, text: code.textContent };
+  expect([...pre.classList]).toEqual(expect.arrayContaining([
+    'font-mono', 'text-[length:var(--app-code-font-size)]', 'leading-normal',
+    'p-4', 'pt-10', 'whitespace-pre-wrap', 'break-all',
+  ]));
+  expect(code.classList.contains('hljs')).toBe(true);
+  expect(code.querySelector('span')).toBeNull();
+  expect(code.textContent?.trimEnd()).toBe(raw + '\n~~~');
+  const content = finish === 'closure' ? open + '\n~~~~~  ' : open;
+  rerender(<MarkdownRenderer content={content} isStreaming={finish === 'closure'} workingDir="" />);
+  if (finish === 'closure') {
+    await waitFor(() => expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull());
+    const token = blocks()[1].querySelector('.hljs-keyword');
+    vi.mocked(ReactMarkdown).mockClear();
+    rerender(<MarkdownRenderer content={content} workingDir="" />);
+    expect(blocks()[1].querySelector('.hljs-keyword')).toBe(token);
+    expect(vi.mocked(ReactMarkdown).mock.calls.some(([props]) => props.children?.includes(raw))).toBe(false);
+  }
+  expect(blocks()[1].querySelector('.hljs-keyword')).not.toBeNull();
+  expect({ pre: blocks()[1].closest('pre')?.className, code: blocks()[1].className, text: blocks()[1].textContent }).toEqual(layout);
+  const finished = render(<MarkdownRenderer content={content} workingDir="" />);
+  expect(blocks()[1].closest('pre')?.outerHTML).toBe(finished.container.querySelectorAll('pre')[1].outerHTML);
+});
+
+it('keeps a 4 KiB open fence highlighted even after long prose', () => {
+  const body = 'const value = 1;'.padEnd(4096, ' ');
+  const content = 'intro '.repeat(1600) + '\n\n~~~js\n' + body;
+  const view = render(<MarkdownRenderer content={content} workingDir="" isStreaming />);
+  expect(view.container.querySelector('pre code .hljs-keyword')?.textContent).toBe('const');
+});
+
+it('highlights the entire unfinished fence on stop before a pending reveal frame', () => {
+  const open = '~~~js\nconst first = "' + 'x'.repeat(9000) + '";';
+  const content = open + '\nconst last = true;';
+  const reply = (source: string, isStreaming: boolean) => <MarkdownRenderer workingDir="" content={source} isStreaming={isStreaming} />;
+  const view = render(reply(open, true));
+  view.rerender(reply(content, true));
+  expect(view.container.querySelector('pre code')?.textContent).not.toContain('last');
+  view.rerender(reply(content, false));
+  expect(view.container.querySelector('pre code')?.textContent).toBe(content.slice(6) + '\n');
+  expect(view.container.querySelectorAll('pre code .hljs-keyword')).toHaveLength(2);
+});
 
 it.each([false, true])('renders pasted mixed list markers in a quote (streaming: %s)', (isStreaming) => {
   const content = [

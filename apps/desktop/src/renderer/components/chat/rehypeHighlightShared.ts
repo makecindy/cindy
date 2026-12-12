@@ -19,6 +19,7 @@ interface HighlightEntry {
 
 const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 128;
+export const DEFER_STREAMING_CODE_LENGTH = 8 * 1024;
 const cache = new Map<string, HighlightEntry>();
 let cacheBytes = 0;
 let sharedTransformer: HighlightTransformer | undefined;
@@ -105,4 +106,42 @@ export function rehypeHighlightShared(): HighlightTransformer {
     }
   };
   return sharedTransformer;
+}
+
+function endsInOpenFence(source: string, node: Element, code: string, syntheticCloser: boolean): boolean {
+  const start = node.position?.start.offset;
+  if (start === undefined || node.position?.end.offset !== source.length) return false;
+  const marker = source[start];
+  if (marker !== '`' && marker !== '~') return false;
+  if (syntheticCloser || node.position.end.column === 1 || !source.trimEnd().endsWith(marker)) return true;
+  const bodyLines = code.match(/\r\n|[\r\n]/g)?.length ?? 0;
+  return bodyLines === node.position.end.line - node.position.start.line;
+}
+
+export function rehypeHighlightStreaming({ syntheticCloser = false } = {}): HighlightTransformer {
+  const highlight = rehypeHighlightShared();
+  return (tree, file) => {
+    const source = file.value;
+    if (typeof source !== 'string' || source.length < DEFER_STREAMING_CODE_LENGTH) {
+      return highlight(tree, file);
+    }
+    let deferred: Element | undefined;
+    visit(tree, 'element', (node, _index, parent) => {
+      if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
+      const classes = node.properties.className;
+      if (!Array.isArray(classes) || !classes.some(value => /^language-./.test(String(value))) ||
+        classes.includes('no-highlight') || classes.includes('nohighlight')) return;
+      const [child] = node.children;
+      if (node.children.length !== 1 || child?.type !== 'text' ||
+        child.value.length < DEFER_STREAMING_CODE_LENGTH || !endsInOpenFence(source, node, child.value, syntheticCloser)) return;
+      deferred = node;
+      node.properties.className = ['no-highlight', ...classes];
+      return false;
+    });
+    try {
+      highlight(tree, file);
+    } finally {
+      if (deferred && Array.isArray(deferred.properties.className)) deferred.properties.className[0] = 'hljs';
+    }
+  };
 }
