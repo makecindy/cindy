@@ -20,7 +20,10 @@ import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDev
 import {
   acknowledgeRemoteSessionActivity,
   acknowledgeSharedTaskCompletion,
+  applyRemoteSessionActivity,
+  clearRemoteSessionActivitySuppression,
   getRemoteSessionActivity,
+  rollbackOptimisticRemoteSessionActivity,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import {
@@ -42,7 +45,9 @@ const viewedSources = new Map<string, Set<ViewedSource>>();
 const viewedSourceListeners = new Set<() => void>();
 const activeViewedTokens = new Map<string, Set<symbol>>();
 const manualUnreadHeldRows = new Set<string>();
-const manualUnreadRemoteRows = new Set<string>();
+const inflightReceiptPromises = new Map<string, Promise<unknown>>();
+const inflightMarkUnreadPromises = new Map<string, Promise<unknown>>();
+let optimisticManualUnreadSeq = 0;
 
 function sessionAttentionRowKey(sessionId: string, deviceId?: string | null): string {
   return `${deviceId ?? ''}:${sessionId}`;
@@ -145,7 +150,6 @@ const MAX_ERROR_EXPIRY_TIMER_MS = 2_147_483_647;
 let errorExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let idSnapshot: ReadonlySet<string> = new Set();
 let kindSnapshot: ReadonlyMap<string, AttentionKind> = new Map();
-let manualUnreadRemoteRowKeySnapshot: ReadonlySet<string> = new Set();
 
 function clearErrorExpiryTimer(): void {
   if (errorExpiryTimer === null) return;
@@ -191,7 +195,6 @@ function dropErrorExpiry(sessionId: string): void {
 function emit(): void {
   idSnapshot = new Set(attentionMap.keys());
   kindSnapshot = new Map(attentionMap);
-  manualUnreadRemoteRowKeySnapshot = new Set(manualUnreadRemoteRows);
   for (const l of listeners) l();
 }
 
@@ -220,6 +223,28 @@ export function hydrateSessionAttentionForOwner(ownerId: string | null): void {
     changed = true;
   }
   if (changed) emit();
+  const listManualUnread = typeof window !== 'undefined'
+    ? window.electronAPI?.notificationListManualUnread
+    : undefined;
+  if (!listManualUnread) return;
+  const owner = getDataOwnerGeneration();
+  void listManualUnread()
+    .then((sessionIds) => {
+      if (!Array.isArray(sessionIds) || !isDataOwnerGenerationCurrent(owner) || owner.dataOwnerId !== ownerId) {
+        return;
+      }
+      const added: string[] = [];
+      for (const sessionId of sessionIds) {
+        if (typeof sessionId !== 'string' || !sessionId || attentionMap.has(sessionId)) continue;
+        attentionMap.set(sessionId, 'done');
+        added.push(sessionId);
+      }
+      if (added.length > 0) {
+        emit();
+        persistDoneState(added);
+      }
+    })
+    .catch(() => undefined);
 }
 
 function markSystemAttention(sessionId: string): void {
@@ -239,7 +264,7 @@ const RECEIPT_CLASS_RANK: Record<RemoteReceiptClass, number> = {
 interface PendingRemoteReceipt {
   receiptClass: RemoteReceiptClass;
   releaseGen: number;
-  transportRetry?: { deviceId: string; era: number };
+  transportRetry?: { deviceId: string; era: number; expectedCompletionToken?: string };
 }
 interface RemoteReceiptSyncGen {
   startedGen: number;
@@ -310,8 +335,21 @@ function rebasePendingReceiptsOnNewAttention(
   }
 }
 
+function handleRemoteActivityChanged(
+  changedDeviceId?: string,
+  changedSessionId?: string,
+): void {
+  if (changedDeviceId && changedSessionId) {
+    const phase = getRemoteSessionActivity(changedSessionId, changedDeviceId)?.phase;
+    if (phase === 'running') {
+      manualUnreadHeldRows.delete(sessionAttentionRowKey(changedSessionId, changedDeviceId));
+    }
+  }
+  rebasePendingReceiptsOnNewAttention(changedDeviceId, changedSessionId);
+}
+
 if (typeof window !== 'undefined') {
-  subscribeRemoteSessionActivity(rebasePendingReceiptsOnNewAttention);
+  subscribeRemoteSessionActivity(handleRemoteActivityChanged);
 }
 
 function syncGenOf(sessionId: string): RemoteReceiptSyncGen {
@@ -365,7 +403,11 @@ function flushPendingRemoteReceipt(sessionId: string): void {
     if (errorUnread) return;
   }
   pendingRemoteReceipts.delete(sessionId);
-  sendRemoteReceipt(sessionId, pending.receiptClass);
+  sendRemoteReceipt(
+    sessionId,
+    pending.receiptClass,
+    pending.transportRetry?.expectedCompletionToken,
+  );
 }
 
 function remoteReceiptTargetState(sessionId: string, target: { deviceId: string; era: number }): 'current' | 'unindexed' | 'stale' {
@@ -375,7 +417,60 @@ function remoteReceiptTargetState(sessionId: string, target: { deviceId: string;
   return deviceId === target.deviceId ? 'current' : 'stale';
 }
 
-function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass): void {
+const OPTIMISTIC_MANUAL_UNREAD_PREFIX = 'manual-pending:';
+
+function sendExplicitDirectRemoteClear(
+  sessionId: string,
+  deviceId: string,
+  intent: AttentionClearIntent,
+): void {
+  if (isSharedTaskPeer(deviceId)) {
+    acknowledgeSharedTaskCompletion(sessionId, deviceId);
+    return;
+  }
+  const owner = getDataOwnerGeneration();
+  const rowKey = sessionAttentionRowKey(sessionId, deviceId);
+  const currentActivity = getRemoteSessionActivity(sessionId, deviceId);
+  const rawToken =
+    currentActivity?.phase === 'completed' ? currentActivity.completionToken : undefined;
+  const expectedCompletionToken =
+    rawToken && !rawToken.startsWith(OPTIMISTIC_MANUAL_UNREAD_PREFIX) ? rawToken : undefined;
+  const settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, intent);
+  const invoke = window.electronAPI?.deviceLink?.invoke;
+  if (!invoke) return;
+  const priorMark = inflightMarkUnreadPromises.get(rowKey);
+  const args = expectedCompletionToken
+    ? [sessionId, intent, expectedCompletionToken]
+    : [sessionId, intent];
+  const dispatch = () => invoke(deviceId, 'notification:clear-session-attention', args);
+  const promise = priorMark
+    ? priorMark.catch(() => undefined).then(() => {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        return dispatch();
+      })
+    : dispatch();
+  const run = promise.then(
+    () => {
+      if (isDataOwnerGenerationCurrent(owner)) settleActivity?.(true);
+    },
+    (err) => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      settleActivity?.(formatRemoteError(err).includes('CHANNEL_NOT_ALLOWED'));
+    },
+  );
+  inflightReceiptPromises.set(rowKey, run);
+  void run.finally(() => {
+    if (inflightReceiptPromises.get(rowKey) === run) {
+      inflightReceiptPromises.delete(rowKey);
+    }
+  });
+}
+
+function sendRemoteReceipt(
+  sessionId: string,
+  receiptClass: RemoteReceiptClass,
+  retryExpectedCompletionToken?: string,
+): void {
   const deviceId = getSessionDeviceId(sessionId);
   if (!deviceId) return;
   if (isSharedTaskPeer(deviceId)) {
@@ -385,11 +480,19 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
   const owner = getDataOwnerGeneration();
+  const rowKey = sessionAttentionRowKey(sessionId, deviceId);
   const flushSeqBefore = receiptFlushSeqByDevice.get(deviceId) ?? 0;
   const active = inflightReceiptSessions.get(sessionId);
   if (active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
     && !getRemoteSessionActivity(sessionId, deviceId)) return;
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
+  const currentActivity = getRemoteSessionActivity(sessionId, deviceId);
+  const rawToken =
+    currentActivity?.phase === 'completed'
+      ? currentActivity.completionToken
+      : retryExpectedCompletionToken;
+  const expectedCompletionToken =
+    rawToken && !rawToken.startsWith(OPTIMISTIC_MANUAL_UNREAD_PREFIX) ? rawToken : undefined;
   const settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
   const eraAtSend = attentionEraOf(sessionId);
   const attempt = { deviceId, era: eraAtSend, ownsSuppression: settleActivity !== undefined };
@@ -402,16 +505,26 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
     inflightReceiptSessions.delete(sessionId);
     return true;
   };
-  void withTransientRemoteRetry(() => {
-    if (!isDataOwnerGenerationCurrent(owner)) {
-      throw new Error('OWNER_CHANGED');
+  const priorMark = inflightMarkUnreadPromises.get(rowKey);
+  const args = expectedCompletionToken
+    ? [sessionId, wireIntent, expectedCompletionToken]
+    : [sessionId, wireIntent];
+  const run = withTransientRemoteRetry(() => {
+    const attemptInvoke = () => {
+      if (!isDataOwnerGenerationCurrent(owner)) {
+        throw new Error('OWNER_CHANGED');
+      }
+      const target = remoteReceiptTargetState(sessionId, attempt);
+      if (!isCurrentAttempt() || target === 'stale') {
+        throw new Error(RECEIPT_SUPERSEDED);
+      }
+      if (target === 'unindexed') throw RECEIPT_TARGET_UNINDEXED;
+      return invoke(deviceId, 'notification:clear-session-attention', args);
+    };
+    if (priorMark) {
+      return priorMark.catch(() => undefined).then(() => attemptInvoke());
     }
-    const target = remoteReceiptTargetState(sessionId, attempt);
-    if (!isCurrentAttempt() || target === 'stale') {
-      throw new Error(RECEIPT_SUPERSEDED);
-    }
-    if (target === 'unindexed') throw RECEIPT_TARGET_UNINDEXED;
-    return invoke(deviceId, 'notification:clear-session-attention', [sessionId, wireIntent]);
+    return attemptInvoke();
   }).then(
     () => {
       if (!releaseInflight() || remoteReceiptTargetState(sessionId, attempt) === 'stale') return;
@@ -436,13 +549,23 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
             ? prev.receiptClass
             : receiptClass,
         releaseGen: 0,
-        transportRetry: { deviceId, era: eraAtSend },
+        transportRetry: {
+          deviceId,
+          era: eraAtSend,
+          ...(expectedCompletionToken ? { expectedCompletionToken } : {}),
+        },
       });
       if ((receiptFlushSeqByDevice.get(deviceId) ?? 0) !== flushSeqBefore && !unresponsiveDevicesStore.has(deviceId)) {
         flushPendingRemoteReceipt(sessionId);
       }
     },
   );
+  inflightReceiptPromises.set(rowKey, run);
+  void run.finally(() => {
+    if (inflightReceiptPromises.get(rowKey) === run) {
+      inflightReceiptPromises.delete(rowKey);
+    }
+  });
 }
 
 export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
@@ -467,11 +590,16 @@ export function clearSystemSessionAttention(
   if (intent === 'passive' && manualUnreadHeldRows.has(rowKey)) return;
   if (intent === 'explicit') manualUnreadHeldRows.delete(rowKey);
   if (typeof window === 'undefined') return;
-  if (!explicitDeviceId || !attentionMap.has(sessionId)) {
+  if (!explicitDeviceId) {
     const clear = window.electronAPI?.notificationClearSessionAttention;
     if (clear) void clear(sessionId, intent).catch(() => undefined);
   }
-  if (explicitDeviceId && indexedDeviceId && indexedDeviceId !== explicitDeviceId) return;
+  if (explicitDeviceId && indexedDeviceId !== explicitDeviceId) {
+    if (intent === 'explicit' || getRemoteSessionActivity(sessionId, explicitDeviceId)?.attention) {
+      sendExplicitDirectRemoteClear(sessionId, explicitDeviceId, intent);
+    }
+    return;
+  }
   const pending = pendingRemoteReceipts.get(sessionId);
   const knownRemote =
     indexedDeviceId !== undefined
@@ -524,27 +652,11 @@ export function getSessionAttentionKinds(): ReadonlyMap<string, AttentionKind> {
   return kindSnapshot;
 }
 
-export function getManualUnreadRemoteRowKeys(): ReadonlySet<string> {
-  return manualUnreadRemoteRowKeySnapshot;
-}
-
-export function useManualUnreadRemoteRowKeys(): ReadonlySet<string> {
-  return useSyncExternalStore(
-    subscribeSessionAttention,
-    getManualUnreadRemoteRowKeys,
-    getManualUnreadRemoteRowKeys,
-  );
-}
-
 export function getSessionAttentionKind(
   sessionId: string,
   deviceId?: string | null,
 ): AttentionKind | undefined {
-  if (deviceId) {
-    return manualUnreadRemoteRows.has(sessionAttentionRowKey(sessionId, deviceId))
-      ? 'done'
-      : undefined;
-  }
+  if (deviceId) return undefined;
   return attentionMap.get(sessionId);
 }
 
@@ -600,8 +712,8 @@ const readGroupReplies = new WeakSet<GroupReply>();
 subscribeDataOwnerGeneration(() => {
   groupReplyAttention.clear();
   manualUnreadHeldRows.clear();
-  const hadRemoteManualUnread = manualUnreadRemoteRows.size > 0;
-  manualUnreadRemoteRows.clear();
+  inflightReceiptPromises.clear();
+  inflightMarkUnreadPromises.clear();
   errorAttentionExpiresAt.clear();
   clearErrorExpiryTimer();
   pendingRemoteReceipts.clear();
@@ -611,7 +723,6 @@ subscribeDataOwnerGeneration(() => {
   inflightReceiptSessions.clear();
   pendingActivitySigSeen.clear();
   receiptFlushSeqByDevice.clear();
-  if (hadRemoteManualUnread) emit();
 });
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
@@ -666,15 +777,73 @@ export function markSessionUnread(
   const deviceId = options?.deviceId || undefined;
   const rowKey = sessionAttentionRowKey(sessionId, deviceId);
   if (deviceId) {
-    if (manualUnreadRemoteRows.has(rowKey)) return false;
-    if (options?.holdWhileViewed || isSessionCurrentlyViewed(sessionId, deviceId)) {
-      manualUnreadHeldRows.add(rowKey);
-    }
+    if (getRemoteSessionActivity(sessionId, deviceId) !== undefined) return false;
+    const hold = Boolean(options?.holdWhileViewed || isSessionCurrentlyViewed(sessionId, deviceId));
+    if (hold) manualUnreadHeldRows.add(rowKey);
+    attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
     if (getSessionDeviceId(sessionId) === deviceId) {
       pendingRemoteReceipts.delete(sessionId);
     }
-    manualUnreadRemoteRows.add(rowKey);
-    emit();
+    clearRemoteSessionActivitySuppression(sessionId, deviceId);
+    const optimisticToken = `${OPTIMISTIC_MANUAL_UNREAD_PREFIX}${++optimisticManualUnreadSeq}`;
+    applyRemoteSessionActivity(deviceId, {
+      sessionId,
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: optimisticToken,
+      completionNotification: 'silent',
+    });
+    const invoke = typeof window !== 'undefined' ? window.electronAPI?.deviceLink?.invoke : undefined;
+    if (invoke) {
+      const owner = getDataOwnerGeneration();
+      const priorClear = inflightReceiptPromises.get(rowKey);
+      const run = (async () => {
+        if (priorClear) await priorClear.catch(() => undefined);
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (getRemoteSessionActivity(sessionId, deviceId)?.completionToken !== optimisticToken) return;
+        try {
+          const raw = await invoke(deviceId, 'notification:mark-session-unread', [sessionId]);
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          const result =
+            raw && typeof raw === 'object'
+              ? (raw as { marked?: unknown; completionToken?: unknown })
+              : null;
+          if (result?.marked === false) {
+            rollbackOptimisticRemoteSessionActivity(sessionId, deviceId, optimisticToken);
+            manualUnreadHeldRows.delete(rowKey);
+            return;
+          }
+          const confirmedToken =
+            typeof result?.completionToken === 'string' && result.completionToken.length > 0
+              ? result.completionToken
+              : undefined;
+          if (
+            confirmedToken &&
+            getRemoteSessionActivity(sessionId, deviceId)?.completionToken === optimisticToken
+          ) {
+            applyRemoteSessionActivity(deviceId, {
+              sessionId,
+              phase: 'completed',
+              attention: true,
+              compactDetail: '',
+              completionToken: confirmedToken,
+              completionNotification: 'silent',
+            });
+          }
+        } catch {
+          if (!isDataOwnerGenerationCurrent(owner)) return;
+          rollbackOptimisticRemoteSessionActivity(sessionId, deviceId, optimisticToken);
+          manualUnreadHeldRows.delete(rowKey);
+        }
+      })();
+      inflightMarkUnreadPromises.set(rowKey, run);
+      void run.finally(() => {
+        if (inflightMarkUnreadPromises.get(rowKey) === run) {
+          inflightMarkUnreadPromises.delete(rowKey);
+        }
+      });
+    }
     return true;
   }
   if (attentionMap.has(sessionId)) return false;
@@ -682,7 +851,33 @@ export function markSessionUnread(
     manualUnreadHeldRows.add(rowKey);
   }
   pendingRemoteReceipts.delete(sessionId);
-  addSessionAttention(sessionId, 'done');
+  attentionMap.set(sessionId, 'done');
+  emit();
+  persistDoneState([sessionId]);
+  const markUnread =
+    typeof window !== 'undefined' ? window.electronAPI?.notificationMarkSessionUnread : undefined;
+  if (markUnread) {
+    const owner = getDataOwnerGeneration();
+    void markUnread(sessionId)
+      .then((result) => {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (result?.marked === false && attentionMap.get(sessionId) === 'done') {
+          manualUnreadHeldRows.delete(rowKey);
+          if (attentionMap.delete(sessionId)) emit();
+          persistDoneState([sessionId]);
+        }
+      })
+      .catch(() => {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (attentionMap.get(sessionId) === 'done') {
+          manualUnreadHeldRows.delete(rowKey);
+          if (attentionMap.delete(sessionId)) emit();
+          persistDoneState([sessionId]);
+        }
+      });
+  } else {
+    markSystemAttention(sessionId);
+  }
   return true;
 }
 
@@ -703,12 +898,11 @@ export function clearSessionAttention(
       return false;
     }
     manualUnreadHeldRows.delete(rowKey);
-    const removedRemoteUnread = manualUnreadRemoteRows.delete(rowKey);
-    if (removedRemoteUnread) emit();
-    if (intent === 'explicit') {
+    const hadRemoteActivity = getRemoteSessionActivity(sessionId, deviceId)?.attention === true;
+    if (intent === 'explicit' || hadRemoteActivity) {
       clearSystemAttention(sessionId, intent, deviceId);
     }
-    return removedRemoteUnread;
+    return hadRemoteActivity;
   }
   if (
     intent === 'passive' &&
@@ -727,6 +921,18 @@ export function clearSessionAttention(
     clearSystemAttention(sessionId, intent);
   }
   return removed;
+}
+
+export function applyMainSessionAttentionMarked(sessionId: string): void {
+  if (!sessionId) return;
+  const existing = attentionMap.get(sessionId);
+  if (existing === 'awaiting' || existing === 'error' || existing === 'done') return;
+  if (isSessionCurrentlyViewed(sessionId)) {
+    manualUnreadHeldRows.add(sessionAttentionRowKey(sessionId));
+  }
+  attentionMap.set(sessionId, 'done');
+  emit();
+  persistDoneState([sessionId]);
 }
 
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
@@ -750,6 +956,13 @@ function parseAttentionClearedPayload(
   return { sessionId, intent: intent === 'explicit' ? 'explicit' : 'passive' };
 }
 
+function parseAttentionMarkedPayload(payload: unknown): { sessionId: string } | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const { sessionId } = payload as { sessionId?: unknown };
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  return { sessionId };
+}
+
 const unsubscribeMainAttentionCleared = (() => {
   if (typeof window === 'undefined') return null;
   const subscribe = window.electronAPI?.onSessionAttentionCleared;
@@ -758,6 +971,17 @@ const unsubscribeMainAttentionCleared = (() => {
     const parsed = parseAttentionClearedPayload(payload);
     if (!parsed) return;
     applyMainSessionAttentionCleared(parsed.sessionId, parsed.intent);
+  });
+})();
+
+const unsubscribeMainAttentionMarked = (() => {
+  if (typeof window === 'undefined') return null;
+  const subscribe = window.electronAPI?.onSessionAttentionMarked;
+  if (!subscribe) return null;
+  return subscribe((payload: unknown) => {
+    const parsed = parseAttentionMarkedPayload(payload);
+    if (!parsed) return;
+    applyMainSessionAttentionMarked(parsed.sessionId);
   });
 })();
 
@@ -779,6 +1003,7 @@ if (import.meta.hot) {
   import.meta.hot.accept(() => {});
   import.meta.hot.dispose(() => {
     unsubscribeMainAttentionCleared?.();
+    unsubscribeMainAttentionMarked?.();
     unsubscribeErrorExpiryWake?.();
     clearErrorExpiryTimer();
   });
@@ -805,9 +1030,9 @@ export function clearSessionAttentionMany(
         continue;
       }
       manualUnreadHeldRows.delete(rowKey);
-      const removed = manualUnreadRemoteRows.delete(rowKey);
-      if (removed) changed += 1;
-      if (intent === 'explicit') bridgeSessionIds.push(sessionId);
+      const hadRemoteActivity = getRemoteSessionActivity(sessionId, deviceId)?.attention === true;
+      if (hadRemoteActivity) changed += 1;
+      if (intent === 'explicit' || hadRemoteActivity) bridgeSessionIds.push(sessionId);
       continue;
     }
     if (intent === 'passive' && attentionMap.get(sessionId) === 'error') continue;

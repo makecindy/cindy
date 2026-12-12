@@ -133,7 +133,6 @@ import {
   clearSystemSessionAttention,
   registerActiveViewedSession,
   releaseManualUnreadHold,
-  useManualUnreadRemoteRowKeys,
   useSessionAttentionSnapshot,
   useViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
@@ -1414,7 +1413,6 @@ function ExpandedView({
   );
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
-  const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -1461,7 +1459,6 @@ function ExpandedView({
       notifications: sidebarNotifications,
       attentionKinds,
       urgentSessionIds: urgentSet,
-      remoteUnreadRows: manualUnreadRemoteRows,
       remoteUnreadScheduleRows,
       remotePhaseOf: (sessionId, deviceId) =>
         getRemoteSessionActivity(sessionId, deviceId)?.phase,
@@ -2110,7 +2107,6 @@ function ExpandedView({
       runningSessionIds: displayRunningSessionIds,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
-      remoteUnreadRows: manualUnreadRemoteRows,
       remoteUnreadScheduleRows,
       remoteWaitingRows,
     };
@@ -2146,7 +2142,6 @@ function ExpandedView({
     activeSessionId,
     attentionKinds,
     displayRunningSessionIds,
-    manualUnreadRemoteRows,
     remoteActivityRevision,
     remoteUnreadScheduleRows,
     remoteWaitingRows,

@@ -45,10 +45,12 @@ import {
   isRemoteSessionActivityActive,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
-import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import {
+  getSessionDeviceId,
+  useRemoteUnreadScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
 import { useActionableAgentIslandActivities } from '@/state/agentIslandActivity';
 import {
-  useManualUnreadRemoteRowKeys,
   useSessionAttentionKinds,
 } from '@/lib/sessionAttentionStore';
 import { sessionRowKey } from '../sessionRowKey';
@@ -218,11 +220,11 @@ export function PinnedSection({
 
   const activities = useActionableAgentIslandActivities();
   const attentionKinds = useSessionAttentionKinds();
-  const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   useRemoteSessionActivityRevision('phase');
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)
     || (session.deviceLinkDeviceId
-      ? manualUnreadRemoteRows.has(sessionRowKey(session))
+      ? remoteUnreadScheduleRows.has(sessionRowKey(session))
       : notifications.has(session.id)
         || attentionKinds.has(session.id)
         || activities.get(session.id)?.phase === 'needs-interaction')

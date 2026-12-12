@@ -260,6 +260,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:schedule:webhook-release',
   'maker:schedule:webhook-restore',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   TASK_ACTIVITY_SNAPSHOT,
   'agent-island:completion-action',
   'maker:project-automation:reconcile',

@@ -40,7 +40,6 @@ import {
   useRemoteDevices,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
-import { useManualUnreadRemoteRowKeys } from '@/lib/sessionAttentionStore';
 import {
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
@@ -461,7 +460,6 @@ export function ProjectsSection({
 
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const urgentSet = useSessionAttentionUrgencySet();
-  const manualUnreadRemoteRows = useManualUnreadRemoteRowKeys();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
   const collapsedAttentionToneFor = useCallback(
@@ -472,7 +470,6 @@ export function ProjectsSection({
         notifications,
         attentionKinds,
         urgentSessionIds: urgentSet,
-        remoteUnreadRows: manualUnreadRemoteRows,
         remoteUnreadScheduleRows,
         remotePhaseOf: (sessionId, deviceId) =>
           getRemoteSessionActivity(sessionId, deviceId)?.phase,
@@ -483,7 +480,6 @@ export function ProjectsSection({
       notifications,
       attentionKinds,
       urgentSet,
-      manualUnreadRemoteRows,
       remoteUnreadScheduleRows,
       remoteActivityRevision,
     ],
@@ -499,7 +495,6 @@ export function ProjectsSection({
         runningSessionIds,
         attentionSessionIds: notifications,
         waitingSessionIds: waiting,
-        remoteUnreadRows: manualUnreadRemoteRows,
         remoteUnreadScheduleRows,
       },
       [
@@ -515,7 +510,6 @@ export function ProjectsSection({
     notifications,
     urgentSet,
     attentionKinds,
-    manualUnreadRemoteRows,
     remoteUnreadScheduleRows,
     projects,
     dialogues,

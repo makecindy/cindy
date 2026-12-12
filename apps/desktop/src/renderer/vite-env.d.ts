@@ -3555,9 +3555,12 @@ interface ElectronAPI {
   /** 将对应 session 标记为需要关注，同步灵动岛状态。 */
   notificationMarkSessionAttention: (sessionId: string) => Promise<void>;
   /** 用户查看或处置对应 session 后，同步逐任务已读回执。 */
+  notificationMarkSessionUnread?: (sessionId: string) => Promise<{ marked: boolean; completionToken?: string }>;
+  notificationListManualUnread?: () => Promise<string[]>;
   notificationClearSessionAttention: (
     sessionId: string,
     intent?: 'explicit' | 'passive',
+    expectedCompletionToken?: string,
   ) => Promise<void>;
   /**
    * main → renderer 的会话已读广播(payload:{ sessionId, intent })。清除来源可能是
@@ -3565,6 +3568,7 @@ interface ElectronAPI {
    * 红绿点一并清掉;本机自己发起的清除收到回声做幂等 no-op。
    */
   onSessionAttentionCleared: (callback: (payload: unknown) => void) => () => void;
+  onSessionAttentionMarked?: (callback: (payload: unknown) => void) => () => void;
   /** 用户点击系统通知后，主进程把对应 sessionId 广播过来，renderer 跳路由。 */
   onNotificationFocusSession: (callback: (sessionId: string) => void) => () => void;
 

@@ -621,3 +621,86 @@ test('Host session activity expires unread error attention after 4 hours and bro
     tracker.dispose();
   }
 });
+
+test('Host manual unread persists across restart, guards higher priority states, and rejects stale read tokens', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-manual-unread-'));
+  const ownerId = 'owner-sync-1';
+  const rows = new Map([
+    ['s-cold', { status: 'active', archivedAt: null, source: null }],
+    ['s-archived', { status: 'archived', archivedAt: 1000, source: null }],
+    ['s-plugin', { status: 'active', archivedAt: null, source: 'plugin-page' }],
+    ['s-busy', { status: 'active', archivedAt: null, source: null }],
+    ['s-err', { status: 'active', archivedAt: null, source: null }],
+  ]);
+  const emitted = [];
+  let now = 2_000_000;
+  const makeTracker = () => createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+    manualUnreadStorageScope: () => ({ userDataDir, ownerId }),
+    readSessionForManualUnread: async id => rows.get(id) ?? null,
+    sessionExists: async id => rows.has(id),
+  });
+
+  const first = makeTracker();
+  try {
+    first.handleEvent({ sessionId: 's-busy', event: { type: 'status', data: { isRunning: true } } });
+    first.handleEvent({ sessionId: 's-err', event: { type: 'status', data: { isRunning: true } } });
+    first.handleEvent({ sessionId: 's-err', event: { type: 'error', data: { message: 'boom' } } });
+
+    assert.equal((await first.markManualUnread('s-busy')).marked, false);
+    assert.equal((await first.markManualUnread('s-err')).marked, false);
+    assert.equal((await first.markManualUnread('s-archived')).marked, false);
+    assert.equal((await first.markManualUnread('s-plugin')).marked, false);
+    assert.equal((await first.markManualUnread('s-missing')).marked, false);
+    assert.equal(first.getSessionActivity('s-err')?.phase, 'error');
+
+    const marked = await first.markManualUnread('s-cold');
+    assert.equal(marked.marked, true);
+    assert.ok(marked.completionToken?.startsWith('manual:'));
+    assert.equal(emitted.at(-1)?.sessionId, 's-cold');
+    assert.equal(emitted.at(-1)?.phase, 'completed');
+    assert.equal(emitted.at(-1)?.attention, true);
+    assert.equal(emitted.at(-1)?.completionToken, marked.completionToken);
+    assert.equal(emitted.at(-1)?.completionNotification, 'silent');
+
+    await first.acknowledgeRead('s-cold', 'explicit', 'older-token-before-mark');
+    assert.equal(first.getSessionActivity('s-cold')?.attention, true);
+    assert.deepEqual(first.listManualUnreadSessionIds(), ['s-cold']);
+  } finally {
+    first.dispose();
+  }
+
+  const restarted = makeTracker();
+  try {
+    const replayed = [];
+    restarted.replay(payload => replayed.push(payload));
+    const replayedCold = replayed.find(item => item.sessionId === 's-cold');
+    assert.ok(replayedCold);
+    assert.equal(replayedCold.phase, 'completed');
+    assert.equal(replayedCold.attention, true);
+    assert.equal(replayedCold.completionNotification, 'silent');
+    assert.ok(replayedCold.completionToken?.startsWith('manual:'));
+    assert.deepEqual(restarted.listManualUnreadSessionIds(), ['s-cold']);
+
+    await restarted.acknowledgeRead('s-cold', 'explicit', replayedCold.completionToken);
+    assert.equal(restarted.getSessionActivity('s-cold'), null);
+    assert.deepEqual(restarted.listManualUnreadSessionIds(), []);
+  } finally {
+    restarted.dispose();
+  }
+
+  const third = makeTracker();
+  try {
+    assert.equal(third.getSessionActivity('s-cold'), null);
+    assert.deepEqual(third.listManualUnreadSessionIds(), []);
+  } finally {
+    third.dispose();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+});

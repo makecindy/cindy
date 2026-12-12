@@ -2090,6 +2090,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return null;
     }
   };
+  const readSessionForManualUnread = async (sessionId: string) => {
+    if (!current()) return null;
+    try {
+      const row = await call('/api/sessions/get', { sessionId }) as Record<string, unknown> | null;
+      if (row && typeof row === 'object') {
+        return {
+          status: typeof row.status === 'string' ? row.status : null,
+          archivedAt: typeof row.archivedAt === 'number' ? row.archivedAt : null,
+          source: typeof row.source === 'string' ? row.source : null,
+        };
+      }
+      if (deps.readSessionActivityMeta) {
+        const meta = await deps.readSessionActivityMeta(sessionId);
+        return meta ? { status: 'active', archivedAt: null, source: null } : null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
   const activityTracker = createHostSessionActivityTracker({
     emit: payload => emitScoped(SESSION_ACTIVITY_CHANNEL, payload),
     onForegroundActivityChanged: () => {
@@ -2099,6 +2119,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       dispatch.publishHostTaskActivity(() => activityTracker.getForegroundTaskActivity(true));
     },
     sessionExists: async sessionId => Boolean(await readSessionMetaForActivity(sessionId)),
+    readSessionForManualUnread,
+    manualUnreadStorageScope: () => {
+      const ownerId = isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
+      return ownerId && deps.profileDir ? { userDataDir: deps.profileDir, ownerId } : null;
+    },
     readSessionMeta: readSessionMetaForActivity,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
   });
@@ -2114,6 +2139,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...item,
         activityPhase: activity?.phase ?? 'idle',
         activityAttention: activity?.attention ?? false,
+        ...(activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
         ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
         ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
@@ -2143,10 +2169,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     );
     getDeviceLinkInvokeContext()?.historyView?.setExpanded(keys);
   });
-  registry.register('notification:clear-session-attention', async ([sessionId, intent]) => {
+  registry.register('notification:clear-session-attention', async ([sessionId, intent, expectedCompletionToken]) => {
     assertCurrent();
     if (typeof sessionId !== 'string' || !sessionId) return;
-    await activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive');
+    const token =
+      typeof expectedCompletionToken === 'string' && expectedCompletionToken.length > 0 && expectedCompletionToken.length <= 128
+        ? expectedCompletionToken
+        : undefined;
+    await activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive', token);
+  });
+  registry.register('notification:mark-session-unread', async ([sessionId]) => {
+    assertCurrent();
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return { marked: false };
+    return activityTracker.markManualUnread(sessionId);
   });
   registry.register(TASK_ACTIVITY_SNAPSHOT, () => {
     assertCurrent();
@@ -2775,8 +2810,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!snapshot) return null;
       return activityTracker.isInboxTurnSilenced(sessionId) ? { ...snapshot, inflightSilenced: true } : snapshot;
     },
-    acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
-      current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
+    acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit', expectedCompletionToken?: string) => (
+      current()
+        ? activityTracker.acknowledgeRead(
+            sessionId,
+            intent === 'explicit' ? 'explicit' : 'passive',
+            expectedCompletionToken,
+          )
+        : Promise.resolve()
+    ),
+    markSessionUnread: (sessionId: string) => (
+      current() ? activityTracker.markManualUnread(sessionId) : Promise.resolve({ marked: false })
+    ),
+    listManualUnreadSessionIds: () => (
+      current() ? activityTracker.listManualUnreadSessionIds() : []
     ),
     releaseSilentTurnHold: (sessionId: string) => {
       if (current()) activityTracker.releaseSilentTurnHold(sessionId);

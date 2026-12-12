@@ -1189,6 +1189,8 @@ function projectInvokeResultForTunnel(
         ...(workerModelIdentity ? { workerModelIdentity } : {}),
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(typeof row.activityCompletionToken === 'string' && row.activityCompletionToken.length > 0 && row.activityCompletionToken.length <= 128
+          ? { activityCompletionToken: row.activityCompletionToken } : {}),
         ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
         ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
         ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()

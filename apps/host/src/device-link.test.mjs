@@ -4150,10 +4150,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
         ? { format: 'active-sessions-v2', sessions: rows }
         : rows;
     },
-    clearSessionAttention: async (id, intent) => {
-      await host.acknowledgeSessionRead(id, intent);
+    clearSessionAttention: async (id, intent, expectedCompletionToken) => {
+      await host.acknowledgeSessionRead(id, intent, expectedCompletionToken);
       return { ok: true };
     },
+    markSessionUnread: async id => host.markSessionUnread(id),
+    listManualUnread: async () => host.listManualUnreadSessionIds(),
     ackInterrupted: async id => { await ackSessionTurnEndedDurable(String(id)); return { ok: true }; },
     dismissError: (id, cid) => dismissHostErrorMessage(
       id,
@@ -4299,6 +4301,50 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   });
   assert.equal(clearResponse.status, 200);
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
+
+  const c2BeforeManual = c2Pushes.length;
+  const marked = await c1.invoke('host', { channel: 'notification:mark-session-unread', args: ['task-1'] });
+  assert.equal(marked.ok, true, JSON.stringify(marked));
+  assert.equal(marked.result?.marked, true);
+  assert.equal(typeof marked.result?.completionToken, 'string');
+  const manualToken = marked.result.completionToken;
+  await waitFor(() => c2Pushes.slice(c2BeforeManual).some(
+    p => p.ch === SESSION_ACTIVITY_CHANNEL
+      && p.payload?.sessionId === 'task-1'
+      && p.payload?.phase === 'completed'
+      && p.payload?.attention === true
+      && p.payload?.completionToken === manualToken
+      && p.payload?.completionNotification === 'silent',
+  ));
+  const activeAfterManual = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  assert.equal(activeAfterManual.ok, true);
+  const manualRow = activeAfterManual.result.sessions.find(s => s.sessionId === 'task-1');
+  assert.equal(manualRow?.activityPhase, 'completed');
+  assert.equal(manualRow?.activityAttention, true);
+  assert.equal(manualRow?.activityCompletionToken, manualToken);
+
+  const listManualRes = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/list-manual-unread`, {
+    method: 'POST', headers: { authorization: 'Bearer synthetic-stream', 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(listManualRes.status, 200);
+  assert.deepEqual(await listManualRes.json(), ['task-1']);
+
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', 'stale-token-from-before-mark'],
+  });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
+  const c1BeforeReadSync = c1Pushes.length;
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', manualToken],
+  });
+  await waitFor(() => c1Pushes.slice(c1BeforeReadSync).some(
+    p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.sessionId === 'task-1' && p.payload?.attention === false,
+  ));
+  assert.equal(host.listManualUnreadSessionIds().includes('task-1'), false);
 
   const view = await c1.invoke('host', { channel: 'local-db:messages:view', args: ['task-1', { lazyDetails: true, workLines: true }] });
   assert.equal(view.ok, true, JSON.stringify(view));

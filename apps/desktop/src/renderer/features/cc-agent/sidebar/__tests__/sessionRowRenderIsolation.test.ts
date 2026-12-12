@@ -21,13 +21,16 @@ import type { CindyMakeGlobalState, MakeDoctorReport } from '../../../../../shar
 import {
   addSessionAttention,
   clearSessionAttention,
-  getManualUnreadRemoteRowKeys,
   getSessionAttentionKind,
   isManualUnreadHeld,
   markSessionUnread,
   registerActiveViewedSession,
   releaseManualUnreadHold,
 } from '@/lib/sessionAttentionStore';
+import {
+  getRemoteSessionActivity,
+  removeRemoteSessionActivityEntry,
+} from '@/features/device-link/remoteSessionActivityStore';
 import { SessionAttentionUrgencyProvider } from '../../contexts/SessionAttentionUrgencyContext';
 import { unreadSuccessScheduleRunIds } from '../../lib/automationSidebarGrouping';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
@@ -807,13 +810,12 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
         await Promise.resolve();
       });
 
-      expect(getSessionAttentionKind('shared', 'dev-a')).toBe('done');
-      expect(getManualUnreadRemoteRowKeys().has('dev-a:shared')).toBe(true);
+      expect(getRemoteSessionActivity('shared', 'dev-a')?.phase).toBe('completed');
+      expect(getRemoteSessionActivity('shared', 'dev-a')?.attention).toBe(true);
       expect(isManualUnreadHeld('shared', 'dev-a')).toBe(true);
       expect(rows[0]?.querySelector('[data-sidebar-right-status="done"]')).not.toBeNull();
 
-      expect(getSessionAttentionKind('shared', 'dev-b')).toBeUndefined();
-      expect(getManualUnreadRemoteRowKeys().has('dev-b:shared')).toBe(false);
+      expect(getRemoteSessionActivity('shared', 'dev-b')).toBeUndefined();
       expect(rows[1]?.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
       expect(markScheduleRunsReadAndSync).toHaveBeenCalledTimes(1);
       expect(markScheduleRunsReadAndSync).toHaveBeenLastCalledWith(['dev-b-run'], 'dev-b');
@@ -827,7 +829,7 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
         await Promise.resolve();
       });
 
-      expect(getSessionAttentionKind('shared', 'dev-a')).toBe('done');
+      expect(getRemoteSessionActivity('shared', 'dev-a')?.phase).toBe('completed');
       expect(getSessionAttentionKind('shared')).toBeUndefined();
       expect(markScheduleRunsReadAndSync).toHaveBeenCalledTimes(2);
       expect(markScheduleRunsReadAndSync).toHaveBeenLastCalledWith(['local-run'], undefined);
@@ -838,6 +840,8 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
       clearSessionAttention('shared', { intent: 'explicit' });
       clearSessionAttention('shared', { intent: 'explicit', deviceId: 'dev-a' });
       clearSessionAttention('shared', { intent: 'explicit', deviceId: 'dev-b' });
+      removeRemoteSessionActivityEntry('shared', 'dev-a');
+      removeRemoteSessionActivityEntry('shared', 'dev-b');
     }
   });
 });

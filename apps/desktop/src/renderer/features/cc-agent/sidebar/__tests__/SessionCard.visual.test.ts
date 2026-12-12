@@ -191,7 +191,6 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   getSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   useSessionAttentionKind: (sessionId: string) => mocks.attentionKindBySession.get(sessionId),
   getSessionAttentionKinds: () => mocks.attentionKindBySession,
-  useManualUnreadRemoteRowKeys: () => new Set<string>(),
   subscribeSessionAttention: () => () => undefined,
   markSessionUnread: vi.fn(() => true),
   releaseManualUnreadHold: vi.fn(),

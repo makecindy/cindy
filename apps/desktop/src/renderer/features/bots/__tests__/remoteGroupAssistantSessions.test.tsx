@@ -137,7 +137,6 @@ vi.mock('@/lib/makerChatStore', () => {
 });
 vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKinds: () => new Map(),
-  useManualUnreadRemoteRowKeys: () => new Set<string>(),
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   getRemoteSessionActivity: () => null,

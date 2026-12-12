@@ -37,10 +37,9 @@ it('isolates manually unread remote rows by device row key', () => {
     {
       runningSessionIds: new Set<string>(),
       attentionSessionIds: new Set<string>(['shared-id']),
-      remoteUnreadRows: new Set<string>(['dev-a:shared-id']),
     },
     [deviceA, deviceB],
-    () => undefined,
+    (session) => (session.deviceLinkDeviceId === 'dev-a' ? 'completed' : undefined),
     { projectRemotePhasesById: false },
   );
   expect(sessionPriorityRank(deviceA, context)).toBe(LIVE_TASK_PRIORITY.unread);

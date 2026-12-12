@@ -180,7 +180,6 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   getSessionAttentionKinds: () => h.attention,
   subscribeSessionAttention: () => () => {},
   useSessionAttentionKinds: () => h.attention,
-  useManualUnreadRemoteRowKeys: () => new Set<string>(),
   useSessionAttentionKind: (sessionId: string) => h.attention.get(sessionId),
   clearSessionAttention: (...args: unknown[]) => h.clearSessionAttention(...args),
   clearSystemSessionAttention: (...args: unknown[]) => h.clearSystemSessionAttention(...args),
@@ -1996,11 +1995,18 @@ describe('BotSidebarNestedTasks', () => {
       new Set(),
       new Map(),
       new Map(),
-      () => null,
+      (sessionId, deviceId) =>
+        sessionId === 'shared-nested' && deviceId === 'dev-a'
+          ? {
+              sessionId,
+              phase: 'completed',
+              attention: true,
+              compactDetail: '',
+              completionToken: 'manual:nested-1',
+            }
+          : null,
       undefined,
       Infinity,
-      undefined,
-      { remoteUnreadRows: new Set(['dev-a:shared-nested']) },
     );
     expect(summary.allTasks.find((item) => item.session.deviceLinkDeviceId === 'dev-a')?.unreadDone).toBe(true);
     expect(summary.allTasks.find((item) => item.session.deviceLinkDeviceId === 'dev-b')?.unreadDone).toBe(false);

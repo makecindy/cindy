@@ -136,8 +136,8 @@ describe('collapsed project attention tone', () => {
       notifications: new Set<string>(['shared']),
       attentionKinds: new Map<string, AttentionKind>([['shared', 'done']]),
       urgentSessionIds: new Set<string>(),
-      remoteUnreadRows: new Set<string>(['dev-a:shared']),
-      remotePhaseOf: () => undefined,
+      remotePhaseOf: (_sessionId: string, deviceId?: string | null) =>
+        deviceId === 'dev-a' ? ('completed' as const) : undefined,
     };
     expect(resolveCollapsedProjectAttentionTone({ ...base, sessions: devA })).toBe('done');
     expect(resolveCollapsedProjectAttentionTone({ ...base, sessions: devB })).toBeNull();

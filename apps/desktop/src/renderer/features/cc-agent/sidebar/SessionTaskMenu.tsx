@@ -299,7 +299,13 @@ function ActiveSessionTaskMenu({
     isRunningOrPendingLocal ||
     hasActiveOrUnreadLocalIsland ||
     hasPendingSessionInterruption(session);
-  const canMarkUnread = !guest && !archived && !empty && !pluginPage && !alreadyUnreadOrBusy;
+  const canMarkUnread =
+    !guest &&
+    !archived &&
+    !empty &&
+    !pluginPage &&
+    !alreadyUnreadOrBusy &&
+    !(session.deviceLinkDeviceId && writeBlocked);
   const handleMarkUnread = () => {
     markSessionUnread(session.id, {
       deviceId: session.deviceLinkDeviceId ?? undefined,

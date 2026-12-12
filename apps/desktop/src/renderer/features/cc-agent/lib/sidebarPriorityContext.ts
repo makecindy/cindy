@@ -28,10 +28,7 @@ export function remoteSidebarPriorityRank(
   return liveTaskPriorityRank({
     running: isRemoteTaskRunning(phase, starting.has(session.id)),
     waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
-    unread:
-      phase === 'completed' ||
-      ctx.remoteUnreadScheduleRows?.has(rowKey) === true ||
-      ctx.remoteUnreadRows?.has(rowKey) === true,
+    unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
   });
 }
 

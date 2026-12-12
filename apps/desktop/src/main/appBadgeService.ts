@@ -3,10 +3,14 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import {
   APP_ATTENTION_COUNT_CHANNEL,
   SESSION_ATTENTION_CLEARED_CHANNEL,
+  SESSION_ATTENTION_MARKED_CHANNEL,
+  SESSION_MANUAL_UNREAD_LIST_CHANNEL,
+  type MarkSessionUnreadResult,
   type SessionAttentionClearIntent,
 } from '../shared/sessionAttention';
 import { createLogger } from './logger';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
+import { isDeviceLinkInvoke } from './device-link/invoke-context.js';
 import { setWindowsTaskbarBadge } from './windowsTaskbarBadge';
 import { t } from './i18n.desktop';
 import { throwIpcError } from './utils/ipcValidate';
@@ -16,27 +20,51 @@ import { isDataOwnerPushStamp } from '../shared/dataOwnerPush';
 const log = createLogger('appBadgeService');
 const MAX_SNAPSHOT_SESSION_IDS = 10_000;
 const MAX_SESSION_ID_LENGTH = 512;
+const MAX_COMPLETION_TOKEN_LENGTH = 128;
 const MAX_RETAINED_SESSION_IDS = 100_000;
 const attentionSessionIds = new Set<string>();
 let projectedAttentionCount: number | null = null;
 const projectedSessionIds = new Set<string>();
 
-export { SESSION_ATTENTION_CLEARED_CHANNEL, type SessionAttentionClearIntent };
+export {
+  SESSION_ATTENTION_CLEARED_CHANNEL,
+  SESSION_ATTENTION_MARKED_CHANNEL,
+  SESSION_MANUAL_UNREAD_LIST_CHANNEL,
+  type MarkSessionUnreadResult,
+  type SessionAttentionClearIntent,
+};
 
 let getWindow: (() => BrowserWindow | null) | null = null;
 let onSessionAttentionMarked: ((sessionId: string) => void) | null = null;
+let onSessionManualUnreadMarked:
+  ((sessionId: string) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult) | null = null;
+let onListManualUnread: (() => string[]) | null = null;
 let onSessionAttentionCleared:
-  ((sessionId: string, intent: SessionAttentionClearIntent) => void) | null = null;
+  ((
+    sessionId: string,
+    intent: SessionAttentionClearIntent,
+    expectedCompletionToken?: string,
+  ) => boolean | void) | null = null;
 
 export interface AppBadgeServiceDeps {
   getWindow: () => BrowserWindow | null;
   onSessionAttentionMarked?: (sessionId: string) => void;
-  onSessionAttentionCleared?: (sessionId: string, intent: SessionAttentionClearIntent) => void;
+  onSessionManualUnreadMarked?: (
+    sessionId: string,
+  ) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult;
+  onListManualUnread?: () => string[];
+  onSessionAttentionCleared?: (
+    sessionId: string,
+    intent: SessionAttentionClearIntent,
+    expectedCompletionToken?: string,
+  ) => boolean | void;
 }
 
 export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
   getWindow = deps.getWindow;
   onSessionAttentionMarked = deps.onSessionAttentionMarked ?? null;
+  onSessionManualUnreadMarked = deps.onSessionManualUnreadMarked ?? null;
+  onListManualUnread = deps.onListManualUnread ?? null;
   onSessionAttentionCleared = deps.onSessionAttentionCleared ?? null;
   ipcMain.handle(APP_ATTENTION_COUNT_CHANNEL, async (event, snapshot: unknown): Promise<void> => {
     assertTrustedAppRendererEvent(event);
@@ -102,10 +130,47 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
     },
   );
   ipcMain.handle(
+    'notification:mark-session-unread',
+    async (event, sessionId: unknown): Promise<MarkSessionUnreadResult> => {
+      if (!isDeviceLinkInvoke() && event && typeof event === 'object' && 'sender' in event) {
+        assertTrustedAppRendererEvent(event);
+      }
+      if (
+        typeof sessionId !== 'string' ||
+        sessionId.length === 0 ||
+        sessionId.length > MAX_SESSION_ID_LENGTH
+      ) {
+        return { marked: false };
+      }
+      return markSessionManualUnread(sessionId);
+    },
+  );
+  ipcMain.handle(
+    SESSION_MANUAL_UNREAD_LIST_CHANNEL,
+    async (event): Promise<string[]> => {
+      if (event && typeof event === 'object' && 'sender' in event) {
+        assertTrustedAppRendererEvent(event);
+      }
+      if (getActiveAppSession().dataOwnerId === null) return [];
+      return onListManualUnread?.() ?? [];
+    },
+  );
+  ipcMain.handle(
     'notification:clear-session-attention',
-    async (_event, sessionId: unknown, intent: unknown): Promise<void> => {
+    async (
+      _event,
+      sessionId: unknown,
+      intent: unknown,
+      expectedCompletionToken?: unknown,
+    ): Promise<void> => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return;
-      clearSessionAttention(sessionId, intent === 'explicit' ? 'explicit' : 'passive');
+      const token =
+        typeof expectedCompletionToken === 'string' &&
+        expectedCompletionToken.length > 0 &&
+        expectedCompletionToken.length <= MAX_COMPLETION_TOKEN_LENGTH
+          ? expectedCompletionToken
+          : undefined;
+      clearSessionAttention(sessionId, intent === 'explicit' ? 'explicit' : 'passive', token);
     },
   );
   applyBadge();
@@ -121,11 +186,32 @@ export function markSessionNeedsAttention(sessionId: string): void {
   }
 }
 
+export async function markSessionManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
+  if (!sessionId || getActiveAppSession().dataOwnerId === null) return { marked: false };
+  const result = onSessionManualUnreadMarked
+    ? await onSessionManualUnreadMarked(sessionId)
+    : { marked: true };
+  if (!result.marked) return { marked: false };
+  const before = attentionSessionIds.size;
+  attentionSessionIds.add(sessionId);
+  if (attentionSessionIds.size !== before) {
+    if (projectedAttentionCount === null || !projectedSessionIds.has(sessionId)) applyBadge();
+  }
+  broadcastSessionAttentionMarked(sessionId, result.completionToken);
+  return result;
+}
+
 export function clearSessionAttention(
   sessionId: string,
   intent: SessionAttentionClearIntent = 'passive',
+  expectedCompletionToken?: string,
 ): void {
   if (!sessionId) return;
+  const cleared =
+    expectedCompletionToken !== undefined
+      ? onSessionAttentionCleared?.(sessionId, intent, expectedCompletionToken)
+      : onSessionAttentionCleared?.(sessionId, intent);
+  if (cleared === false) return;
   const hadAppBadgeAttention = attentionSessionIds.delete(sessionId);
   if (
     hadAppBadgeAttention &&
@@ -133,8 +219,21 @@ export function clearSessionAttention(
   ) {
     applyBadge(getAttentionCount() === 0);
   }
-  onSessionAttentionCleared?.(sessionId, intent);
   broadcastSessionAttentionCleared(sessionId, intent);
+}
+
+function broadcastSessionAttentionMarked(sessionId: string, completionToken?: string): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send(SESSION_ATTENTION_MARKED_CHANNEL, {
+        sessionId,
+        ...(completionToken ? { completionToken } : {}),
+      });
+    } catch (err) {
+      log.warn('[app-badge] broadcast session-attention-marked failed:', err);
+    }
+  }
 }
 
 function broadcastSessionAttentionCleared(

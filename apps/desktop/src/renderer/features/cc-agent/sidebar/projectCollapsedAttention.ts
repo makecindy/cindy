@@ -18,7 +18,6 @@ interface CollapsedAttentionInput {
   notifications: ReadonlySet<string>;
   attentionKinds: ReadonlyMap<string, AttentionKind>;
   urgentSessionIds: ReadonlySet<string>;
-  remoteUnreadRows?: ReadonlySet<string>;
   remoteUnreadScheduleRows?: ReadonlySet<string>;
   remotePhaseOf: (
     sessionId: string,
@@ -37,7 +36,6 @@ export function resolveCollapsedAttention({
   notifications,
   attentionKinds,
   urgentSessionIds,
-  remoteUnreadRows,
   remoteUnreadScheduleRows,
   remotePhaseOf,
 }: CollapsedAttentionInput): CollapsedAttentionSummary {
@@ -60,8 +58,7 @@ export function resolveCollapsedAttention({
       continue;
     }
     if (session.deviceLinkDeviceId) {
-      const rowKey = `${session.deviceLinkDeviceId}:${session.id}`;
-      if (remoteUnreadRows?.has(rowKey) || remoteUnreadScheduleRows?.has(rowKey)) {
+      if (remoteUnreadScheduleRows?.has(`${session.deviceLinkDeviceId}:${session.id}`)) {
         hasDone = true;
       }
       continue;
