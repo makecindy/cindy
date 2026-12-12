@@ -196,6 +196,31 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
       expect(forked.usedNativeForkAnchor).toBe(true);
       expect(await fs.readFile(child!.rolloutPath!, 'utf8')).toContain(handle.id);
 
+      const customArchivedId = '0199ae4e-d6b0-7755-a755-66754cd7a977';
+      const externalArchivedRollout = path.join(
+        externalHome, 'archived_sessions', `rollout-2026-12-12T00-00-00-${customArchivedId}.jsonl`,
+      );
+      const customRolloutBody = beforeFork
+        .replaceAll(handle.id, customArchivedId)
+        .replace(/"model_provider":"[^"]+"/, '"model_provider":"unconfigured_external_provider"');
+      await fs.mkdir(path.dirname(externalArchivedRollout), { recursive: true });
+      await fs.writeFile(externalArchivedRollout, customRolloutBody);
+      const customForkHome = path.join(root, 'custom-archived-fork-home');
+      const customForked = await agent.forkSdkSession({
+        sourceSdkSessionId: customArchivedId,
+        forkAtTimestampMs: Date.now() + 5_000,
+        upToMessageId: undefined,
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: workDir,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: { ...profile, historyDir: customForkHome },
+      });
+      const customChild = indexed.get(customForked.newSdkSessionId);
+      expect(customChild?.sqliteHome).toBe(customForkHome);
+      expect(customChild?.rolloutPath && (await fs.realpath(customChild.rolloutPath)).startsWith(await fs.realpath(customForkHome) + path.sep)).toBe(true);
+      expect(customForked.usedNativeForkAnchor).toBe(true);
+      expect(await fs.readFile(externalArchivedRollout, 'utf8')).toBe(customRolloutBody);
+
       const resumeHome = path.join(root, 'resume-private-home');
       const resumed = await agent.startSession({
         sessionId: 'native-history-iso-resume',
@@ -209,7 +234,7 @@ describe.skipIf(!binaryPath)('CodexAgent external subscription historyDir isolat
       expect(indexed.get(resumed.id)?.sqliteHome).toBe(resumeHome);
       await resumed.close();
 
-      expect(await fs.readdir(externalHome)).toEqual(['auth.json', 'sessions']);
+      expect((await fs.readdir(externalHome)).sort()).toEqual(['archived_sessions', 'auth.json', 'sessions']);
       expect(await fs.readdir(path.dirname(externalRollout))).toEqual([path.basename(externalRollout)]);
       expect(await fs.readFile(externalRollout, 'utf8')).toBe(beforeFork);
       expect((await fs.stat(authPath)).mtimeMs).toBe(authStatBefore.mtimeMs);

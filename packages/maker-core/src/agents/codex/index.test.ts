@@ -10290,7 +10290,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     }
   });
 
-  it('unarchives an imported archived external source inside private historyDir before forking', async () => {
+  it('forks an imported archived external source without thread/resume by unarchiving only the private copy', async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-fork-archived-'));
     const externalHome = path.join(tmpRoot, 'external-codex');
     const cindyHome = path.join(tmpRoot, 'cindy-codex');
@@ -10330,17 +10330,14 @@ describe('CodexAgent MCP thread context hooks', () => {
           seenMethods.push({ method: req.method, path: req.params?.path });
           if (req.method === Method.ThreadResume) {
             transport.lines.push(line);
-            if (archived) {
-              transport.emitMockLine({
-                id: req.id,
-                error: {
-                  code: -32600,
-                  message: `session ${sourceId} is archived. Run \`codex unarchive ${sourceId}\` to unarchive it first.`,
-                },
-              });
-            } else {
-              transport.emitMockLine({ id: req.id, result: { thread: { id: sourceId, path: restoredCopy }, model: 'gpt-5.4' } });
-            }
+            transport.emitMockLine({
+              id: req.id,
+              error: {
+                code: -32600,
+                data: { type: 'modelProviderNotConfigured', modelProvider: 'external_custom' },
+                message: 'This chat uses model provider “external_custom”, which is no longer configured.',
+              },
+            });
             return;
           }
           if (req.method === 'thread/read') {
@@ -10359,7 +10356,17 @@ describe('CodexAgent MCP thread context hooks', () => {
           }
           if (req.method === Method.ThreadFork) {
             transport.lines.push(line);
-            transport.emitMockLine({ id: req.id, result: { thread: { id: '0199ae4e-d6b0-7755-a755-66754cd7a902', path: childPath } } });
+            if (archived) {
+              transport.emitMockLine({
+                id: req.id,
+                error: {
+                  code: -32600,
+                  message: `session ${sourceId} is archived. Run \`codex unarchive ${sourceId}\` to unarchive it first.`,
+                },
+              });
+            } else {
+              transport.emitMockLine({ id: req.id, result: { thread: { id: '0199ae4e-d6b0-7755-a755-66754cd7a902', path: childPath } } });
+            }
             return;
           }
         }
@@ -10384,9 +10391,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         sourceCodexHome: externalHome,
       });
       expect(seenMethods.filter(m => [Method.ThreadResume, 'thread/unarchive', Method.ThreadFork].includes(m.method))).toEqual([
-        { method: Method.ThreadResume, path: archivedCopy },
+        { method: Method.ThreadFork, path: archivedCopy },
         { method: 'thread/unarchive', path: undefined },
-        { method: Method.ThreadResume, path: restoredCopy },
         { method: Method.ThreadFork, path: restoredCopy },
       ]);
     } finally {

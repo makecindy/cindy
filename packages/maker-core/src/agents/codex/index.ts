@@ -904,6 +904,11 @@ function isExactArchivedThreadResumeError(error: unknown, threadId: string): boo
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
 }
 
+function isExactArchivedThreadForkError(error: unknown, threadId: string): boolean {
+  return isExactThreadLookupError(error,
+    `codex app-server thread/fork error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
+}
+
 function isExactThreadLookupError(error: unknown, message: string): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const candidate = error as { code?: unknown; data?: unknown; message?: unknown };
@@ -14481,10 +14486,10 @@ assertRouteCurrent();
     let stage: CodexForkStage = 'source-prepare';
     let operationFailed = false;
     let forkFailure: CodexForkError | undefined;
-    const subscribedThreadIds = new Set<string>();
-    const cleanupSubscribedThreads = async (): Promise<void> => {
-      if (!forkHost || subscribedThreadIds.size === 0) return;
-      for (const threadId of subscribedThreadIds) {
+    const createdThreadIds = new Set<string>();
+    const cleanupCreatedThreads = async (): Promise<void> => {
+      if (!forkHost || createdThreadIds.size === 0) return;
+      for (const threadId of createdThreadIds) {
         try {
           await forkHost.unsubscribeThread(threadId);
         } catch (error) {
@@ -14495,7 +14500,7 @@ assertRouteCurrent();
           throw error;
         }
       }
-      subscribedThreadIds.clear();
+      createdThreadIds.clear();
     };
     const retireForkHost = async (throwOnShutdownFailure: boolean): Promise<void> => {
       if (!forkHost || forkHostRetired) return;
@@ -14601,43 +14606,59 @@ assertRouteCurrent();
             if (opts.stripEncryptedReasoning && !historyChecked) {
               await assertCodexRolloutRewriteSupported(preparedSourcePath || await this.findRolloutPath(opts.sourceSdkSessionId, undefined, forkCodexHome ?? nativeSubscriptionAccount?.configDir));
             }
-            if (sourceCodexHome && preparedSourcePath) {
-              const assertForkResumeCurrent = () => {
-                forkRouteSignal.throwIfAborted();
-                if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
-                nativeSubscriptionAccount?.assertCurrent();
-                writer?.assertCurrent();
-              };
-              const preloadSource = () => host.request<ThreadResumeResponse>(Method.ThreadResume, {
-                threadId: opts.sourceSdkSessionId,
-                path: preparedSourcePath,
-                ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
-              }, {
-                timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
-                beforeDispatch: assertForkResumeCurrent,
+            const assertForkCurrent = () => {
+              forkRouteSignal.throwIfAborted();
+              if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
+              nativeSubscriptionAccount?.assertCurrent();
+              writer?.assertCurrent();
+            };
+            const requestForkWithUnarchive = async (
+              buildParams: () => ThreadForkParams,
+              options: { markDispatched: boolean; timeoutMs?: number },
+            ): Promise<ThreadForkResponse> => {
+              const send = () => host.request<ThreadForkResponse>(Method.ThreadFork, buildParams(), {
+                ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+                beforeDispatch: () => {
+                  assertForkCurrent();
+                  if (options.markDispatched) forkDispatched = true;
+                },
               });
-              let resumed: ThreadResumeResponse;
               try {
-                resumed = await preloadSource();
+                return await send();
               } catch (error) {
-                if (!isExactArchivedThreadResumeError(error, opts.sourceSdkSessionId)) throw error;
-                assertForkResumeCurrent();
+                if (!sourceCodexHome || !preparedSourcePath || !isExactArchivedThreadForkError(error, opts.sourceSdkSessionId)) {
+                  throw error;
+                }
+                assertForkCurrent();
                 preparedSourcePath = await syncCodexArchiveState(
                   (method, requestParams) => host.request(method, requestParams, {
                     timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
-                    beforeDispatch: assertForkResumeCurrent,
+                    beforeDispatch: assertForkCurrent,
                   }),
-                  opts.sourceSdkSessionId, false, assertForkResumeCurrent,
+                  opts.sourceSdkSessionId, false, assertForkCurrent,
                 );
-                resumed = await preloadSource();
+                return await send();
               }
-              subscribedThreadIds.add(resumed.thread.id);
-              if (resumed.thread.id !== opts.sourceSdkSessionId) throw new Error('Codex fork source changed during resume');
-            }
+            };
             if (
               !lastTurnId && (tailTurnsToDrop > 0 || opts.forkAtTimestampMs !== undefined) && !opts.stripEncryptedReasoning
               && codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])
             ) {
+              if (sourceCodexHome && preparedSourcePath) {
+                const probe = await requestForkWithUnarchive(() => ({
+                  threadId: opts.sourceSdkSessionId,
+                  ...(customProvider ? { modelProvider: customProvider } : {}),
+                  ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
+                  ephemeral: true,
+                  ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
+                  ...(opts.workingDir ? { cwd: opts.workingDir } : {}),
+                }), { markDispatched: false, timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS });
+                if (probe.thread.id) {
+                  createdThreadIds.add(probe.thread.id);
+                  await host.unsubscribeThread(probe.thread.id);
+                  createdThreadIds.delete(probe.thread.id);
+                }
+              }
               lastTurnId = await resolveForkTurnAnchor(
                 (method, params) => host.request(method, params),
                 opts.sourceSdkSessionId,
@@ -14662,10 +14683,9 @@ assertRouteCurrent();
                 ...codexGuestFeatureOverrides(features),
               };
             }
-            const params: ThreadForkParams = {
+            const baseForkParams: ThreadForkParams = {
               threadId: opts.sourceSdkSessionId,
               ...(customProvider ? { modelProvider: customProvider } : {}),
-              ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
               ...(!usedNativeForkAnchor ? { persistExtendedHistory: true } : {}),
               ...(usedNativeForkAnchor ? { lastTurnId } : {}),
               ...(supportsCodexForkExcludeTurns(initResp.userAgent) ? { excludeTurns: true } : {}),
@@ -14673,14 +14693,10 @@ assertRouteCurrent();
               ...(guestForkConfig ? { config: guestForkConfig } : {}),
             };
             stage = 'thread-fork';
-            const resp = await host.request<ThreadForkResponse>(Method.ThreadFork, params, {
-              beforeDispatch: () => {
-                forkRouteSignal.throwIfAborted();
-                if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
-                writer?.assertCurrent();
-                forkDispatched = true;
-              },
-            });
+            const resp = await requestForkWithUnarchive(() => ({
+              ...baseForkParams,
+              ...(preparedSourcePath ? { path: preparedSourcePath } : {}),
+            }), { markDispatched: true });
             return { host, resp, initResp, usedNativeForkAnchor };
           } catch (error) {
             if (!forkDispatched && error instanceof CodexRouteSelectionChangedError && !forkRouteSignal.aborted) {
@@ -14700,7 +14716,7 @@ assertRouteCurrent();
       let newSdkSessionId = resp.thread.id;
       let owned: Awaited<ReturnType<typeof bindCodexForkRollout>> | undefined;
       if (writer) {
-        subscribedThreadIds.add(newSdkSessionId);
+        createdThreadIds.add(newSdkSessionId);
         if (!forkCodexHome || !newSdkSessionId || newSdkSessionId === opts.sourceSdkSessionId)
           throw new Error('Missing local fork identity');
         const file = typeof resp.thread.path === 'string' ? resp.thread.path
@@ -14712,7 +14728,7 @@ assertRouteCurrent();
       if (forkCodexHome && typeof resp.thread.path === 'string') {
         await this.deps.recordCodexThreadLocation?.(newSdkSessionId, forkSqliteHome ?? forkCodexHome, resp.thread.path);
       }
-      subscribedThreadIds.add(newSdkSessionId);
+      createdThreadIds.add(newSdkSessionId);
       if (!usedNativeForkAnchor && tailTurnsToDrop > 0) {
         const rollbackParams: ThreadRollbackParams = {
           threadId: newSdkSessionId,
@@ -14729,7 +14745,7 @@ assertRouteCurrent();
           rollbackParams,
         );
         const rollbackThreadId = rollbackResp.thread.id || newSdkSessionId;
-        subscribedThreadIds.add(rollbackThreadId);
+        createdThreadIds.add(rollbackThreadId);
         newSdkSessionId = rollbackThreadId;
         if (forkCodexHome && typeof rollbackResp.thread.path === 'string') {
           await this.deps.recordCodexThreadLocation?.(newSdkSessionId, forkSqliteHome ?? forkCodexHome, rollbackResp.thread.path);
@@ -14737,7 +14753,7 @@ assertRouteCurrent();
       }
       if (opts.stripEncryptedReasoning) {
         stage = 'child-cleanup';
-        await cleanupSubscribedThreads();
+        await cleanupCreatedThreads();
         stage = 'host-retire';
         await retireForkHost(true);
         stage = 'child-sanitize';
@@ -14769,7 +14785,7 @@ assertRouteCurrent();
       throw forkFailure;
     } finally {
       try {
-        await cleanupSubscribedThreads();
+        await cleanupCreatedThreads();
       } catch (error) {
         if (!operationFailed) {
           operationFailed = true;
