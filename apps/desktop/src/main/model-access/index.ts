@@ -339,6 +339,7 @@ async function runModelsSync(
     const availability = await listExecutableMediaModels([], {
       includeDisabled: true,
       forceRefresh: true,
+      gatewayModels: models,
     });
     if (myGen !== authGeneration) return;
     setXdGatewayModels(models);

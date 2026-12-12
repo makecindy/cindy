@@ -176,7 +176,7 @@ export function sniffImageDimensions(base64: string): ImageDimensions | null {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(slice)) return null;
   let bytes: Uint8Array;
   try {
-    bytes = Uint8Array.from(Buffer.from(slice, 'base64'));
+    bytes = Buffer.from(slice, 'base64');
   } catch {
     return null;
   }

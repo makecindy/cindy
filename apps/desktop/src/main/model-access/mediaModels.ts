@@ -9,6 +9,7 @@ import {
   type ModelDisableOverrides,
   type ModelCatalogEntry,
 } from '@cindy/model-providers';
+import type { ModelAccessGatewayModel } from '../../shared/modelAccess.js';
 import {
   MODEL_ACCESS_INVOCATION_GUIDE_PATH,
   MODEL_ACCESS_INVOCATION_GUIDES_PATH,
@@ -107,6 +108,7 @@ export type ExecutableMediaModel = ModelCatalogEntry & { providerId: string; gui
 type GatewayMediaCatalogEntry = ModelCatalogEntry & {
   availability?: 'available' | 'requires_payment';
 };
+type GatewayMediaCatalogInput = GatewayMediaCatalogEntry | ModelAccessGatewayModel;
 
 interface ExecutableMediaSnapshot {
   models: ModelCatalogEntry[];
@@ -120,6 +122,7 @@ const MEDIA_GUIDE_REFRESH_BACKOFF_MAX_MS = 5 * 60_000;
 
 let executableMediaSnapshot: ExecutableMediaSnapshot | null = null;
 let executableMediaRefreshInflight: Promise<ExecutableMediaSnapshot> | null = null;
+let gatewayMediaModelsInflight: Promise<GatewayMediaCatalogEntry[]> | null = null;
 let executableMediaCacheGeneration = 0;
 let executableMediaRefreshFailures = 0;
 let executableMediaNextRefreshAt = 0;
@@ -129,6 +132,7 @@ export function resetExecutableMediaModelCache(): void {
   executableMediaCacheGeneration += 1;
   executableMediaSnapshot = null;
   executableMediaRefreshInflight = null;
+  gatewayMediaModelsInflight = null;
   executableMediaRefreshFailures = 0;
   executableMediaNextRefreshAt = 0;
   executableMediaLastRefreshError = null;
@@ -228,33 +232,45 @@ export function filterEnabledGatewayMediaModels<
 }
 
 async function fetchGatewayMediaModels(): Promise<GatewayMediaCatalogEntry[]> {
-  const payload = await serverApiFetch<unknown>(MEDIA_MODELS_PATH, {
-    baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
-    timeoutMs: MEDIA_MODEL_REQUEST_TIMEOUT_MS,
-    logLabel: MEDIA_MODELS_PATH,
-    headers: { 'X-Cindy-Model-Capabilities': 'display_pricing' },
-  });
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    !('schemaVersion' in payload) ||
-    payload.schemaVersion !== MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION
-  ) {
-    throw new MediaModelCatalogError(
-      '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
-      `expected schemaVersion ${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}`,
+  if (gatewayMediaModelsInflight) return gatewayMediaModelsInflight;
+  const generation = executableMediaCacheGeneration;
+  const flight = (async (): Promise<GatewayMediaCatalogEntry[]> => {
+    const payload = await serverApiFetch<unknown>(MEDIA_MODELS_PATH, {
+      baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
+      timeoutMs: MEDIA_MODEL_REQUEST_TIMEOUT_MS,
+      logLabel: MEDIA_MODELS_PATH,
+      headers: { 'X-Cindy-Model-Capabilities': 'display_pricing' },
+    });
+    if (
+      typeof payload !== 'object' ||
+      payload === null ||
+      !('schemaVersion' in payload) ||
+      payload.schemaVersion !== MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION
+    ) {
+      throw new MediaModelCatalogError(
+        '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
+        `expected schemaVersion ${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}`,
+      );
+    }
+    const parsed = parseListModelsResponse(payload);
+    if (!parsed.ok) {
+      throw new MediaModelCatalogError(
+        '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
+        parsed.error,
+      );
+    }
+    return parsed.value.models.filter(
+      (model) => model.mode === 'image_generation' || model.mode === 'video_generation',
     );
+  })();
+  gatewayMediaModelsInflight = flight;
+  try {
+    return await flight;
+  } finally {
+    if (gatewayMediaModelsInflight === flight && generation === executableMediaCacheGeneration) {
+      gatewayMediaModelsInflight = null;
+    }
   }
-  const parsed = parseListModelsResponse(payload);
-  if (!parsed.ok) {
-    throw new MediaModelCatalogError(
-      '媒体模型目录当前不可用，请稍后重试或使用其他工具。',
-      parsed.error,
-    );
-  }
-  return parsed.value.models.filter(
-    (model) => model.mode === 'image_generation' || model.mode === 'video_generation',
-  );
 }
 
 export async function listAvailableMediaModels(
@@ -413,11 +429,49 @@ function unavailableFromGuideError(modelId: string, error: unknown): Unavailable
   };
 }
 
-async function buildExecutableMediaSnapshot(): Promise<ExecutableMediaSnapshot> {
-  const models = (await fetchGatewayMediaModels()).filter(
-    (model) => model.availability !== 'requires_payment',
-  );
-  const batch = await fetchMediaInvocationGuideBatch();
+function filterExecutableGatewayMediaCandidates(
+  models: readonly GatewayMediaCatalogInput[],
+): GatewayMediaCatalogEntry[] {
+  const candidates: GatewayMediaCatalogEntry[] = [];
+  for (const model of models) {
+    if (
+      (model.mode !== 'image_generation' && model.mode !== 'video_generation') ||
+      model.availability === 'requires_payment'
+    ) {
+      continue;
+    }
+    const { efforts: _efforts, defaultEffort: _defaultEffort, perAgent: _perAgent, ...rest } = model;
+    candidates.push(rest);
+  }
+  return candidates;
+}
+
+async function buildExecutableMediaSnapshot(
+  prefetchedGatewayModels?: readonly GatewayMediaCatalogInput[],
+): Promise<ExecutableMediaSnapshot> {
+  let models: GatewayMediaCatalogEntry[];
+  let batch: { byModel: Map<string, unknown>; duplicateModelIds: Set<string> };
+  if (prefetchedGatewayModels !== undefined) {
+    models = filterExecutableGatewayMediaCandidates(prefetchedGatewayModels);
+    if (models.length === 0) {
+      return {
+        models,
+        capabilitiesByModel: new Map(),
+        legacyCapabilitiesByModel: new Map(),
+        unavailableByModel: new Map(),
+      };
+    }
+    batch = await fetchMediaInvocationGuideBatch();
+  } else {
+    const [modelsResult, batchResult] = await Promise.allSettled([
+      fetchGatewayMediaModels(),
+      fetchMediaInvocationGuideBatch(),
+    ]);
+    if (modelsResult.status === 'rejected') throw modelsResult.reason;
+    models = filterExecutableGatewayMediaCandidates(modelsResult.value);
+    if (batchResult.status === 'rejected') throw batchResult.reason;
+    batch = batchResult.value;
+  }
   const capabilitiesByModel = new Map<string, ReadonlySet<MediaCapability>>();
   const legacyCapabilitiesByModel = new Map<string, ReadonlySet<MediaCapability>>();
   const unavailableByModel = new Map<string, UnavailableMediaModel>();
@@ -470,7 +524,10 @@ async function buildExecutableMediaSnapshot(): Promise<ExecutableMediaSnapshot> 
   return { models, capabilitiesByModel, legacyCapabilitiesByModel, unavailableByModel };
 }
 
-async function getExecutableMediaSnapshot(forceRefresh = false): Promise<ExecutableMediaSnapshot> {
+async function getExecutableMediaSnapshot(
+  forceRefresh = false,
+  prefetchedGatewayModels?: readonly GatewayMediaCatalogInput[],
+): Promise<ExecutableMediaSnapshot> {
   if (executableMediaSnapshot && !forceRefresh) return executableMediaSnapshot;
   if (executableMediaRefreshInflight) return executableMediaRefreshInflight;
   if (!forceRefresh && Date.now() < executableMediaNextRefreshAt) {
@@ -482,7 +539,7 @@ async function getExecutableMediaSnapshot(forceRefresh = false): Promise<Executa
   }
 
   const generation = executableMediaCacheGeneration;
-  const refresh = buildExecutableMediaSnapshot();
+  const refresh = buildExecutableMediaSnapshot(prefetchedGatewayModels);
   executableMediaRefreshInflight = refresh;
   try {
     const snapshot = await refresh;
@@ -515,14 +572,20 @@ async function getExecutableMediaSnapshot(forceRefresh = false): Promise<Executa
 
 export async function listExecutableMediaModels(
   capabilities: readonly MediaCapability[] = [],
-  options: { includeDisabled?: boolean; forceRefresh?: boolean; skipGateway?: boolean; includeSharedImages?: boolean } = {},
+  options: {
+    includeDisabled?: boolean;
+    forceRefresh?: boolean;
+    skipGateway?: boolean;
+    includeSharedImages?: boolean;
+    gatewayModels?: readonly GatewayMediaCatalogInput[];
+  } = {},
 ): Promise<ExecutableMediaModelsResult> {
   const providerModels = await availableProviderMediaModels(capabilities, options.includeSharedImages);
   if (options.skipGateway || (!options.includeDisabled && isProviderDisabled(readModelDisableOverrides(), CINDY_AI_PROVIDER_ID)))
     return { models: providerModels, unavailable: [], candidateCount: providerModels.length };
   let snapshot: ExecutableMediaSnapshot;
   try {
-    snapshot = await getExecutableMediaSnapshot(options.forceRefresh === true);
+    snapshot = await getExecutableMediaSnapshot(options.forceRefresh === true, options.gatewayModels);
   } catch (error) {
     if (providerModels.length > 0) {
       return { models: providerModels, unavailable: [], candidateCount: providerModels.length };

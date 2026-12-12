@@ -1,9 +1,9 @@
 import { Buffer } from 'node:buffer';
 
 import sharp from 'sharp';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { desktopAnthropicImageCodec } from '../anthropic-image-codec.js';
+import { createAnthropicImageCodec, desktopAnthropicImageCodec } from '../anthropic-image-codec.js';
 
 const TINY_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -90,4 +90,79 @@ it('converts WebP only when the caller restricts allowed formats', async () => {
   const output = await desktopAnthropicImageCodec.normalize({ ...input, allowedMediaTypes: ['image/png', 'image/jpeg'] });
   expect(output?.mediaType).toBe('image/jpeg');
   expect((await sharp(Buffer.from(output!.data, 'base64')).metadata()).format).toBe('jpeg');
+});
+
+describe('createAnthropicImageCodec caching', () => {
+  it('reuses cached passthrough and resized outputs across repeated turns and coalesces concurrent calls', async () => {
+    const sharpSpy = vi.fn((...args: Parameters<typeof sharp>) => sharp(...args));
+    const codec = createAnthropicImageCodec({ sharpFactory: () => sharpSpy as unknown as typeof sharp });
+
+    const oversized = (await sharp({
+      create: { width: 2400, height: 1600, channels: 3, background: '#336699' },
+    }).png().toBuffer()).toString('base64');
+    const resizedInput = {
+      data: oversized,
+      mediaType: 'image/png',
+      maxEdge: 1024,
+      qualities: [70, 50],
+      hardCap: 512 * 1024,
+    };
+
+    const [a, b, c] = await Promise.all([
+      codec.normalize(resizedInput),
+      codec.normalize(resizedInput),
+      codec.normalize(resizedInput),
+    ]);
+    expect(a).toEqual(b);
+    expect(b).toEqual(c);
+    expect(a?.mediaType).toBe('image/jpeg');
+    expect(sharpSpy).toHaveBeenCalledTimes(1);
+
+    const repeat = await codec.normalize(resizedInput);
+    expect(repeat).toEqual(a);
+    expect(sharpSpy).toHaveBeenCalledTimes(1);
+
+    const passthroughInput = {
+      data: TINY_PNG,
+      mediaType: 'image/png',
+      maxEdge: 2000,
+      qualities: [80],
+      hardCap: 2 * 1024 * 1024,
+    };
+    const p1 = await codec.normalize(passthroughInput);
+    const p2 = await codec.normalize(passthroughInput);
+    expect(p1).toEqual({ data: TINY_PNG, mediaType: 'image/png' });
+    expect(p2).toEqual(p1);
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cache keys by normalization options and evicts least-recently-used entries', async () => {
+    const sharpSpy = vi.fn((...args: Parameters<typeof sharp>) => sharp(...args));
+    const codec = createAnthropicImageCodec({
+      sharpFactory: () => sharpSpy as unknown as typeof sharp,
+      maxCacheEntries: 2,
+    });
+
+    const imgA = (await sharp({ create: { width: 16, height: 16, channels: 3, background: '#111111' } }).webp().toBuffer()).toString('base64');
+    const imgB = (await sharp({ create: { width: 16, height: 16, channels: 3, background: '#222222' } }).png().toBuffer()).toString('base64');
+    const baseOpts = { mediaType: 'image/webp', maxEdge: 1024, qualities: [80], hardCap: 1024 * 1024 };
+
+    expect((await codec.normalize({ data: imgA, ...baseOpts }))?.mediaType).toBe('image/webp');
+    expect(
+      (await codec.normalize({ data: imgA, ...baseOpts, allowedMediaTypes: ['image/jpeg'] }))?.mediaType,
+    ).toBe('image/jpeg');
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+
+    await codec.normalize({ data: imgA, ...baseOpts });
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+
+    await codec.normalize({ data: imgB, ...baseOpts, mediaType: 'image/png' });
+    expect(sharpSpy).toHaveBeenCalledTimes(3);
+
+    await codec.normalize({ data: imgA, ...baseOpts });
+    expect(sharpSpy).toHaveBeenCalledTimes(3);
+
+    await codec.normalize({ data: imgA, ...baseOpts, allowedMediaTypes: ['image/jpeg'] });
+    expect(sharpSpy).toHaveBeenCalledTimes(4);
+  });
 });

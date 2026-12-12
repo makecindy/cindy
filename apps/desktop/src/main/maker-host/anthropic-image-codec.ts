@@ -5,9 +5,13 @@ import type {
   AnthropicImageCodecOutput,
 } from '@cindy/responses-anthropic-bridge';
 import { Buffer } from 'node:buffer';
+import { hash } from 'node:crypto';
 import { getSharp } from '../utils/lazySharp.js';
 
 const MAX_INPUT_PIXELS = 100_000_000;
+const DEFAULT_MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_CACHE_ENTRIES = 256;
+const WHITESPACE_RE = /\s/;
 const PASSTHROUGH_MEDIA_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -21,8 +25,21 @@ const MEDIA_TYPE_BY_SHARP_FORMAT: Readonly<Record<string, string>> = {
   webp: 'image/webp',
 };
 
+type NormalizeInput = AnthropicImageCodecInput & { allowedMediaTypes?: readonly string[] };
+
+type CachedNormalizedImage =
+  | { kind: 'passthrough'; mediaType: string }
+  | { kind: 'encoded'; data: string; mediaType: string; bytes: number }
+  | { kind: 'rejected' };
+
+export interface AnthropicImageCodecOptions {
+  sharpFactory?: typeof getSharp;
+  maxCacheBytes?: number;
+  maxCacheEntries?: number;
+}
+
 function strictBase64Bytes(data: string): Buffer | null {
-  const compact = data.replace(/\s/g, '');
+  const compact = WHITESPACE_RE.test(data) ? data.replace(/\s/g, '') : data;
   if (
     compact.length === 0
     || compact.length % 4 === 1
@@ -35,12 +52,60 @@ function strictBase64Bytes(data: string): Buffer | null {
   }
 }
 
+function normalizeCacheKey(input: NormalizeInput): string {
+  const allowedKey = input.allowedMediaTypes === undefined
+    ? '*'
+    : [...new Set(input.allowedMediaTypes)].sort().join(',');
+  return `${hash('sha256', input.data, 'hex')}:${input.data.length}:${input.maxEdge}:${input.hardCap}:${input.qualities.join(',')}:${allowedKey}`;
+}
+
+function materializeCachedOutput(
+  entry: CachedNormalizedImage,
+  originalData: string,
+): AnthropicImageCodecOutput | null {
+  if (entry.kind === 'rejected') return null;
+  if (entry.kind === 'passthrough') return { data: originalData, mediaType: entry.mediaType };
+  return { data: entry.data, mediaType: entry.mediaType };
+}
+
+function cacheEntryBytes(entry: CachedNormalizedImage | undefined): number {
+  return entry?.kind === 'encoded' ? entry.bytes : 0;
+}
+
 class DesktopAnthropicImageCodec implements AnthropicImageCodec {
-  async normalize(input: AnthropicImageCodecInput & { allowedMediaTypes?: readonly string[] }): Promise<AnthropicImageCodecOutput | null> {
+  private readonly cache = new Map<string, CachedNormalizedImage>();
+  private readonly pending = new Map<string, Promise<CachedNormalizedImage>>();
+  private readonly sharpFactory: typeof getSharp;
+  private readonly maxCacheBytes: number;
+  private readonly maxCacheEntries: number;
+  private cachedBytes = 0;
+
+  constructor(options: AnthropicImageCodecOptions = {}) {
+    this.sharpFactory = options.sharpFactory ?? getSharp;
+    this.maxCacheBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
+    this.maxCacheEntries = options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+  }
+
+  private storeCacheEntry(key: string, entry: CachedNormalizedImage): void {
+    const entryBytes = cacheEntryBytes(entry);
+    if (entryBytes > this.maxCacheBytes || this.maxCacheEntries <= 0) return;
+    this.cachedBytes -= cacheEntryBytes(this.cache.get(key));
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+    this.cachedBytes += entryBytes;
+    while (this.cachedBytes > this.maxCacheBytes || this.cache.size > this.maxCacheEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cachedBytes -= cacheEntryBytes(this.cache.get(oldest));
+      this.cache.delete(oldest);
+    }
+  }
+
+  private async normalizeUncached(input: NormalizeInput): Promise<CachedNormalizedImage> {
     const bytes = strictBase64Bytes(input.data);
-    if (!bytes) return null;
+    if (!bytes) return { kind: 'rejected' };
     try {
-      const source = getSharp()(bytes, {
+      const source = this.sharpFactory()(bytes, {
         failOn: 'error',
         limitInputPixels: MAX_INPUT_PIXELS,
         animated: false,
@@ -55,7 +120,7 @@ class DesktopAnthropicImageCodec implements AnthropicImageCodec {
         width <= 0
         || height <= 0
         || width * height > MAX_INPUT_PIXELS
-      ) return null;
+      ) return { kind: 'rejected' };
 
       if (
         decodedMediaType
@@ -67,10 +132,12 @@ class DesktopAnthropicImageCodec implements AnthropicImageCodec {
         && input.data.length <= input.hardCap
       ) {
         await source.clone().resize(1, 1).jpeg({ quality: 1 }).toBuffer();
-        return { data: input.data, mediaType: decodedMediaType };
+        return { kind: 'passthrough', mediaType: decodedMediaType };
       }
 
-      if (input.allowedMediaTypes && !input.allowedMediaTypes.includes('image/jpeg')) return null;
+      if (input.allowedMediaTypes && !input.allowedMediaTypes.includes('image/jpeg')) {
+        return { kind: 'rejected' };
+      }
       const resized = source.resize({
         width: input.maxEdge,
         height: input.maxEdge,
@@ -81,16 +148,53 @@ class DesktopAnthropicImageCodec implements AnthropicImageCodec {
       for (const quality of input.qualities) {
         last = await resized.clone().jpeg({ quality }).toBuffer();
         const data = last.toString('base64');
-        if (data.length <= input.hardCap) return { data, mediaType: 'image/jpeg' };
+        if (data.length <= input.hardCap) {
+          return { kind: 'encoded', data, mediaType: 'image/jpeg', bytes: data.length };
+        }
       }
-      return last
-        ? { data: last.toString('base64'), mediaType: 'image/jpeg' }
-        : null;
+      if (!last) return { kind: 'rejected' };
+      const data = last.toString('base64');
+      return { kind: 'encoded', data, mediaType: 'image/jpeg', bytes: data.length };
     } catch {
-      return null;
+      return { kind: 'rejected' };
+    }
+  }
+
+  async normalize(input: NormalizeInput): Promise<AnthropicImageCodecOutput | null> {
+    if (input.data.length === 0) return null;
+    const key = normalizeCacheKey(input);
+    const cached = this.cache.get(key);
+    if (cached) {
+      this.cache.delete(key);
+      this.cache.set(key, cached);
+      return materializeCachedOutput(cached, input.data);
+    }
+    const existing = this.pending.get(key);
+    if (existing) {
+      return materializeCachedOutput(await existing, input.data);
+    }
+    const flight = this.normalizeUncached(input).then((entry) => {
+      this.storeCacheEntry(key, entry);
+      return entry;
+    });
+    this.pending.set(key, flight);
+    try {
+      return materializeCachedOutput(await flight, input.data);
+    } finally {
+      if (this.pending.get(key) === flight) this.pending.delete(key);
     }
   }
 }
 
-export const desktopAnthropicImageCodec =
-  new DesktopAnthropicImageCodec();
+export interface DesktopAnthropicImageCodecHandle extends AnthropicImageCodec {
+  normalize(input: NormalizeInput): Promise<AnthropicImageCodecOutput | null>;
+}
+
+export function createAnthropicImageCodec(
+  options?: AnthropicImageCodecOptions,
+): DesktopAnthropicImageCodecHandle {
+  return new DesktopAnthropicImageCodec(options);
+}
+
+export const desktopAnthropicImageCodec: DesktopAnthropicImageCodecHandle =
+  createAnthropicImageCodec();

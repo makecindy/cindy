@@ -475,4 +475,138 @@ describe('listAvailableMediaModels', () => {
     expect(isMediaModelExecutable(modelId, 'image.generate')).toBe(true);
     expect(isMediaModelExecutable(paidModelId, 'image.generate')).toBe(false);
   });
+
+  it('reuses prefetched gateway models during executable media preflight without re-fetching /models', async () => {
+    const modelId = 'openai/image-with-guide';
+    const guide = {
+      schemaVersion: 1 as const,
+      guideId: 'openai-images-v1',
+      revision: '2026-08-20.1',
+      connection: { providerId: 'xd' },
+      operations: [
+        {
+          capability: 'image.generate' as const,
+          request: {
+            method: 'POST' as const,
+            path: '/images/generations',
+            bodyEncoding: 'json' as const,
+            bodyModelPath: ['model'],
+            timeoutMs: 1_000,
+            maxRequestBytes: 1_024,
+            maxResponseBytes: 1_024,
+          },
+          response: {
+            mode: 'sync' as const,
+            media: [
+              {
+                path: ['data', '*', 'url'],
+                encoding: 'url' as const,
+                kind: 'image' as const,
+                allowedUrlHosts: ['example.com'],
+              },
+            ],
+          },
+          instructions: '按协议组装请求。',
+          exampleBody: { prompt: 'hello' },
+          inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          officialDocs: 'https://example.com/images-api',
+        },
+      ],
+    };
+    serverApiFetchMock.mockImplementation(async (path: string) => {
+      if (path === '/api/model-access/invocation-guides') {
+        return { guides: [{ modelId, guide }] };
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const result = await listExecutableMediaModels(['image.generate'], {
+      forceRefresh: true,
+      gatewayModels: [
+        { ...payload.models[3] },
+        { ...payload.models[1], id: modelId },
+        { ...payload.models[0], id: 'openai/paid-image', availability: 'requires_payment' },
+      ],
+    });
+
+    expect(result.models).toMatchObject([{ id: modelId, providerId: 'xd' }]);
+    expect(serverApiFetchMock).toHaveBeenCalledTimes(1);
+    expect(serverApiFetchMock).toHaveBeenCalledWith(
+      '/api/model-access/invocation-guides',
+      expect.any(Object),
+    );
+    expect(isMediaModelExecutable(modelId, 'image.generate')).toBe(true);
+    expect(isMediaModelExecutable('openai/paid-image', 'image.generate')).toBe(false);
+  });
+
+  it('skips both /models and /invocation-guides when prefetched gateway models have no eligible media models', async () => {
+    serverApiFetchMock.mockRejectedValue(new Error('should not fetch'));
+
+    const result = await listExecutableMediaModels([], {
+      forceRefresh: true,
+      gatewayModels: [
+        { ...payload.models[3] },
+        { ...payload.models[0], availability: 'requires_payment' },
+      ],
+    });
+
+    expect(result).toEqual({ models: [], unavailable: [], candidateCount: 0 });
+    expect(serverApiFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('fetches /models and /invocation-guides in parallel during standalone cold preflight', async () => {
+    let resolveModels!: (value: unknown) => void;
+    let resolveGuides!: (value: unknown) => void;
+    const requestedPaths: string[] = [];
+    serverApiFetchMock.mockImplementation((path: string) => {
+      requestedPaths.push(path);
+      if (path.startsWith('/api/model-access/models')) {
+        return new Promise((resolve) => {
+          resolveModels = resolve;
+        });
+      }
+      if (path === '/api/model-access/invocation-guides') {
+        return new Promise((resolve) => {
+          resolveGuides = resolve;
+        });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+
+    const pending = listExecutableMediaModels([], { forceRefresh: true });
+    await vi.waitFor(() => {
+      expect(requestedPaths).toEqual([
+        '/api/model-access/models?schemaVersion=5',
+        '/api/model-access/invocation-guides',
+      ]);
+    });
+
+    resolveModels({ ...payload, models: [] });
+    resolveGuides({ guides: [] });
+    await expect(pending).resolves.toEqual({ models: [], unavailable: [], candidateCount: 0 });
+  });
+
+  it('coalesces concurrent listAvailableMediaModels requests and isolates after cache reset', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    serverApiFetchMock
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+
+    const firstA = listAvailableMediaModels('image.generate');
+    const firstB = listAvailableMediaModels('image.edit');
+    await vi.waitFor(() => expect(serverApiFetchMock).toHaveBeenCalledTimes(1));
+
+    resetExecutableMediaModelCache();
+    const afterReset = listAvailableMediaModels('image.generate');
+    await vi.waitFor(() => expect(serverApiFetchMock).toHaveBeenCalledTimes(2));
+
+    resolveFirst(payload);
+    resolveSecond({ ...payload, models: [payload.models[1]] });
+
+    const [resA, resB, resReset] = await Promise.all([firstA, firstB, afterReset]);
+    expect(resA.map((m) => m.id)).toEqual(['image-without-guide', 'image-with-guide']);
+    expect(resB.map((m) => m.id)).toEqual(['image-with-guide']);
+    expect(resReset.map((m) => m.id)).toEqual(['image-with-guide']);
+  });
 });

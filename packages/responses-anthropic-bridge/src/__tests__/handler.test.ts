@@ -751,4 +751,103 @@ describe('createResponsesAnthropicHandler onUpstreamResponse', () => {
       expect(res.ended).toBe(true);
     }
   });
+
+  it('parses mixed SSE boundaries split across 1-byte chunks and split UTF-8 sequences', async () => {
+    const wire = [
+      'event: message_start\r\n',
+      'data: {"type":"message_start","message":{"id":"msg_split","model":"claude","usage":{"input_tokens":2}}}\r\n\r\n',
+      'event: content_block_start\r\n',
+      'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\r\n\n',
+      'event: content_block_delta\n',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好🚀"}}\n\r\n',
+      'event: content_block_stop\n',
+      'data: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\r\n',
+      'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}\r\n\r\n',
+      'event: message_stop\n',
+      'data: {"type":"message_stop"}\n\n',
+    ].join('');
+    const bytes = Buffer.from(wire, 'utf8');
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 1) {
+          controller.enqueue(bytes.subarray(i, i + 1));
+        }
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+
+    const handler = createResponsesAnthropicHandler({
+      upstreamBase: 'https://provider.example',
+      buildHeaders: async () => ({}),
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await handler.handle({ parsedBody: { model: 'claude', input: 'hi' }, ctx, res: res as never });
+
+    const output = res.chunks.join('');
+    expect(res.status).toBe(200);
+    expect(output).toContain('"delta":"你好🚀"');
+    expect(output).toContain('event: response.completed');
+    expect(res.ended).toBe(true);
+  });
+
+  it('enforces the 1 MiB SSE frame byte cap accurately for chunked multi-byte UTF-8 frames', async () => {
+    const oversized = '中'.repeat(360_000);
+    const bytes = Buffer.from(
+      `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${oversized}"}}\n\n`,
+      'utf8',
+    );
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let off = 0; off < bytes.length; off += 4096) {
+          controller.enqueue(bytes.subarray(off, Math.min(off + 4096, bytes.length)));
+        }
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })) as typeof fetch;
+
+    const handler = createResponsesAnthropicHandler({
+      upstreamBase: 'https://provider.example',
+      buildHeaders: async () => ({}),
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await handler.handle({ parsedBody: { model: 'claude', input: 'hi' }, ctx, res: res as never });
+
+    expect(res.chunks.join('')).toContain('upstream SSE frame exceeds 1 MiB');
+    expect(res.chunks.join('')).toContain('event: response.failed');
+    expect(res.ended).toBe(true);
+  });
+
+  it('returns the terminal response for stream=false across many SSE delta events', async () => {
+    const parts: string[] = [
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_ns","model":"claude","usage":{"input_tokens":4}}}\n\n',
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+    ];
+    for (let i = 0; i < 250; i += 1) {
+      parts.push(`event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}\n\n`);
+    }
+    parts.push('event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n');
+    parts.push('event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":250}}\n\n');
+    parts.push('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+    const fetchImpl = vi.fn(async () => new Response(parts.join(''), {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })) as typeof fetch;
+
+    const handler = createResponsesAnthropicHandler({
+      upstreamBase: 'https://provider.example',
+      buildHeaders: async () => ({}),
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await handler.handle({
+      parsedBody: { model: 'claude', input: 'hi', stream: false },
+      ctx,
+      res: res as never,
+    });
+
+    expect(res.status).toBe(200);
+    const parsed = JSON.parse(res.chunks.join('')) as { status: string; output: Array<{ content?: Array<{ text?: string }> }> };
+    expect(parsed.status).toBe('completed');
+    expect(parsed.output[0]?.content?.[0]?.text).toBe('a'.repeat(250));
+  });
 });
