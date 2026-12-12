@@ -44,12 +44,50 @@ export default {
     'voice-input-narrow': { about: 'Speech model and refresh controls fit in a narrow settings window', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input' } },
     'voice-realtime-recommended': { about: 'Recommended realtime model and refresh controls fit in settings', data: { tab: 'voice-input', voiceMode: 'recommended' } },
     'voice-realtime-custom': { about: 'Custom realtime model and refresh controls fit in settings', viewport: { width: 800, height: 820 }, data: { tab: 'voice-input', voiceMode: 'custom' } },
+    'sidebar-back-stays-put': {
+      about:
+        'Scrolled to the last settings category in a short window, the back arrow and title stay visible and clickable (#14830)',
+      data: { tab: 'about', sidebarScrolled: true },
+      viewport: { width: 760, height: 400 },
+    },
     ...Object.fromEntries([
     'general', 'appearance', 'personalization', 'voice-input', 'shortcuts',
     'remote-control', 'import', 'builtin-tools', 'storage', 'help', 'about', 'agent-island', 'usage', 'billing', 'shared-tasks', 'ghosts',
   ].map(tab => [tab === 'general' ? 'default' : tab, { about: `Real ${tab} settings and all rendered rows`, data: { tab } }])),
   },
   async check(page, ui) {
+    if (ui.data.sidebarScrolled) {
+      const aside = page.locator('aside[aria-label]').first();
+      const back = aside.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const lastTab = aside.locator('[role="tab"]').last();
+      await lastTab.scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('aside [role="tablist"]')?.lastElementChild;
+        const scroller = el?.closest('.overflow-y-auto');
+        if (!scroller) return false;
+        return scroller.scrollTop > 0 || scroller.scrollHeight <= scroller.clientHeight;
+      });
+      const box = await back.boundingBox();
+      if (!box) throw Error('back arrow is not rendered');
+      const asideBox = await aside.boundingBox();
+      assert.ok(box.height > 0, 'back arrow has no height');
+      assert.ok(
+        box.y >= asideBox.y - 1 && box.y + box.height <= asideBox.y + asideBox.height + 1,
+        `back arrow is outside the sidebar viewport (arrow ${box.y}..${box.y + box.height}, sidebar ${asideBox.y}..${asideBox.y + asideBox.height})`,
+      );
+      const hitBack = await page.evaluate((label) => {
+        const button = [...document.querySelectorAll('aside button')].find(
+          (el) => el.getAttribute('aria-label') === label,
+        );
+        if (!button) return false;
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return !!hit && (hit === button || button.contains(hit));
+      }, await ui.t('settings.back'));
+      assert.ok(hitBack, 'back arrow is not the hit target at its own centre');
+      await ui.capture('sidebar-scrolled');
+      return;
+    }
     const panel = page.getByRole('tabpanel');
     await panel.waitFor();
     if (ui.data.osRelease === '22.6.0') {
