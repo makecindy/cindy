@@ -1172,7 +1172,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
         throw refusal;
       }
       if (restore && target && target.status !== 'deleted') {
-        await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+        const restoreOutcome = await this.runtime.restoreScheduledTarget(
+          schedule.targetSessionId,
+          target,
+          ctx.signal,
+        );
+        if (restoreOutcome === 'archived') {
+          return {
+            outcome: {
+              sessionId: schedule.targetSessionId,
+              skipped: true,
+              resultText: 'Scheduled target archived during preparation',
+            },
+            target,
+            confirmedSessionId,
+          };
+        }
       }
       return { outcome: null, target, confirmedSessionId };
     };
@@ -1317,6 +1332,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         },
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,

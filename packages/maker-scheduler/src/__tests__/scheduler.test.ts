@@ -449,6 +449,43 @@ it('keeps the original fire context while claiming an interrupted run', async ()
   await h.scheduler.stop();
 });
 
+it('keeps a pending interrupted-run claim active when excluding a different run on the same target', async () => {
+  const storage = new InMemoryStorage();
+  const sessionId = 'shared-task';
+  let releaseRun!: (result: FireResult) => void;
+  let markRunEntered!: (runId: string) => void;
+  const runEntered = new Promise<string>(resolve => { markRunEntered = resolve; });
+  const runGate = new Promise<FireResult>(resolve => { releaseRun = resolve; });
+  let releaseClaim!: () => void;
+  const claimGate = new Promise<void>(resolve => { releaseClaim = resolve; });
+  storage.claimInterruptedRun = async () => {
+    await claimGate;
+    return null;
+  };
+  const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+    markRunEntered(ctx.runId);
+    return runGate;
+  } });
+  const schedule = await h.scheduler.create({ ...baseInput, targetSessionId: sessionId });
+  await h.scheduler.start();
+  const running = h.scheduler.runNow(schedule.id);
+  const excludedRunId = await runEntered;
+  let resume: ReturnType<Scheduler['resumeInterruptedRun']> | undefined;
+  try {
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(false);
+    resume = h.scheduler.resumeInterruptedRun(sessionId);
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(true);
+    releaseClaim();
+    expect(await resume).toBeNull();
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(false);
+  } finally {
+    releaseClaim();
+    releaseRun({ sessionId });
+    await Promise.allSettled([running, resume]);
+    await h.scheduler.stop();
+  }
+});
+
 it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'finish-rejected'] as const)(
   'restores the same run and silence lookup after restart (%s)', async (failure) => {
   const storage = new InMemoryStorage();
@@ -496,6 +533,7 @@ it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'f
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
   expect(h.fireCalls[0]!.ctx).toMatchObject({ runId: oldRun.id, firedAt: oldRun.firedAt, resumeSessionId: oldRun.sessionId });
   expect(h.scheduler.resolveInflightRunForSession('original-task')).toBe(oldRun.id);
+  expect(h.scheduler.hasInflightRunForSession('original-task', oldRun.id)).toBe(false);
   expect(h.scheduler.silenceRun(oldRun.id)).toBe(true);
   if (failure === 'finish-rejected') {
     vi.spyOn(storage, 'update').mockRejectedValueOnce(new Error('completion metadata unavailable'));
@@ -6373,6 +6411,25 @@ describe('Scheduler preRunHook results', () => {
       runId,
       error: 'SQLITE_BUSY',
     });
+  });
+
+  it('includes the blocked check in the count for both immediate notifications and stored diagnosis', async () => {
+    const storage = Object.assign(new InMemoryStorage(), { previousPrecheckFailures: async () => 3 });
+    let notified: number | undefined;
+    const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+      const outcome = await ctx.onPreRunHookCompleted?.({
+        status: 'failed', decision: 'block', exitCode: 1, durationMs: 1, stdout: '', stderr: 'HTTP 404',
+        stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        precheckContext: { script: 'watch.mjs', code: 'HTTP 404' },
+      });
+      notified = outcome?.precheckFailures;
+      throw new Error('pre-run hook failed');
+    } });
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.runNow(sch.id);
+    expect(notified).toBe(4);
+    expect((await h.scheduler.listRuns(sch.id))[0]?.preRunHookResult?.precheckContext)
+      .toEqual({ script: 'watch.mjs', code: 'HTTP 404', failures: 4 });
   });
 
   it('runNow fail-closed:检查结果在无 session 时仍落库，run 记 failed 且未读', async () => {

@@ -96,6 +96,7 @@ export interface PluginEngineSessionPickerProps {
   effort?: string | null;
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
+  bindingRemoved?: boolean;
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
@@ -185,6 +186,8 @@ interface EngineBlockProps {
   effortOf(row: PluginEngineModelRow): PluginEngineEffort | null;
   onChooseEffort(modelId: string, effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   favorites?: PluginEngineFavoritesController;
+  configurationEnabled?: boolean;
+  interactionDisabled?: boolean;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
   usageScope?: ProviderUsageScope | null;
@@ -723,6 +726,8 @@ function EngineBlock({
   effortOf,
   onChooseEffort,
   favorites,
+  configurationEnabled: configurationEnabledProp,
+  interactionDisabled: interactionDisabledProp,
   panelElement = null,
   overlayClassName,
   usageScope,
@@ -749,8 +754,8 @@ function EngineBlock({
   const selectable = isPluginEngineSelectable(engine);
   const usesMixedBalance = !!mixed && !engine.deviceId;
   const quotaPools = selectable && engine.reportsUsage ? pickPluginEngineQuotaPools(usage, now) : null;
-  const configurationEnabled = favorites?.configurationEnabled ?? true;
-  const interactionDisabled = favorites?.interactionDisabled ?? false;
+  const configurationEnabled = configurationEnabledProp ?? favorites?.configurationEnabled ?? true;
+  const interactionDisabled = interactionDisabledProp ?? favorites?.interactionDisabled ?? false;
   const hint = selectable
     ? undefined
     : engine.availability.message?.trim() || t('newChat.pluginEngines.unavailable');
@@ -1394,6 +1399,8 @@ export function PluginEnginesSection({
   query,
   onPicked,
   favorites,
+  configurationEnabled,
+  interactionDisabled,
   panelElement,
   overlayClassName,
   usageScope,
@@ -1403,6 +1410,8 @@ export function PluginEnginesSection({
   query: string;
   onPicked(): void;
   favorites?: PluginEngineFavoritesController;
+  configurationEnabled?: boolean;
+  interactionDisabled?: boolean;
   panelElement?: HTMLElement | null;
   overlayClassName?: string;
   usageScope?: ProviderUsageScope | null;
@@ -1462,6 +1471,8 @@ export function PluginEnginesSection({
             providerId: engine.providerId, modelId, effort, ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
           }, false)}
           {...(favorites ? { favorites } : {})}
+          {...(configurationEnabled !== undefined ? { configurationEnabled } : {})}
+          {...(interactionDisabled !== undefined ? { interactionDisabled } : {})}
           panelElement={panelElement ?? null}
           {...(overlayClassName !== undefined ? { overlayClassName } : {})}
           usageScope={usageScope}
@@ -1581,6 +1592,7 @@ export function PluginEngineSessionPanel({
         onChooseEffort={chooseEffort}
         usageScope={usageScope ?? { deviceId: deviceId ?? null }}
         showsSourceRow={false}
+        interactionDisabled={!!disabled}
         {...(favoritesController ? { favorites: favoritesController } : {})}
       />
     </div>

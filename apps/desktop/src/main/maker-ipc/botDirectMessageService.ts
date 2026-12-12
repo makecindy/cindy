@@ -3,24 +3,20 @@ import { withBotProfileLocks } from './botProfileLock.js';
 import { authorizeGroupTool, GroupToolAuthorizationError } from './botGroupToolAuthorization.js';
 import { t } from '../i18n.desktop.js';
 
-import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import {
-  botDirectMessages,
-  botDirectMessageThreads,
   botProfiles,
   botSessionLinks,
   messages,
   sessions,
 } from '../localDb/schema.js';
-import type {
-  BotDirectMessageThreadResult,
-  BotDirectMessageThreadView,
-} from '../../shared/botDirectMessage.js';
+import type { BotDirectMessageThreadResult } from '../../shared/botDirectMessage.js';
+import { readBotDirectMessageThread } from './botDirectMessageThreadRead.js';
 
 const MAX_MESSAGE_CHARS = 16_000;
 
@@ -104,59 +100,8 @@ async function loadTargetCanonicalSession(botId: string) {
 export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps) {
   const now = deps.now ?? Date.now;
 
-  const getThread = async (
-    threadId: string,
-    viewerBotId: string,
-  ): Promise<BotDirectMessageThreadResult> => {
-    const db = getDbClient().drizzle;
-    const [thread] = await db
-      .select()
-      .from(botDirectMessageThreads)
-      .where(eq(botDirectMessageThreads.id, threadId))
-      .limit(1);
-    if (!thread || (thread.botAId !== viewerBotId && thread.botBId !== viewerBotId)) {
-      return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这条伙伴对话' };
-    }
-    const [profiles, rows] = await Promise.all([
-      db.select({ id: botProfiles.id, name: botProfiles.displayName }).from(botProfiles),
-      db
-        .select()
-        .from(botDirectMessages)
-        .where(eq(botDirectMessages.threadId, threadId))
-        .orderBy(asc(botDirectMessages.sequence)),
-    ]);
-    const nameOf = (botId: string): string =>
-      profiles.find((profile) => profile.id === botId)?.name
-      ?? rows.find((row) => row.senderBotId === botId)?.senderName
-      ?? rows.find((row) => row.recipientBotId === botId)?.recipientName ?? botId;
-    const expired = thread.status === 'active' && thread.expiresAt <= now();
-    const visibleRows = rows.filter((row) => row.deliveryStatus === 'delivered');
-    const view: BotDirectMessageThreadView = {
-      id: thread.id,
-      botAId: thread.botAId,
-      botAName: nameOf(thread.botAId),
-      botBId: thread.botBId,
-      botBName: nameOf(thread.botBId),
-      status: expired ? 'closed' : thread.status,
-      closeReason: expired ? 'idle-timeout' : thread.closeReason,
-      messageCount: visibleRows.length,
-      maxMessages: thread.maxMessages,
-      createdAt: thread.createdAt,
-      updatedAt: thread.updatedAt,
-      closedAt: expired ? thread.expiresAt : thread.closedAt,
-      messages: visibleRows.map((row) => ({
-        id: row.id,
-        sequence: row.sequence,
-        senderBotId: row.senderBotId,
-        senderBotName: nameOf(row.senderBotId),
-        recipientBotId: row.recipientBotId,
-        recipientBotName: nameOf(row.recipientBotId),
-        content: row.content,
-        createdAt: row.createdAt,
-      })),
-    };
-    return { ok: true, thread: view };
-  };
+  const getThread = async (threadId: string, viewerBotId: string): Promise<BotDirectMessageThreadResult> =>
+    readBotDirectMessageThread(getDbClient().drizzle, threadId, viewerBotId, now());
 
   let rosterFlight: { scope: DataOwnerBroadcastScope | undefined; promise: ReturnType<TeammateDirectory['list']> } | undefined;
   const listAgents = async (callerSessionId: string) => {

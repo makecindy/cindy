@@ -1,5 +1,5 @@
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
-import type { Session } from '@cindy/maker-core';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 import { persistSubagentTaskUpdate } from '../localDb/subagentRuns.js';
 import type { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
 import {
@@ -15,6 +15,15 @@ import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 export interface PersistSessionStreamEventDeps {
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'captureWorkerText'> | null;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
+}
+
+export function isFullAssistantTextBoundary(
+  agentKind: Session['agentKind'],
+  event: Pick<AgentEvent, 'source' | 'data'>,
+): boolean {
+  const text = event.data as { isFinal?: unknown; isFullText?: unknown } | null;
+  return text?.isFinal === true && text.isFullText === true
+    && (event.source === 'pi' || agentKind === 'acp');
 }
 
 export function persistSessionStreamEventCore(
@@ -105,12 +114,8 @@ export function persistSessionStreamEventCore(
         deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
-    if (
-      td?.isFinal === true
-      && td.isFullText === true
-      && (event.source === 'pi' || (session.agentKind === 'acp' && persistId &&
-        deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId))
-    ) {
+    if (isFullAssistantTextBoundary(session.agentKind, event)
+      && (event.source === 'pi' || (persistId && deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId))) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
   } else if (event.type === 'tool_use') {

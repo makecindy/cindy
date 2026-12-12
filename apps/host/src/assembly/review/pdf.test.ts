@@ -236,7 +236,7 @@ test('macOS RSS sampling preserves worker exit and rejects unusable live samples
           process.kill(pid, 'SIGKILL');
           return promise;
         }
-        if (row.startsWith('Z')) setImmediate(() => process.kill(Number(args[1]), 'SIGKILL'));
+        if (row.startsWith('Z') || row.startsWith('?')) setImmediate(() => process.kill(Number(args[1]), 'SIGKILL'));
         return { stdout: args.at(-1) === 'rss=' ? row.split(/\\s+/).at(-1) : row };
       } });
       syncBuiltinESMExports();
@@ -245,10 +245,11 @@ test('macOS RSS sampling preserves worker exit and rejects unusable live samples
   const run = pool.extractor(new AbortController().signal);
   try {
     for (const [row, error] of [
-      ['Z 0', /PDF worker exited/], ['Z+ 0', /PDF worker exited/],
+      ['Z 0', /PDF worker exited/], ['Z+ 0', /PDF worker exited/], ['?E 0', /PDF worker exited/],
+      ['? 0', /PDF worker exited/], ['? 51552', /PDF worker exited/],
       ['S 0', /memory limit or invalid reading/], ['R 262145', /memory limit or invalid reading/],
       ['D 262145', /memory limit or invalid reading/],
-      ['S', /memory limit or invalid reading/], ['? 64', /memory limit or invalid reading/],
+      ['S', /memory limit or invalid reading/],
       ['EACCES', /memory is unavailable/], ['reaped', /PDF worker exited/],
     ] as const) {
       await writeFile(fixture, row);

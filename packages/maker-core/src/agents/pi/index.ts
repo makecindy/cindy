@@ -20,6 +20,10 @@ import { piSupportedEfforts } from '@cindy/model-providers/pi-thinking-levels';
 import { readPiGlobalContext } from './global-context.js';
 import { findPiCloudContextFile, piCloudContextDisplayPath } from './startup-context-diagnostic.js';
 import { scanPiSessionJsonl } from './session-jsonl-scan.js';
+import {
+  buildBridgeMcpFingerprints,
+  diffMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 
 function joinRemotePosixPath(...parts: string[]): string {
   return path.posix.join(...parts);
@@ -78,6 +82,7 @@ import {
 } from '../base-agent.js';
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
+  CINDY_PI_PLAN_CALL_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
   CINDY_PI_TEXT_ONLY_READY_PREFIX,
@@ -247,6 +252,7 @@ import {
   isFailedOrAbortedPiCompaction,
   markPiHostAbortRequested,
   markPiHostTurnStartPending,
+  pushPiTerminal,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
   rollbackPiHostAbortRequest,
@@ -1387,10 +1393,13 @@ function piManagedPackageReceiptPrompt(
   ].join('\n');
 }
 
-function composePiPromptText(text: string, refs: string, manifest: PiRuntimeCapabilityManifest | undefined): string {
-  if (!refs) return text;
-  if (isExecutablePiSlashCommand(text, manifest)) return text;
-  return `${refs}\n\n${text}`;
+function piDirectorySnapshot(read: readonly string[], write: readonly string[], libraryRoot?: string | null) {
+  const canonical = (dirs: readonly string[]) => [...new Set(dirs.filter(dir => dir.trim()))].sort();
+  const readOnly = canonical(read);
+  const writable = canonical(write);
+  const fingerprint = readOnly.length || writable.length
+    ? JSON.stringify([readOnly, writable, libraryRoot && readOnly.includes(libraryRoot) ? libraryRoot : null]) : '';
+  return { fingerprint, declaration: piExtraDirsPrompt(readOnly, writable, libraryRoot) };
 }
 
 function normalizeTailTurnsToDrop(value: number | undefined): number {
@@ -2981,6 +2990,43 @@ export class PiAgent extends BaseAgent {
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
     let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
+    let directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
+    const startupDirectoryFingerprint = directorySnapshot.fingerprint;
+    let hasDirectoryGrantHistory = Boolean(opts.resumeSessionId || startupDirectoryFingerprint);
+    let deliveredDirectoryFingerprint = hasDirectoryGrantHistory ? undefined : '';
+    let directoryContextGeneration = 0;
+    let queuedDirectoryDeclaration = false;
+    const invalidateDirectoryContext = () => {
+      if (!hasDirectoryGrantHistory) return;
+      directoryContextGeneration++;
+      deliveredDirectoryFingerprint = undefined;
+    };
+    const preparePromptDelivery = (text: string, manifest: PiRuntimeCapabilityManifest | undefined) => {
+      if (isExecutablePiSlashCommand(text, manifest)) return { text };
+      const { fingerprint, declaration } = directorySnapshot;
+      const generation = directoryContextGeneration;
+      const sections: string[] = [];
+      if (fingerprint !== deliveredDirectoryFingerprint) {
+        if (declaration) {
+          const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
+          if ((previous && previous !== fingerprint) || generation || opts.resumeSessionId) {
+            sections.push('The following extra directory grants replace all earlier extra directory grants.');
+          }
+          sections.push(declaration);
+        } else {
+          sections.push('No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.');
+        }
+      }
+      const library = libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text);
+      if (library) sections.push(library);
+      return {
+        text: [...sections, text].join('\n\n'),
+        declaresDirectories: fingerprint !== deliveredDirectoryFingerprint,
+        accept: () => {
+          if (generation === directoryContextGeneration) deliveredDirectoryFingerprint = fingerprint;
+        },
+      };
+    };
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
     if (hardReadOnly) {
       try {
@@ -3130,6 +3176,8 @@ export class PiAgent extends BaseAgent {
           mutableExtraDirs = [...snapshot.readOnlyRoots];
           mutableLibraryRoot = snapshot.libraryRoot;
           mutableWritableDirs = [...snapshot.writableRoots];
+          directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
+          if (directorySnapshot.fingerprint) hasDirectoryGrantHistory = true;
           persistedPermissionSnapshot = {
             mode: snapshot.mode,
             readOnlyRoots: [...snapshot.readOnlyRoots],
@@ -3192,6 +3240,23 @@ export class PiAgent extends BaseAgent {
       closeSessionInstance?.();
     };
     const registeredMcpServerNames = new Set<string>();
+    const collectPiProviderFingerprints = (vendorOpts: Record<string, unknown>): Map<string, string> => {
+      const out = new Map<string, string>();
+      const ctx = {
+        agentKind: 'pi' as const,
+        workingDir: opts.workingDir,
+        vendorOptions: vendorOpts,
+        sessionId: opts.sessionId,
+      };
+      for (const provider of this.deps.mcpProviders ?? []) {
+        const fp = provider.getConfigFingerprint?.(ctx);
+        if (fp !== undefined && !out.has(provider.name)) out.set(provider.name, fp);
+      }
+      return out;
+    };
+    let appliedMcpFingerprints = new Map<string, string>();
+    let appliedBotMemoryFacade = false;
+    let mcpGatewayRegisteredAtStart = false;
     const remoteSkipMcpBridge = Boolean(
       opts.remoteHostId && this.deps.remotePiSkipMcpBridge?.(opts.remoteHostId));
     const mcpReadyStartedAt = Date.now();
@@ -3233,6 +3298,14 @@ export class PiAgent extends BaseAgent {
             registeredMcpServerNames.add(server.name);
           }
         }
+        appliedMcpFingerprints = buildBridgeMcpFingerprints(
+          mcpBridge?.servers ?? [],
+          mcpBridge?.token ?? '',
+          mcpEnv,
+          collectPiProviderFingerprints(mutableVendorOptions),
+        );
+        appliedBotMemoryFacade = mcpBridge?.botMemoryFacade === true;
+        mcpGatewayRegisteredAtStart = (mcpBridge?.servers?.length ?? 0) > 0;
         mcpReadyStatus = 'ok';
       } catch (err) {
         mcpReadyStatus = 'degraded';
@@ -3561,6 +3634,7 @@ export class PiAgent extends BaseAgent {
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
+    const announcedPlanCalls = new Set<string>();
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -3594,8 +3668,9 @@ export class PiAgent extends BaseAgent {
     let receiveRetryHistory: ((message: string) => void) | undefined;
     const providerRefreshStages = new Map<string, {
       nonce: string;
-      operation: 'inspect' | 'refresh' | 'tool-catalog';
+      operation: 'inspect' | 'refresh' | 'tool-catalog' | 'mcp-sync';
       toolRequest?: { method: string; args: unknown[] };
+      mcpSync?: PiExtraSpawnConfig['mcpBridge'];
       env: Record<string, string>;
       aliases: ReturnType<typeof nativeProviderAdapterAliases>;
       acknowledge: (ok: boolean, code?: string, settings?: unknown) => void;
@@ -4572,6 +4647,7 @@ export class PiAgent extends BaseAgent {
         throw new Error(`pi compact failed: ${resp.error ?? 'unknown'}`);
       }
       const data = (resp.data ?? {}) as { tokensBefore?: number; estimatedTokensAfter?: number };
+      invalidateDirectoryContext();
       const result: ManualCompactResult = {};
       if (typeof data.tokensBefore === 'number') result.tokensBefore = data.tokensBefore;
       if (typeof data.estimatedTokensAfter === 'number') result.estimatedTokensAfter = data.estimatedTokensAfter;
@@ -4996,6 +5072,10 @@ export class PiAgent extends BaseAgent {
         transport,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
+            queuedDirectoryDeclaration = false;
+            invalidateDirectoryContext();
+          }
           if (ctx.turnSettled && (event.type === 'agent_settled' || event.type === 'auto_retry_end')) return;
           if (event.type === 'extension_ui_request' && event.method === 'notify'
             && typeof event.message === 'string' && event.message.startsWith(CINDY_PI_RESPONSES_COMPLETION_PREFIX)) {
@@ -5114,6 +5194,19 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
+              const id = event.statusText;
+              if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
+                announcedPlanCalls.add(id);
+              }
+              return;
+            }
+            if (event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+              if (!closed && !accountBoundaryTeardown && !hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable) {
+                translatePiEvent(event, queue, ctx);
+              }
+              return;
+            }
             if (event.method === 'input' &&
                 (event.title === 'cindy:provider-refresh' || event.title === 'cindy:provider-refresh-ack')) {
               const requestId = typeof event.id === 'string' ? event.id : '';
@@ -5127,7 +5220,8 @@ export class PiAgent extends BaseAgent {
                 proc.send(valid
                   ? { type: 'extension_ui_response', id: requestId,
                     value: JSON.stringify({ nonce: stage!.nonce, operation: stage!.operation, env: stage!.env, aliases: stage!.aliases,
-                      ...(stage!.toolRequest ? { toolRequest: stage!.toolRequest } : {}) }) }
+                      ...(stage!.toolRequest ? { toolRequest: stage!.toolRequest } : {}),
+                      ...(stage!.mcpSync ? { mcpSync: stage!.mcpSync } : {}) }) }
                   : { type: 'extension_ui_response', id: requestId, cancelled: true });
               } else {
                 if (valid) stage!.acknowledge(payload.ok === true, typeof payload.code === 'string' ? payload.code : undefined, payload.runtimeSettings);
@@ -5292,9 +5386,19 @@ export class PiAgent extends BaseAgent {
               dismissPending: true,
             });
           }
+          if (event.type === 'tool_execution_start') {
+            const cindyPlanCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
+            if (event.toolName === 'update_plan') {
+              event = { ...event, cindyPlanCall };
+            }
+          } else if (event.type === 'agent_start' || event.type === 'agent_settled'
+              || event.type === 'turn_end' || event.type === 'auto_retry_start') {
+            announcedPlanCalls.clear();
+          }
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
+            if (!isFailedOrAbortedPiCompaction(event)) invalidateDirectoryContext();
             const nativeAutomaticFailure =
               event.aborted !== true &&
               (event.reason === 'threshold' || event.reason === 'overflow') &&
@@ -5320,7 +5424,7 @@ export class PiAgent extends BaseAgent {
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
-            queue.push(isCurrentTurnHostAbortRequested(ctx, true) ? {
+            pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
               type: 'done', data: { status: 'cancelled', usage }, source: 'pi',
             } : {
               type: 'error',
@@ -5353,7 +5457,7 @@ export class PiAgent extends BaseAgent {
           publishRuntimeCapabilities(undefined);
           runtimeCapabilityListeners.clear();
           if (!closed) {
-            if (!rpcDisconnected) queue.push(hostAbortRequested ? {
+            if (!rpcDisconnected) pushPiTerminal(queue, ctx, hostAbortRequested ? {
               type: 'done',
               data: { status: 'cancelled', usage },
               source: 'pi',
@@ -6089,24 +6193,27 @@ export class PiAgent extends BaseAgent {
     };
     let liveRuntimeSettings: PiNativeRuntimeSettings | undefined;
     const queryNativeRuntime = async (
-      operation: 'inspect' | 'refresh' | 'tool-catalog',
+      operation: 'inspect' | 'refresh' | 'tool-catalog' | 'mcp-sync',
       env: Record<string, string> = {},
       aliases: ReturnType<typeof nativeProviderAdapterAliases> = [],
       toolRequest?: { method: string; args: unknown[] },
-    ): Promise<{ ok: boolean; code?: string; toolCatalog?: unknown }> => {
+      mcpSync?: PiExtraSpawnConfig['mcpBridge'],
+    ): Promise<{ ok: boolean; code?: string; toolCatalog?: unknown; failedServers?: string[] }> => {
       const commands = await proc.request({ type: 'get_commands' });
       const entries = (commands.data as { commands?: Array<{ name?: unknown; source?: unknown }> } | undefined)?.commands;
       if (!commands.success || !entries?.some((entry) =>
         entry.name === 'cindy-native-provider-refresh' && entry.source === 'extension')) {
         if (operation === 'tool-catalog') throw new Error('UNSUPPORTED_CAPABILITY');
+        if (operation === 'mcp-sync') return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
         throw new Error('Cindy native provider refresh extension is unavailable; reopen this task with the current Cindy version.');
       }
       const nonce = randomBytes(24).toString('base64url');
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const ackTimeoutMs = operation === 'mcp-sync' ? 15_000 : 10_000;
       const ack = new Promise<{ ok: boolean; code?: string; settings?: unknown }>((resolve) => {
-        providerRefreshStages.set(nonce, { nonce, operation, env, aliases, toolRequest,
+        providerRefreshStages.set(nonce, { nonce, operation, env, aliases, toolRequest, mcpSync,
           acknowledge: (ok, code, settings) => resolve({ ok, code, settings }) });
-        timer = setTimeout(() => resolve({ ok: false, code: 'ACK_TIMEOUT' }), 10_000);
+        timer = setTimeout(() => resolve({ ok: false, code: 'ACK_TIMEOUT' }), ackTimeoutMs);
       });
       try {
         const response = await proc.request({ type: 'prompt', message: `/cindy-native-provider-refresh ${nonce}` });
@@ -6114,6 +6221,14 @@ export class PiAgent extends BaseAgent {
         const receipt = await ack;
         if (!receipt.ok) return receipt;
         if (operation === 'tool-catalog') return { ok: true, toolCatalog: receipt.settings };
+        if (operation === 'mcp-sync') {
+          const failedServers = Array.isArray((receipt.settings as { failedServers?: unknown } | undefined)?.failedServers)
+            ? ((receipt.settings as { failedServers: unknown[] }).failedServers).filter(
+                (name): name is string => typeof name === 'string' && name.length > 0,
+              )
+            : [];
+          return { ok: true, failedServers };
+        }
         const settings = parsePiNativeRuntimeSettings(receipt.settings);
         if (!settings) return { ok: false, code: 'INVALID_SETTINGS' };
         liveRuntimeSettings = settings;
@@ -6864,6 +6979,158 @@ export class PiAgent extends BaseAgent {
         if (!receipt.ok) throw new Error(receipt.code ?? 'NATIVE_TOOL_CATALOG_FAILED');
         return receipt.toolCatalog;
       },
+      syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
+        if (
+          closed || piProcessExited || proc.isClosed || accountBoundaryTeardown
+          || remote || hostedGuest || reviewMode || opts[LOCAL_AGENT_CLIENT]
+          || remoteSkipMcpBridge || !this.deps.preparePiExtraSpawnConfig
+        ) {
+          return { status: 'unsupported' };
+        }
+        const buildContext = (previewOnly: boolean, targetVendorOptions: Record<string, unknown>) => ({
+          sessionId: opts.sessionId,
+          ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
+          workingDir: opts.workingDir,
+          ...((sessionMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
+          memoryEnabled: sessionMemoryEnabled,
+          ...(isolatedBotProfile(opts.botRuntimeProfile)?.mcpPolicy
+            ? { botMcpPolicy: isolatedBotProfile(opts.botRuntimeProfile)!.mcpPolicy }
+            : {}),
+          vendorOptions: targetVendorOptions,
+          mcpCallerKind: 'root' as const,
+          mcpCallerAttested: true,
+          ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
+          ...(previewOnly ? { previewOnly: true } : {}),
+        });
+        const buildProbeVendorOptions = (): Record<string, unknown> => {
+          const copy = { ...mutableVendorOptions };
+          if (!isolatedBotProfile(opts.botRuntimeProfile) && !Array.isArray(copy.__cindyAllowedBuiltinPluginIds)) {
+            delete copy.__cindyDisabledBuiltinPluginIds;
+          }
+          return copy;
+        };
+        const previewVendorOptions = buildProbeVendorOptions();
+        const preview = await this.deps.preparePiExtraSpawnConfig(
+          this.deps.mcpProviders ?? [],
+          buildContext(true, previewVendorOptions),
+        );
+        const previewBridge = preview?.mcpBridge ?? null;
+        const previewEnv = preview?.mcpEnv ?? {};
+        const previewProviderFingerprints = collectPiProviderFingerprints(previewVendorOptions);
+        const previewFingerprints = buildBridgeMcpFingerprints(
+          previewBridge?.servers ?? [],
+          previewBridge?.token ?? '',
+          previewEnv,
+          previewProviderFingerprints,
+        );
+        const previewBotMemoryFacade = previewBridge?.botMemoryFacade === true;
+        preview?.disposeSessionCtx?.();
+        if (syncOpts?.signal?.aborted) return { status: 'unchanged' };
+        const diff = diffMcpFingerprints(appliedMcpFingerprints, previewFingerprints);
+        if (!diff.changed && previewBotMemoryFacade === appliedBotMemoryFacade) {
+          return { status: 'unchanged' };
+        }
+        if (
+          previewBotMemoryFacade !== appliedBotMemoryFacade
+          || (!mcpGatewayRegisteredAtStart && (previewBridge?.servers?.length ?? 0) > 0)
+        ) {
+          return { status: 'requires-recycle' };
+        }
+        const nextVendorOptions = buildProbeVendorOptions();
+        const nextExtra = await this.deps.preparePiExtraSpawnConfig(
+          this.deps.mcpProviders ?? [],
+          buildContext(false, nextVendorOptions),
+        );
+        if (!nextExtra) return { status: 'requires-recycle' };
+        const nextBridge = nextExtra.mcpBridge ?? null;
+        const nextEnv = nextExtra.mcpEnv ?? {};
+        const discardNext = (): void => {
+          try { nextExtra.closeSessionInstance?.(); } catch {}
+          try { nextExtra.disposeSessionCtx?.(); } catch {}
+        };
+        let committed = false;
+        try {
+          if (closed || piProcessExited || proc.isClosed) {
+            return { status: 'unsupported' };
+          }
+          if (syncOpts?.signal?.aborted) {
+            return { status: 'unchanged' };
+          }
+          const receipt = await queryNativeRuntime(
+            'mcp-sync',
+            nextEnv,
+            [],
+            undefined,
+            nextBridge ?? { token: '', servers: [] },
+          );
+          if (!receipt.ok || closed || piProcessExited || proc.isClosed) {
+            return { status: 'requires-recycle' };
+          }
+          const failedNames = new Set(receipt.failedServers ?? []);
+          const nextServersByName = new Map(
+            (nextBridge?.servers ?? []).map((server) => [server.name, server] as const),
+          );
+          const hasWorkingOrLocalFailure = [...failedNames].some((failedName) => {
+            if (appliedMcpFingerprints.has(failedName)) return true;
+            const server = nextServersByName.get(failedName);
+            return !server?.remote;
+          });
+          const nextAppliedFingerprints = buildBridgeMcpFingerprints(
+            nextBridge?.servers ?? [],
+            nextBridge?.token ?? '',
+            nextEnv,
+            collectPiProviderFingerprints(nextVendorOptions),
+          );
+          for (const failedName of failedNames) {
+            nextAppliedFingerprints.delete(failedName);
+          }
+          const prevClose = closeSessionInstance;
+          const prevDispose = disposeSessionCtx;
+          closeSessionInstance = nextExtra.closeSessionInstance;
+          disposeSessionCtx = nextExtra.disposeSessionCtx;
+          committed = true;
+          sessionInstanceClosed = false;
+          mcpBridge = nextBridge;
+          mcpEnv = nextEnv;
+          appliedMcpFingerprints = nextAppliedFingerprints;
+          appliedBotMemoryFacade = nextBridge?.botMemoryFacade === true;
+          registeredMcpServerNames.clear();
+          for (const server of nextBridge?.servers ?? []) {
+            if (typeof server.name === 'string' && server.name.length > 0 && !failedNames.has(server.name)) {
+              registeredMcpServerNames.add(server.name);
+            }
+          }
+          if (Array.isArray(nextVendorOptions.cindyRuntimeMcpServerNames)) {
+            mutableVendorOptions.cindyRuntimeMcpServerNames = nextVendorOptions.cindyRuntimeMcpServerNames.filter(
+              (name): name is string => typeof name === 'string' && !failedNames.has(name),
+            );
+          }
+          if (Array.isArray(nextVendorOptions.__cindyDisabledBuiltinPluginIds)) {
+            mutableVendorOptions.__cindyDisabledBuiltinPluginIds = nextVendorOptions.__cindyDisabledBuiltinPluginIds;
+          }
+          try { prevClose?.(); } catch {}
+          try { prevDispose?.(); } catch {}
+          if (hasWorkingOrLocalFailure) {
+            return { status: 'requires-recycle' };
+          }
+          const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
+          const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
+          const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));
+          if (effectiveAdded.length === 0 && effectiveRemoved.length === 0 && effectiveUpdated.length === 0) {
+            return { status: 'unchanged' };
+          }
+          return {
+            status: 'synced',
+            added: effectiveAdded,
+            removed: effectiveRemoved,
+            updated: effectiveUpdated,
+          };
+        } catch {
+          return { status: 'requires-recycle' };
+        } finally {
+          if (!committed) discardNext();
+        }
+      },
       disabledSkillPaths: disabledSkillSnapshot,
       hasProjectResourceDrift() {
         return projectResourceLaunchSnapshot !== null
@@ -6995,14 +7262,10 @@ export class PiAgent extends BaseAgent {
           if (pinnedSkill) {
             text = preparePinnedPiSkillInvocation(text, pinnedSkill, runtimeCapabilityManifest);
           }
-          const promptText = composePiPromptText(
-            text,
-            [piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot), libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
-            runtimeCapabilityManifest,
-          );
+          const manifest = runtimeCapabilityManifest;
           const managedExtensionCommandName = managedExtensionSlashCommandName(
-            promptText,
-            runtimeCapabilityManifest,
+            text,
+            manifest,
           );
           const managedExtensionCommand = managedExtensionCommandName !== undefined;
           const lifecycleSequenceBeforePrompt = piAgentLifecycleSequence;
@@ -7013,7 +7276,6 @@ export class PiAgent extends BaseAgent {
           }
           const command: Record<string, unknown> = {
             type: 'prompt',
-            message: runtimeControlledInput(escapeLeadingSlashCommand(promptText, runtimeCapabilityManifest)),
           };
           if (images.length > 0) command.images = images;
           if (ctx.isStreaming) command.streamingBehavior = 'followUp';
@@ -7032,6 +7294,7 @@ export class PiAgent extends BaseAgent {
               rejectIfCancelled(sendOpts, 'send');
               const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
+              if (switched.success) invalidateDirectoryContext();
               const after = await readRetryHistory(compactHistory);
               if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
@@ -7083,12 +7346,21 @@ export class PiAgent extends BaseAgent {
                   success ? 'ok' : 'degraded',
                 );
               };
+              const delivery = preparePromptDelivery(text, manifest);
+              command.message = runtimeControlledInput(escapeLeadingSlashCommand(delivery.text, manifest));
               const resp = await proc.request(command, {
                 timeoutMs: PI_PROMPT_ACCEPTANCE_TIMEOUT_MS,
                 refreshTimeoutOnEvent: (event) =>
                   PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS.has(event.type),
               }).then(response => {
                 logPromptResponse(response.success);
+                if (response.success) {
+                  delivery.accept?.();
+                  if (command.streamingBehavior === 'followUp' && delivery.declaresDirectories) {
+                    if (ctx.turnSettled) invalidateDirectoryContext();
+                    else queuedDirectoryDeclaration = true;
+                  }
+                }
                 return response;
               }, error => {
                 logPromptResponse(false);
@@ -7289,19 +7561,14 @@ export class PiAgent extends BaseAgent {
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
         await awaitRuntimeCapabilitiesForSlashCommand(text);
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
-        const promptText = composePiPromptText(
-          text,
-          [piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot), libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
-          runtimeCapabilityManifest,
-        );
+        const manifest = runtimeCapabilityManifest;
         const managedExtensionCommandName = managedExtensionSlashCommandName(
-          promptText,
-          runtimeCapabilityManifest,
+          text,
+          manifest,
         );
         const managedExtensionCommand = managedExtensionCommandName !== undefined;
         const command: Record<string, unknown> = {
           type: managedExtensionCommand ? 'prompt' : 'steer',
-          message: escapeLeadingSlashCommand(promptText, runtimeCapabilityManifest),
         };
         if (images.length > 0) command.images = images;
         const isDoctorCommand = isContextModeDoctorCommandName(managedExtensionCommandName);
@@ -7317,7 +7584,12 @@ export class PiAgent extends BaseAgent {
                 throw new Error('No active Pi turn for the async question answer');
               }
             }
-            return proc.request(command);
+            if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
+            const delivery = preparePromptDelivery(text, manifest);
+            command.message = escapeLeadingSlashCommand(delivery.text, manifest);
+            const response = await proc.request(command);
+            if (response.success) delivery.accept?.();
+            return response;
           });
         } catch (error) {
           if (!managedPackageRoute.accepted) throw error;
@@ -7656,6 +7928,7 @@ export class PiAgent extends BaseAgent {
         }
         const forked = await proc.request({ type: 'fork', entryId });
         if (!forked.success) throw new Error(`pi rewind fork failed: ${forked.error ?? 'unknown'}`);
+        invalidateDirectoryContext();
         runtimeCapabilityGeneration++;
         publishRuntimeCapabilities(undefined);
         const state = await proc.request({ type: 'get_state' });
@@ -7721,6 +7994,7 @@ export class PiAgent extends BaseAgent {
         if (!switched.success) {
           throw new Error(`pi branch navigation failed: ${switched.error ?? 'unknown'}`);
         }
+        invalidateDirectoryContext();
 
         const after = await proc.request({ type: 'get_tree' });
         if (!after.success) throw new Error(`pi get_tree after navigation failed: ${after.error ?? 'unknown'}`);
