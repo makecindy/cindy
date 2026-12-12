@@ -16,7 +16,6 @@ if (process.argv.includes('--early-dispose')) {
       const pty = defaultPtySpawn(...args);
       pty.onExit(() => {
         ptyExited = true;
-        fs.rmSync(workDir, { recursive: true, force: true });
       });
       return pty;
     },
@@ -42,6 +41,7 @@ if (process.argv.includes('--early-dispose')) {
   process.once('beforeExit', () => {
     assert.equal(ptyExited, true, 'early dispose pty.onExit missing');
     assert.equal(sinkExited, false, 'disposed session must not emit sink exit');
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     assert.equal(fs.existsSync(workDir), false, 'early dispose workDir was not removed');
   });
 } else if (process.argv.includes('--early-stop')) {
@@ -81,7 +81,6 @@ if (process.argv.includes('--early-dispose')) {
       const pty = defaultPtySpawn(...args);
       pty.onExit(() => {
         ptyExited = true;
-        fs.rmSync(workDir, { recursive: true, force: true });
       });
       return pty;
     },
@@ -109,6 +108,7 @@ if (process.argv.includes('--early-dispose')) {
     assert.equal(disposed, true, 'ready dispose did not trigger');
     assert.equal(ptyExited, true, 'ready dispose pty.onExit missing');
     assert.equal(sinkExited, false, 'disposed session must not emit sink exit');
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     assert.equal(fs.existsSync(workDir), false, 'ready dispose workDir was not removed');
   });
 } else {
