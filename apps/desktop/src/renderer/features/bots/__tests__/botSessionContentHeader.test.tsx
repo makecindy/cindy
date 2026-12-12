@@ -71,6 +71,7 @@ vi.mock('../BotGlancePopover', () => ({
 const { BotSessionContentHeader, BotSessionContentHeaderRegistration } = await import('../BotSessionContentHeader');
 const { localCompanionAvatarActivity, remoteCompanionAvatarActivity } = await import('../teammateRosterStatus');
 const { companionAvatarOwnerKey } = await import('../animated-avatar/companionAvatarState');
+const { companionPortraitHubKey } = await import('../animated-avatar/companionPortraitRuntime');
 const { FeatureSidebarSlotProvider, useFeatureContentHeader } = await import('../../feature-context');
 const { resetCompanionCloudStoreForTests } = await import('../companionCloudStore');
 
@@ -523,5 +524,20 @@ describe('BotSessionContentHeader', () => {
     const ownerKey = screen.getByTestId('bot-avatar').dataset.ownerKey;
     expect(ownerKey).toBe(companionAvatarOwnerKey({ id: profile.id }));
     expect(ownerKey).not.toContain('#session:');
+  });
+
+  it('gives a remote header its own session-scoped hub so a diverging roster row cannot overwrite it', () => {
+    const identity = { ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud', sessionId: 'open-session' };
+    setRemote([{
+      ...remoteCindy,
+      deviceId: 'cloud',
+      sessionId: 'roster-session',
+      teammateActivity: { phase: 'running' },
+    } as import('../remoteBotRoster').RemoteBot]);
+    render(<BotSessionContentHeader bot={identity} />);
+    const partnerKey = companionAvatarOwnerKey({ id: identity.id, deviceId: 'cloud' });
+    expect(screen.getByTestId('bot-avatar').dataset.ownerKey)
+      .toBe(companionPortraitHubKey(partnerKey, 'open-session'));
+    expect(screen.getByTestId('bot-avatar').dataset.ownerKey).not.toBe(partnerKey);
   });
 });

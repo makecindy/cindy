@@ -100,7 +100,8 @@ export function BotAvatar({ bot, size = 'md', className, motion }: BotAvatarProp
   const [failed, setFailed] = useState<readonly string[]>([]);
   useEffect(() => setFailed([]), [candidateKey]);
   const storedArtwork = candidates.find((candidate) => !failed.includes(candidate)) ?? null;
-  const portraitIndex = useCompanionPortraitIndex(emoji, bundledArtwork ? null : storedArtwork);
+  const presetShown = !!bundledArtwork && !publicArtwork;
+  const portraitIndex = useCompanionPortraitIndex(presetShown ? emoji : '', presetShown ? null : storedArtwork);
   const portraitArt = useCompanionPortraitArt(portraitIndex);
   const visibleArtwork = portraitArt && !failed.includes(portraitArt) ? portraitArt : storedArtwork;
   const reducedMotion = useReducedMotion();

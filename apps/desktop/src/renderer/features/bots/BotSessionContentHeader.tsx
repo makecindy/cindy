@@ -18,7 +18,7 @@ import {
   companionAvatarOwnerKey,
   type CompanionAvatarActivity,
 } from './animated-avatar/companionAvatarState';
-import { sameCompanionActivity } from './animated-avatar/companionPortraitRuntime';
+import { companionPortraitHubKey, sameCompanionActivity } from './animated-avatar/companionPortraitRuntime';
 import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
@@ -114,7 +114,12 @@ export function BotSessionContentHeader({
   const openSettings = useOpenBotSettings();
   const activity = useHeaderCompanionActivity(bot);
   const remoteSession = bot.deviceId && bot.sessionId
-    ? { deviceId: bot.deviceId, sessionId: bot.sessionId, ownerId: bot.id }
+    ? {
+        deviceId: bot.deviceId,
+        sessionId: bot.sessionId,
+        ownerId: bot.id,
+        hubKey: companionPortraitHubKey(companionAvatarOwnerKey(bot), bot.sessionId),
+      }
     : null;
   return (
     <div
@@ -138,7 +143,7 @@ export function BotSessionContentHeader({
             name={bot.name}
             avatar={bot.avatar ?? null}
             avatarColor={bot.avatarColor ?? null}
-            ownerKey={companionAvatarOwnerKey(bot)}
+            ownerKey={remoteSession.hubKey}
             size="xs"
             animateWhenIdle
           />

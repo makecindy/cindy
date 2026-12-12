@@ -177,6 +177,22 @@ describe('BotAvatar companion motion', () => {
     fetchSpy.mockRestore();
   });
 
+  it('shows a public avatarUrl instead of the Cindy preset portrait when both are present', async () => {
+    const publicUrl = 'https://cdn.example.com/avatars/member.png';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    render(
+      <BotAvatar
+        bot={{ ...CINDY, avatarUrl: publicUrl }}
+        motion={{ ownerKey: 'cindy-default', activity: { phase: 'running' }, animateWhenIdle: true }}
+      />,
+    );
+    await act(async () => {});
+    expect(portrait()).toBeNull();
+    expect(document.querySelector('img')?.getAttribute('src')).toBe(publicUrl);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
   it('leaves page-origin artwork unread instead of fetching it for identification', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     await expect(identifyCompanionPortrait(new URL('/assets/portrait.png', window.location.href).href)).resolves.toBeNull();
