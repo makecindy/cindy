@@ -24,10 +24,13 @@ export function parseDelimitedPreview(
   text: string,
   options: ParseDelimitedPreviewOptions = {},
 ): ParsedDelimitedTable {
-  const delimiter = options.delimiter ?? ',';
   const maxRows = Math.max(1, Math.trunc(options.maxRows ?? SPREADSHEET_PREVIEW_MAX_ROWS));
   const maxColumns = Math.max(1, Math.trunc(options.maxColumns ?? SPREADSHEET_PREVIEW_MAX_COLUMNS));
-  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const content = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const directive = options.delimiter === '\t' ? null : /^sep=([,;|\t])(?:\r\n?|\n)/i.exec(content);
+  const hasData = directive && directive[0].length < content.length;
+  const delimiter = hasData ? directive[1] : (options.delimiter ?? ',');
+  const src = hasData ? content.slice(directive[0].length) : content;
 
   const rows: string[][] = [];
   let totalRows = 0;
