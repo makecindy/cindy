@@ -52,6 +52,51 @@ describe('buildDeliveryReceipt', () => {
     expect(receipt.phase).not.toBe('passed');
   });
 
+  it('does not call an imported write a conversation when no file list was captured', () => {
+    const written = buildDeliveryReceipt({
+      title: 'Imported',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'write',
+          content: {
+            toolName: 'Write',
+            toolUseId: 'write',
+            input: { file_path: '/repo/out/report.md', content: 'hello' },
+          },
+        },
+        { role: 'tool_result', toolUseId: 'write', content: 'Wrote report.md' },
+      ],
+    });
+    expect(written.conversationOnly).toBe(false);
+    expect(written.changes.items).toEqual([]);
+    expect(written.outputs.items).toEqual([]);
+    const failed = buildDeliveryReceipt({
+      title: 'Imported',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'edit',
+          content: { toolName: 'Edit', toolUseId: 'edit', input: { file_path: '/repo/a.ts' } },
+        },
+        { role: 'tool_result', toolUseId: 'edit', content: '<tool_use_error>failed</tool_use_error>' },
+      ],
+    });
+    expect(failed.conversationOnly).toBe(true);
+    const readOnly = buildDeliveryReceipt({
+      title: 'Imported',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'read',
+          content: { toolName: 'Read', toolUseId: 'read', input: { file_path: '/repo/a.ts' } },
+        },
+        { role: 'tool_result', toolUseId: 'read', content: 'contents' },
+      ],
+    });
+    expect(readOnly.conversationOnly).toBe(true);
+  });
+
   it('says CI is unknown when the pull request status was not read', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Open a PR',

@@ -443,6 +443,36 @@ export function recordedCommandsFromMessages(
   return commands;
 }
 
+function isFileMutation(name: string, input: Record<string, unknown>, content: Record<string, unknown>): boolean {
+  const described = describeToolUse(name, input, { acp: readAcpToolPresentation(content) });
+  if (described.kind === 'file') return described.action !== 'read';
+  return described.kind === 'fileChange' && described.changes.length > 0;
+}
+
+function retainedSuccessfulFileMutation(messages: DeliveryReceiptCommandMessage[]): boolean {
+  const succeeded = new Map<string, boolean>();
+  for (const message of messages) {
+    const content = contentRecord(message.content);
+    if (message.role === 'tool_use') {
+      if (!content) continue;
+      const name = typeof content.toolName === 'string' ? content.toolName : '';
+      const input = asRecord(content.input) ?? {};
+      if (!name || !isFileMutation(name, input, content)) continue;
+      const toolUseId = toolUseIdOf(message, content);
+      if (toolUseId) succeeded.set(toolUseId, false);
+      continue;
+    }
+    if (message.role !== 'tool_result') continue;
+    const toolUseId = toolUseIdOf(message, content);
+    if (!toolUseId || !succeeded.has(toolUseId)) continue;
+    if (!isFailedCommandOutcome(commandOutcomeOf(message.content))) succeeded.set(toolUseId, true);
+  }
+  for (const ok of succeeded.values()) {
+    if (ok) return true;
+  }
+  return false;
+}
+
 function fileName(path: string): string {
   const normalized = path.replace(/\\/g, '/');
   const base = normalized.slice(normalized.lastIndexOf('/') + 1);
@@ -584,6 +614,10 @@ export function buildDeliveryReceipt(input: DeliveryReceiptInput): DeliveryRecei
       workflowWaitingOn: input.workflowWaitingOn,
     }),
     conversationOnly:
-      !input.captureIncomplete && !changes.shown && !verification.shown && !outputSection.shown,
+      !input.captureIncomplete
+      && !changes.shown
+      && !verification.shown
+      && !outputSection.shown
+      && !retainedSuccessfulFileMutation(input.messages ?? []),
   };
 }
