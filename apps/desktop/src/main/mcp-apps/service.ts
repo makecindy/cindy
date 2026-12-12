@@ -179,8 +179,10 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
           'destination' in update &&
           update.destination === 'session',
       )
-    )
+    ) {
+      if (!stillCurrent()) throw new Error('MCP_APP_TOOL_DENIED');
       pagePermissionGrants.allow(owner, grant);
+    }
   };
   const host = new McpAppsHost({
     downloadFile: ports.downloadFile,

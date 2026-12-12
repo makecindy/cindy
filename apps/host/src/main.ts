@@ -1794,6 +1794,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     holdGeneration: inputQueue.profileHoldGeneration,
     requestWindow: platformClient.requestSshWindow,
     logger: hostLog,
+  }, {
+    profileDir: dataDir, homeDir: os.homedir(), logger: hostLog,
+    deviceRecord: ownerScopedPath(dataDir, ownerId, 'ssh-device-access.json'),
+    controlDisabled: id => deviceLink?.sshDeviceControlDisabled(id) ?? true,
+    maker: () => agentGraph?.maker, busy: id => inputQueue.isTurnRunning(id),
+    gateway: currentGateway, bundle: layout.sshManagerBundles,
+    publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }),
   });
   platformTools = createHostPlatformTools({ profileDir: dataDir, client: platformClient,
     assertCurrent: plugins.assertCurrent,
@@ -2407,6 +2414,7 @@ const inputQueue = createInputQueue({
     afterTurnSettled: () => {
       agentGraph?.gatewayRestart.onSessionSettled();
       agentGraph?.deferredCodexRestart.onSessionSettled();
+      void hostSsh?.management?.afterTurnSettled().catch(() => {});
     },
   }),
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
@@ -3535,6 +3543,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
         return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
       },
       getMcpRuntime: () => mcpRuntime,
+      syncLiveSessionsMcp: reason => agentGraph
+        ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+        : Promise.resolve(),
       isOwnerCurrent: ingress => {
         if (isAppSessionBoundaryPending()) return false;
         const current = getActiveDataOwnerPushStamp();
@@ -3551,6 +3562,9 @@ const ipcRoute = createSkillhubHostIpcRoute({
     invalidatePiEnvironment: () => mcpRuntime?.invalidatePiEnvironment(),
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
+    syncLiveSessionsMcp: reason => agentGraph
+      ? agentGraph.maker.syncLiveSessionsMcp({ reason })
+      : Promise.resolve(),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
     getWorkerPermissionSeed: () => orca,
   }, hostAssemblyContext),
