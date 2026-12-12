@@ -81,7 +81,7 @@ function officialConnection(t: test.TestContext, root: string, admission: { asse
 const ALL_ENABLED = { slack: true, telegram: true, x: true, feishu: true, discord: true };
 const LEGACY_SETTINGS = `${JSON.stringify({ enabled: true, bindingsCache: [], workspaces: {} })}\n`;
 
-test('published inbox scope follows a late official identity and never trusts a revoked admission', async t => {
+test('only an admitted connection can verify bindings, including when paused', async t => {
   const root = ownerRoot(t);
   const project = path.join(root, 'repo');
   const file = path.join(root, OFFICIAL_SETTINGS_FILE);
@@ -94,33 +94,37 @@ test('published inbox scope follows a late official identity and never trusts a 
   bindings.set('slack:' + fp + ':telegram', 'thread', 'id');
   bindings.set('slack:no-account:telegram', 'thread', 'unverified');
   bindings.set('slack:' + fingerprint + ':telegram', 'thread', 'foreign');
-  type Scope = NonNullable<ReturnType<Parameters<typeof createPersistedInboxBinding>[0]>>;
-  let scope: () => Scope | null = () => null;
-  const bound = createPersistedInboxBinding(() => scope(), () => [], quiet);
   const connection = createHostOfficialTelegramConnection({
     ownerRoot: root, settingsFile: file, accountFingerprint: fp,
     isCurrent: () => current,
     admission: { assertCurrent() { if (!admitted) throw new Error('lost admission'); } },
-    onOfficialSettingsFile(owner, filename, account, allowed) {
-      scope = () => allowed() ? { root: owner, fingerprint: account, settingsFile: path.basename(filename) } : null;
-    },
     assertWritable() {}, getTelegramUrl: () => '', getAuthToken: async () => null,
     refreshAuthToken: async () => false,
     deviceInfo: () => ({ deviceId: 'fixture-cloud-host', deviceName: 'Fixture device' }),
     agents: ['codex'],
   } as Parameters<typeof createHostOfficialTelegramConnection>[0]);
   t.after(() => connection.close());
+  const bound = createPersistedInboxBinding(connection.inboxScope, () => [], quiet);
   const check = (id = 'id') => bound(id, { workingDir: project });
   assert.equal(check(), false);
   current = true;
+  assert.equal(check(), false);
   connection.start();
+  assert.equal(check(), false);
   await connection.preparation();
   assert.equal(check(), true);
   assert.equal(check('foreign'), false);
   assert.equal(check('unverified'), false);
   await connection.pause();
   assert.equal(check(), true);
+  current = false;
+  assert.equal(check(), false);
+  current = true;
   admitted = false;
+  assert.equal(check(), false);
+  admitted = true;
+  assert.equal(check(), true);
+  connection.close();
   assert.equal(check(), false);
 });
 

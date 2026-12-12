@@ -33,7 +33,6 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
   settingsFile?: string;
-  onOfficialSettingsFile?: (root: string, file: string, fingerprint: string, admitted: () => boolean) => void;
   admission?: ImWriterAdmission;
   getFeishuUrl?(): string;
   getDiscordUrl?(): string;
@@ -78,15 +77,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   };
   const settingsFile = ports.settingsFile ?? path.join(ports.ownerRoot,
     sharedSettings ? OFFICIAL_SETTINGS_FILE : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE);
-  const publishInboxScope = () => {
-    if (!ports.isCurrent()) return;
-    ports.onOfficialSettingsFile?.(ports.ownerRoot, settingsFile, ports.accountFingerprint, () => {
-      if (!settingsReady) return false;
-      try { admission?.assertCurrent(); } catch { return false; }
-      return true;
-    });
-  };
-  publishInboxScope();
+  let activated = false;
   let store!: SlackHookStore;
   let manager!: ReturnType<typeof createHookControlManager>;
   let listening = false;
@@ -367,7 +358,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     try {
       assertAdmitted();
     } catch { return; }
-    publishInboxScope();
     listening = true;
     try {
       const config = store.get();
@@ -376,6 +366,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         discord?.prepareStart(Boolean(config.discordBindingCache));
       }
       manager.activateAccount();
+      activated = true;
     } catch {
       listening = false;
       log.warn();
@@ -384,6 +375,11 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   }
 
   return {
+    inboxScope() {
+      if (!activated || !runtimeReady || path.dirname(settingsFile) !== ports.ownerRoot) return null;
+      try { assertCurrent(); } catch { return null; }
+      return { root: ports.ownerRoot, settingsFile: path.basename(settingsFile), fingerprint: ports.accountFingerprint };
+    },
     async control(action: string, bindingId?: unknown) {
       assertCurrent();
       switch (action) {

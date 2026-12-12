@@ -1,3 +1,4 @@
+import * as gitOps from '../gitExec';
 import * as lfsRecovery from '../restoreRecoveryLfsCore';
 import { estimateHibernationSavings } from '../hibernateWorktreeCore';
 import { lfsRecoveryDirectory } from '../restoreRecoveryLfsCore';
@@ -495,7 +496,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);
 
-  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'packed', 'legacy', 'full', 'receipt', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
+  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'packed', 'legacy', 'full', 'receipt', 'collision', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
     const f = await createWorktreeFixture('lfs');
     const data = Buffer.alloc(256 * 1024 + 7, 0x81);
     const sha = createHash('sha256').update(data).digest('hex');
@@ -567,6 +568,26 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const env = await lfsRecovery.lfsRecoveryEnv(f.repoDir, record!.snapshot!, record!.losslessVerify!.lfsTree!);
     expect(env.GIT_DIR).toBe(path.join(objects, 'recovery.git'));
     await fs.rm(clean);
+    if (scenario === 'collision') {
+      const execute = gitOps.gitExec;
+      const checkout = vi.spyOn(gitOps, 'gitExec').mockImplementation(async (args, cwd, options) => {
+        if (args.includes('checkout-index') && options?.extraEnv?.GIT_DIR === env.GIT_DIR) {
+          await fs.writeFile(file, expected, { flag: 'wx' });
+        }
+        return execute(args, cwd, options);
+      });
+      try {
+        await expect(runRestore(f.sessionId, f.worktreePath)).rejects.toMatchObject({ exitCode: 1 });
+      } finally { checkout.mockRestore(); }
+      expect((await readRecycleRecord(f.worktreePath, f.sessionId))?.phase).toBe('restoring');
+      expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref)).toBe(record!.snapshot!.commit);
+      expect((await fs.readFile(file)).equals(expected)).toBe(true);
+      await fs.writeFile(file, 'local change');
+      expect(await runRestore(f.sessionId, f.worktreePath)).toBe(false);
+      expect(await fs.readFile(file, 'utf8')).toBe('local change');
+      expect((await fs.stat(objects)).isDirectory()).toBe(true);
+      await fs.writeFile(file, expected);
+    }
     if (scenario === 'interrupted') {
       const original = lfsRecovery.restoreLfsFiles;
       const partial = vi.spyOn(lfsRecovery, 'restoreLfsFiles').mockImplementationOnce(async (...args) => {

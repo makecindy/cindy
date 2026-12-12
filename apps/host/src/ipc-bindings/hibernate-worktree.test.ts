@@ -463,6 +463,25 @@ test('Node Host auto-restores a hibernated attached worktree on send while keepi
   f.sqlite.prepare("UPDATE sessions SET snoozed_until=? WHERE id='target-host'").run(old);
   assert.equal(await auto(), 1);
   assert.equal(fs.existsSync(f.worktreePath), false);
+  await t.test('official IM preflight admits new and existing tasks without waking another attached checkout', async () => {
+    const scratch = path.join(f.root, 'dialogues', '2026-12-12', 'query');
+    const plain = path.join(f.root, 'plain');
+    for (const [id, dir, projectDir] of [
+      ['plain', plain, plain], ['query', scratch, f.repo], ['project', f.repo, f.repo],
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+      assert.deepEqual(await ensureAttachedReady(id, dir), { status: 'ready' });
+      await f.db.insert(schema.sessions).values({
+        id, title: id, agentKind: 'claude-code', source: 'feishu', status: 'active',
+        workingDir: dir, projectDir, createdAt: Date.now(), updatedAt: Date.now(),
+      });
+      assert.deepEqual(await ensureAttachedReady(id, dir), { status: 'ready' });
+    }
+    assert.equal(fs.existsSync(f.worktreePath), false);
+    assert.deepEqual(fs.readdirSync(scratch), []);
+    assert.deepEqual(await f.lifecycle.ensureAttachedReadyForSend('query', scratch, { ...admission, client: null }),
+      { status: 'retry' });
+  });
   assert.deepEqual(await ensureAttachedReady('target-host', f.repo), { status: 'ready' });
   assert.equal(f.git(f.worktreePath, 'rev-parse', 'HEAD'), preservedHead);
   assert.equal(f.git(f.worktreePath, 'symbolic-ref', '--short', 'HEAD'), f.branch);

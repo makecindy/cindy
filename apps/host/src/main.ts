@@ -337,7 +337,6 @@ import { initializeHostPluginRemoteAuthorization } from './plugins/remote-author
 import { dataOwnerStorageKey, ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
 import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.js';
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
-import { HOST_PREVIEW_OFFICIAL_SETTINGS_FILE } from './official-settings-file.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
@@ -720,18 +719,6 @@ interface RuntimeState {
 }
 
 const runtime: RuntimeState = { state: 'uninitialized', owner: null, storage: 'unopened' };
-let inboxSettings: { root: string; file: string; fingerprint: string; admitted(): boolean } | undefined;
-registerPersistedInboxBinding(createPersistedInboxBinding(() => {
-  const owner = getActiveAppSession().dataOwnerId;
-  if (!owner || isAppSessionBoundaryPending()) return null;
-  const root = ownerScopedUserDataPath();
-  if (inboxSettings?.root === root) {
-    if (!inboxSettings.admitted()) return null;
-    return { root, fingerprint: inboxSettings.fingerprint, settingsFile: inboxSettings.file };
-  }
-  return { root, fingerprint: dataOwnerStorageKey(owner), settingsFile: HOST_PREVIEW_OFFICIAL_SETTINGS_FILE };
-}, dialogueWorkspaceRoots, createLogger('host-inbox')));
-
 const observeSkillProjectionBoundary = createSkillProjectionBoundaryObserver(createLogger('host-skill-projection'));
 const sharedGlobalSkills = createHostSharedGlobalSkills({
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -976,6 +963,11 @@ async function maybeAttachHostRemoteDaemon(restartingBridge: AttachedHostRemoteD
   await syncHostRemoteDaemonEdgeConfig();
 }
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
+registerPersistedInboxBinding(createPersistedInboxBinding(() => {
+  if (!getActiveAppSession().dataOwnerId || isAppSessionBoundaryPending()) return null;
+  const scope = telegram?.officialInboxScope();
+  return scope && scope.root === ownerScopedUserDataPath() ? scope : null;
+}, dialogueWorkspaceRoots, createLogger('host-inbox')));
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
 let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
@@ -2113,11 +2105,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
         accountFingerprint: dataOwnerStorageKey(ownerId),
-        onOfficialSettingsFile(root, file, fingerprint, admitted) {
-          if (officialCurrent() && path.dirname(file) === root && root === ownerScopedUserDataPath()) {
-            inboxSettings = { root, file: path.basename(file), fingerprint, admitted };
-          }
-        },
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',

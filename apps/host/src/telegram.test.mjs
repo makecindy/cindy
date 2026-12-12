@@ -22,6 +22,8 @@ import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStora
 import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.ts';
+import { createPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.ts';
+import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostToolService } from './agent/host-tools.ts';
@@ -793,6 +795,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(row.source, 'telegram');
     const bindings = createHookBindingStore({ filePath: path.join(ownerRoot, 'hook-bindings.json'), log: { warn: assert.fail } });
     assert.equal(bindings.get('slack:fixture-official-account:telegram', dispatch.externalKey), row.id);
+    const isBound = createPersistedInboxBinding(() => telegram.officialInboxScope(), dialogueWorkspaceRoots, { warn: assert.fail });
+    assert.equal(isBound(row.id, row), true);
     assert.equal((await client.drizzle.select().from(messages).where(eq(messages.sessionId, row.id)))
       .filter(message => message.role === 'user').length, 1);
     sendFailure = 'reject';
@@ -823,17 +827,22 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.doesNotMatch(groupCompletion.payload.finalText, /cindy_group_history/);
 
     assert.equal((await officialCli('offline')).status, 'disabled');
+    assert.equal(isBound(row.id, row), false);
     assert.equal((await officialCli('list')).bindingId, hookConfirmed.bindingId);
     await officialCli('online');
     await until(async () => (await officialCli('list')).status === 'connected');
     assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.start').length, 1);
+    assert.equal(isBound(row.id, row), true);
     await shutdownRuntime();
+    assert.equal(isBound(row.id, row), false);
     await boot();
     await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId &&
       (await officialCli('list')).status === 'connected');
+    assert.equal(isBound(row.id, row), true);
     await assert.rejects(officialCli('remove', 'another-binding'));
     assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 0);
     await officialCli('remove', hookConfirmed.bindingId);
+    assert.equal(isBound(row.id, row), false);
     assert.equal((await officialCli('list')).bindingId, null);
     assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 1);
     const attachments = path.join(imAttachmentsRoot(), 'telegram-official', 'sessions', row.id);
