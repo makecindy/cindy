@@ -357,7 +357,10 @@ export function bindClient(c: BotCredentials): void {
   S().lastBoundCreds = c;
   S().creds = c;
   const redact = getScope().redactRestErrors;
-  const createHttp = () => redact ? createRedactedFeishuRestHttp(Lark.defaultHttpInstance) : Lark.defaultHttpInstance;
+  const createHttp = () => {
+    const http = Lark.defaultHttpInstance as unknown as Lark.HttpInstance;
+    return redact ? createRedactedFeishuRestHttp(http) : http;
+  };
   const rest = createFeishuTenantRest(createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});

@@ -107,15 +107,16 @@ import type { BotPackageOpening } from '../../../shared/botMarket.js';
 import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
-import { getAuthState } from '../../authManager.js';
+import { getAuthState, isPassiveSharedUserDataInstance } from '../../authManager.js';
 import { getMakerIfReady, validateBotCapabilityAdditions } from '../../maker-host/index.js';
 import { getResolvedMainLocale } from '../../i18n.desktop.js';
 import { SUPPORTED_LOCALES, type SupportedLocale } from '../../../shared/locale.js';
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
 import { broadcastBotRemoteResourceChanged } from '../../maker-ipc/botRemoteResourceInvalidation.js';
+import { createBotMemoryCommands } from '../../maker-ipc/botMemoryCommandsCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
-import { privateBotWorkspace, readTeammateProjectMode } from '../../maker-ipc/botWorkspaceRuntime.js';
-import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
+import { readBotMemoryOwner } from '../../maker-ipc/botMemoryOwnerCore.js';
 
 const log = createLogger('bots');
 
@@ -155,18 +156,8 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
     },
     async readBot(botId) {
       const owner = captureBotOperationOwner();
-      const [row] = await getDbClient()
-        .drizzle.select({ status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId })
-        .from(botProfiles)
-        .where(eq(botProfiles.id, botId))
-        .limit(1);
-      owner.assertCurrent();
-      if (!row || row.status === 'deleting') return null;
-      const scopeKey = await readTeammateProjectMode(botId)
-        ? await resolveMemoryScopeKey(path.join(botProfileDir(owner.userDataDir, botId), 'workspace'))
-        : undefined;
-      owner.assertCurrent();
-      return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, ...(scopeKey ? { scopeKey } : {}) };
+      return readBotMemoryOwner(botId, getDbClient(), owner.assertCurrent,
+        () => path.join(botProfileDir(owner.userDataDir, botId), 'workspace'));
     },
     requestRefresh: (sessionId) => requestBotRuntimeEpochRefresh(sessionId, 'resource'),
   });
@@ -1146,6 +1137,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
   });
 
+  ipcMain.handle('local-db:bots:retry-invitation', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    await updateBotProfile({ id: readText(raw, 'botId', 128, true), retryInvitation: true });
+  });
+
   createBotCanonicalSessionImpl = createBotCanonicalSessionCore({
     captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
@@ -1181,13 +1177,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     });
   });
 
-  const memory = getBotMemoryService();
-  const withMemoryOwner = async <T>(run: () => Promise<T>): Promise<T> => {
-    const owner = captureBotOperationOwner();
-    const result = await run();
-    owner.assertCurrent();
-    return result;
-  };
+  const memory = createBotMemoryCommands(getBotMemoryService(), () => captureBotOperationOwner(), isPassiveSharedUserDataInstance);
   for (const operation of ['list', 'set'] as const) {
     ipcMain.handle(`local-db:bots:projects:${operation}`, async (event, rawBotId: unknown, rawId?: unknown, rawLinked?: unknown) => {
       assertTrustedAppRendererEvent(event);
@@ -1214,45 +1204,21 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     owner.assertCurrent();
     return skills;
   });
-  ipcMain.handle('local-db:bots:memory:list', async (event, rawBotId: unknown, rawQuery: unknown) => {
+  ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);
-    const botId = readText(rawBotId, 'botId', 128, true);
-    const query = rawQuery === undefined || rawQuery === null ? '' : readText(rawQuery, 'query', 200);
-    return withMemoryOwner(() => memory.list(botId, query));
+    return memory.list(id, query);
   });
-  ipcMain.handle('local-db:bots:memory:read', async (event, rawBotId: unknown, rawFilename: unknown) => {
+  ipcMain.handle('local-db:bots:memory:read', (event, id, filename) => {
     assertTrustedAppRendererEvent(event);
-    const botId = readText(rawBotId, 'botId', 128, true);
-    return withMemoryOwner(() => memory.read(botId, rawFilename));
+    return memory.read(id, filename);
   });
-  ipcMain.handle('local-db:bots:memory:update', async (event, raw: unknown) => {
+  ipcMain.handle('local-db:bots:memory:update', (event, input) => {
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(raw);
-    const botId = readText(body.botId, 'botId', 128, true);
-    if (typeof body.title !== 'string' || typeof body.body !== 'string') {
-      throwIpcError('INVALID_PARAMS', 'Invalid memory');
-    }
-    return withMemoryOwner(() =>
-      memory.update({
-        botId,
-        filename: body.filename as string,
-        title: body.title as string,
-        body: body.body as string,
-        expectedUpdatedAt: body.expectedUpdatedAt as string,
-      }),
-    );
+    return memory.update(input);
   });
-  ipcMain.handle('local-db:bots:memory:delete', async (event, raw: unknown) => {
+  ipcMain.handle('local-db:bots:memory:delete', (event, input) => {
     assertTrustedAppRendererEvent(event);
-    const body = requireObject(raw);
-    const botId = readText(body.botId, 'botId', 128, true);
-    await withMemoryOwner(() =>
-      memory.delete({
-        botId,
-        filename: body.filename as string,
-        expectedUpdatedAt: body.expectedUpdatedAt as string,
-      }),
-    );
+    return memory.delete(input);
   });
 
   ipcMain.handle('local-db:bots:dm-thread:ensure', async (event, raw: unknown) => {

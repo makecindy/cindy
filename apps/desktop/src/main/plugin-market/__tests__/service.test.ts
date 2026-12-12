@@ -1,19 +1,35 @@
+import { market, official, rows, scenarios } from './officialModelMarketFixture.js';
+import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
+import { isIpcError } from '../../../shared/ipc-errors.js';
+import { pluginMarketIpcError } from '../ipcError.js';
+import { isByokRelayOnlyPluginEngine, matchingHostRoutedPluginHarnesses, pluginEngineHostRoutedProviderId, supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
+import { BYOK_PLUGIN_ENGINES_CAPABILITY, parseByokProvidersResponse, type ByokProvider } from '@cindy/model-providers';
+import { byokProviderPresentation } from '../../model-access/byokProvider.js';
+import { boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, readByokPluginDirectory, readByokPluginInstallState, setByokPluginDirectoryReader, setByokPluginInstallState } from '../../model-access/byokCredentials.js';
 import { MarketSourceStore } from '../sources/store';
-import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
+import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf } from '../../maker-ipc/pluginEnginesIpc.js';
+import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
+import { handleGhostHarnessesRequest } from '../../cindy-brain/runtime/ghostHarnessesEndpoint.js';
+import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
+import { readInitializedGhostUninstallRoster, uninstallGhostAndCleanup } from '../../cindy-brain/index.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
+import { assertConfirmedGhostUninstallOwner } from '../../cindy-brain/confirmedGhostUninstall.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement.js';
 import { createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../../cindy-brain/ghostSnapshotWorkerProcess.js';
 import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageFixture.js';
-import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { assertGhostInstallConsent, confirmedUiCapability, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
+import { findInstalledGhostByInstanceId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
-import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
+import { configurePluginHarnessRegistry, getPluginHarnessRegistry, hasPublishedNativePluginRoute, reconcilePluginHarnesses, trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +37,7 @@ import {
   ghostInstallApprovalToken,
   ghostManifestToAuthorFormat,
   ghostManifestToLegacyV2DigestFormat,
+  isByokAcpBridgeManifest,
   validateGhostManifest,
   type GhostInstallApproval,
   type GhostManifest,
@@ -121,6 +138,8 @@ vi.mock('../../authManager.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
+  peekCommittedAppSession: () => ({ ...runtime.session }),
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: runtime.session.dataOwnerId, ownerGeneration: runtime.session.generation }),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
     path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
@@ -133,6 +152,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  readInitializedGhostUninstallRoster: vi.fn(() => runtime.receiptManager ? runtime.receiptManager.readUninstallRoster() : runtime.ghosts),
   refreshPluginUsageBindings: vi.fn(async () => undefined),
   republishGhostRoster: vi.fn(),
   confirmLegacyLibraryReattach: (plugin: unknown) => runtime.confirmLegacyLibraryReattach(plugin),
@@ -255,7 +275,8 @@ vi.mock('../../cindy-brain/index.js', () => ({
     const seedVersion = runtime.hostSeedVersions.get(id) ?? null;
     return seedVersion === null || compareCindyVersions(seedVersion, storeVersion) !== 1;
   },
-  uninstallGhostAndCleanup: runtime.uninstall,
+  uninstallGhostAndCleanup: vi.fn((id: string, options: unknown, withLedger?: (remove: (commit: () => void) => Promise<void>) => Promise<void>) =>
+    withLedger ? withLedger(async commit => { await runtime.uninstall(id, options); commit(); }) : runtime.uninstall(id, options)),
 }));
 vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),
@@ -610,10 +631,16 @@ function harness(items: VisiblePluginSummary[], removals: PluginRemovalNotice[] 
     };
   });
   return {
-    api,
-    ledger,
+    root, api, ledger,
     service: new PluginMarketService(api as unknown as PluginMarketApi, ledger),
   };
+}
+
+function directoryBytes(root: string) {
+  return fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort().map(name => {
+    const file = path.join(root, name);
+    return [name, fs.statSync(file).isFile() ? fs.readFileSync(file) : null];
+  });
 }
 
 function removalRecord(
@@ -856,6 +883,721 @@ it('finds canonical root and organization instance keys without listing', () => 
 });
 
 describe('PluginMarketService migration and defaultInstall', () => {
+  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit', 'ghostId correction', 'wrong first', 'wrong last', 'manual alias', 'manual alias with prior link', 'manual alias from delivery', 'manual alias from historical delivery'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
+    const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    const items = [item];
+    const removals: PluginRemovalNotice[] = [];
+    const h = harness(items, removals);
+    const raw = {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: item.ghostId, namespace: 'acme', name: item.name, description: item.description, author: item.author, version: item.currentRelease.version,
+      entry: 'main.js', node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
+        byokModelRelay: { protocol: 'anthropic-messages' }, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
+    };
+    let detailed = parsedDetail(item, raw);
+    h.api.detail.mockImplementation(async () => {
+      runtime.inspectedManifest = detailed.currentRelease.manifest as Record<string, unknown>;
+      return detailed;
+    });
+    runtime.install.mockImplementation(async () => {
+      const installed = { manifest: detailed.currentRelease.manifest, dir: '/fixtures/droid', namespace: 'acme', namespaceState: 'confirmed' as const, enabled: true };
+      runtime.ghosts = [installed];
+      return installed;
+    });
+    let live = false;
+    let bound = true;
+    let invalid = false;
+    let authoritative = true;
+    const canonicalId = 'c' + 'd'.repeat(24);
+    const binding = { market: 'organization' as const, pluginId: canonicalId, ghostId: item.ghostId, name: 'Droid' };
+    const modelId = 'byok-fixture/sonnet';
+    const supplier: ByokProvider = {
+      id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, pluginEngine: binding,
+      models: [{ id: modelId, name: 'Sonnet', mode: 'chat', agents: [], perAgent: {},
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    const wrong = { ...supplier, id: 'byok-wrong', pluginEngine: { ...binding, ghostId: 'wrong-ghost' } };
+    let suppliers = removalKind === 'wrong first' ? [wrong, supplier] : removalKind === 'wrong last' ? [supplier, wrong] : [supplier];
+    const readDirectory = () => ({ organizationId: 'org-1', live, authoritative, providers: !bound ? []
+      : invalid ? [{ ...supplier, pluginEngine: undefined, invalidPluginEngine: { ghostId: 'wrong-ghost' } }] : suppliers });
+    setByokPluginDirectoryReader(readDirectory);
+    try {
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).not.toHaveBeenCalled();
+      const fromDelivery = removalKind === 'manual alias from delivery' || removalKind === 'manual alias from historical delivery';
+      if (fromDelivery || removalKind === 'manual alias' || removalKind === 'manual alias with prior link') {
+        live = true;
+        bound = false;
+        runtime.install.mockImplementationOnce(async (_file, { consent }: { consent: GhostInstallConsentDecision }) => {
+          const manifest = detailed.currentRelease.manifest as GhostManifest;
+          verifyGhostPackageApproval(consent, null, manifest, item.currentRelease.sha256);
+          const ghost = { manifest, approvedByokModelRelay: ['droid'], dir: '/fixtures/manual-droid', namespace: 'acme',
+            namespaceState: 'confirmed' as const, enabled: true };
+          runtime.ghosts = [ghost];
+          return ghost;
+        });
+        const { ghost } = await h.service.install(item.id, {
+          expectedReleaseId: item.currentRelease.id, expectedManifest: normalizedManifest(raw),
+        }, TEST_INSTALL_CONTEXT);
+        expect(ghost?.approvedByokModelRelay).toEqual(['droid']);
+        const readRecord = () => h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
+        const readRoutes = () => boundByokModelsForRecord(readRecord(), readDirectory());
+        const canUse = (providerId: string, model: string) => supportsPluginEngineHostModel({
+          byokModelRelay: ghost?.approvedByokModelRelay?.includes('droid') ? true : undefined,
+          hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
+          boundByokModels: readRoutes(),
+        }, providerId, model);
+        const ordinary = { ...supplier, id: 'byok-other', pluginEngine: undefined };
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        expect(readRecord()).not.toHaveProperty('byokBindingId');
+        if (removalKind === 'manual alias with prior link') {
+          h.ledger.upsertInstallation({ ...readRecord(), byokBindingProviderIds: ['byok-prior'] });
+        }
+        if (fromDelivery) {
+          suppliers = [{ ...supplier, pluginEngine: { ...binding, pluginId: item.id } }, ordinary];
+          bound = true;
+          h.api.detail.mockClear();
+          await h.service.reconcileByokBindings();
+          expect(h.api.detail).not.toHaveBeenCalled();
+          expect(readRecord().byokBindingProviderIds).toEqual([supplier.id]);
+          expect(readRecord()).not.toHaveProperty('byokBindingId');
+          expect(canUse(supplier.id, modelId)).toBe(true);
+          expect(canUse(ordinary.id, modelId)).toBe(false);
+          if (removalKind === 'manual alias from historical delivery') {
+            h.ledger.upsertInstallation({ ...readRecord(), byokBindingId: item.id });
+            expect(canUse(supplier.id, modelId)).toBe(true);
+          }
+        }
+        suppliers = [supplier, ordinary];
+        bound = true;
+        const detailRequested = deferred();
+        const detailResponse = Promise.withResolvers<VisiblePluginDetail>();
+        h.api.detail.mockImplementationOnce(async () => {
+          detailRequested.resolve();
+          return detailResponse.promise;
+        });
+        const reconciliation = h.service.reconcileByokBindings();
+        await detailRequested.promise;
+        try {
+          expect(h.api.detail).toHaveBeenLastCalledWith(canonicalId, { usage: 'none' });
+          expect(readRoutes()).toEqual({});
+          expect(canUse(ordinary.id, modelId)).toBe(false);
+          expect(canUse(supplier.id, modelId)).toBe(false);
+        } finally {
+          detailResponse.reject(new Error('market temporarily unavailable'));
+          await reconciliation;
+        }
+        expect(readRoutes()).toEqual({});
+        expect(canUse(ordinary.id, modelId)).toBe(false);
+        expect(readRecord().byokBindingId).toBe(removalKind === 'manual alias from historical delivery' ? item.id : undefined);
+        if (fromDelivery) expect(readRecord().byokBindingProviderIds).toEqual([supplier.id]);
+        if (removalKind === 'manual alias with prior link') {
+          expect(readRecord().byokBindingProviderIds).toEqual(['byok-prior']);
+        }
+
+        await h.service.retryByokBinding(canonicalId, vi.fn(async () => true));
+        expect(readRecord()).toMatchObject({ pluginId: item.id, byokBindingId: canonicalId, byokBindingProviderIds: [supplier.id] });
+        expect(readRoutes()).toEqual({ [supplier.id]: [modelId] });
+        expect(canUse(supplier.id, modelId)).toBe(true);
+        expect(canUse(supplier.id, 'unselected-model')).toBe(false);
+        expect(canUse(ordinary.id, modelId)).toBe(false);
+        suppliers = [ordinary];
+        await h.service.reconcileByokBindings();
+        expect(readRecord().byokBindingId).toBe(canonicalId);
+        expect(readRecord()).not.toHaveProperty('byokBindingProviderIds');
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        if (removalKind === 'manual alias with prior link') {
+          h.ledger.upsertInstallation({ ...readRecord(), byokBindingProviderIds: [supplier.id] });
+        }
+        const unavailable = { ...supplier, pluginEngine: { ...binding, pluginId: 'c' + 'e'.repeat(24) } };
+        suppliers = [unavailable, ordinary];
+        h.api.detail.mockClear();
+        h.api.detail.mockRejectedValue(new ServerApiError('NOT_FOUND', 404, 'Not available to this member'));
+        expect(readRoutes()).toBeUndefined();
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        await h.service.reconcileByokBindings();
+        expect(readRecord()).not.toHaveProperty('byokBindingProviderIds');
+        expect(byokProviderPresentation(unavailable)).toMatchObject({ byokPluginInstallState: 'failed' });
+        expect(h.api.detail).toHaveBeenCalledExactlyOnceWith(unavailable.pluginEngine.pluginId, { usage: 'none' });
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 24 * 60 * 60_000);
+        try {
+          await h.service.reconcileByokBindings();
+        } finally {
+          clock.mockRestore();
+        }
+        expect(h.api.detail).toHaveBeenCalledTimes(2);
+        expect(byokProviderPresentation(unavailable)).toMatchObject({ byokPluginInstallState: 'failed' });
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        const knownDelivery = { ...supplier, pluginEngine: { ...binding, pluginId: item.id } };
+        suppliers = [knownDelivery, ordinary];
+        expect(readRoutes()).toEqual({ [supplier.id]: [modelId] });
+        await h.service.reconcileByokBindings();
+        expect(readRecord().byokBindingId).toBe(canonicalId);
+
+        expect(runtime.install).toHaveBeenCalledOnce();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        return;
+      }
+      live = true;
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledWith(canonicalId, { usage: 'none' });
+      expect(h.api.catalog).not.toHaveBeenCalled();
+      expect(h.api.resolve).not.toHaveBeenCalled();
+      expect(h.api.download).toHaveBeenCalledWith(item.id, item.currentRelease.id);
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true, pluginId: item.id, byokBindingId: canonicalId });
+      const routes = () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, readDirectory());
+      if (removalKind === 'wrong first' || removalKind === 'wrong last') {
+        expect(h.api.detail).toHaveBeenCalledOnce();
+        expect(routes()).toEqual({ [supplier.id]: [modelId] });
+        expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+        expect(byokProviderPresentation(wrong)).toMatchObject({ byokPluginBindingInvalid: true });
+        await h.service.reconcileByokBindings();
+        expect(routes()).toEqual({ [supplier.id]: [modelId] });
+        expect(h.api.detail).toHaveBeenCalledOnce();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        expect(runtime.install).toHaveBeenCalledOnce();
+        return;
+      }
+      if (removalKind === 'ghostId correction') {
+        suppliers = [{ ...wrong, id: supplier.id }];
+        await h.service.reconcileByokBindings();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        expect(routes()).toEqual({});
+        expect(byokProviderPresentation(suppliers[0]!)).toMatchObject({ byokPluginBindingInvalid: true });
+        suppliers = [supplier];
+        await h.service.reconcileByokBindings();
+        expect(routes()).toEqual({ [supplier.id]: [modelId] });
+        expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+        expect(runtime.install).toHaveBeenCalledOnce();
+        return;
+      }
+      invalid = true;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(runtime.install).toHaveBeenCalledOnce();
+      invalid = false;
+      bound = false;
+      authoritative = false;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      bound = true;
+      authoritative = true;
+      live = false;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      live = true;
+      item.currentRelease = { ...item.currentRelease, id: RELEASE_ID, version: '1.1.0' };
+      detailed = parsedDetail(item, { ...raw, version: '1.1.0' });
+      const resolve = h.api.resolve.getMockImplementation()!;
+      h.api.resolve.mockImplementation((targets, query) => resolve(targets.filter(target => target.pluginId), query));
+      await h.service.snapshot();
+      expect(h.api.defaults).toHaveBeenCalled();
+      expect(h.api.resolve).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ pluginId: item.id })]));
+      expect(runtime.install).toHaveBeenCalledTimes(2);
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true, version: '1.1.0' });
+      if (removalKind === 'purge') {
+        items.length = 0;
+        removals.push(removal({ pluginId: item.id, ghostId: item.ghostId, namespace: 'acme' }));
+        await h.service.snapshot();
+      } else if (removalKind === 'late Node exit' || removalKind === 'rebound before Node exit') {
+        bound = false;
+        const stopped = deferred();
+        const ghost = runtime.ghosts[0] as unknown as InstalledGhost;
+        trackRevokedByokEngineStop(installedGhostStoragePart(ghost), stopped.promise);
+        const cleanupStarted = vi.fn();
+        let onNodeExit!: () => void;
+        runtime.uninstall.mockImplementationOnce(async (_id, options: { onNodeStopSettledLate: () => void }) => {
+          cleanupStarted();
+          onNodeExit = options.onNodeStopSettledLate;
+          throw new Error('Node worker stop timed out');
+        });
+        const reconcile = h.service.reconcileByokBindings();
+        await Promise.resolve();
+        expect(cleanupStarted).not.toHaveBeenCalled();
+        stopped.resolve();
+        await reconcile;
+        expect(cleanupStarted).toHaveBeenCalledOnce();
+        expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+        bound = removalKind === 'rebound before Node exit';
+        onNodeExit();
+        if (bound) {
+          expect(runtime.uninstall).toHaveBeenCalledOnce();
+          expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+        } else {
+          await vi.waitFor(() => expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false }));
+          expect(runtime.uninstall).toHaveBeenCalledTimes(2);
+        }
+        return;
+      } else if (removalKind !== 'unbind') {
+        bound = false;
+        const stopped = Promise.withResolvers<void>();
+        const exited = deferred();
+        const ghost = runtime.ghosts[0] as unknown as InstalledGhost;
+        trackRevokedByokEngineStop(installedGhostStoragePart(ghost), stopped.promise, exited.promise);
+        const reconcile = h.service.reconcileByokBindings();
+        stopped.reject(new Error('ACP endpoint did not exit'));
+        await reconcile;
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        if (removalKind === 'rebound before exit') {
+          const identityCheck = vi.spyOn(h.ledger, 'installationForAuthorization');
+          identityCheck.mockClear();
+          bound = true;
+          exited.resolve();
+          await vi.waitFor(() => expect(identityCheck).toHaveBeenCalled());
+          await h.service.reconcileByokBindings();
+          expect(runtime.uninstall).not.toHaveBeenCalled();
+          expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+          return;
+        }
+        exited.resolve();
+        await vi.waitFor(() => expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false }));
+      } else {
+        bound = false;
+        const stopped = deferred();
+        const ghost = runtime.ghosts[0] as unknown as InstalledGhost;
+        trackRevokedByokEngineStop(installedGhostStoragePart(ghost), stopped.promise);
+        const reconcile = h.service.reconcileByokBindings();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        stopped.resolve();
+        await reconcile;
+      }
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false });
+      if (removalKind !== 'unbind') return;
+      const removed = h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
+      const { byokManaged: _managed, byokBindingId: _binding, byokBindingProviderIds: _providers, ...manual } = removed;
+      h.ledger.upsertInstallation({ ...manual, installed: true });
+      bound = true;
+      await h.service.reconcileByokBindings();
+      expect(runtime.install).toHaveBeenCalledTimes(2);
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).not.toHaveProperty('byokManaged');
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ pluginId: item.id, byokBindingId: canonicalId });
+      bound = false;
+      authoritative = false;
+      await h.service.reconcileByokBindings();
+      const linked = h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
+      expect(linked.byokBindingProviderIds).toEqual(['byok-fixture']);
+      expect(boundByokModelsForRecord(linked, { organizationId: 'org-1', live, authoritative, providers: [] })).toEqual({});
+      const unknownBinding = [{ id: 'byok-unrelated', name: 'Unrelated', connectionRevision: 1, models: [], invalidPluginEngine: {} }];
+      expect(boundByokModelsForRecord(manual, { organizationId: 'org-1', live, authoritative: true, providers: unknownBinding })).toBeUndefined();
+      authoritative = true;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true });
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+    }
+  });
+
+  it.each(['new install', 'old receipt', 'default install', 'bound downloads', 'bound download changes', 'manual download update'] as const)('projects only authorized routes for a bridge manifest (%s)', async scenario => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-market-bridge-'));
+    roots.push(root);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'ghosts'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    runtime.receiptManager = manager;
+    setCurrentOrganization();
+    const raw = {
+      schemaVersion: 3, id: 'cindy-org-factory-droid', name: 'Factory Droid', version: '0.1.0',
+      minCindyVersion: '0.1.170', entry: 'main.js', launch: 'resident', settingsHtml: 'settings.html',
+      confirm: true, network: { hosts: ['downloads.factory.ai'] },
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
+      harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    };
+    const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme', defaultInstall: scenario === 'default install' });
+    let file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+      'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+    });
+    const bytes = fs.readFileSync(file);
+    item.currentRelease = { ...item.currentRelease, version: raw.version, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    const h = harness(scenario === 'default install' ? [item] : []);
+    h.api.resolve.mockImplementation(async targets => ({ schemaVersion: 2, removals: [], currentOrganization: runtime.currentOrganization,
+      results: targets.map(target => target.pluginId === item.id
+        ? { key: target.key, status: 'available', plugin: item, matchesQuery: true }
+        : { key: target.key, status: 'unavailable' }),
+    }));
+    let latest = raw;
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...latest, namespace: 'acme' }));
+    h.api.download.mockImplementation(async () => ({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: item.currentRelease.sizeBytes, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' }));
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
+    runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
+      opts.assertCurrent?.();
+      const inspected = await manager.inspect(packagePath, 'stored-release');
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const approved = verifyGhostPackageApproval(opts.consent, null, inspected.manifest, inspected.packageSha256);
+      const result = await manager.install(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return result.ghost;
+    });
+    const publishUpdate = async (version: string, hosts: string[], releaseDigit: string) => {
+      latest = { ...raw, version, network: { hosts } };
+      file = await writeTestCindyPackage(path.join(root, 'bridge-' + version + '.cindy'), latest, {
+        'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
+      });
+      const next = fs.readFileSync(file);
+      item.currentRelease = { ...item.currentRelease, id: 'c' + releaseDigit.repeat(24), version,
+        sha256: crypto.createHash('sha256').update(next).digest('hex'), sizeBytes: next.length };
+    };
+    const updateInstall = () => {
+      runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision }) => {
+        const inspected = await manager.inspect(packagePath, 'stored-release');
+        if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+        const existing = manager.list()[0]!;
+        const approved = verifyGhostPackageApproval(opts.consent, existing, inspected.manifest, inspected.packageSha256);
+        const result = await manager.update(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release',
+          expectedInstalledApproval: ghostInstallApprovalToken(existing.approval) });
+        if ('rejection' in result) throw new Error(result.rejection.reason);
+        return result.ghost;
+      });
+    };
+    const manualUpdate = (approve: typeof TEST_INSTALL_CONTEXT.consent.prompt) => h.service.install(item.id, {
+      expectedReleaseId: item.currentRelease.id,
+      expectedInstalledApproval: ghostInstallApprovalToken(manager.list()[0]!.approval),
+    }, { consent: { initiator: 'user', prompt: approve } });
+    const boundDownloads = scenario === 'bound downloads' || scenario === 'bound download changes';
+    const prompt = vi.fn(async (request: Parameters<typeof TEST_INSTALL_CONTEXT.consent.prompt>[0]) => {
+      expect(request.facts).toMatchObject({ kind: 'install', permissions: expect.arrayContaining([{ key: 'harnesses', kind: 'agent',
+        labelKey: 'harnesses', labelArgs: expect.any(Object), detailKey: 'harnessesDetail' }]) });
+      if (request.facts.kind === 'install') expect(request.facts.permissions.map(item => item.key)).not.toContain('harnesses:byok-model-relay');
+      return true;
+    });
+    if (scenario === 'old receipt') {
+      const seeded = await manager.install(file, { namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true,
+        approvedHarnesses: ['droid'], approvedByokModelRelay: ['droid'] });
+      if ('rejection' in seeded) throw new Error(seeded.rejection.reason);
+      h.ledger.upsertInstallation(recordForTest(item, { namespace: 'acme' }));
+    } else if (scenario === 'default install') {
+      await h.service.snapshot();
+      expect(runtime.install).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        consent: { mode: 'exempt', reason: 'server-default-install' },
+      }));
+    } else if (!boundDownloads) {
+      const detail = await h.service.detail(item.id);
+      await h.service.install(item.id, { expectedReleaseId: detail.releaseId, expectedManifest: detail.manifest }, { consent: { initiator: 'user', prompt } });
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(h.api.catalog).not.toHaveBeenCalled();
+      expect(h.api.detail).toHaveBeenCalledWith(item.id, expect.anything());
+    }
+    if (scenario === 'manual download update') {
+      updateInstall();
+      await publishUpdate('0.1.1', ['downloads.factory.ai', 'factory.ai'], 'e');
+      const approve = vi.fn(async () => true);
+      await manualUpdate(approve);
+      expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
+        added: [expect.objectContaining({ key: 'network:host:factory.ai', labelKey: 'networkHost' })],
+      }) }));
+      expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai', 'factory.ai']);
+      expect(manager.list()[0]?.deferredDownloadHosts).toBeUndefined();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).not.toHaveProperty('byokManaged');
+      return;
+    }
+    if (boundDownloads) {
+      const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+        pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+        models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+      };
+      setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [supplier] }));
+      try {
+        await h.service.reconcileByokBindings();
+        const managed = manager.list()[0]!;
+        expect(managed.manifest.confirm).toBe(true);
+        expect(managed.manifest.network).toBeUndefined();
+        expect(managed.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+        const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(managed));
+        expect(receipt?.manifest.network).toBeUndefined();
+        expect(receipt?.declaredDownloadHosts).toEqual(['downloads.factory.ai']);
+        expect(runtime.install).toHaveBeenCalledOnce();
+        const approvedBeforeBinding = verifyGhostPackageApproval({ mode: 'exempt', reason: 'byok-binding' },
+          { ...managed, manifest: { ...managed.manifest, network: { hosts: ['downloads.factory.ai'] } } },
+          { ...managed.manifest, network: { hosts: ['downloads.factory.ai', 'factory.ai'] } }, item.currentRelease.sha256);
+        expect(approvedBeforeBinding.deferredDownloadHosts).toEqual(['factory.ai']);
+
+        updateInstall();
+        if (scenario === 'bound downloads') {
+          await publishUpdate('0.1.1', ['downloads.factory.ai'], 'e');
+          const approve = vi.fn(async () => true);
+          await manualUpdate(approve);
+          const updated = manager.list()[0]!;
+          expect(updated.manifest.version).toBe('0.1.1');
+          expect(updated.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          expect(updated.manifest.network).toBeUndefined();
+          expect(approve).not.toHaveBeenCalled();
+
+          await publishUpdate('0.1.2', ['downloads.factory.ai'], 'd');
+          const confirmRunning = vi.fn(async () => true);
+          const untrack = trackPluginEngineSession(installedGhostStoragePart(updated), { isTurnRunning: () => true });
+          try {
+            await manualUpdate(confirmRunning);
+            expect(confirmRunning).toHaveBeenCalledWith(expect.objectContaining({
+              runningEngineTurnCount: 1, facts: expect.objectContaining({ kind: 'update', added: [] }),
+            }));
+            expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          } finally { untrack(); }
+
+          setByokPluginInstallState([supplier], 'confirmation-required');
+          await h.service.retryByokBinding(item.id, vi.fn(async () => false));
+          expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          const grantNetwork = vi.fn(async () => true);
+          await h.service.retryByokBinding(item.id, grantNetwork);
+          expect(grantNetwork).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
+            added: [expect.objectContaining({ key: 'network:host:downloads.factory.ai' })],
+          }) }));
+          expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
+          expect(manager.list()[0]?.deferredDownloadHosts).toBeUndefined();
+          await publishUpdate('0.1.3', ['downloads.factory.ai'], 'f');
+          await h.service.snapshot();
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.3');
+          expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
+        } else {
+          await publishUpdate('0.1.1', ['downloads.factory.ai'], 'e');
+          await h.service.snapshot();
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.1');
+          expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          expect(manager.list()[0]?.manifest.network).toBeUndefined();
+
+          await publishUpdate('0.1.2', ['downloads.factory.ai', 'factory.ai'], 'f');
+          await h.service.snapshot();
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.1');
+          expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'confirmation-required' });
+          const approve = vi.fn(async () => true);
+          await h.service.retryByokBinding(item.id, approve);
+          expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update',
+            added: [expect.objectContaining({ key: 'network:download:factory.ai', labelKey: 'downloadHost',
+              detailKey: 'downloadHostApproval', labelArgs: { host: 'factory.ai' } })],
+          }) }));
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.2');
+          expect(manager.list()[0]?.manifest.network).toBeUndefined();
+          expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai', 'factory.ai']);
+          expect(byokProviderPresentation(supplier)).toMatchObject({ byokPluginInstallState: 'installed' });
+        }
+      } finally {
+        setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      }
+      return;
+    }
+    const installed = manager.list()[0]!;
+    expect(isByokAcpBridgeManifest(installed.manifest)).toBe(true);
+    expect(installed.manifest.settingsHtml).toBe('settings.html');
+    expect(verifyGhostPackageApproval({ mode: 'exempt', reason: 'byok-binding' }, null, installed.manifest, item.currentRelease.sha256))
+      .toMatchObject({ approvedHarnesses: ['droid'], approvedByokModelRelay: [] });
+    const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(installed));
+    expect(receipt?.approvedHarnesses).toEqual(['droid']);
+    expect(receipt?.approvedByokModelRelay).toEqual(scenario === 'old receipt' ? ['droid'] : undefined);
+    const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+      pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    let providers: ByokProvider[] = [];
+    let authoritative = true;
+    const directory = () => ({ organizationId: 'org-1', live: true, authoritative, providers });
+    setByokPluginDirectoryReader(directory);
+    const basePublication = { id: 'droid', available: true,
+      hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } };
+    let publishedAvailability: Record<string, unknown> = { harnesses: [basePublication] };
+    const store = {
+      read: () => publishedAvailability,
+      write: (_id: string, value: Record<string, unknown>) => { publishedAvailability = value; },
+    };
+    try {
+      const { projectGhostForRenderer } = createGhostProductionCallbacks<{
+        projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost;
+      }>({ functions: ['projectGhostForRenderer'] })({
+        boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, isByokAcpBridgeManifest, readByokPluginDirectory,
+        hasPublishedNativePluginRoute, storedGhostHarnessAvailability, publishedHarnessesStore: () => store,
+        getPluginMarketLedger: () => h.ledger,
+        getGhostOauthAccountManager: () => ({}), getGhostOauthReauthSuggest: () => undefined,
+        log: { warn: vi.fn() },
+      });
+      expect(projectGhostForRenderer(installed).byokBindingRequired).toBe(scenario === 'old receipt' ? undefined : true);
+      authoritative = false;
+      expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
+      authoritative = true;
+      if (scenario === 'new install') {
+        const caps = [BYOK_PLUGIN_ENGINES_CAPABILITY];
+        const invalid = parseByokProvidersResponse({ schemaVersion: 3, organizationId: 'org-1', revision: 'invalid',
+          capabilities: caps, providers: [{ ...supplier, pluginEngine: { market: 'other' },
+            models: supplier.models.map(model => ({ ...model, contextWindow: 200000, currency: 'USD',
+              inputCostPerToken: 0, outputCostPerToken: 0 })),
+          }] }, caps);
+        if (!invalid.ok) throw new Error(invalid.error);
+        providers = invalid.value.providers;
+        expect(providers[0]?.invalidPluginEngine).toEqual({});
+        const record = h.ledger.installationForAuthorization({ ghostId: item.ghostId, namespace: 'acme' })!;
+        expect(boundByokModelsForRecord(record, directory())).toBeUndefined();
+        expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
+        providers = [];
+        expect(projectGhostForRenderer(installed).byokBindingRequired).toBe(true);
+      }
+      configurePluginHarnessRegistry({
+        listGhosts: () => manager.list(), isAvailable: () => true, uiLocale: () => 'en',
+        readAvailability: store.read,
+        spawn: async () => { throw new Error('Unexpected engine spawn'); }, canRelayByokModels: () => true,
+        boundByokModels: () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, directory()),
+      });
+      const unbound = getPluginHarnessRegistry().list();
+      if (scenario === 'old receipt') {
+        expect(unbound[0]).toMatchObject({ byokModelRelay: true });
+        expect(supportsPluginEngineHostModel(unbound[0]!, supplier.id, 'sonnet')).toBe(true);
+        return;
+      }
+      expect(unbound).toEqual([]);
+      expect(listPluginEngineViews()).toEqual([]);
+      if (scenario === 'default install') {
+        const model = { id: 'vendor-native', name: 'Vendor native' };
+        const account = { id: 'vendor-login', label: 'Vendor sign-in', kind: 'browser' };
+        const publish = async (native: object) => handleGhostHarnessesRequest({
+          ghostId: installedGhostStoragePart(installed), method: 'PUT', isCurrent: () => true,
+          declared: () => installed.manifest.harnesses, store, onChanged: () => reconcilePluginHarnesses(),
+          readBodyText: async () => JSON.stringify({ harnesses: [{ ...basePublication, ...native }] }),
+        });
+        for (const published of [{ models: [model] }, { accounts: { methods: [account] } }]) {
+          expect((await publish(published)).status).toBe(200);
+          expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
+          const harnesses = getPluginHarnessRegistry().list();
+          const views = listPluginEngineViews();
+          expect(views).toHaveLength(1);
+          const [view] = views;
+          const nativeModel = published.models ? model.id : 'default';
+          expect(pluginEngineDescriptors(views)).toEqual([expect.objectContaining({
+            providerId: view!.providerId, available: true, models: expect.arrayContaining([{ id: nativeModel, label: expect.any(String) }]),
+          })]);
+          if (published.accounts) expect(view!.accounts).toEqual(published.accounts);
+          const input = { agentKind: 'acp' as const, providerId: view!.providerId, model: nativeModel };
+          expect(admitPluginEngineSession(input, harnesses, pluginEngineModelsOf)).toMatchObject(input);
+          expect(matchingHostRoutedPluginHarnesses(views, {
+            providerId: supplier.id, modelId: 'sonnet', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } },
+          }, null, { source: 'organization' })).toEqual([]);
+          expect(() => admitPluginEngineSession({ ...input,
+            providerId: pluginEngineHostRoutedProviderId(view!.key, supplier.id), model: 'sonnet',
+          }, harnesses, pluginEngineModelsOf)).toThrow('不支持绑定 Cindy 模型供应商');
+        }
+        expect((await publish({})).status).toBe(200);
+        expect(listPluginEngineViews()).toEqual([]);
+        expect(projectGhostForRenderer(installed).byokBindingRequired).toBe(true);
+        return;
+      }
+      providers = [supplier];
+      expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
+      await h.service.reconcileByokBindings();
+      reconcilePluginHarnesses();
+      const bound = getPluginHarnessRegistry().list();
+      expect(bound[0]).toMatchObject({ byokModelRelay: true, boundByokModels: { [supplier.id]: ['sonnet'] } });
+      expect(isByokRelayOnlyPluginEngine({ ...bound[0]!, models: [] })).toBe(true);
+      expect(supportsPluginEngineHostModel(bound[0]!, supplier.id, 'sonnet')).toBe(true);
+      expect(supportsPluginEngineHostModel(bound[0]!, supplier.id, 'another')).toBe(false);
+      expect(runtime.install).toHaveBeenCalledOnce();
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      configurePluginHarnessRegistry({ listGhosts: () => [], isAvailable: () => false,
+        uiLocale: () => 'en', readAvailability: () => ({}), spawn: async () => { throw new Error('Unexpected engine spawn'); } });
+    }
+  });
+
+  it.each(['non-bridge with network', 'non-bridge without network', 'bridge with forbidden network'] as const)(
+    'retries hidden BYOK delivery after a 404 and gates installation (%s)', async scenario => {
+    const bridge = scenario === 'bridge with forbidden network';
+    const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    const h = harness([item]);
+    const raw = {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: item.ghostId, namespace: 'acme', name: item.name,
+      description: item.description, author: item.author, version: item.currentRelease.version,
+      entry: 'main.js', node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
+        byokModelRelay: { protocol: 'anthropic-messages' }, ...(!bridge ? { standaloneProvider: true } : {}), hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
+      ...(scenario !== 'non-bridge without network'
+        ? { network: { hosts: [bridge ? '*.example.com' : 'api.example.com'] } } : {}),
+    };
+    const detail = parsedDetail(item, raw);
+    const notInAudience = new ServerApiError('NOT_FOUND', 404, 'Not available to this member');
+    h.api.detail.mockRejectedValueOnce(notInAudience).mockRejectedValueOnce(notInAudience)
+      .mockImplementation(async () => {
+        runtime.inspectedManifest = detail.currentRelease.manifest as Record<string, unknown>;
+        return detail;
+      });
+    runtime.install.mockImplementation(async () => {
+      const installed = { manifest: detail.currentRelease.manifest, dir: '/fixtures/droid', namespace: 'acme', namespaceState: 'confirmed' as const, enabled: true };
+      runtime.ghosts = [installed];
+      return installed;
+    });
+    const binding = { market: 'organization' as const, pluginId: item.id, ghostId: item.ghostId, name: 'Droid' };
+    let bound = true;
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: bound ? [
+      { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], pluginEngine: binding },
+    ] : [] }));
+    try {
+      await h.service.reconcileByokBindings();
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledOnce();
+      expect(readByokPluginInstallState({ id: 'byok-fixture', pluginEngine: binding })).toBe('failed');
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 60_000);
+      try {
+        await h.service.reconcileByokBindings();
+      } finally {
+        now.mockRestore();
+      }
+      expect(h.api.detail).toHaveBeenCalledTimes(2);
+      const decline = vi.fn(async () => false);
+      await h.service.retryByokBinding(item.id, decline);
+      expect(h.api.detail).toHaveBeenCalledTimes(3);
+      if (bridge) {
+        expect(decline).not.toHaveBeenCalled();
+        expect(runtime.install).not.toHaveBeenCalled();
+        expect(h.api.download).not.toHaveBeenCalled();
+        expect(byokProviderPresentation({ id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], pluginEngine: binding }))
+          .toMatchObject({ byokPluginInstallState: 'permissions-blocked' });
+        return;
+      }
+      expect(decline).toHaveBeenCalledOnce();
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(readByokPluginInstallState({ id: 'byok-fixture', pluginEngine: binding })).toBe('confirmation-required');
+      const confirm = vi.fn(async () => true);
+      await h.service.retryByokBinding(item.id, confirm);
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initiator: 'user', origin: 'market' }));
+      expect(h.api.detail).toHaveBeenLastCalledWith(item.id, { usage: 'none' });
+      expect(h.api.catalog).not.toHaveBeenCalled();
+      expect(runtime.install).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({
+        consent: expect.objectContaining({ mode: 'confirmed' }),
+      }));
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: true, byokManaged: true });
+      bound = false;
+      await h.service.reconcileByokBindings();
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })).toMatchObject({ installed: false });
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+    }
+  });
+
+  it('backs off failed bound installations and reconsiders a changed binding without waiting on concurrent refreshes', async () => {
+    const h = harness([]);
+    const binding = { market: 'organization' as const, pluginId: PLUGIN_ID, ghostId: 'droid', name: 'Droid' };
+    let providerId = 'byok-a';
+    setByokPluginDirectoryReader(() => ({ organizationId: 'org-1', live: true, authoritative: true, providers: [
+      { id: providerId, name: 'Supplier', connectionRevision: 1, models: [], pluginEngine: binding },
+    ] }));
+    try {
+      h.api.detail.mockRejectedValue(new Error('offline'));
+      await Promise.all([h.service.reconcileByokBindings(), h.service.reconcileByokBindings()]);
+      expect(h.api.detail).toHaveBeenCalledOnce();
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledOnce();
+      providerId = 'byok-b';
+      await h.service.reconcileByokBindings();
+      expect(h.api.detail).toHaveBeenCalledTimes(2);
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+    }
+  });
+
   it('preserves the sorted cursor and treats a server rejection as a catalog restart', async () => {
     const h = harness([summary()]);
     const opaqueCursor = 'v1.' + 'a'.repeat(180);
@@ -883,6 +1625,23 @@ describe('PluginMarketService migration and defaultInstall', () => {
     h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
     await expect(h.service.detail(summary().id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(h.api.detail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(scenarios)('matches the official model picker fixture for %s', async scenario => {
+    const fixture = market(scenario);
+    const client = createServerApiClient({ ...fixture, locale: () => 'zh-CN', log: { debug() {}, warn() {}, error() {} } });
+    const api = new PluginMarketApi((url, opts) => client(url, { ...opts, baseUrl: 'https://market.invalid' }));
+    const service = new PluginMarketService(api, harness([]).ledger);
+    const result = await service.officialModelPlugins().catch(e => {
+      const error = pluginMarketIpcError(e);
+      return isIpcError(error) ? error.code : 'INTERNAL';
+    });
+    if (['catalog403', 'legacy403'].includes(scenario)) expect(result).toBe('PERMISSION_DENIED');
+    else if (['defaults200', 'defaults403'].includes(scenario)) expect(typeof result).toBe('string');
+    else expect(result).toEqual({ items: scenario === 'detail403' ? [] : [{ pluginId: rows[100].id,
+      ghostId: rows[100].ghostId, namespace: null, name: rows[100].name, description: null }],
+      incomplete: scenario === 'detail403', nextCursor: null, officialIds: official.map(item => item.id),
+      totalOfficial: ['modern', 'detail403'].includes(scenario) ? null : 2 });
   });
 
   it('classifies public official engines by release without opening custom sources or scanning installations', async () => {
@@ -5273,7 +6032,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const complete = h.service.prepareLocalUninstallTracking(item.ghostId);
     expect(complete).not.toBeNull();
     h.ledger.upsertInstallation(recordForTest(item, { pluginId: 'replacement-resource', source: 'local-market', sourceKey: 'replacement' }));
-    await complete?.();
+    const remove = vi.fn();
+    await expect(complete?.(remove)).rejects.toThrow(/changed/);
+    expect(remove).not.toHaveBeenCalled();
     expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ pluginId: 'replacement-resource', installed: true });
     expect(h.ledger.isDefaultInstallSuppressed('user-1', 'replacement-resource')).toBe(false);
   });
@@ -5288,7 +6049,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
     expect(complete).not.toBeNull();
     expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(true);
-    await complete?.();
+    await complete?.(async commit => commit());
     expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(false);
     expect(h.ledger.isDefaultInstallSuppressed('user-1', item.id)).toBe(true);
   });
@@ -5335,7 +6096,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     runtime.ghosts = [];
     const snapshotPromise = h.service.snapshot();
     await downloadStarted.promise;
-    await completeLocalUninstall?.();
+    await completeLocalUninstall?.(async commit => commit());
     downloadGate.resolve();
 
     await expect(snapshotPromise).resolves.toMatchObject({ unavailableReason: null });
@@ -5358,7 +6119,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const complete = h.service.prepareLocalUninstallTracking(item.ghostId);
 
     expect(complete).not.toBeNull();
-    await complete?.();
+    await complete?.(async commit => commit());
     expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(false);
     expect(h.ledger.isDefaultInstallSuppressed('local-v1', item.id)).toBe(true);
   });
@@ -5370,13 +6131,10 @@ describe('PluginMarketService migration and defaultInstall', () => {
     installRuntimeGhost(manifest(item.ghostId));
     const complete = h.service.prepareLocalUninstallTracking(item.ghostId);
 
-    runtime.session = {
-      mode: 'cloud',
-      dataOwnerId: 'user-2',
-      generation: 2,
-    };
-
-    await expect(complete?.()).resolves.toBeUndefined();
+    await expect(complete?.(async commit => {
+      runtime.session = { mode: 'cloud', dataOwnerId: 'user-2', generation: 2 };
+      commit();
+    })).resolves.toBeUndefined();
     expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(false);
     expect(h.ledger.isDefaultInstallSuppressed('user-1', item.id)).toBe(true);
     expect(h.ledger.isDefaultInstallSuppressed('user-2', item.id)).toBe(false);
@@ -5408,6 +6166,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
       expect(runtime.uninstall).toHaveBeenCalledWith(notice.ghostId, {
         skipMarketLedger: true,
+        confirmed: { owner: { dataOwnerId: 'user-1', ownerGeneration: 1 }, physicalId: notice.ghostId,
+          approval: 'legacy-unapproved', version: '1.0.0' },
+        assertCurrent: expect.any(Function),
       });
       expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
       expect(h.ledger.isDefaultInstallSuppressed('user-1', notice.pluginId)).toBe(false);
@@ -5417,6 +6178,260 @@ describe('PluginMarketService migration and defaultInstall', () => {
       });
     },
   );
+
+  it('replays an organization removal after ledger contention without deleting the installed package early', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId));
+    const entry = path.join(dir, 'ghost.json');
+    const original = fs.readFileSync(entry);
+    h.ledger.upsertInstallation(removalRecord());
+    runtime.uninstall.mockImplementation(async () => {
+      fs.unlinkSync(entry);
+      runtime.ghosts = [];
+    });
+    const file = path.join(h.root, 'ledger.json');
+    const pending = path.join(h.root, 'ledger.v1.pending.json');
+    const holder = new DatabaseSync(path.join(h.root, 'ledger-write-lock.sqlite'));
+    let lockedAt: number | undefined;
+    let before: Buffer | undefined;
+    runtime.reconcilePendingRootNamespaces.mockImplementationOnce(async () => {
+      holder.exec('BEGIN IMMEDIATE');
+      lockedAt = performance.now();
+      before = fs.readFileSync(file);
+    });
+    try {
+      await h.service.snapshot();
+      expect(lockedAt).toBeDefined();
+      expect(performance.now() - lockedAt!).toBeGreaterThanOrEqual(3000);
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(fs.readFileSync(entry)).toEqual(original);
+      expect(fs.readFileSync(file)).toEqual(before);
+      expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(true);
+      expect(fs.existsSync(pending)).toBe(false);
+      expect(h.service.consumeRemovalNotice()).toBeNull();
+    } finally {
+      holder.close();
+    }
+    await h.service.snapshot();
+    expect(runtime.uninstall).toHaveBeenCalledOnce();
+    expect(fs.existsSync(entry)).toBe(false);
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
+    expect(h.ledger.isDefaultInstallSuppressed('user-1', notice.pluginId)).toBe(false);
+    expect(h.service.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
+  });
+
+  it('notifies exactly once when an organization removal reaches disk but ledger publication fails', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId));
+    const entry = path.join(dir, 'ghost.json');
+    h.ledger.upsertInstallation(removalRecord());
+    runtime.uninstall.mockImplementation(async () => {
+      fs.unlinkSync(entry);
+      runtime.ghosts = [];
+    });
+    const failure = new Error('synthetic market ledger publication failure');
+    const file = path.join(h.root, 'ledger.json');
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) throw failure;
+      rename(from, to);
+    });
+    try {
+      await expect(h.service.snapshot()).resolves.toMatchObject({ unavailableReason: null });
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(fs.existsSync(entry)).toBe(false);
+      expect(fs.existsSync(path.join(h.root, 'ledger.v1.pending.json'))).toBe(true);
+    } finally { spy.mockRestore(); }
+    await h.service.snapshot();
+    expect(runtime.uninstall).toHaveBeenCalledOnce();
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
+    expect(h.service.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
+    expect(h.service.consumeRemovalNotice()).toBeNull();
+  });
+
+  it('rejects an organization removal when a replacement wins the installation lock', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId), {
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    });
+    const manifestFile = path.join(dir, 'ghost.json');
+    h.ledger.upsertInstallation(removalRecord());
+    const replacement = manifest(notice.ghostId, '2.0.0');
+    const waited = deferred();
+    const replace = deferred();
+    const replacing = withGhostInstallLock(notice.ghostId, async () => {
+      await replace.promise;
+      fs.writeFileSync(manifestFile, JSON.stringify(replacement));
+      runtime.ghosts = [{ ...runtime.ghosts[0]!, manifest: replacement,
+        approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' } }];
+    });
+    runtime.uninstall.mockImplementation(async () => { fs.unlinkSync(manifestFile); });
+    const entry = createGhostProductionCallbacks<{ uninstallGhostAndCleanup: typeof uninstallGhostAndCleanup }>({
+      functions: ['uninstallGhostAndCleanup'],
+    })({
+      parsePluginInstanceId, assertConfirmedGhostUninstallOwner, throwIpcError, findInstalledGhostByInstanceId,
+      readInitializedGhostUninstallRoster,
+      getGhostManager: () => ({}), availableGhostsIn: (_manager: unknown, options: { roster: InstalledGhost[] }) => options.roster,
+      withGhostInstallLock: (id: string, run: () => Promise<void>) => {
+        waited.resolve();
+        return withGhostInstallLock(id, run);
+      },
+      beginGhostMutation: () => () => {},
+      uninstallGhostAndCleanupLocked: (id: string, options: unknown, withLedger: (remove: (publish: () => void) => Promise<void>) => Promise<void>) =>
+        withLedger(async publish => { await runtime.uninstall(id, options); publish(); }),
+    });
+    const removing = vi.mocked(uninstallGhostAndCleanup).mockImplementationOnce(entry.uninstallGhostAndCleanup);
+    const snapshot = h.service.snapshot();
+    try {
+      await Promise.race([waited.promise, snapshot.then(() => { throw new Error('Removal did not reach the installation lock'); })]);
+    } finally {
+      replace.resolve();
+      await replacing;
+    }
+    await expect(snapshot).resolves.toMatchObject({ unavailableReason: null });
+    expect(runtime.uninstall).not.toHaveBeenCalled();
+    await expect(removing.mock.results.at(-1)!.value).rejects.toThrow(/PRECONDITION_FAILED.*installation changed/i);
+    expect(fs.readFileSync(manifestFile, 'utf8')).toBe(JSON.stringify(replacement));
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(true);
+    expect(h.service.consumeRemovalNotice()).toBeNull();
+  });
+
+  it('preserves the entire manager state for an unregistered organization installation when the ledger is busy', async () => {
+    const notice = removal({ namespace: 'acme' });
+    const h = harness([], [notice]);
+    const content = path.join(h.root, 'plugins');
+    const state = path.join(h.root, 'ghost-install-state');
+    const manager = new GhostManager({ getRootDir: () => content, getStateDir: () => state });
+    const dir = path.join(content, '_ns', 'acme', notice.ghostId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ghost.json'), JSON.stringify(manifest(notice.ghostId)));
+    h.ledger.upsertInstallation(removalRecord({ namespace: 'acme' }));
+    const holder = new DatabaseSync(path.join(h.root, 'ledger-write-lock.sqlite'));
+    const before = directoryBytes(state);
+    expect(fs.existsSync(path.join(state, 'plugin-instances.v2.json'))).toBe(false);
+    const admission = vi.spyOn(h.ledger, 'removeWithInstallation');
+    const stop = vi.fn();
+    const entry = createGhostProductionCallbacks<{
+      uninstallGhostAndCleanup: typeof uninstallGhostAndCleanup;
+    }>({ functions: ['uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'readInitializedGhostUninstallRoster',
+      'findGhostForInstanceId', 'isGhostAvailableForActiveSession', 'availableGhosts', 'requireGhostAvailableForActiveSession'] })({
+      managerSingleton: manager, getGhostManager: () => manager, parsePluginInstanceId, withGhostInstallLock,
+      beginGhostMutation: () => () => {}, findInstalledGhostByInstanceId, assertConfirmedGhostUninstallOwner,
+      getGhostRuntime: () => ({ stop }),
+    });
+    vi.mocked(uninstallGhostAndCleanup).mockImplementationOnce(entry.uninstallGhostAndCleanup);
+    runtime.reconcilePendingRootNamespaces.mockImplementationOnce(async () => {
+      runtime.receiptManager = manager;
+      holder.exec('BEGIN IMMEDIATE');
+    });
+    try {
+      await h.service.snapshot();
+      expect(directoryBytes(state)).toEqual(before);
+      expect(admission).toHaveBeenCalledOnce();
+      await expect(admission.mock.results[0]!.value).rejects.toThrow(/ledger is busy/i);
+      expect(stop).not.toHaveBeenCalled();
+      expect(h.ledger.installationForPlugin(notice)?.installed).toBe(true);
+      expect(h.service.consumeRemovalNotice()).toBeNull();
+    } finally {
+      holder.close();
+      manager.disposeNotificationIndex();
+    }
+  });
+
+  it.each([{ pluginId: 'other-plugin' }, { releaseId: 'other-release' }])(
+    'retains a replacement %o when an organization removal finishes late', async change => {
+      const notice = removal();
+      const h = harness([], [notice]);
+      runtime.ghosts = [ghostEntry(notice.ghostId)];
+      h.ledger.upsertInstallation(removalRecord());
+      const replacement = removalRecord(change);
+      const legacySnapshot = path.join(h.root, 'old-writer', 'ledger.json');
+      new PluginMarketLedger(legacySnapshot).upsertInstallation(replacement);
+      runtime.uninstall.mockImplementationOnce(async () => {
+        runtime.ghosts = [];
+        fs.copyFileSync(legacySnapshot, path.join(h.root, 'ledger.json'));
+      });
+      await h.service.snapshot();
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForGhost(notice.ghostId)).toEqual(replacement);
+      expect(h.service.consumeRemovalNotice()).toBeNull();
+    });
+
+  it('rejects cold uninstall preflight with zero profile I/O, including after an owner switch', async () => {
+    const item = summary();
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(item));
+    let owner = 'first';
+    const root = vi.fn(() => h.root);
+    const manager = new GhostManager({ getRootDir: root, getOwnerContextKey: () => owner });
+    owner = 'second';
+    root.mockClear();
+    const production = createGhostProductionCallbacks<{ readInitializedGhostUninstallRoster(): InstalledGhost[] | null }>({
+      functions: ['readInitializedGhostUninstallRoster'],
+    });
+    const readLedger = vi.spyOn(h.ledger, 'read');
+    const io = (['existsSync', 'lstatSync', 'statSync', 'readdirSync', 'openSync', 'readFileSync',
+      'writeFileSync', 'mkdirSync', 'renameSync', 'rmSync', 'unlinkSync'] as const).map(name => vi.spyOn(fs, name));
+    try {
+      for (const managerSingleton of [null, manager]) {
+        const entry = production({ managerSingleton });
+        vi.mocked(readInitializedGhostUninstallRoster).mockImplementationOnce(entry.readInitializedGhostUninstallRoster);
+        await expect(h.service.uninstall(item.id)).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED', message: expect.stringContaining('roster is unavailable'),
+        });
+      }
+      expect(root).not.toHaveBeenCalled();
+      expect(readLedger).not.toHaveBeenCalled();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(io.map(call => call.mock.calls.length)).toEqual(io.map(() => 0));
+    } finally {
+      for (const call of io) call.mockRestore();
+      readLedger.mockRestore();
+    }
+  });
+
+  it('reads the same uninstall snapshot bytes after manager initialization', async () => {
+    const item = summary();
+    const h = harness([item]);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(h.root, 'plugins'),
+      mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    const file = await writeTestCindyPackage(path.join(h.root, 'fixture.cindy'), manifest(item.ghostId));
+    const install = await manager.install(file, { initiallyEnabled: true });
+    if ('rejection' in install) throw new Error(install.rejection.reason);
+    const snapshot = manager.listReadOnly();
+    expect(snapshot).toMatchObject([{ enabled: true, approval: { state: 'approved' }, manifest: { id: item.ghostId } }]);
+    const { readInitializedGhostUninstallRoster: read } = createGhostProductionCallbacks<{
+      readInitializedGhostUninstallRoster(): InstalledGhost[] | null;
+    }>({ functions: ['readInitializedGhostUninstallRoster'] })({ managerSingleton: manager });
+    expect(Buffer.from(JSON.stringify(read()))).toEqual(Buffer.from(JSON.stringify(snapshot)));
+  });
+
+  it('rejects an expired multi-candidate uninstall without changing any profile bytes', async () => {
+    const item = summary();
+    const h = harness([item]);
+    const ownerRoot = path.join(runtime.userDataRoot, 'owners', 'user-1');
+    const content = path.join(ownerRoot, 'cindy-brain');
+    const state = path.join(ownerRoot, 'ghost-install-state');
+    runtime.receiptManager = new GhostManager({ getRootDir: () => content, getStateDir: () => state });
+    const sibling = path.join(content, 'unregistered-sibling');
+    fs.mkdirSync(path.join(content, '.cindy-installing-sibling'), { recursive: true });
+    fs.mkdirSync(sibling, { recursive: true });
+    fs.writeFileSync(path.join(sibling, 'ghost.json'), JSON.stringify(manifest('unregistered-sibling')));
+    h.ledger.upsertInstallation(recordForTest(item));
+    h.ledger.upsertInstallation(recordForTest(item, { namespace: 'acme', scope: 'organization', organizationId: 'org-1' }));
+    const bytes = () => [ownerRoot, h.root].map(directoryBytes);
+    const before = bytes();
+    await expect(h.service.uninstall(item.id, { owner: { dataOwnerId: 'user-1', ownerGeneration: runtime.session.generation },
+      version: item.currentRelease.version, physicalId: 'expired-instance', approval: APPROVED_INSTALL_TOKEN })).rejects.toThrow(/not installed/i);
+    expect(runtime.uninstall).not.toHaveBeenCalled();
+    expect(bytes()).toEqual(before);
+  });
 
   it('purges only the matching namespaced organization installation from a legacy notice', async () => {
     const notice = removal({ ghostId: 'helper' });
@@ -5433,7 +6448,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: 'acme', manifestDigest: ghostManifestDigest(manifest('helper')) }));
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: null, pluginId: 'other-plugin', scope: 'public', organizationId: null }));
     await h.service.snapshot();
-    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', { skipMarketLedger: true });
+    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', expect.objectContaining({
+      skipMarketLedger: true, confirmed: expect.objectContaining({ physicalId: '_ns/acme/helper' }),
+    }));
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: 'acme' })?.installed).toBe(false);
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: null })?.installed).toBe(true);
   });
@@ -5453,7 +6470,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: 'acme', manifestDigest: ghostManifestDigest(manifest('helper')) }));
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: null, pluginId: 'c' + 'd'.repeat(24), scope: 'public', organizationId: null }));
     await h.service.snapshot();
-    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', { skipMarketLedger: true });
+    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', expect.objectContaining({
+      skipMarketLedger: true, confirmed: expect.objectContaining({ physicalId: '_ns/acme/helper' }),
+    }));
     expect(runtime.uninstall).not.toHaveBeenCalledWith('helper', expect.anything());
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: 'acme' })?.installed).toBe(false);
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: null })?.installed).toBe(true);
@@ -5497,9 +6516,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
       unavailableReason: null,
     });
 
-    expect(runtime.uninstall).toHaveBeenCalledWith(notice.ghostId, {
-      skipMarketLedger: true,
-    });
+    expect(runtime.uninstall).toHaveBeenCalledWith(notice.ghostId, expect.objectContaining({
+      skipMarketLedger: true, confirmed: expect.objectContaining({ physicalId: notice.ghostId }),
+    }));
     expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
     expect(h.service.consumeRemovalNotice()).toEqual({
       count: 1,
@@ -7747,6 +8766,54 @@ describe('PluginMarketService install consent', () => {
       expect(h.service.pendingManualUpgradeCount()).toBe(0);
       expect(deferPrompt.requestOutcome).toHaveBeenCalledTimes(1);
       expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
+  it.each(['market', 'local'] as const)('clears a deferred manual upgrade after %s removal despite ledger publication failure', async source => {
+    const { item, h } = upgradeFixture({});
+    const ghost = runtime.ghosts[0]!;
+    const entry = path.join(ghost.dir, 'ghost.json');
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => true });
+    const deferredConsent = Object.assign(vi.fn(async () => true), { requestOutcome: vi.fn(async () => 'defer' as const) });
+    try {
+      const result = await h.service.install(item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferredConsent, initiator: 'user' } });
+      expect(result.deferred).toBe(true);
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+
+      const uninstall = source === 'market' ? () => h.service.uninstall(item.id) : () => {
+        const tracking = h.service.prepareLocalUninstallTracking(item.ghostId);
+        expect(tracking).not.toBeNull();
+        return tracking!(async publish => { await runtime.uninstall(item.ghostId, {}); publish(); });
+      };
+      const beforeRemoval = new Error('synthetic physical removal failure');
+      runtime.uninstall.mockRejectedValueOnce(beforeRemoval);
+      await expect(uninstall()).rejects.toBe(beforeRemoval);
+      expect(fs.existsSync(entry)).toBe(true);
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+      runtime.uninstall.mockClear().mockImplementation(async () => {
+        fs.unlinkSync(entry);
+        runtime.ghosts = [];
+      });
+
+      const failure = new Error('synthetic market ledger publication failure');
+      const file = path.join(h.root, 'ledger.json');
+      const rename = fs.renameSync;
+      const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        if (to === file) throw failure;
+        rename(from, to);
+      });
+      try { await expect(uninstall()).rejects.toBe(failure); }
+      finally { spy.mockRestore(); }
+      expect(runtime.uninstall).toHaveBeenCalledOnce();
+      expect(fs.existsSync(entry)).toBe(false);
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      h.ledger.recoverInterruptedWrite();
+      expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(false);
     } finally {
       untrack();
       h.service.disposeIdleUpgradeGate();

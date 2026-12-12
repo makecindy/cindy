@@ -17,6 +17,8 @@ import {
   atomicWriteFileSync,
   readAtomicFileSync,
 } from '../utils/atomicWriteFile.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+import { acquireLedgerWriteLock, acquireLedgerWriteLockAsync } from './ledgerWriteLock.js';
 
 const LEDGER_SCHEMA_VERSION = 1;
 export const LEDGER_PENDING_FILE = 'ledger.v1.pending.json';
@@ -37,6 +39,9 @@ export interface PluginMarketInstallationRecord {
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   defaultInstall?: boolean;
+  byokManaged?: true;
+  byokBindingId?: string;
+  byokBindingProviderIds?: string[];
   organizationAdopted?: true;
   installed: boolean;
   updatedAt: string;
@@ -77,6 +82,27 @@ function withoutRemoteOperationBinding(record: PluginMarketInstallationRecord): 
 
 function sameInstallationRecord(current: PluginMarketInstallationRecord, expected: PluginMarketInstallationRecord): boolean {
   return canonicalJson(withoutRemoteOperationBinding(current)) === canonicalJson(withoutRemoteOperationBinding(expected));
+}
+
+export interface MarketRouteChange {
+  previous: string | null;
+  next: PluginMarketInstallationRecord | null;
+}
+
+export function validMarketRouteChange(value: unknown, id: string, sha: string): value is MarketRouteChange {
+  if (!value || typeof value !== 'object') return false;
+  const { previous, next } = value as MarketRouteChange;
+  const target = parsePluginInstallRelId(id);
+  if (!target || !(previous === null || (typeof previous === 'string' && /^[a-f0-9]{64}$/.test(previous)))) return false;
+  if (next === null) return previous !== null;
+  return validRecord(next) && next.installed && next.ghostId === target.ghostId &&
+    (next.namespace ?? null) === target.namespace && Boolean(next.rawManifestSha256) &&
+    (next.source === 'market' ? sha === next.sha256 :
+      ((next.source === 'git-market' || next.source === 'local-market') && next.sha256 === 'custom-unverified'));
+}
+
+export function marketRouteDigest(record: PluginMarketInstallationRecord): string {
+  return crypto.createHash('sha256').update(canonicalJson(record)).digest('hex');
 }
 
 let ledgerWriteRevision = 0;
@@ -147,26 +173,25 @@ function parsePendingLedgerWrite(text: string): LedgerWriteJournal['targets'] | 
   const targets = (parsed as Record<string, unknown>).targets;
   if (!targets || typeof targets !== 'object' || Array.isArray(targets)) return null;
   const snapshot = targets as Record<string, unknown>;
-  if (!isLedgerSnapshotText(snapshot.namespaced) ||
-      !isLedgerSnapshotText(snapshot.custom) ||
-      !isLedgerSnapshotText(snapshot.main)) {
-    return null;
+  const keys = new Set<string>();
+  for (const part of ['namespaced', 'custom', 'main'] as const) {
+    const value = snapshot[part];
+    if (typeof value !== 'string') return null;
+    const file = parseInstallationsText(part, value);
+    if (file.kind !== 'ok') return null;
+    for (const [key, record] of Object.entries(file.raw?.installations ?? {})) {
+      if (!validRecord(record)) return null;
+      const logical = pluginLedgerRecordKey(record);
+      if ((key !== record.ghostId && key !== logical) || keys.has(logical)) return null;
+      if ((part === 'custom' && !isCustomRecord(record)) || (part === 'main' && isCustomRecord(record))) return null;
+      if (part === 'namespaced' && !isOrgNamespaceRecord(record)) return null;
+      keys.add(logical);
+    }
+    const optOuts = file.raw?.defaultInstallOptOuts;
+    if (optOuts !== undefined && (!optOuts || typeof optOuts !== 'object' || Array.isArray(optOuts) ||
+        Object.values(optOuts).some(ids => !Array.isArray(ids) || ids.some(id => typeof id !== 'string')))) return null;
   }
-  return { namespaced: snapshot.namespaced, custom: snapshot.custom, main: snapshot.main };
-}
-
-function isLedgerSnapshotText(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  try {
-    const parsed = JSON.parse(value) as Record<string, unknown>;
-    return parsed !== null && typeof parsed === 'object' &&
-      parsed.schemaVersion === LEDGER_SCHEMA_VERSION &&
-      parsed.installations !== null &&
-      typeof parsed.installations === 'object' &&
-      !Array.isArray(parsed.installations);
-  } catch {
-    return false;
-  }
+  return { namespaced: snapshot.namespaced as string, custom: snapshot.custom as string, main: snapshot.main as string };
 }
 
 function removeDefaultInstallOptOut(
@@ -255,6 +280,9 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.byokManaged === undefined || record.byokManaged === true) &&
+    (record.byokBindingProviderIds === undefined || (Array.isArray(record.byokBindingProviderIds) && record.byokBindingProviderIds.every(id => typeof id === 'string' && /^byok-[a-z0-9][a-z0-9-]{0,185}$/.test(id)))) &&
+    (record.byokBindingId === undefined || (typeof record.byokBindingId === 'string' && /^c[a-z0-9]{24}$/.test(record.byokBindingId))) &&
     (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     (record.organizationAdopted === undefined || record.organizationAdopted === true) &&
     typeof record.installed === 'boolean' &&
@@ -272,6 +300,8 @@ type InstallationsFileRead = {
   installations: Record<string, PluginMarketInstallationRecord>;
   raw: Record<string, unknown> | null;
 };
+
+type LedgerFiles = Record<'main' | 'custom' | 'namespaced', InstallationsFileRead>;
 
 const MAX_PARSED_LEDGER_CACHE_ENTRIES = 16;
 const MAX_PARSED_LEDGER_CACHE_BYTES = 4 * 1024 * 1024;
@@ -426,7 +456,7 @@ export class PluginMarketLedger {
   }
 
   private recoverPendingWrite(): void {
-    const text = readAtomicFileSync(this.pendingFilePath());
+    const text = readAtomicFileSync(this.pendingFilePath(), { repair: false });
     if (text === null) return;
     const snapshot = parsePendingLedgerWrite(text);
     if (!snapshot) throw new Error('Plugin market ledger pending write is unreadable');
@@ -437,42 +467,70 @@ export class PluginMarketLedger {
     } finally {
       ledgerWriteRevision++;
     }
+    this.finishPendingWrite();
+  }
+
+  private finishPendingWrite(): void {
+    fs.rmSync(this.pendingFilePath() + '.bak', { force: true });
+    fs.rmSync(this.pendingFilePath(), { force: true });
+  }
+
+  private beginWrite(): Disposable {
+    const lock = acquireLedgerWriteLock(this.filePath());
     try {
-      fs.unlinkSync(this.pendingFilePath());
+      this.recoverPendingWrite();
+      return lock;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      lock[Symbol.dispose]();
+      throw error;
     }
   }
 
-  private readFiles(): {
-    main: InstallationsFileRead;
-    custom: InstallationsFileRead;
-    namespaced: InstallationsFileRead;
-  } {
+  recoverInterruptedWrite(): void {
+    if (readAtomicFileSync(this.pendingFilePath(), { repair: false }) === null) return;
+    using lock = this.beginWrite();
+  }
+
+  async recoverInterruptedWriteAsync(check: () => void): Promise<void> {
+    if (readAtomicFileSync(this.pendingFilePath(), { repair: false }) === null) return;
+    using lock = await acquireLedgerWriteLockAsync(this.filePath(), check);
+    check();
     this.recoverPendingWrite();
-    return {
-      main: readInstallationsFile(this.filePath()),
-      custom: readInstallationsFile(this.customFilePath()),
-      namespaced: readInstallationsFile(this.nsFilePath()),
-    };
   }
 
-  private readFilesReadOnly(): ReturnType<PluginMarketLedger['readFiles']> | null {
-    const pending = readAtomicFileSync(this.pendingFilePath(), { repair: false });
-    if (pending !== null) {
-      const snapshot = parsePendingLedgerWrite(pending);
-      if (!snapshot) return null;
-      return {
-        main: parseInstallationsText(path.resolve(this.filePath()), snapshot.main),
-        custom: parseInstallationsText(path.resolve(this.customFilePath()), snapshot.custom),
-        namespaced: parseInstallationsText(path.resolve(this.nsFilePath()), snapshot.namespaced),
-      };
-    }
-    return {
-      main: readInstallationsFile(this.filePath(), { repair: false }),
-      custom: readInstallationsFile(this.customFilePath(), { repair: false }),
-      namespaced: readInstallationsFile(this.nsFilePath(), { repair: false }),
+  private readFiles(): LedgerFiles {
+    const files = this.readFilesReadOnly();
+    if (!files) throw new Error('Plugin market ledger pending write is unreadable');
+    return files;
+  }
+
+  private readFilesReadOnly(): LedgerFiles | null {
+    const file = this.filePath();
+    const pendingFile = this.pendingFilePath();
+    const mainStamp = () => {
+      const st = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+      return st && `${st.dev}:${st.ino}:${st.ctimeNs}`;
     };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = mainStamp();
+      const pending = readAtomicFileSync(pendingFile, { repair: false });
+      if (pending !== null) {
+        const snapshot = parsePendingLedgerWrite(pending);
+        if (!snapshot) return null;
+        return {
+          main: parseInstallationsText(path.resolve(file), snapshot.main),
+          custom: parseInstallationsText(path.resolve(this.customFilePath()), snapshot.custom),
+          namespaced: parseInstallationsText(path.resolve(this.nsFilePath()), snapshot.namespaced),
+        };
+      }
+      const files = {
+        main: readInstallationsFile(file, { repair: false }),
+        custom: readInstallationsFile(this.customFilePath(), { repair: false }),
+        namespaced: readInstallationsFile(this.nsFilePath(), { repair: false }),
+      };
+      if (readAtomicFileSync(pendingFile, { repair: false }) === null && before === mainStamp()) return files;
+    }
+    throw new Error('Plugin market ledger changed during read');
   }
 
   private mergeInstallations(
@@ -567,28 +625,106 @@ export class PluginMarketLedger {
     return this.read().installations[pluginLedgerRecordKey(plugin)] ?? null;
   }
 
-  installationForLocalUninstall(plugin: {
-    ghostId: string;
-    namespace?: string | null;
-  }): PluginMarketInstallationRecord | null {
-    const record = this.installationForPlugin(plugin);
-    if (!record?.installed || record.ghostId !== plugin.ghostId) return null;
-    if (hasDeliveryNamespace(plugin) && hasDeliveryNamespace(record) &&
-        plugin.namespace !== record.namespace) return null;
-    if (hasDeliveryNamespace(plugin) && plugin.namespace === null && record.scope === 'organization') {
-      return null;
+  installationForLocalUninstall(plugin: PluginMarketAuthorizationTarget & { pluginId?: string; version?: string }):
+    PluginMarketInstallationRecord | null {
+    const files = this.readFiles();
+    const targetKey = pluginLedgerRecordKey(plugin);
+    let match: PluginMarketInstallationRecord | null = null;
+    for (const file of Object.values(files)) {
+      if (file.kind === 'invalid') throw new Error('Plugin market ledger is unreadable');
+      for (const [key, row] of Object.entries(file.raw?.installations ?? {})) {
+        if (!rawEntryMentionsGhost(key, row, plugin.ghostId)) continue;
+        if (!validRecord(row) || (key !== row.ghostId && key !== pluginLedgerRecordKey(row))) {
+          throw new Error('Invalid Plugin market installation');
+        }
+        if (pluginLedgerRecordKey(row) !== targetKey || row.ghostId !== plugin.ghostId) continue;
+        if ((file === files.custom && !isCustomRecord(row)) ||
+            (file === files.namespaced && !isOrgNamespaceRecord(row))) throw new Error('Invalid Plugin market installation');
+        if (match) throw new Error('Ambiguous Plugin market installation');
+        match = row;
+      }
     }
-    return record;
+    if (!match?.installed || (plugin.namespace === null && match.scope === 'organization') ||
+        (plugin.pluginId !== undefined && plugin.pluginId !== match.pluginId) ||
+        (plugin.version !== undefined && plugin.version !== match.version)) return null;
+    return match;
+  }
+
+  private unchangedRemovalTarget(record: PluginMarketInstallationRecord): PluginMarketInstallationRecord | null {
+    const current = this.installationForLocalUninstall(record);
+    if (!current) return null;
+    const expected = record.serverRoot === undefined && current.serverRoot
+      ? { ...record, serverRoot: current.serverRoot } : record;
+    return sameInstallationRecord(current, withOrganizationAdopted(
+      { ...expected, defaultInstall: current.defaultInstall }, current.organizationAdopted === true)) ? current : null;
+  }
+
+  async removeWithInstallation(
+    record: PluginMarketInstallationRecord, userId: string | null,
+    check: () => void, remove: (commit: () => void) => Promise<void>,
+    onRemovalTargetValidated?: () => void,
+  ): Promise<void> {
+    const requireTarget = () => {
+      const current = this.unchangedRemovalTarget(record);
+      if (!current) throwIpcError('PRECONDITION_FAILED', 'The market installation changed');
+      return current;
+    };
+    check();
+    requireTarget();
+    using lock = await acquireLedgerWriteLockAsync(this.filePath(), check);
+    check();
+    requireTarget();
+    this.recoverPendingWrite();
+    requireTarget();
+    let published = false;
+    let publicationFailure: { error: unknown } | undefined;
+    try {
+      await remove(() => {
+        try {
+          const target = requireTarget();
+          onRemovalTargetValidated?.();
+          this.publishRemoval(target, userId);
+          published = true;
+        } catch (error) {
+          publicationFailure = { error };
+        }
+      });
+    } finally {
+      if (publicationFailure) throw publicationFailure.error;
+    }
+    if (!published) throwIpcError('PRECONDITION_FAILED', 'The market uninstall did not commit');
+  }
+
+  settleReplacedRoute(relId: string, change: MarketRouteChange, revision: string, userId: string | null, check: () => void): void {
+    const target = parsePluginInstallRelId(relId);
+    if (!target) throw new Error('Invalid market installation target');
+    check();
+    using lock = acquireLedgerWriteLock(this.filePath());
+    check();
+    this.recoverPendingWrite();
+    this.installationForLocalUninstall(target);
+    const data = this.read();
+    const current = data.installations[pluginLedgerRecordKey(target)];
+    const next = change.next?.sourceIdBinding ? { ...change.next,
+      sourceIdBinding: { ...change.next.sourceIdBinding, approval: 'approved:' + revision } } : change.next;
+    if (next ? current && marketRouteDigest(current) === marketRouteDigest(next) : !current?.installed) return;
+    if ((current ? marketRouteDigest(current) : null) !== change.previous)
+      throwIpcError('PRECONDITION_FAILED', 'Market installation changed');
+    if (next) {
+      this.putRecord(data, next);
+      if (userId) removeDefaultInstallOptOut(data, userId, next.pluginId);
+      this.write(data);
+    } else if (current) this.publishRemoval(current, null);
   }
 
   markRemovedRecordIfUnchanged(record: PluginMarketInstallationRecord, userId: string | null): boolean {
-    const current = this.installationForPlugin(record);
+    if (!this.unchangedRemovalTarget(record)) return false;
+    using lock = acquireLedgerWriteLock(this.filePath());
+    if (!this.unchangedRemovalTarget(record)) return false;
+    this.recoverPendingWrite();
+    const current = this.unchangedRemovalTarget(record);
     if (!current) return false;
-    const expected = record.serverRoot === undefined && current.serverRoot
-      ? { ...record, serverRoot: current.serverRoot } : record;
-    if (!sameInstallationRecord(current, withOrganizationAdopted(
-      { ...expected, defaultInstall: current.defaultInstall }, current.organizationAdopted === true))) return false;
-    this.markRemovedRecord(current, userId);
+    this.publishRemoval(current, userId);
     return true;
   }
 
@@ -677,12 +813,14 @@ export class PluginMarketLedger {
   }
 
   upsertInstallation(record: PluginMarketInstallationRecord): void {
+    using lock = this.beginWrite();
     const data = this.read();
     this.putRecord(data, record);
     this.write(data);
   }
 
   upsertInstallationAndClearOptOut(record: PluginMarketInstallationRecord, userId: string): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     this.putRecord(data, record);
     const cleared = removeDefaultInstallOptOut(data, userId, record.pluginId);
@@ -691,6 +829,7 @@ export class PluginMarketLedger {
   }
 
   clearOptOutIfStillInstalled(expected: PluginMarketInstallationRecord, userId: string): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (
@@ -710,6 +849,7 @@ export class PluginMarketLedger {
     expected: PluginMarketInstallationRecord,
     next: PluginMarketInstallationRecord,
   ): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     const target = data.installations[pluginLedgerRecordKey(next)];
@@ -727,6 +867,7 @@ export class PluginMarketLedger {
     expected: PluginMarketInstallationRecord,
     binding: NonNullable<PluginMarketInstallationRecord['remoteOperationBinding']>,
   ): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     const matches = Object.values(data.installations).filter((record) =>
       record.installed &&
@@ -744,6 +885,7 @@ export class PluginMarketLedger {
   }
 
   updateDefaultInstall(expected: PluginMarketInstallationRecord, defaultInstall: boolean): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (!current || !current.installed || !SERVER_SOURCES.has(current.source) ||
@@ -754,6 +896,7 @@ export class PluginMarketLedger {
   }
 
   updateOrganizationAdopted(expected: PluginMarketInstallationRecord, organizationAdopted: boolean): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (!current || !current.installed || !SERVER_SOURCES.has(current.source) || current.scope !== 'public' ||
@@ -764,6 +907,7 @@ export class PluginMarketLedger {
   }
 
   backfillServerRoot(expected: PluginMarketInstallationRecord, serverRoot: string): boolean {
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (!current || current.serverRoot || !sameInstallationRecord(current, expected)) return false;
@@ -774,6 +918,7 @@ export class PluginMarketLedger {
 
   stampNamespaceIfAbsent(ghostId: string, namespace: string | null): boolean {
     if (namespace !== null && !isValidPluginNamespace(namespace)) return false;
+    using lock = this.beginWrite();
     const data = this.read();
     const current = uniqueInstalledRecordForGhostId(data.installations, ghostId);
     if (!current) return false;
@@ -792,6 +937,7 @@ export class PluginMarketLedger {
     organizationId: string | null;
     namespace?: string | null;
   }[]): number {
+    using lock = this.beginWrite();
     const data = this.read();
     let changed = 0;
     for (const plugin of plugins) {
@@ -824,6 +970,7 @@ export class PluginMarketLedger {
     rawManifestSha256: string,
   ): boolean {
     if (!/^[a-f0-9]{64}$/.test(rawManifestSha256)) return false;
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (!current || !sameInstallationRecord(current, expected)) return false;
@@ -843,6 +990,7 @@ export class PluginMarketLedger {
     if (!/^[a-f0-9]{64}$/.test(manifestDigest) || !/^[a-f0-9]{64}$/.test(rawManifestSha256)) {
       return false;
     }
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (!current || !sameInstallationRecord(current, expected)) return false;
@@ -859,6 +1007,7 @@ export class PluginMarketLedger {
     record: PluginMarketInstallationRecord,
     optOut?: { userId: string; suppressed: boolean },
   ): void {
+    using lock = this.beginWrite();
     const data = this.read();
     this.putRecord(data, record);
     if (optOut) {
@@ -882,6 +1031,7 @@ export class PluginMarketLedger {
     if (rawManifestSha256 !== undefined && !/^[a-f0-9]{64}$/.test(rawManifestSha256)) {
       return false;
     }
+    using lock = this.beginWrite();
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(expected)];
     if (
@@ -907,8 +1057,12 @@ export class PluginMarketLedger {
     return true;
   }
 
-
   markRemovedRecord(record: PluginMarketInstallationRecord, userId: string | null): void {
+    using lock = this.beginWrite();
+    this.publishRemoval(record, userId);
+  }
+
+  private publishRemoval(record: PluginMarketInstallationRecord, userId: string | null): void {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(record)];
     if (!current) return;
@@ -1043,10 +1197,6 @@ export class PluginMarketLedger {
     } finally {
       ledgerWriteRevision++;
     }
-    try {
-      fs.unlinkSync(this.pendingFilePath());
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    this.finishPendingWrite();
   }
 }

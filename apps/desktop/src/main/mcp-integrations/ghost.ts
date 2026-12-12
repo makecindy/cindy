@@ -127,7 +127,7 @@ import { getGhostSetupCoordinator as desktopSetupCoordinator } from '../cindy-br
 import { createGhostVisibility } from '../cindy-brain/ghostVisibility.js';
 import { registerStartupGhostToolTarget, STARTUP_GHOST_TOOLS_OWNER_KEY, startupGhostToolName } from '../cindy-brain/startupGhostTool.js';
 
-import { readInstalledGhostManual } from '../cindy-brain/ghostManual.js';
+import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-brain/ghostManualLookup.js';
 
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
@@ -748,6 +748,8 @@ const GRANT_CONFIRM_TIMEOUT_MESSAGE =
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
   `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
+type GrantConfirmFailure = { ok: false; errorCode?: string; message: string };
+
 async function requestGrantConfirm(params: {
   ghostId: string;
   target?: GhostGrantTarget;
@@ -761,7 +763,7 @@ async function requestGrantConfirm(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
 }): Promise<
   | { ok: true; approvalSource: GhostGrantApprovalSource; allowDirs?: boolean; isCurrent?: () => boolean }
-  | { ok: false; message: string }
+  | GrantConfirmFailure
 > {
   const targetIsCurrent = params.target?.isCurrent;
   let isCurrent = targetIsCurrent;
@@ -836,6 +838,10 @@ async function requestGrantConfirm(params: {
     ...(params.toolName ? { sourceTool: params.toolName } : {}),
     ...(params.operation ? { operation: params.operation } : {}),
   });
+  if (!decision.confirmed && decision.reason === 'lifecycle_invalidated') {
+    return { ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED',
+      message: 'Cindy 已因执行生命周期失效结束本次确认（lifecycle_invalidated），并非用户手动拒绝；本次没有授予文件权限。' };
+  }
   if (expired()) return denied;
   if (decision.confirmed) {
     return { ok: true, approvalSource: 'user', allowDirs: decision.allowDirs, isCurrent };
@@ -929,6 +935,10 @@ async function requestMediaPathRevealConfirm(params: {
       },
     ],
   });
+  if (!decision.confirmed && decision.reason === 'lifecycle_invalidated') {
+    return { ok: false, errorCode: 'PLUGIN_LIFECYCLE_INVALIDATED',
+      message: 'Cindy 已因执行生命周期失效结束本次确认（lifecycle_invalidated），并非用户手动拒绝；本次没有授予文件权限。' };
+  }
   if (expired()) return denied;
   if (decision.confirmed) return { ok: true, isCurrent };
   if (decision.reason === 'timeout') {
@@ -955,7 +965,7 @@ async function prepareLocalPathAttachments(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
   maxCount: number;
 }): Promise<
-  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | { ok: false; message: string }
+  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | GrantConfirmFailure
 > {
   const resolved = new Map<string, ResolvedGrantSource>();
   let isCurrent = params.target.isCurrent;
@@ -1174,7 +1184,7 @@ async function prepareHandoffAttachments(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
 }): Promise<
   | { ok: true; files: Array<{ name: string; bytes: Uint8Array }>; isCurrent?: () => boolean }
-  | { ok: false; message: string }
+  | GrantConfirmFailure
 > {
   const candidates: Array<Extract<ReturnType<typeof classifyLocalAttachmentPath>, { absPath: string }> & { url: string }> = [];
   let total = 0;
@@ -1247,7 +1257,7 @@ async function confirmDepositOutsideWorkdir(params: {
 }): Promise<
   | { ok: true; userGranted: false; isCurrent?: () => boolean }
   | { ok: true; userGranted: true; approvedRealPath: string; isCurrent?: () => boolean }
-  | { ok: false; message: string }
+  | GrantConfirmFailure
 > {
   if (!params.target.isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   if (!path.isAbsolute(params.dirAbs)) return { ok: true, userGranted: false };
@@ -1334,7 +1344,7 @@ async function prepareManagedToolGrantSources(params: {
   sessionInstanceId: string | null;
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
 }): Promise<
-  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | { ok: false; message: string }
+  { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | GrantConfirmFailure
 > {
   if (params.urls.length > params.maxCount) return { ok: true, resolved: new Map() };
 
@@ -1477,7 +1487,7 @@ async function grantAttachmentUrls(params: {
   sessionInstanceId: string | null;
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
   maxCount: number;
-}): Promise<{ ok: true; hashes: string[]; isCurrent: () => boolean } | { ok: false; message: string }> {
+}): Promise<{ ok: true; hashes: string[]; isCurrent: () => boolean } | GrantConfirmFailure> {
   const { ghostId } = params;
   const localGrant = await prepareLocalPathAttachments({
     urls: params.urls,
@@ -1989,7 +1999,7 @@ function getCindyGhostsMcpDeps(
     ['cindy-orca', 'Built-in MCP server `cindy_orca` is a Cindy host toolset, not an installed plugin. Call `cindy_orca` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-docs', 'Built-in MCP server `cindy_docs` is a Cindy host toolset, not an installed plugin. Call `cindy_docs` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-wechat', 'Built-in MCP server `cindy_wechat` is a Cindy host toolset, not an installed plugin. Call `cindy_wechat` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
-    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a Cindy host toolset, not an installed plugin. Call `cindy_slack` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
+    ['cindy-slack', 'Built-in MCP server `cindy_slack` is a legacy IM-bot-coupled host toolset, not an installed plugin ID. For standalone Slack workspace access, check installed plugin `slack` (or ghost_market_search with query "slack"); if `cindy_slack` is mounted in this session, call its tools directly.'],
     ['cindy-discord', 'Built-in MCP server `cindy_discord` is a Cindy host toolset, not an installed plugin. Call `cindy_discord` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-im', 'Built-in MCP server `cindy_im` is a Cindy host toolset, not an installed plugin. Call `cindy_im` tools (`list_targets`, `send_message`, `send_file`) directly instead of ghost_info / ghost_call / ghost_market_search.'],
     ['cindy-feishu-bot', 'Built-in MCP server `cindy_feishu_bot` is a Cindy host toolset, not an installed plugin. Call `cindy_feishu_bot` tools directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2412,9 +2422,50 @@ function getCindyGhostsMcpDeps(
         message: GHOST_NO_AGENT_SURFACE_MESSAGE,
       };
     },
-    async readGhostManual({ ghostId, namespace, path: manualPath }) {
+    async readGhostManual(request) {
+      const { ghostId, namespace, path: manualPath, query, section, toc, offset, limit } = request;
+      if ((offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
+          (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) {
+        return invalidManualArgument('offset 须为非负整数，limit 须为正整数。');
+      }
+      if ((!ghostId && (query === undefined || manualPath !== undefined || namespace !== undefined)) ||
+          (query !== undefined && (section !== undefined || toc)) || (toc && (section !== undefined || offset !== undefined || limit !== undefined))) {
+        return invalidManualArgument('跨插件只传 query 和可选分页参数；读目录、章节或指定 path 请传 ghost_id，query、toc 和 section 不能混用。');
+      }
       const workdir = resolveSessionContext()?.workingDir ?? null;
+      if (query !== undefined && (!workdir || pageCall)) {
+        return { ok: true, content: '', manual: [], hits: [], message: '当前上下文没有可供检索的任务手册。' };
+      }
       const installed = await listInstalledGhostsAsync();
+      const visibleManual = (ghost: InstalledGhost): InstalledGhost => {
+        const hidden = pageControlHidden(ghost)?.manual;
+        return hidden?.size && ghost.manifest.manual ? { ...ghost, manifest: { ...ghost.manifest,
+          manual: { ...ghost.manifest.manual, items: ghost.manifest.manual.items.filter(item => !hidden.has(item.name)) },
+        } } : ghost;
+      };
+      if (query !== undefined) {
+        let targets: InstalledGhost[];
+        if (ghostId) {
+          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
+          const target = found.ok && found.ghost.approval.state === 'approved' && isGhostDiscoverable(found.ghost)
+            ? visibleManual(found.ghost) : undefined;
+          if (!target || !ghostHasManual(target) || (manualPath !== undefined && pageControlHidden(target)?.manual.has(manualPath.split('/')[0]!))) {
+            return { ok: false, content: '', manual: [], errorCode: 'GHOST_NOT_FOUND', message: t('newChat.pluginSetup.targetNotFound') };
+          }
+          targets = [target];
+        } else {
+          targets = visibleChipGhosts(workdir, installed).filter(ghost => ghost.approval.state === 'approved')
+            .map(visibleManual).filter(ghostHasManual);
+        }
+        const result = await searchManuals(targets, request);
+        if ((resolveSessionContext()?.workingDir ?? null) !== workdir || targets.some(target => {
+          const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+          return !current.ok || current.ghost.approval.state !== 'approved' ||
+            JSON.stringify(visibleManual(current.ghost).manifest.manual) !== JSON.stringify(target.manifest.manual);
+        })) return { ok: true, content: '', manual: [], hits: [], message: '会话可用手册已变化，请重新查询。' };
+        return result;
+      }
+      if (!ghostId) return invalidManualArgument('请传 ghost_id 或 query。');
       const visibility = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
       if (!visibility.ok) {
         return {
@@ -2436,7 +2487,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return readInstalledGhostManual(visibility.ghost, manualPath);
+      return lookupManual(visibleManual(visibility.ghost), request);
     },
     async callGhostTool({
       ghostId,
@@ -2619,7 +2670,7 @@ function getCindyGhostsMcpDeps(
           maxCount: MAX_GRANT_ONLY_ATTACHMENTS,
         });
         if (!grant.ok) {
-          return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: grant.message };
+          return { ok: false, errorCode: grant.errorCode ?? 'ATTACHMENT_INVALID', message: grant.message };
         }
         const postGrantVisibility = classifyInstalledGhostVisibility(
           target,
@@ -2677,7 +2728,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
-        if (!prepared.ok) return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: prepared.message };
+        if (!prepared.ok) return { ok: false, errorCode: prepared.errorCode ?? 'ATTACHMENT_INVALID', message: prepared.message };
         if (prepared.isCurrent) handoffChecks.push(prepared.isCurrent);
         if (handoffExpired()) return handoffDenied;
         handoffPrepared = prepared;
@@ -2695,7 +2746,7 @@ function getCindyGhostsMcpDeps(
           maxCount: MAX_GRANT_ATTACHMENTS,
         });
         if (!grant.ok) {
-          return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: grant.message };
+          return { ok: false, errorCode: grant.errorCode ?? 'ATTACHMENT_INVALID', message: grant.message };
         }
         handoffChecks.push(grant.isCurrent);
         if (handoffExpired()) return handoffDenied;
@@ -2721,7 +2772,7 @@ function getCindyGhostsMcpDeps(
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!dirConfirm.ok) {
-          return { ok: false, errorCode: 'DIR_INVALID', message: dirConfirm.message };
+          return { ok: false, errorCode: dirConfirm.errorCode ?? 'DIR_INVALID', message: dirConfirm.message };
         }
         if (dirConfirm.isCurrent) handoffChecks.push(dirConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
@@ -2751,7 +2802,7 @@ function getCindyGhostsMcpDeps(
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!saveConfirm.ok) {
-          return { ok: false, errorCode: 'DIR_INVALID', message: saveConfirm.message };
+          return { ok: false, errorCode: saveConfirm.errorCode ?? 'DIR_INVALID', message: saveConfirm.message };
         }
         if (saveConfirm.isCurrent) handoffChecks.push(saveConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
@@ -3068,6 +3119,7 @@ function getCindyGhostsMcpDeps(
             version: packed.manifest.version,
             publishToken: staged.ticket,
             publishTargets: forgePublishTargets(),
+            ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
             note: `${iconNote}已打包为待发布产物。仅企业组织成员可用 ghost_forge_publish 提交;个人账号不可用。`,
           };
         }
@@ -3079,6 +3131,7 @@ function getCindyGhostsMcpDeps(
           name: packed.manifest.name,
           version: packed.manifest.version,
           publishTargets: forgePublishTargets(),
+          ...(packed.navIcon ? { navIcon: packed.navIcon } : {}),
           note: `${iconNote}已完成校验和打包；本工具不会安装或更新插件。`,
         };
       });

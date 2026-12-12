@@ -1,3 +1,7 @@
+import { request as requestHttp } from 'undici';
+import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
+import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
+  isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
@@ -24,6 +28,7 @@ import {
   hostIpcFingerprint,
   hostIpcPath,
   isHostIpcFocusTicket,
+  isSavedSettingsRead,
   matchesHostIpcOwnerStamp,
   type HostIpcEntry,
   type HostIpcSchema,
@@ -41,6 +46,9 @@ export interface HostIpcOwnerView {
 }
 
 export interface HostIpcProxyDeps {
+  readonly reconnectModelStream?: () => void;
+  readonly readClientVersion?: () => string;
+  readonly modelConnection?: () => ModelPageConnection | undefined;
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
@@ -54,8 +62,10 @@ export interface HostIpcProxyDeps {
 }
 
 interface CallerScope {
+  readonly pickedProject?: import('@cindy/maker-core/at-resources').ProjectRootIdentity;
   readonly id?: string;
   readonly signal: AbortSignal;
+  readonly paging?: { sequence: number; connection: string; clientVersion: string; locale?: SupportedLocale };
   readonly focusRelease?: number;
   readonly focus?: {
     generation: number;
@@ -68,6 +78,7 @@ interface CallerScope {
 interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
+  supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
   invalidate(): void;
@@ -126,7 +137,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
-    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerScope;
+    timeoutMs: number | null; instance?: string | null; contract?: string; document?: CallerScope;
     uiLocale?: SupportedLocale; focusHeader?: string;
     acceptedWork?: boolean | 'write';
   }): Promise<Reply> {
@@ -137,12 +148,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     try { payload = JSON.stringify(body ?? null); }
     catch { throw createIpcError('INVALID_PARAMS', 'Host request could not be encoded'); }
     const signal = document ? AbortSignal.any([controller.signal, document.signal]) : controller.signal;
-    const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+    const timer = options.timeoutMs === null ? undefined : setTimeout(() => controller.abort(), options.timeoutMs);
     if (options.acceptedWork) waitingForAcceptedWork.add(controller);
     try {
-      const response = await doFetch(`${deps.baseUrl}${path}`, {
+      const init = {
         method: 'POST',
-        redirect: 'error',
+        redirect: 'error' as const,
         signal,
         headers: {
           'content-type': 'application/json',
@@ -150,11 +161,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
+          ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,
+            [MODEL_CLIENT_VERSION_HEADER]: document.paging.clientVersion, [MODEL_SEQUENCE_HEADER]: String(document.paging.sequence) } : {}),
           ...(options.focusHeader ? { [HOST_IPC_FOCUS_HEADER]: options.focusHeader } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
         body: payload,
-      });
+      };
+      const url = deps.baseUrl + path;
+      const response = options.timeoutMs === null && !deps.fetch
+        ? await requestHttp(url, { ...init, method: 'POST', headersTimeout: 0, bodyTimeout: 0 })
+          .then(reply => ({ status: reply.statusCode, text: () => reply.body.text() }))
+        : await doFetch(url, init);
       const text = await response.text();
       let parsed: unknown = null;
       try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
@@ -282,6 +300,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (acceptedWork && checkHostIpcValue(entry.result, body.result)) {
         throw createIpcError('RESULT_UNKNOWN', `The Host accepted ${entry.channel} but its answer could not be verified`);
       }
+      if (entry.channel === 'maker:persist-turn-error-deferred' && body.result === null) return undefined;
       return body.result;
     }
     const error = body?.error as { code?: unknown; message?: unknown } | string | undefined;
@@ -358,7 +377,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
     const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
-      if (entry.channel.startsWith('billing:') && entry.access === 'write') {
+      if ((entry.channel.startsWith('billing:') && entry.access === 'write') ||
+          entry.channel === 'maker:create-session' || entry.channel === 'maker:persist-turn-error-deferred') {
         document?.signal.throwIfAborted();
         if (error instanceof ReattachNeeded) forgetFailedWrite(error);
         throw unsupported(entry);
@@ -377,6 +397,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
+      offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);
     const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) {
@@ -386,6 +408,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
     let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    if (entry.channel === 'maker:predict-prompt') {
+      const input = trimmed[0];
+      if (input && typeof input === 'object' && !Array.isArray(input) && !('cancel' in input && input.cancel === true)) {
+        const request = { ...input } as Record<string, unknown>;
+        delete request.messages;
+        delete request.workingDir;
+        trimmed = [request, ...trimmed.slice(1)];
+      }
+    }
+    if (entry.channel === 'maker:create-session') {
+      const body = trimmed[0] as Record<string, unknown> | undefined;
+      if (body && typeof body === 'object' && 'intentScope' in body) {
+        const { intentScope, ...input } = body;
+        const scope = intentScope as Partial<HostIpcOwnerView> & { instance?: unknown } | null;
+        if (!scope || scope.instance !== instance || scope.dataOwnerId !== owner.dataOwnerId ||
+            scope.ownerGeneration !== owner.ownerGeneration) throw createIpcError('OWNER_CHANGED', 'Task creation target changed');
+        trimmed = [input];
+      }
+    }
     if (entry.channel === PROFILE_UPDATE_CHANNEL) {
       const input = trimmed[0] as { avatar?: { type?: unknown; data?: unknown } } | null;
       if (input?.avatar?.type === 'set') {
@@ -405,15 +446,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const send = async (caller: CallerScope | undefined, focusHeader?: string) => {
       if (isCurrent && !isCurrent(instance)) return;
       const reply = await post(hostIpcPath(entry.channel), {
+        ...(entry.channel === 'maker:worker:project-context' && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
-        timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
+        timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
         acceptedWork: acceptedWork && entry.awaitsAcceptedWork,
         instance,
         contract: fingerprint,
         document: caller,
         focusHeader,
-        uiLocale: usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined,
+        uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       });
       if (caller?.signal.aborted) {
         if (acceptedWork) {
@@ -449,11 +491,72 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
   }
 
+  const captureModelPage = createModelPageConnection(async (stream, documents, sequence, signal) => {
+    const { entries } = await negotiated(stream.instance);
+    for (const key of [MODEL_PAGE, CANCEL_MODEL_PAGE]) {
+      const entry = findHostIpcEntry(key)!;
+      if (entries.get(key) !== hostIpcFingerprint(entry) || mismatched.has(key)) throw unsupported(entry);
+    }
+    signal.throwIfAborted();
+    const reply = await post(MODEL_DOCUMENT_CONTROL, { connection: stream.id, documents, sequence }, {
+      instance: stream.instance, document: { signal }, timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS,
+    });
+    if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
+  }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
   return {
+    async supports(entry) {
+      try {
+        const instance = instanceId ?? await attach();
+        if (!instance) return null;
+        const generation = connectionGeneration;
+        const { entries } = await negotiated(instance);
+        if (instance !== instanceId || generation !== connectionGeneration) return null;
+        return !mismatched.has(entry.channel) && entries.get(entry.channel) === hostIpcFingerprint(entry);
+      } catch (error) {
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        return null;
+      }
+    },
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
-      const before = { instanceId, owner: deps.readOwner() };
-      const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
+      const before = { instanceId, owner: { ...deps.readOwner() } };
+      if (entry.channel === 'maker:review:start' && (args[0] as { step?: string } | null)?.step === 'observe') manifest = null;
+      if (isModelPageChannel(entry.channel)) {
+        const stream = deps.modelConnection?.();
+        if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)
+          || deps.isOwnerBoundaryPending?.()) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
+        const locale = readGhostDisplayLocale(deps.readUiLocale?.());
+        const clientVersion = deps.readClientVersion?.();
+        if (!clientVersion) throw unsupported(entry);
+        const ticket = captureModelPage(stream, document.id, document.signal, entry.channel === CANCEL_MODEL_PAGE);
+        if (!ticket) return;
+        const check = () => {
+          ticket.signal.throwIfAborted();
+          if (deps.modelConnection?.() !== stream || deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(before.owner, deps.readOwner()))
+            throw createIpcError('OWNER_CHANGED', 'The model picker account changed');
+        };
+        try {
+          await ticket.ready;
+          check();
+          return await attempt(entry, args, before.owner, { ...document, signal: ticket.signal, paging: { ...ticket, locale, clientVersion } }, stream.instance);
+        } finally { check(); }
+      }
+      const deliver = (result: unknown) => {
+        if (entry.channel === 'maker:get-context-breakdown' || isSavedSettingsRead(entry.channel)) {
+          document?.signal.throwIfAborted();
+          const current = deps.readOwner();
+          if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current))
+            throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+        }
+        return result;
+      };
+      if (entry.channel === 'maker:input:move') {
+        if (!before.owner.dataOwnerId || !matchesHostIpcOwnerStamp(args[4], before.owner)) {
+          throw createIpcError('OWNER_CHANGED', 'The queue belongs to a different account generation');
+        }
+        args = args.slice(0, 4);
+      }
+      const sessionAction = entry.channel === 'maker:composer-draft:mutate' || entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
       if (sessionAction) {
         const origin = args.at(-1);
         if (deps.isOwnerBoundaryPending?.() || !isDataOwnerPushStamp(origin) || !origin.dataOwnerId || !before.owner.canEnterApp ||
@@ -478,10 +581,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           const current = deps.readOwner();
           if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current)) throw createIpcError('OWNER_CHANGED', 'Active account changed');
         }
-        return result;
+        return deliver(result);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (access !== 'read') {
+        if (access !== 'read' || document?.pickedProject) {
           forgetFailedWrite(error);
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }
@@ -496,7 +599,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         checkDelivery();
         if (!sameAccount) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         try {
-          return await attempt(entry, args, after, document, attached);
+          return deliver(await attempt(entry, args, after, document, attached));
         } catch (retryError) {
           if (retryError instanceof ReattachNeeded) {
             throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
@@ -548,12 +651,12 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: HostIpcProxy;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
-  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -604,7 +707,10 @@ export function registerHostIpcProxies(input: {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }
   }
-  input.trackWebContents?.(currentDocument);
+  input.trackWebContents?.(sender => {
+    const { id, abort } = currentDocument(sender);
+    return { id, signal: abort.signal };
+  });
   const registered: string[] = [];
   for (const entry of entries) {
     const admit = input.admit[entry.sender];

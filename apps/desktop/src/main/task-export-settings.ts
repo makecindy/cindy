@@ -74,7 +74,7 @@ async function readState(scope = activeOwnerScopeKey()): Promise<TaskExportDirec
   if (settings === 'unreadable') return { path: null, exists: false, unreadable: true };
   const { directory } = settings;
   if (!directory) return { path: null, exists: false, unreadable: false };
-  const exists = await fs.promises.stat(directory).then((stat) => stat.isDirectory(), () => false);
+  const exists = await fs.promises.stat(directory, { bigint: true }).then((stat) => stat.isDirectory(), () => false);
   assertScope(scope);
   return { path: directory, exists, unreadable: false };
 }
@@ -94,11 +94,13 @@ export function createTaskExportDirectoryHandlers(deps: { chooseDirectory(): Pro
     await store.updateAtomic(() => ({ directory, realPath }));
     return readState(scope);
   };
-  const reset = async () => {
+  const reset = async (lease?: { assertCurrent(): void; assertDelivery(): void }) => {
     const scope = activeOwnerScopeKey();
     assertScope(scope);
-    await store.resetAtomic();
-    return readState(scope);
+    const committed = await store.resetAtomic({ assertWritable: () => { assertScope(scope); lease?.assertCurrent(); } });
+    assertScope(scope);
+    lease?.assertDelivery();
+    return { path: committed.directory, exists: false, unreadable: false };
   };
   return { get: () => readState(), choose, reset };
 }

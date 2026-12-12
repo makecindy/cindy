@@ -215,6 +215,13 @@ export interface XdtHelperHistoryDeps {
   }) => Promise<ControlResult<{ sessionIds: string[] | null }>>;
   listWorkdirs: (args: ListWorkdirsArgs) => Promise<ControlResult<{ page: HistoryPage<HistoryWorkdir> }>>;
   listSessions: (args: ListSessionsArgs) => Promise<ControlResult<{ page: HistoryPage<HistorySession> }>>;
+  listTasks?: (args: import('./list_tasks.js').ListTasksArgs) => Promise<
+    ControlResult<{ result: import('./list_tasks.js').HistoryTaskListResult }, string>
+  >;
+  resolveCallerTaskOwner?: (args: {
+    callerSessionId?: string;
+    teammateId?: string;
+  }) => Promise<ControlResult<import('./list_tasks.js').HistoryTaskCallerOwner, string>>;
   getMessages: (
     args: GetMessagesArgs,
   ) => Promise<ControlResult<{ page: HistoryPage<HistoryMessage> }, HistoryReadErrorCode>>;

@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
 
@@ -88,6 +89,7 @@ import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
@@ -129,6 +131,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import { resolveCollapsedProjectAttentionTone } from '../projectCollapsedAttention';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 
 const CindyMakeCreateDialog = lazy(() =>
   import('@/components/cindy-make/CindyMakeCreateDialog').then((module) => ({
@@ -173,6 +176,7 @@ function ShowAllEntriesButton({ count, onClick }: { count: number; onClick: () =
 }
 
 export interface ProjectsSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
   unclassified: Session[];
   inboxSessions?: readonly Session[];
   inboxNow?: number;
@@ -192,6 +196,7 @@ export interface ProjectsSectionProps {
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   allProjectKeysForOrder: readonly string[];
+  remoteProjectCatalogsForOrder?: RemoteProjectCatalogs;
   filter: UseSidebarFilterReturn;
   collapsed: Set<string>;
   isAllCollapsed: boolean;
@@ -230,6 +235,7 @@ export interface ProjectsSectionProps {
 }
 
 export function ProjectsSection({
+  scrollAnchor,
   unclassified,
   inboxSessions,
   inboxNow,
@@ -249,6 +255,7 @@ export function ProjectsSection({
   dialogueCount = 0,
   pluginHarnesses,
   allProjectKeysForOrder,
+  remoteProjectCatalogsForOrder,
   filter,
   collapsed,
   activeSessionId,
@@ -290,7 +297,7 @@ export function ProjectsSection({
     () => new Map(remoteDevices.map((device) => [device.deviceId, device.deviceName])),
     [remoteDevices],
   );
-  const localPlatform = window.electronAPI.platform;
+  const localPlatform = useRemoteProjectKeyScope(window.electronAPI.platform);
   const projectComparisonKey = useCallback(
     (projectKey: string) => projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
     [localPlatform],
@@ -373,13 +380,16 @@ export function ProjectsSection({
           comparisonKey: projectComparisonKey,
         });
       const persistViewer = (order: readonly string[]) => {
+        const viewerKeys = keepUnavailableOrHiddenRemoteKeys(
+          projectKeysForOrderBaseline, filter.manualProjectOrder, localPlatform, remoteProjectCatalogsForOrder,
+        );
         const fullOrder = normalizeManualProjectOrder(
           filter.manualProjectOrder,
-          projectKeysForOrderBaseline,
+          viewerKeys,
           localPlatform,
         );
         const merged = mergeOrder(fullOrder, order);
-        filter.setManualProjectOrder(merged, projectKeysForOrderBaseline);
+        filter.setManualProjectOrder(merged, viewerKeys);
         if (filter.projectOrder !== 'custom') filter.setProjectOrder('custom');
       };
       if (
@@ -410,12 +420,12 @@ export function ProjectsSection({
         scope.deviceId
       ) {
         const deviceId = scope.deviceId;
-        const remoteKeys = projectKeysForOrderBaseline.filter((key) =>
-          key.startsWith(`device:${encodeURIComponent(deviceId)}:`),
-        );
         const current =
           controllerManualOrderForDevice(deviceId, remoteHostProjectOrders.orders.get(deviceId)) ??
           [];
+        const remoteKeys = keepUnavailableOrHiddenRemoteKeys(
+          projectKeysForOrderBaseline, current, localPlatform, remoteProjectCatalogsForOrder,
+        ).filter(key => key.startsWith(`device:${encodeURIComponent(deviceId)}:`));
         const fullOrder = normalizeManualProjectOrder(current, remoteKeys, localPlatform);
         const next = mergeOrder(fullOrder, visibleNewOrder);
         void remoteHostProjectOrders
@@ -434,6 +444,7 @@ export function ProjectsSection({
       filter,
       localHostProjectOrder,
       projectKeysForOrderBaseline,
+      remoteProjectCatalogsForOrder,
       remoteHostProjectOrders,
       selectedMachineForOrder,
       localPlatform,
@@ -576,6 +587,7 @@ export function ProjectsSection({
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
   const mixedEntries = useMainListEntries({
+    projectKeyScope: localPlatform,
     projects,
     dialogues,
     unclassified: mixedUnclassified,
@@ -680,6 +692,7 @@ export function ProjectsSection({
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive) return [{ deviceId: null, entries: [...visibleMixedEntries] }];
     return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
+      projectKeyScope: localPlatform,
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
       projectOrder: displayedProjectOrder.projectOrder,
@@ -695,6 +708,7 @@ export function ProjectsSection({
     filter.sortBy,
     displayedProjectOrder.projectOrder,
     displayedProjectOrder.manualProjectOrder,
+    localPlatform,
     priorityContext,
   ]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{
@@ -1079,6 +1093,7 @@ export function ProjectsSection({
 
   return (
     <div className="flex flex-col gap-0.5 w-full">
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       {makeCreateOpen && (
         <Suspense fallback={null}>
           <CindyMakeCreateDialog onOpenChange={setMakeCreateOpen} />

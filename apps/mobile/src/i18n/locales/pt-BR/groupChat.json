@@ -167,14 +167,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de sessões remotas.",
-        "advice": "Peça ao proprietário do amigo para arquivar sessões não utilizadas.",
-        "details": "Peça ao proprietário do amigo para arquivar sessões não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e compartilhamento."
+        "summary": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de tarefas remotas.",
+        "advice": "Peça ao proprietário do amigo para arquivar tarefas não utilizadas.",
+        "details": "Peça ao proprietário do amigo para arquivar tarefas não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e compartilhamento."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} não pode responder: o computador remoto atingiu o limite total de sessões remotas.",
-        "advice": "Peça ao proprietário do computador remoto para liberar sessões não utilizadas ou aumentar o limite.",
-        "details": "Peça ao proprietário desse computador para liberar sessões não utilizadas ou aumentar o limite em Acesso remoto e compartilhamento."
+        "summary": "{{name}} não pode responder: o computador remoto atingiu o limite total de tarefas remotas.",
+        "advice": "Peça ao proprietário do computador remoto para liberar tarefas não utilizadas ou aumentar o limite.",
+        "details": "Peça ao proprietário desse computador para liberar tarefas não utilizadas ou aumentar o limite em Acesso remoto e compartilhamento."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} não conseguiu responder: o modelo atual não aceita imagens.",
@@ -224,7 +224,7 @@
     },
     "runtimeFailureSetupHint": "Para mudar o modelo ou as configurações, use o computador em que este amigo é executado.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a permissão do grupo expirou ou não está liberada.\nPeça a quem trouxe o companheiro para refazer o pedido neste grupo.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a permissão do grupo expirou ou não está liberada.\nPeça a quem trouxe o amigo para refazer o pedido neste grupo.",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a permissão do grupo para {{name}}, então a ação não foi executada.\nTente novamente quando a conexão voltar.",
       "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não chegaram a {{name}} por falha no download ou pelo limite de anexos.\nEnvie novamente os arquivos necessários.",
       "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos falharam ao baixar e não chegaram a {{name}}.\nEnvie novamente os arquivos necessários.",
@@ -350,7 +350,7 @@
     "organizerSaveFailed": "Não foi possível alterar o organizador. Tente novamente.",
     "projectDir": "Pasta do projeto",
     "projectDirNone": "Nenhuma selecionada",
-    "projectDirNote": "Escolha um projeto existente neste computador. Sem seleção, será usado o projeto do repositório ou o do parceiro que executar a tarefa. A divisão do trabalho no Git usa uma árvore de trabalho própria.",
+    "projectDirNote": "Escolha um projeto existente neste computador. Sem seleção, será usado o projeto do repositório ou o do amigo que executar a tarefa. A divisão do trabalho no Git usa uma árvore de trabalho própria.",
     "add": "Adicionar amigo",
     "projectDirOnComputer": "Escolha ou altere no computador",
     "memberActions": "Ações para {{name}}",
@@ -455,7 +455,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissolver grupo",
-    "dissolveNote": "Esta ação não pode ser desfeita. O envio de mensagens será interrompido para todos, os trabalhos ativos serão interrompidos e os convites expirarão. Os membros manterão acesso ao histórico que já podem ler.",
+    "dissolveNote": "Esta ação não pode ser desfeita. As mensagens e o trabalho em andamento serão interrompidos para todos, os convites expirarão e o grupo sairá da sua lista. O histórico continua acessível em grupos ocultos ou na busca.",
     "hide": "Remover da minha lista",
     "hideNote": "Remova esta conversa da sua lista em todos os seus dispositivos. Isso não altera a participação no grupo, não exclui o histórico, não interrompe trabalhos em andamento nem afeta outros membros.",
     "leave": "Sair do grupo",
@@ -463,7 +463,9 @@
     "unavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
     "dissolved": "Este grupo foi dissolvido. Você ainda pode ler o histórico disponível.",
     "failed": "Não foi possível concluir esta ação. Tente novamente.",
-    "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair."
+    "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
+    "leaveAndDissolve": "Sair e dissolver grupo",
+    "leaveAndDissolveNote": "Não há outros membros neste grupo. Ao sair, o grupo será dissolvido e removido da sua lista. O histórico continua acessível em grupos ocultos ou na busca."
   },
   "thread": {
     "openFailed": "Não foi possível abrir este tópico. Tente novamente.",
@@ -724,7 +726,7 @@
     "removeTitle": "Remover {{name}} deste grupo?",
     "removeHint": "Essa pessoa perderá o acesso às mensagens. Seus amigos também sairão.",
     "removeOwn": "Remover do grupo",
-    "removeOwnScope": "Isso afeta apenas este grupo. Seu parceiro permanece na sua conta.",
+    "removeOwnScope": "Isso afeta apenas este grupo. Seu amigo permanece na sua conta.",
     "removeOwnHint": "{{name}} deixará de receber mensagens de “{{group}}”. O histórico será mantido; outros grupos e conversas privadas não serão afetados.",
     "removeOwnActiveHint": "As solicitações ativas neste grupo serão interrompidas. Tarefas iniciadas de forma independente continuarão em execução.",
     "stopAndRemove": "Parar e remover",
@@ -746,7 +748,14 @@
     "saveFailed": "Não foi possível salvar. Tente novamente.",
     "authorizeTitle": "Permitir que este grupo use as ferramentas e informações de {{name}}?",
     "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados ficam visíveis para todos os membros. As regras de aprovação existentes continuam sendo aplicadas. A revogação interrompe as solicitações ativas, mas não pode desfazer ações já concluídas.",
-    "yourTeammate": "Seu amigo"
+    "yourTeammate": "Seu amigo",
+    "leaveAndDissolveHint": "Não há outros membros; dissolve e remove da sua lista",
+    "transferLeaveTitle": "Transferir propriedade e sair",
+    "transferLeaveDescription": "Escolha um novo responsável pelo grupo antes de sair. Seus amigos também sairão deste grupo.",
+    "transferLeaveLabel": "Novo responsável do grupo",
+    "transferLeaveConfirm": "Transferir e sair",
+    "transferLeaveRowHint": "Escolha um novo responsável e saia em um passo",
+    "hideQuiet": "Apenas ocultar da minha lista"
   },
   "invitation": {
     "join": "Entrar no grupo",
@@ -814,11 +823,7 @@
     "title": "Respostas com falha",
     "one": "{{name}} falhou ao responder",
     "oneAnonymous": "1 resposta com falha",
-    "many_one": "{{count}} resposta com falha",
-    "many_many": "{{count}} respostas com falha",
-    "many_other": "{{count}} respostas com falha",
-    "inlineMany": "{{names}} e {{count}} companheiros falharam ao responder",
-    "dismissAll": "Limpar tudo"
+    "inlineMany": "{{names}} e {{count}} amigos falharam ao responder"
   },
   "topicCard": {
     "replyTopic": "Responder ao tópico",

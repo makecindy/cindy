@@ -48,7 +48,7 @@ export default {
     detached: {
       about: 'Detached HEAD is displayed as a short SHA and allows choosing a real branch',
     },
-    workers: { about: 'Worker project badge appears only for the other project' },
+    workers: { about: 'Worker project rows show both the Lead project and other projects' },
     dialogue: { about: 'Dialogue Lead hides checkbox until a Git project is selected' },
   },
   async ready(page) {
@@ -78,6 +78,7 @@ export default {
     if (ui.case === 'workers') {
       await page.getByRole('button', { name: /frontend/ }).click();
       await page.getByText('design-system', { exact: true }).first().waitFor();
+      await page.getByText('worker-demo', { exact: true }).waitFor();
       await ui.capture('worker-project-badge');
       return;
     }
@@ -97,7 +98,7 @@ export default {
         name: await ui.t('newChat.branchChip.label'),
         exact: true,
       });
-      assert.equal(await sourceBranch.textContent(), 'main');
+      assert.equal(await sourceBranch.getByTestId('create-agent-branch-name').textContent(), 'main');
       await ui.capture('same-repo-source-branch');
       await page.getByRole('button', { name: 'cindy', exact: true }).click();
       await page.getByRole('button', { name: 'cindy /projects/cindy', exact: true }).click();
@@ -170,7 +171,7 @@ export default {
           name: await ui.t('newChat.branchChip.label'),
           exact: true,
         });
-        assert.equal(await branchButton.textContent(), 'main');
+        assert.equal(await branchButton.getByTestId('create-agent-branch-name').textContent(), 'main');
         await ui.capture('detached-pick-branch');
       } else await page.keyboard.press('Escape');
     }
@@ -207,7 +208,7 @@ export default {
       name: await ui.t('newChat.branchChip.label'),
       exact: true,
     });
-    assert.equal(await rememberedBranch.textContent(), 'release/v2');
+    assert.equal(await rememberedBranch.getByTestId('create-agent-branch-name').textContent(), 'release/v2');
     await ui.capture('remembered-source-branch');
   },
 };
@@ -395,7 +396,7 @@ async function checkAttention(page, ui) {
     const edit = reviewer.locator('..').getByRole('button', {
       name: await ui.t('orca.rolePill.editWorkerAria', { name: 'reviewer' }), exact: true,
     });
-    const metadata = reviewer.locator('.line-clamp-2');
+    const metadata = reviewer.locator('[data-worker-metadata]');
     const beforeMetadata = await metadata.boundingBox();
     const check = reviewer.locator('svg.lucide-check');
     const selected = await check.count() > 0;
@@ -548,6 +549,7 @@ async function checkWorkerInformation(page, ui) {
     await running.hover();
     const remote = page.getByRole('dialog', { name: 'model-routing-regression-review', exact: true });
     await remote.getByText('Mac mini', { exact: true }).waitFor();
+    await remote.getByText('model-routing', { exact: true }).waitFor();
     await remote.getByText(await t('status.running'), { exact: true }).waitFor();
     assert.equal(await remote.locator('.session-status-breathing').count(), 1);
     await assertDetailAlignment(remote);
@@ -597,6 +599,7 @@ async function checkWorkerInformation(page, ui) {
         const roleBox = role.getBoundingClientRect();
         const identifierBox = identifier.getBoundingClientRect();
         const metadataBox = metadata.getBoundingClientRect();
+        const [project, model] = Array.from(metadata.children);
         const avatarBox = el.firstElementChild.getBoundingClientRect();
         return {
           offsets: [identifierBox.x - roleBox.x, metadataBox.x - roleBox.x],
@@ -607,7 +610,7 @@ async function checkWorkerInformation(page, ui) {
           identifierOnOneLine: identifierBox.height < 20,
           suffixVisible: identifier.children[1]?.textContent === '-2'
             && identifier.children[1].getBoundingClientRect().right <= identifierBox.right,
-          metadataHeight: metadataBox.height,
+          metadataHeights: [project.clientHeight, model.clientHeight],
           overflow: el.scrollWidth > el.clientWidth,
         };
       });
@@ -616,15 +619,17 @@ async function checkWorkerInformation(page, ui) {
         && closeTo(information.avatarCenter, 0)
         && information.roleReadable && information.identifierOnOneLine
         && (narrow ? label !== '#researcher-2' || information.suffixVisible : information.identifierFits)
-        && information.metadataHeight < (narrow ? 36 : 20) && !information.overflow, JSON.stringify(information));
+        && information.metadataHeights.every(height => height > 0 && height < 20) && !information.overflow, JSON.stringify(information));
     }
     const running = menu.getByRole('button', { name: /^model-routing-regression-review/ });
     await running.getByText('Mac mini', { exact: true }).waitFor();
+    await running.getByText('model-routing', { exact: true }).waitFor();
     assert.equal(await running.getByText('#regression', { exact: true }).count(), 0);
     assert.equal(await running.locator('.session-status-breathing').count(), 1);
-    const runningLine = running.getByText('Mac mini', { exact: true }).locator('..');
-    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s/);
-    if (!narrow) assert.ok((await runningLine.boundingBox()).height < 20);
+    const runningLines = await running.locator('[data-worker-metadata] > *').allTextContents();
+    assert.deepEqual(runningLines.slice(0, 2), ['model-routing', 'Mac mini']);
+    assert.match(runningLines[2], /^gpt-6\.2-astra\s/);
+    await running.locator('.lucide-folder').waitFor();
     const unreadRow = menu.getByRole('button', { name: /^researcher #researcher-2 / });
     await assertUnreadCentered(unreadRow, unread);
     if (narrow) {
@@ -632,8 +637,7 @@ async function checkWorkerInformation(page, ui) {
 
       const longModel = menu.getByText('gpt-enterprise-multimodal-evaluation-preview-2026-11-28', { exact: false }).last();
       await longModel.waitFor();
-      const metadata = await longModel.locator('xpath=ancestor::*[contains(@class, "line-clamp-2")][1]').boundingBox();
-      assert.ok(metadata && metadata.height >= 20 && metadata.height < 36);
+      assert.ok(await longModel.evaluate(model => model.scrollWidth > model.clientWidth && model.clientHeight < 20));
       assert.ok(await menu.evaluate((element) =>
         element.scrollHeight > element.clientHeight && element.scrollWidth <= element.clientWidth));
     }
@@ -685,8 +689,9 @@ async function checkWorkerInformation(page, ui) {
     await longProject.scrollIntoViewIfNeeded();
     await ui.capture('dropdown-long-text');
     const longRow = longProject.locator('xpath=ancestor::button');
+    await longRow.focus();
     await longRow.hover();
-    const full = page.getByRole('tooltip');
+    const full = page.getByRole('tooltip', { name: /^cross-platform-accessibility-researcher-with-a-long-role-name/ });
     await full.getByText('cross-platform-accessibility-researcher-with-a-long-role-name', { exact: true }).waitFor();
     assert.match(await full.textContent(), /cindy-xd-platform-cross-device-integration-tooling/);
     assert.match(await full.textContent(), /gpt-enterprise-multimodal-evaluation-preview-2026-11-28/);
@@ -785,6 +790,7 @@ async function checkUnavailableWorker(page, ui) {
   assert.equal((await status.locator('..').textContent()).trim(), unavailable);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
   await details.getByText('Mac mini', { exact: true }).waitFor();
+  assert.equal(await details.getByText('model-routing', { exact: true }).count(), 0);
   assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);
   assert.equal(await details.getByText('gpt-6.2-astra', { exact: true }).count(), 0);
   assert.equal(await details.locator('.session-status-breathing').count(), 0);
@@ -796,11 +802,11 @@ async function checkUnavailableWorker(page, ui) {
     const message = panel.getByText(unavailable, { exact: true });
     await message.waitFor();
     const row = message.locator('xpath=ancestor::button');
-    assert.equal((await message.locator('..').textContent()).replaceAll('\u00a0', ' ').trim(), `Mac mini · ${unavailable}`);
+    assert.deepEqual(await row.locator('[data-worker-metadata] > *').allTextContents(), ['Mac mini', unavailable]);
     assert.equal(await panel.getByText(await ui.t('orca.rolePill.workerCountSummary', {
       count: 3, totalCount: 3, activeCount: 0,
     }), { exact: true }).count(), 1);
-    assert.ok((await message.locator('..').boundingBox()).height < 20);
+    assert.ok((await message.boundingBox()).height < 20);
     assert.equal(await row.getByText(/gpt-6\.2-astra/).count(), 0);
     assert.equal(await row.locator('.session-status-breathing').count(), 0);
   }

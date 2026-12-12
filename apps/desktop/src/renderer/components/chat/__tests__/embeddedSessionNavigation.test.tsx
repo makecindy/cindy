@@ -1,5 +1,6 @@
-import { GhostCardSessionLink } from '../GhostCardSessionLink';
 // @vitest-environment jsdom
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { GhostCardSessionLink } from '../GhostCardSessionLink';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
@@ -14,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   remoteSessions: [] as Array<{ id: string; title: string; deviceLinkDeviceId: string; orcaRole: 'lead' | 'worker' | null }>,
   pinSessionOrigin: vi.fn(),
+  canRebindCompanionSessionOrigin: vi.fn<(sessionId: string, deviceId: string) => boolean>(() => false),
+  remoteBots: [] as Array<{ id: string; deviceId: string; sessionId: string | null; online?: boolean }>,
   readOnDevice: vi.fn(async (id: string) => ({ id })),
   merge: vi.fn(),
   getSessionDeviceId: vi.fn<(sessionId: string) => string | undefined>(() => undefined),
@@ -64,11 +67,16 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     getSessionDeviceId: mocks.getSessionDeviceId,
     getVisibleMergedRemoteSessions: () => mocks.remoteSessions,
     pinSessionOrigin: mocks.pinSessionOrigin,
+    canRebindCompanionSessionOrigin: mocks.canRebindCompanionSessionOrigin,
     getDeviceSessions: (device: string) => mocks.remoteSessions.filter(row => row.deviceLinkDeviceId === device),
     captureSessionRead: () => Object.assign(() => true, { mergeActivity: (row: unknown) => row }),
     getDeviceName: () => 'Host',
     addSessionDetail: mocks.merge,
   },
+}));
+vi.mock('@/features/bots/useRemoteBots', async (original) => ({
+  ...await original<object>(),
+  readRemoteBots: () => mocks.remoteBots,
 }));
 vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof import('@/lib/makerTransport')>(), getSessionOnDevice: mocks.readOnDevice, orcaWorkflowsFor: () => ({ switchFocus: hostSwitchFocus }) }));
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession, list: mocks.listSessions,
@@ -995,4 +1003,130 @@ it.each(['deleted', 'not-found'] as const)('blocks navigating to a %s local task
   expect(mocks.navigate).not.toHaveBeenCalled();
   expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
   chipView.unmount();
+});
+
+it('routes a migrated companion session deep link to the target home while rejecting non-bot cross-device conflicts', async () => {
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.error.mockClear();
+  mocks.getSessionDeviceId.mockImplementation((id: string) => (id === 'bot-chat' || id === 'ordinary-chat' ? 'old-mac' : undefined));
+  mocks.canRebindCompanionSessionOrigin.mockImplementation((id: string) => id === 'bot-chat');
+  mocks.remoteBots = [{ id: 'tap', deviceId: 'new-mini', sessionId: 'bot-chat', online: true }];
+
+  const movedView = render(<SessionLinkChip href="cindy://session/bot-chat?device=new-mini" label="Moved companion" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Moved companion' }));
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/new-mini/tap/session/bot-chat?companionChat=1', undefined));
+  movedView.unmount();
+
+  mocks.navigate.mockClear();
+  mocks.error.mockClear();
+  const conflictView = render(<SessionLinkChip href="cindy://session/ordinary-chat?device=new-mini" label="Ordinary conflict" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ordinary conflict' }));
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledTimes(1));
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  conflictView.unmount();
+
+  mocks.remoteBots = [];
+  mocks.canRebindCompanionSessionOrigin.mockReturnValue(false);
+});
+
+it('opens cross-device card links directly and falls back bare remote card links to the source device', async () => {
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.readOnDevice.mockClear();
+  mocks.getSession.mockReset();
+  mocks.getSession.mockImplementation(async (sessionId: string) => ({
+    id: sessionId,
+    title: `Session ${sessionId}`,
+    status: 'active',
+  }));
+  mocks.pinSessionOrigin.mockClear();
+  mocks.remoteSessions = [];
+
+  const crossElement = document.createElement('button');
+  crossElement.dataset.ghostAction = 'pr:open-task';
+  crossElement.dataset.ghostSessionLink = 'cindy://session/remote-follow?device=studio-mac';
+  const crossView = render(<GhostCardSessionLink element={crossElement} />);
+  fireEvent.click(crossElement);
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/remote-follow', undefined));
+  expect(mocks.readOnDevice).toHaveBeenCalledWith('remote-follow', 'studio-mac');
+  expect(mocks.getSession).not.toHaveBeenCalled();
+  crossView.unmount();
+
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.readOnDevice.mockClear();
+  mocks.getSession.mockClear();
+  const bareRemoteElement = document.createElement('button');
+  bareRemoteElement.dataset.ghostAction = 'pr:open-task';
+  bareRemoteElement.dataset.ghostSessionLink = 'cindy://session/unmirrored-peer-task';
+  const bareRemoteView = render(<GhostCardSessionLink element={bareRemoteElement} defaultDeviceId="studio-mac" />);
+  fireEvent.click(bareRemoteElement);
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/unmirrored-peer-task', undefined));
+  expect(mocks.readOnDevice).toHaveBeenCalledWith('unmirrored-peer-task', 'studio-mac');
+  expect(mocks.getSession).not.toHaveBeenCalled();
+  bareRemoteView.unmount();
+
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.readOnDevice.mockClear();
+  mocks.getSession.mockClear();
+  const selfQualifiedElement = document.createElement('button');
+  selfQualifiedElement.dataset.ghostAction = 'pr:open-task';
+  selfQualifiedElement.dataset.ghostSessionLink = 'cindy://session/back-to-local?device=this-mac';
+  const selfQualifiedView = render(<GhostCardSessionLink element={selfQualifiedElement} defaultDeviceId="studio-mac" />);
+  fireEvent.click(selfQualifiedElement);
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/back-to-local', undefined));
+  expect(mocks.readOnDevice).not.toHaveBeenCalled();
+  expect(mocks.getSession).toHaveBeenCalledWith('back-to-local');
+  selfQualifiedView.unmount();
+
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.readOnDevice.mockClear();
+  mocks.getSession.mockClear();
+  const thirdDeviceElement = document.createElement('button');
+  thirdDeviceElement.dataset.ghostAction = 'pr:open-task';
+  thirdDeviceElement.dataset.ghostSessionLink = 'cindy://session/third-task?device=mini-mac';
+  const thirdDeviceView = render(<GhostCardSessionLink element={thirdDeviceElement} defaultDeviceId="studio-mac" />);
+  fireEvent.click(thirdDeviceElement);
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/third-task', undefined));
+  expect(mocks.readOnDevice).toHaveBeenCalledWith('third-task', 'mini-mac');
+  expect(mocks.getSession).not.toHaveBeenCalled();
+  thirdDeviceView.unmount();
+
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.readOnDevice.mockClear();
+  mocks.getSession.mockClear();
+  const sharedGuestElement = document.createElement('button');
+  sharedGuestElement.dataset.ghostAction = 'pr:open-task';
+  sharedGuestElement.dataset.ghostSessionLink = 'cindy://session/local-only';
+  const sharedGuestView = render(
+    <GhostCardSessionLink element={sharedGuestElement} defaultDeviceId={sharedTaskHostPeer('shared-1', 'studio-mac')} />,
+  );
+  fireEvent.click(sharedGuestElement);
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/local-only', undefined));
+  expect(mocks.readOnDevice).not.toHaveBeenCalled();
+  expect(mocks.getSession).toHaveBeenCalledWith('local-only');
+  sharedGuestView.unmount();
+
+  __resetStickySessionOriginForTest();
+  mocks.navigate.mockClear();
+  mocks.readOnDevice.mockClear();
+  mocks.getSession.mockClear();
+  const mutatedElement = document.createElement('button');
+  mutatedElement.dataset.ghostAction = 'pr:open-task';
+  mutatedElement.dataset.ghostSessionLink = 'cindy://session/first-target';
+  const mutatedView = render(
+    <GhostCardSessionLink element={mutatedElement} href="cindy://session/first-target" defaultDeviceId="studio-mac" />,
+  );
+  mutatedElement.dataset.ghostSessionLink = 'cindy://session/second-target?device=mini-mac';
+  mutatedView.rerender(
+    <GhostCardSessionLink element={mutatedElement} href="cindy://session/second-target?device=mini-mac" defaultDeviceId="studio-mac" />,
+  );
+  fireEvent.click(mutatedElement);
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/second-target', undefined));
+  expect(mocks.readOnDevice).toHaveBeenCalledWith('second-target', 'mini-mac');
+  mutatedView.unmount();
 });

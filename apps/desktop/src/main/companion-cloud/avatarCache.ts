@@ -14,6 +14,7 @@ export interface CompanionAvatarCacheDeps {
   fetchFromDevice: (deviceId: string, url: string) => Promise<{ buffer: Uint8Array; mimeType?: string }>;
   fetchPublic: (url: string) => Promise<{ buffer: Uint8Array; mimeType?: string }>;
   sniff: (bytes: Uint8Array) => string | null;
+  shouldBackoff?: (error: unknown) => boolean;
   now?: () => number;
 }
 
@@ -67,10 +68,12 @@ export function createCompanionAvatarCache(deps: CompanionAvatarCacheDeps) {
       const pending = inflight.get(slot);
       if (pending) return pending;
       const run = download(scope, request, key)
-        .catch(() => null)
         .then((url) => {
           if (url) failedUntil.delete(slot); else failedUntil.set(slot, now() + FAILURE_BACKOFF_MS);
           return url;
+        }, (error: unknown) => {
+          if (deps.shouldBackoff?.(error) !== false) failedUntil.set(slot, now() + FAILURE_BACKOFF_MS);
+          return null;
         })
         .finally(() => { inflight.delete(slot); });
       inflight.set(slot, run);

@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群聊",
-    "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效。成员仍可查看原本有权访问的历史消息。",
+    "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效，且群聊将自动从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。",
     "hide": "从我的列表移除",
     "hideNote": "从你所有设备的列表中移除此群聊。不改变成员关系，不删除历史消息、不停止进行中的工作，也不影响其他成员。",
     "leave": "退出群聊",
@@ -456,7 +456,9 @@
     "unavailable": "当前服务器或电脑暂不支持此操作。",
     "dissolved": "群聊已解散，仍可查看有权访问的历史消息。",
     "failed": "操作未完成，请重试。",
-    "lastOwner": "请先转让群主或解散群聊，再退出。"
+    "lastOwner": "请先转让群主或解散群聊，再退出。",
+    "leaveAndDissolve": "退出并解散群聊",
+    "leaveAndDissolveNote": "群里没有其他成员，退出后将直接解散此群聊并从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。"
   },
   "thread": {
     "openFailed": "无法打开话题，请重试。",
@@ -736,7 +738,14 @@
     "saveFailed": "没能保存，请再试一次。",
     "authorizeTitle": "授权本群使用 {{name}} 的工具与资料？",
     "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。",
-    "yourTeammate": "你的伙伴"
+    "yourTeammate": "你的伙伴",
+    "leaveAndDissolveHint": "群里没有其他成员，退出后将直接解散并从列表移出",
+    "transferLeaveTitle": "转让群主并退出",
+    "transferLeaveDescription": "选择一位新群主接管群聊，确认后将完成转让并退出；你的伙伴也会一并离开。",
+    "transferLeaveLabel": "将群主转交给",
+    "transferLeaveConfirm": "转让并退出",
+    "transferLeaveRowHint": "选择新群主并一步完成转让退出",
+    "hideQuiet": "仅从我的列表隐藏"
   },
   "invitation": {
     "join": "加入群聊",
@@ -803,10 +812,7 @@
     "title": "回复失败",
     "one": "{{name}} 回复失败",
     "oneAnonymous": "1 条回复失败",
-    "many_one": "{{count}} 条回复失败",
-    "many_other": "{{count}} 条回复失败",
-    "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
-    "dismissAll": "全部清除"
+    "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复"
   },
   "topicCard": {
     "replyTopic": "回复话题",

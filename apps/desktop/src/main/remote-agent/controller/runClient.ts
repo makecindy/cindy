@@ -32,6 +32,7 @@ import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadSta
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
 import { currentScheduledModelDispatch } from './scheduledModelDispatch';
+import { MAX_REMOTE_READ_PARTIAL_BYTES, type RemoteRunReadPosition } from './readRecovery';
 
 export { isRetryableLinkError, RemoteAgentPoller, type RemoteAgentInvoke } from './poller';
 
@@ -83,10 +84,13 @@ export interface RemoteAgentRunHandlers {
   onState(state: Record<string, unknown>): void;
   onRequest(request: RemoteAgentReverseRequest, signal: AbortSignal): Promise<RemoteAgentReply>;
   onWs(item: Extract<RemoteAgentStreamItem, { t: 'ws' }>): void;
+  onRemoteClosed?(item: Extract<RemoteAgentStreamItem, { t: 'closed' }>): void;
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   holdsRemote?(): boolean;
   walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
+  onReadInterrupted?(position: RemoteRunReadPosition): boolean;
+  onReadRestored?(): void;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
 }
@@ -164,6 +168,17 @@ export class RemoteAgentRunClient implements PolledRun {
     this.drained = new Promise<void>((resolve) => {
       this.markDrained = resolve;
     });
+  }
+
+  onReadInterrupted(cursor: number): boolean {
+    if (this.closed || !this.handlers.onReadInterrupted) return false;
+    const prefix = this.splitter.copyBufferedBytes(MAX_REMOTE_READ_PARTIAL_BYTES);
+    const partialLine = prefix === null ? null : prefix.length ? prefix.toString('base64') : undefined;
+    return this.handlers.onReadInterrupted({ cursor, ...(partialLine === undefined ? {} : { partialLine }) });
+  }
+
+  onReadRestored(): void {
+    this.handlers.onReadRestored?.();
   }
 
   async recoverAuthorization(options?: { force?: boolean }): Promise<void> {
@@ -255,7 +270,7 @@ export class RemoteAgentRunClient implements PolledRun {
   }
 
   async open(agentKind: RemoteAgentEngineKind, openPayload: unknown, requireActive?: () => void,
-    onOpenRequest?: () => void): Promise<Record<string, unknown>> {
+    onOpenRequest?: () => void, checkAuthorityBeforeWrite = false): Promise<Record<string, unknown>> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     requireActive?.();
     const sessionId =
@@ -273,9 +288,12 @@ export class RemoteAgentRunClient implements PolledRun {
     });
     let status: 'ok' | 'failed' = 'failed';
     let payloadStats: StartupPayloadStats | undefined;
+    const invoke = checkAuthorityBeforeWrite && requireActive
+      ? (args: unknown[]) => this.invoke(args, { preSend: requireActive })
+      : this.invoke;
     try {
       const payload = await timing.measure('payload-upload', () =>
-        this.payload(openPayload, this.newId(), requireActive, this.invoke, (size) => {
+        this.payload(openPayload, this.newId(), requireActive, invoke, (size) => {
           payloadStats = size;
         }),
       );
@@ -292,7 +310,7 @@ export class RemoteAgentRunClient implements PolledRun {
       try {
         await timing.measure('open-request', () => {
           onOpenRequest?.();
-          return this.invoke([{ op: 'open', runId: this.runId, agentKind, payload }]);
+          return invoke([{ op: 'open', runId: this.runId, agentKind, payload }]);
         });
       } catch (error) {
         this.started = null;
@@ -319,7 +337,7 @@ export class RemoteAgentRunClient implements PolledRun {
     return this.callWithId(this.newId(), method, args, undefined, undefined, assertScheduledModelCurrent);
   }
 
-  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void): Promise<unknown> {
+  async callWithId(callId: string, method: RemoteAgentMethod, args: unknown[], signal?: AbortSignal, onDispatch?: () => void, assertScheduledModelCurrent?: () => void, cancelBeforeWrite = false): Promise<unknown> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on the other computer.');
     if (method === 'abort' || method === 'requestGracefulStop') this.sendGeneration += 1;
     if (method === 'setModel') this.modelGeneration += 1;
@@ -349,7 +367,7 @@ export class RemoteAgentRunClient implements PolledRun {
         ? AbortSignal.any([schedule.signal, signal])
         : schedule?.signal ?? signal;
       const dispatch = (retry: boolean) => this.invoke([{ op: 'call', runId: this.runId, callId, method, payload }], {
-        ...(retry && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
+        ...((retry || cancelBeforeWrite) && retrySignal ? { cancelBeforeWrite: retrySignal } : {}),
         ...(assertScheduledModelCurrent && method === 'setModel' ? {
           assertScheduledModelCurrent: requireActive,
           ...(schedule ? { skipScheduledModelRetry: true as const } : {}),
@@ -535,6 +553,7 @@ export class RemoteAgentRunClient implements PolledRun {
         this.handlers.onWs(item);
         return;
       case 'closed':
+        this.handlers.onRemoteClosed?.(item);
         this.finish(item.reason, item.error, item.idleReclaimed === true);
         return;
     }

@@ -6,11 +6,12 @@ import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 
 export * from './botGroupQuote';
 export * from './botGroupTask';
+export * from './botGroupMessageEdit';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
 
-export const BOT_GROUP_MIN_MEMBERS = 2;
+export const BOT_GROUP_MIN_MEMBERS = 1;
 export const BOT_GROUP_MAX_MEMBERS = 6;
 export const BOT_GROUP_NAME_MAX_CHARS = 40;
 export const BOT_GROUP_TOPIC_TITLE_MAX_CHARS = 80;
@@ -165,20 +166,6 @@ export interface BotGroupExecutionFailureView {
   planCreatorId?: string;
 }
 
-export interface BotGroupFailureAlert {
-  key: string;
-  executionId: string;
-  epoch: number;
-  sourceMessageId: string;
-  threadRootId?: string | null;
-  botId: string;
-  botName: string;
-  code: BotGroupRuntimeFailureCode;
-  reason?: BotGroupRuntimeFailureReason;
-  planId: string | null;
-  updatedAt: number;
-}
-
 export function readBotGroupExecutionFailure(value: unknown, roomId: string): BotGroupExecutionFailureView | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
@@ -294,6 +281,8 @@ export interface BotGroupMessageView {
   process?: BotGroupProcessRef;
   maskAttribution?: { self: ChatMaskIdentity; companion: ChatMaskIdentity; sourceMessageId: string };
   deleted?: boolean;
+  revision?: number;
+  edited?: boolean;
   canDelete?: boolean;
   isSelf?: boolean;
   threadRootId?: string | null;
@@ -996,7 +985,6 @@ export interface BotGroupSummary {
   chatMode?: BotGroupChatMode;
   topicPostPermission?: BotGroupTopicPostPermission;
   teammateActivity?: { phase: string };
-  failureAlerts?: BotGroupFailureAlert[];
   conversationKind?: 'direct' | 'group';
   serverBacked?: boolean;
   serverUnread?: { count: number; mentioned: boolean };
@@ -1316,7 +1304,6 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   projectDirName: string | null;
   supportsGroupExecution?: boolean;
   supportsReadReceipts?: boolean;
-  supportsFailureNoticeRead?: boolean;
   supportsLocalReadSync?: boolean;
   supportsPersonalMask?: boolean;
   supportsAttachments?: boolean;
@@ -1419,6 +1406,10 @@ export function botGroupPlanRouteKeyPrefix(groupId: string): string {
   return `group:${groupId}:plan:`;
 }
 
+export function botGroupAllLanesRouteKeyPrefix(groupId: string): string {
+  return `group:${groupId}:`;
+}
+
 export function parseBotGroupIdFromRouteKey(routeKey: string | null | undefined): string | null {
   const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::|$)/.exec(routeKey) : null;
   return match ? match[1]! : null;
@@ -1479,7 +1470,7 @@ export type ChatGroupAction =
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'groupAvatar'; avatar: { type: 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
-  | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member' }
+  | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member'; transferToActorId?: string }
   | { type: 'transfer'; actorId: string }
   | { type: 'botAccess'; actorId: string; access: 'none' | 'chat' | 'tools'; expectedRevision: number }
   | { type: 'dissolve'; expectedRevision: number }
@@ -1517,6 +1508,23 @@ export interface ChatServerApi {
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
   reply(input: { groupId: string; rootId: string; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
+  editMessage?(input: {
+    groupId: string;
+    messageId: string;
+    text: string;
+    expectedRevision: number;
+    clientId: string;
+    rerunIfActive?: boolean;
+  }): Promise<
+    | { ok: true; revision: number; unchanged?: boolean; rerun?: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'failed' | 'skipped' }
+    | {
+        ok: false;
+        errorCode: string;
+        latestRevision?: number;
+        latestText?: string;
+        latestDeleted?: boolean;
+      }
+  >;
   shareToMain(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ messageId: string | null; alreadyShared: boolean }>>;
   react(input: { groupId: string; messageId: string; emoji: string; present: boolean }): Promise<ChatServerResult<Record<never, never>>>;
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;

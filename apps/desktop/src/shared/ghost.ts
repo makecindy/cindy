@@ -1,4 +1,5 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+import type { DecisionModelExecution } from './decisionModels.js';
 export {
   GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
   GHOST_SESSION_TASK_KINDS,
@@ -21,9 +22,11 @@ export {
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
-import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
+import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
+export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
 import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-protocol';
@@ -210,7 +213,7 @@ export function parseGhostNodeChildToHostMessage(raw: unknown): GhostNodeChildTo
   if (m.type === 'network-request') {
     if (Object.keys(m).sort().join(',') !== 'reqId,request,type' || !isChildId(m.reqId) ||
         !m.request || typeof m.request !== 'object' || Array.isArray(m.request)) return null;
-    try { if (JSON.stringify(m.request).length > GHOST_NODE_NETWORK_REQUEST_MAX_CHARS) return null; } catch { return null; }
+    if (!isGhostNodeNetworkRequestWithinLimit(m.request as Record<string, unknown>)) return null;
     return { type: m.type, reqId: m.reqId, request: m.request as Record<string, unknown> };
   }
   if (m.type === 'host-tool-request') {
@@ -320,6 +323,7 @@ export interface GhostMainViewDecl {
   title?: string;
   icon?: GhostMainViewIcon;
   preferredIcon?: string;
+  navIcon?: string;
   html: string;
   open?: GhostMainViewOpenMode;
   side?: GhostTabSide;
@@ -382,16 +386,21 @@ export interface GhostCindyNeeds {
   oneshotModel?: string;
 }
 
-export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
-export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
-export const GHOST_TASK_EVENT_TOPICS = ['message', 'task-state', 'tool-execution', 'native-recovery'] as const;
+export const GHOST_TASK_EVENT_TOPICS = ['message', 'task-state', 'tool-execution', 'native-recovery', GHOST_COMPOSER_STATE_TOPIC] as const;
 export type GhostTaskEventTopic = (typeof GHOST_TASK_EVENT_TOPICS)[number];
 export function declaredGhostTaskEventTopics(manifest: Pick<GhostManifest, 'subscribe'>): GhostTaskEventTopic[] {
   return GHOST_TASK_EVENT_TOPICS.filter(topic => manifest.subscribe?.topics?.includes(topic));
 }
 export function ghostTaskEventApproved(ghost: InstalledGhost, topic: GhostSubscribeTopic): boolean {
   return !GHOST_TASK_EVENT_TOPICS.includes(topic as GhostTaskEventTopic) ||
-    (ghost.enabled === true && ghost.approval?.state === 'approved' && ghost.manifest.subscribe?.topics?.includes(topic) === true);
+    (ghost.enabled === true && ghost.approval?.state === 'approved' &&
+      ghost.manifest.subscribe?.topics?.includes(topic) === true &&
+      (topic !== GHOST_COMPOSER_STATE_TOPIC || ghostDeclaresComposerState(ghost.manifest)));
+}
+
+function ghostDeclaresComposerState(manifest: GhostManifest): boolean {
+  const capabilities = getPluginHostUi(manifest)?.capabilities;
+  return capabilities?.includes('draft') === true && capabilities.includes('context');
 }
 
 export const GHOST_MESSAGE_HOOKS = ['will-user-message', 'will-assistant-message'] as const;
@@ -598,6 +607,9 @@ export const GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS: readonly string[] = [
   'code_challenge_method',
 ];
 
+export const GHOST_OAUTH_SCOPE_PARAMS = ['scope', 'user_scope'] as const;
+export type GhostOauthScopeParam = (typeof GHOST_OAUTH_SCOPE_PARAMS)[number];
+
 export interface GhostSecretOauthDecl {
   authorizeUrl: string;
   tokenUrl: string;
@@ -607,6 +619,7 @@ export interface GhostSecretOauthDecl {
   clientSecret?: string;
   scopes?: string[];
   scopeDelimiter?: ',';
+  scopeParam?: GhostOauthScopeParam;
   pkce?: boolean;
   extraAuthorizeParams?: Record<string, string>;
   identity?: { url: string; labelPath: string; displayTemplate?: string; avatarPath?: string };
@@ -1034,7 +1047,7 @@ export interface GhostManifestLocaleResource {
 export const GHOST_LOCALE_MAX_BYTES = 64 * 1024;
 
 export type GhostInstallApproval =
-  { state: 'approved'; revision: string } | { state: 'legacy-unapproved' } | { state: 'invalid' };
+  { state: 'approved'; revision: string } | { state: 'legacy-unapproved' } | { state: 'invalid'; fingerprint?: string };
 
 export function ghostInstallApprovalToken(approval: GhostInstallApproval | undefined): string {
   if (approval?.state === 'approved') return `approved:${approval.revision}`;
@@ -1054,6 +1067,7 @@ export interface ConfirmedGhostUninstall {
   owner: import('./dataOwnerPush').DataOwnerPushStamp;
   physicalId: string;
   approval: string;
+  fingerprint?: string;
   version: string;
 }
 
@@ -1062,6 +1076,11 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 }
 
 export interface InstalledGhost {
+  navIconDataUrl?: string;
+  navIconStaticDataUrl?: string;
+  navIconPlaybackDurationMs?: number;
+  byokManagedBy?: string[];
+  byokBindingRequired?: true;
   defaultSidebarPlacement?: 'top';
   organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
@@ -1082,6 +1101,7 @@ export interface InstalledGhost {
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1309,6 +1329,20 @@ export function ghostDeclaresModelPreferences(manifest: Pick<GhostManifest, 'age
 
 export function declaredGhostHarnesses(manifest: Pick<GhostManifest, 'harnesses' | 'node'>): GhostHarnessDecl[] {
   return activeGhostHarnesses(manifest);
+}
+
+export function isByokAcpBridgeManifest(manifest: Pick<GhostManifest, 'schemaVersion' | 'models' | 'harnesses' | 'node'>): boolean {
+  return manifest.schemaVersion === 3 && manifest.models === undefined && !!manifest.node
+    && !!manifest.harnesses?.length && manifest.harnesses.every(harness => {
+      const protocols = harness.hostModelRouting?.protocols;
+      return harness.protocol === 'acp' && harness.byokModelRelay?.protocol === 'anthropic-messages'
+        && harness.standaloneProvider !== true && harness.accounts == null
+        && !(Array.isArray(harness.models) && harness.models.length > 0)
+        && !(Array.isArray(harness.disabledModels) && harness.disabledModels.length > 0)
+        && !harness.hostModelRouting?.providers?.some(provider => provider !== 'byok')
+        && (harness.hostModelRouting === undefined
+          || (!!protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages')));
+    });
 }
 
 export function approvedGhostHarnesses(
@@ -1759,11 +1793,15 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
   if (manifest.subscribe) {
       const topics = manifest.subscribe?.topics;
       if (topics?.length) {
-        for (const topic of declaredGhostTaskEventTopics(manifest)) items.push({
-          key: `subscribe:topics:${topic}`, kind: 'subscribe',
-          labelKey: topic === 'message' ? 'subscribeMessage' : topic === 'tool-execution' ? 'subscribeToolExecution' : topic === 'native-recovery' ? 'subscribeNativeRecovery' : 'subscribeTaskState',
-          detailKey: topic === 'message' ? 'subscribeMessageDetail' : topic === 'tool-execution' ? 'subscribeToolExecutionDetail' : topic === 'native-recovery' ? 'subscribeNativeRecoveryDetail' : 'subscribeTaskStateDetail',
-        });
+        const labels = {
+          message: 'subscribeMessage', 'task-state': 'subscribeTaskState', 'tool-execution': 'subscribeToolExecution',
+          'native-recovery': 'subscribeNativeRecovery', [GHOST_COMPOSER_STATE_TOPIC]: 'subscribeComposerState',
+        } as const;
+        for (const topic of declaredGhostTaskEventTopics(manifest)) {
+          if (topic === GHOST_COMPOSER_STATE_TOPIC && !ghostDeclaresComposerState(manifest)) continue;
+          const labelKey = labels[topic];
+          items.push({ key: `subscribe:topics:${topic}`, kind: 'subscribe', labelKey, detailKey: `${labelKey}Detail` });
+        }
         if (topics.includes('turn') || topics.includes('session')) {
           items.push({ key: 'subscribe:topics', kind: 'subscribe', labelKey: 'subscribeTopics' });
         }
@@ -3766,7 +3804,8 @@ function validateGhostManifestInput(
       }
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'navIcon', 'open', 'side', 'multiple']),
+      ...(isGhostNavIconPath(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),
@@ -4779,8 +4818,12 @@ function validateGhostManifestInput(
         reason: `network.hosts 必须是 1–${GHOST_NETWORK_MAX_HOSTS} 条的数组(仅声明了 network.connections 时才允许为空)`,
       };
     }
+    const bridge = !preserveHistoricalTasks && isByokAcpBridgeManifest({ schemaVersion: prepared.schemaVersion, node, harnesses, models });
     const hosts: string[] = [];
     for (const h of Array.isArray(n.hosts) ? n.hosts : []) {
+      if (bridge && typeof h === 'string' && /[\u0080-\uffff]/.test(h)) {
+        return { ok: false, reason: 'BYOK bridge network.hosts must use ASCII DNS names or ASCII Punycode' };
+      }
       if (typeof h !== 'string' || !isValidGhostNetworkHostPattern(h.trim().toLowerCase())) {
         return {
           ok: false,
@@ -5199,6 +5242,18 @@ function validateGhostManifestInput(
               reason: 'network.secrets[].oauth.scopeDelimiter 目前只支持 ","(缺省 = 空格拼接)',
             };
           }
+          if (
+            oa.scopeParam !== undefined &&
+            !GHOST_OAUTH_SCOPE_PARAMS.includes(oa.scopeParam as GhostOauthScopeParam)
+          ) {
+            return {
+              ok: false,
+              reason:
+                'network.secrets[].oauth.scopeParam 目前只支持 "scope" | "user_scope"(缺省 = "scope")',
+            };
+          }
+          const resolvedScopeParam: GhostOauthScopeParam =
+            (oa.scopeParam as GhostOauthScopeParam | undefined) ?? 'scope';
           let oaExtra: Record<string, string> | undefined;
           if (oa.extraAuthorizeParams !== undefined) {
             if (!isPlainObject(oa.extraAuthorizeParams)) {
@@ -5222,7 +5277,7 @@ function validateGhostManifestInput(
                   reason: `network.secrets[].oauth.extraAuthorizeParams 键 ${JSON.stringify(pk)} 必须是小写字母开头的 1–32 位小写/数字/下划线`,
                 };
               }
-              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk)) {
+              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk) || pk === resolvedScopeParam) {
                 return {
                   ok: false,
                   reason: `network.secrets[].oauth.extraAuthorizeParams 不允许声明协议保留参数 ${JSON.stringify(pk)}`,
@@ -5387,6 +5442,9 @@ function validateGhostManifestInput(
             ...(oaScopes !== undefined ? { scopes: oaScopes } : {}),
             ...(oa.scopeDelimiter !== undefined
               ? { scopeDelimiter: oa.scopeDelimiter as ',' }
+              : {}),
+            ...(oa.scopeParam !== undefined
+              ? { scopeParam: oa.scopeParam as GhostOauthScopeParam }
               : {}),
             ...(oa.pkce !== undefined ? { pkce: oa.pkce as boolean } : {}),
             ...(oaExtra !== undefined ? { extraAuthorizeParams: oaExtra } : {}),
@@ -6236,14 +6294,24 @@ export type GhostPipeAgentErrandResult =
 
 export const GHOST_NODE_REQUEST_MAX_TOTAL_MS = 15 * 60_000;
 
+export interface GhostDownloadConfirmText { body: string; confirmText?: string }
+export interface GhostDownloadConfirmDetails {
+  hostname: string;
+  filename: string | null;
+  bytes: number | null;
+  note?: string;
+}
+
 export type GhostPipeDownloadRequest =
   | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number }
+  | ({ type: 'download-request'; kind: 'confirm'; id: string; url: string; sha256: string; bytes: number } & GhostDownloadConfirmText)
+  | { type: 'download-request'; kind: 'confirmed-start'; id: string; url: string; sha256: string; bytes: number; grant: string }
   | { type: 'download-request'; kind: 'cancel'; id: string };
 
 export type GhostPipeDownloadResult =
   | { ok: true; token: string; bytes: number; sha256: string; fromCache: boolean }
   | { ok: true }
-  | { ok: false; message: string };
+  | { ok: false; message: string; cancelled?: true };
 
 export interface GhostPipeDownloadProgress {
   type: 'event';
@@ -6522,9 +6590,10 @@ export type GhostAgentModelsResult =
         visible?: boolean;
         id: string;
         name: string;
-        agent: 'codex' | 'claude-code' | 'pi';
+        agent: 'codex' | 'claude-code' | 'pi' | 'acp';
         providerId: string;
         providerName: string;
+        harnessName?: string;
         efforts: string[];
         defaultEffort: string | null;
         description?: string;
@@ -6762,6 +6831,7 @@ export type GhostPipeConfirmResult =
         | 'RATE_LIMITED'
         | 'BUSY'
         | 'UNAVAILABLE'
+        | 'LIFECYCLE_INVALIDATED'
         | 'INTERNAL';
       message: string;
     };
@@ -6974,8 +7044,13 @@ interface GhostCindyEmbedResultMeta {
 
 export type GhostPipeModelResult =
   | GhostDirectMediaResponse
-  | { ok: true; models: Array<{ model: string; providerId: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean }> }
-  | { ok: true; model: string; providerId?: string; source?: 'own'; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
+  | { ok: true; models: Array<Partial<DecisionModelExecution> & {
+      model: string; providerId: string; name: string;
+      source?: 'cindy' | 'own' | 'remote'; subscription?: boolean;
+      agentDeviceId?: string; deviceName?: string; shared?: boolean;
+    }> }
+  | { ok: true; model: string; providerId?: string; agentDeviceId?: string; source?: 'own' | 'remote';
+      answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
       usage: unknown; estimatedCost: { amount: number; currency: 'USD' | 'CNY' } | null }
 
   | {
@@ -7070,6 +7145,7 @@ export type GhostActivityEventName =
   | 'did-user-input-end';
 
 export type GhostDidEventName =
+  | typeof GHOST_COMPOSER_STATE_EVENT
   | 'did-tool-execution'
   | 'did-native-recovery'
   | 'did-message-created'
@@ -7116,7 +7192,8 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData | GhostToolExecutionData | GhostNativeRecoveryData;
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
+  GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
   engine: 'claude-code' | 'codex' | 'pi';
@@ -7180,6 +7257,11 @@ export interface GhostRuntimePointData {
   retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
+export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
+  phase: 'payload';
+  route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
+}
+
 export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
 
 export interface GhostMemorySearchPointData {
@@ -7191,7 +7273,7 @@ export interface GhostMemorySearchPointData {
 export interface GhostComposeContextPointData { sessionId: string; text: string }
 
 export type GhostToolPointData = import('@cindy/maker-core/tool-lifecycle').ToolLifecycleEvent & { sessionId: string };
-export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
+export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostModelPayloadPointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
 
 export interface GhostPickerModel {
   pluginId: string;
@@ -7326,8 +7408,54 @@ export interface GhostPipeEventVerdict {
 export const GHOST_FETCH_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type GhostFetchMethod = (typeof GHOST_FETCH_METHODS)[number];
 
-export const GHOST_FETCH_BODY_MAX_BYTES = 256 * 1024;
+export const GHOST_FETCH_BODY_MAX_BYTES = 5 * 1024 * 1024;
 export const GHOST_NODE_NETWORK_REQUEST_MAX_CHARS = 2 * 1024 * 1024;
+export const GHOST_FETCH_RAW_FILE_MAX_BYTES = 16 * 1024 * 1024;
+
+function utf8ByteLengthExceeds(value: string, maxBytes: number): boolean {
+  if (value.length > maxBytes) return true;
+  if (value.length * 3 <= maxBytes) return false;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) return true;
+  }
+  return false;
+}
+
+export function isGhostNodeNetworkRequestWithinLimit(request: Record<string, unknown>): boolean {
+  const body = request.body;
+  if (typeof body === 'string') {
+    if (utf8ByteLengthExceeds(body, GHOST_FETCH_BODY_MAX_BYTES)) return false;
+    const { body: _ignored, ...envelope } = request;
+    void _ignored;
+    try {
+      return JSON.stringify(envelope).length <= GHOST_NODE_NETWORK_REQUEST_MAX_CHARS;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return JSON.stringify(request).length <= GHOST_NODE_NETWORK_REQUEST_MAX_CHARS;
+  } catch {
+    return false;
+  }
+}
 export const GHOST_FETCH_RESPONSE_MAX_BYTES = 50 * 1024 * 1024;
 export const GHOST_FETCH_TIMEOUT_DEFAULT_MS = 30_000;
 export const GHOST_FETCH_TIMEOUT_MIN_MS = 1_000;
@@ -7729,6 +7857,8 @@ export interface GhostPipeFetchRequest {
   method?: GhostFetchMethod;
   headers?: Record<string, string>;
   body?: string;
+  rawFile?: { ref: string; offset?: number; length?: number };
+  auth?: 'auto' | 'none';
   upload?: { hashes?: string[]; library?: string[]; handoff?: string[]; field?: string; fields?: Record<string, string> };
   uploadDir?: {
     token: string;

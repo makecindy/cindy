@@ -522,6 +522,8 @@ test('Host preflight holds borrower tasks while a managed directory is being rem
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'live' ? f.live : borrowerDir],
     listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   for (const [phase, ownerReady, borrowerReady] of [
@@ -564,6 +566,8 @@ test('Host preflight allows sends after branch-only restore with a discarded rec
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async () => [worktreeDir],
     listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   assert.deepEqual(await f.invoke(id), { state: 'restorable', worktreePath: worktreeDir, hasSnapshot: false });
@@ -589,6 +593,8 @@ test('Host preflight holds a session with a historical removed record after anot
   const { checkWorkDirExists } = createHostWorkingDirectory({
     readBoundWorkingDir: async id => [id === 'borrower' ? borrowerDir : f.live],
     listActiveSessions: () => [],
+    restoreManagedWorktree: async () => 'retry',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   assert.equal(await checkWorkDirExists('live', f.live, 'codex'), true);

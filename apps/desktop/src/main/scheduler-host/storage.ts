@@ -1,3 +1,6 @@
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
@@ -20,6 +23,7 @@ import {
   PERSISTENT_PRECHECK_STDERR_TOKENS,
   TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS,
   TRANSIENT_PRECHECK_ESCALATION_MS,
+  TRANSIENT_PRECHECK_SPAWN_ERROR_CODES,
   TRANSIENT_PRECHECK_STDERR_TOKENS,
 } from '@cindy/maker-scheduler/precheck-transient';
 
@@ -27,6 +31,7 @@ import * as schema from '../localDb/schema';
 import {
   messages,
   schedules,
+  recentWorkdirs,
   scheduleRuns,
   scheduleSessionLatestRuns,
   sessions,
@@ -56,6 +61,7 @@ import {
   failureKindSql,
   failureRecoveredSql,
   latestUnresolvedFailureId,
+  mergedPrFollowEndedRunSql,
   publicSchedule,
   recentUnreadRunIds,
   unreadTerminalRunWhere,
@@ -76,6 +82,9 @@ function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissi
 function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
   const row = sql.raw(alias);
   const stderrExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.stderr'), ''))`;
+  const spawnErrorExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.spawnError'), ''))`;
+  const trimmedSpawnErrorExpr = sql`trim(${spawnErrorExpr}, ' ' || char(9) || char(10) || char(13))`;
+  const tailSpawnErrorExpr = sql`rtrim(${trimmedSpawnErrorExpr}, ' .)]')`;
   const decisiveKinds = sql.join(
     DECISIVE_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
     sql`, `,
@@ -84,6 +93,27 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
     TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
     sql`, `,
   );
+  const transientSpawnMatch = sql.join(
+    TRANSIENT_PRECHECK_SPAWN_ERROR_CODES.map((code) => {
+      const codeLen = code.length;
+      return sql`(
+        ${tailSpawnErrorExpr} = ${code}
+        OR substr(${trimmedSpawnErrorExpr}, 1, ${codeLen + 1}) = ${`${code}:`}
+        OR substr(${trimmedSpawnErrorExpr}, 1, ${codeLen + 8}) = ${`error: ${code}:`}
+        OR (
+          length(${tailSpawnErrorExpr}) > ${codeLen}
+          AND substr(${tailSpawnErrorExpr}, -${codeLen + 1}) IN (${` ${code}`}, ${`(${code}`}, ${`[${code}`}, ${`=${code}`}, ${`:${code}`})
+        )
+      )`;
+    }),
+    sql` OR `,
+  );
+  const workdirUnavailableSpawnMatch = sql`(
+    instr(${spawnErrorExpr}, 'working directory does not exist') > 0
+    OR instr(${spawnErrorExpr}, 'working directory is not a directory') > 0
+    OR instr(${spawnErrorExpr}, 'working directory is not accessible') > 0
+    OR ${spawnErrorExpr} LIKE '%cannot access %working directory%'
+  )`;
   const transientStderrMatch = sql.join(
     TRANSIENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
     sql` OR `,
@@ -102,7 +132,10 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
       WHEN json_type(${row}.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
         AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${decisiveKinds})
       THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${transientKinds})
-      ELSE (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
+      ELSE (
+        (NOT (${workdirUnavailableSpawnMatch}) AND (${transientSpawnMatch}))
+        OR (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
+      )
     END
     ELSE 0 END
   )`;
@@ -565,9 +598,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
     const row = scheduleCreateToRow(s);
     this.admitWrite();
-    await db.insert(schedules).values(row);
+    const check = currentTemplateWrite();
+    if (check) {
+      check();
+      const client = getCurrentDbClientSnapshot()?.client;
+      if (!client?.withMemberDatabase) throw new Error('Schedule database unavailable');
+      client.withMemberDatabase(handle => {
+        const writer = drizzle(handle);
+        handle.transaction(() => {
+          check();
+          if (s.workingDir) {
+            if (!writer.select({ path: recentWorkdirs.path }).from(recentWorkdirs).where(eq(recentWorkdirs.path, s.workingDir)).get())
+              throw new Error('Schedule project registration changed');
+          }
+          if (s.targetSessionId && !writer.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, s.targetSessionId)).get())
+            throw new Error('Schedule target session changed');
+          const insert = writer.insert(schedules).values(row);
+          check();
+          insert.run();
+        }).immediate();
+      });
+    } else await db.insert(schedules).values(row);
+    assertTemplateDelivery();
     await commitReplyOrigin?.();
+    assertTemplateDelivery();
     const inserted = await this.get(s.id);
+    assertTemplateDelivery();
     if (!inserted) {
       throw new Error(`DrizzleScheduleStorage: insert verify failed for id=${s.id}`);
     }
@@ -578,7 +634,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
-      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt',
+      'preRunHook', 'preRunPlugin', 'workingDir', 'targetSessionId',
+      'prTrigger', 'webhookTrigger', 'executionMode', 'scriptConfig'].some(key => Object.hasOwn(patch, key));
     const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
@@ -711,7 +769,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return row ? scheduleRunToCamel(row) : null;
   }
 
-  async claimInterruptedRun(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null> {
+  async settleInterruptedRemoteRun(runId: string, sessionId: string, finishedAt: number, error?: string): Promise<void> {
+    this.admitWrite();
+    const [settled] = await this.getDb().update(scheduleRuns).set({
+      status: error ? 'failed' : 'success', finishedAt, errorMsg: error ?? null,
+    }).where(and(
+      eq(scheduleRuns.id, runId), eq(scheduleRuns.sessionId, sessionId),
+      eq(scheduleRuns.status, 'interrupted'), eq(scheduleRuns.errorMsg, 'app restarted'),
+    )).returning({ id: scheduleRuns.id });
+    if (settled) this.bumpSidebarIndexCache();
+  }
+
+  async claimInterruptedRun(sessionId: string, heartbeatAt: number, expectedRunId?: string): Promise<ScheduleRun | null> {
     this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
@@ -720,6 +789,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       JOIN schedules s ON s.id = r.schedule_id
       JOIN sessions t ON t.id = r.session_id
       WHERE r.session_id = ${sessionId}
+        ${expectedRunId === undefined ? sql`` : sql`AND r.id = ${expectedRunId}`}
         AND r.status = 'interrupted' AND r.error_msg = 'app restarted'
         AND s.status = 'active' AND s.source != 'bot'
         AND COALESCE(s.execution_mode, 'agent') = 'agent'
@@ -796,6 +866,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       firstUnrecoveredFiredAt: typeof row?.firstUnrecoveredFiredAt === 'number' ? row.firstUnrecoveredFiredAt : null,
       lastEscalatedFiredAt: typeof row?.lastEscalatedFiredAt === 'number' ? row.lastEscalatedFiredAt : null,
     };
+  }
+
+  async ownsPersistedPersistentBackoff(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean> {
+    const [row] = await this.getDb()
+      .select({
+        persistentBackoffUntil: sql<number | null>`json_extract(${scheduleRuns.preRunHookResult}, '$.persistentBackoffUntil')`,
+      })
+      .from(scheduleRuns)
+      .where(sql`
+        ${scheduleRuns.scheduleId} = ${scheduleId}
+        ${excludeRunId ? sql`AND ${scheduleRuns.id} != ${excludeRunId}` : sql``}
+        AND ${scheduleRuns.preRunHookResult} IS NOT NULL
+        AND json_valid(${scheduleRuns.preRunHookResult})
+        AND COALESCE(json_extract(${scheduleRuns.preRunHookResult}, '$.automationHost.hostOnly'), 0) != 1
+        AND (
+          json_extract(${scheduleRuns.preRunHookResult}, '$.persistentBackoffUntil') IS NOT NULL
+          OR json_extract(${scheduleRuns.preRunHookResult}, '$.decision') IN ('run', 'skip')
+        )
+      `)
+      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id))
+      .limit(1);
+    return row?.persistentBackoffUntil === expectedNextFireAt;
   }
 
   async lastSuccessfulMrObservation(scheduleId: string) {
@@ -1641,8 +1737,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
           const batch = sql`
             WITH batch AS MATERIALIZED (
-              SELECT r.id, r.fired_at, CASE WHEN json_valid(r.pre_run_hook_result)
-                THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END AS healthy
+              SELECT r.id, r.fired_at, CASE WHEN (
+                (CASE WHEN json_valid(r.pre_run_hook_result)
+                  THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
+                OR ${mergedPrFollowEndedRunSql('r')}
+              ) THEN 1 ELSE 0 END AS healthy
               FROM json_each(${batchIds}) AS ids
               CROSS JOIN schedule_runs AS r ON r.id = ids.value
               WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'

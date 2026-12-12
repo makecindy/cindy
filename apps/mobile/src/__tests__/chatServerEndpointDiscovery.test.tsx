@@ -116,7 +116,7 @@ it('keeps another topic execution in the real group hook for group-wide settings
   expect(group.state.group.round.speakers).toMatchObject([{ botId, executionId, threadRootId: rootId }]);
 });
 
-it.each([1, 2])('restores acknowledgements for %i of two group failures after immediately leaving the chat', async seen => {
+it('keeps group roster activity idle when executions fail', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
   await (await import('@/config/clientEndpointStartup')).runStartupEndpointResolve();
   const request = h.auth.apiFetch.getMockImplementation()!;
@@ -129,25 +129,7 @@ it.each([1, 2])('restores acknowledgements for %i of two group failures after im
   hooks = await import('@/chat/useChatServer');
   await render();
   const phase = () => roster.items[0]?.item.display.teammateActivity?.phase;
-  expect(phase()).toBe('error');
-  await act(async () => {
-    for (const id of ids.slice(0, seen)) group.markFailureRead(`execution-failure:${id}:1`, Date.parse(at));
-    root!.unmount();
-  });
-  const expected = seen === ids.length ? 'idle' : 'error';
-  root = undefined;
-  h.auth.user = { id: 'another-phone-owner' };
-  h.auth.accountGeneration++;
-  await render();
-  expect(phase()).toBe('error');
-  act(() => root!.unmount());
-  root = undefined;
-  h.auth.user = { id: 'phone-owner' };
-  h.auth.accountGeneration++;
-  h.auth.apiFetch.mockRejectedValue(new Error('Offline'));
-  await render();
-  expect(roster.error).toBeTruthy();
-  expect(phase()).toBe(expected);
+  expect(phase()).toBe('idle');
 });
 
 it('updates cached external badges in both directions after snapshot failure', async () => {

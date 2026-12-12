@@ -101,7 +101,7 @@ import type {
   ChatMessage,
   ContinuationInFlightProjectionCapability,
 } from '@/hooks/useCCAgentChat';
-import { findLastUserInputClientId, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
+import { findLastUserInputClientId, foldAutoResumedErrors, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
 import { InputHandoffRecordRow, readInputHandoffRecordData } from '@/features/input-handoff/InputHandoffRecordRow';
 export { findLastUserInputClientId, isAutoResumeRowInFlight } from '@/lib/autoResumePresentation';
 import { Spinner } from '@/components/ui/spinner';
@@ -471,6 +471,7 @@ interface MessageStreamProps {
   focusMessageClientId?: string | null;
   focusMessageRequestId?: number;
   onJumpToMessage?: (clientId: string) => void;
+  reopenAskClientId?: string | null;
   pendingQueueClientIds?: readonly string[];
   pendingAskUserRequestIds?: ReadonlySet<string>;
   forkOrigin?: {
@@ -1434,6 +1435,7 @@ export function buildRenderItems(
       !(opts?.cindyMakeCompletionInComposer && isCindyMakeCompletionMessage(message)) &&
       !isCindyMakePreparationMessage(message, opts?.cindyMakeSessionId),
   );
+  allMessages = foldAutoResumedErrors(allMessages);
   if (opts?.botSessionId) {
     allMessages = placeBotTaskCardsAfterIntroduction(allMessages, (message) => {
       if (message.role === 'user') {
@@ -2315,6 +2317,7 @@ export function buildMessageStreamRenderProjection({
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: isEphemeralHistoryRow,
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
@@ -2880,6 +2883,7 @@ export function MessageStream({
   focusMessageClientId,
   focusMessageRequestId,
   onJumpToMessage,
+  reopenAskClientId,
   pendingQueueClientIds,
   pendingAskUserRequestIds,
   forkOrigin,
@@ -6190,7 +6194,7 @@ export function MessageStream({
         <>
           <div className="relative h-full w-full">
             {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
+              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
             ) : null}
             <div
               ref={scrollRef}
@@ -6502,6 +6506,7 @@ export function MessageStream({
                               })
                             : null
                         }
+                        reopenAskFollowUp={msg.role === 'ask_user' && msg.clientId === reopenAskClientId}
                         onJumpToMessage={onJumpToMessage}
                       />
                     );
@@ -6667,6 +6672,7 @@ const MessageItem = memo(function MessageItem({
   onDiagnoseError,
   askUserFollowUpEntry,
   askUserSourceTarget,
+  reopenAskFollowUp = false,
   onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
@@ -6699,6 +6705,7 @@ const MessageItem = memo(function MessageItem({
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
+  reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
@@ -6713,6 +6720,7 @@ const MessageItem = memo(function MessageItem({
         sessionId={sessionId}
         workingDir={workingDir}
         voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
+        onDiagnoseError={onDiagnoseError}
         autoResumeInFlight={isAutoResumeRowInFlight({
           isContinuationTurnOwner: isContinuationTurnOwner === true,
           sessionRunning: sessionRunning === true,
@@ -6788,6 +6796,7 @@ const MessageItem = memo(function MessageItem({
             sessionId={sessionId}
             workingDir={workingDir}
             voiceCallAssistantLabel={simplifiedBotConversation ? undefined : 'Cindy'}
+            onDiagnoseError={onDiagnoseError}
           />
         );
         return simplifiedBotConversation && (message.systemCardType === 'bot-session-task'
@@ -6865,6 +6874,7 @@ const MessageItem = memo(function MessageItem({
           readOnly={readOnly}
           followUpEntry={askUserFollowUpEntry}
           sourceContextTarget={askUserSourceTarget}
+          autoOpenFollowUp={reopenAskFollowUp}
           onJumpToMessage={onJumpToMessage}
         />
       );

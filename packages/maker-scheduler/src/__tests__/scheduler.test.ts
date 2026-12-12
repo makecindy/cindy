@@ -18,7 +18,10 @@ import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
+  classifyPersistentPrecheckHookFailure,
+  computePersistentPrecheckBackoffMs,
   isTransientPrecheckHookFailure,
+  isTransientPrecheckSpawnError,
   TRANSIENT_PRECHECK_ESCALATION_MS,
   type TransientPrecheckOutageState,
 } from '../precheck-transient.js';
@@ -48,8 +51,11 @@ class InMemoryStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
     if (!ex) return null;
-    if (expected && (['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
-      'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const).some((key) => ex[key] !== expected[key])) return null;
+    if (expected && (['scheduleRevision', 'lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
+      'cronExpr', 'timezone', 'intervalMs', 'expireAt', 'workingDir', 'targetSessionId', 'executionMode'] as const)
+      .some((key) => ex[key] !== expected[key])) return null;
+    if (expected && (['preRunHook', 'preRunPlugin', 'prTrigger', 'webhookTrigger', 'scriptConfig'] as const)
+      .some((key) => JSON.stringify(ex[key] ?? null) !== JSON.stringify(expected[key] ?? null))) return null;
     const merged: Schedule = { ...ex, ...patch };
     if (patch.lastFinishedAt !== undefined) {
       merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
@@ -443,6 +449,43 @@ it('keeps the original fire context while claiming an interrupted run', async ()
   await h.scheduler.stop();
 });
 
+it('keeps a pending interrupted-run claim active when excluding a different run on the same target', async () => {
+  const storage = new InMemoryStorage();
+  const sessionId = 'shared-task';
+  let releaseRun!: (result: FireResult) => void;
+  let markRunEntered!: (runId: string) => void;
+  const runEntered = new Promise<string>(resolve => { markRunEntered = resolve; });
+  const runGate = new Promise<FireResult>(resolve => { releaseRun = resolve; });
+  let releaseClaim!: () => void;
+  const claimGate = new Promise<void>(resolve => { releaseClaim = resolve; });
+  storage.claimInterruptedRun = async () => {
+    await claimGate;
+    return null;
+  };
+  const h = makeHarness({ storage, runnerImpl: async (_schedule, ctx) => {
+    markRunEntered(ctx.runId);
+    return runGate;
+  } });
+  const schedule = await h.scheduler.create({ ...baseInput, targetSessionId: sessionId });
+  await h.scheduler.start();
+  const running = h.scheduler.runNow(schedule.id);
+  const excludedRunId = await runEntered;
+  let resume: ReturnType<Scheduler['resumeInterruptedRun']> | undefined;
+  try {
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(false);
+    resume = h.scheduler.resumeInterruptedRun(sessionId);
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(true);
+    releaseClaim();
+    expect(await resume).toBeNull();
+    expect(h.scheduler.hasInflightRunForSession(sessionId, excludedRunId)).toBe(false);
+  } finally {
+    releaseClaim();
+    releaseRun({ sessionId });
+    await Promise.allSettled([running, resume]);
+    await h.scheduler.stop();
+  }
+});
+
 it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'finish-rejected'] as const)(
   'restores the same run and silence lookup after restart (%s)', async (failure) => {
   const storage = new InMemoryStorage();
@@ -490,6 +533,7 @@ it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'f
   await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
   expect(h.fireCalls[0]!.ctx).toMatchObject({ runId: oldRun.id, firedAt: oldRun.firedAt, resumeSessionId: oldRun.sessionId });
   expect(h.scheduler.resolveInflightRunForSession('original-task')).toBe(oldRun.id);
+  expect(h.scheduler.hasInflightRunForSession('original-task', oldRun.id)).toBe(false);
   expect(h.scheduler.silenceRun(oldRun.id)).toBe(true);
   if (failure === 'finish-rejected') {
     vi.spyOn(storage, 'update').mockRejectedValueOnce(new Error('completion metadata unavailable'));
@@ -4938,6 +4982,55 @@ describe('Scheduler', () => {
     }
   });
 
+  it('holds missed automatic ticks and coalesces recurring occurrences into one run on wake', async () => {
+    let held = true;
+    const local = makeHarness({ canTick: () => !held });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create(baseInput);
+      const first = schedule.nextFireAt!;
+      local.clock.setTo(first + 5 * 60_000);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(first);
+      held = false;
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBeGreaterThan(local.clock.now());
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it('keeps a gated pre-run schedule eligible without waiting for a storage refresh', async () => {
+    let online = false;
+    const local = makeHarness({
+      canTick: due => !due || online,
+      runnerImpl: async () => {
+        if (!online) throw new Error('pre-run hook requires outbound network');
+        return { sessionId: 'network-ready' };
+      },
+    });
+    await local.scheduler.start();
+    try {
+      const schedule = await local.scheduler.create({ ...baseInput, preRunHook: { command: 'check-network' } });
+      local.clock.setTo(schedule.nextFireAt!);
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(0);
+      expect((await local.storage.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+      local.clock.setTo(schedule.nextFireAt! + 10_000);
+      online = true;
+      await local.scheduler.tick();
+      await local.scheduler.tick();
+      expect(local.fireCalls).toHaveLength(1);
+      expect((await local.scheduler.listRuns(schedule.id, 1))[0]).toMatchObject({ status: 'success', sessionId: 'network-ready' });
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
   it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
     let tickAllowed = false;
     const local = makeHarness({ canTick: () => tickAllowed,
@@ -6481,6 +6574,102 @@ describe('Scheduler preRunHook results', () => {
     await h.scheduler.tick();
     expect((await h.storage.get(once.id))?.status).toBe('expired');
     expect(changedEvents).toEqual([once.id]);
+  });
+
+  it('propagates FireResult.preRunCheckSucceeded on skipped automatic and runNow fires without hook callback', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (shouldFail) throw new Error('pre-run hook failed: spawn /bin/sh ENOENT');
+        return {
+          sessionId: '',
+          skipped: true,
+          resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+          preRunCheckSucceeded: true,
+        };
+      },
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    const changedEvents: string[] = [];
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    shouldFail = false;
+    changedEvents.length = 0;
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    shouldFail = true;
+    await h.scheduler.runNow(sch.id);
+    shouldFail = false;
+    skippedEvents.length = 0;
+    changedEvents.length = 0;
+
+    await h.scheduler.runNow(sch.id);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    let expireOnSkip = false;
+    const hExpire = makeHarness({
+      runnerImpl: async (s) => {
+        if (expireOnSkip) {
+          const current = await hExpire.storage.get(s.id);
+          await hExpire.storage.update(s.id, { expireAt: hExpire.clock.now() }, current ?? undefined);
+          return {
+            sessionId: '',
+            skipped: true,
+            resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+            preRunCheckSucceeded: true,
+          };
+        }
+        return { sessionId: '', skipped: true, preRunCheckSucceeded: true };
+      },
+    });
+    const expiring = await hExpire.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+    const expireSkipped: Array<Record<string, unknown>> = [];
+    const expireChanged: string[] = [];
+    hExpire.scheduler.on('skipped', (e) => expireSkipped.push(e as unknown as Record<string, unknown>));
+    hExpire.scheduler.on('changed', (e) => expireChanged.push(e.scheduleId));
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expireSkipped.length = 0;
+    expireChanged.length = 0;
+    expireOnSkip = true;
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expect((await hExpire.storage.get(expiring.id))?.status).toBe('expired');
+    expect(expireSkipped).toHaveLength(1);
+    expect(expireSkipped[0]).toMatchObject({
+      scheduleId: expiring.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(expireSkipped[0].nextFireAt).toBeUndefined();
+    expect(expireChanged).toEqual([expiring.id]);
   });
 
   it('keeps independent intervalMs/cron schedules on time across continuous ordinary webhook or non-matching watch runs', async () => {
@@ -10160,5 +10349,757 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     await vi.waitFor(() => expect(pruneCalls.length).toBe(2));
 
     await h.scheduler.stop();
+  });
+});
+
+describe('persistent pre-run hook failure bounded exponential backoff', () => {
+  const baseBlockHook = {
+    status: 'failed' as const,
+    decision: 'block' as const,
+    exitCode: null as number | null,
+    durationMs: 5,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+  };
+
+  it('backs off 15m -> 30m -> 60m after 3 consecutive same-class failures, ignores hostOnly synthetic passes, and resets on recovery/manual/update', async () => {
+    const startMs = Date.UTC(2026, 6, 1, 12, 0, 0);
+    let nextOutcome:
+      | { kind: 'persistent'; spawnError?: string; error?: string; includeHostOnly?: boolean }
+      | { kind: 'transient' }
+      | { kind: 'skip'; nextCheckAt?: number } = {
+        kind: 'persistent',
+        spawnError: 'working directory does not exist: /removed/wt',
+        includeHostOnly: true,
+      };
+
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (nextOutcome.kind === 'persistent') {
+          if (nextOutcome.includeHostOnly) {
+            await ctx.onPreRunHookCompleted?.({
+              ...baseBlockHook,
+              status: 'passed',
+              decision: 'run',
+              exitCode: 0,
+              automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+            });
+          }
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            spawnError: nextOutcome.spawnError,
+            error: nextOutcome.error ?? nextOutcome.spawnError,
+          });
+          throw new Error(`pre-run hook failed: ${nextOutcome.error ?? nextOutcome.spawnError}`);
+        }
+        if (nextOutcome.kind === 'transient') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            exitCode: 1,
+            stderr: 'HTTP 503 Service Unavailable',
+          });
+          throw new Error('pre-run hook failed: HTTP 503 Service Unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseBlockHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+          ...(nextOutcome.nextCheckAt !== undefined ? { nextCheckAt: nextOutcome.nextCheckAt } : {}),
+        });
+        return {
+          sessionId: '',
+          skipped: true,
+          ...(nextOutcome.nextCheckAt !== undefined ? { nextCheckAt: nextOutcome.nextCheckAt } : {}),
+        };
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+
+      const fireDue = async () => {
+        const current = (await h.storage.get(sch.id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(sch.id))!;
+      };
+
+      const after1 = await fireDue();
+      expect(after1.nextFireAt! - after1.lastFinishedAt!).toBe(5 * 60_000);
+      const after2 = await fireDue();
+      expect(after2.nextFireAt! - after2.lastFinishedAt!).toBe(5 * 60_000);
+      const after3 = await fireDue();
+      expect(after3.nextFireAt! - after3.lastFinishedAt!).toBe(15 * 60_000);
+      const after4 = await fireDue();
+      expect(after4.nextFireAt! - after4.lastFinishedAt!).toBe(30 * 60_000);
+      const after5 = await fireDue();
+      expect(after5.nextFireAt! - after5.lastFinishedAt!).toBe(60 * 60_000);
+      const after6 = await fireDue();
+      expect(after6.nextFireAt! - after6.lastFinishedAt!).toBe(60 * 60_000);
+
+      const updated = await h.scheduler.update(sch.id, {
+        preRunHook: { command: 'node /skills/fixed-check.mjs' },
+      });
+      expect(updated.nextFireAt! - h.clock.now()).toBe(5 * 60_000);
+
+      const afterReset1 = await fireDue();
+      expect(afterReset1.nextFireAt! - afterReset1.lastFinishedAt!).toBe(5 * 60_000);
+
+      nextOutcome = { kind: 'transient' };
+      const afterTransient = await fireDue();
+      expect(afterTransient.nextFireAt! - afterTransient.lastFinishedAt!).toBe(5 * 60_000);
+
+      nextOutcome = {
+        kind: 'persistent',
+        spawnError: 'working directory does not exist: /removed/wt',
+      };
+      const afterPostTransient1 = await fireDue();
+      expect(afterPostTransient1.nextFireAt! - afterPostTransient1.lastFinishedAt!).toBe(5 * 60_000);
+      const afterPostTransient2 = await fireDue();
+      expect(afterPostTransient2.nextFireAt! - afterPostTransient2.lastFinishedAt!).toBe(5 * 60_000);
+      const afterPostTransient3 = await fireDue();
+      expect(afterPostTransient3.nextFireAt! - afterPostTransient3.lastFinishedAt!).toBe(15 * 60_000);
+
+      nextOutcome = { kind: 'skip' };
+      await h.scheduler.runNow(sch.id);
+      const afterManualRecovery = (await h.storage.get(sch.id))!;
+      expect(afterManualRecovery.nextFireAt! - h.clock.now()).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('classifies persistent env/config failures and excludes transient, aborted, timed_out, hostOnly, and generic failures', () => {
+    const base = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: 1 as number | null,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+      aborted: false,
+    };
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      missingPlugin: { ghostId: 'cindy-github' },
+    })).toBe('missing-plugin');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /removed/wt',
+    })).toBe('workdir-unavailable');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      error: 'shell syntax error in command: unexpected EOF',
+    })).toBe('shell-syntax');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /missing/bin ENOENT',
+    })).toBe('spawn-error');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 127,
+      stderr: '/bin/sh: node: command not found',
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      exitCode: 1,
+      stderr: 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module /x.mjs',
+    })).toBe('command-not-found');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      prCheckDiagnosis: { kind: 'auth' },
+    })).toBe('auth-config');
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'You are not logged into any GitHub hosts. Run gh auth login',
+    })).toBe('auth-config');
+
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+      spawnError: 'working directory does not exist: /x',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'aborted',
+      aborted: true,
+      spawnError: 'working directory does not exist: /x',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'timed_out',
+      timedOut: true,
+      stderr: 'command not found',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'HTTP 503 Service Unavailable',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      prCheckDiagnosis: { kind: 'rate-limit' },
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      stderr: 'custom business check failed',
+    })).toBeNull();
+    expect(classifyPersistentPrecheckHookFailure({
+      ...base,
+      status: 'skipped',
+      decision: 'skip',
+      exitCode: 2,
+    })).toBeNull();
+
+    for (const code of ['ETIMEDOUT', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'ENOMEM', 'ECONNRESET', 'EPIPE']) {
+      const transientSpawn = { ...base, exitCode: null, spawnError: `spawn /bin/sh ${code}` };
+      expect(isTransientPrecheckHookFailure(transientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(transientSpawn)).toBeNull();
+      const uvTransientSpawn = {
+        ...base,
+        exitCode: null,
+        spawnError: `${code}: resource temporarily unavailable, spawn '/bin/sh'`,
+      };
+      expect(isTransientPrecheckHookFailure(uvTransientSpawn)).toBe(true);
+      expect(classifyPersistentPrecheckHookFailure(uvTransientSpawn)).toBeNull();
+    }
+    const workdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'working directory does not exist: /tmp/EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(workdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(workdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const multilineWorkdirNamedLikeErrno = {
+      ...base,
+      exitCode: null,
+      spawnError: 'cannot access /foo\nworking directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe(false);
+    expect(classifyPersistentPrecheckHookFailure(multilineWorkdirNamedLikeErrno)).toBe('workdir-unavailable');
+    const hyphenPathSpawn = {
+      ...base,
+      exitCode: null,
+      spawnError: 'spawn /tmp/cannot access-working directory EAGAIN',
+    };
+    expect(isTransientPrecheckHookFailure(hyphenPathSpawn)).toBe(true);
+    expect(classifyPersistentPrecheckHookFailure(hyphenPathSpawn)).toBeNull();
+    for (const nonTransientSpawnError of [
+      'spawn /tmp/EAGAIN/nonexistent-review-shell ENOENT',
+      'spawn /tmp/my EAGAIN ENOENT',
+      'spawn /tmp/EAGAIN',
+    ]) {
+      const exeNamedLikeErrno = {
+        ...base,
+        exitCode: null,
+        spawnError: nonTransientSpawnError,
+      };
+      expect(isTransientPrecheckHookFailure(exeNamedLikeErrno)).toBe(false);
+      expect(classifyPersistentPrecheckHookFailure(exeNamedLikeErrno)).toBe('spawn-error');
+    }
+
+    expect(isTransientPrecheckSpawnError(' \t\r\nError: EAGAIN: temporary failure\r\n\t ')).toBe(true);
+    expect(isTransientPrecheckSpawnError('  spawn /bin/sh (ETIMEDOUT)]. \n')).toBe(true);
+    expect(isTransientPrecheckSpawnError(' \t\r\n ')).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'\t'.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`spawn /bin/sh ${' '.repeat(50_000)}ENOENT`)).toBe(false);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}EAGAIN`)).toBe(true);
+    expect(isTransientPrecheckSpawnError(`${'cannot access '.repeat(10_000)}working directory EAGAIN`)).toBe(false);
+
+    expect(computePersistentPrecheckBackoffMs(1)).toBeUndefined();
+    expect(computePersistentPrecheckBackoffMs(2)).toBeUndefined();
+    expect(computePersistentPrecheckBackoffMs(3)).toBe(15 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(4)).toBe(30 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(5)).toBe(60 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(9)).toBe(60 * 60_000);
+    expect(computePersistentPrecheckBackoffMs(5, 20 * 60_000)).toBe(20 * 60_000);
+  });
+
+  it('never pulls a slow daily cron earlier and resets streak when failure category changes', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 8, 59, 0);
+    const categories: Array<'workdir' | 'syntax'> = ['workdir', 'workdir', 'syntax', 'syntax', 'syntax'];
+    let callIdx = 0;
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const mode = categories[callIdx] ?? 'workdir';
+        callIdx += 1;
+        if (mode === 'workdir') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseBlockHook,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseBlockHook,
+          error: 'shell syntax error in command: bad token',
+        });
+        throw new Error('pre-run hook failed: shell syntax error');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const fast = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      const fireDue = async (id: string) => {
+        const current = (await h.storage.get(id))!;
+        h.clock.setTo(current.nextFireAt!);
+        await h.scheduler.tick();
+        return (await h.storage.get(id))!;
+      };
+
+      const f1 = await fireDue(fast.id);
+      expect(f1.nextFireAt! - f1.lastFinishedAt!).toBe(5 * 60_000);
+      const f2 = await fireDue(fast.id);
+      expect(f2.nextFireAt! - f2.lastFinishedAt!).toBe(5 * 60_000);
+      const f3 = await fireDue(fast.id);
+      expect(f3.nextFireAt! - f3.lastFinishedAt!).toBe(5 * 60_000);
+      const f4 = await fireDue(fast.id);
+      expect(f4.nextFireAt! - f4.lastFinishedAt!).toBe(5 * 60_000);
+      const f5 = await fireDue(fast.id);
+      expect(f5.nextFireAt! - f5.lastFinishedAt!).toBe(15 * 60_000);
+
+      await h.scheduler.pause(fast.id);
+      callIdx = 10;
+      const daily = await h.scheduler.create({
+        ...baseInput,
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        preRunHook: { command: 'node /skills/daily.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const after = await fireDue(daily.id);
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(24 * 60 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistentBackoffUntil across restart even after hostOnly or manual failures, while preserving healthy 6h nextCheckAt hints', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnlyFail' | 'skip6h' | 'skipPlain' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /gone',
+            error: 'working directory does not exist: /gone',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnlyFail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+            error: 'host offline',
+          });
+          throw new Error('host offline');
+        }
+        const nextCheckAt = mode === 'skip6h' ? clock.now() + 6 * 60 * 60_000 : undefined;
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+          ...(nextCheckAt !== undefined ? { nextCheckAt } : {}),
+        });
+        return { sessionId: '', skipped: true, ...(nextCheckAt !== undefined ? { nextCheckAt } : {}) };
+      },
+    };
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const backedOffSch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(backedOffSch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const after3 = (await storage.get(backedOffSch.id))!;
+    expect(after3.nextFireAt! - after3.lastFinishedAt!).toBe(15 * 60_000);
+    const runsAfter3 = await storage.listRuns(backedOffSch.id, 5);
+    expect(runsAfter3[0]?.preRunHookResult?.persistentBackoffUntil).toBe(after3.nextFireAt);
+
+    mode = 'hostOnlyFail';
+    await s1.runNow(backedOffSch.id);
+    mode = 'fail';
+    await s1.runNow(backedOffSch.id);
+
+    const healthySch = await s1.create({
+      ...baseInput,
+      name: 'healthy-6h',
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/pr-check.mjs' },
+    });
+    mode = 'skip6h';
+    const healthyCur = (await storage.get(healthySch.id))!;
+    clock.setTo(healthyCur.nextFireAt!);
+    await s1.tick();
+    const healthyAfter6h = (await storage.get(healthySch.id))!;
+    const expectedHealthyNext = healthyAfter6h.nextFireAt!;
+    expect(expectedHealthyNext - healthyAfter6h.lastFinishedAt!).toBe(6 * 60 * 60_000);
+
+    mode = 'fail';
+    await s1.runNow(healthySch.id);
+    expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(backedOffSch.id))!.nextFireAt).toBe(after3.nextFireAt);
+      expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+      const updatedHealthy = await s2.update(healthySch.id, { workingDir: '/new/dir' });
+      expect(updatedHealthy.nextFireAt).toBe(expectedHealthyNext);
+
+      mode = 'skipPlain';
+      await s2.runNow(healthySch.id);
+      expect((await storage.get(healthySch.id))!.nextFireAt).toBe(expectedHealthyNext);
+
+      await s2.runNow(backedOffSch.id);
+      expect((await storage.get(backedOffSch.id))!.nextFireAt! - clock.now()).toBe(5 * 60_000);
+
+      mode = 'fail';
+      for (let i = 0; i < 3; i += 1) {
+        const cur = (await storage.get(backedOffSch.id))!;
+        clock.setTo(cur.nextFireAt!);
+        await s2.tick();
+      }
+      const backedOffAgain = (await storage.get(backedOffSch.id))!;
+      expect(backedOffAgain.nextFireAt! - backedOffAgain.lastFinishedAt!).toBe(15 * 60_000);
+      await s2.stop();
+
+      const s3 = new Scheduler({ storage, runner, clock });
+      await s3.start();
+      try {
+        const fixedByUpdate = await s3.update(backedOffSch.id, { workingDir: '/restored/dir' });
+        expect(fixedByUpdate.nextFireAt! - clock.now()).toBe(5 * 60_000);
+      } finally {
+        await s3.stop();
+      }
+    } finally {
+      await s2.stop();
+    }
+  });
+
+  it('prevents a late in-flight persistent failure from applying backoff or recreating a streak after update()', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    let callCount = 0;
+    let releaseThirdBeforeHook!: () => void;
+    let releaseThirdAfterHook!: () => void;
+    let thirdHookCompleted!: () => void;
+    const thirdHookDone = new Promise<void>((resolve) => { thirdHookCompleted = resolve; });
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      spawnError: 'working directory does not exist: /removed',
+      error: 'working directory does not exist: /removed',
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        callCount += 1;
+        if (callCount === 3) {
+          await new Promise<void>((resolve) => { releaseThirdBeforeHook = resolve; });
+          await ctx.onPreRunHookCompleted?.(baseBlockHook);
+          thirdHookCompleted();
+          await new Promise<void>((resolve) => { releaseThirdAfterHook = resolve; });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        await ctx.onPreRunHookCompleted?.(baseBlockHook);
+        throw new Error('pre-run hook failed: working directory does not exist');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+      }
+      const cur3 = (await h.storage.get(sch.id))!;
+      h.clock.setTo(cur3.nextFireAt!);
+      const thirdTick = h.scheduler.tick();
+      await vi.waitFor(() => expect(releaseThirdBeforeHook).toBeTypeOf('function'));
+      releaseThirdBeforeHook();
+      await thirdHookDone;
+      h.clock.advance(1_000);
+      await h.scheduler.update(sch.id, { preRunHook: { command: 'node /skills/fixed.mjs' } });
+      releaseThirdAfterHook();
+      await thirdTick;
+
+      const afterThird = (await h.storage.get(sch.id))!;
+      expect(afterThird.nextFireAt! - afterThird.lastFinishedAt!).toBe(5 * 60_000);
+      const runs = await h.storage.listRuns(sch.id, 5);
+      expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
+
+      h.clock.setTo(afterThird.nextFireAt!);
+      await h.scheduler.tick();
+      const afterFourth = (await h.storage.get(sch.id))!;
+      expect(afterFourth.nextFireAt! - afterFourth.lastFinishedAt!).toBe(5 * 60_000);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('retries CAS and drops persistent backoff when update() commits after patch construction but before scheduling write', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const baseBlockHook = {
+      status: 'failed' as const,
+      decision: 'block' as const,
+      exitCode: null as number | null,
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      spawnError: 'working directory does not exist: /removed',
+      error: 'working directory does not exist: /removed',
+    };
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        await ctx.onPreRunHookCompleted?.(baseBlockHook);
+        throw new Error('pre-run hook failed: working directory does not exist');
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      });
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+      }
+
+      let intercepted = false;
+      const rawUpdate = h.storage.update.bind(h.storage);
+      h.storage.update = async (id, patch, expected) => {
+        if (!intercepted && expected && patch.nextFireAt !== undefined && patch.lastFinishedAt !== undefined) {
+          intercepted = true;
+          await h.scheduler.update(sch.id, { preRunHook: { command: 'node /skills/fixed.mjs' } });
+        }
+        return rawUpdate(id, patch, expected);
+      };
+
+      const cur3 = (await h.storage.get(sch.id))!;
+      h.clock.setTo(cur3.nextFireAt!);
+      await h.scheduler.tick();
+
+      expect(intercepted).toBe(true);
+      const afterThird = (await h.storage.get(sch.id))!;
+      expect(afterThird.preRunHook?.command).toBe('node /skills/fixed.mjs');
+      expect(afterThird.nextFireAt! - afterThird.lastFinishedAt!).toBe(5 * 60_000);
+      const runs = await h.storage.listRuns(sch.id, 5);
+      expect(runs[0]?.preRunHookResult?.persistentBackoffUntil).toBeUndefined();
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('does not trigger persistent backoff for transient spawnError errnos like ETIMEDOUT or EAGAIN', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const errors = ['spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh ETIMEDOUT', 'spawn /bin/sh EAGAIN'];
+    let idx = 0;
+    const h = makeHarness({
+      runnerImpl: async (_sch, ctx) => {
+        const spawnError = errors[idx % errors.length]!;
+        idx += 1;
+        await ctx.onPreRunHookCompleted?.({
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 10,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError,
+          error: spawnError,
+        });
+        throw new Error(`pre-run hook failed: ${spawnError}`);
+      },
+    });
+    h.clock.setTo(startMs);
+    await h.scheduler.start();
+    try {
+      const sch = await h.scheduler.create({
+        ...baseInput,
+        intervalMs: 5 * 60_000,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      });
+      for (let i = 0; i < 4; i += 1) {
+        const cur = (await h.storage.get(sch.id))!;
+        h.clock.setTo(cur.nextFireAt!);
+        await h.scheduler.tick();
+        const after = (await h.storage.get(sch.id))!;
+        expect(after.nextFireAt! - after.lastFinishedAt!).toBe(5 * 60_000);
+      }
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('rearms persisted persistent backoff across restart even after 12 intervening hostOnly runs', async () => {
+    const startMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    clock.setTo(startMs);
+    let mode: 'fail' | 'hostOnly' | 'skip' = 'fail';
+    const baseHook = {
+      durationMs: 10,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+    };
+    const runner: ScheduleRunner = {
+      fire: async (_sch, ctx) => {
+        if (mode === 'fail') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            spawnError: 'working directory does not exist: /removed',
+            error: 'working directory does not exist: /removed',
+          });
+          throw new Error('pre-run hook failed: working directory does not exist');
+        }
+        if (mode === 'hostOnly') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+          });
+          throw new Error('host unavailable');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          ...baseHook,
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          checkSucceeded: true,
+        });
+        return { sessionId: '', skipped: true };
+      },
+    };
+
+    const s1 = new Scheduler({ storage, runner, clock });
+    await s1.start();
+    const sch = await s1.create({
+      ...baseInput,
+      intervalMs: 5 * 60_000,
+      preRunHook: { command: 'node /skills/check.mjs' },
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const cur = (await storage.get(sch.id))!;
+      clock.setTo(cur.nextFireAt!);
+      await s1.tick();
+    }
+    const backedOff = (await storage.get(sch.id))!;
+    expect(backedOff.nextFireAt! - backedOff.lastFinishedAt!).toBe(15 * 60_000);
+
+    mode = 'hostOnly';
+    for (let i = 0; i < 12; i += 1) {
+      clock.advance(1_000);
+      await s1.runNow(sch.id);
+    }
+    await s1.stop();
+
+    const s2 = new Scheduler({ storage, runner, clock });
+    await s2.start();
+    try {
+      expect((await storage.get(sch.id))!.nextFireAt).toBe(backedOff.nextFireAt);
+      mode = 'skip';
+      await s2.runNow(sch.id);
+      const recovered = (await storage.get(sch.id))!;
+      expect(recovered.nextFireAt! - clock.now()).toBe(5 * 60_000);
+    } finally {
+      await s2.stop();
+    }
   });
 });

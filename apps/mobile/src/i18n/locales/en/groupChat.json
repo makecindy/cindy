@@ -44,7 +44,7 @@
     "running": "A buddy is working",
     "preview": "{{name}}: {{text}}",
     "previewYou": "You: {{text}}",
-    "task": "[Task] {{text}}"
+    "task": "[Session] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Buddies that run on a cloud computer can join, but they can’t reply in group chats yet.",
@@ -154,7 +154,7 @@
     "modelUnavailableRecovery": {
       "assistant": {
         "advice": "Check the group assistant’s execution computer in group settings.",
-        "details": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic."
+        "details": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New session, then try a new topic."
       },
       "unknown": {
         "advice": "Check which member was replying.",
@@ -163,14 +163,14 @@
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} can’t reply right now because its device reached the remote task limit.",
-        "advice": "Ask the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
-        "details": "Ask the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing."
+        "summary": "{{name}} can’t reply right now because its device reached the remote session limit.",
+        "advice": "Ask the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
+        "details": "Ask the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} can’t reply right now because the remote computer reached its total task limit.",
-        "advice": "Ask that computer’s owner to free up unused tasks or raise the limit in Remote & sharing.",
-        "details": "Ask that computer’s owner to free up unused tasks or raise the limit in Remote & sharing."
+        "summary": "{{name}} can’t reply right now because the remote computer reached its total session limit.",
+        "advice": "Ask that computer’s owner to free up unused sessions or raise the limit in Remote & sharing.",
+        "details": "Ask that computer’s owner to free up unused sessions or raise the limit in Remote & sharing."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} can’t reply because the current model doesn’t support images.",
@@ -301,7 +301,7 @@
       "failed": "Failed"
     },
     "askedBy": "Asked by {{requester}}",
-    "untitled": "Untitled task",
+    "untitled": "Untitled session",
     "pr": "PR #{{number}}"
   },
   "files": {
@@ -448,15 +448,17 @@
   },
   "lifecycle": {
     "dissolve": "Dissolve group",
-    "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, and invitations will expire. Members keep access to the history they can already read.",
+    "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, invitations will expire, and the group will be removed from your list. History remains available in Hidden group chats or search.",
     "hide": "Remove from my list",
     "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
     "leave": "Leave group",
-    "leaveNote": "You and your companions will leave this group. You will no longer receive new messages or have access to its history.",
+    "leaveNote": "You and your buddies will leave this group. You will no longer receive new messages or have access to its history.",
     "unavailable": "The current server or computer does not support this action yet.",
     "dissolved": "This group has been dissolved. You can still read the available history.",
     "failed": "Could not complete this action. Try again.",
-    "lastOwner": "Transfer ownership or dissolve this group before leaving."
+    "lastOwner": "Transfer ownership or dissolve this group before leaving.",
+    "leaveAndDissolve": "Leave and dissolve group",
+    "leaveAndDissolveNote": "No other members remain in this group. Leaving will dissolve it and remove it from your list. History remains available in Hidden group chats or search."
   },
   "thread": {
     "openFailed": "Could not open this thread. Try again.",
@@ -534,7 +536,7 @@
     "loadingMore": "Loading more threads…",
     "loadFailed": "Failed to load, retry",
     "rootKind": {
-      "task": "Task",
+      "task": "Session",
       "image": "Image",
       "video": "Video",
       "audio": "Audio",
@@ -620,7 +622,7 @@
       "chat": "Group conversation only",
       "tools": "Owner-authorized tools and information",
       "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
-      "toolsHint": "Members may use this companion’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
+      "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
       "confirm": "Allow tools"
     }
   },
@@ -662,7 +664,7 @@
     "searchMembers": "Search members",
     "membersNoMatch": "No members match “{{query}}”",
     "you": "You",
-    "companionOf": "{{name}}’s companion",
+    "companionOf": "{{name}}’s buddy",
     "teammateTag": "Buddy",
     "paused": "Paused",
     "accessNone": "Owner only",
@@ -679,7 +681,7 @@
     "archive": "Archive Group",
     "unarchive": "Unarchive group",
     "archiveHint": "Archiving disables this group for all members, stopping new messages and buddy runs. History is kept. Search for the group to view its history or unarchive it.",
-    "unarchiveHint": "Resume messages and companion activity.",
+    "unarchiveHint": "Resume messages and buddy activity.",
     "archiveRowHint": "Pauses the group for everyone; history is kept",
     "unarchiveRowHint": "Resume messages and buddy work",
     "dissolveRowHint": "Can't be undone; no one can send messages",
@@ -712,11 +714,11 @@
     "transferTitle": "Transfer ownership to {{name}}?",
     "transferHint": "They will become the owner and you will become an admin.",
     "removeTitle": "Remove {{name}} from this group?",
-    "removeHint": "They will lose access to messages. Their companions will also leave.",
+    "removeHint": "They will lose access to messages. Their buddies will also leave.",
     "removeOwn": "Remove from group",
-    "removeOwnScope": "This only affects this group. Your companion stays in your account.",
+    "removeOwnScope": "This only affects this group. Your buddy stays in your account.",
     "removeOwnHint": "{{name}} will no longer receive messages from “{{group}}”. Message history stays; other groups and private chats are unaffected.",
-    "removeOwnActiveHint": "Removing this companion stops its active requests in this group. Tasks opened independently keep running.",
+    "removeOwnActiveHint": "Removing this buddy stops its active requests in this group. Sessions opened independently keep running.",
     "stopAndRemove": "Stop and remove",
     "confirm": "Allow tools",
     "inviteTitle": "Invite to group",
@@ -735,8 +737,15 @@
     "projectDirOnComputer": "Choose or change the project folder on a computer.",
     "saveFailed": "Couldn't save. Try again.",
     "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
-    "toolsHint": "Members may use this companion’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
-    "yourTeammate": "Your buddy"
+    "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
+    "yourTeammate": "Your buddy",
+    "leaveAndDissolveHint": "No other members remain; dissolves and removes from your list",
+    "transferLeaveTitle": "Transfer ownership and leave",
+    "transferLeaveDescription": "Choose a new group owner to take over before you leave. Your buddies will also leave this group.",
+    "transferLeaveLabel": "New group owner",
+    "transferLeaveConfirm": "Transfer and leave",
+    "transferLeaveRowHint": "Pick a new group owner and leave in one step",
+    "hideQuiet": "Hide from my list only"
   },
   "invitation": {
     "join": "Join group",
@@ -803,10 +812,7 @@
     "title": "Buddy failed to reply",
     "one": "{{name}} couldn’t reply",
     "oneAnonymous": "Buddy couldn’t reply",
-    "many_one": "{{count}} failed reply",
-    "many_other": "{{count}} failed replies",
-    "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-    "dismissAll": "Clear all"
+    "inlineMany": "{{names}} and {{count}} buddies failed to reply"
   },
   "topicCard": {
     "replyTopic": "Reply to topic",

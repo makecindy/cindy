@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { checkDeviceInvokeOwnership, deviceInvokeRules } from './host-device-invoke-ownership.mjs';
 import fs from 'node:fs';
+import { checkHostDeviceRegistrations, checkRegisteredOwners } from './host-device-link-coverage.mjs';
 import { invokeOwnership, checkInvokeOwnership, deviceRouteFiles } from './host-channel-ownership.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -18,12 +19,24 @@ export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
 export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-login.json';
 export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 
+const CINDY_MAKE_FEATURE_REL_PATH = 'packages/maker-shared/src/cindyMakeFeature.ts';
+const CINDY_MAKE_DISABLED = /^export const CINDY_MAKE_ENABLED = false;$/m
+  .test(fs.readFileSync(path.join(repoRoot, CINDY_MAKE_FEATURE_REL_PATH), 'utf8'));
+const CINDY_MAKE_GATED_INVOKES = [
+  'cancel-cindy-make-source', 'cancel-cindy-make-task', 'cindy-make-contribution', 'cindy-make-history',
+  'cindy-make-history-action', 'cindy-make-history-build', 'cindy-make-history-cancel-build',
+  'cindy-make-personal-remote', 'cindy-make-sync', 'cindy-make-test', 'cindy-versions-action', 'cindy-versions-state',
+  'get-cindy-make-settings', 'get-cindy-make-source-status', 'get-cindy-make-state', 'manage-cindy-make-task',
+  'open-cindy-make-source-dir', 'open-cindy-make-tools-dir', 'start-cindy-make-task',
+];
+
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
+  { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
@@ -33,7 +46,54 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
+  {
+    owner: 'C', sub: 'device-link',
+    reason: '远端调用由 Host 的 device-link 注册并执行',
+    channel: /^maker:(session:handoff|session-in-turn|machine:status|model-catalog:read)$/,
+  },
+  { owner: 'legacy', reason: '旧版任务转向入口留作兼容，窗口现用 input:steer', channel: /^maker:steer$/ },
+  { owner: 'legacy', reason: '预留的 MetaAgent 入口固定返回错误', channel: /^maker:run$/ },
+  { owner: 'legacy', reason: '旧的桌面自定义项查询保留兼容', channel: /^maker:list-customizations$/ },
+  { owner: 'legacy', reason: '旧的窗口导出入口保留本地保存对话框', channel: /^maker:export-session-html$/ },
+  { owner: 'legacy', reason: '旧工作区扫描入口保留在 Desktop', channel: /^workspace:scan-(at-resources|slash-commands)$/ },
+  ...(CINDY_MAKE_DISABLED ? [{
+    owner: 'legacy', kind: 'invoke',
+    reason: `Cindy Make 已下线：${CINDY_MAKE_FEATURE_REL_PATH} 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁`,
+    channel: new RegExp(`^app:(${CINDY_MAKE_GATED_INVOKES.join('|')})$`),
+  }] : []),
+  {
+    owner: 'legacy', kind: 'invoke',
+    reason: '预载桥无窗口调用：instance-claim 固定以 CLOUD_SETTINGS_ADMISSION_CLOSED 拒绝，instance-capacity 只读云端实例数（cloud-settings-client/onboarding.ts:129-134）；窗口用 instance-access、instance-list 等其余桥',
+    channel: /^cloud-settings-client:instance-(claim|capacity)$/,
+  },
+  {
+    owner: 'legacy', kind: 'invoke',
+    reason: '预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283）',
+    channel: /^(plugin-contributions:set-anonymity|plugin-market:delete-my-review)$/,
+  },
+  {
+    owner: 'B', kind: 'invoke',
+    reason: '独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据',
+    channel: /^(cloud-login-window:(state|presented)|device-terminal:(state|ready|presented))$/,
+  },
+  { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
+  { owner: 'W', kind: 'invoke', reason: '启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业', channel: /^local-db:maintenance:startup-progress$/ },
+
+  { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
+  { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },
+  {
+    owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
+    reason: '窗口在访达／资源管理器打开对话或伙伴工作目录；客户端模式只注册 open，目录的读取、选择与重置已由 Host 合同承担',
+    channel: /^(dialogue|buddy)-workspace:open$/,
+  },
+  {
+    owner: 'C', sub: 'window', kind: 'invoke',
+    reason: '用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式',
+    channel: /^(local-db:session-share:classify-path|read-spreadsheet-preview)$/,
+  },
+  { owner: 'B', reason: '窗口标注和邮件预览通过可信的桌面图片读取入口取得字节', channel: /^media:read-image-bytes$/ },
   {
     owner: 'B',
     reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
@@ -1506,6 +1566,9 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
+  if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
+    return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
+  }
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
@@ -1950,6 +2013,18 @@ export function checkCoverageInvariants(summary) {
   return issues;
 }
 
+function checkDeviceLinkCoverage(rows) {
+  const service = createService([path.join(repoRoot, 'apps/host/src/main.ts')]);
+  try {
+    const program = service.getProgram();
+    const { constValues } = createConstResolver(program.getTypeChecker());
+    return [...checkRegisteredOwners(rows), ...checkHostDeviceRegistrations(ts,
+      file => program.getSourceFile(path.join(repoRoot, file)), constValues)];
+  } finally {
+    service.dispose();
+  }
+}
+
 export function handleCoverageFiles(summary, { root = repoRoot, checkOnly, seed, stdout }) {
   const baselinePath = path.join(root, DEBT_BASELINE_REL_PATH);
   if (summary.unresolved.length && !checkOnly) throw new Error(checkCoverageInvariants(summary)[0]);
@@ -2015,7 +2090,12 @@ if (isMain) {
   } catch (error) { debtIssue = error; }
   const { totals } = summary;
   console.error(`[host-channel-coverage] ${summary.rows.length} channels: contract=${totals.contract} client=${totals.client} legacy=${totals.legacy} A=${totals.A} B=${totals.B} W=${totals.W} S=${totals.S} R=${totals.R} C=${totals.C} hostWork=${summary.hostWork.total} unresolved=${summary.unresolved.length} (${Date.now() - started}ms)`);
-  const issues = checkOnly ? [...checkCoverageInvariants(summary), ...verifyInvokeOwnership(summary.rows), ...verifyDeviceInvokes(summary.rows)] : [];
+  const issues = checkOnly ? [
+    ...checkCoverageInvariants(summary),
+    ...checkDeviceLinkCoverage(summary.rows),
+    ...verifyInvokeOwnership(summary.rows),
+    ...verifyDeviceInvokes(summary.rows),
+  ] : [];
   if (debtIssue) issues.push(debtIssue.message);
   const failure = issues.length ? `\n### --check FAILED\n\n- ${issues.join('\n- ')}\n` : '';
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}${failure}`);

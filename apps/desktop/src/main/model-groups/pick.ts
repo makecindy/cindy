@@ -47,6 +47,8 @@ export interface ModelGroupCandidateFacts {
   contextWindow?: number | null;
   providerType?: string | null;
   payAsYouGo?: boolean;
+  credits?: true;
+  soleSubscriptionAccount?: true;
   running?: number;
   effort?: string;
   fastMode?: true | 'ultrafast';
@@ -55,6 +57,7 @@ export interface ModelGroupCandidateFacts {
 export interface ModelGroupPick {
   index: number | null;
   trace: ModelGroupTraceEntry[];
+  creditsExcludedIndices?: number[];
   image?: 'applied' | 'fallback';
   weightStep?: RouteWeightStep;
 }
@@ -111,6 +114,7 @@ const AUTO_KEEP_QUOTA_GAP = 0.25;
 const KEEP_HEADROOM_GAP = 20;
 
 interface AutoRowInput {
+  preservesContext: boolean;
   candidate: ModelGroupRoute['candidates'][number];
   index: number;
   key: string;
@@ -157,7 +161,10 @@ function pickWithinTier<T extends AutoRowInput>(
     const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
     if (options.keepKey) {
       const kept = band.find((item) => item.row === keep);
-      return { picked: (kept ?? byUrgency).row, why: 'expiring' };
+      const nearby = band
+        .filter(item => item.row.preservesContext && item.row.running <= byUrgency.row.running)
+        .sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency!)[0];
+      return { picked: (kept ?? nearby ?? byUrgency).row, why: 'expiring' };
     }
     const minRunning = Math.min(...band.map((item) => item.row.running));
     const idleBand = band.filter((item) => item.row.running === minRunning);
@@ -199,7 +206,10 @@ function pickWithinTier<T extends AutoRowInput>(
   if (options.keepKey) {
     const best = scored.reduce((top, item) => item.quotaScore > top.quotaScore ? item : top);
     const kept = scored.find((item) => item.row === keep);
-    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : best;
+    const nearby = scored.filter(item => item.row.preservesContext && item.row.running <= best.row.running
+      && best.quotaScore - item.quotaScore <= AUTO_SOFT_ROTATE_GAP)
+      .sort((a, b) => b.quotaScore - a.quotaScore)[0];
+    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : nearby ?? best;
     return { picked: winner.row, why: winner.effectiveUrgency === null ? 'autoBalance' : 'expiring' };
   }
 
@@ -310,6 +320,7 @@ export function pickModelGroupCandidate(
     now: number;
     lastPickedKey?: string | null;
     lastPickedRowKey?: string | null;
+    preservesContext?: (candidate: ModelGroupRoute['candidates'][number]) => boolean;
     needsImage?: boolean;
     weightCounters?: ReadonlyMap<string, number>;
     usageProfile?: AutoUsageProfileSnapshot | null;
@@ -336,6 +347,7 @@ export function pickModelGroupCandidate(
     const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
+      preservesContext: options.preservesContext?.(candidate) ?? false,
       noVision: anyVision && fact?.acceptsImage !== true,
       usable: !candidate.off && fact?.available === true && !(anyVision && fact?.acceptsImage !== true),
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
@@ -348,6 +360,8 @@ export function pickModelGroupCandidate(
       group: candidate.via?.key ?? null,
       innerHeadroom: innerUsesHeadroom ? remaining : null,
       payAsYouGo,
+      credits: fact?.credits === true && candidate.allowCredits === true,
+      creditsExcluded: fact?.credits === true && candidate.allowCredits !== true,
       innerTier,
       outerTier,
       tier: outerTier,
@@ -364,28 +378,29 @@ export function pickModelGroupCandidate(
     const inUsable = members.filter((row) => row.usable);
     const inReady = inUsable.filter((row) => !row.limited);
     groupSize.set(group, inUsable.length);
-    if (inReady.length === 0) continue;
+    const inPool = inReady.length > 0 ? inReady : inUsable.filter((row) => row.credits);
+    if (inPool.length === 0) continue;
     const strategy = members[0].candidate.via!.strategy;
-    let winner = inReady[0];
+    let winner = inPool[0];
     let reason: ModelGroupTraceWhy = strategy;
     if (strategy === 'expiring') {
-      const innerReady = inReady.map((row) => ({ ...row, tier: row.innerTier }));
+      const innerPool = inPool.map((row) => ({ ...row, tier: row.innerTier }));
       const innerEnabled = members.filter((row) => !row.candidate.off).map((row) => ({ ...row, tier: row.innerTier }));
-      const auto = pickAutoCandidate(innerReady, innerEnabled, { now, lastPickedKey: options.lastPickedKey, usageProfile: options.usageProfile, keepKey: options.keepKey });
-      winner = inReady.find((row) => row.index === auto.picked.index) ?? inReady[0];
+      const auto = pickAutoCandidate(innerPool, innerEnabled, { now, lastPickedKey: options.lastPickedKey, usageProfile: options.usageProfile, keepKey: options.keepKey });
+      winner = inPool.find((row) => row.index === auto.picked.index) ?? inPool[0];
       reason = auto.why;
     } else {
       const result = pickRouteMember(members.map((row) => {
         const cost = costOf(facts[row.index]);
         return {
-          key: row.key, usable: row.usable && !row.limited, paused: false, running: row.running,
+          key: row.key, usable: inPool.includes(row), paused: false, running: row.running,
           limit: Number.POSITIVE_INFINITY, weight: modelGroupWeight(row.candidate.weight),
           urgency: row.urgency, fiveHourTight: row.tight, headroom: row.innerHeadroom,
           cost: Number.isFinite(cost) ? cost : null,
         };
       }), strategy, { lastPicked: options.lastPickedKey ?? null });
-      winner = inReady.find((row) => row.key === result.key) ?? inReady[0];
-      const keep = options.keepKey ? inReady.find((row) => row.key === options.keepKey) : undefined;
+      winner = inPool.find((row) => row.key === result.key) ?? inPool[0];
+      const keep = options.keepKey ? inPool.find((row) => row.key === options.keepKey) : undefined;
       if (keep && keep !== winner && keepsCurrent(
         strategy, { index: keep.index, headroom: keep.innerHeadroom },
         { index: winner.index, headroom: winner.innerHeadroom }, facts,
@@ -403,55 +418,68 @@ export function pickModelGroupCandidate(
   const usable = rows.filter((row) => row.usable && !benched.has(row.index));
   const ready = usable.filter((row) => !row.limited);
   const current = options.keepKey ? rows.find((row) => row.key === options.keepKey) : undefined;
-  const keep = current ? ready.find((row) => entryKey(row) === entryKey(current)) : undefined;
-
-  let picked: (typeof rows)[number] | null = null;
-  let why: ModelGroupTraceWhy = 'only';
-  let weightStep: RouteWeightStep | undefined;
-  let strategyWhy: ModelGroupTraceWhy = route.strategy;
-  if (ready.length > 0) {
+  type Row = (typeof rows)[number];
+  const pickAmong = (pool: readonly Row[]): { picked: Row; why: ModelGroupTraceWhy; weightStep?: RouteWeightStep } => {
+    const keep = current ? pool.find((row) => entryKey(row) === entryKey(current)) : undefined;
     if (route.strategy === 'expiring') {
-      const auto = pickAutoCandidate(ready, enabledOuter, {
+      const auto = pickAutoCandidate(pool, enabledOuter, {
         now,
-        lastPickedKey: ready.find((row) => entryKey(row) === outerLast)?.key,
+        lastPickedKey: pool.find((row) => entryKey(row) === outerLast)?.key,
         usageProfile: options.usageProfile,
         keepKey: keep?.key ?? options.keepKey,
       });
-      picked = auto.picked;
-      strategyWhy = auto.why;
-      why = usable.length === 1 ? 'only' : strategyWhy;
-    } else {
-      const entries = rows.filter((row) => !benched.has(row.index)
-        && (!row.group || innerWhy.has(row.group) || row === groups.get(row.group)![0]));
-      const result = pickRouteMember(entries.map((row) => {
-        const cost = costOf(facts[row.index]);
-        return {
-          key: entryKey(row), usable: row.usable && !row.limited, paused: false, running: row.running,
-          limit: Number.POSITIVE_INFINITY, weight: row.weight,
-          urgency: row.urgency, fiveHourTight: row.tight, headroom: row.headroom,
-          cost: Number.isFinite(cost) ? cost : null,
-        };
-      }), route.strategy, { lastPicked: outerLast, weightCounters: options.weightCounters });
-      picked = ready.find((row) => entryKey(row) === result.key) ?? ready[0];
-      weightStep = result.weightStep;
-      if (keep && keep !== picked && keepsCurrent(route.strategy, keep, picked, facts)) {
-        picked = keep;
-        weightStep = undefined;
-      }
-      if (result.plain) strategyWhy = 'order';
-      else if (route.strategy === 'drain' && entryKey(picked) !== outerLast && entries.some((row) => entryKey(row) === outerLast)) {
-        strategyWhy = 'drainNext';
-      }
-      why = usable.length === 1 ? 'only' : strategyWhy;
-      if (why === 'cheapest') {
-        const cost = costOf(facts[picked.index]);
-        why = cost === 0 && facts[picked.index]?.windows ? 'cheapestFree' : Number.isFinite(cost) ? 'cheapest' : 'order';
-      }
+      return { picked: auto.picked, why: usable.length === 1 ? 'only' : auto.why };
     }
-  } else if (usable.length > 0) {
-    picked = usable.reduce((best, row) =>
-      (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
-    why = usable.length === 1 ? 'only' : 'soonest';
+    const entries = rows.filter((row) => !benched.has(row.index)
+      && (!row.group || innerWhy.has(row.group)
+        || row === (pool.find((member) => member.group === row.group) ?? groups.get(row.group)![0])));
+    const result = pickRouteMember(entries.map((row) => {
+      const cost = costOf(facts[row.index]);
+      return {
+        key: entryKey(row), usable: pool.includes(row), paused: false, running: row.running,
+        limit: Number.POSITIVE_INFINITY, weight: row.weight,
+        urgency: row.urgency, fiveHourTight: row.tight, headroom: row.headroom,
+        cost: Number.isFinite(cost) ? cost : null,
+      };
+    }), route.strategy, { lastPicked: outerLast, weightCounters: options.weightCounters });
+    let chosen = pool.find((row) => entryKey(row) === result.key) ?? pool[0];
+    let step = result.weightStep;
+    if (keep && keep !== chosen && keepsCurrent(route.strategy, keep, chosen, facts)) {
+      chosen = keep;
+      step = undefined;
+    }
+    let strategyWhy: ModelGroupTraceWhy = route.strategy;
+    if (result.plain) strategyWhy = 'order';
+    else if (route.strategy === 'drain' && entryKey(chosen) !== outerLast && entries.some((row) => entryKey(row) === outerLast)) {
+      strategyWhy = 'drainNext';
+    }
+    let chosenWhy: ModelGroupTraceWhy = usable.length === 1 ? 'only' : strategyWhy;
+    if (chosenWhy === 'cheapest') {
+      const cost = costOf(facts[chosen.index]);
+      chosenWhy = cost === 0 && facts[chosen.index]?.windows ? 'cheapestFree' : Number.isFinite(cost) ? 'cheapest' : 'order';
+    }
+    return { picked: chosen, why: chosenWhy, ...(step ? { weightStep: step } : {}) };
+  };
+
+  let picked: Row | null = null;
+  let why: ModelGroupTraceWhy = 'only';
+  let weightStep: RouteWeightStep | undefined;
+  let creditsExcludedIndices: number[] | undefined;
+  const credited = ready.length === 0 ? usable.filter((row) => row.limited && row.credits) : [];
+  if (ready.length > 0) {
+    ({ picked, why, weightStep } = pickAmong(ready));
+  } else if (credited.length > 0) {
+    ({ picked, weightStep } = pickAmong(credited));
+    why = 'creditsFallback';
+  } else {
+    const recovering = usable.filter((row) => !row.creditsExcluded);
+    if (recovering.length > 0) {
+      picked = recovering.reduce((best, row) =>
+        (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
+      why = usable.length === 1 ? 'only' : 'soonest';
+    } else if (usable.length > 0) {
+      creditsExcludedIndices = usable.map((row) => row.index);
+    }
   }
 
   if (picked?.group && why === 'only' && (groupSize.get(picked.group) ?? 0) > 1) why = innerWhy.get(picked.group) ?? why;
@@ -520,6 +548,7 @@ export function pickModelGroupCandidate(
   return {
     index: picked?.index ?? null,
     trace,
+    ...(creditsExcludedIndices ? { creditsExcludedIndices } : {}),
     ...(options.needsImage ? { image: anyVision ? 'applied' as const : 'fallback' as const } : {}),
     ...(weightStep ? { weightStep } : {}),
   };

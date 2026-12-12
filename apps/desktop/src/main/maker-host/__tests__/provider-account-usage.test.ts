@@ -18,6 +18,7 @@ import {
   readZhipuCodingPlanAccountUsage,
   isZhipuCodingPlanProvider,
   parseDeepSeekAccountUsage,
+  peekMeteredProviderAccountUsage,
   parseZhipuCodingPlanQuota,
   readProviderAccountUsage,
   recordProviderAccountActivity,
@@ -950,6 +951,38 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageKeyReader(() => 'sk-other-account');
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])('drops an in-flight DeepSeek HTTP %s result from a replaced key', async (status) => {
+    let key = 'fake-deepseek-key-a';
+    setAccountUsageKeyReader(() => key);
+    const request = { providerId: 'deepseek' };
+    const newBalance = { ...DEEPSEEK_BALANCE, balance_infos: [{
+      ...DEEPSEEK_BALANCE.balance_infos[0], total_balance: '80.00', topped_up_balance: '80.00',
+    }] };
+    let finishOld!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(jsonRes(newBalance));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'ready', snapshot: { balances: [{ totalBalance: '194.06' }] },
+    });
+    nowMs += 31 * 60_000;
+    const old = readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    key = 'fake-deepseek-key-b';
+    const fresh = await readProviderAccountUsage(request);
+    expect(fresh).toMatchObject({ status: 'ready', snapshot: { balances: [{ totalBalance: '80.00' }] } });
+    finishOld(jsonRes(DEEPSEEK_BALANCE, status));
+
+    await expect(old).resolves.toEqual({ status: 'unavailable', error: 'updating' });
+    await expect(readProviderAccountUsage(request)).resolves.toEqual(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([, options]) => options.headers.Authorization)).toEqual([
+      'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-b',
+    ]);
   });
 
   it('serves stale snapshot without network while inside the Retry-After window', async () => {
@@ -1910,5 +1943,60 @@ describe('Copilot local account quota', () => {
     expect(await readProviderAccountUsage(req)).toMatchObject({ status: 'unavailable', error: 'rate-limited', retryAt: now + 120_000 });
     expect(await readProviderAccountUsage({ ...req, forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'throttled', retryAt: now + 120_000 });
     expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('peekMeteredProviderAccountUsage', () => {
+  afterEach(() => resetProviderAccountUsageForTest());
+
+  it('reads only the cache for the current owner and credential', async () => {
+    const provider = mkProvider();
+    let dataOwnerId = 'owner';
+    let generation = 1;
+    let key = 'fixture-key';
+    const request = { providerId: provider.id, agent: 'codex' as const };
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId, generation }));
+    setAccountUsageKeyReader(() => key);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetcher);
+
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+    await readProviderAccountUsage(request);
+    expect(peekMeteredProviderAccountUsage(request)).toMatchObject({ balances: [{ currency: 'CNY', totalBalance: '194.06' }] });
+    key = 'new-key';
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    key = 'fixture-key';
+    dataOwnerId = 'another-owner';
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    dataOwnerId = 'owner';
+    generation += 1;
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an evicted credential identity as a miss even when its old balance is still cached', async () => {
+    const provider = mkProvider();
+    const request = { providerId: provider.id, agent: 'codex' as const };
+    let key = 'initial-fixture-key';
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageKeyReader(() => key);
+    const fetcher = vi.fn(async () => jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetcher);
+    await readProviderAccountUsage(request);
+
+    for (let index = 0; index < 256; index += 1) {
+      key = `rotation-fixture-${index}`;
+      const pending = readProviderAccountUsage(request);
+      key = 'initial-fixture-key';
+      await expect(pending).resolves.toMatchObject({ status: 'unavailable', error: 'updating' });
+    }
+
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    const fetches = fetcher.mock.calls.length;
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'ready' });
+    expect(fetcher).toHaveBeenCalledTimes(fetches + 1);
+    expect(peekMeteredProviderAccountUsage(request)).toMatchObject({ balances: [{ totalBalance: '194.06' }] });
   });
 });
