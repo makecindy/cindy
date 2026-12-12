@@ -1451,7 +1451,7 @@ describe('cloud companions in the roster', () => {
     expect(screen.getByText('Laptop preview')).toBeTruthy();
   });
 
-  it.each(['laptop', 'desk'])('keeps cloud-only Cindy on %s outside Buddy Sets and their member picker', async (homeDeviceId) => {
+  it.each(['laptop', 'desk'])('keeps cloud-only Cindy on %s outside Buddy Sets while allowing stale membership removal', async (homeDeviceId) => {
     const cloudCindyId = 'cloud-cindy';
     mocks.profiles = [bot({ id: 'custom-cindy', name: 'Cindy' })];
     mocks.remoteCindyIds = new Set([cloudCindyId]);
@@ -1463,16 +1463,38 @@ describe('cloud companions in the roster', () => {
     mocks.buddySets = { version: 1, sets: [{
       buddySetId: 'set-1', name: 'Writers', collapsed: true, buddyIds: [`${homeDeviceId}:${cloudCindyId}`],
     }] };
-    await renderSidebar();
+    mocks.updateBuddySets.mockImplementation((change: (state: BuddySetsState) => BuddySetsState) => {
+      mocks.buddySets = change(mocks.buddySets);
+      return mocks.buddySets;
+    });
+    const view = await renderSidebar();
 
     const cloudRow = screen.getByText('Cloud Cindy').closest('button');
     expect(cloudRow).not.toBeNull();
     expect(cloudRow!.closest('[data-buddy-set-id]')).toBeNull();
 
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' }), { key: 'Enter' });
-    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.buddySets.addBuddy' }), { key: 'ArrowRight' });
-    const members = await screen.findAllByRole('menuitemcheckbox');
-    expect(members.map((member) => member.getAttribute('aria-label'))).toEqual(['Cindy']);
+    const openMemberPicker = async () => {
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Writers, bots.buddySets.actions' }), { key: 'Enter' });
+      fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.buddySets.addBuddy' }), { key: 'ArrowRight' });
+      return screen.findByRole('menuitemcheckbox', { name: 'Cindy' });
+    };
+    const customCindy = await openMemberPicker();
+    const staleMembership = screen.getByRole('menuitemcheckbox', {
+      name: translate('bots.buddySets.unavailableMember', { index: 1 }),
+    });
+    expect(screen.getAllByRole('menuitemcheckbox')).toEqual([staleMembership, customCindy]);
+    expect(staleMembership.getAttribute('aria-checked')).toBe('true');
+    expect(customCindy.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(staleMembership);
+    expect(mocks.buddySets.sets[0]?.buddyIds).toEqual([]);
+    view.rerender(<TeammatesSection />);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+    const addableCindy = await openMemberPicker();
+    expect(screen.getAllByRole('menuitemcheckbox')).toEqual([addableCindy]);
+    fireEvent.click(addableCindy);
+    expect(mocks.buddySets.sets[0]?.buddyIds).toEqual(['custom-cindy']);
   });
 });
 
