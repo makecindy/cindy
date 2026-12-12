@@ -4043,11 +4043,31 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       model: 'm',
     });
     try {
-      await vi.advanceTimersByTimeAsync(500);
-      await handle.close();
+      const scanKey = runTmpScanKey(agentHome);
+      const deadline = performance.now() + 5_000;
+      for (;;) {
+        const pending = runTmpScanTracker.pending.get(scanKey);
+        if (pending && pending.size > 0) {
+          await Promise.all([...pending]);
+        }
+        if (
+          transientFailures === 1
+          && staleHomes.every((dir) => !existsSync(dir))
+          && (runTmpScanTracker.pending.get(scanKey)?.size ?? 0) === 0
+        ) {
+          break;
+        }
+        if (performance.now() >= deadline) {
+          throw new Error('stale run-tmp sweep did not complete under fake timers');
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(vi.isFakeTimers()).toBe(true);
       expect(transientFailures).toBe(1);
+      expect(staleHomes.every((dir) => !existsSync(dir))).toBe(true);
     } finally {
       rmSpy.mockRestore();
+      await handle.close();
     }
   });
 });
