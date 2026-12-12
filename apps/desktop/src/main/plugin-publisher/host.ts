@@ -2,7 +2,6 @@ import { app, type WebContents } from 'electron';
 
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { pluginAuthorOwnerKey } from '../plugin-author/host.js';
 import { startInstalledPublish, installedPublishNetwork, captureInstalledPublisher } from './startInstalledPublishCore.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, onAuthStateChange, refresh } from '../authManager.js';
@@ -15,7 +14,7 @@ import { isReservedConnectionPluginSlug } from '../cindy-brain/connectionAudienc
 import { createLogger } from '../logger.js';
 import { onQuit } from '../lifecycle.js';
 import { createDesktopPluginMarketApi } from '../plugin-market/api.desktop.js';
-import { createPluginAuthorApi } from '../plugin-author/host.js';
+import { createPluginAuthorApi, pluginAuthorOrganizationScope } from '../plugin-author/host.js';
 import type { PublisherAudienceHint } from '../../shared/pluginPublisher.js';
 import { PluginPublisherApi } from './api.js';
 import { loadPublisherAudienceContext } from './audienceContext.js';
@@ -293,7 +292,8 @@ export async function startInstalledPluginPublish(
     },
     start: (file, binding) => startPluginPublish(file, requester, { ...binding, network: installedPublishNetwork(assertCurrent, publisher, {
       fetch: serverApiFetch, pluginBaseUrl: () => getClientEndpoint('pluginApiBaseUrl'), authBaseUrl: () => getClientEndpoint('authApiBaseUrl'),
-      clientVersion: () => app.getVersion(), ownerKey: pluginAuthorOwnerKey, audience: publisherAudience(orgSlug), publisher: deps => new PluginPublisherApi(deps),
+      clientVersion: () => app.getVersion(), ownerKey: () => pluginAuthorOrganizationScope()?.lease ?? null,
+      audience: publisherAudience(orgSlug), publisher: deps => new PluginPublisherApi(deps),
     }) }),
     release: releasePreparedContribution,
   });
