@@ -1,4 +1,5 @@
 import { ChildProcess } from 'node:child_process';
+import { getCodexOwnerGuard } from '@cindy/maker-core/spawn-owned-codex';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reapCodexToolTreesSync, type CodexProcessSampler } from '../codex-tool-tree-reaper';
 import {
@@ -8,6 +9,7 @@ import {
 
 const logger = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => logger }));
+vi.mock('@cindy/maker-core/spawn-owned-codex', () => ({ getCodexOwnerGuard: vi.fn() }));
 
 const platform = process.platform;
 const root = 900100;
@@ -43,6 +45,7 @@ describe('reapCodexToolTreesSync', () => {
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
     vi.restoreAllMocks();
     logger.warn.mockClear();
+    vi.mocked(getCodexOwnerGuard).mockReset();
   });
 
   it('uses the live spawned handle as the root and rechecks the tail before each signal', () => {
@@ -60,6 +63,25 @@ describe('reapCodexToolTreesSync', () => {
       { kind: 'parents', pids: [tool, root] },
     ]);
     expect(kill.mock.calls).toEqual([[child, 'SIGKILL'], [tool, 'SIGKILL']]);
+  });
+
+  it('keeps the owner guard alive during normal shutdown even when its handshake is pending', () => {
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const guard = { pid: undefined as number | undefined };
+    const handle = spawned(root);
+    vi.mocked(getCodexOwnerGuard).mockReturnValue(guard);
+    registerCodexProcessRole(root, 'task-host', handle);
+    const rows = [[tool, root], [neighbour, root], [root, process.pid]] as const;
+    const sample = processTable(rows);
+
+    expect(reapCodexToolTreesSync(sample)).toMatchObject({ appServers: 0, unreapedAppServers: 1 });
+    expect(sample).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+
+    guard.pid = neighbour;
+    expect(reapCodexToolTreesSync(sample)).toMatchObject({ appServers: 1, killedToolTrees: 1, unreapedAppServers: 0 });
+    expect(getCodexOwnerGuard).toHaveBeenCalledWith(handle);
+    expect(kill.mock.calls).toEqual([[tool, 'SIGKILL']]);
   });
 
   it('withholds signals when the re-read loses an ancestor', () => {

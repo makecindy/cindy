@@ -47,8 +47,8 @@ vi.mock('../codex-auth-state.js', async importOriginal => ({
   ...await importOriginal<typeof import('../codex-auth-state.js')>(),
   terminateCodexLoginProcess: (child: EventEmitter) => child.emit('exit', 1),
 }));
-vi.mock('node:child_process', () => ({
-  spawn: (_binary: string, _args: string[], options: any) => {
+vi.mock('@cindy/maker-core/spawn-owned-codex', () => ({
+  spawnOwnedCodex: (_binary: string, _args: string[], options: any) => {
     state.childEnv = options.env;
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(),

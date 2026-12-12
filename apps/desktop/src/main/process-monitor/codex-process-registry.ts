@@ -80,12 +80,13 @@ export function listCodexProcessPids(): number[] {
   return pids;
 }
 
-export function listCodexProcessReapTargets(): Array<{ pid: number; isCurrent: () => boolean }> {
+export function listCodexProcessReapTargets(): Array<{ pid: number; child: ChildProcess | undefined; isCurrent: () => boolean }> {
   return listCodexProcessPids().map(pid => {
     const registration = registrations.get(pid)!;
     const child = registration.codexChild;
     return {
       pid,
+      child,
       isCurrent: () => registrations.get(pid) === registration && child instanceof ChildProcess
         && child.pid === pid && !!child.spawnfile && !child.killed
         && child.exitCode === null && child.signalCode === null,

@@ -1,5 +1,6 @@
+import { spawnOwnedCodex } from '../spawn-owned-codex.js';
 import { promisify } from 'node:util';
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
 import type {
   CloseHandler,
@@ -48,7 +49,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
   let finishExitWait: (() => void) | undefined;
 
   const args = ['app-server', ...(opts.extraArgs ?? [])];
-  const child: ChildProcessWithoutNullStreams = spawn(opts.binaryPath, args, {
+  const child: ChildProcessWithoutNullStreams = spawnOwnedCodex(opts.binaryPath, args, {
     cwd: opts.cwd,
     env: opts.env,
     stdio: ['pipe', 'pipe', 'pipe'],

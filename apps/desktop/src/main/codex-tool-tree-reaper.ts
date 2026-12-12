@@ -1,6 +1,7 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import { getCodexOwnerGuard } from '@cindy/maker-core/spawn-owned-codex';
 import { createLogger } from './logger';
 import { listCodexProcessReapTargets } from './process-monitor/codex-process-registry';
 
@@ -89,7 +90,12 @@ export function reapCodexToolTreesSync(sample?: CodexProcessSampler): CodexToolR
   if (process.platform === 'win32') return result;
   const registered = listCodexProcessReapTargets();
   if (!registered.length) return result;
-  const owned = registered.filter(target => target.isCurrent());
+  const owned = registered.flatMap(target => {
+    if (!target.isCurrent()) return [];
+    const guard = target.child && getCodexOwnerGuard(target.child);
+    if (guard && guard.pid === undefined) return [];
+    return [{ ...target, guardPid: guard?.pid }];
+  });
   result.appServers = owned.length;
   result.unreapedAppServers = registered.length - owned.length;
   const readProcesses = sample ?? platformSampler();
@@ -132,6 +138,7 @@ export function reapCodexToolTreesSync(sample?: CodexProcessSampler): CodexToolR
 
       function walk(tools: readonly number[], ancestors: readonly ProcessRow[], toolRoot?: number): void {
         for (const pid of tools) {
+          if (pid === target.guardPid) continue;
           if (visits >= MAX_PROCESSES || performance.now() >= deadline || !target.isCurrent()) {
             incomplete = true;
             break;

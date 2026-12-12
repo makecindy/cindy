@@ -169,6 +169,7 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",
+	"packages/maker-core/src/agents/codex/spawn-owned-codex.ts",
 ]);
 
 const FULL_CI_ROOT_FILES = new Set([
