@@ -9306,6 +9306,10 @@
         "globalOccupied": "Já está a ser utilizada por outra aplicação. Escolha uma combinação diferente."
       },
       "items": {
+        "show-main-window": {
+          "label": "Mostrar janela principal",
+          "description": "Traga o {{appName}} para primeiro plano a partir de qualquer aplicação"
+        },
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
           "description": "Tapa de imediato todos os ecrãs enquanto a IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac"
@@ -9838,6 +9842,7 @@
         "rerecord": "Gravar novamente"
       },
       "yielded": {
+        "savedVoice": "A entrada de voz desta conta usa esta combinação de teclas. O seu atalho voltará a funcionar quando a combinação estiver livre.",
         "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
         "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },

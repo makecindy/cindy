@@ -3,7 +3,6 @@ import {
   clipboard,
   desktopCapturer,
   dialog,
-  globalShortcut,
   ipcMain,
   screen,
   shell,
@@ -16,14 +15,8 @@ import { measureTraceOperation } from '../performance-trace/measure';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
 import { t } from '../i18n.desktop';
 import type { SupportedLocale } from '../../shared/locale';
-import {
-  getAppShortcutStore,
-  setGlobalShortcutRegistrationFailures,
-  subscribeAppShortcutRecording,
-} from '../app-shortcuts';
 import { enumerateDesktopSources } from '../remote-desktop/captureSource';
 import { MAC_SCREEN_RECORDING_SETTINGS_URL } from '../computer-permission-guide/request';
-import { comboToElectronAccelerator } from '../../shared/appShortcuts';
 import {
   isRegionScreenshotAiAction,
   REGION_SCREENSHOT_CHANNEL as C,
@@ -47,13 +40,9 @@ import { REGION_CAPTURE_CHANNEL as LIVE } from '../../shared/regionCapture';
 import { registerRecordingAudioIpc } from './recordingAudio';
 
 const log = createLogger('region-screenshot');
-const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
-const SHORTCUT_ID = 'region-screenshot' as const;
 const CAPTURE_TIMEOUT_MS = 5000;
 
 let initialized = false;
-let registeredAccelerator: string | null = null;
-let recording = false;
 let starting = false;
 let active: RegionScreenshotSession | null = null;
 const pool = new OverlayPool();
@@ -81,13 +70,6 @@ export function initRegionScreenshot(): void {
   pool.setGoneHandler((overlay) => {
     if (active?.owns(overlay)) active.close();
   });
-  disposers.push(getAppShortcutStore().subscribe(syncShortcut));
-  disposers.push(
-    subscribeAppShortcutRecording((isRecording) => {
-      recording = isRecording;
-      syncShortcut();
-    }),
-  );
   const onDisplaysChanged = () => {
     active?.close();
     pool.reset();
@@ -103,55 +85,15 @@ export function initRegionScreenshot(): void {
     screen.removeListener('display-removed', onDisplaysChanged);
     screen.removeListener('display-metrics-changed', onMetricsChanged);
   });
-  syncShortcut();
 }
 
 export function stopRegionScreenshot(): void {
   for (const dispose of disposers.splice(0)) dispose();
-  if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
-  registeredAccelerator = null;
   active?.close();
   pool.destroyAll();
   editor.dispose();
   recordingPreview.dispose();
   closeAllPins();
-}
-
-function desiredAccelerator(): string | null {
-  const combo = getAppShortcutStore().getEffectiveCombos(SHORTCUT_ID)[0];
-  return combo ? comboToElectronAccelerator(combo, process.platform) : null;
-}
-
-function syncShortcut(): void {
-  if (!initialized) return;
-  if (DISABLE_GLOBAL_SHORTCUTS) {
-    setGlobalShortcutRegistrationFailures([]);
-    return;
-  }
-  const desired = recording ? null : desiredAccelerator();
-  if (desired === registeredAccelerator) return;
-  if (registeredAccelerator) globalShortcut.unregister(registeredAccelerator);
-  registeredAccelerator = null;
-  if (recording) return;
-  if (!desired) {
-    setGlobalShortcutRegistrationFailures([]);
-    return;
-  }
-  let ok = false;
-  try {
-    ok = globalShortcut.register(desired, () => {
-      void startRegionScreenshot();
-    });
-  } catch (error) {
-    log.warn('screenshot shortcut registration threw', { accelerator: desired, error });
-  }
-  if (ok) {
-    registeredAccelerator = desired;
-    setGlobalShortcutRegistrationFailures([]);
-  } else {
-    log.warn('screenshot shortcut is unavailable', { accelerator: desired });
-    setGlobalShortcutRegistrationFailures([SHORTCUT_ID]);
-  }
 }
 
 function registerIpc(): void {
@@ -210,7 +152,7 @@ function startFromComposer(target: RegionScreenshotComposeTarget): boolean {
   return true;
 }
 
-async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
+export async function startRegionScreenshot(composerTarget: RegionScreenshotComposeTarget | null = null): Promise<void> {
   if (isAppSessionBoundaryPending()) return;
   const ownerScope = activeOwnerScopeKey();
   if (active || starting) return;

@@ -88,6 +88,11 @@ export function getAppShortcutOverrides(): AppShortcutOverrides {
   return { ...overridesSnapshot };
 }
 
+export function getVoiceShortcutCombos(): readonly AppShortcutCombo[] {
+  ensureInitialized();
+  return voiceYieldCombos;
+}
+
 export function getAppShortcutGlobalFailures(): AppShortcutId[] {
   ensureInitialized();
   return [...globalFailures];

@@ -9149,6 +9149,10 @@
         "globalOccupied": "已為他應用程式所佔，請另擇組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯主窗",
+          "description": "雖用他器，亦可使 {{appName}} 主窗居前"
+        },
         "away-guard": {
           "label": "啟隱私畫面",
           "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
@@ -9681,6 +9685,7 @@
         "rerecord": "重錄"
       },
       "yielded": {
+        "savedVoice": "此號以此鍵作聲入。聲入釋鍵，則原設自復。",
         "shortcut": "預設之鍵與「{{name}}」相衝而避讓，點右可另定",
         "voice": "預設之鍵與聲入捷徑相衝而避讓，點右可另定"
       },

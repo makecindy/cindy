@@ -1,0 +1,474 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
+import { registerGlobalVoiceInputIpc } from '../../voice-input/global.js';
+import type { VoiceInputShortcut } from '../../../shared/voiceInputData';
+import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
+import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
+import { appShortcutsPortableSettings, getAppShortcutStore, registerAppShortcutIpc } from '../index';
+import { registerGlobalAppShortcuts } from '../registerGlobalAppShortcuts';
+import { installAwayGuardShortcut } from '../../remote-desktop/awayGuardShortcut';
+import { isAwayGuardSupportedPlatform } from '../../../shared/awayGuard';
+import { VoiceInputDataStore, voiceInputDataStore } from '../../voice-input/VoiceInputDataStore.js';
+
+const native = vi.hoisted(() => ({
+  keys: new Map<string, () => void>(),
+  focusedWindow: { webContents: { id: 1, send: vi.fn() } },
+  invoke: vi.fn(),
+  on: vi.fn(),
+  directory: '',
+}));
+vi.mock('electron', () => ({
+  app: { getPath: () => native.directory, on: vi.fn(), once: vi.fn() },
+  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => native.focusedWindow },
+  ipcMain: { handle: native.invoke, on: native.on },
+  globalShortcut: {
+    register(key: string, callback: () => void) {
+      if (native.keys.has(key)) return false;
+      native.keys.set(key, callback);
+      return true;
+    },
+    unregister: (key: string) => native.keys.delete(key),
+  },
+}));
+vi.mock('../../voice-input/index.js', () => ({
+  onVoiceInputReady: vi.fn(),
+  prewarmVoiceInputProvider: vi.fn(),
+}));
+vi.mock('../../linuxX11Session.js', () => ({ isLinuxX11Session: () => true }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
+
+function key(code: string) {
+  return { code, ctrl: false, alt: false, meta: false, shift: false };
+}
+let setBinding: (event: object, id: string, combo: ReturnType<typeof key> | null) => Promise<unknown>;
+let clearBinding: (event: object, id: string) => Promise<unknown>;
+let resetBindings: (event: object) => Promise<unknown>;
+let setRecording: (event: object, active: boolean) => void;
+let getBindings: (event: object) => void;
+let syncVoice: (event: object, shortcut: VoiceInputShortcut | null) => Promise<{ ok: boolean }>;
+function setOverride(id: string, code: string | null) {
+  return setBinding({}, id, code === null ? null : key(code));
+}
+function record(active: boolean) {
+  setRecording({ sender: { once: vi.fn() } }, active);
+}
+function snapshot(): { overrides: AppShortcutOverrides; globalFailures: string[] } {
+  const event = { returnValue: undefined };
+  getBindings(event);
+  return event.returnValue!;
+}
+function disk() {
+  return JSON.parse(fs.readFileSync(path.join(native.directory, 'app-shortcuts.v1.json'), 'utf8')).overrides;
+}
+
+function commitHostBinding(code: string | ReturnType<typeof key>) {
+  const before = nativeShortcutSettings.read();
+  if (before.status !== 'ready') throw new Error('Expected readable shortcut settings');
+  return nativeShortcutSettings.commit({
+    set: {
+      entries: [
+        { id: 'show-main-window', ...(typeof code === 'string' ? key(code) : code) },
+        { id: 'region-screenshot', ...key('F18') },
+      ],
+    },
+    clear: [],
+  }, { expectedRevision: before.revision });
+}
+
+describe('desktop global shortcuts', () => {
+  const showMainWindow = vi.fn();
+  const captureRegion = vi.fn();
+  let stop: (() => void) | undefined;
+  beforeAll(() => {
+    registerAppShortcutIpc();
+    registerGlobalVoiceInputIpc({ getMainWindow: () => null, isSecondaryAppWindow: () => false });
+    syncVoice = native.invoke.mock.calls.find(([channel]) => channel === 'voice-input:global-shortcut:set')![1];
+    setBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-override')![1];
+    clearBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:clear-override')![1];
+    resetBindings = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:reset-all')![1];
+    setRecording = native.on.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-recording')![1];
+    getBindings = native.on.mock.calls.find(([channel]) => channel === 'app-shortcuts:get')![1];
+  });
+  beforeEach(async () => {
+    vi.stubEnv('XDT_DISABLE_GLOBAL_SHORTCUTS', '');
+    native.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-shortcut-'));
+    native.keys.clear();
+    native.focusedWindow.webContents.send.mockClear();
+    showMainWindow.mockClear();
+    captureRegion.mockClear();
+    getAppShortcutStore().resetAll();
+    await setOverride('region-screenshot', 'F18');
+  });
+  afterEach(() => {
+    record(false);
+    stop?.();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(native.directory, { recursive: true, force: true });
+  });
+
+  it('registers platform defaults, releases recordings, and routes both keys after a host swap', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    const defaults = process.platform === 'darwin' ? ['Alt+Command+C'] : process.platform === 'win32' ? ['Ctrl+Alt+C'] : [];
+    expect([...native.keys.keys()]).toEqual([...defaults, 'F18']);
+    await setOverride('show-main-window', 'F17');
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledTimes(1);
+    record(true);
+    expect(native.keys.size).toBe(0);
+    record(false);
+    expect(native.keys.has('F17')).toBe(true);
+    await getAppShortcutStore().commitHost(
+      { 'show-main-window': key('F18'), 'region-screenshot': key('F17') },
+      ['show-main-window', 'region-screenshot'], {},
+    );
+    native.keys.get('F18')!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
+    expect(captureRegion).not.toHaveBeenCalled();
+    native.keys.get('F17')!();
+    expect(captureRegion).toHaveBeenCalledTimes(1);
+    await setOverride('show-main-window', null);
+    expect([...native.keys.keys()]).toEqual(['F17']);
+    stop();
+    expect(native.keys.size).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'linux')('honors an existing voice key at startup and follows its settings changes', async () => {
+    const darwin = process.platform === 'darwin';
+    const accelerator = darwin ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const shortcut = { code: 'KeyC', key: 'c', modifiers: { meta: darwin, ctrl: !darwin, alt: true, shift: false, fn: false } };
+    const voice = new VoiceInputDataStore();
+    vi.spyOn(voiceInputDataStore, 'observeShortcut').mockImplementation(listener => voice.observeShortcut(listener));
+    fs.writeFileSync(path.join(native.directory, 'voice-input-data.v1.json'), JSON.stringify({ settings: { shortcut, language: 'obsolete' } }));
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    expect(native.keys.has(accelerator)).toBe(false);
+    expect(getAppShortcutStore().getEffectiveCombos('show-main-window')).toEqual([]);
+    const candidate = { ...key('KeyC'), ctrl: !darwin, meta: darwin, alt: true };
+    const previous = disk();
+    await expect(setBinding({}, 'show-main-window', candidate)).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
+    await expect(commitHostBinding(candidate)).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    await expect(appShortcutsPortableSettings.applyPatch(() => ({ 'show-main-window': candidate })))
+      .rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(disk()).toEqual(previous);
+    voice.updateSettings({ shortcut: null });
+    native.keys.get(accelerator)!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    voice.updateSettings({ shortcut });
+    expect(native.keys.has(accelerator)).toBe(false);
+    voice.updateSettings({ shortcut: null });
+  });
+
+  it.each([false, true])('routes a saved binding to the active account voice shortcut and restores it after release (recording=%s)', async recording => {
+    vi.useFakeTimers();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    const originalDirectory = getUserDataDir();
+    const originalSession = getActiveAppSession();
+    configureUserDataDir(native.directory);
+    const combo = { ...key('KeyU'), ctrl: true, alt: true };
+    const accelerator = 'Ctrl+Alt+U';
+    const voiceKey = { code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, meta: false, shift: false, fn: false } };
+    const saveVoice = (owner: string, shortcut: typeof voiceKey | null) => {
+      commitVolatileAppSession('cloud', owner);
+      const file = ownerScopedUserDataPath('voice-input-data.v1.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ settings: { shortcut }, dictionarySyncInitialized: true, linuxX11DefaultShortcutMigrated: true }));
+      return file;
+    };
+    try {
+      const voiceB = saveVoice('B', voiceKey);
+      const voiceA = saveVoice('A', null);
+      stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+      await setBinding({}, 'show-main-window', combo);
+      const files = [path.join(native.directory, 'app-shortcuts.v1.json'), voiceA, voiceB];
+      const readFiles = () => files.map(file => fs.readFileSync(file, 'utf8'));
+      const saved = readFiles();
+      const show = native.keys.get(accelerator)!;
+      show();
+      commitVolatileAppSession('cloud', 'B');
+      expect(getAppShortcutStore().getEffectiveCombos('show-main-window')).toEqual([]);
+      expect(native.keys.has(accelerator)).toBe(false);
+      expect(await syncVoice({}, voiceInputDataStore.getSettings().shortcut)).toMatchObject({ ok: true });
+      const voice = native.keys.get(accelerator);
+      expect(voice).toBeTypeOf('function');
+      expect(voice).not.toBe(show);
+      voice!();
+      expect(native.focusedWindow.webContents.send).toHaveBeenCalledWith('voice-input:global-shortcut-trigger', expect.any(Object));
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      record(true);
+      record(false);
+      expect(native.keys.get(accelerator)).toBe(voice);
+      record(recording);
+      commitVolatileAppSession('cloud', 'A');
+      expect(await syncVoice({}, voiceInputDataStore.getSettings().shortcut)).toMatchObject({ ok: true });
+      if (recording) {
+        expect(native.keys.has(accelerator)).toBe(false);
+        record(false);
+      }
+      native.keys.get(accelerator)?.();
+      expect(showMainWindow).toHaveBeenCalledTimes(2);
+      expect(snapshot().globalFailures).not.toContain('show-main-window');
+      expect(readFiles()).toEqual(saved);
+    } finally {
+      stop?.();
+      stop = undefined;
+      commitVolatileAppSession(originalSession.mode, originalSession.dataOwnerId);
+      configureUserDataDir(originalDirectory);
+      vi.useRealTimers();
+    }
+  });
+
+  it.skipIf(process.platform === 'linux')('preserves a custom key when the default is occupied during reset', async () => {
+    const accelerator = process.platform === 'darwin' ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const external = vi.fn();
+    native.keys.set(accelerator, external);
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    expect(snapshot().globalFailures).toContain('show-main-window');
+    await setOverride('show-main-window', 'F17');
+    await expect(resetBindings({})).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
+    await expect(clearBinding({}, 'show-main-window')).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.get(accelerator)).toBe(external);
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    native.keys.delete(accelerator);
+    await clearBinding({}, 'show-main-window');
+    expect(native.keys.has('F17')).toBe(false);
+    native.keys.get(accelerator)!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports occupied saved keys independently without releasing another owner', async () => {
+    const otherApp = vi.fn();
+    await setOverride('show-main-window', 'F17');
+    native.keys.set('F17', otherApp);
+    native.keys.set('F18', otherApp);
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    expect(snapshot().globalFailures).toEqual(['region-screenshot', 'show-main-window']);
+    await setOverride('copy-session-link', 'F19');
+    expect(disk()['copy-session-link']).toEqual(key('F19'));
+    await setOverride('region-screenshot', null);
+    expect(snapshot().globalFailures).toEqual(['show-main-window']);
+    await setOverride('show-main-window', null);
+    expect(snapshot().globalFailures).toEqual([]);
+    expect([...native.keys.values()]).toEqual([otherApp, otherApp]);
+  });
+
+  it('checks both sides of a host swap while recording has released their previous registrations', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setOverride('show-main-window', 'F17');
+    record(true);
+    const external = vi.fn();
+    native.keys.set('F17', external);
+    const swap = () => getAppShortcutStore().commitHost(
+      { 'show-main-window': key('F18'), 'region-screenshot': key('F17') },
+      ['show-main-window', 'region-screenshot'], {},
+    );
+    await expect(swap()).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(native.keys.has('F18')).toBe(false);
+    expect(native.keys.get('F17')).toBe(external);
+    expect(disk()).toEqual({ 'show-main-window': key('F17'), 'region-screenshot': key('F18') });
+    native.keys.delete('F17');
+    await swap();
+    record(false);
+    native.keys.get('F18')!();
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(captureRegion).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === 'linux')('reserves reactivated defaults together before resetting local and global overrides', async () => {
+    const mac = process.platform === 'darwin';
+    const showDefault = mac ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const captureDefault = mac ? 'Ctrl+Shift+A' : 'Alt+Shift+A';
+    const showLabel = mac ? '⌥⌘C' : showDefault;
+    const captureLabel = mac ? '⌃⇧A' : captureDefault;
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setBinding({}, 'copy-session-link', { ...key('KeyC'), ctrl: !mac, meta: mac, alt: true });
+    const file = path.join(native.directory, 'app-shortcuts.v1.json');
+    const original = fs.readFileSync(file);
+    const overrides = snapshot().overrides;
+    const capture = native.keys.get('F18');
+    const external = vi.fn();
+    native.keys.set(showDefault, external);
+    await expect(resetBindings({})).rejects.toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${showLabel}`);
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(snapshot().overrides).toEqual(overrides);
+    expect(native.keys.get(showDefault)).toBe(external);
+    expect(native.keys.get('F18')).toBe(capture);
+    native.keys.delete(showDefault);
+
+    native.keys.set(captureDefault, external);
+    await expect(resetBindings({})).rejects.toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${captureLabel}`);
+    expect(native.keys.has(showDefault)).toBe(false);
+    expect(native.keys.get(captureDefault)).toBe(external);
+    expect(native.keys.get('F18')).toBe(capture);
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(snapshot().overrides).toEqual(overrides);
+    native.keys.delete(captureDefault);
+
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      expect(native.keys.has(showDefault)).toBe(true);
+      expect(native.keys.has(captureDefault)).toBe(true);
+      throw new Error('disk full');
+    });
+    await expect(resetBindings({})).rejects.toThrow('APP_SHORTCUTS_WRITE_FAILED');
+    expect([...native.keys.keys()]).toEqual(['F18']);
+    native.keys.get('F18')!();
+    expect(captureRegion).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(snapshot().overrides).toEqual(overrides);
+
+    await resetBindings({});
+    expect(disk()).toEqual({});
+    expect(native.keys.has('F18')).toBe(false);
+    native.keys.get(showDefault)!();
+    native.keys.get(captureDefault)!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(captureRegion).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('retains the old key and file on rejected rebind (recording=%s)', async recording => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setOverride('show-main-window', 'F17');
+    const otherApp = vi.fn();
+    native.keys.set('F20', otherApp);
+    record(recording);
+    await expect(setOverride('show-main-window', 'F20')).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(snapshot().overrides['show-main-window']).toEqual(key('F17'));
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.get('F20')).toBe(otherApp);
+    record(false);
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(!isAwayGuardSupportedPlatform(process.platform, os.release()))('hands the active privacy screen default to screenshot only after saving the new binding', async () => {
+    const activate = vi.fn(async () => {});
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    const away = installAwayGuardShortcut(() => true, activate);
+    const combo = { ...key('KeyL'), ctrl: true, meta: true };
+    const accelerator = 'Ctrl+Command+L';
+    try {
+      const nativeCallback = native.keys.get(accelerator)!;
+      nativeCallback();
+      expect(activate).toHaveBeenCalledOnce();
+      vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+      await expect(setBinding({}, 'region-screenshot', combo)).rejects.toThrow('APP_SHORTCUTS_WRITE_FAILED');
+      expect(disk()['region-screenshot']).toEqual(key('F18'));
+      expect(native.keys.get(accelerator)).toBe(nativeCallback);
+      nativeCallback();
+      expect(activate).toHaveBeenCalledTimes(2);
+      await setBinding({}, 'region-screenshot', combo);
+      expect(native.keys.get(accelerator)).toBe(nativeCallback);
+      nativeCallback();
+      expect(captureRegion).toHaveBeenCalledOnce();
+      record(true);
+      expect(native.keys.has(accelerator)).toBe(false);
+      record(false);
+      native.keys.get(accelerator)!();
+      expect(captureRegion).toHaveBeenCalledTimes(2);
+      await clearBinding({}, 'region-screenshot');
+      native.keys.get(accelerator)!();
+      expect(activate).toHaveBeenCalledTimes(3);
+    } finally {
+      away.stop();
+    }
+    const external = vi.fn();
+    native.keys.set(accelerator, external);
+    await expect(setBinding({}, 'region-screenshot', combo)).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(native.keys.get(accelerator)).toBe(external);
+  });
+
+  it('rejects a host commit to an externally owned key without changing either binding or the file', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setOverride('show-main-window', 'F17');
+    const externalOwner = vi.fn();
+    native.keys.set('F20', externalOwner);
+    const file = path.join(native.directory, 'app-shortcuts.v1.json');
+    const original = fs.readFileSync(file, 'utf8');
+    await expect(commitHostBinding('F20')).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect.soft(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect.soft(snapshot().overrides['show-main-window']).toEqual(key('F17'));
+    expect.soft(native.keys.get('F20')).toBe(externalOwner);
+    native.keys.get('F17')?.();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the working default and file when migration imports an externally owned key', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    const external = vi.fn();
+    native.keys.set('F20', external);
+    const file = path.join(native.directory, 'app-shortcuts.v1.json');
+    const original = fs.readFileSync(file, 'utf8');
+    await expect(appShortcutsPortableSettings.applyPatch(() => ({
+      'show-main-window': key('F20'),
+    }))).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(snapshot().overrides['show-main-window']).toBeUndefined();
+    expect(native.keys.get('F20')).toBe(external);
+    if (process.platform !== 'linux') {
+      native.keys.get(process.platform === 'darwin' ? 'Alt+Command+C' : 'Ctrl+Alt+C')!();
+      expect(showMainWindow).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('reserves a migrated key through disk replacement and releases it on failure', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    const apply = (code: string) => appShortcutsPortableSettings.applyPatch(() => ({
+      'show-main-window': key(code),
+    }));
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      expect(native.keys.has('F19')).toBe(true);
+      throw new Error('disk full');
+    });
+    await expect(apply('F19')).rejects.toThrow('disk full');
+    expect(native.keys.has('F19')).toBe(false);
+    expect(disk()['show-main-window']).toBeUndefined();
+    expect(await apply('F19')).toBe(true);
+    expect(await apply('F20')).toBe(false);
+    expect(disk()['show-main-window']).toEqual(key('F19'));
+    native.keys.get('F19')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(native.keys.has('F20')).toBe(false);
+  });
+
+  it('releases the candidate on host write failure and allows a later retry', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setOverride('show-main-window', 'F17');
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    await expect(commitHostBinding('F19')).rejects.toThrow();
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.has('F19')).toBe(false);
+    native.keys.get('F17')!();
+    await commitHostBinding('F19');
+    expect(native.keys.has('F17')).toBe(false);
+    native.keys.get('F19')!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases a tentative key on disk failure, then holds the successful key through recorder cleanup', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    await setOverride('show-main-window', 'F17');
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    await expect(setOverride('show-main-window', 'F19')).rejects.toThrow('APP_SHORTCUTS_WRITE_FAILED');
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.has('F19')).toBe(false);
+    native.keys.get('F17')!();
+    record(true);
+    await setOverride('show-main-window', 'F19');
+    const reserved = native.keys.get('F19')!;
+    reserved();
+    expect(showMainWindow).toHaveBeenCalledTimes(1);
+    record(false);
+    expect(native.keys.get('F19')).toBe(reserved);
+    native.keys.get('F19')!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
+    expect(native.keys.has('F17')).toBe(false);
+  });
+});

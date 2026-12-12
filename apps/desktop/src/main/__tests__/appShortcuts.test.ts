@@ -71,6 +71,21 @@ function electronInput(code: string, mods: Partial<AppShortcutCombo> = {}) {
 }
 
 describe('matching', () => {
+  it('keeps show-window defaults behind existing user shortcuts on Windows and macOS, and unbound on Linux X11', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const effective = (overrides = {}, voice: AppShortcutCombo[] = []) =>
+        getEffectiveAppShortcuts(overrides, platform, voice, true).get('show-main-window');
+      const binding = combo('KeyC', { alt: true, meta: platform === 'darwin', ctrl: platform === 'win32' });
+      expect(effective()).toEqual(platform === 'linux' ? [] : [binding]);
+      expect(effective({ 'region-screenshot': binding })).toEqual([]);
+      expect(effective({}, [binding])).toEqual([]);
+      expect(effective({ 'show-main-window': null })).toEqual([]);
+      const custom = { 'show-main-window': combo('F17') };
+      expect(effective(custom)).toEqual([custom['show-main-window']]);
+      expect(effective(custom, [combo('F17')])).toEqual([]);
+      expect(findYieldedAppShortcutReason('show-main-window', custom, platform, [combo('F17')], true)).toEqual({ kind: 'voice' });
+    }
+  });
   it('matches exact modifier state only', () => {
     const c = combo('KeyB', { meta: true });
     expect(matchesKeyboardEvent(keyboardEvent('KeyB', { meta: true }), c)).toBe(true);

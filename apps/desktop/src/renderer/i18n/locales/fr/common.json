@@ -9306,6 +9306,10 @@
         "globalOccupied": "Déjà utilisée par une autre application. Choisissez une autre combinaison."
       },
       "items": {
+        "show-main-window": {
+          "label": "Afficher la fenêtre principale",
+          "description": "Ramenez {{appName}} au premier plan depuis n’importe quelle application"
+        },
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
           "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
@@ -9838,6 +9842,7 @@
         "rerecord": "Réenregistrer"
       },
       "yielded": {
+        "savedVoice": "La saisie vocale de ce compte utilise cette combinaison de touches. Votre raccourci fonctionnera de nouveau dès qu’elle sera libre.",
         "shortcut": "Le raccourci par défaut a cédé devant « {{name}} ». Cliquez pour en définir un autre.",
         "voice": "Le raccourci par défaut a cédé devant la saisie vocale. Cliquez pour en définir un autre."
       },

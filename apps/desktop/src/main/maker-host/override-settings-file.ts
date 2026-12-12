@@ -14,7 +14,10 @@ export interface OverrideSettingsMutation<T> {
   clear?: Array<keyof T>;
 }
 type OverrideSettingsPatchOptions = { preserveDefaults?: boolean; repairMalformedFile?: boolean };
-type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => OverrideSettingsMutation<T>;
+type LockedSettingsMutation<T> = OverrideSettingsMutation<T> & {
+  prepareWrite?: () => (() => void) | undefined;
+};
+type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => LockedSettingsMutation<T>;
 
 export interface OverrideSettingsCommitOptions {
   expectedRevision?: string;
@@ -287,7 +290,7 @@ export function createOverrideSettingsFile<T>(options: {
         if (commitOptions.expectedRevision !== undefined && before.revision !== commitOptions.expectedRevision) {
           throw new OverrideSettingsError('CONFLICT');
         }
-        const change = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
+        const change: LockedSettingsMutation<T> = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
         if (!Object.keys(change.set ?? {}).length && !change.clear?.length) {
           checkWritable();
           commitOptions.assertCurrent?.();
@@ -303,7 +306,13 @@ export function createOverrideSettingsFile<T>(options: {
         if (commitOptions.beforePublish) await commitOptions.beforePublish();
         checkWritable();
         commitOptions.assertCurrent?.();
-        writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
+        const undo = change.prepareWrite?.();
+        try {
+          writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
+        } catch (error) {
+          undo?.();
+          throw error;
+        }
         return receipt;
       },
     );

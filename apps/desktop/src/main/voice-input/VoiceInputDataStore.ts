@@ -20,7 +20,7 @@ import {
 } from '@cindy/voice-input-core';
 
 import { createLogger } from '../logger.js';
-import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionStable } from '../appSessionState.js';
 import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
 import { voiceDictionarySyncStore } from './VoiceDictionarySyncStore.js';
@@ -185,6 +185,14 @@ export class VoiceInputDataStore {
     return () => this.settingsListeners.delete(listener);
   }
 
+  observeShortcut(listener: (shortcut: VoiceInputSettings['shortcut']) => void): () => void {
+    const refreshOwner = () => listener(this.load().settings.shortcut);
+    refreshOwner();
+    const unsubscribeSettings = this.onSettingsUpdated((_before, after) => listener(after.shortcut));
+    const unsubscribeOwner = onAppSessionStable(refreshOwner);
+    return () => { unsubscribeSettings(); unsubscribeOwner(); };
+  }
+
   updateSettings(patch: unknown): VoiceInputSettings {
     const current = this.load();
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
@@ -201,13 +209,17 @@ export class VoiceInputDataStore {
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
     }
+    this.notifySettingsUpdated(current.settings, nextSettings);
+    return cloneSettings(nextSettings);
+  }
+
+  private notifySettingsUpdated(before: VoiceInputSettings, after: VoiceInputSettings): void {
     for (const listener of this.settingsListeners) {
       try {
-        listener(current.settings, nextSettings);
+        listener(before, after);
       } catch {
       }
     }
-    return cloneSettings(nextSettings);
   }
 
   deleteDictionaryEntries(entryIds: string[]): VoiceInputSettings {
@@ -539,6 +551,7 @@ export class VoiceInputDataStore {
       settings: migrated,
       history: compactVoiceInputHistoryIfNeeded(history),
     });
+    this.notifySettingsUpdated(current.settings, migrated);
     return this.getSnapshot();
   }
 

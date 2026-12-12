@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import {
   getEffectiveAppShortcuts,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
   type AppShortcutOverrides,
@@ -52,6 +53,10 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: (id: AppShortcutId) =>
     getEffectiveAppShortcuts(storeState.overrides, storeState.platform).get(id) ?? [],
   getAppShortcutGlobalFailures: () => storeState.globalFailures,
+  getVoiceShortcutCombos: () => {
+    const combo = storeState.voiceShortcut && voiceInputShortcutToAppShortcutCombo(storeState.voiceShortcut);
+    return combo ? [combo] : [];
+  },
   getAppShortcutOverrides: () => storeState.overrides,
   getAppShortcutPlatform: () => storeState.platform,
   getAppShortcutLinuxX11: () => false,
