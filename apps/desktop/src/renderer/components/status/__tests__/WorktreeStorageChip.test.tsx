@@ -375,6 +375,7 @@ describe('WorktreeStorageChip', () => {
     clearSessionStarting('sess-main');
     resetSessionBackgroundActivityStoreForTests();
     resetWorktreeStorageCacheForTests();
+    setDataOwnerGeneration(null, 0);
   });
 
   it('shows cold-loading spinner then a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
@@ -1554,6 +1555,110 @@ describe('WorktreeStorageChip', () => {
     view.unmount();
     expect(worktreeListeners).toHaveLength(0);
     expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
+  });
+
+  it('keeps the mounted trigger after five minutes and refreshes without hiding the last snapshot', async () => {
+    const props = {
+      baseRepo: 'D:\\repos\\flash-party-retro',
+      isWorktreeSession: true,
+      currentWorktreePath: 'D:\\repos\\flash-party-retro\\.cindy-worktrees\\bold-edison',
+      currentSessionId: 'sess-cur',
+      isRunning: false,
+      onArchiveSession: vi.fn().mockResolvedValue(true),
+    };
+    const view = render(<WorktreeStorageChip {...props} />);
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 14.2 GB');
+
+    let rejectRefresh!: (reason: Error) => void;
+    candidatesMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRefresh = reject;
+        }),
+    );
+    act(() => {
+      vi.advanceTimersByTime(300_001);
+    });
+    view.rerender(<WorktreeStorageChip {...props} />);
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 14.2 GB');
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('worktree-storage-loading')).toBeNull();
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 14.2 GB');
+
+    await act(async () => {
+      rejectRefresh(new Error('scan unavailable'));
+    });
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 14.2 GB');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('worktree-storage-trigger'));
+    });
+    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('worktree-storage-popover')).toBeTruthy();
+    view.unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(300_001);
+    });
+    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    expect(getWorktreeStorageCacheStatsForTests().subscriberCount).toBe(0);
+  });
+
+  it('does not retain another account snapshot or its late refresh for the same mounted repo', async () => {
+    const props = {
+      baseRepo: 'D:\\repos\\flash-party-retro',
+      isWorktreeSession: true,
+      currentWorktreePath: 'D:\\repos\\flash-party-retro\\.cindy-worktrees\\bold-edison',
+      currentSessionId: 'sess-cur',
+      isRunning: false,
+      onArchiveSession: vi.fn().mockResolvedValue(true),
+    };
+    const view = render(<WorktreeStorageChip {...props} />);
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    let resolveOldRefresh!: (response: WorktreeCleanupCandidatesResponse) => void;
+    candidatesMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOldRefresh = resolve;
+        }),
+    );
+    act(() => {
+      vi.advanceTimersByTime(300_001);
+    });
+    view.rerender(<WorktreeStorageChip {...props} />);
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(candidatesMock).toHaveBeenCalledTimes(2);
+
+    setDataOwnerGeneration('snapshot-other-account');
+    view.rerender(<WorktreeStorageChip {...props} />);
+    expect(screen.queryByTestId('worktree-storage-trigger')).toBeNull();
+    candidatesMock.mockResolvedValue(
+      makeCandidatesResponse({
+        totalIdleBytes: 2 * GB,
+        safeReclaimableBytes: 2 * GB,
+        items: makeCandidatesResponse().items.map((item) => ({ ...item, sizeBytes: GB })),
+      }),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(candidatesMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 2.0 GB');
+    await act(async () => {
+      resolveOldRefresh(makeCandidatesResponse());
+    });
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toBe('可清理 2.0 GB');
+    expect(getWorktreeStorageCacheStatsForTests().snapshotCount).toBe(1);
+    view.unmount();
+    setDataOwnerGeneration(null, 0);
   });
 
   it('bounds snapshotCache and requestEpochs and evicts expired and stale-owner entries', async () => {
