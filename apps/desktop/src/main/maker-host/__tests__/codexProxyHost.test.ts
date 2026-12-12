@@ -4912,32 +4912,49 @@ describe('codex proxy host', () => {
     }
   });
 
-  it('keeps native disabled reasoning only when the selected Codex model advertises persistent', async () => {
+  it.each([
+    { route: 'direct', supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'direct', supported: false, native: 'disabled', expected: null },
+    { route: 'smart', supported: true, native: 'disabled', expected: 'disabled' },
+    { route: 'smart', supported: true, native: 'high', expected: 'high' },
+    { route: 'smart', supported: false, native: 'disabled', expected: 'high' },
+  ])('reconciles native $native on a $route route with persistent support $supported', async ({ route, supported, native, expected }) => {
     const host = await freshCodexProxyHost();
     const { setDiscoveredCodexModels } = await import('../active-catalog.js');
     const { mapCodexModelsToCatalog } = await import('../codexModelMapping.js');
+    const { withParentReasoningEffort } = await import('../codex-smart-subagent-routing.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
     host.setCodexProxyAuthInjection('oauth-bearer');
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined),
     });
     await host.ensureCodexProxyReady();
     const model = 'gpt-6.3-astra';
-    const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: {}, upstreamBase: 'https://chatgpt.com/backend-api/codex' };
+    const session = 'smart-persistent';
+    const headers: Record<string, string> = {};
     try {
-      for (const supported of [true, false]) {
-        setDiscoveredCodexModels(mapCodexModelsToCatalog({ models: [{
-          slug: model, visibility: 'list', supported_in_api: true,
-          supported_reasoning_levels: (supported ? ['high', 'persistent'] : ['high']).map(effort => ({ effort })),
-        }] }));
-        let body: unknown = { model, input: [], reasoning: { effort: 'disabled', context: 'all_turns' } };
-        for (const transform of mockState.createAnthropicCompatProxy.mock.calls[0][0].transformRequest) {
-          body = transform(body, ctx) ?? body;
-        }
-        expect(body).toHaveProperty('reasoning', supported
-          ? { effort: 'disabled', context: 'all_turns' }
-          : { context: 'all_turns' });
+      setDiscoveredCodexModels(mapCodexModelsToCatalog({ models: [{
+        slug: model, visibility: 'list', supported_in_api: true,
+        supported_reasoning_levels: (supported ? ['high', 'persistent'] : ['high']).map(effort => ({ effort })),
+      }] }));
+      if (route === 'smart') {
+        setSessionProvider(session, 'openai');
+        host.registerComposed(session, 'parent', 'PRODUCT_PROMPT', {
+          smartSubagentRoutes: withParentReasoningEffort([{ providerId: 'openai', catalogModel: model }], 'persistent'),
+        });
+        headers['thread-id'] = 'child';
+        headers['x-openai-subagent'] = 'collab_spawn';
+        headers['x-codex-parent-thread-id'] = 'parent';
       }
+      const ctx = { reqId: 1, method: 'POST', url: '/responses', headers, upstreamBase: 'https://chatgpt.com/backend-api/codex' };
+      let body: unknown = { model, input: [], reasoning: { effort: native, context: 'all_turns' } };
+      for (const transform of mockState.createAnthropicCompatProxy.mock.calls[0][0].transformRequest) {
+        body = transform(body, ctx) ?? body;
+      }
+      expect(body).toHaveProperty('reasoning', { context: 'all_turns', ...(expected ? { effort: expected } : {}) });
     } finally {
+      host.unregister(session);
+      clearSessionProvider(session);
       setDiscoveredCodexModels([]);
     }
   });

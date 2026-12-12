@@ -1175,9 +1175,10 @@ function httpEffortForRoute(
   const model = getActiveCatalog().providers.find(provider => provider.id === route.providerId)
     ?.models.codex?.find(candidate => candidate.id === route.catalogModel);
   const efforts = model?.efforts ?? [];
-  if (efforts.length === 0) return route.reasoningEffort;
-  const resolved = reconcileOutboundReasoningEffort(route.reasoningEffort, efforts);
-  return resolved ?? null;
+  const resolved = efforts.length === 0
+    ? route.reasoningEffort
+    : reconcileOutboundReasoningEffort(route.reasoningEffort, efforts) ?? null;
+  return resolved === 'persistent' ? undefined : resolved;
 }
 
 function observedReasoningEffort(body: Record<string, unknown>): string | undefined {
