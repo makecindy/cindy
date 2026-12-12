@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CustomProviderConfig } from '@cindy/model-providers';
+import type { CustomProviderConfig, PiReasoningEffort } from '@cindy/model-providers';
 import { applyCustomModelEdit } from '../customModelEdit';
 
 const config = (): CustomProviderConfig =>
@@ -60,6 +60,72 @@ describe('applyCustomModelEdit', () => {
     });
     expect(value.runtimes.pi!.models[0]!.mode).toBeUndefined();
     expect(value.runtimes.pi!.models[0]!.modalities).toBeUndefined();
+  });
+  it('declares reasoning efforts with a canonical order and default', () => {
+    const value = config();
+    expect(
+      applyCustomModelEdit(value, 'pi', 'm', {
+        kind: 'reasoning',
+        reasoning: true,
+        efforts: ['high', 'low', 'medium'],
+        defaultEffort: 'medium',
+      }),
+    ).toBe(true);
+    expect(value.runtimes.pi!.models[0]).toMatchObject({
+      reasoning: true,
+      reasoningEfforts: ['low', 'medium', 'high'],
+      reasoningDefaultEffort: 'medium',
+    });
+  });
+  it('clears or disables reasoning metadata explicitly', () => {
+    const value = config();
+    applyCustomModelEdit(value, 'pi', 'm', {
+      kind: 'reasoning',
+      reasoning: true,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+    });
+    applyCustomModelEdit(value, 'pi', 'm', {
+      kind: 'reasoning',
+      reasoning: false,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(value.runtimes.pi!.models[0]).toMatchObject({ reasoning: false });
+    expect(value.runtimes.pi!.models[0]!.reasoningEfforts).toBeUndefined();
+    applyCustomModelEdit(value, 'pi', 'm', {
+      kind: 'reasoning',
+      reasoning: null,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(value.runtimes.pi!.models[0]!.reasoning).toBeUndefined();
+  });
+  it('rejects empty, duplicate, unsupported, or invalidly defaulted reasoning efforts', () => {
+    for (const edit of [
+      { reasoning: true, efforts: [] as PiReasoningEffort[], defaultEffort: null },
+      { reasoning: true, efforts: ['low', 'low'] as PiReasoningEffort[], defaultEffort: null },
+      { reasoning: true, efforts: ['low'] as PiReasoningEffort[], defaultEffort: 'high' as PiReasoningEffort },
+    ]) {
+      const value = config();
+      expect(applyCustomModelEdit(value, 'pi', 'm', { kind: 'reasoning', ...edit })).toBe(false);
+      expect(value.runtimes.pi!.models[0]!.reasoning).toBeUndefined();
+    }
+    const codexValue = config();
+    codexValue.runtimes.codex = {
+      baseUrl: 'https://gateway.example.invalid/v1',
+      wireProtocol: 'openai-responses',
+      models: [{ id: 'm', name: 'M' }],
+    };
+    expect(
+      applyCustomModelEdit(codexValue, 'codex', 'm', {
+        kind: 'reasoning',
+        reasoning: true,
+        efforts: ['minimal'],
+        defaultEffort: null,
+      }),
+    ).toBe(false);
+    expect(codexValue.runtimes.codex.models[0]!.reasoning).toBeUndefined();
   });
   it('changes nothing for a missing model or an unknown API', () => {
     const value = config();

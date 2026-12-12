@@ -6,7 +6,7 @@ import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGh
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, resolveModelMetadata } from '@cindy/model-providers';
-import type { CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { CatalogModel, ProviderRuntimeModelConfig, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
   priceProps: vi.fn(),
@@ -438,6 +438,108 @@ describe('model advanced editor', () => {
       expect(active.videoModels?.[0]?.modalities?.input).toEqual(value === 'edit' ? ['text', 'image'] : ['text']);
       expect(update.mock.calls[0]![1]).toEqual({});
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
+  });
+
+  it('declares reasoning support and effort levels for a custom Pi model', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const sourceFor = (models: ProviderRuntimeModelConfig[]) => ({ ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+        pi: { baseUrl: 'https://api.example.invalid/v1', wireProtocol: 'openai-responses', models },
+      } }), connected: true } as ProviderView);
+    try {
+      const source = sourceFor([{ id: 'swe-2.1', name: 'swe-2.1' }]);
+      render(<ModelAdvancedDrawer provider={source} row={{ id: 'swe-2.1', name: 'swe-2.1', avail: ['pi'], byAgent: { pi: source.models.pi![0] } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsReasoning' }), { key: 'ArrowDown' });
+      fireEvent.click(await screen.findByRole('option', { name: 'settings.providers.models.advanced.supported' }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      const firstConfig = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(firstConfig.runtimes.pi!.models[0]).toMatchObject({
+        reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'],
+      });
+      expect(firstConfig.runtimes.pi!.models[0]!.reasoningDefaultEffort).toBeUndefined();
+
+      cleanup();
+      const refreshed = { ...buildUserProvider(firstConfig), connected: true } as ProviderView;
+      render(<ModelAdvancedDrawer provider={refreshed} row={{ id: 'swe-2.1', name: 'swe-2.1', avail: ['pi'], byAgent: { pi: refreshed.models.pi![0] } }} open
+        onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'effortLevels.xhigh' }));
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+      const effortConfig = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
+      expect(effortConfig.runtimes.pi!.models[0]).toMatchObject({
+        reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      });
+    } finally {
+      cleanup();
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
+  it('shows inherited and explicitly empty reasoning effort sets without inventing levels', () => {
+    const sourceFor = (models: ProviderRuntimeModelConfig[]) => ({ ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://api.example.invalid/v1', wireProtocol: 'openai-responses', models },
+    } }), connected: true } as ProviderView);
+    const inherited = sourceFor([{
+      id: 'inherited-reasoning',
+      name: 'Inherited reasoning',
+      reasoning: true,
+      discoveredMetadata: { supportsReasoning: true, efforts: ['low', 'high', 'xhigh', 'max'] },
+    }]);
+    render(<ModelAdvancedDrawer provider={inherited} row={{ id: 'inherited-reasoning', name: 'Inherited reasoning', avail: ['pi'], byAgent: { pi: inherited.models.pi![0] } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    expect((screen.getByRole('checkbox', { name: 'effortLevels.xhigh' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'effortLevels.max' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'effortLevels.minimal' }) as HTMLInputElement).checked).toBe(false);
+
+    cleanup();
+    const empty = sourceFor([{ id: 'empty-reasoning', name: 'Empty reasoning', reasoning: true, reasoningEfforts: [] }]);
+    render(<ModelAdvancedDrawer provider={empty} row={{ id: 'empty-reasoning', name: 'Empty reasoning', avail: ['pi'], byAgent: { pi: empty.models.pi![0] } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    for (const effort of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+      expect((screen.getByRole('checkbox', { name: `effortLevels.${effort}` }) as HTMLInputElement).checked).toBe(false);
+    }
+  });
+
+  it('drops the optimistic reasoning draft when a newer host configuration arrives', async () => {
+    const update = vi.fn(async (...args: unknown[]) => {
+      void args;
+      return { ok: true };
+    });
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const sourceFor = (models: ProviderRuntimeModelConfig[]) => ({ ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
+      pi: { baseUrl: 'https://api.example.invalid/v1', wireProtocol: 'openai-responses', models },
+    } }), connected: true } as ProviderView);
+    const viewFor = (source: ProviderView) => <ModelAdvancedDrawer provider={source}
+      row={{ id: 'swe-2.1', name: 'swe-2.1', avail: ['pi'], byAgent: { pi: source.models.pi![0] } }} open
+      onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />;
+    try {
+      const initial = sourceFor([{
+        id: 'swe-2.1', name: 'swe-2.1', reasoning: true, reasoningEfforts: ['low', 'medium', 'high'],
+      }]);
+      const view = render(viewFor(initial));
+      const xhigh = () => screen.getByRole('checkbox', { name: 'effortLevels.xhigh' }) as HTMLInputElement;
+      fireEvent.click(xhigh());
+      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(xhigh().checked).toBe(true));
+
+      const external = sourceFor([{
+        id: 'swe-2.1', name: 'swe-2.1', reasoning: true, reasoningEfforts: ['low'],
+      }]);
+      view.rerender(viewFor(external));
+      await waitFor(() => expect(xhigh().checked).toBe(false));
+      expect((screen.getByRole('checkbox', { name: 'effortLevels.low' }) as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByRole('checkbox', { name: 'effortLevels.medium' }) as HTMLInputElement).checked).toBe(false);
+    } finally {
+      cleanup();
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
   });
 
   it('rejects ordinary managed GGUF edits above the backend maximum', async () => {

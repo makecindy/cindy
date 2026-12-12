@@ -16,6 +16,13 @@ export const PI_REASONING_EFFORTS = [
   "max",
 ] as const;
 export type PiReasoningEffort = (typeof PI_REASONING_EFFORTS)[number];
+export const CINDY_RUNTIME_REASONING_EFFORTS = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const satisfies readonly PiReasoningEffort[];
 
 export const PI_MODEL_APIS = [
   "anthropic-messages",

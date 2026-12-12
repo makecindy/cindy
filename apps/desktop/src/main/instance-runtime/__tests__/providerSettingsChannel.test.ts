@@ -361,6 +361,26 @@ describe('cloud provider settings channel', () => {
       { providerId: 'web-1', agent: 'codex', modelId: 'm', edit },
       expect.objectContaining({ assertCurrent: expect.any(Function) }),
     );
+    const reasoningEdit = {
+      kind: 'reasoning',
+      reasoning: true,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    } as const;
+    await expect(
+      f.channel.handle('controller', {
+        op: 'model-edit',
+        ownerGeneration: 7,
+        providerId: 'web-1',
+        agent: 'pi',
+        modelId: 'm',
+        edit: reasoningEdit,
+      }),
+    ).resolves.toMatchObject({ catalogChanged: true });
+    expect(f.deps.editModel).toHaveBeenLastCalledWith(
+      { providerId: 'web-1', agent: 'pi', modelId: 'm', edit: reasoningEdit },
+      expect.objectContaining({ assertCurrent: expect.any(Function) }),
+    );
     f.call.mockResolvedValueOnce({ detections: [] });
     await expect(
       f.channel.handle('controller', { op: 'cli-scan', ownerGeneration: 7 }),
