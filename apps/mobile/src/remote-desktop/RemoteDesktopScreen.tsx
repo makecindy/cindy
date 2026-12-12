@@ -154,6 +154,7 @@ import {
   type NativeRemoteDesktopHandle,
 } from "./NativeRemoteDesktopView";
 import { useMouseButtonsPreference } from "./useMouseButtonsPreference";
+import { useRemotePeripherals } from "./useRemotePeripherals";
 import { useInputModePreference } from "./useInputModePreference";
 import { useAutoUnlockSettings } from "./useAutoUnlockSettings";
 import { supportsAutoUnlock } from "./autoUnlockSupport";
@@ -533,7 +534,7 @@ export function RemoteDesktopSession({
   const mode: Mode = canInput ? inputMode : "pan";
   const [operations, setOperations] = useState(false);
   const [controlPage, setControlPage] = useState<
-    "controls" | "display" | "security"
+    "controls" | "display" | "security" | "peripherals"
   >("controls");
   const unlockNotice =
     lease &&
@@ -722,6 +723,29 @@ export function RemoteDesktopSession({
   const surfaceInteractive = focused && canInput && appState === "active" &&
     !showConnectionStatus && !isLeaving && !error && !operations && !windowsOpen;
   const phoneKeyboard = keyboard && !fullKeys;
+  const peripheralEpoch = androidDesktop ? lease?.lease : undefined;
+  const { options: peripherals, change: changePeripherals, keyboard: physicalKeyboard,
+    hideControls, setActivity } = useRemotePeripherals(
+    androidDesktop ? auth.user?.id : undefined, deviceId, peripheralEpoch, surfaceInteractive, send,
+  );
+  const fullDesktop = androidDesktop && !handoff && !lease?.window && !lease?.screen;
+  const allowLink = fullDesktop && Boolean(caps?.clipboardText || caps?.clipboardContent);
+  const multiple = fullDesktop && (caps?.displays.length ?? 0) > 1;
+  const dragDisplay = multiple && caps?.dragDisplay === true && !fittedDisplay && !settingBusy;
+  const shortcutGeneration = useRef(0);
+  const shortcutBusy = useRef<number | null>(null);
+  useEffect(() => {
+    if (!peripheralEpoch) return;
+    send({
+      ...peripherals, type: "peripherals", epoch: peripheralEpoch,
+      mac: caps?.platform === "darwin", linked: allowLink && peripherals.linked,
+      multiple, dragDisplay,
+    });
+  }, [peripherals, peripheralEpoch, caps?.platform, allowLink, multiple, dragDisplay, viewerReadyRevision, send]);
+  useEffect(() => {
+    shortcutGeneration.current++;
+    shortcutBusy.current = null;
+  }, [peripheralEpoch, surfaceInteractive, auth.accountGeneration, peripherals.linked]);
   useEffect(() => {
     if (!androidDesktop) return;
     const updateFocus = () => {
@@ -735,6 +759,8 @@ export function RemoteDesktopSession({
     };
     updateFocus();
     const blur = AppState.addEventListener("blur", () => {
+      shortcutGeneration.current++;
+      shortcutBusy.current = null;
       androidWindowFocused.current = false;
       updateFocus();
     });
@@ -860,7 +886,7 @@ export function RemoteDesktopSession({
   useEffect(() => {
     if (!fieldTap) return;
     const current = active.current;
-    if (!current || fieldTap.lease !== current.lease || !caps?.editableClick || !canInput ||
+    if (!current || physicalKeyboard || fieldTap.lease !== current.lease || !caps?.editableClick || !canInput ||
         !focused || appState !== "active" || operations || keyboard || handoff || screenPlugin) {
       setFieldTap(null);
       return;
@@ -880,7 +906,7 @@ export function RemoteDesktopSession({
         .finally(() => { if (valid) setFieldTap(null); });
     }, 90);
     return () => { valid = false; clearTimeout(timer); };
-  }, [fieldTap, caps?.editableClick, canInput, focused, appState, operations, keyboard,
+  }, [fieldTap, physicalKeyboard, caps?.editableClick, canInput, focused, appState, operations, keyboard,
       handoff, screenPlugin, request, lease?.lease]);
   const viewerSession = useMemo(
     () => ({ current: new RemoteDesktopViewerSession(request) }),
@@ -1014,10 +1040,11 @@ export function RemoteDesktopSession({
     exitLock.current,
   );
   const keyResync = useRef<(() => void) | null>(null);
-  const transferClipboard = async (action: "copy" | "paste") => {
+  const transferClipboard = async (action: "copy" | "paste", shortcut?: () => void) => {
     const current = active.current;
     const epoch = generation.current;
     const check = () => {
+      shortcut?.();
       if (
         !alive.current ||
         generation.current !== epoch ||
@@ -1028,14 +1055,16 @@ export function RemoteDesktopSession({
         throw new Error("DESKTOP_LEASE_EXPIRED");
     };
     check();
-    send({ type: "events", events: [{ kind: "release" }] });
-    keyResync.current?.();
+    if (!shortcut) {
+      send({ type: "events", events: [{ kind: "release" }] });
+      keyResync.current?.();
+    }
     if (
       caps?.clipboardContent &&
       remotePresentation?.readClipboard &&
       remotePresentation?.writeClipboard
     ) {
-      await transferClipboardContent(action, current!.lease, request, check);
+      await transferClipboardContent(action, current!.lease, (message) => request(message, check), check);
       return;
     }
     if (action === "paste" && (await Clipboard.hasImageAsync()))
@@ -1045,7 +1074,7 @@ export function RemoteDesktopSession({
         op: "clipboard",
         lease: current!.lease,
         action,
-      });
+      }, check);
       check();
       if (typeof result.text !== "string" || !result.text)
         throw new Error("CLIPBOARD_EMPTY");
@@ -1059,7 +1088,7 @@ export function RemoteDesktopSession({
       if (!text) throw new Error("CLIPBOARD_EMPTY");
       if (text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
         throw new Error("CLIPBOARD_TOO_LONG");
-      await request({ op: "clipboard", lease: current!.lease, action, text });
+      await request({ op: "clipboard", lease: current!.lease, action, text }, check);
       check();
     }
   };
@@ -1526,6 +1555,7 @@ export function RemoteDesktopSession({
             videoSettingsRef.current.audio &&
             !audioUnavailable.current,
         });
+        if (androidDesktop) setViewerReadyRevision((revision) => revision + 1);
         send({
           type: "mode",
           mode: inputAllowed(next.controlling) ? inputModeRef.current : "pan",
@@ -1562,6 +1592,7 @@ export function RemoteDesktopSession({
       deviceId,
       fail,
       handoff,
+      androidDesktop,
       screenPlugin,
       screenId,
       landscape,
@@ -2023,7 +2054,7 @@ export function RemoteDesktopSession({
             ? 0
             : keyboard && landscapeKeyboardOverlay
               ? keyboardPanelHeight + keyboardBottom
-              : !landscape && !screenPlugin
+              : !landscape && !screenPlugin && !hideControls
                 ? (keyboard
                     ? 0
                     : Math.max(
@@ -2040,10 +2071,11 @@ export function RemoteDesktopSession({
       rightInset: 0,
       leftInset: 0,
       wheelRightInset:
-        Platform.OS === "android" && landscape && !screenPlugin
+        Platform.OS === "android" && landscape && !screenPlugin && !hideControls
           ? ANDROID_SIDE_TOOLBAR_WIDTH + spacing.xs
           : 0,
       enabled:
+        !hideControls &&
         showMouseButtons &&
         !lease?.screen &&
         focused &&
@@ -2069,6 +2101,7 @@ export function RemoteDesktopSession({
     retroDesktop,
     viewerReadyRevision,
     showMouseButtons,
+    hideControls,
     edgePadding.paddingTop,
     sharedStatusRow,
     sharedBackTop,
@@ -2532,6 +2565,80 @@ export function RemoteDesktopSession({
           bytesPerSecond: metric(message.bytesPerSecond),
           latencyMs: metric(message.latencyMs),
           at: Date.now(),
+        });
+        break;
+      }
+      case "hardwareActivity": {
+        const value = message.value;
+        if (androidDesktop && surfaceInteractive && androidWindowFocused.current &&
+            (value === "edge" || value === "touch" || value === "mouse")) setActivity(value);
+        break;
+      }
+      case "hardwareCancel": {
+        if (androidDesktop && shortcutBusy.current !== null && message.id === shortcutBusy.current) {
+          shortcutGeneration.current++;
+          shortcutBusy.current = null;
+        }
+        break;
+      }
+      case "hardwareAction": {
+        const { id, action, sequence, x, y } = message;
+        if (!fullDesktop || !surfaceInteractive || !androidWindowFocused.current ||
+            !current.controlling || viewOnlyRef.current || typeof id !== "number" ||
+            !Number.isSafeInteger(id) || shortcutBusy.current !== null) break;
+        const serial = shortcutGeneration.current;
+        shortcutBusy.current = id;
+        const valid = () => active.current === current && alive.current &&
+          shortcutGeneration.current === serial && shortcutBusy.current === id &&
+          androidWindowFocused.current && focusedRef.current && !viewOnlyRef.current &&
+          current.controlling && AppState.currentState === "active";
+        const check = () => {
+          if (!valid()) throw new Error("DESKTOP_LEASE_EXPIRED");
+        };
+        const done = { type: "hardwareDone", epoch: current.lease, id };
+        void (async () => {
+          check();
+          if ((action === "copy" || action === "paste") && allowLink && peripherals.linked &&
+              message.dragging === false) {
+            await transferClipboard(action, check);
+            check();
+            send({ ...done, ok: true });
+            return;
+          }
+          const displays = caps?.displays ?? [];
+          const fromDisplayId = current.display.id;
+          const index = displays.findIndex((d) => d.id === (recovery.current.displayId ?? fromDisplayId));
+          if (!multiple || settingBusy || index < 0 || (action !== "previous" && action !== "next"))
+            throw new Error("DESKTOP_DISPLAY_BUSY");
+          const target = displays[(index + (action === "next" ? 1 : -1) + displays.length) % displays.length];
+          if (message.dragging === false) {
+            await connect(target.id);
+            return;
+          }
+          if (message.dragging !== true || !dragDisplay || typeof x !== "number" || typeof y !== "number" ||
+              !(x >= 0 && x <= 1 && y >= 0 && y <= 1) ||
+              typeof sequence !== "number" || !Number.isSafeInteger(sequence))
+            throw new Error("DESKTOP_DISPLAY_BUSY");
+          const next = await request<RemoteDesktopLease>({
+            op: "dragDisplay", lease: current.lease, sequence, fromDisplayId, displayId: target.id, x, y,
+          }, check);
+          check();
+          if (!next.controlling || next.lease !== current.lease || next.display?.id !== target.id ||
+              !(next.display.width > 0 && next.display.height > 0))
+            throw new Error("DESKTOP_DISPLAY_UNAVAILABLE");
+          current.display = next.display;
+          recovery.current.displayId = next.display.id;
+          setLease({ ...current });
+          setFittedDisplay(null);
+          send({ ...done, ok: true, width: next.display.width, height: next.display.height });
+        })().catch(() => {
+          if (!valid()) return;
+          send({ ...done, ok: false });
+          Alert.alert(t(action === "copy" ? "remoteDesktop.clipboardCopyFailed"
+            : action === "paste" ? "remoteDesktop.clipboardPasteFailed" : "remoteDesktop.settingFailed"));
+        }).finally(() => {
+          if (serial === shortcutGeneration.current && shortcutBusy.current === id)
+            shortcutBusy.current = null;
         });
         break;
       }
@@ -4225,7 +4332,7 @@ export function RemoteDesktopSession({
                 title={t(
                   liveScreen
                     ? "remoteDesktop.settings"
-                    : `remoteDesktop.${controlPage === "controls" ? "operations" : controlPage === "display" ? "displaySettings" : "security"}`,
+                    : `remoteDesktop.${controlPage === "controls" ? "operations" : controlPage === "display" ? "displaySettings" : controlPage}`,
                 )}
                 page={controlPage}
                 onBack={
@@ -4269,6 +4376,10 @@ export function RemoteDesktopSession({
                 ) : (
                   <RemoteDesktopControls
                     page={controlPage}
+                    peripherals={androidDesktop ? {
+                      options: peripherals, change: changePeripherals, mac: caps?.platform === "darwin",
+                      allowLink, multiple, dragDisplay,
+                    } : undefined}
                     onPage={setControlPage}
                     device={
                       liveScreen ? { buttons: [] } : undefined
@@ -4395,7 +4506,7 @@ export function RemoteDesktopSession({
                 <FoldTouchpad send={send} enabled={canInput} />
               </>
             )}
-            {showMouseButtons && canInput ? (
+            {showMouseButtons && canInput && !hideControls ? (
               <RemoteDesktopMouseControls
                 send={send}
                 bottom={keyboardDeck ? 0 : toolbarSize.height}
@@ -4410,7 +4521,7 @@ export function RemoteDesktopSession({
             ) : null}
           </View>
         ) : null}
-        {!keyboard && !keyboardDeck && !screenPlugin && (
+        {!keyboard && !keyboardDeck && !screenPlugin && !hideControls && (
           <Animated.View
             key={landscape ? "landscape-toolbar" : "portrait-toolbar"}
             testID="remoteDesktop.toolbarPosition"

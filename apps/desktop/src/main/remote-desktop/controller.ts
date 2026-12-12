@@ -165,6 +165,7 @@ export interface DesktopControllerDeps {
   input(events: DesktopInput[]): void | Promise<boolean>;
   stopInput(): void;
   releaseInput?(): Promise<void>;
+  redirectDrag?(from: string, to: string, x: number, y: number): Promise<void>;
   stopVideo(): void;
   pauseVideo?(): boolean;
   resumeVideo?(display: RemoteDesktopDisplay): Promise<boolean>;
@@ -233,7 +234,8 @@ export class RemoteDesktopController {
   private active:
     | (RemoteDesktopLease & {
         peer: string;
-        readonly sourceDisplayId: string;
+        sourceDisplayId: string;
+        leftHeld?: boolean;
         expires: number;
         lastInputAt: number;
         idleTimeoutMinutes?: number;
@@ -273,6 +275,7 @@ export class RemoteDesktopController {
   } | null = null;
   private resolutionWrite: Promise<void> | null = null;
   private displayChanging = false;
+  private dragChanging = false;
   private viewerGeometryManaged = false;
   private locking = false;
   private lockAbort: AbortController | null = null;
@@ -300,6 +303,7 @@ export class RemoteDesktopController {
     }
   }
   private revokeControl(preserveSafety = false): Promise<void> {
+    if (this.active) this.active.leftHeld = false;
     if (this.active) this.active.controlling = false;
     this.controlGeneration++;
     this.clipboardTransfer.reset();
@@ -744,6 +748,7 @@ export class RemoteDesktopController {
     this.clipboardTransfer.reset();
     const generation = ++this.controlGeneration;
     if (!active.controlling) {
+      active.leftHeld = false;
       this.inputStarting = true;
       try {
         if (!active.screen)
@@ -842,7 +847,16 @@ export class RemoteDesktopController {
     const request = parseRemoteDesktopRequest({ op: 'input', lease, sequence, events });
     if (request.op !== 'input') return;
     this.require(active.peer, lease);
-    if (this.displayChanging) return;
+    if (this.displayChanging) {
+      if (this.dragChanging && active.controlling && active.leftHeld && sequence > active.sequence && request.events.some((event) =>
+        event.kind === 'release' || (event.kind === 'button' && !event.down && event.button === 0)
+      )) {
+        active.leftHeld = false;
+        active.sequence = sequence;
+        this.deps.input([{ kind: 'release' }]);
+      }
+      return;
+    }
     if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
     if (
       request.events.some((event) =>
@@ -854,6 +868,10 @@ export class RemoteDesktopController {
     active.sequence = sequence;
     const generation = this.controlGeneration;
     const delivered = this.deps.input(request.events);
+    for (const event of request.events) {
+      if (event.kind === 'release') active.leftHeld = false;
+      else if (event.kind === 'button' && event.button === 0) active.leftHeld = event.down;
+    }
     const last = request.events.at(-1);
     active.lastClick =
       this.deps.editableAt && last?.kind === 'button' && last.button === 0 && !last.down
@@ -1163,6 +1181,53 @@ export class RemoteDesktopController {
     )
       throw new Error('DESKTOP_DISPLAY_BUSY');
     switch (request.op) {
+      case 'dragDisplay': {
+        if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+        if (!this.deps.redirectDrag || !this.deps.pauseVideo || !this.deps.resumeVideo ||
+            this.viewerDisplay || this.originalResolution || this.inputStarting ||
+            this.clipboardPending || this.locking || this.starting || active.backgroundViewing)
+          throw new Error('DESKTOP_DISPLAY_BUSY');
+        const generation = this.controlGeneration;
+        const check = () => {
+          this.require(peer, request.lease);
+          if (this.active !== active || generation !== this.controlGeneration ||
+              !active.controlling || !active.leftHeld || active.sequence !== request.sequence ||
+              active.display.id !== request.fromDisplayId || active.sourceDisplayId !== request.fromDisplayId)
+            throw new Error('DESKTOP_DISPLAY_BUSY');
+        };
+        check();
+        this.displayChanging = true;
+        this.dragChanging = true;
+        let paused = false;
+        try {
+          const caps = await this.deps.capabilities();
+          check();
+          const display = caps.displays.find((item) => item.id === request.displayId);
+          if (!caps.dragDisplay || !display || !caps.displays.some((item) => item.id === request.fromDisplayId))
+            throw new Error('DESKTOP_DISPLAY_UNAVAILABLE');
+          paused = this.deps.pauseVideo();
+          if (!paused || !(await this.deps.resumeVideo(display)))
+            throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+          check();
+          await this.deps.redirectDrag(request.fromDisplayId, display.id, request.x, request.y);
+          check();
+          active.display = display;
+          active.sourceDisplayId = display.id;
+          active.lastClick = undefined;
+          this.deps.changed();
+          return { lease: active.lease, display, controlling: true, videoKept: true };
+        } catch (error) {
+          if (this.active === active && paused) this.stop(peer, false, 'display-failed');
+          else if (this.active === active && active.leftHeld) {
+            active.leftHeld = false;
+            this.deps.input([{ kind: 'release' }]);
+          }
+          throw error;
+        } finally {
+          this.dragChanging = false;
+          this.displayChanging = false;
+        }
+      }
       case 'windowAction': {
         if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.windowAction) throw new Error('DESKTOP_INPUT_UNSUPPORTED');

@@ -497,6 +497,17 @@ export class DesktopInputHost {
       throw error;
     }
   }
+  async redirectDrag(from: string, to: string, x: number, y: number): Promise<void> {
+    const platform = this.runtime.platform ?? process.platform;
+    if (
+      (platform !== 'darwin' && platform !== 'win32') ||
+      this.privacyPaused || this.window || this.displayId !== from ||
+      !screen.getAllDisplays().some((item) => String(item.id) === to)
+    ) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    this.displayId = to;
+    if ((await this.input([{ kind: 'move', x, y }])) === false)
+      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+  }
   input(events: DesktopInput[]): void | Promise<boolean> {
     if (this.privacyPaused) return;
     if ((this.runtime.platform ?? process.platform) === 'linux' && !this.linuxX11) {

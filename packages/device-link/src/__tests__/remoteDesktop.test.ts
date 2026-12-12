@@ -21,6 +21,17 @@ it('normalizes Agent-Net hello names to the relay metadata contract', () => {
 });
 import type { DeviceView } from "../protocol";
 describe("remote desktop wire boundary", () => {
+  it("bounds same-lease drag requests before forwarding them on the input channel", () => {
+    const request = { op: "dragDisplay", lease: "lease", sequence: 3, fromDisplayId: "1", displayId: "-2", x: 0, y: 1 };
+    const parsed = parseRemoteDesktopRequest(request);
+    expect(parsed).toEqual(request);
+    expect(isRemoteDesktopChannelRequest(parsed)).toBe(true);
+    for (const invalid of [
+      { sequence: -1 }, { sequence: 0.2 }, { sequence: Number.MAX_SAFE_INTEGER + 1 },
+      { x: 1.01 }, { y: -0.1 }, { x: Number.NaN }, { y: "1" }, { lease: "" },
+      { fromDisplayId: "window:4" }, { displayId: "1" }, { displayId: "x".repeat(129) },
+    ]) expect(() => parseRemoteDesktopRequest({ ...request, ...invalid })).toThrow();
+  });
   it.each([
     { op: "start", displayId: "1" },
     { op: "heartbeat", lease: "a" },

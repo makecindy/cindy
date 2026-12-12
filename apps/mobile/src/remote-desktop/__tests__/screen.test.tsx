@@ -20,6 +20,7 @@ import { AppState } from "react-native";
 import { goBackGuarded } from "@/utils/backGuard";
 import { resolveMobileInvokeTimeoutMs } from "@/device-link/invokeTimeouts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useRemotePeripherals } from "../useRemotePeripherals";
 import { withTiming } from "react-native-reanimated";
 import { darkColors, lightColors, motionDuration } from "@/theme/tokens";
 
@@ -335,6 +336,7 @@ vi.mock("../../../modules/cindy-remote-presentation/src", () => ({
   },
 }));
 vi.mock("expo-clipboard", () => ({
+  hasImageAsync: vi.fn(async () => false),
   getStringAsync: vi.fn(),
   setStringAsync: vi.fn(),
 }));
@@ -661,6 +663,31 @@ const connect = async () => {
 };
 
 describe("remote desktop controls", () => {
+  it("isolates peripheral settings by account and computer and rejects invalid saved shortcuts", async () => {
+    let latest!: ReturnType<typeof useRemotePeripherals>;
+    const send = vi.fn();
+    function Preferences({ account, device }: { account: string; device: string }) {
+      latest = useRemotePeripherals(account, device, undefined, false, send);
+      return null;
+    }
+    const select = async (account: string, device: string) =>
+      act(async () => root.render(<Preferences account={account} device={device} />));
+    await select("a", "work");
+    await act(async () => {
+      latest.change({ macShortcuts: true, linked: true });
+      latest.change({ reverse: true, speed: 1.5, forward: "undo" });
+    });
+    for (const [account, computer] of [["b", "work"], ["a", "home"]]) {
+      await select(account, computer);
+      expect(latest.options).toMatchObject({ linked: false, macShortcuts: false, reverse: false, speed: 1 });
+    }
+    await select("a", "work");
+    expect(latest.options).toMatchObject({ linked: true, macShortcuts: true, reverse: true, speed: 1.5, forward: "undo" });
+    await AsyncStorage.setItem('cindy.mobile.remote-desktop.peripherals.v1.["b","home"]',
+      JSON.stringify({ linked: "true", forward: "unknown", speed: 100, hotkey: "KeyQ" }));
+    await select("b", "home");
+    expect(latest.options).toMatchObject({ linked: false, forward: "forward", speed: 1, hotkey: "KeyK" });
+  });
   it("guides a disabled host and checks again before connecting", async () => {
     let enabled = false;
     const original = fixture.invoke.getMockImplementation()!;
@@ -5185,6 +5212,83 @@ describe("remote desktop controls", () => {
         .filter((message) => message.type === "mouseButtons")
         .at(-1)?.topInset,
     ).toBe(64);
+  });
+  it("offers Android peripheral options per desktop and restores controls at the edge and on touch", async () => {
+    fixture.platform = "android";
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const config = () => sent().findLast((m) => m.type === "peripherals");
+    expect(config()).toMatchObject({ mac: true, macShortcuts: false, autoHide: true, speed: 1, linked: false });
+    await viewerMessage({ type: "hardwareActivity", value: "mouse" });
+    expect(button("operations")).toBeNull();
+    await viewerMessage({ type: "hardwareActivity", value: "edge" });
+    expect(button("operations")).not.toBeNull();
+    await viewerMessage({ type: "hardwareActivity", value: "mouse" });
+    await viewerMessage({ type: "hardwareActivity", value: "touch" });
+    act(() => button("operations").click());
+    act(() => button("peripherals").click());
+    act(() => button("peripheral_macShortcuts").click());
+    act(() => button("peripheral_autoHide").click());
+    act(() => button("peripheral_reverse").click());
+    expect(config()).toMatchObject({ macShortcuts: true, autoHide: false, reverse: true });
+    act(() => button("close").click());
+    await viewerMessage({ type: "hardwareActivity", value: "mouse" });
+    expect(button("operations")).not.toBeNull();
+  });
+  it("only reads the local clipboard for a linked shortcut on the active desktop", async () => {
+    const clipboard = await import("expo-clipboard");
+    vi.mocked(clipboard.getStringAsync).mockResolvedValueOnce("local selection");
+    fixture.platform = "android";
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      return args[2][0].op === "capabilities" ? { ...result, clipboardText: true } : result;
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const paste = { type: "hardwareAction", id: 1, action: "paste", dragging: false };
+    await viewerMessage(paste);
+    expect(clipboard.getStringAsync).not.toHaveBeenCalled();
+    act(() => button("operations").click());
+    act(() => button("peripherals").click());
+    act(() => button("peripheral_linked").click());
+    await viewerMessage({ ...paste, id: 2 });
+    act(() => button("close").click());
+    await viewerMessage({ ...paste, epoch: "expired" });
+    act(() => fixture.windowFocus.get("blur")!());
+    await viewerMessage({ ...paste, id: 3 });
+    expect(clipboard.getStringAsync).not.toHaveBeenCalled();
+    act(() => fixture.windowFocus.get("focus")!());
+    await viewerMessage({ ...paste, id: 4 });
+    expect(clipboard.getStringAsync).toHaveBeenCalledOnce();
+    expect(requests().filter((item) => item.op === "clipboard")).toEqual([
+      { op: "clipboard", action: "paste", lease: "lease", text: "local selection" },
+    ]);
+    expect(sent()).toContainEqual({ type: "hardwareDone", epoch: "lease", id: 4, ok: true });
+  });
+  it("retains the lease for drag switches and routes the return trip from the new display", async () => {
+    fixture.platform = "android";
+    const original = fixture.invoke.getMockImplementation()!;
+    const displays = [{ ...display, id: "1" }, { id: "2", width: 1440, height: 900 }];
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "dragDisplay") return {
+        controlling: true, lease: "lease", display: displays.find((item) => item.id === request.displayId),
+      };
+      const result = await original(...args);
+      return request.op === "capabilities" ? { ...result, displays, dragDisplay: true } : result;
+    });
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const drag = { type: "hardwareAction", action: "next", dragging: true, x: 0.2, y: 0.4 };
+    await viewerMessage({ ...drag, id: 1, sequence: 2 });
+    expect(sent()).toContainEqual({ type: "hardwareDone", id: 1, epoch: "lease", ok: true, width: 1440, height: 900 });
+    await viewerMessage({ ...drag, id: 2, sequence: 3 });
+    expect(requests().filter((item) => item.op === "dragDisplay")).toMatchObject([
+      { lease: "lease", fromDisplayId: "1", displayId: "2", sequence: 2 },
+      { lease: "lease", fromDisplayId: "2", displayId: "1", sequence: 3 },
+    ]);
+    expect(requests().filter((item) => item.op === "start")).toHaveLength(1);
   });
   it("restores Android hardware input only when the desktop owns focus", async () => {
     fixture.platform = "android";

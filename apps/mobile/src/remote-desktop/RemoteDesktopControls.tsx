@@ -36,6 +36,9 @@ import {
 } from "@/platform/chrome/NativePullDownMenu";
 import { NativeSwitch } from "@/platform/chrome/NativeSwitch";
 import {
+  peripheralActions, peripheralHotkeys, pointerSpeeds, type PeripheralOptions,
+} from "./useRemotePeripherals";
+import {
   fontWeight,
   iconSize,
   iconStroke,
@@ -47,6 +50,16 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+
+type PeripheralSettings = {
+  options: PeripheralOptions;
+  change(value: Partial<PeripheralOptions>): void;
+  mac: boolean;
+  allowLink: boolean;
+  multiple: boolean;
+  dragDisplay: boolean;
+};
+type ControlPage = "controls" | "display" | "security" | "peripherals";
 
 export function RemoteDesktopControls({
   connected,
@@ -67,10 +80,12 @@ export function RemoteDesktopControls({
   page,
   onPage,
   device,
+  peripherals,
 }: {
   device?: { buttons: RemoteDesktopDeviceButton[] };
-  page: "controls" | "display" | "security";
-  onPage(page: "controls" | "display" | "security"): void;
+  peripherals?: PeripheralSettings;
+  page: ControlPage;
+  onPage(page: ControlPage): void;
   connected: boolean;
   security?: RemoteDesktopSecuritySettingsProps;
   controlling: boolean;
@@ -174,6 +189,8 @@ export function RemoteDesktopControls({
     },
   ];
 
+  if (page === "peripherals" && peripherals)
+    return <RemotePeripheralSettings {...peripherals} />;
   if (securitySettings && security)
     return <RemoteDesktopSecuritySettings {...security} />;
 
@@ -328,6 +345,17 @@ export function RemoteDesktopControls({
       )}
       {!displaySettings && (
         <View style={styles.group}>
+          {peripherals && (
+            <>
+              <Pressable onPress={() => onPage("peripherals")} style={styles.row}
+                accessibilityRole="button" accessibilityLabel={t("remoteDesktop.peripherals")}
+                testID="remoteDesktop.peripherals">
+                <Text style={[styles.rowTitle, styles.expand]}>{t("remoteDesktop.peripherals")}</Text>
+                <ChevronRight size={iconSize.lg} color={colors.textTertiary} />
+              </Pressable>
+              <View style={styles.divider} />
+            </>
+          )}
           <Pressable
             onPress={() => onPage("display")}
             style={styles.row}
@@ -515,6 +543,80 @@ export function RemoteDesktopControls({
           {video.notice}
         </Text>
       )}
+    </>
+  );
+}
+
+function RemotePeripheralSettings({ options, change, mac, allowLink, multiple, dragDisplay }: PeripheralSettings) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [expanded, setExpanded] = useState<"back" | "forward" | "action" | null>(null);
+  const toggle = (key: "macShortcuts" | "reverse" | "linked" | "autoHide", hint?: string) => (
+    <View style={styles.row}>
+      <View style={styles.displayText}>
+        <Text style={styles.rowTitle}>{t(`remoteDesktop.peripheral_${key}`)}</Text>
+        {hint && <Text style={styles.hint}>{t(`remoteDesktop.peripheral_${hint}`)}</Text>}
+      </View>
+      <NativeSwitch testID={`remoteDesktop.peripheral.${key}`} seedColor={colors.inputCaret}
+        accessibilityLabel={t(`remoteDesktop.peripheral_${key}`)} value={options[key]}
+        onValueChange={(value) => change({ [key]: value })} />
+    </View>
+  );
+  const assign = (key: "back" | "forward" | "action") => (
+    <View>
+      <Pressable style={styles.row} accessibilityRole="button" accessibilityState={{ expanded: expanded === key }}
+        testID={`remoteDesktop.assign.${key}`} onPress={() => setExpanded(expanded === key ? null : key)}>
+        <View style={styles.displayText}>
+          <Text style={styles.rowTitle}>{key === "action" ? "Ctrl + Alt + " + options.hotkey.slice(-1)
+            : t(`remoteDesktop.peripheral_button_${key}`)}</Text>
+          <Text style={styles.hint}>{t(`remoteDesktop.peripheral_${options[key]}`)}</Text>
+        </View>
+        <ChevronDown size={iconSize.lg} color={colors.textTertiary} />
+      </Pressable>
+      {expanded === key && peripheralActions.map((item) => {
+        if (!multiple && (item === "previous" || item === "next")) return null;
+        return (
+          <Pressable key={item} style={styles.row} accessibilityRole="radio"
+            accessibilityState={{ checked: options[key] === item }} testID={`remoteDesktop.assign.${key}.${item}`}
+            onPress={() => { change({ [key]: item }); setExpanded(null); }}>
+            <Text style={[styles.rowTitle, styles.expand]}>{t(`remoteDesktop.peripheral_${item}`)}</Text>
+            {options[key] === item && <Check size={iconSize.lg} color={colors.inputCaret} />}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+  return (
+    <>
+      <View style={styles.group}>
+        {toggle("autoHide", "autoHideHint")}
+        {mac && toggle("macShortcuts", "macHint")}
+        {allowLink && toggle("linked", "linkHint")}
+        {toggle("reverse")}
+      </View>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>{t("remoteDesktop.peripheral_speed")}</Text>
+        <View style={styles.segments}>
+          {pointerSpeeds.map((speed) => (
+            <MainWindowOptionButton key={speed} label={speed + "×"} variant="segmented" density="default"
+              selected={options.speed === speed} onPress={() => change({ speed })} style={styles.segment} />
+          ))}
+        </View>
+      </View>
+      <View style={styles.group}>{assign("back")}{assign("forward")}</View>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>{t("remoteDesktop.peripheral_hotkey")}</Text>
+        <View style={styles.segments}>
+          {peripheralHotkeys.map((hotkey) => (
+            <MainWindowOptionButton key={hotkey} label={hotkey.slice(-1)} variant="segmented" density="default"
+              selected={options.hotkey === hotkey} onPress={() => change({ hotkey })} style={styles.segment} />
+          ))}
+        </View>
+        <View style={styles.group}>{assign("action")}</View>
+        {multiple && <Text style={styles.hint}>{t("remoteDesktop.peripheral_displayHint")}</Text>}
+        {dragDisplay && <Text style={styles.hint}>{t("remoteDesktop.peripheral_dragHint")}</Text>}
+      </View>
     </>
   );
 }

@@ -1446,6 +1446,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       channelRequests: true,
       signalingContinuity: true,
       viewerHidden: true,
+      dragDisplay: enabled && screen.getAllDisplays().length > 1 &&
+        (process.platform === 'darwin' || (process.platform === 'win32' && windowsAvailable)),
       liveDisplaySwitch:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && windowsAvailable) ||
@@ -1685,6 +1687,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     liveSession?.release();
   },
   releaseInput: () => input.release(),
+  redirectDrag: (from, to, x, y) => input.redirectDrag(from, to, x, y),
   pauseVideo,
   resumeVideo,
   ...(process.platform === 'darwin' ||

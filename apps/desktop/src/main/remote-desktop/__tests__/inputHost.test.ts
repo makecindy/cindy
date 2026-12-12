@@ -94,6 +94,35 @@ function childProcess() {
   };
 }
 describe('native input lifecycle', () => {
+  it('keeps the Windows drag down across negative origins and maps the release at target scale', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const connection = { request: vi.fn(async (_data: string) => 'ok\n'), close: vi.fn() };
+    vi.mocked(openWindowsDesktopConnection).mockResolvedValueOnce(connection);
+    const displays = vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
+      { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 100, height: 100 } },
+      { id: 2, scaleFactor: 2, bounds: { x: -201, y: -50, width: 201, height: 101 } },
+    ] as Electron.Display[]);
+    const mapping = vi.spyOn(screen, 'dipToScreenPoint').mockImplementation(({ x, y }) =>
+      x < 0 ? { x: x * 2, y: y * 2 } : { x, y });
+    const host = new DesktopInputHost(vi.fn());
+    try {
+      await host.start('1');
+      await host.input([{ kind: 'button', button: 0, x: 0.5, y: 0.5, down: true }]);
+      await expect(host.redirectDrag('1', '9', 0, 0)).rejects.toThrow();
+      await host.redirectDrag('1', '2', 0.5, 0.25);
+      await expect(host.redirectDrag('1', '2', 0.5, 0.25)).rejects.toThrow();
+      await host.input([{ kind: 'button', button: 0, x: 1, y: 1, down: false }]);
+      expect(connection.request.mock.calls.flatMap(([data]) => JSON.parse(data))).toEqual([
+        { kind: 'button', button: 0, x: 50, y: 50, down: true },
+        { kind: 'move', x: -202, y: -50 },
+        { kind: 'button', button: 0, x: -2, y: 100, down: false },
+      ]);
+    } finally {
+      await host.release();
+      displays.mockRestore();
+      mapping.mockRestore();
+    }
+  });
   it.each([
     ['win32', 'error input_desktop 5\n', 'DESKTOP_INPUT_UNAVAILABLE'],
     ['darwin', 'permission\n', 'DESKTOP_ACCESSIBILITY_REQUIRED'],

@@ -215,6 +215,28 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const keyboardInput = find("keyboard-input");
   const androidHardwareInput = config.androidHardwareInput === true;
+  let peripherals = {}, actionInFlight = null, actionTimeout = null;
+  let inputFrame = null, lastBatchAt = 0, relayDelay = 0, activity = "";
+  function reportHardware(value) {
+    if (!androidHardwareInput || activity === value) return;
+    activity = value;
+    post({ type: "hardwareActivity", value, epoch });
+  }
+  function scheduleInput() {
+    if (!androidHardwareInput || inputFrame !== null || sending || actionInFlight) return;
+    inputFrame = requestAnimationFrame(() => {
+      inputFrame = null;
+      if (pending.length && !sending) flush();
+    });
+  }
+  function cancelAction() {
+    clearTimeout(actionTimeout);
+    actionInFlight = null;
+  }
+  cleanups.push(() => {
+    if (inputFrame !== null) cancelAnimationFrame(inputFrame);
+    cancelAction();
+  });
   let keyboardEnabled = false,
     hardwareInputEnabled = !androidHardwareInput,
     composing = false;
@@ -723,6 +745,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     manualViewMoved = false;
   }
   function moveTouchpad(dx, dy) {
+    dx *= peripherals.speed ?? 1;
+    dy *= peripherals.speed ?? 1;
     stopPanAnimation();
     const r = layout(),
       v = cursorViewport();
@@ -870,10 +894,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           ? "block"
           : "none";
     }
-    if (hardwareCursor) cursor.style.display = "none";
-    if (config.desktop) {
+    if (config.desktop || hardwareCursor) {
       cursor.style.display = "none";
-      const shape = remoteCursor?.shape;
+      const shape = remoteCursor?.visible ? remoteCursor.shape : undefined;
       stage.style.cursor =
         control &&
         [
@@ -898,7 +921,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ].includes(shape)
           ? shape
           : "default";
-    }
+    } else if (androidHardwareInput) stage.style.cursor = "default";
   }
   function validCursor(v) {
     return (
@@ -985,6 +1008,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
       tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
     } else pending.push(event);
+    scheduleInput();
     if (pending.length > 64) {
       if (androidHardwareInput) forgetKeys();
       pending = [{ kind: "release" }];
@@ -994,7 +1018,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let tapRelease = null;
   function flush() {
-    if (!pending.length || hostPaste) return;
+    if (!pending.length || hostPaste || actionInFlight) return;
     if (inputGateUntil) {
       if (performance.now() < inputGateUntil) return;
       inputGateUntil = 0;
@@ -1009,13 +1033,33 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (sending) return;
-    const pasteAt = pending.findIndex((event) => event.kind === "hostPaste");
+    const pasteAt = pending.findIndex((event) =>
+      event.kind === "hostPaste" || event.kind === "hardwareAction");
     if (pasteAt === 0) {
+      if (pending[0].kind === "hardwareAction") {
+        actionInFlight = pending.shift();
+        const { id, action, dragging, x, y } = actionInFlight;
+        post({ type: "hardwareAction", epoch, id, action, dragging, x, y, sequence: seq });
+        actionTimeout = setTimeout(() => {
+          if (actionInFlight?.id !== id) return;
+          release();
+          if (dragging) post({ type: "inputOverflow" });
+        }, 8000);
+        return;
+      }
       hostPaste = pending.shift();
       post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
       return;
     }
     if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
+    const direct = pc?.connectionState === "connected" && dc?.readyState === "open";
+    if (androidHardwareInput && !direct && relayDelay > 45 &&
+        performance.now() - lastBatchAt < Math.min(80, relayDelay * 0.75) &&
+        pending.every((item) => item.kind === "move" || item.kind === "scroll")) {
+      scheduleInput();
+      return;
+    }
+    lastBatchAt = performance.now();
     const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt)),
       sequence = ++seq;
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
@@ -1051,6 +1095,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }, 33);
   cleanups.push(() => clearInterval(inputTimer));
   function release() {
+    if (actionInFlight || pending.some((item) => item.kind === "hardwareAction")) {
+      if (actionInFlight) post({ type: "hardwareCancel", id: actionInFlight.id });
+      cancelAction();
+      pending = [];
+    }
     deviceContacts.clear();
     nativeTouchpad = null;
     const capturedMouse = hardwareMouse;
@@ -1282,6 +1331,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     render();
   }
   function useTouchCursor() {
+    reportHardware("touch");
     if (!hardwareCursor || hardwareMouse) return;
     hardwareCursor = false;
     wheelRestX = wheelRestY = 0;
@@ -1303,6 +1353,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (first) e.preventDefault();
     if (!control || !hardwareInputEnabled || (hardwareMouse && hardwareMouse.id !== e.pointerId))
       return;
+    if (e.type === "pointermove" && !e.buttons && !hardwareMouse) {
+      const local = desktopPoint(e);
+      reportHardware(local.x >= stage.clientWidth - 24 || local.y >= stage.clientHeight - 24
+        ? "edge" : "mouse");
+    }
+    if (e.button === 3 || e.button === 4) {
+      e.preventDefault();
+      if (e.type !== "pointerup" && e.buttons & (e.button === 3 ? 8 : 16) &&
+          hardwareMousePoint(e, Boolean(hardwareMouse))) sideButton(e.button);
+      if (!hardwareMouse || e.buttons & 7) return;
+    }
     if (!hardwareMouse && !first && (e.type !== "pointermove" || e.buttons)) return;
     const p = hardwareMousePoint(e, Boolean(hardwareMouse));
     if (!p) {
@@ -1326,12 +1387,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const buttons = first ? hardwareMouseBits[e.button] : e.buttons & 7;
     hardwareMouse.point = p;
     const sent = updateHardwareButtons(ended ? 0 : buttons, p);
+    if (!ended && (buttons & 1) && !actionInFlight) {
+      const local = desktopPoint(e);
+      const top = usesViewportInsets() ? viewportTop() : 0;
+      trackEdgePointer({
+        x: bounded(local.x, viewportLeft(), viewportLeft() + viewportWidth()),
+        y: bounded(local.y, top, top + viewportHeight()),
+      }, shown ?? layout());
+    } else stopEdgePan();
     if (!sent) queue({ kind: "move", x: p.x, y: p.y });
     if (ended) hardwareMouse = null;
     if (first || ended || sent) flush();
   }
   function cancelHardwareMouse(e) {
     if (!hardwareMouse || hardwareMouse.id !== e.pointerId) return;
+    stopEdgePan();
     updateHardwareButtons(0, hardwareMouse.point);
     hardwareMouse = null;
     wheelRestX = wheelRestY = 0;
@@ -1389,9 +1459,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             viewportLeft(),
           )
         : r.x;
+    const top = usesViewportInsets() ? viewportTop() : 0;
     const y =
       r.height > vh
-        ? bounded(r.y - velocity(p.y, vh) * 720 * dt, vh - r.height, 0)
+        ? bounded(r.y - velocity(p.y - top, vh) * 720 * dt, top + vh - r.height, top)
         : r.y;
     if (Math.abs(x - r.x) < 0.001 && Math.abs(y - r.y) < 0.001) return;
     stopPanAnimation();
@@ -1399,6 +1470,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     place(x, y, r);
     if (control) {
       const next = point(p);
+      if (hardwareMouse) hardwareMouse.point = next;
       cx = next.x;
       cy = next.y;
       queue({ kind: "move", x: cx, y: cy });
@@ -1407,13 +1479,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     edgeFrame = requestAnimationFrame(edgePanTick);
   }
   function trackEdgePointer(p, picture) {
+    const top = usesViewportInsets() ? viewportTop() : 0;
     if (
       !epoch ||
       desktopPan ||
       p.x < viewportLeft() ||
       p.x > viewportLeft() + viewportWidth() ||
-      p.y < 0 ||
-      p.y > viewportHeight() ||
+      p.y < top ||
+      p.y > top + viewportHeight() ||
       !insideDesktop(p, picture)
     ) {
       stopEdgePan();
@@ -1818,11 +1891,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (p) {
           e.preventDefault();
           useHardwareCursor(p);
+          if (e.ctrlKey && !hardwareKeys.has("ControlLeft") && !hardwareMouse && e.deltaMode === 0) {
+            stopPanAnimation();
+            const local = desktopPoint(e);
+            zoom = bounded(zoom * Math.exp(-e.deltaY / 300), 1, layout().maxZoom);
+            const r = layout();
+            place(local.x - p.x * r.width, local.y - p.y * r.height, r);
+            manualViewMoved = true;
+            render();
+            return;
+          }
         }
-        const factor =
-          e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
-        const sx = wheelRestX + e.deltaX * factor,
-          sy = wheelRestY + e.deltaY * factor,
+        const factor = (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1) *
+          (peripherals.speed ?? 1) * (peripherals.reverse ? -1 : 1);
+        const sideways = p && e.shiftKey && !e.deltaX;
+        const sx = wheelRestX + (sideways ? e.deltaY : e.deltaX) * factor,
+          sy = wheelRestY + (sideways ? 0 : e.deltaY) * factor,
           wx = Math.trunc(sx) || 0,
           wy = Math.trunc(sy) || 0;
         wheelRestX = sx - wx;
@@ -1849,7 +1933,110 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const hardwareKeys = new Set();
   const commandKeys = new Set();
   const heldModifierSides = new Set();
+  const physicalKeys = new Map();
+  const numpadKeys = new Map([
+    ["NumpadEnter", "Enter"], ["NumpadSubtract", "Minus"], ["NumpadDivide", "Slash"],
+    ["NumpadDecimal", "Period"], ["NumpadComma", "Comma"], ["NumpadEqual", "Equal"],
+    ["IntlBackslash", "Backslash"],
+  ]);
+  function hardwareCode(e) {
+    if (/^Numpad[0-9]$/.test(e.code) || e.code === "NumpadDecimal") {
+      if (/^(Home|End|Insert|Delete|PageUp|PageDown|Arrow(Up|Down|Left|Right))$/.test(e.key))
+        return e.key;
+      if (e.key === "Clear") return "";
+      if ((!e.key || e.key === "Unidentified") && e.getModifierState?.("NumLock") === false) {
+        if (e.code === "NumpadDecimal") return "Delete";
+        return ["Insert", "End", "ArrowDown", "PageDown", "ArrowLeft", "",
+          "ArrowRight", "Home", "ArrowUp", "PageUp"][Number(e.code.at(-1))];
+      }
+      if (e.code !== "NumpadDecimal") return "Digit" + e.code.at(-1);
+      if (e.key === ",") return "Comma";
+    }
+    return numpadKeys.get(e.code) ?? normalizedKey(e.code);
+  }
   const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
+  function withModifiers(keys, action) {
+    const prior = [...hardwareKeys].filter(isModifier);
+    const change = (from, to) => {
+      for (const code of from) if (!to.includes(code)) queue({ kind: "key", code, down: false });
+      for (const code of to) if (!from.includes(code)) queue({ kind: "key", code, down: true });
+    };
+    change(prior, keys);
+    action();
+    change(keys, prior);
+  }
+  function chord(code, ...keys) {
+    if (hardwareKeys.has(code)) return;
+    withModifiers(keys, () => {
+      queue({ kind: "key", code, down: true });
+      queue({ kind: "key", code, down: false });
+    });
+  }
+  function hardwareAction(action) {
+    if (!control || !hardwareInputEnabled || deviceTouch) return;
+    const navigating = action === "next" || action === "previous";
+    const dragging = hardwareButtonDown(0);
+    if (navigating && (!peripherals.multiple || (dragging && !peripherals.dragDisplay))) return;
+    if (hardwareMouse && (!navigating || hardwareMouse.buttons !== 1)) return;
+    if (navigating || (peripherals.linked && (action === "copy" || action === "paste"))) {
+      if (heldMouse.size || drag || (navigating && actionInFlight)) return;
+      stopEdgePan();
+      withModifiers([], () => queue({
+        kind: "hardwareAction", id: ++hostPasteSerial, action, dragging, x: cx, y: cy,
+      }));
+    } else if (action === "back" || action === "forward") {
+      const back = action === "back";
+      if (macKeyboard) chord(back ? "BracketLeft" : "BracketRight", "MetaLeft");
+      else chord(back ? "ArrowLeft" : "ArrowRight", "AltLeft");
+    } else if (["copy", "paste", "undo"].includes(action)) {
+      chord(action === "copy" ? "KeyC" : action === "paste" ? "KeyV" : "KeyZ",
+        macKeyboard ? "MetaLeft" : "ControlLeft");
+    }
+    flush();
+  }
+  let lastSide = null;
+  function sideButton(button, native = false) {
+    const now = performance.now();
+    if (lastSide?.button === button && lastSide.native !== native && now - lastSide.at < 120) {
+      lastSide = null;
+      return;
+    }
+    lastSide = { button, native, at: now };
+    hardwareAction(button === 3 ? peripherals.back ?? "back" : peripherals.forward ?? "forward");
+  }
+  function handleShortcut(e) {
+    if (physicalKeys.get(e.code) === "" && !["NumpadAdd", "NumpadMultiply"].includes(e.code)) return true;
+    const consume = (run) => {
+      if (!e.repeat) {
+        physicalKeys.set(e.code, "");
+        run();
+      }
+      return true;
+    };
+    if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey && !e.getModifierState?.("AltGraph")) {
+      if (peripherals.multiple && ["ArrowLeft", "ArrowRight"].includes(e.code))
+        return consume(() => hardwareAction(e.code === "ArrowLeft" ? "previous" : "next"));
+      if (e.code === peripherals.hotkey && peripherals.action && peripherals.action !== "off")
+        return consume(() => hardwareAction(peripherals.action));
+    }
+    if (e.code === "NumpadAdd" || e.code === "NumpadMultiply") {
+      if (!e.repeat || physicalKeys.has(e.code)) {
+        physicalKeys.set(e.code, "");
+        chord(e.code === "NumpadAdd" ? "Equal" : "Digit8",
+          ...[...hardwareKeys].filter((code) => isModifier(code) && code !== "ShiftLeft"), "ShiftLeft");
+      }
+      return true;
+    }
+    const translated = macKeyboard && peripherals.macShortcuts && e.ctrlKey &&
+      !e.metaKey && !heldModifierSides.has("ControlRight");
+    const command = macKeyboard ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    if (e.altKey || !(translated || command)) return false;
+    if (peripherals.linked && !e.shiftKey && ["KeyC", "KeyV"].includes(e.code))
+      return consume(() => hardwareAction(e.code === "KeyC" ? "copy" : "paste"));
+    if (translated && /^Key[ACVXZSFYW]$/.test(e.code))
+      return consume(() => chord(e.code, "MetaLeft", ...(e.shiftKey ? ["ShiftLeft"] : [])));
+    return false;
+  }
   function pressKey(code, physicalCode, repeat) {
     if (androidHardwareInput && isModifier(code)) {
       if (repeat) return;
@@ -1883,16 +2070,17 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return send;
   }
   function forgetKeys() {
+    physicalKeys.clear();
     hardwareKeys.clear();
     commandKeys.clear();
     heldModifierSides.clear();
   }
   function releaseHardwareInput() {
-    if (hardwareKeys.size || hardwareMouse) release();
+    if (hardwareKeys.size || hardwareMouse || actionInFlight || physicalKeys.size) release();
   }
   function suspendHardwareInput() {
     if (
-      !pending.length && !hardwareKeys.size && !hardwareMouse && !heldMouse.size &&
+      !pending.length && !hardwareKeys.size && !hardwareMouse && !heldMouse.size && !actionInFlight &&
       !drag && !pointers.size && !deviceContacts.size && !wheelY && !nativeTouchpad?.down
     ) return;
     if (control) pending = [];
@@ -1921,6 +2109,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const androidImeKey = (e) =>
     composing || e.isComposing || e.keyCode === 229 || e.key === "Process";
+  function physicalKey(e) {
+    if (e.code && e.code !== "Unidentified") return e.code;
+    if (/^(Control|Shift|Alt|Meta)$/.test(e.key))
+      return e.key + (e.location === 2 ? "Right" : "Left");
+    if (/^[a-zA-Z]$/.test(e.key)) return "Key" + e.key.toUpperCase();
+    if (/^[0-9]$/.test(e.key)) return (e.location === 3 ? "Numpad" : "Digit") + e.key;
+    if (e.key === " ") return "Space";
+    if (e.location === 3) {
+      const pad = { "+": "Add", "-": "Subtract", "*": "Multiply", "/": "Divide", ".": "Decimal", Enter: "Enter" };
+      if (Object.prototype.hasOwnProperty.call(pad, e.key)) return "Numpad" + pad[e.key];
+    }
+    return validKeys.has(e.key) ? e.key : "";
+  }
   listen(document, "keydown", (e) => {
     if (config.desktop) {
       if (e.ctrlKey && e.altKey && e.code === "Escape") {
@@ -1955,26 +2156,53 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       (e.key?.length === 1 ||
         e.key === "Process" ||
         e.key === "Dead" ||
-        (keyboardEnabled && ["Backspace", "Enter"].includes(e.code)))
+        (keyboardEnabled && ["Backspace", "Enter", "NumpadEnter"].includes(e.code)))
     )
       return;
-    const code = normalizedKey(e.code);
+    const physical = androidHardwareInput ? physicalKey(e) : e.code;
+    const hardware = physical !== e.code ? {
+      code: physical, key: e.key, repeat: e.repeat, ctrlKey: e.ctrlKey, metaKey: e.metaKey,
+      altKey: e.altKey, shiftKey: e.shiftKey, getModifierState: e.getModifierState?.bind(e),
+    } : e;
+    if (androidHardwareInput && control && !deviceTouch && handleShortcut(hardware)) {
+      e.preventDefault();
+      return;
+    }
+    const code = androidHardwareInput ? physicalKeys.get(physical) ?? hardwareCode(hardware) : normalizedKey(physical);
     if (control && validKeys.has(code)) {
       e.preventDefault();
       if (androidHardwareInput && e.repeat && !hardwareKeys.has(code)) return;
+      if (androidHardwareInput && !isModifier(code)) {
+        if (!physicalKeys.has(physical) && hardwareKeys.has(code)) {
+          physicalKeys.set(physical, code);
+          return;
+        }
+        physicalKeys.set(physical, code);
+      }
       if (clipboardShortcut(e, code)) return;
-      pressKey(code, e.code, e.repeat);
+      pressKey(code, physical, e.repeat);
     }
   });
   listen(document, "keyup", (e) => {
-    const code = normalizedKey(e.code);
+    const physical = androidHardwareInput ? physicalKey(e) : e.code;
+    const code = physicalKeys.get(physical) ?? normalizedKey(physical);
+    if (androidHardwareInput && !isModifier(code)) {
+      if (!physicalKeys.delete(physical)) return;
+      if (!code || [...physicalKeys.values()].includes(code)) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (
-      releaseKey(code, control && validKeys.has(code), e.code) &&
+      releaseKey(code, control && validKeys.has(code), physical) &&
       (!androidHardwareInput || !androidImeKey(e))
     )
       e.preventDefault();
   });
   if (androidHardwareInput) {
+    listen(stage, "auxclick", (e) => {
+      if (e.button === 3 || e.button === 4) e.preventDefault();
+    });
     listen(stage, "blur", releaseHardwareInput);
     listen(keyboardInput, "blur", () => {
       if (composing) {
@@ -2628,11 +2856,65 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "keyboard":
         showKeyboard(message.enabled === true);
         break;
+      case "peripherals":
+        if (!androidHardwareInput || message.epoch !== epoch) break;
+        peripherals = { ...message, speed: [0.5, 1, 1.5, 2].includes(message.speed) ? message.speed : 1 };
+        macKeyboard = message.mac === true;
+        wheelRestX = wheelRestY = 0;
+        break;
+      case "sideButton":
+        if (androidHardwareInput && message.epoch === epoch && [3, 4].includes(message.button))
+          sideButton(message.button, true);
+        break;
+      case "hardwareRemoved":
+        if (androidHardwareInput && message.epoch === epoch) {
+          if (message.keyboard && !message.pointer) {
+            for (const code of [...hardwareKeys].reverse()) queue({ kind: "key", code, down: false });
+            forgetKeys();
+            flush();
+          } else {
+            if (message.pointer && !message.keyboard && !actionInFlight) {
+              const id = hardwareMouse?.id;
+              if (id !== undefined) {
+                cancelHardwareMouse({ pointerId: id });
+                if (stage.hasPointerCapture?.(id)) stage.releasePointerCapture(id);
+              }
+            } else suspendHardwareInput();
+            activity = "";
+            useTouchCursor();
+          }
+        }
+        break;
+      case "hardwareDone": {
+        if (!actionInFlight || message.epoch !== epoch || message.id !== actionInFlight.id) break;
+        const dragging = actionInFlight.dragging;
+        cancelAction();
+        if (dragging) {
+          if (!message.ok || !(message.width > 0 && message.height > 0)) {
+            pending = [];
+            release();
+            break;
+          }
+          stopPanAnimation();
+          dw = message.width;
+          dh = message.height;
+          zoom = 1;
+          fx = fy = 0.5;
+          followRest = null;
+          remoteCursor = null;
+          resetStats();
+          render();
+        }
+        pendingSince = performance.now();
+        flush();
+        break;
+      }
       case "focusHardware":
         if (!androidHardwareInput) break;
         if (message.enabled === false) {
           if (!hardwareInputEnabled) break;
           hardwareInputEnabled = false;
+          activity = "";
           suspendHardwareInput();
           if (keyboardEnabled) showKeyboard(false);
           if (document.activeElement === stage) stage.blur();
@@ -2900,6 +3182,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         seq = 0;
         epoch = message.epoch;
+        peripherals = {};
+        activity = "";
+        relayDelay = 0;
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
@@ -3069,8 +3354,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         flush();
         break;
       case "ack":
-        if (message.epoch === epoch && message.sequence === seq)
+        if (message.epoch === epoch && message.sequence === seq && sending) {
           sending = false;
+          if (androidHardwareInput) {
+            relayDelay = relayDelay * 0.75 + Math.min(1000, performance.now() - lastBatchAt) * 0.25;
+            if (pending.some((item) => item.kind !== "move" && item.kind !== "scroll")) flush();
+            else if (pending.length) scheduleInput();
+          }
+        }
         break;
       case "stop":
         nativeVideoActive = false;

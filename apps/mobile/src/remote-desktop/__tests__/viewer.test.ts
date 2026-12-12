@@ -33,6 +33,9 @@ function viewer(
     type: string;
     epoch: string;
     sequence: number;
+    id?: number;
+    value?: string;
+    action?: string;
     fieldTap?: boolean;
     events?: Array<{
       kind: string;
@@ -263,7 +266,7 @@ function viewer(
         preventDefault() {},
         ...event,
       }),
-    wheel: (x: number, y: number, deltaX: number, deltaY: number) => {
+    wheel: (x: number, y: number, deltaX: number, deltaY: number, event: Partial<WheelEvent> = {}) => {
       const preventDefault = vi.fn();
       listeners["stage:wheel"]?.({
         clientX: x,
@@ -273,6 +276,7 @@ function viewer(
         deltaMode: 0,
         target: elements.stage,
         preventDefault,
+        ...event,
       });
       return preventDefault;
     },
@@ -429,6 +433,171 @@ describe("Android remote desktop hardware input", () => {
       v.pointer(type, 5, x, y, { pointerType: "mouse", button, buttons });
     return { ...v, init, input, flushInput, mousePointer };
   }
+
+  it("maps only opted-in left Ctrl shortcuts and preserves terminal Ctrl+C", () => {
+    const v = androidViewer();
+    const copy = (side: string) => {
+      const before = v.input().length;
+      v.key("keydown", side, "Control");
+      v.key("keydown", "KeyC", "c", { ctrlKey: true });
+      v.key("keyup", "KeyC", "c");
+      v.key("keyup", side, "Control");
+      return v.flushInput().slice(before).map((e) => (e.down ? "+" : "-") + e.code);
+    };
+    const raw = ["+ControlLeft", "+KeyC", "-KeyC", "-ControlLeft"];
+    v.send({ type: "peripherals", epoch: "android", mac: true });
+    expect(copy("ControlLeft")).toEqual(raw);
+    v.send({ type: "peripherals", epoch: "android", mac: true, macShortcuts: true });
+    expect(copy("ControlLeft")).toEqual([
+      "+ControlLeft", "-ControlLeft", "+MetaLeft", "+KeyC", "-KeyC", "-MetaLeft", "+ControlLeft", "-ControlLeft",
+    ]);
+    expect(copy("ControlRight")).toEqual(raw);
+    v.send({ type: "peripherals", epoch: "android", mac: false, macShortcuts: true });
+    expect(copy("ControlLeft")).toEqual(raw);
+  });
+
+  it("pairs numpad releases across Num Lock changes, overlapping digits and scanless events", () => {
+    const v = androidViewer();
+    const key = (code: string, value: string, end = value) => {
+      v.key("keydown", code, value);
+      v.key("keyup", code, end);
+    };
+    v.key("keydown", "Digit4", "4");
+    key("Numpad4", "4");
+    v.key("keyup", "Digit4", "4");
+    key("Numpad4", "ArrowLeft", "4");
+    v.key("keydown", "Numpad1", "Unidentified", { getModifierState: () => false });
+    v.key("keyup", "Numpad1", "1");
+    key("NumpadDecimal", "Delete", ".");
+    key("NumpadEnter", "Enter");
+    key("NumpadAdd", "+");
+    key("NumpadMultiply", "*");
+    key("", "a");
+    key("Unidentified", "7");
+    const events = v.flushInput();
+    expect(events.filter((e) => e.down).map((e) => e.code)).toEqual([
+      "Digit4", "ArrowLeft", "End", "Delete", "Enter", "ShiftLeft", "Equal", "ShiftLeft", "Digit8", "KeyA", "Digit7",
+    ]);
+    for (const { code } of events)
+      expect(events.filter((e) => e.code === code && e.down)).toHaveLength(
+        events.filter((e) => e.code === code && !e.down).length,
+      );
+  });
+
+  it("keeps linked clipboard actions ordered, ignores repeat and cancels on blur", () => {
+    const v = androidViewer();
+    v.send({ type: "peripherals", epoch: "android", linked: true });
+    for (const code of ["KeyC", "KeyV"]) {
+      v.key("keydown", code, code.slice(-1), { ctrlKey: true });
+      v.key("keydown", code, code.slice(-1), { ctrlKey: true, repeat: true });
+      v.key("keyup", code);
+    }
+    const actions = () => v.messages.filter((m) => m.type === "hardwareAction");
+    expect(actions().map((m) => m.action)).toEqual(["copy"]);
+    v.send({ type: "hardwareDone", id: actions()[0].id, epoch: "old", ok: true });
+    expect(actions()).toHaveLength(1);
+    v.send({ type: "hardwareDone", id: actions()[0].id, epoch: "android", ok: true });
+    expect(actions().map((m) => m.action)).toEqual(["copy", "paste"]);
+    v.blur();
+    expect(v.messages).toContainEqual({ type: "hardwareCancel", epoch: "android", id: actions()[1].id });
+    v.send({ type: "hardwareDone", id: actions()[1].id, epoch: "android", ok: true });
+    expect(v.flushInput()).toEqual([{ kind: "release" }]);
+  });
+
+  it("switches a live drag only with negotiated support and retains the up event until completion", () => {
+    const v = androidViewer();
+    const select = (dragDisplay: boolean) => v.send({
+      type: "peripherals", epoch: "android", multiple: true, dragDisplay, forward: "next",
+    });
+    select(false);
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.ack();
+    const side = () => v.send({ type: "sideButton", epoch: "android", button: 4 });
+    side();
+    expect(v.messages.some((m) => m.type === "hardwareAction")).toBe(false);
+    select(true);
+    side();
+    const action = v.messages.find((m) => m.type === "hardwareAction")!;
+    expect(action).toMatchObject({ dragging: true, action: "next", x: 0.25, y: 0.5 });
+    v.mousePointer("pointermove", 200, 300, -1, 1);
+    v.mousePointer("pointerup", 300, 300, 0, 0);
+    expect(v.flushInput()).toHaveLength(1);
+    v.send({ type: "hardwareDone", epoch: "android", id: action.id, width: 1280, height: 800, ok: true });
+    expect(v.flushInput().map((e) => [e.kind, e.down])).toEqual([
+      ["button", true], ["move", undefined], ["button", false],
+    ]);
+  });
+
+  it("uses the configured hotkey, suppresses duplicate side events and validates cursor hints", () => {
+    const v = androidViewer();
+    v.send({ type: "peripherals", epoch: "android", back: "undo", action: "paste", hotkey: "KeyK" });
+    v.mousePointer("pointerdown", 100, 300, 3, 8);
+    v.send({ type: "sideButton", epoch: "android", button: 3 });
+    v.key("keydown", "KeyK", "k", { ctrlKey: true, altKey: true });
+    v.key("keyup", "KeyK", "k");
+    expect(v.flushInput().filter((e) => e.down).map((e) => e.code)).toEqual([
+      "ControlLeft", "KeyZ", "ControlLeft", "KeyV",
+    ]);
+    v.mousePointer("pointermove", 100, 300, -1, 0);
+    for (const shape of ["text", "ew-resize", "url(bad)"]) {
+      v.send({ type: "frame", epoch: "android", jpeg: "",
+        cursor: { shape, x: 0.5, y: 0.5, width: 18, height: 18, hotX: 9, hotY: 9, visible: true, png: "iVBORw0KGgo=" } });
+      expect(v.elements.stage.style.cursor).toBe(shape.startsWith("url") ? "default" : shape);
+    }
+  });
+
+  it("coalesces high-frequency motion to a frame and drains releases first on a slow relay", () => {
+    const v = androidViewer();
+    for (let x = 1; x <= 200; x++) v.mousePointer("pointermove", x, 300, -1, 0);
+    expect(v.input()).toHaveLength(0);
+    v.frame(8);
+    expect(v.input()).toEqual([{ kind: "move", x: 0.5, y: 0.5 }]);
+    v.mousePointer("pointerdown", 200, 300, 0, 1);
+    for (let x = 200; x < 350; x++) v.mousePointer("pointermove", x, 300, -1, 1);
+    v.mousePointer("pointerup", 350, 300, 0, 0);
+    v.frame(270);
+    expect(v.input()).toHaveLength(1);
+    v.ack();
+    expect(v.input().map((e) => e.kind)).toEqual(["move", "button", "move", "button"]);
+    expect(v.input().at(-1)).toMatchObject({ down: false });
+  });
+
+  it("releases only the removed device while the other peripheral remains usable", () => {
+    const v = androidViewer();
+    v.key("keydown", "ShiftLeft", "Shift");
+    v.mousePointer("pointerdown", 100, 300, 0, 1);
+    v.send({ type: "hardwareRemoved", epoch: "android", keyboard: true, pointer: false });
+    v.mousePointer("pointermove", 120, 300, -1, 1);
+    expect(v.flushInput().map((e) => [e.kind, e.down])).toEqual([
+      ["key", true], ["button", true], ["key", false], ["move", undefined],
+    ]);
+    v.key("keydown", "ControlLeft", "Control");
+    v.send({ type: "hardwareRemoved", epoch: "android", keyboard: false, pointer: true });
+    v.key("keyup", "ControlLeft", "Control");
+    expect(v.flushInput().slice(-3).map((e) => [e.kind, e.down])).toEqual([
+      ["key", true], ["button", false], ["key", false],
+    ]);
+  });
+
+  it("zooms around the trackpad gesture, pans a held drag and stops on device removal", () => {
+    const v = androidViewer();
+    v.send({ type: "peripherals", epoch: "android", reverse: true, speed: 1.5 });
+    v.wheel(200, 300, 0, 8, { shiftKey: true });
+    expect(v.flushInput().at(-1)).toEqual({ kind: "scroll", dx: -12, dy: 0 });
+    const left = () => parseFloat(v.elements.image.style.left);
+    v.wheel(200, 300, 0, -250, { ctrlKey: true });
+    expect(left()).toBeLessThan(0);
+    const before = left();
+    v.mousePointer("pointerdown", 220, 300, 0, 1);
+    v.mousePointer("pointermove", 398, 300, -1, 1);
+    v.frame(30);
+    expect(left()).toBeLessThan(before);
+    v.send({ type: "hardwareRemoved", epoch: "android" });
+    const after = left();
+    v.frame(80);
+    expect(left()).toBe(after);
+    expect(v.flushInput().at(-1)).toEqual({ kind: "release" });
+  });
 
   it("waits for the native screen to enable hardware input before forwarding mouse or keys", () => {
     const v = androidViewer("pointer", false);

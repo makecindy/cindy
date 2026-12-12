@@ -21,6 +21,11 @@ export type HandheldNativeConfig = {
 };
 
 type CindyHandheldNative = {
+  observeRemoteInput?(scope: string, active: boolean): Promise<void>;
+  addListener(event: 'onRemoteInput', listener: (event: {
+    scope: string; keyboard?: boolean; pointer?: boolean; button?: number;
+    keyboardRemoved?: boolean; pointerRemoved?: boolean;
+  }) => void): EventSubscription;
   available?: boolean;
   configure(config: HandheldNativeConfig): Promise<void>;
   setCapturing(value: boolean): Promise<void>;

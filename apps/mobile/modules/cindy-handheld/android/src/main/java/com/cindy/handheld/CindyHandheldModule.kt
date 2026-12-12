@@ -67,6 +67,9 @@ class CindyHandheldModule : Module() {
   private var sessionScope: String? = null
   private var sessionSendTarget: String? = null
   private var inputManager: InputManager? = null
+  private var remoteScope: String? = null
+  private var remoteKeyboards = emptySet<Int>()
+  private var remotePointers = emptySet<Int>()
   private val controllers = mutableMapOf<Int, ControllerState>()
   private val wrappedWindows = WeakHashMap<Window, HandheldWindowCallback>()
   private var ring: FocusRing? = null
@@ -85,9 +88,26 @@ class CindyHandheldModule : Module() {
   }
 
   private val inputListener = object : InputManager.InputDeviceListener {
-    override fun onInputDeviceAdded(deviceId: Int) { gamepadPresent = gamepadNames().isNotEmpty() }
-    override fun onInputDeviceChanged(deviceId: Int) { resetInput(); gamepadPresent = gamepadNames().isNotEmpty() }
-    override fun onInputDeviceRemoved(deviceId: Int) { resetInput(); gamepadPresent = gamepadNames().isNotEmpty() }
+    override fun onInputDeviceAdded(deviceId: Int) { refreshDevices() }
+    override fun onInputDeviceChanged(deviceId: Int) { resetInput(); refreshDevices() }
+    override fun onInputDeviceRemoved(deviceId: Int) { resetInput(); refreshDevices() }
+  }
+
+  private fun refreshDevices() {
+    gamepadPresent = gamepadNames().isNotEmpty()
+    val scope = remoteScope ?: return
+    val devices = InputDevice.getDeviceIds().map { InputDevice.getDevice(it) }.filterNotNull().filterNot { it.isVirtual }
+    val keyboards = devices.filter { it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC }.map { it.id }.toSet()
+    val pointers = devices.filter {
+      it.supportsSource(InputDevice.SOURCE_MOUSE) || it.supportsSource(InputDevice.SOURCE_TOUCHPAD)
+    }.map { it.id }.toSet()
+    sendEvent("onRemoteInput", mapOf(
+      "scope" to scope, "keyboard" to keyboards.isNotEmpty(), "pointer" to pointers.isNotEmpty(),
+      "keyboardRemoved" to !keyboards.containsAll(remoteKeyboards),
+      "pointerRemoved" to !pointers.containsAll(remotePointers),
+    ))
+    remoteKeyboards = keyboards
+    remotePointers = pointers
   }
 
   private val holdRunnable = Runnable {
@@ -99,7 +119,20 @@ class CindyHandheldModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("CindyHandheld")
     Constant("available") { true }
-    Events("onVoiceKey", "onKeyCaptured", "onSessionSend")
+    Events("onVoiceKey", "onKeyCaptured", "onSessionSend", "onRemoteInput")
+
+    AsyncFunction("observeRemoteInput") { scope: String, active: Boolean ->
+      if (active) {
+        remoteScope = scope
+        install()
+        refreshDevices()
+      } else if (remoteScope == scope) {
+        remoteScope = null
+        remoteKeyboards = emptySet()
+        remotePointers = emptySet()
+        if (!enabled) detachInput()
+      }
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("configure") { config: Map<String, Any?> ->
       val nextVoiceKeyCode = (config["voiceKeyCode"] as? Number)?.toInt() ?: KeyEvent.KEYCODE_BUTTON_X
@@ -166,7 +199,10 @@ class CindyHandheldModule : Module() {
     OnActivityEntersForeground {
       main.post {
         gamepadPresent = gamepadNames().isNotEmpty()
-        if (enabled) install() else if (gamepadPresent) installFocusAssist()
+        if (enabled || remoteScope != null) {
+          install()
+          refreshDevices()
+        } else if (gamepadPresent) installFocusAssist()
       }
     }
 
@@ -202,10 +238,17 @@ class CindyHandheldModule : Module() {
     controllers.clear()
     sessionScope = null
     sessionSendTarget = null
-    inputManager?.unregisterInputDeviceListener(inputListener)
-    inputManager = null
+    remoteScope = null
+    remoteKeyboards = emptySet()
+    remotePointers = emptySet()
+    detachInput()
     ring?.detach()
     ring = null
+  }
+
+  private fun detachInput() {
+    inputManager?.unregisterInputDeviceListener(inputListener)
+    inputManager = null
     for ((window, callback) in wrappedWindows) {
       if (window.callback === callback) window.callback = callback.base
     }
@@ -227,7 +270,7 @@ class CindyHandheldModule : Module() {
         wrappedWindows[window] = callback
       }
     }
-    installFocusAssist()
+    if (focusAssistActive()) installFocusAssist()
   }
 
   private fun installFocusAssist() {
@@ -503,6 +546,18 @@ class CindyHandheldModule : Module() {
 
   private inner class HandheldWindowCallback(val base: Window.Callback) : Window.Callback by base {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+      val scope = remoteScope
+      if (scope != null && event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+        (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD) &&
+        appContext.currentActivity?.currentFocus is android.webkit.WebView &&
+        appContext.currentActivity?.hasWindowFocus() == true) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+          sendEvent("onRemoteInput", mapOf(
+            "scope" to scope, "button" to if (event.keyCode == KeyEvent.KEYCODE_BACK) 3 else 4,
+          ))
+        }
+        return true
+      }
       if (handleKey(event)) return true
       return base.dispatchKeyEvent(event)
     }
