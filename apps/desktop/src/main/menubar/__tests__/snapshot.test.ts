@@ -1067,6 +1067,62 @@ describe('plugin engine menubar and widget projection', () => {
     expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
 
+  it.each([
+    { scenario: 'all model scopes empty', geminiModels: [], claudeModels: [], expected: '73' },
+    {
+      scenario: 'complete model scopes',
+      geminiModels: ['gemini-example'],
+      claudeModels: ['claude-example'],
+      expected: '73',
+    },
+    {
+      scenario: 'only the Gemini scope empty',
+      geminiModels: [],
+      claudeModels: ['claude-example'],
+      expected: '0',
+    },
+  ])('shows $expected% in the Antigravity overview with $scenario', ({ geminiModels, claudeModels, expected }) => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Antigravity' },
+      {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Gemini Models · weekly', models: geminiModels, remainingPercent: 73, resetsAt: NOW + 5 * DAY },
+          { label: 'Claude and GPT models · weekly', models: claudeModels, remainingPercent: 0, resetsAt: NOW + 2 * DAY },
+        ],
+      },
+      NOW,
+    );
+
+    const view = buildMenubarView(input([source]));
+
+    expect(view.sources[0]).toMatchObject({ id: source.id, value: expected, valueUnit: '%' });
+    expect(view.details[source.id]?.groups?.map((group) => [group.label, group.value])).toEqual([
+      ['Gemini', '73%'],
+      ['Claude & GPT', '0%'],
+    ]);
+  });
+
+  it('keeps a Claude and GPT only Antigravity window in its own group when its model scope is empty', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Antigravity' },
+      {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Claude and GPT models · weekly', models: [], remainingPercent: 0, resetsAt: NOW + 2 * DAY },
+          { label: 'Claude and GPT models · 5h', models: [], remainingPercent: 80, resetsAt: NOW + 2 * HOUR },
+        ],
+      },
+      NOW,
+    );
+
+    const view = buildMenubarView(input([source]));
+
+    expect(view.sources[0]).toMatchObject({ id: source.id, value: '0', valueUnit: '%' });
+    expect(view.details[source.id]?.groups).toBeUndefined();
+    expect(view.details[source.id]?.legend.map((item) => item.label)).toContain('Claude and GPT models · weekly 0%');
+  });
+
   it('uses the tightest long limit for each plugin group invitation', () => {
     const source = pluginEngineSource(
       { key: 'antigravity', providerId: 'acp-plugin:antigravity', name: 'Antigravity' },

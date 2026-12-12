@@ -488,6 +488,14 @@ function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowSta
   if (limits.length < 2) return limits;
   const geminiModels = antigravityGeminiModels(source);
   if (geminiModels) {
+    if (source.windows.every(({ models }) => models?.length === 0)) {
+      const gemini = limits.filter(({ window }) => {
+        const { label } = quotaWindowScope(window);
+        const groupName = splitCustomWindowLabel(label)?.groupName ?? label?.trim();
+        return groupName?.toLowerCase() === 'gemini models';
+      });
+      return gemini.length > 0 ? gemini : limits;
+    }
     const gemini = selectPluginLimitsForModels(
       limits,
       geminiModels.map((model) => ({ id: model.id, displayName: model.name })),
