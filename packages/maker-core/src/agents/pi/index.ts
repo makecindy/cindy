@@ -500,6 +500,7 @@ const LOCAL_CONFIG_HOME_RUNTIME_ID_RE = /^[a-f0-9]{32}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const activeLocalConfigHomes = new Set<string>();
 const activeLocalConfigHomeSweeps = new Set<string>();
+const backgroundSetTimeout = globalThis.setTimeout;
 
 interface LocalConfigHomeOwnerV1 {
   version: 1;
@@ -664,7 +665,10 @@ async function removeLocalConfigHomeWithRetry(
   let lastError: unknown = new Error('pi configHome cleanup failed');
   for (const delayMs of LOCAL_CONFIG_HOME_REMOVE_RETRY_DELAYS_MS) {
     if (delayMs > 0) {
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => {
+        const timer = backgroundSetTimeout(resolve, delayMs);
+        timer.unref?.();
+      });
     }
     try {
       await fs.rm(configHome, { recursive: true, force: true });
@@ -691,16 +695,16 @@ async function sweepStaleLocalConfigHomes(
     });
     return;
   }
-  let roundStartedAt = Date.now();
+  let roundStartedAt = performance.now();
   let inspected = 0;
   for await (const entry of entries) {
     if (inspected >= LOCAL_CONFIG_HOME_SWEEP_ENTRY_BUDGET
-      || (inspected > 0 && Date.now() - roundStartedAt >= LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS)) {
+      || (inspected > 0 && performance.now() - roundStartedAt >= LOCAL_CONFIG_HOME_SWEEP_TIME_BUDGET_MS)) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 0);
-        timer.unref();
+        const timer = backgroundSetTimeout(resolve, 0);
+        timer.unref?.();
       });
-      roundStartedAt = Date.now();
+      roundStartedAt = performance.now();
       inspected = 0;
     }
     inspected += 1;
@@ -735,7 +739,7 @@ function scheduleStaleLocalConfigHomeSweep(
   const sweepKey = localConfigHomeKey(path.resolve(agentHome, 'run-tmp'));
   if (activeLocalConfigHomeSweeps.has(sweepKey)) return;
   activeLocalConfigHomeSweeps.add(sweepKey);
-  const timer = setTimeout(() => {
+  const timer = backgroundSetTimeout(() => {
     void sweepStaleLocalConfigHomes(agentHome, logger)
       .catch((error) => {
         logger.debug('pi configHome orphan scan failed (non-fatal)', {
@@ -746,7 +750,7 @@ function scheduleStaleLocalConfigHomeSweep(
         activeLocalConfigHomeSweeps.delete(sweepKey);
       });
   }, 0);
-  timer.unref();
+  timer.unref?.();
 }
 
 function effortToPiThinkingLevel(effort: Effort): Exclude<Effort, 'ultra'> {

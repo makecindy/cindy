@@ -104,7 +104,7 @@ export function createBotRemoteAutomationsEditor(deps: BotRemoteAutomationDeps, 
     const workspace = deps.automations.workspace(botId);
     const schedules = await deps.automations.list(); deps.assertOwner(owner);
     return schedules.filter(schedule => schedule.workspaceKind !== 'dialogue' && !!schedule.workingDir && sameDir(schedule.workingDir, workspace))
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => a.name.localeCompare(b.name, 'en') || a.id.localeCompare(b.id, 'en'));
   };
   return async (context: RemoteResourceHostContext, request: BotRemoteAutomationRequest): Promise<RemoteResource> => {
     const owner = deps.owner(); deps.assertOwner(owner);

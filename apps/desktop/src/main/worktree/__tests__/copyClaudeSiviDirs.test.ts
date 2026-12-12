@@ -140,4 +140,29 @@ describe('copyClaudeSiviDirs', () => {
 
     expect(await read(worktree, '.claude/settings.local.json')).toBe('restored-local');
   });
+
+  it('copies directory links inside .claude using junction on Windows when assertWriteAllowed is enabled', async () => {
+    const sharedSkills = await fs.mkdtemp(path.join(os.tmpdir(), 'copy-cs-skills-'));
+    try {
+      await write(sharedSkills, 'guide.md', 'shared-skill-doc');
+      await fs.mkdir(path.join(baseRepo, '.claude'), { recursive: true });
+      await fs.symlink(sharedSkills, path.join(baseRepo, '.claude', 'skills'), 'junction');
+      mocks.lsFilesStdout = '';
+
+      let writeChecks = 0;
+      await copyClaudeSiviDirs(baseRepo, worktree, {
+        assertWriteAllowed: () => {
+          writeChecks += 1;
+        },
+      });
+
+      const copiedLink = path.join(worktree, '.claude', 'skills');
+      expect((await fs.lstat(copiedLink)).isSymbolicLink()).toBe(true);
+      expect((await fs.stat(copiedLink)).isDirectory()).toBe(true);
+      expect(await read(worktree, '.claude/skills/guide.md')).toBe('shared-skill-doc');
+      expect(writeChecks).toBeGreaterThan(0);
+    } finally {
+      await fs.rm(sharedSkills, { recursive: true, force: true });
+    }
+  });
 });

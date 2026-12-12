@@ -916,6 +916,36 @@ function shouldCopyPath(srcRoot: string, srcPath: string, opts?: CopyDirOptions)
   return !excluded.has(topLevel);
 }
 
+async function isDirectorySymlinkTarget(
+  srcPath: string,
+  destPath: string,
+  linkTarget: string,
+): Promise<boolean> {
+  const srcTarget = await fs.stat(srcPath).catch(() => undefined);
+  if (srcTarget) return srcTarget.isDirectory();
+  const destTarget = await fs
+    .stat(path.resolve(path.dirname(destPath), linkTarget))
+    .catch(() => undefined);
+  if (destTarget) return destTarget.isDirectory();
+  return /[\\/]$/.test(linkTarget);
+}
+
+async function createCopiedSymlink(
+  linkTarget: string,
+  destPath: string,
+  srcPath: string,
+): Promise<void> {
+  if (process.platform !== 'win32') {
+    await fs.symlink(linkTarget, destPath);
+    return;
+  }
+  if (await isDirectorySymlinkTarget(srcPath, destPath, linkTarget)) {
+    await fs.symlink(linkTarget, destPath, 'junction');
+    return;
+  }
+  await fs.symlink(linkTarget, destPath, 'file');
+}
+
 async function copyRelocatedSymlink(
   srcPath: string,
   destPath: string,
@@ -952,7 +982,7 @@ async function copyRelocatedSymlink(
     await fs.mkdir(destParent, { recursive: true });
   }
   assertWriteAllowed?.();
-  await fs.symlink(copiedTarget, destPath);
+  await createCopiedSymlink(copiedTarget, destPath, srcPath);
   return true;
 }
 
@@ -1031,7 +1061,7 @@ export async function copyDirIfExists(
       if (stat.isSymbolicLink()) {
         const link = await fs.readlink(source);
         assertWrite();
-        await fs.symlink(link, target);
+        await createCopiedSymlink(link, target, source);
       } else {
         assertWrite();
         await fs.copyFile(source, target);
