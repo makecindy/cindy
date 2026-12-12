@@ -301,8 +301,11 @@ export async function probeMissingExternalWorktree(
         const matchesObserved =
           normalizeComparablePath(resolvedTarget) === normalizeComparablePath(marker.observedWorkingDir);
         if (matchesObserved && marker.observedIsWorktreeRoot) return 'worktree-missing';
+        const isWithinMarkerRoot =
+          isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalMarkerRoot.comparablePath);
+        if (matchesObserved && !isWithinMarkerRoot) return 'worktree-missing';
         if (
-          isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalMarkerRoot.comparablePath) ||
+          isWithinMarkerRoot ||
           matchesObserved
         ) {
           const result = await checkWorktreeRootMissing(canonicalMarkerRoot.canonicalPath, deadline);
