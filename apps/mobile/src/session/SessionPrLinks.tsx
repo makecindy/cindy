@@ -6,7 +6,7 @@ import { type SessionPrRef, type SessionPrRefAction, sessionPrUrl } from '@cindy
 import { Text, TextInput } from '@/components/AppText';
 import { ActionPill } from '@/components/MobilePrimitives';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useTheme } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
 import { notifySessionPrStripEdit } from './sessionPrStripModel';
@@ -22,7 +22,7 @@ export function SessionPrLinks({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const link = useDeviceLink();
+  const link = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(false);

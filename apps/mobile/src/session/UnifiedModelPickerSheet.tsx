@@ -647,6 +647,12 @@ function UnifiedModelPickerSheetBody(
     };
   }, [p.visible, p.unified.scope, rememberRemote]);
   useEffect(() => {
+    if (!p.visible || !p.capabilities) return;
+    setCaps((current) =>
+      current[p.agentKind] === p.capabilities ? current : { ...current, [p.agentKind]: p.capabilities },
+    );
+  }, [p.visible, p.agentKind, p.capabilities]);
+  useEffect(() => {
     if (!p.visible) return;
     const openGen = opening.current;
     const pendingAgents = p.unified.agents.filter(
@@ -666,7 +672,7 @@ function UnifiedModelPickerSheetBody(
             loadedCapabilityAgentsRef.current.delete(agent);
         });
     }
-  }, [p.visible, p.unified.scope, rememberRemote, agentsKey]);
+  }, [p.visible, p.unified.scope, rememberRemote, agentsKey, p.capabilities]);
   const remoteCatalogs = p.unified.remote?.catalogs ?? NO_REMOTE_CATALOGS;
   const selectedDeviceId = p.unified.remote?.selectedDeviceId ?? null;
   const modelGroupOptions = p.unified.modelGroups;

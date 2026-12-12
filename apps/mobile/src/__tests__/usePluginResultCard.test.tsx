@@ -25,6 +25,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get, listRemoteCollection: h.list }));
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
+import { PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import { usePluginResultCard, usePluginSpawnCards, useSessionPluginResource } from '@/session/usePluginResultCard';
 import {
   MAX_PLUGIN_RESOURCE_CACHE_BYTES,
@@ -626,5 +627,16 @@ describe('plugin card lifecycle on Mobile', () => {
 
     await clearPluginResultCardCache();
     expect(storage.size).toBe(0);
+  });
+
+  it('advertises cross-device session link support when reading plugin result cards', async () => {
+    await render({ device: 'mac', task: 's', card: 'c-links' });
+    expect(h.get).toHaveBeenCalledWith(
+      h.link.invoke,
+      { deviceId: 'mac', deviceName: 'mac' },
+      { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c-links']) },
+      undefined,
+      expect.arrayContaining(['plugin-card-session-links', PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE]),
+    );
   });
 });

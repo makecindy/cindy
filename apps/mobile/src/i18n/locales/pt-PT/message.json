@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Todo o histórico da conversa foi transferido",
     "handoffCoverageCondensed": "As mensagens mais antigas foram condensadas. O histórico completo continua disponível.",
     "handoffContentTitle": "Conteúdo da transferência",
+    "resumedComplete": "Tarefa retomada com as atualizações",
+    "resumedCondensed": "Tarefa retomada com atualizações resumidas",
+    "workLogSize": "Registo de trabalho · {{total}}",
     "sessionResumedPill": "Tarefa original retomada",
     "handoffContentDesc": "Transferência — resumo do contexto enviado ao novo motor ao mudar (não faz parte da transcrição da conversa; apresentado apenas aqui)",
     "handoffContentDescEnglishSource": "Transferência — resumo do contexto enviado ao novo motor ao mudar (não faz parte da transcrição da conversa; apresentado apenas aqui)",
@@ -758,8 +761,8 @@
       "summaryWithProvider": "O Cindy enviou o teu pedido tal como foi escrito, mas a política de segurança e conteúdo de {{provider}} bloqueou a resposta. Não se trata de moderação do Cindy nem de um bloqueio de plugins locais.",
       "cause1": "O pedido, um anexo ou o contexto anterior acionou as regras de segurança do fornecedor.",
       "cause2": "Um filtro de segurança interrompeu a geração da resposta a meio.",
-      "action1": "Voltar a tentar exatamente igual costuma ser bloqueado de novo; reformula ou remove o trecho sensível antes de reenviar.",
-      "action2": "Se o contexto anterior estiver a causar o bloqueio, inicia uma nova tarefa ou muda para outro modelo."
+      "action1": "Usa «Mudar de modelo e tentar novamente» para continuar com outro modelo (o mesmo modelo costuma ser bloqueado de novo) ou reformula antes de reenviar.",
+      "action2": "Com a troca automática de Roteamento inteligente ativa, os bloqueios de segurança mudam automaticamente para outro modelo mantendo o histórico anterior."
     },
     "overload": {
       "title": "Porque o serviço está sobrecarregado",

@@ -102,6 +102,8 @@ const deviceInvokes = [
     'apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx:5146、apps/host/src/device-link.ts:1287'],
 ];
 
+const localOnlyContracts = ['maker:orca-saved-teams:get', 'maker:orca-saved-teams:apply'];
+
 export const invokeOwnership = [
   ...legacyInvokes.map(([key, reason, sites]) => ({ key, owner: 'legacy', reason, sites })),
   ...deviceInvokes.map(([key, reason, sites, options]) => ({ key, owner: 'C', sub: 'device-link', reason, sites, ...options })),
@@ -302,6 +304,12 @@ export function checkInvokeOwnership(ts, rows, file, renderer, checker, constVal
   const issues = [];
   const connected = connectedDeviceInvokes(ts, file, constValues);
   const localContracts = new Set();
+  for (const key of localOnlyContracts) {
+    if (!rows.some(row => row.kind === 'invoke' && row.channel === key && row.category === 'contract')) {
+      issues.push(`invoke:${key}: 本机使用需要 Host 合同`);
+    }
+    if (remoteAllowlist.has(key)) issues.push(`invoke:${key}: 禁止将常用团队合同加入设备白名单`);
+  }
   for (const { key, owner, sub, localContract } of invokeOwnership) {
     const row = rows.find(r => r.kind === 'invoke' && r.channel === key);
     if (localContract) {

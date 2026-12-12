@@ -291,14 +291,28 @@ describe('Telegram group history access scope', () => {
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: 'weird', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ triggerMessageId: '' });
-    const hostPersonal = buildTelegramAdapter({ getOwnerUserId: () => '123' } as never, {} as never, { supportsChannelTools: false });
+    let hostOwner = '123';
+    let hostStatus: { kind: 'connected'; appId: string } | { kind: 'idle' } = { kind: 'connected', appId: 'bot-1' };
+    const hostPersonal = buildTelegramAdapter(
+      { getOwnerUserId: () => hostOwner, getStatus: () => hostStatus } as never,
+      {} as never,
+      { supportsChannelTools: false },
+    );
     const hostScope = hostPersonal.channelToolScopeFor?.({
       contextId: 'bot-1', senderId: '123', messageId: '123|9', chatId: '123', text: '发飞书给 Ricky',
     } as never);
     expect(hostScope).toEqual({
-      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct', requesterIsOwner: true, companion: false,
+      channel: 'telegram', botId: 'bot-1', laneUserId: '123', chatId: '123', chatKind: 'direct',
+      requesterIsOwner: true, companion: false, assertCurrent: expect.any(Function),
     });
     expect(hostScope && 'im' in hostScope).toBe(false);
+    expect(() => hostScope?.assertCurrent?.()).not.toThrow();
+    hostOwner = '999';
+    expect(() => hostScope?.assertCurrent?.()).toThrow('TELEGRAM_OWNER_CHANGED');
+    hostOwner = '123';
+    hostStatus = { kind: 'idle' };
+    expect(() => hostScope?.assertCurrent?.()).toThrow('TELEGRAM_CONNECTION_CHANGED');
+    expect(personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '   ', messageId: '1', chatId: '   ', text: 'hi' } as never)).toBeUndefined();
   });
 });
 

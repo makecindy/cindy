@@ -1198,15 +1198,24 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
     ? t('newChat.pluginEngines.defaultModel')
     : rawToModel;
   const coverageKey = handoffCoverageKey(data);
-  const coverage = coverageKey ? t(coverageKey) : null;
+  const resumed = data?.resumed === true && data.nativeHistory !== 'fallback';
+  const coverage = coverageKey && resumed
+    ? t(data.handoffCoverage === 'complete' ? 'chat.systemCard.agentSwitch.resumedComplete' : 'chat.systemCard.agentSwitch.resumedCondensed')
+    : coverageKey ? t(coverageKey) : null;
+  const workCount = data?.handoffWorkLedgerCount;
+  const showWorkLog = typeof workCount === 'number' && Number.isSafeInteger(workCount) && workCount > 0;
   const handoff = typeof data?.handoff === 'string' ? data.handoff : '';
+  const detailTitle = coverageKey ? t('chat.systemCard.handoffCoverage.details')
+    : isEnglishSourceHandoff(handoff)
+      ? t('chat.systemCard.agentSwitch.handoffTitleEnglishSource')
+      : t('chat.systemCard.agentSwitch.handoffTitle');
   const modelOnly = data?.modelOnly === true;
   const label = modelOnly ? `${data?.fromModel ?? ''} → ${toModel}` :
     agentRelocationLabel(data, sessionId, t) ??
     t('chat.systemCard.agentSwitch.label', { from: fromLabel, to: toLabel });
 
   return (
-    <div className="w-full select-none py-2" role="separator" aria-label={coverage ? `${label} · ${coverage}` : label}>
+    <div className="w-full select-none py-2 [container-type:inline-size]" role="separator" aria-label={coverage ? `${label} · ${coverage}` : label}>
       <div className="flex w-full items-center gap-3">
         <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
         <button
@@ -1215,27 +1224,32 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
           className={cn(
             'flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--msg-tool-card-border)]',
             'bg-background/50 px-2.5 py-1 text-11 text-muted-foreground',
+            coverage && '[@container(max-width:480px)]:rounded-xl',
             handoff && 'cursor-pointer hover:bg-[var(--msg-tool-card-bg)]',
           )}
           aria-expanded={expanded}
           title={handoff ? t('chat.systemCard.agentSwitch.toggleHint') : undefined}
         >
           <ArrowLeftRight size={12} className="shrink-0" />
-          <span className="min-w-0 truncate" title={label}>{label}</span>
-          {toModel && !modelOnly && (
-            <>
-              <span className="opacity-50">·</span>
-              <span title={toModel} className="min-w-0 truncate font-mono">
-                {toModel}
-              </span>
-            </>
-          )}
-          {coverage && (
-            <>
-              <span className="opacity-50">·</span>
-              <span className="min-w-0 break-words">{coverage}</span>
-            </>
-          )}
+          <span className="flex min-w-0 items-center gap-1.5 [@container(max-width:480px)]:flex-col [@container(max-width:480px)]:gap-0.5">
+            <span className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-x-1.5">
+              <span className="min-w-0 truncate" title={label}>{label}</span>
+              {toModel && !modelOnly && (
+                <>
+                  <span className="opacity-50 [@container(max-width:380px)]:hidden">·</span>
+                  <span title={toModel} className="min-w-0 truncate font-mono">
+                    {toModel}
+                  </span>
+                </>
+              )}
+            </span>
+            {coverage && (
+              <>
+                <span className="opacity-50 [@container(max-width:480px)]:hidden">·</span>
+                <span className="min-w-0 break-words">{coverage}</span>
+              </>
+            )}
+          </span>
           {!coverage && (Boolean(data?.resumed) || data?.nativeHistory === 'fallback') && (
             <>
               <span className="opacity-50">·</span>
@@ -1259,18 +1273,17 @@ function AgentSwitchCard({ data, sessionId }: { data?: Record<string, unknown>; 
               'bg-[var(--msg-tool-card-bg)] px-4 py-3 select-text',
             )}
           >
-            <div className="mb-1.5 text-11 font-medium text-muted-foreground">
-              {t(
-                coverage
-                  ? 'chat.systemCard.handoffCoverage.details'
-                  : isEnglishSourceHandoff(handoff)
-                    ? 'chat.systemCard.agentSwitch.handoffTitleEnglishSource'
-                    : 'chat.systemCard.agentSwitch.handoffTitle',
-              )}
-            </div>
-            <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-12 leading-[1.55] text-[var(--msg-tool-text)]">
-              {handoff}
-            </pre>
+            {showWorkLog ? (
+              <div className="mb-1.5 text-12 font-medium tabular-nums">
+                {t('chat.systemCard.agentSwitch.workLogSize', { total: workCount })}
+              </div>
+            ) : null}
+            <details open={!showWorkLog}>
+              <summary className="cursor-pointer text-11 text-muted-foreground">{detailTitle}</summary>
+              <pre className="mt-1.5 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-12 leading-[1.55] text-muted-foreground">
+                {handoff}
+              </pre>
+            </details>
           </div>
         ) : null}
       </Collapse>

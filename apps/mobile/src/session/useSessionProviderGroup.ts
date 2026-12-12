@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 
 import { parseSessionProviderGroup, type MobileProviderGroupEntry } from './remoteProviderGroups';
 
@@ -12,7 +12,7 @@ export function useSessionProviderGroup(input: {
   sessionId: string;
   routeKey: string;
 }): MobileProviderGroupEntry | null {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [state, setState] = useState<{ key: string; entry: MobileProviderGroupEntry | null } | null>(null);
   const key = JSON.stringify([input.hostDeviceId, input.sessionId, input.routeKey]);
   useEffect(() => {

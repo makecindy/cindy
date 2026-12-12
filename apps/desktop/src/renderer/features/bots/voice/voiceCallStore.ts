@@ -107,7 +107,7 @@ function maybeReleaseRemoteSubscription(): void {
   removeRemote = null;
 }
 
-function subscribeStatus(listener: () => void): () => void {
+export function subscribeVoiceCallStatus(listener: () => void): () => void {
   statusListeners.add(listener);
   ensureRemoteSubscription();
   return () => {
@@ -139,11 +139,11 @@ export function getVoiceCallStatus(): VoiceCallStatus | null {
 }
 
 export function useVoiceCallStatus(): VoiceCallStatus | null {
-  return useSyncExternalStore(subscribeStatus, () => status);
+  return useSyncExternalStore(subscribeVoiceCallStatus, () => status);
 }
 
 export function useVoiceCallSummary(): VoiceCallSummary {
-  return useSyncExternalStore(subscribeStatus, () => summary);
+  return useSyncExternalStore(subscribeVoiceCallStatus, () => summary);
 }
 
 export function getVoiceCallLevel(): number {

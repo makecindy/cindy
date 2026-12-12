@@ -6,6 +6,7 @@ import { Pressable, View } from 'react-native';
 import { ChevronDown, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
+import { resolveChatRowPreview } from '@/chat/chatServerClient';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread } from '@/device-link/remoteResourceCache';
@@ -140,7 +141,7 @@ export function useTeammateRowRenderer({
     const rowEl = <TeammateRow rowKey={row.key} deviceId={row.host.deviceId} botId={row.item.ref.id}
       active={rowActive}
       title={title} device={ambiguous ? deviceDisplayName(row.host.deviceId, row.host.deviceName, deviceNameSources) : undefined}
-      rawPreview={!generating && display.preview ? resolveRemoteText(display.preview, i18n.language) : ''}
+      rawPreview={!generating && (display.preview || row.chatPreview) ? resolveChatRowPreview(row, i18n.language) : ''}
       subtitle={display.subtitle ? resolveRemoteText(display.subtitle, i18n.language) : ''}
       avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
       avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}

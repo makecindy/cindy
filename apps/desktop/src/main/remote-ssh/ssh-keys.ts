@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { findGitBashExecutableOnWindows } from '../terminal/shellResolver.js';
 
 const execFileP = promisify(execFile);
 
@@ -221,6 +222,12 @@ export async function readPubkey(pubkeyPath: string): Promise<string> {
   return (await fs.readFile(pubkeyPath, 'utf-8')).trim();
 }
 
+const DEFAULT_WINDOWS_GIT_BASH_PATH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+
+function powerShellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
 export function buildInstallCommand(
   user: string,
   hostname: string,
@@ -231,7 +238,8 @@ export function buildInstallCommand(
   const portArg = port && port !== 22 ? `-p ${port} ` : '';
   if (platform === 'win32') {
     const bashPubkey = toGitBashPath(pubkeyPath);
-    return `& 'C:\\Program Files\\Git\\bin\\bash.exe' -lc "ssh-copy-id ${portArg}-i ${bashPubkey} ${user}@${hostname}"`;
+    const bashPath = findGitBashExecutableOnWindows() ?? DEFAULT_WINDOWS_GIT_BASH_PATH;
+    return `& ${powerShellSingleQuote(bashPath)} -lc "ssh-copy-id ${portArg}-i ${bashPubkey} ${user}@${hostname}"`;
   }
   return `ssh-copy-id ${portArg}-i ${shellQuote(pubkeyPath)} ${user}@${hostname}`;
 }

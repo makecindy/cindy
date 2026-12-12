@@ -115,6 +115,12 @@ export const MAKER_SCHEDULE_READ_REPLY_SCOPE = {
     ? captureReplyIdentity(getCurrentDbClientSnapshot) : captureReplyIdentity(),
 } satisfies HostReplyScopeClaim;
 
+const SIDEBAR_INDEX_FIELDS = {
+  result: { runs: 'required', inflightRunIds: 'required', inflightPolicies: 'required' },
+  'result.runs[]': SIDEBAR_RUN_FIELDS,
+  'result.inflightPolicies[]': POLICY_FIELDS,
+} as const;
+
 export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
@@ -147,10 +153,10 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   },
   'maker:schedule:list-runs': { 'result[]': RUN_FIELDS },
   'maker:schedule:list-runs:v2': { 'result[]': GROUP_RUN_FIELDS },
-  'maker:schedule:list-sidebar-index-runs': {
-    result: { runs: 'required', inflightRunIds: 'required', inflightPolicies: 'required' },
-    'result.runs[]': SIDEBAR_RUN_FIELDS,
-    'result.inflightPolicies[]': POLICY_FIELDS,
+  'maker:schedule:list-sidebar-index-runs': SIDEBAR_INDEX_FIELDS,
+  'maker:schedule:list-sidebar-index-runs:v2': {
+    ...SIDEBAR_INDEX_FIELDS,
+    'result.runs[]': { ...SIDEBAR_RUN_FIELDS, precheckContext: 'optional' },
   },
   'maker:schedule:pause': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
@@ -208,6 +214,9 @@ function projectLegacyScheduleResult(channel: string, result: unknown): unknown 
       return Array.isArray(result) ? result.map(legacySchedule) : result;
     case 'maker:schedule:list-runs':
       return Array.isArray(result) ? result.map(({ groupNeedsConfirmation: _group, ...run }) => run) : result;
+    case 'maker:schedule:list-sidebar-index-runs':
+      if (!result || typeof result !== 'object' || !('runs' in result) || !Array.isArray(result.runs)) return result;
+      return { ...result, runs: result.runs.map(({ precheckContext: _context, ...run }) => run) };
     default:
       return result;
   }
@@ -255,6 +264,7 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:list-runs', 'read'],
   ['maker:schedule:list-runs:v2', 'read'],
   ['maker:schedule:list-sidebar-index-runs', 'read'],
+  ['maker:schedule:list-sidebar-index-runs:v2', 'read'],
   ['maker:schedule:mark-all-runs-read', 'write'],
   ['maker:schedule:mark-run-read', 'write'],
   ['maker:schedule:mark-schedule-runs-read', 'write'],

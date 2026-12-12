@@ -483,8 +483,39 @@ describe('resolveNewMakerDefaultTuple', () => {
     });
   });
 
+  it('prefers GPT-6.3 Astra over GPT-6.2 Sol for OpenAI subscription and falls back cleanly when absent', () => {
+    const both = provider({
+      id: 'openai',
+      access: 'subscription',
+      models: {
+        codex: [
+          { ...model('gpt-6.2-sol', 'medium'), efforts: ['medium', 'high'] },
+          { ...model('gpt-6.3-astra', 'medium'), efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+        ],
+      },
+    });
+    expect(resolve([both])).toEqual({
+      vendor: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'medium',
+    });
+
+    const solOnly = provider({
+      id: 'openai',
+      access: 'subscription',
+      models: { codex: [model('gpt-6.2-sol', 'medium')] },
+    });
+    expect(resolve([solOnly])).toEqual({
+      vendor: 'codex',
+      providerId: 'openai',
+      model: 'gpt-6.2-sol',
+      effort: 'medium',
+    });
+  });
+
   it('recognizes earlier automatic tuples without declaring them current defaults', () => {
-    for (const modelId of ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol', 'gpt-6-sol', 'chatgpt/gpt-6-sol']) {
+    for (const modelId of ['gpt-6.3-astra', 'chatgpt/gpt-6.3-astra', 'gpt-6.2-sol', 'chatgpt/gpt-6.2-sol', 'gpt-6.1-sol', 'chatgpt/gpt-6.1-sol', 'gpt-6-sol', 'chatgpt/gpt-6-sol']) {
       expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: modelId })).toBe(true);
     }
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: 'gpt-6-astra' })).toBe(true);

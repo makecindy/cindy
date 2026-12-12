@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Riwayat percakapan dibawa lengkap",
     "handoffCoverageCondensed": "Percakapan lama telah dikompres; catatan asli tetap ada",
     "handoffContentTitle": "Isi serah terima",
+    "resumedComplete": "Tugas dilanjutkan dengan riwayat terbaru",
+    "resumedCondensed": "Tugas dilanjutkan dengan ringkasan terbaru",
+    "workLogSize": "Catatan kerja · {{total}}",
     "sessionResumedPill": "Tugas asal dilanjutkan",
     "handoffContentDesc": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "handoffContentDescEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
@@ -756,8 +759,8 @@
       "summaryWithProvider": "Cindy mengirim permintaanmu apa adanya, dan kebijakan keamanan atau konten bawaan {{provider}} memblokir responsnya. Ini bukan moderasi Cindy atau blokir plugin lokal.",
       "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
       "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
-      "action1": "Mencoba ulang prompt yang sama biasanya kena blokir yang sama; ubah atau hapus bagian pemicunya sebelum mengirim lagi.",
-      "action2": "Jika konteks sebelumnya penyebabnya, mulai tugas baru atau beralih ke model lain."
+      "action1": "Gunakan Ganti model & coba lagi untuk melanjutkan dengan model lain (model yang sama biasanya tetap memblokir), atau ubah kalimatmu sebelum mengirim lagi.",
+      "action2": "Jika peralihan otomatis Grup model aktif, pemblokiran keamanan otomatis beralih ke model lain sambil mempertahankan riwayat percakapan sebelumnya."
     },
     "overload": {
       "title": "Mengapa penyedia sibuk",
