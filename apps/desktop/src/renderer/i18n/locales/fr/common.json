@@ -27712,8 +27712,10 @@
       "pendingEntry_one": "Changements en attente : {{count}} · Voir",
       "pendingEntry_other": "Changements en attente : {{count}} · Voir",
       "actual": "Réel {{ratio}}",
-      "action": "Aligner",
-      "title": "Aligner sur {{ratio}}",
+      "target": "Passer à {{ratio}}",
+      "otherComputers_other": "Hors {{count}} tâches sur d’autres ordinateurs",
+      "otherComputers_many": "Hors {{count}} tâches sur d’autres ordinateurs",
+      "otherComputers_one": "Hors {{count}} tâche sur un autre ordinateur",
       "pendingTitle": "Changements de source en attente",
       "pendingDescription_many": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
       "pendingDescription_one": "Changements en attente : {{count}} · Au prochain message de chaque tâche",
@@ -28086,6 +28088,7 @@
       "deviceLoading": "Lecture des réglages de cet ordinateur…"
     },
     "turnSwitch": {
+      "alignment": "Passage de {{from}} à {{to}} pour ajuster la répartition de la route",
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
       "sourceDisabledCredits": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source. Cette fois, des crédits sont utilisés",

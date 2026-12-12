@@ -104,6 +104,10 @@ function AlignmentEntry({ routeId, revision, sourceLabels, taskRouteIndex }: {
   };
   if (!plan || !details || (!open && !isPending && plan.aligned !== false)) return null;
   const items = isPending ? pending : details.proposed;
+  const target = t(`${key}.target`, { ratio: ratio(details.targetRatio) });
+  const description = t(`${key}.description`, { count: plan.total, moves: plan.moves.length });
+  const otherComputers = details.otherComputers
+    ? t(`${key}.otherComputers`, { count: details.otherComputers }) : null;
   const renderTask = (task: ModelGroupAlignmentTaskView) => {
     const destination = task.destination;
     const { modelName, engine } = describeProviderTaskTarget(index, index.local, null, { ...task, providerId: task.providerId ?? null });
@@ -127,13 +131,13 @@ function AlignmentEntry({ routeId, revision, sourceLabels, taskRouteIndex }: {
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
           <span className="truncate">{t(`${key}.actual`, { ratio: ratio(details.actualRatio) })}</span>
         </span>
-        <span aria-hidden>·</span><span>{t(`${key}.action`)}</span>
+        <span aria-hidden>·</span><span>{target}</span>
       </>}
     </Button>}
     {open && <ProviderTaskListPanel returnFocus={returnFocus} onClose={close}
-      title={isPending ? t(`${key}.pendingTitle`) : t(`${key}.title`, { ratio: ratio(details.targetRatio) })}
+      title={isPending ? t(`${key}.pendingTitle`) : target}
       description={isPending ? t(`${key}.pendingDescription`, { count: pending.length })
-        : t(`${key}.description`, { count: plan.total, moves: plan.moves.length })}
+        : [description, otherComputers].filter(Boolean).join(' · ')}
       footer={<div className="flex flex-wrap justify-end gap-2 px-5 py-3">
         {error && <p role="alert" className="basis-full text-12 text-[var(--text-danger)]">{t(`${key}.error`)}</p>}
         {isPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || loading} onClick={() => void mutate()}>{t(`${key}.undo`)}</Button>}

@@ -27390,8 +27390,9 @@
       "pendingEntry_one": "Wechsel ausstehend: {{count}} · Anzeigen",
       "pendingEntry_other": "Wechsel ausstehend: {{count}} · Anzeigen",
       "actual": "Ist {{ratio}}",
-      "action": "Angleichen",
-      "title": "An {{ratio}} angleichen",
+      "target": "Auf {{ratio}} ändern",
+      "otherComputers_other": "Ohne {{count}} Aufgaben auf anderen Computern",
+      "otherComputers_one": "Ohne {{count}} Aufgabe auf einem anderen Computer",
       "pendingTitle": "Ausstehende Quellenwechsel",
       "pendingDescription_one": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
       "pendingDescription_other": "{{count}} Wechsel ausstehend · Beim nächsten Senden",
@@ -27752,6 +27753,7 @@
       "deviceLoading": "Einstellungen dieses Computers werden gelesen …"
     },
     "turnSwitch": {
+      "alignment": "Verteilung der Route angepasst, von {{from}} zu {{to}} gewechselt",
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
       "sourceDisabledCredits": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt. Dabei werden Credits verwendet",

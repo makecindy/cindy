@@ -27233,8 +27233,8 @@
     "alignment": {
       "pendingEntry_other": "전환 대기 {{count}}개 · 보기",
       "actual": "실제 {{ratio}}",
-      "action": "맞추기",
-      "title": "{{ratio}}로 맞추기",
+      "target": "{{ratio}}로 변경",
+      "otherComputers_other": "다른 컴퓨터의 작업 {{count}}개 제외",
       "pendingTitle": "소스 전환 대기",
       "pendingDescription_other": "전환 대기 {{count}}개 · 각 작업의 다음 메시지에서 전환",
       "description_other": "최근 24시간 동안 사용한 작업 {{count}}개 기준 · {{moves}}개 이동 · 다음 메시지에서 전환",
@@ -27588,6 +27588,7 @@
       "deviceLoading": "그 컴퓨터의 설정을 읽는 중…"
     },
     "turnSwitch": {
+      "alignment": "라우팅 비율에 맞춰 {{from}}에서 {{to}}(으)로 전환했습니다",
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "sourceDisabled": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다",
       "sourceDisabledCredits": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다. 이번에는 credits를 사용합니다",

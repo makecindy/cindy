@@ -145,7 +145,7 @@ const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string
   'source-disabled': 'Source turned off in the route',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
-  alignment: 'Alignment',
+  alignment: 'Adjusted to match the route ratio',
 };
 
 export function describeModelGroupTurnSwitchCause(
@@ -153,6 +153,10 @@ export function describeModelGroupTurnSwitchCause(
   cause: ModelGroupTurnDecisionSwitch['cause'],
   detail?: ModelGroupTurnSwitchNoteDetail,
 ): string {
+  if (cause === 'alignment' && detail?.destination) {
+    return translate('modelGroups.turnSwitch.alignment')
+      .replace(/\{\{(from|to)\}\}/g, (_, which) => which === 'from' ? detail.source : detail.destination!);
+  }
   if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
@@ -167,6 +171,12 @@ function describeSwitchReason(
   ports: Pick<RunModelGroupBeforeSendPorts, 'describeCause'>,
   decision: ModelGroupTurnDecisionSwitch,
 ): string {
+  if (decision.cause === 'alignment' && ports.describeCause) {
+    return ports.describeCause(decision.cause, {
+      source: decision.fromSource ?? decision.fromLabel,
+      destination: decision.toSource ?? decision.toLabel,
+    });
+  }
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
       source: decision.fromSource ?? decision.groupName,
@@ -522,7 +532,7 @@ export async function runModelGroupBeforeSend(
 
       if (switchDecision.decisionId) ports.commitRoutePick(switchDecision.decisionId);
 
-      if (ports.writeSwitchNote && !switchDecision.alignment) {
+      if (ports.writeSwitchNote) {
         const note: ModelGroupRouteNote = {
           pluginName: switchDecision.groupName,
           outcome: 'routed',

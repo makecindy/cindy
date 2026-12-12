@@ -35,7 +35,7 @@ export default {
       if (ui.case === 'alignment-preview') await ui.capture('entry');
       await entry.click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.title', { ratio: '1 : 3' }) }).waitFor();
+      await dialog.getByRole('heading', { name: await ui.t('modelGroups.alignment.target', { ratio: '1 : 3' }) }).waitFor();
       if (ui.case === 'alignment-blocked') {
         await dialog.locator('[data-alignment-blocked]').waitFor();
         assert.equal(await dialog.getByRole('button', { name: await ui.t('modelGroups.alignment.apply') }).isDisabled(), true);

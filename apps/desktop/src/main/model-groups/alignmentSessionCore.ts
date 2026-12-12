@@ -17,7 +17,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { modelGroupAlignmentFitsContext, MODEL_GROUP_ALIGNMENT_WINDOW_MS, planModelGroupAlignment, type AlignmentTask } from './alignmentCore.js';
 import { modelGroupCandidateHasQuota, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
 import {
-  clearModelGroupAlignments, readModelGroupAlignmentBindings, setModelGroupAlignment, targetMatchesPickedKey,
+  clearModelGroupAlignments, expireModelGroupAlignments, readModelGroupAlignmentBindings, setModelGroupAlignment, targetMatchesPickedKey,
   type PendingModelGroupTarget,
 } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
@@ -53,15 +53,18 @@ function routeScope(config: ModelGroupsConfig, routeId: string) {
 async function readRows(ids: string[]) {
   return getDbClient().drizzle.select({
     id: sessions.id, title: sessions.title, source: sessions.source, providerId: sessions.providerId,
-    model: sessions.model, agentKind: sessions.agentKind, agentDeviceId: sessions.agentDeviceId,
+    model: sessions.model, agentKind: sessions.agentKind, agentDeviceId: sessions.agentDeviceId, remoteHostId: sessions.remoteHostId,
     lastTurnEndedAt: sessions.lastTurnEndedAt, lastActivityAt: sessions.lastActivityAt,
     activeTurnStartedAt: sessions.activeTurnStartedAt, contextTokens: sessions.contextTokens, contextWindow: sessions.contextWindow,
     pendingChoice: sessions.pendingModelChoice, scheduledBaseline: sessions.scheduledModelBaseline,
   }).from(sessions).where(and(
     or(inArray(sessions.id, ids), isNotNull(sessions.pendingModelChoice)),
     eq(sessions.status, 'active'), isNull(sessions.archivedAt),
-    isNull(sessions.agentDeviceId), isNull(sessions.remoteHostId),
   ));
+}
+
+function lastUsedAt(row: { lastTurnEndedAt: number | null; lastActivityAt: number | null }) {
+  return Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0);
 }
 
 function canMoveBetween(current: { agentKind: string; providerId: string | null }, next: ModelGroupCandidate) {
@@ -78,7 +81,7 @@ function roundedRatio(values: number[]) {
 function alignmentDetails(
   rows: Awaited<ReturnType<typeof readRows>>, tasks: readonly AlignmentTask[],
   plan: ReturnType<typeof planModelGroupAlignment>, selected: Awaited<ReturnType<typeof readModelGroupAlignmentBindings>>,
-  config: ModelGroupsConfig, sourceKey: (candidate: ModelGroupCandidate) => string, since: number, now: number,
+  config: ModelGroupsConfig, route: ReturnType<typeof routeScope>, since: number, now: number, otherComputers: number,
 ): ModelGroupAlignmentDetails {
   const taskById = new Map(tasks.map(task => [task.id, task]));
   const rowById = new Map(rows.map(row => [row.id, row]));
@@ -91,27 +94,27 @@ function alignmentDetails(
   const view = (row: typeof rows[number], task?: AlignmentTask): ModelGroupAlignmentTaskView => ({
     sessionId: row.id, title: row.title, model: row.model ?? '', agentKind: normalizeDbEngineKind(row.agentKind),
     ...(row.providerId ? { providerId: row.providerId } : {}),
-    activeAt: Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0), running: task?.running ?? false,
+    activeAt: lastUsedAt(row), running: task?.running ?? false,
   });
   const destination = (sessionId: string, key: string, source?: string) => {
     const binding = selected.get(sessionId)!;
     const resolved = modelGroupRouteFor(config, binding.selection, now);
     const candidate = resolved.outcome === 'found' ? resolved.route.candidates.find(item => modelGroupCandidateKey(item) === key) : undefined;
-    if (candidate) return { source: source ?? sourceKey(candidate), model: candidate.model, providerId: candidate.providerId };
+    if (candidate) return { source: source ?? route.sourceKey(candidate), model: candidate.model, providerId: candidate.providerId };
     const [, providerId, model] = key.split('\u0000');
     return { source: source ?? '', model: model ?? '', providerId };
   };
   for (const row of rows) {
     const task = taskById.get(row.id);
     const binding = selected.get(row.id);
-    if (binding?.alignment) {
+    if (binding?.alignment && lastUsedAt(row) > since) {
       const target = destination(row.id, binding.alignment.targetKey);
       pending.push({ ...view(row, task), planId: binding.alignment.id, destination: target });
       if (task?.source === target.source && before.has(target.source)) {
         const resolved = modelGroupRouteFor(config, binding.selection, now);
         const current = resolved.outcome === 'found'
           ? resolved.route.candidates.find(candidate => modelGroupCandidateKey(candidate) === binding.pickedKey) : undefined;
-        const from = current ? sourceKey(current) : undefined;
+        const from = current ? route.sourceKey(current) : undefined;
         if (from !== target.source) {
           before.set(target.source, before.get(target.source)! - 1);
           if (from && before.has(from)) before.set(from, before.get(from)! + 1);
@@ -143,9 +146,10 @@ function alignmentDetails(
     return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons };
   });
   return {
-    older: rows.filter(row => Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0) <= since && !selected.get(row.id)?.alignment).length,
+    older: rows.filter(row => lastUsedAt(row) <= since).length,
+    otherComputers,
     actualRatio: roundedRatio(plan.sources.map(source => source.actual)),
-    targetRatio: roundedRatio(plan.sources.flatMap(source => source.target === null ? [] : [source.target])),
+    targetRatio: roundedRatio(route.sources.map(source => route.strategy === 'rotate' ? 1 : source.weight)),
     pending, proposed, unchanged, unchangedCounts: [...unchangedCounts].map(([reason, count]) => ({ reason, count })),
     sources: plan.sources.map(source => ({ key: source.key, actual: pending.length ? before.get(source.key)! : source.actual,
       projected: pending.length ? source.actual : source.projected, target: source.target })),
@@ -176,7 +180,17 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     };
     const selected = new Map([...bindings].filter(([, entry]) => withinRoute(entry.selection)));
     const since = now - MODEL_GROUP_ALIGNMENT_WINDOW_MS;
-    const rows = (await readRows([...selected.keys()])).flatMap(row => {
+    const rowsForSelection = await readRows([...selected.keys()]);
+    assertScope(scope);
+    const expired = new Map(rowsForSelection.flatMap(row => {
+      const alignment = selected.get(row.id)?.alignment;
+      return alignment && lastUsedAt(row) <= since ? [[row.id, alignment.id] as const] : [];
+    }));
+    for (const id of expireModelGroupAlignments(routeId, expired)) {
+      const { alignment, ...entry } = selected.get(id)!;
+      selected.set(id, { ...entry, undoneAlignmentId: alignment!.id });
+    }
+    const rowsForRoute = rowsForSelection.flatMap(row => {
       if (!isModelGroupRecoverySource(row.source)) return [];
       const binding = selected.get(row.id);
       const pendingTarget = ports.pendingTarget?.(row.id) ?? null;
@@ -187,13 +201,14 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       } else if (!binding || (!targetMatchesPickedKey(binding.pickedKey, row) && !pendingTarget)) return [];
       return [{ ...row, binding, pendingTarget, choice }];
     });
-    assertScope(scope);
+    const otherComputers = rowsForRoute.filter(row => !!(row.agentDeviceId || row.remoteHostId) && lastUsedAt(row) > since).length;
+    const rows = rowsForRoute.filter(row => !row.agentDeviceId && !row.remoteHostId);
     const live = ports.running();
     const effectiveRoutes = new Map<string, ModelGroupRoute>();
     const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
     const tasks = await Promise.all(rows.map(async (row): Promise<AlignmentTask | null> => {
       const { binding, pendingTarget, choice } = row;
-      const activeAt = Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0);
+      const activeAt = lastUsedAt(row);
       if (activeAt <= since) return null;
       const running = live.has(row.id) || !!(row.activeTurnStartedAt && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0));
       const contextTokens = Number.isFinite(row.contextTokens) ? row.contextTokens ?? 0 : 0;
@@ -263,7 +278,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       scope, routeId, route.strategy, route.sources, [...effectiveRoutes].sort(([a], [b]) => a.localeCompare(b)),
       plan, plan.moves.map(move => selected.get(move.sessionId)),
     ])).digest('hex');
-    const details = alignmentDetails(rows, recentTasks, plan, selected, config, route.sourceKey, since, now);
+    const details = alignmentDetails(rows, recentTasks, plan, selected, config, route, since, now, otherComputers);
     return {
       plan: { ...plan, planId, details, moves: plan.moves.map(move => ({ ...move, title: views.get(move.sessionId) ?? '' })) },
       selected,
@@ -294,12 +309,10 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       return { undone: clearModelGroupAlignments(routeId, planId) };
     },
     async pending(routeId: string) {
-      const scope = ports.scope();
-      assertScope(scope);
-      const bindings = await readModelGroupAlignmentBindings();
-      assertScope(scope);
-      return [...bindings].flatMap(([sessionId, entry]) =>
-        entry.alignment?.routeId === routeId ? [{ sessionId, planId: entry.alignment.id, targetKey: entry.alignment.targetKey }] : []);
+      const { plan, selected } = await compute(routeId, ports.scope());
+      return plan.details.pending.map(({ sessionId, planId }) => ({
+        sessionId, planId, targetKey: selected.get(sessionId)!.alignment!.targetKey,
+      }));
     },
   };
 }

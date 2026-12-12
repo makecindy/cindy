@@ -27233,8 +27233,8 @@
     "alignment": {
       "pendingEntry_other": "切り替え待ち {{count}} 件 · 表示",
       "actual": "実績 {{ratio}}",
-      "action": "調整",
-      "title": "{{ratio}} に調整",
+      "target": "{{ratio}} に変更",
+      "otherComputers_other": "他のコンピューターのタスク {{count}} 件を除く",
       "pendingTitle": "切り替え待ち",
       "pendingDescription_other": "切り替え待ち {{count}} 件 · 各タスクの次のメッセージで切り替わります",
       "description_other": "過去 24 時間に利用した {{count}} 件が対象 · {{moves}} 件を移動 · 各タスクの次のメッセージで切り替わります",
@@ -27588,6 +27588,7 @@
       "deviceLoading": "そのコンピューターの設定を読み取っています…"
     },
     "turnSwitch": {
+      "alignment": "ルートの比率に合わせて {{from}} から {{to}} に切り替えました",
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
       "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",

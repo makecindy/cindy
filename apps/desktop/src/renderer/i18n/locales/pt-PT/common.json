@@ -27712,8 +27712,10 @@
       "pendingEntry_one": "Mudanças pendentes: {{count}} · Ver",
       "pendingEntry_other": "Mudanças pendentes: {{count}} · Ver",
       "actual": "Real {{ratio}}",
-      "action": "Alinhar",
-      "title": "Alinhar para {{ratio}}",
+      "target": "Alterar para {{ratio}}",
+      "otherComputers_other": "Exclui {{count}} tarefas noutros computadores",
+      "otherComputers_many": "Exclui {{count}} tarefas noutros computadores",
+      "otherComputers_one": "Exclui {{count}} tarefa noutro computador",
       "pendingTitle": "Mudanças de origem pendentes",
       "pendingDescription_many": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
       "pendingDescription_one": "Mudanças pendentes: {{count}} · Ocorrem na próxima mensagem de cada tarefa",
@@ -28086,6 +28088,7 @@
       "deviceLoading": "A ler as definições desse computador…"
     },
     "turnSwitch": {
+      "alignment": "Mudou de {{from}} para {{to}} para ajustar a proporção da rota",
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
       "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",

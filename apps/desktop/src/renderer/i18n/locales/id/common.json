@@ -27350,8 +27350,8 @@
     "alignment": {
       "pendingEntry_other": "Menunggu perpindahan: {{count}} · Lihat",
       "actual": "Aktual {{ratio}}",
-      "action": "Selaraskan",
-      "title": "Selaraskan ke {{ratio}}",
+      "target": "Ubah menjadi {{ratio}}",
+      "otherComputers_other": "Di luar {{count}} tugas di komputer lain",
       "pendingTitle": "Perpindahan sumber tertunda",
       "pendingDescription_other": "Menunggu perpindahan: {{count}} · Beralih saat pesan berikutnya",
       "description_other": "Tugas aktif dalam 24 jam terakhir: {{count}} · Pindahkan: {{moves}} · Saat pesan berikutnya pada tiap tugas",
@@ -27708,6 +27708,7 @@
       "deviceLoading": "Membaca pengaturan komputer itu…"
     },
     "turnSwitch": {
+      "alignment": "Beralih dari {{from}} ke {{to}} untuk menyesuaikan rasio rute",
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
       "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
       "sourceDisabledCredits": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis. Kali ini credits digunakan",
