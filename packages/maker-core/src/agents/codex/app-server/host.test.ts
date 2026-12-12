@@ -2440,3 +2440,124 @@ describe('AppServerHost oversized notifications', () => {
     });
   });
 });
+
+describe('AppServerHost bounded notification buffer and coalesced expiry timers', () => {
+  it('caps per-thread notifications while preserving thread/started and cancels its single timer on subscribe', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const transport = new DelayedTransport(0);
+      const host = new AppServerHost({
+        createTransport: () => transport,
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 10_000,
+        maxBufferedNotificationsPerThread: 4,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('t-cap', 'thread/started', { thread: { id: 't-cap' } });
+      for (let i = 0; i < 10; i += 1) {
+        hostAny.bufferNotification('t-cap', 'item/agentMessage/delta', {
+          threadId: 't-cap',
+          delta: `d${i}`,
+        });
+      }
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      const started = vi.fn();
+      const deltas: string[] = [];
+      const sub = host.subscribeThread('t-cap', {
+        threadStarted: started,
+        agentMessageDelta: (p) => deltas.push(p.delta),
+      });
+
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(deltas).toEqual(['d7', 'd8', 'd9']);
+
+      await sub.release();
+      await host.shutdown();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts oldest buffered threads beyond maxBufferedThreads and clears all timers on shutdown', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const host = new AppServerHost({
+        createTransport: () => new HangingTransport(),
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 10_000,
+        maxBufferedThreads: 2,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('orphan-1', 'item/agentMessage/delta', { threadId: 'orphan-1', delta: 'a' });
+      hostAny.bufferNotification('orphan-2', 'item/agentMessage/delta', { threadId: 'orphan-2', delta: 'b' });
+      hostAny.bufferNotification('orphan-3', 'item/agentMessage/delta', { threadId: 'orphan-3', delta: 'c' });
+
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(3);
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+
+      const received1: string[] = [];
+      const sub1 = host.subscribeThread('orphan-1', {
+        agentMessageDelta: (p) => received1.push(p.delta),
+      });
+      expect(received1).toEqual([]);
+      await sub1.release();
+
+      await host.shutdown();
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('expires staggered buffered notifications incrementally with a single coalesced timer per thread', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = new AppServerHost({
+        createTransport: () => new HangingTransport(),
+        logger,
+        clientInfo: { name: 'cindy-test', title: 'Cindy Test', version: '0.1.0' },
+        notificationBufferTtlMs: 1_000,
+      });
+
+      const hostAny = host as unknown as {
+        bufferNotification(threadId: string, method: string, params: unknown): void;
+      };
+      hostAny.bufferNotification('t-ttl', 'item/agentMessage/delta', { threadId: 't-ttl', delta: 'old' });
+      await vi.advanceTimersByTimeAsync(600);
+      hostAny.bufferNotification('t-ttl', 'item/agentMessage/delta', { threadId: 't-ttl', delta: 'fresh' });
+      await vi.advanceTimersByTimeAsync(500);
+
+      const deltas: string[] = [];
+      const sub = host.subscribeThread('t-ttl', {
+        agentMessageDelta: (p) => deltas.push(p.delta),
+      });
+      expect(deltas).toEqual(['fresh']);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await sub.release();
+      await host.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
