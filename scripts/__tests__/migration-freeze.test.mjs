@@ -9,6 +9,7 @@ import {
   findBaselineMigrationChanges,
   findFrozenMigrationChanges,
   normalizedSha256,
+  readGitBlobsBatch,
   resolveMainBaseline,
   validateMigrationFreeze,
 } from '../../apps/desktop/scripts/lib/migration-freeze.mjs';
@@ -256,6 +257,149 @@ test('fixed runtime baseline permits restoring a script after main recorded a ba
     });
     assert.deepEqual(result.fixedCheck.violations, []);
     assert.deepEqual(result.mainCheck?.violations, []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('readGitBlobsBatch returns empty map for empty path list and rejects missing or tree objects', () => {
+  const fixture = createFixture();
+  try {
+    const empty = readGitBlobsBatch(fixture.repo, fixture.anchor, []);
+    assert.equal(empty.size, 0);
+
+    assert.throws(
+      () => readGitBlobsBatch(fixture.repo, fixture.anchor, ['apps/desktop/drizzle/does-not-exist.sql']),
+      /missing/,
+    );
+
+    assert.throws(
+      () => readGitBlobsBatch(fixture.repo, fixture.anchor, ['apps/desktop/drizzle']),
+      /expected blob .* got tree/,
+    );
+
+    assert.throws(
+      () => readGitBlobsBatch(fixture.repo, fixture.anchor, ['apps/desktop/drizzle/0000_init.sql\nHEAD']),
+      /invalid path/,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('readGitBlobsBatch preserves multibyte UTF-8 boundaries and CRLF normalization across batched blobs', () => {
+  const fixture = createFixture();
+  try {
+    const drizzleDir = path.join(fixture.repo, 'apps', 'desktop', 'drizzle');
+    const scriptsDir = path.join(drizzleDir, 'scripts');
+    const utf8Sql = [
+      '-- 中文注释：验证多字节字节长度切分与 CRLF 归一化 🚀',
+      "CREATE TABLE utf8_notes (id TEXT PRIMARY KEY, label TEXT DEFAULT '测试数据：中文边界');",
+      '',
+    ].join('\n');
+    const utf8Script = [
+      'function run() {',
+      '  const label = "中文脚本内容：确保后续 blob 零偏移错位 🎯";',
+      '  return label;',
+      '}',
+      'module.exports = { run };',
+      '',
+    ].join('\n');
+    const trailingSql = "CREATE TABLE trailing_check (id TEXT PRIMARY KEY, note TEXT DEFAULT '末尾文件');\n";
+
+    fs.writeFileSync(path.join(drizzleDir, '0001_utf8_notes.sql'), utf8Sql);
+    fs.writeFileSync(path.join(scriptsDir, '0001_utf8_notes.ts'), utf8Script);
+    fs.writeFileSync(path.join(drizzleDir, '0002_trailing.sql'), trailingSql);
+    git(fixture.repo, 'add', '.');
+    git(fixture.repo, 'commit', '-m', 'add multibyte UTF-8 migrations');
+    const utf8Anchor = git(fixture.repo, 'rev-parse', 'HEAD');
+
+    const blobs = readGitBlobsBatch(fixture.repo, utf8Anchor, [
+      'apps/desktop/drizzle/0001_utf8_notes.sql',
+      'apps/desktop/drizzle/scripts/0001_utf8_notes.ts',
+      'apps/desktop/drizzle/0002_trailing.sql',
+      'apps/desktop/drizzle/0001_utf8_notes.sql',
+    ]);
+    assert.equal(blobs.size, 3);
+    assert.equal(blobs.get('apps/desktop/drizzle/0001_utf8_notes.sql'), utf8Sql);
+    assert.equal(blobs.get('apps/desktop/drizzle/scripts/0001_utf8_notes.ts'), utf8Script);
+    assert.equal(blobs.get('apps/desktop/drizzle/0002_trailing.sql'), trailingSql);
+
+    fs.writeFileSync(
+      path.join(drizzleDir, '0001_utf8_notes.sql'),
+      utf8Sql.replace(/\n/g, '\r\n'),
+    );
+    fs.writeFileSync(
+      path.join(scriptsDir, '0001_utf8_notes.ts'),
+      utf8Script.replace(/\n/g, '\r\n'),
+    );
+    assert.deepEqual(findFrozenMigrationChanges(fixture.repo, utf8Anchor).violations, []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('batched freeze validation handles large multi-file sets and reports exact violations', () => {
+  const fixture = createFixture();
+  try {
+    const drizzleDir = path.join(fixture.repo, 'apps', 'desktop', 'drizzle');
+    const scriptsDir = path.join(drizzleDir, 'scripts');
+    const total = 40;
+    for (let i = 1; i <= total; i += 1) {
+      const seq = String(i).padStart(4, '0');
+      const sqlPayload = `-- 迁移 ${seq} 中文说明\nCREATE TABLE t_${seq} (id TEXT PRIMARY KEY, body TEXT DEFAULT '${'甲'.repeat(120)}');\n`;
+      fs.writeFileSync(path.join(drizzleDir, `${seq}_batch.sql`), sqlPayload);
+      if (i % 2 === 0) {
+        fs.writeFileSync(
+          path.join(scriptsDir, `${seq}_batch.ts`),
+          `function run() { return "${'乙'.repeat(80)}_${seq}"; }\nmodule.exports = { run };\n`,
+        );
+      }
+    }
+    git(fixture.repo, 'add', '.');
+    git(fixture.repo, 'commit', '-m', 'add large migration batch');
+    const batchAnchor = git(fixture.repo, 'rev-parse', 'HEAD');
+
+    const clean = findFrozenMigrationChanges(fixture.repo, batchAnchor);
+    assert.equal(clean.migrationCount, total + 1);
+    assert.equal(clean.runtimeScriptCount, total / 2 + 1);
+    assert.deepEqual(clean.violations, []);
+
+    fs.rmSync(path.join(drizzleDir, '0005_batch.sql'));
+    fs.writeFileSync(path.join(drizzleDir, '0012_batch.sql'), 'SELECT 12;\n');
+    fs.writeFileSync(
+      path.join(scriptsDir, '0013_batch.ts'),
+      'function run() {}\nmodule.exports = { run };\n',
+    );
+    fs.writeFileSync(
+      path.join(scriptsDir, '0020_batch.ts'),
+      'function run() { return "changed"; }\nmodule.exports = { run };\n',
+    );
+
+    assert.deepEqual(findFrozenMigrationChanges(fixture.repo, batchAnchor).violations, [
+      { path: 'apps/desktop/drizzle/0005_batch.sql', kind: 'deleted' },
+      { path: 'apps/desktop/drizzle/0012_batch.sql', kind: 'modified' },
+      { path: 'apps/desktop/drizzle/scripts/0013_batch.ts', kind: 'added-runtime-script' },
+      { path: 'apps/desktop/drizzle/scripts/0020_batch.ts', kind: 'modified' },
+    ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('findFrozenMigrationChanges wraps missing baseline commit errors consistently', () => {
+  const fixture = createFixture();
+  try {
+    const baselinePath = path.join(fixture.repo, 'apps', 'desktop', 'drizzle', 'migration-baseline.json');
+    fs.rmSync(baselinePath);
+    git(fixture.repo, 'add', '-u');
+    git(fixture.repo, 'commit', '-m', 'remove baseline');
+    const missingBaselineAnchor = git(fixture.repo, 'rev-parse', 'HEAD');
+
+    assert.throws(
+      () => findFrozenMigrationChanges(fixture.repo, missingBaselineAnchor),
+      /无法核对 .* 的 runtime baseline/,
+    );
   } finally {
     fixture.cleanup();
   }

@@ -23,6 +23,81 @@ function runGit(repoRoot, args) {
   return result.stdout;
 }
 
+export function readGitBlobsBatch(repoRoot, commit, gitPaths) {
+  const uniquePaths = [...new Set(gitPaths)];
+  if (uniquePaths.length === 0) return new Map();
+  for (const gitPath of uniquePaths) {
+    if (typeof gitPath !== 'string' || gitPath.length === 0 || /[\r\n]/.test(gitPath)) {
+      throw new Error(`git cat-file --batch invalid path: ${String(gitPath)}`);
+    }
+  }
+  const input = uniquePaths.map((gitPath) => `${commit}:${gitPath}\n`).join('');
+  const result = spawnSync('git', ['cat-file', '--batch'], {
+    cwd: repoRoot,
+    input,
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (result.error) {
+    throw new Error(`git cat-file --batch failed: ${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    const detail = (
+      result.stderr?.toString('utf-8') ||
+      result.stdout?.toString('utf-8') ||
+      ''
+    ).trim();
+    throw new Error(`git cat-file --batch failed${detail ? `: ${detail}` : ''}`);
+  }
+  const stdout = Buffer.isBuffer(result.stdout)
+    ? result.stdout
+    : Buffer.from(result.stdout ?? '');
+  const blobs = new Map();
+  let offset = 0;
+  for (const gitPath of uniquePaths) {
+    const spec = `${commit}:${gitPath}`;
+    if (offset >= stdout.length) {
+      throw new Error(`git cat-file --batch truncated before ${spec}`);
+    }
+    const headerEnd = stdout.indexOf(0x0a, offset);
+    if (headerEnd === -1) {
+      throw new Error(`git cat-file --batch truncated header for ${spec}`);
+    }
+    const headerLine = stdout.subarray(offset, headerEnd).toString('utf-8');
+    offset = headerEnd + 1;
+
+    const match = /^[0-9a-f]{40,64} (\S+) (\d+)$/.exec(headerLine);
+    if (!match) {
+      throw new Error(`git cat-file --batch failed for ${spec}: ${headerLine}`);
+    }
+    const [, objectType, sizeText] = match;
+    const byteLength = Number(sizeText);
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
+      throw new Error(`git cat-file --batch invalid size for ${spec}: ${headerLine}`);
+    }
+    if (offset + byteLength + 1 > stdout.length) {
+      throw new Error(`git cat-file --batch truncated body for ${spec}`);
+    }
+    const content = stdout.subarray(offset, offset + byteLength);
+    offset += byteLength;
+    if (stdout[offset] !== 0x0a) {
+      throw new Error(`git cat-file --batch missing delimiter after ${spec}`);
+    }
+    offset += 1;
+
+    if (objectType !== 'blob') {
+      throw new Error(`git cat-file --batch expected blob for ${spec}, got ${objectType}`);
+    }
+    blobs.set(gitPath, content.toString('utf-8'));
+  }
+  if (offset !== stdout.length) {
+    throw new Error(
+      `git cat-file --batch returned ${stdout.length - offset} unexpected trailing bytes`,
+    );
+  }
+  return blobs;
+}
+
 export function normalizedSha256(content) {
   return crypto.createHash('sha256').update(content.replace(/\r\n/g, '\n')).digest('hex');
 }
@@ -80,12 +155,12 @@ export function readMigrationBaseline(repoRoot) {
       throw new Error(`${BASELINE_FILE} runtime script 条目不合法: ${fileName}`);
     }
   }
-  const runtimeSourceCommit = resolveCommit(repoRoot, baseline.runtimeSourceCommit);
+  const runtimeSourceCommit = baseline.runtimeSourceCommit.toLowerCase();
   const sourceScriptPaths = runGit(repoRoot, [
     'ls-tree',
     '-r',
     '--name-only',
-    runtimeSourceCommit,
+    `${runtimeSourceCommit}^{commit}`,
     '--',
     'apps/desktop/drizzle/scripts',
   ])
@@ -100,11 +175,17 @@ export function readMigrationBaseline(repoRoot) {
       `${BASELINE_FILE} runtime script 集合与 ${runtimeSourceCommit.slice(0, 10)} 不一致`,
     );
   }
+  const runtimeGitPaths = runtimeEntries.map(
+    ([fileName]) => `apps/desktop/drizzle/scripts/${fileName}`,
+  );
+  const runtimeBlobs = readGitBlobsBatch(repoRoot, runtimeSourceCommit, runtimeGitPaths);
   for (const [fileName, expectedHash] of runtimeEntries) {
     const gitPath = `apps/desktop/drizzle/scripts/${fileName}`;
-    const sourceHash = normalizedSha256(
-      runGit(repoRoot, ['show', `${runtimeSourceCommit}:${gitPath}`]),
-    );
+    const sourceContent = runtimeBlobs.get(gitPath);
+    if (sourceContent === undefined) {
+      throw new Error(`git cat-file --batch missing blob: ${runtimeSourceCommit}:${gitPath}`);
+    }
+    const sourceHash = normalizedSha256(sourceContent);
     if (sourceHash !== expectedHash) {
       throw new Error(
         `${BASELINE_FILE} runtime script 指纹与 ${runtimeSourceCommit.slice(0, 10)} 不一致: ${fileName}`,
@@ -163,8 +244,11 @@ function companionScriptPath(sqlPath) {
   return `apps/desktop/drizzle/scripts/${fileName}`;
 }
 
-export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePaths = new Set()) {
-  const commit = resolveCommit(repoRoot, ref);
+function findFrozenMigrationChangesForCommit(
+  repoRoot,
+  commit,
+  authoritativeRuntimePaths = new Set(),
+) {
   const treePaths = runGit(repoRoot, [
     'ls-tree',
     '-r',
@@ -179,10 +263,55 @@ export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePa
   const frozenScriptPaths = new Set(
     treePaths.filter((gitPath) => MIGRATION_SCRIPT_PATH_RE.test(gitPath)),
   );
+  const hasFrozenBaseline = treePaths.includes(BASELINE_GIT_PATH);
+
+  const migrationChecks = [];
+  const batchPaths = [];
+  if (hasFrozenBaseline) {
+    batchPaths.push(BASELINE_GIT_PATH);
+  }
+  for (const gitPath of migrationPaths) {
+    const currentPath = path.join(repoRoot, ...gitPath.split('/'));
+    const existsNow = fs.existsSync(currentPath);
+    if (!existsNow) {
+      migrationChecks.push({ gitPath, currentPath, existsNow: false });
+      continue;
+    }
+    batchPaths.push(gitPath);
+    const scriptPath = companionScriptPath(gitPath);
+    const skipScript = authoritativeRuntimePaths.has(scriptPath);
+    if (skipScript) {
+      migrationChecks.push({ gitPath, currentPath, existsNow: true, skipScript: true });
+      continue;
+    }
+    const scriptExistsAtBaseline = frozenScriptPaths.has(scriptPath);
+    const currentScriptPath = path.join(repoRoot, ...scriptPath.split('/'));
+    const scriptExistsNow = fs.existsSync(currentScriptPath);
+    if (scriptExistsAtBaseline && scriptExistsNow) {
+      batchPaths.push(scriptPath);
+    }
+    migrationChecks.push({
+      gitPath,
+      currentPath,
+      existsNow: true,
+      skipScript: false,
+      scriptPath,
+      currentScriptPath,
+      scriptExistsAtBaseline,
+      scriptExistsNow,
+    });
+  }
+
+  const frozenBlobs = hasFrozenBaseline
+    ? readGitBlobsBatch(repoRoot, commit, batchPaths)
+    : new Map();
 
   const violations = [];
   try {
-    const frozenBaseline = JSON.parse(runGit(repoRoot, ['show', `${commit}:${BASELINE_GIT_PATH}`]));
+    const frozenBaselineContent = hasFrozenBaseline
+      ? frozenBlobs.get(BASELINE_GIT_PATH)
+      : readGitBlobsBatch(repoRoot, commit, [BASELINE_GIT_PATH]).get(BASELINE_GIT_PATH);
+    const frozenBaseline = JSON.parse(frozenBaselineContent);
     if (frozenBaseline.version >= 2) {
       const currentBaseline = JSON.parse(
         fs.readFileSync(path.join(repoRoot, BASELINE_FILE), 'utf-8'),
@@ -208,36 +337,31 @@ export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePa
       }`,
     );
   }
-  for (const gitPath of migrationPaths) {
-    const currentPath = path.join(repoRoot, ...gitPath.split('/'));
-    if (!fs.existsSync(currentPath)) {
-      violations.push({ path: gitPath, kind: 'deleted' });
+  for (const check of migrationChecks) {
+    if (!check.existsNow) {
+      violations.push({ path: check.gitPath, kind: 'deleted' });
       continue;
     }
-    const frozenContent = runGit(repoRoot, ['show', `${commit}:${gitPath}`]);
-    const currentContent = fs.readFileSync(currentPath, 'utf-8');
+    const frozenContent = frozenBlobs.get(check.gitPath);
+    const currentContent = fs.readFileSync(check.currentPath, 'utf-8');
     if (normalizedSha256(frozenContent) !== normalizedSha256(currentContent)) {
-      violations.push({ path: gitPath, kind: 'modified' });
+      violations.push({ path: check.gitPath, kind: 'modified' });
     }
 
-    const scriptPath = companionScriptPath(gitPath);
-    if (authoritativeRuntimePaths.has(scriptPath)) continue;
-    const scriptExistsAtBaseline = frozenScriptPaths.has(scriptPath);
-    const currentScriptPath = path.join(repoRoot, ...scriptPath.split('/'));
-    const scriptExistsNow = fs.existsSync(currentScriptPath);
-    if (!scriptExistsAtBaseline && scriptExistsNow) {
-      violations.push({ path: scriptPath, kind: 'added-runtime-script' });
+    if (check.skipScript) continue;
+    if (!check.scriptExistsAtBaseline && check.scriptExistsNow) {
+      violations.push({ path: check.scriptPath, kind: 'added-runtime-script' });
       continue;
     }
-    if (scriptExistsAtBaseline && !scriptExistsNow) {
-      violations.push({ path: scriptPath, kind: 'deleted' });
+    if (check.scriptExistsAtBaseline && !check.scriptExistsNow) {
+      violations.push({ path: check.scriptPath, kind: 'deleted' });
       continue;
     }
-    if (scriptExistsAtBaseline) {
-      const frozenScript = runGit(repoRoot, ['show', `${commit}:${scriptPath}`]);
-      const currentScript = fs.readFileSync(currentScriptPath, 'utf-8');
+    if (check.scriptExistsAtBaseline) {
+      const frozenScript = frozenBlobs.get(check.scriptPath);
+      const currentScript = fs.readFileSync(check.currentScriptPath, 'utf-8');
       if (normalizedSha256(frozenScript) !== normalizedSha256(currentScript)) {
-        violations.push({ path: scriptPath, kind: 'modified' });
+        violations.push({ path: check.scriptPath, kind: 'modified' });
       }
     }
   }
@@ -247,6 +371,11 @@ export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePa
     runtimeScriptCount: frozenScriptPaths.size,
     violations,
   };
+}
+
+export function findFrozenMigrationChanges(repoRoot, ref, authoritativeRuntimePaths = new Set()) {
+  const commit = resolveCommit(repoRoot, ref);
+  return findFrozenMigrationChangesForCommit(repoRoot, commit, authoritativeRuntimePaths);
 }
 
 function githubPullRequestBase(env) {
@@ -281,7 +410,11 @@ export function validateMigrationFreeze(repoRoot, env = process.env) {
   const fixedCheck = findBaselineMigrationChanges(repoRoot);
   const baseline = resolveMainBaseline(repoRoot, env);
   const mainCheck = baseline
-    ? findFrozenMigrationChanges(repoRoot, baseline.commit, new Set(fixedCheck.runtimeScriptPaths))
+    ? findFrozenMigrationChangesForCommit(
+        repoRoot,
+        baseline.commit,
+        new Set(fixedCheck.runtimeScriptPaths),
+      )
     : null;
   return { fixedCheck, baseline, mainCheck };
 }
