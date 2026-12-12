@@ -1,4 +1,5 @@
 import type {
+  ModelGroupCandidate,
   ModelGroupRoute,
   ModelGroupTier,
   ModelGroupTraceEntry,
@@ -53,6 +54,12 @@ export interface ModelGroupCandidateFacts {
   running?: number;
   effort?: string;
   fastMode?: true | 'ultrafast';
+}
+
+export function modelGroupCandidateHasQuota(candidate: ModelGroupCandidate, fact: ModelGroupCandidateFacts | undefined, now: number): boolean {
+  if (candidate.off || !fact?.available) return false;
+  const limited = fact.inner?.limited ?? (fact.windows ? quotaWindowsScheduleState(fact.windows, now).limited : false);
+  return !limited;
 }
 
 export interface ModelGroupPick {
