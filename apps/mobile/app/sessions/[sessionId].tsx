@@ -10026,6 +10026,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
     useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen, connectionEpoch);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
+  const refreshSessionGroupBinding = useCallback((deviceAtStart: string) => {
+    if (deviceIdRef.current !== deviceAtStart || typeof maker.getModelGroupSessionBinding !== 'function') return;
+    const owner = getMobileAuthOwner();
+    const fence = sessionMetaWriteGuard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+    void maker.getModelGroupSessionBinding(sessionId)
+      .then((raw) => {
+        if (deviceIdRef.current !== deviceAtStart || !isMobileAuthOwnerCurrent(owner)) return;
+        if (fence.staleFields().length || sessionPendingWrites.pendingFields(sessionId).includes('modelGroupBinding')) return;
+        const binding = parseHostModelGroupSessionBinding(raw);
+        if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
+      })
+      .catch(() => undefined);
+  }, [maker, sessionId]);
   const switchSessionByModelGroup = useCallback(async (
     id: string,
     overrides?: { effort?: string; taskEffort?: true; fast?: boolean | 'ultrafast' },
@@ -10095,15 +10108,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             source: 'staged-model-group',
             selectionKey: `route:${id}`,
           });
-          if (typeof maker.getModelGroupSessionBinding === 'function') {
-            void maker.getModelGroupSessionBinding(sessionId)
-              .then((raw) => {
-                if (deviceIdRef.current !== deviceAtStart) return;
-                const binding = parseHostModelGroupSessionBinding(raw);
-                if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-              })
-              .catch(() => undefined);
-          }
+          refreshSessionGroupBinding(deviceAtStart);
           showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
         }
         return stage.staged;
@@ -10137,7 +10142,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       safetySwitchInFlightCountRef.current = Math.max(0, safetySwitchInFlightCountRef.current - 1);
       setSafetySwitchSettledSeq((n) => n + 1);
     }
-  }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, nextAgentDeviceId,
+  }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, refreshSessionGroupBinding, nextAgentDeviceId,
     agentLocationMovable, currentPluginEngineIsRemote, noteSafetyRefusalModelSwitched, selectComposerPluginEngine, selectUnifiedComposerModel, sessionId, showTransientNotice, t,
     remoteAgentCatalogs]);
   const detachSessionModelGroup = useCallback(async (): Promise<boolean> => {
@@ -10182,18 +10187,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
       { recover: 'refetch', protectModelSelection: true },
     ).then((ok) => {
-      if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
-        void maker.getModelGroupSessionBinding(sessionId)
-          .then((raw) => {
-            if (deviceIdRef.current !== deviceAtStart) return;
-            const binding = parseHostModelGroupSessionBinding(raw);
-            if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-          })
-          .catch(() => undefined);
-      }
+      if (ok) refreshSessionGroupBinding(deviceAtStart);
       return ok;
     });
-  }, [activeSessionModelGroupBinding, deviceId, maker, runControlAction, sessionId]);
+  }, [activeSessionModelGroupBinding, deviceId, maker, refreshSessionGroupBinding, runControlAction, sessionId]);
   const pendingMergedSourceInfo = useMemo(() => {
     if (
       composerPreparationIntent
@@ -10651,15 +10648,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             },
             { recover: 'refetch', protectModelSelection: true },
           ).then((ok) => {
-            if (ok && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
-              void maker.getModelGroupSessionBinding(sessionId)
-                .then((raw) => {
-                  if (deviceIdRef.current !== deviceAtStart) return;
-                  const refreshed = parseHostModelGroupSessionBinding(raw);
-                  if (refreshed) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: refreshed });
-                })
-                .catch(() => undefined);
-            }
+            if (ok) refreshSessionGroupBinding(deviceAtStart);
             return ok;
           });
         }
@@ -10675,7 +10664,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         fast: config.fast,
       });
     },
-  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, canConfigureSessionModel, composerModelGroupRowEffort, composerPreparationIntent, detachSessionModelGroup, deviceId, maker, runControlAction, sessionId, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup, updatePendingRouteDeferredEffort]);
+  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, canConfigureSessionModel, composerModelGroupRowEffort, composerPreparationIntent, detachSessionModelGroup, deviceId, maker, refreshSessionGroupBinding, runControlAction, sessionId, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup, updatePendingRouteDeferredEffort]);
   const composerModelGroupOptions = useHostModelGroupPickerOptions(
     sessionModelGroupsEligible ? sessionHostModelGroups : null,
     activeSessionModelGroupBinding?.isSourceRoute ? null : (activeSessionModelGroupBinding?.selection.id ?? null),

@@ -18,6 +18,7 @@ import {
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
 import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
 
 const source = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -28,6 +29,7 @@ const callbackNames = [
   'selectUnifiedComposerModel',
   'requestPostSettleModelSync',
   'runControlAction',
+  'updatePendingRouteDeferredEffort', 'detachSessionModelGroup', 'refreshSessionGroupBinding',
   'writeSessionAgentSwitchIntent',
   'selectComposerPluginEngine',
 ];
@@ -643,4 +645,57 @@ it('preserves a newer authoritative host push that arrives while a post-settle r
     modelGroupBinding: null,
   });
   remoteSessionStore.clear();
+});
+
+it.each(['detach', 'push', 'fresh'] as const)('guards a deferred effort binding read after %s', async (event) => {
+  const deviceId = 'desk';
+  const sessionId = 'route-read-' + event;
+  const raw = { selection: { type: 'route', id: 'group' }, routeName: 'Group', pendingSwitch: true };
+  const activeSessionModelGroupBinding = parseHostModelGroupSessionBinding(raw)!;
+  const currentSession = makeRemoteSession(sessionId, { modelGroupBinding: activeSessionModelGroupBinding });
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [currentSession]);
+  const read = createDeferred<unknown>();
+  const maker = {
+    setEffort: async () => true,
+    getModelGroupSessionBinding: vi.fn(() => read.promise),
+    unbindModelGroupSession: async () => ({ unbound: true }),
+  };
+  const env = {
+    controlBusy: false, canUseRemoteSessionControls: true, deviceId, sessionId, currentSession,
+    activeSessionModelGroupBinding, deviceIdRef: { current: deviceId }, maker, remoteSessionStore,
+    sessionPendingWrites, sessionMetaWriteGuard, parseHostModelGroupSessionBinding,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, SESSION_MODEL_SELECTION_FIELDS,
+    clearStagedSafetyRefusalModelSwitch: vi.fn(), showTransientNotice: vi.fn(), t: vi.fn(),
+    setControlBusy: vi.fn(), setError: vi.fn(), outboxConnectionDispatchBlocked: false,
+    requestPostSettleModelSync: vi.fn(), recoverOptimisticControlPatch, formatRemoteError: String,
+  };
+  const build = (name: string, deps: Record<string, unknown>) =>
+    new Function(...Object.keys(deps), compileSingleCallback(name))(...Object.values(deps));
+  const change = build('updatePendingRouteDeferredEffort', {
+    ...env,
+    runControlAction: build('runControlAction', env),
+    refreshSessionGroupBinding: build('refreshSessionGroupBinding', env),
+  });
+  const binding = () => remoteSessionStore.getSessions().find(s => s.id === sessionId)?.modelGroupBinding;
+  try {
+    expect(await change('high')).toBe(true);
+    expect(maker.getModelGroupSessionBinding).toHaveBeenCalledOnce();
+    if (event === 'detach') {
+      expect(await build('detachSessionModelGroup', env)()).toBe(true);
+      expect(binding()).toBeNull();
+    } else if (event === 'push') {
+      remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+        sessionId, patch: { modelGroupBinding: { ...activeSessionModelGroupBinding, deferredEffort: 'low' } },
+      });
+      expect(binding()?.deferredEffort).toBe('low');
+    }
+    read.resolve({ ...raw, deferredEffort: 'max' });
+    await read.promise;
+    await Promise.resolve();
+    if (event === 'detach') expect(binding()).toBeNull();
+    else expect(binding()?.deferredEffort).toBe(event === 'push' ? 'low' : 'max');
+  } finally {
+    remoteSessionStore.clear();
+  }
 });

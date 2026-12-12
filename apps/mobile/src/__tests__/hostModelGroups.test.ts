@@ -1225,6 +1225,7 @@ it.each([
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
     noteSafetyRefusalModelSwitched: vi.fn(),
+    refreshSessionGroupBinding: vi.fn(),
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
   };
@@ -1379,6 +1380,7 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     humanizeRemoteError: String,
     noteSafetyRefusalModelSwitched,
     clearStagedSafetyRefusalModelSwitch,
+    refreshSessionGroupBinding: vi.fn(),
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     requestPostSettleModelSync: vi.fn(),
