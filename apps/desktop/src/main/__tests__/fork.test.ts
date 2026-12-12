@@ -3188,6 +3188,127 @@ describe('forkSessionAtMessage', () => {
     expect(txArgs.nativeForkAnchorSessionMap).toBeUndefined();
   });
 
+  it.each([
+    { label: 'first user turn', compactContent: null, syntheticNotice: false },
+    { label: 'legacy compact command', compactContent: JSON.stringify('/compact'), syntheticNotice: false },
+    { label: 'structured compact command with a synthetic notice', compactContent: JSON.stringify({ text: '/compact', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }), syntheticNotice: true },
+  ])('rebuilds a fresh Codex fork from the selected prefix: $label', async ({ compactContent, syntheticNotice }) => {
+    const priorUser = makeMessageRow({
+      id: 'prior-user', clientId: 'prior-user-client', role: 'user', createdAt: 1000, rowid: 1,
+      content: 'Preserve the original task requirement.',
+    });
+    const boundary = makeMessageRow({
+      id: 'codex-switch', clientId: 'codex-switch-client', role: 'agent_switch', createdAt: 2000, rowid: 2,
+      content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: 'claude-source', resumed: false,
+        handoff: 'Stored handoff preview', ...(compactContent ? { handoffChars: 5000 } : {}), consumed: true,
+      }),
+    });
+    const compactUser = makeMessageRow({
+      id: 'compact-user', clientId: 'compact-user-client', role: 'user', createdAt: 2500, rowid: 3,
+      content: compactContent ?? '', agentKind: 'codex',
+    });
+    const target = makeMessageRow({
+      id: 'codex-question', clientId: 'codex-question-client', role: 'user', createdAt: 3000, rowid: 5,
+      content: 'Never replay the selected question.', agentKind: 'codex',
+    });
+    const source = makeSourceRow({ agentKind: 'codex', model: 'gpt-5.4', sdkSessionId: 'fresh-codex-thread' });
+    const notice = makeMessageRow({
+      id: 'notice', clientId: 'notice-client', role: 'assistant', agentKind: 'codex', createdAt: 2800, rowid: 4,
+      agentMeta: JSON.stringify({ systemCardType: 'notice' }),
+    });
+    selectQueue.push([source], [target], [priorUser, boundary, ...(compactContent ? [compactUser] : []), ...(syntheticNotice ? [notice] : [])], [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' }),
+    ]);
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    const txArgs = txCalls.find(call => call.name === 'fork.session')!.args;
+    expect(txArgs).toMatchObject({
+      targetCreatedAt: target.createdAt,
+      targetRowid: target.rowid,
+      resetHandoffBoundaryClientId: null,
+      newSession: { sdkSessionId: null, agentKind: 'codex' },
+    });
+    const recovery = forkRecoveryContentFromTx();
+    expect(recovery).toMatchObject({ consumed: false, reason: 'native-session-recovery' });
+    expect(recovery).not.toHaveProperty('sourceSdkSessionId');
+    expect(recovery.handoff).toContain(priorUser.content);
+    expect(recovery.handoff).not.toContain(target.content);
+    expect(recovery.handoff).not.toContain('Stored handoff preview');
+  });
+
+  it.each([
+    { compacted: false, refork: false, eventRole: 'assistant', completed: true },
+    { compacted: true, refork: false, eventRole: 'assistant', completed: true },
+    { compacted: false, refork: true, eventRole: 'assistant', completed: true },
+    { compacted: true, refork: true, eventRole: 'assistant', completed: true },
+    { compacted: false, refork: false, eventRole: 'assistant', completed: false },
+    { compacted: true, refork: true, eventRole: 'assistant', completed: false },
+    { compacted: true, refork: false, eventRole: 'tool_use', completed: false },
+    { compacted: true, refork: false, eventRole: 'tool_result', completed: false },
+    { compacted: true, refork: false, eventRole: 'thinking', completed: false },
+  ])('keeps the native compact turn and restores the pre-switch handoff ($compacted, refork=$refork, $eventRole, completed=$completed)', async ({ compacted, refork, eventRole, completed }) => {
+    const sdkSessionId = 'fresh-codex-thread';
+    const prior = makeMessageRow({
+      id: 'prior', clientId: 'prior-client', role: 'user', createdAt: 500, rowid: 1,
+      content: 'Retain the earlier Claude context.',
+    });
+    const boundary = makeMessageRow({
+      id: 'switch', clientId: 'switch-client', role: 'agent_switch', createdAt: 1000, rowid: 2,
+      content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: refork ? null : 'claude-source', resumed: false,
+        handoff: 'Previous discussion', consumed: true, ...(compacted ? { handoffChars: 5000 } : {}),
+      }),
+    });
+    const compactUser = makeMessageRow({
+      id: 'compact', clientId: 'compact-client', role: 'user', agentKind: 'codex', createdAt: 2000, rowid: 3,
+      content: JSON.stringify({ text: '/compact', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+    });
+    const compactReply = makeMessageRow({
+      id: 'compact-reply', clientId: 'compact-reply-client', role: eventRole, agentKind: 'codex', createdAt: 2500, rowid: 4,
+      content: 'Compact skill result',
+      agentMeta: JSON.stringify({
+        turnCompleted: completed,
+        ...(completed ? { nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-skill-turn' } } : {}),
+      }),
+    });
+    const target = makeMessageRow({
+      id: 'question', clientId: 'question-client', role: 'user', agentKind: 'codex', createdAt: 3000, rowid: 5,
+    });
+    const source = makeSourceRow({ agentKind: 'codex', model: 'gpt-5.4', sdkSessionId });
+    selectQueue.push([source], [refork ? compactReply : target]);
+    if (refork) selectQueue.push([target]);
+    selectQueue.push([prior, boundary, compactUser, compactReply], [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: 'child-codex-thread', parentSessionId: 'src-session' }),
+    ]);
+    forkSdkSessionMock.mockResolvedValueOnce({
+      newSdkSessionId: 'child-codex-thread', uuidMap: new Map(), usedNativeForkAnchor: true,
+    });
+
+    await forkSessionAtMessage('src-session', refork ? compactReply.clientId : target.clientId);
+
+    expect(forkSdkSessionMock).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+      sourceSdkSessionId: sdkSessionId,
+      ...(completed ? { lastTurnId: 'compact-skill-turn' } : { forkAtTimestampMs: compactReply.createdAt }),
+    }));
+    const transaction = txCalls.find(call => call.name === 'fork.session')!.args;
+    expect(transaction).toMatchObject({
+      targetRowid: target.rowid, newSession: { sdkSessionId: 'child-codex-thread' },
+      resetHandoffBoundaryClientId: 'switch-client',
+    });
+    expect(transaction).toHaveProperty('recoveryMarker', undefined);
+    if (compacted) {
+      const { handoff } = (transaction as { resetHandoff: { handoff: string } }).resetHandoff;
+      expect(handoff).toContain(prior.content);
+      expect(handoff).not.toContain(compactReply.content);
+      expect(handoff).not.toContain('Previous discussion');
+    } else {
+      expect(transaction).not.toHaveProperty('resetHandoff');
+    }
+  });
+
   it('counts rollback turns only from the parked Codex thread across later resumes', async () => {
     const target = makeMessageRow({
       id: 'historical-codex-assistant',

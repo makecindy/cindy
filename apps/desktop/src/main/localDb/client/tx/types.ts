@@ -183,6 +183,12 @@ export interface ForkSessionArgs {
   toolParentUuids?: string[];
   detachAgentSwitchSessions?: boolean;
   resetHandoffBoundaryClientId?: string | null;
+  resetHandoff?: {
+    handoff: string;
+    handoffChars: number;
+    handoffTokens: number;
+    handoffCoverage: 'complete' | 'condensed';
+  };
   newMessageIds: Array<{ id: string; clientId: string }>;
   recoveryMarker?: {
     id: string;
