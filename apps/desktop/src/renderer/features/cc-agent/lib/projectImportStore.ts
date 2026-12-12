@@ -7,6 +7,7 @@ import {
   PROJECT_IMPORTS_DISMISS_CHANNEL,
   PROJECT_IMPORTS_LIST_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
+  mergeProjectImportJobState,
   parseProjectImportJobs,
   type ProjectCloneProgress,
   type ProjectImportFailureReason,
@@ -38,11 +39,14 @@ export interface ProjectImportCompletedEvent {
 let activeOwner: DataOwnerGeneration | null = null;
 const jobsByScope = new Map<string, ProjectImportJob[]>();
 const scopeVersions = new Map<string, number>();
+const refreshSeqByScope = new Map<string, number>();
+const retiredJobIdsByScope = new Map<string, Set<string>>();
 const announcedCompletions = new Set<string>();
 const listeners = new Set<() => void>();
 const completionListeners = new Set<(event: ProjectImportCompletedEvent) => void>();
 let cachedAllJobs: readonly ScopedProjectImportJob[] = [];
 const EMPTY_JOBS: readonly ScopedProjectImportJob[] = [];
+const MAX_RETIRED_IDS_PER_SCOPE = 64;
 
 function scopeKey(deviceId: string | null): string {
   return deviceId ?? LOCAL_SCOPE;
@@ -52,6 +56,26 @@ function bumpScopeVersion(scope: string): number {
   const next = (scopeVersions.get(scope) ?? 0) + 1;
   scopeVersions.set(scope, next);
   return next;
+}
+
+function markRetiredJobId(scope: string, jobId: string): void {
+  let set = retiredJobIdsByScope.get(scope);
+  if (!set) {
+    set = new Set<string>();
+    retiredJobIdsByScope.set(scope, set);
+  }
+  set.delete(jobId);
+  set.add(jobId);
+  while (set.size > MAX_RETIRED_IDS_PER_SCOPE) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+function clearScopeTracking(scope: string): void {
+  refreshSeqByScope.delete(scope);
+  retiredJobIdsByScope.delete(scope);
 }
 
 function rebuildAllSnapshot(): void {
@@ -82,6 +106,8 @@ function ensureOwner(owner = getDataOwnerGeneration()): boolean {
     if (jobsByScope.size > 0 || activeOwner !== null) {
       jobsByScope.clear();
       scopeVersions.clear();
+      refreshSeqByScope.clear();
+      retiredJobIdsByScope.clear();
       announcedCompletions.clear();
       activeOwner = null;
       notify();
@@ -91,6 +117,8 @@ function ensureOwner(owner = getDataOwnerGeneration()): boolean {
   if (!activeOwner || !isDataOwnerIdCurrent(activeOwner) || activeOwner.generation !== owner.generation) {
     jobsByScope.clear();
     scopeVersions.clear();
+    refreshSeqByScope.clear();
+    retiredJobIdsByScope.clear();
     announcedCompletions.clear();
     activeOwner = owner;
     notify();
@@ -136,14 +164,54 @@ export function subscribeProjectImportCompletion(
   };
 }
 
-export function upsertProjectImport(deviceId: string | null, job: ProjectImportJob): void {
-  if (!ensureOwner()) return;
+function upsertImportResponse(
+  deviceId: string | null,
+  incoming: ProjectImportJob,
+  replaceImportId?: string,
+): ProjectImportJob | null {
+  if (!ensureOwner()) return null;
   const scope = scopeKey(deviceId);
+  const existingList = jobsByScope.get(scope) ?? [];
+  const existing = existingList.find((item) => item.id === incoming.id);
+  const completionKey = `${scope}:${incoming.id}`;
+  const retired = retiredJobIdsByScope.get(scope)?.has(incoming.id) === true;
+  const alreadyCompleted = announcedCompletions.has(completionKey) && incoming.status !== 'completed';
+  const hasReplaced =
+    replaceImportId !== undefined &&
+    replaceImportId !== incoming.id &&
+    existingList.some((item) => item.id === replaceImportId);
+
+  if (!existing && (retired || alreadyCompleted)) {
+    if (hasReplaced) {
+      bumpScopeVersion(scope);
+      const remaining = existingList.filter((item) => item.id !== replaceImportId);
+      if (remaining.length === 0) jobsByScope.delete(scope);
+      else jobsByScope.set(scope, remaining);
+      notify();
+    }
+    return incoming;
+  }
+
+  const merged = mergeProjectImportJobState(existing, incoming);
+  if (existing && merged === existing && !hasReplaced) {
+    return existing;
+  }
+
   bumpScopeVersion(scope);
-  const existing = jobsByScope.get(scope) ?? [];
-  const next = [job, ...existing.filter((item) => item.id !== job.id)];
+  if (merged.status === 'completed' && existing && existing.status !== 'completed') {
+    emitCompletions(deviceId, existingList, [merged]);
+  }
+  const rest = existingList.filter(
+    (item) => item.id !== incoming.id && (replaceImportId === undefined || item.id !== replaceImportId),
+  );
+  const next = [merged, ...rest].sort((a, b) => b.startedAt - a.startedAt);
   jobsByScope.set(scope, next);
   notify();
+  return merged;
+}
+
+export function upsertProjectImport(deviceId: string | null, job: ProjectImportJob): void {
+  upsertImportResponse(deviceId, job);
 }
 
 export function applyProjectImportsSnapshot(
@@ -157,6 +225,16 @@ export function applyProjectImportsSnapshot(
   bumpScopeVersion(scope);
   const previous = jobsByScope.get(scope) ?? [];
   const parsed = parseProjectImportJobs(rawJobs);
+  const incomingIds = new Set(parsed.map((job) => job.id));
+  const retiredSet = retiredJobIdsByScope.get(scope);
+  for (const job of parsed) {
+    retiredSet?.delete(job.id);
+  }
+  for (const prev of previous) {
+    if (!incomingIds.has(prev.id)) {
+      markRetiredJobId(scope, prev.id);
+    }
+  }
   emitCompletions(deviceId, previous, parsed);
   if (parsed.length === 0) jobsByScope.delete(scope);
   else jobsByScope.set(scope, parsed);
@@ -166,6 +244,7 @@ export function applyProjectImportsSnapshot(
 export function removeRemoteDeviceProjectImports(deviceId: string): void {
   if (!jobsByScope.has(deviceId)) return;
   bumpScopeVersion(deviceId);
+  clearScopeTracking(deviceId);
   jobsByScope.delete(deviceId);
   notify();
 }
@@ -175,6 +254,7 @@ export function pruneRemoteDeviceProjectImports(onlineDeviceIds: ReadonlySet<str
   for (const scope of [...jobsByScope.keys()]) {
     if (scope === LOCAL_SCOPE || onlineDeviceIds.has(scope)) continue;
     bumpScopeVersion(scope);
+    clearScopeTracking(scope);
     jobsByScope.delete(scope);
     removed = true;
   }
@@ -185,24 +265,33 @@ function isBrowserHostClient(): boolean {
   return typeof window !== 'undefined' && window.electronAPI?.hostConnection?.client === 'browser';
 }
 
-export async function refreshProjectImports(deviceId: string | null): Promise<boolean> {
+export async function refreshProjectImports(
+  deviceId: string | null,
+  expectedVersion?: number,
+): Promise<boolean> {
   const owner = getDataOwnerGeneration();
   if (!owner.dataOwnerId) return false;
-  try {
-    let raw: unknown;
-    if (deviceId) {
-      const remoteSnapshot = remoteProjectAliases.getSnapshot().get(deviceId);
-      if ((remoteSnapshot?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) {
-        return false;
-      }
-      raw = await window.electronAPI.deviceLink.invoke(deviceId, PROJECT_IMPORTS_LIST_CHANNEL, []);
-    } else {
-      if (isBrowserHostClient()) return false;
-      const api = window.electronAPI?.localDb?.projectAliases;
-      if (!api?.listImports) return false;
-      raw = await api.listImports();
+  if (deviceId) {
+    const remoteSnapshot = remoteProjectAliases.getSnapshot().get(deviceId);
+    if ((remoteSnapshot?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) {
+      return false;
     }
+  } else {
+    if (isBrowserHostClient()) return false;
+    if (!window.electronAPI?.localDb?.projectAliases?.listImports) return false;
+  }
+  const scope = scopeKey(deviceId);
+  const targetVersion = expectedVersion ?? (scopeVersions.get(scope) ?? 0);
+  if ((scopeVersions.get(scope) ?? 0) !== targetVersion) return true;
+  const requestSeq = (refreshSeqByScope.get(scope) ?? 0) + 1;
+  refreshSeqByScope.set(scope, requestSeq);
+  try {
+    const raw = deviceId
+      ? await window.electronAPI.deviceLink.invoke(deviceId, PROJECT_IMPORTS_LIST_CHANNEL, [])
+      : await window.electronAPI.localDb.projectAliases.listImports!();
     if (!isDataOwnerGenerationCurrent(owner)) return false;
+    if ((scopeVersions.get(scope) ?? 0) !== targetVersion) return true;
+    if (refreshSeqByScope.get(scope) !== requestSeq) return true;
     applyProjectImportsSnapshot(deviceId, raw);
     return true;
   } catch {
@@ -221,10 +310,12 @@ export async function cancelProjectImportJob(
   if (!deviceId && !localCancel) return false;
 
   const scope = scopeKey(deviceId);
-  const versionAtStart = scopeVersions.get(scope) ?? 0;
   const current = jobsByScope.get(scope) ?? [];
   const previousJob = current.find((job) => job.id === importId);
   const optimisticallyUpdated = previousJob?.status === 'cloning';
+  const versionAtStart = optimisticallyUpdated
+    ? bumpScopeVersion(scope)
+    : (scopeVersions.get(scope) ?? 0);
   if (optimisticallyUpdated) {
     jobsByScope.set(
       scope,
@@ -264,14 +355,14 @@ export async function cancelProjectImportJob(
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     if (reply?.ok === true) return true;
     if ((scopeVersions.get(scope) ?? 0) === versionAtStart) {
-      await refreshProjectImports(deviceId);
+      await refreshProjectImports(deviceId, versionAtStart);
       restoreIfUnchanged();
     }
     return false;
   } catch (error) {
     restoreIfUnchanged();
-    if (isDataOwnerGenerationCurrent(owner)) {
-      void refreshProjectImports(deviceId);
+    if (isDataOwnerGenerationCurrent(owner) && (scopeVersions.get(scope) ?? 0) === versionAtStart) {
+      void refreshProjectImports(deviceId, versionAtStart);
     }
     throw error;
   }
@@ -288,9 +379,9 @@ export async function dismissProjectImportJob(
   if (!deviceId && !localDismiss) return false;
 
   const scope = scopeKey(deviceId);
-  const versionAtStart = scopeVersions.get(scope) ?? 0;
   const current = jobsByScope.get(scope) ?? [];
   const previousJob = current.find((job) => job.id === importId);
+  const versionAtStart = previousJob ? bumpScopeVersion(scope) : (scopeVersions.get(scope) ?? 0);
   if (previousJob) {
     const next = current.filter((job) => job.id !== importId);
     if (next.length === 0) jobsByScope.delete(scope);
@@ -326,14 +417,14 @@ export async function dismissProjectImportJob(
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     if (reply?.ok === true) return true;
     if ((scopeVersions.get(scope) ?? 0) === versionAtStart) {
-      await refreshProjectImports(deviceId);
+      await refreshProjectImports(deviceId, versionAtStart);
       restoreIfUnchanged();
     }
     return false;
   } catch (error) {
     restoreIfUnchanged();
-    if (isDataOwnerGenerationCurrent(owner)) {
-      void refreshProjectImports(deviceId);
+    if (isDataOwnerGenerationCurrent(owner) && (scopeVersions.get(scope) ?? 0) === versionAtStart) {
+      void refreshProjectImports(deviceId, versionAtStart);
     }
     throw error;
   }
@@ -371,15 +462,7 @@ export async function retryProjectImportJob(
   ) as { importJob?: ProjectImportJob } | undefined;
   if (!isDataOwnerGenerationCurrent(owner)) return null;
   if (reply?.importJob) {
-    const scope = scopeKey(deviceId);
-    bumpScopeVersion(scope);
-    const current = jobsByScope.get(scope) ?? [];
-    jobsByScope.set(scope, [
-      reply.importJob,
-      ...current.filter((item) => item.id !== job.id && item.id !== reply.importJob!.id),
-    ]);
-    notify();
-    return reply.importJob;
+    return upsertImportResponse(deviceId, reply.importJob, job.id);
   }
   return null;
 }
@@ -489,6 +572,8 @@ export function formatProjectImportFailure(
 export function resetProjectImportStoreForTests(): void {
   jobsByScope.clear();
   scopeVersions.clear();
+  refreshSeqByScope.clear();
+  retiredJobIdsByScope.clear();
   announcedCompletions.clear();
   activeOwner = null;
   cachedAllJobs = [];

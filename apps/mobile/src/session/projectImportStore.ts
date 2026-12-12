@@ -6,6 +6,7 @@ import {
   PROJECT_IMPORTS_DISMISS_CHANNEL,
   PROJECT_IMPORTS_LIST_CHANNEL,
   PROJECT_SETTINGS_SET_CHANNEL,
+  mergeProjectImportJobState,
   parseProjectImportJobs,
   type ProjectCloneProgress,
   type ProjectImportFailureReason,
@@ -40,16 +41,39 @@ export type MobileProjectImportInvoke = (
 let activeOwner: MobileAuthOwnerGeneration | null = null;
 const jobsByDevice = new Map<string, ProjectImportJob[]>();
 const deviceVersions = new Map<string, number>();
+const refreshSeqByDevice = new Map<string, number>();
+const retiredJobIdsByDevice = new Map<string, Set<string>>();
 const announcedCompletions = new Set<string>();
 const listeners = new Set<() => void>();
 const completionListeners = new Set<(event: MobileProjectImportCompletedEvent) => void>();
 let cachedAllJobs: readonly ScopedMobileProjectImportJob[] = [];
 const EMPTY_JOBS: readonly ScopedMobileProjectImportJob[] = [];
+const MAX_RETIRED_IDS_PER_DEVICE = 64;
 
 function bumpDeviceVersion(deviceId: string): number {
   const next = (deviceVersions.get(deviceId) ?? 0) + 1;
   deviceVersions.set(deviceId, next);
   return next;
+}
+
+function markRetiredJobId(deviceId: string, jobId: string): void {
+  let set = retiredJobIdsByDevice.get(deviceId);
+  if (!set) {
+    set = new Set<string>();
+    retiredJobIdsByDevice.set(deviceId, set);
+  }
+  set.delete(jobId);
+  set.add(jobId);
+  while (set.size > MAX_RETIRED_IDS_PER_DEVICE) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+function clearDeviceTracking(deviceId: string): void {
+  refreshSeqByDevice.delete(deviceId);
+  retiredJobIdsByDevice.delete(deviceId);
 }
 
 function rebuildAllSnapshot(): void {
@@ -79,6 +103,8 @@ function ensureOwner(owner = getMobileAuthOwner()): boolean {
     if (jobsByDevice.size > 0 || activeOwner !== null) {
       jobsByDevice.clear();
       deviceVersions.clear();
+      refreshSeqByDevice.clear();
+      retiredJobIdsByDevice.clear();
       announcedCompletions.clear();
       activeOwner = null;
       notify();
@@ -88,6 +114,8 @@ function ensureOwner(owner = getMobileAuthOwner()): boolean {
   if (!activeOwner || !isMobileAuthOwnerCurrent(activeOwner)) {
     jobsByDevice.clear();
     deviceVersions.clear();
+    refreshSeqByDevice.clear();
+    retiredJobIdsByDevice.clear();
     announcedCompletions.clear();
     activeOwner = owner;
     notify();
@@ -133,12 +161,55 @@ export function subscribeMobileProjectImportCompletion(
   };
 }
 
-export function upsertMobileProjectImport(deviceId: string, job: ProjectImportJob): void {
-  if (!deviceId || !ensureOwner()) return;
+function upsertMobileImportResponse(
+  deviceId: string,
+  incoming: ProjectImportJob,
+  replaceImportId?: string,
+): ProjectImportJob | null {
+  if (!deviceId || !ensureOwner()) return null;
+  const existingList = jobsByDevice.get(deviceId) ?? [];
+  const existing = existingList.find((item) => item.id === incoming.id);
+  const completionKey = `${deviceId}:${incoming.id}`;
+  const retired = retiredJobIdsByDevice.get(deviceId)?.has(incoming.id) === true;
+  const alreadyCompleted = announcedCompletions.has(completionKey) && incoming.status !== 'completed';
+  const hasReplaced =
+    replaceImportId !== undefined &&
+    replaceImportId !== incoming.id &&
+    existingList.some((item) => item.id === replaceImportId);
+
+  if (!existing && (retired || alreadyCompleted)) {
+    if (hasReplaced) {
+      bumpDeviceVersion(deviceId);
+      const remaining = existingList.filter((item) => item.id !== replaceImportId);
+      if (remaining.length === 0) jobsByDevice.delete(deviceId);
+      else jobsByDevice.set(deviceId, remaining);
+      notify();
+    }
+    return incoming;
+  }
+
+  const merged = mergeProjectImportJobState(existing, incoming);
+  if (existing && merged === existing && !hasReplaced) {
+    return existing;
+  }
+
   bumpDeviceVersion(deviceId);
-  const existing = jobsByDevice.get(deviceId) ?? [];
-  jobsByDevice.set(deviceId, [job, ...existing.filter((item) => item.id !== job.id)]);
+  if (merged.status === 'completed' && existing && existing.status !== 'completed') {
+    emitCompletions(deviceId, existingList, [merged]);
+  }
+  const rest = existingList.filter(
+    (item) => item.id !== incoming.id && (replaceImportId === undefined || item.id !== replaceImportId),
+  );
+  jobsByDevice.set(
+    deviceId,
+    [merged, ...rest].sort((a, b) => b.startedAt - a.startedAt),
+  );
   notify();
+  return merged;
+}
+
+export function upsertMobileProjectImport(deviceId: string, job: ProjectImportJob): void {
+  upsertMobileImportResponse(deviceId, job);
 }
 
 export function applyMobileProjectImportsSnapshot(deviceId: string, rawJobs: unknown): void {
@@ -146,6 +217,16 @@ export function applyMobileProjectImportsSnapshot(deviceId: string, rawJobs: unk
   bumpDeviceVersion(deviceId);
   const previous = jobsByDevice.get(deviceId) ?? [];
   const parsed = parseProjectImportJobs(rawJobs);
+  const incomingIds = new Set(parsed.map((job) => job.id));
+  const retiredSet = retiredJobIdsByDevice.get(deviceId);
+  for (const job of parsed) {
+    retiredSet?.delete(job.id);
+  }
+  for (const prev of previous) {
+    if (!incomingIds.has(prev.id)) {
+      markRetiredJobId(deviceId, prev.id);
+    }
+  }
   emitCompletions(deviceId, previous, parsed);
   if (parsed.length === 0) jobsByDevice.delete(deviceId);
   else jobsByDevice.set(deviceId, parsed);
@@ -155,6 +236,7 @@ export function applyMobileProjectImportsSnapshot(deviceId: string, rawJobs: unk
 export function removeMobileDeviceProjectImports(deviceId: string): void {
   if (!jobsByDevice.has(deviceId)) return;
   bumpDeviceVersion(deviceId);
+  clearDeviceTracking(deviceId);
   jobsByDevice.delete(deviceId);
   notify();
 }
@@ -162,6 +244,7 @@ export function removeMobileDeviceProjectImports(deviceId: string): void {
 export async function refreshMobileProjectImports(
   deviceId: string,
   invoke: MobileProjectImportInvoke,
+  expectedVersion?: number,
 ): Promise<boolean> {
   const owner = getMobileAuthOwner();
   if (!deviceId || !owner.accountKey) return false;
@@ -169,9 +252,15 @@ export async function refreshMobileProjectImports(
   if ((snapshot?.settingsVersion ?? 0) < HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT) {
     return false;
   }
+  const targetVersion = expectedVersion ?? (deviceVersions.get(deviceId) ?? 0);
+  if ((deviceVersions.get(deviceId) ?? 0) !== targetVersion) return true;
+  const requestSeq = (refreshSeqByDevice.get(deviceId) ?? 0) + 1;
+  refreshSeqByDevice.set(deviceId, requestSeq);
   try {
     const raw = await invoke(deviceId, PROJECT_IMPORTS_LIST_CHANNEL, [], { background: true });
     if (!isMobileAuthOwnerCurrent(owner)) return false;
+    if ((deviceVersions.get(deviceId) ?? 0) !== targetVersion) return true;
+    if (refreshSeqByDevice.get(deviceId) !== requestSeq) return true;
     applyMobileProjectImportsSnapshot(deviceId, raw);
     return true;
   } catch {
@@ -187,10 +276,12 @@ export async function cancelMobileProjectImportJob(
 ): Promise<boolean> {
   const owner = getMobileAuthOwner();
   if (!deviceId || !ensureOwner(owner) || !ownerStamp.dataOwnerId) return false;
-  const versionAtStart = deviceVersions.get(deviceId) ?? 0;
   const current = jobsByDevice.get(deviceId) ?? [];
   const previousJob = current.find((job) => job.id === importId);
   const optimisticallyUpdated = previousJob?.status === 'cloning';
+  const versionAtStart = optimisticallyUpdated
+    ? bumpDeviceVersion(deviceId)
+    : (deviceVersions.get(deviceId) ?? 0);
   if (optimisticallyUpdated) {
     jobsByDevice.set(
       deviceId,
@@ -227,14 +318,14 @@ export async function cancelMobileProjectImportJob(
     if (!isMobileAuthOwnerCurrent(owner)) return false;
     if (reply?.ok === true) return true;
     if ((deviceVersions.get(deviceId) ?? 0) === versionAtStart) {
-      await refreshMobileProjectImports(deviceId, invoke);
+      await refreshMobileProjectImports(deviceId, invoke, versionAtStart);
       restoreIfUnchanged();
     }
     return false;
   } catch (error) {
     restoreIfUnchanged();
-    if (isMobileAuthOwnerCurrent(owner)) {
-      void refreshMobileProjectImports(deviceId, invoke);
+    if (isMobileAuthOwnerCurrent(owner) && (deviceVersions.get(deviceId) ?? 0) === versionAtStart) {
+      void refreshMobileProjectImports(deviceId, invoke, versionAtStart);
     }
     throw error;
   }
@@ -248,9 +339,9 @@ export async function dismissMobileProjectImportJob(
 ): Promise<boolean> {
   const owner = getMobileAuthOwner();
   if (!deviceId || !ensureOwner(owner) || !ownerStamp.dataOwnerId) return false;
-  const versionAtStart = deviceVersions.get(deviceId) ?? 0;
   const current = jobsByDevice.get(deviceId) ?? [];
   const previousJob = current.find((job) => job.id === importId);
+  const versionAtStart = previousJob ? bumpDeviceVersion(deviceId) : (deviceVersions.get(deviceId) ?? 0);
   if (previousJob) {
     const next = current.filter((job) => job.id !== importId);
     if (next.length === 0) jobsByDevice.delete(deviceId);
@@ -283,14 +374,14 @@ export async function dismissMobileProjectImportJob(
     if (!isMobileAuthOwnerCurrent(owner)) return false;
     if (reply?.ok === true) return true;
     if ((deviceVersions.get(deviceId) ?? 0) === versionAtStart) {
-      await refreshMobileProjectImports(deviceId, invoke);
+      await refreshMobileProjectImports(deviceId, invoke, versionAtStart);
       restoreIfUnchanged();
     }
     return false;
   } catch (error) {
     restoreIfUnchanged();
-    if (isMobileAuthOwnerCurrent(owner)) {
-      void refreshMobileProjectImports(deviceId, invoke);
+    if (isMobileAuthOwnerCurrent(owner) && (deviceVersions.get(deviceId) ?? 0) === versionAtStart) {
+      void refreshMobileProjectImports(deviceId, invoke, versionAtStart);
     }
     throw error;
   }
@@ -326,14 +417,7 @@ export async function retryMobileProjectImportJob(
     | undefined;
   if (!isMobileAuthOwnerCurrent(owner)) return null;
   if (reply?.importJob) {
-    bumpDeviceVersion(deviceId);
-    const current = jobsByDevice.get(deviceId) ?? [];
-    jobsByDevice.set(deviceId, [
-      reply.importJob,
-      ...current.filter((item) => item.id !== job.id && item.id !== reply.importJob!.id),
-    ]);
-    notify();
-    return reply.importJob;
+    return upsertMobileImportResponse(deviceId, reply.importJob, job.id);
   }
   return null;
 }
@@ -411,6 +495,8 @@ export function formatMobileProjectImportFailure(
 export function resetMobileProjectImportStoreForTests(): void {
   jobsByDevice.clear();
   deviceVersions.clear();
+  refreshSeqByDevice.clear();
+  retiredJobIdsByDevice.clear();
   announcedCompletions.clear();
   activeOwner = null;
   cachedAllJobs = [];

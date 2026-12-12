@@ -261,4 +261,141 @@ describe('mobile projectImportStore', () => {
       act(() => root.unmount());
     }
   });
+
+  it('preserves newer import state across late create/retry replies and mid-refresh pushes', async () => {
+    const invoke = vi.fn();
+    h.snapshots.set('dev-new', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
+
+    let observed: readonly ScopedMobileProjectImportJob[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    function Harness() {
+      observed = useMobileProjectImports('dev-new');
+      return null;
+    }
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+
+      const failedFast = makeJob({
+        id: 'mob-fast',
+        status: 'failed',
+        errorCode: 'auth_failed',
+        startedAt: 1000,
+        updatedAt: 1050,
+        finishedAt: 1050,
+      });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [failedFast]);
+        upsertMobileProjectImport(
+          'dev-new',
+          makeJob({ id: 'mob-fast', status: 'cloning', startedAt: 1000, updatedAt: 1000 }),
+        );
+      });
+      expect(observed[0]?.job).toMatchObject({ id: 'mob-fast', status: 'failed', errorCode: 'auth_failed' });
+
+      const completedFast = makeJob({
+        id: 'mob-done',
+        status: 'completed',
+        createdProjectKey: 'local:/Projects/Cindy',
+        startedAt: 2000,
+        updatedAt: 2050,
+        finishedAt: 2050,
+      });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [completedFast]);
+        applyMobileProjectImportsSnapshot('dev-new', []);
+        upsertMobileProjectImport(
+          'dev-new',
+          makeJob({ id: 'mob-done', status: 'cloning', startedAt: 2000, updatedAt: 2000 }),
+        );
+      });
+      expect(observed).toEqual([]);
+
+      let resolveRetry!: (value: { importJob: ProjectImportJob }) => void;
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<{ importJob: ProjectImportJob }>((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [failedFast]);
+      });
+      const pendingRetry = retryMobileProjectImportJob('dev-new', failedFast, invoke, OWNER_STAMP);
+      const retryFailed = makeJob({
+        id: 'mob-retry-2',
+        status: 'failed',
+        errorCode: 'not_found',
+        startedAt: 3000,
+        updatedAt: 3010,
+        finishedAt: 3010,
+      });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [retryFailed]);
+      });
+      await act(async () => {
+        resolveRetry({
+          importJob: makeJob({ id: 'mob-retry-2', status: 'cloning', startedAt: 3000, updatedAt: 3000 }),
+        });
+        await pendingRetry;
+      });
+      expect(observed).toHaveLength(1);
+      expect(observed[0]?.job).toMatchObject({ id: 'mob-retry-2', status: 'failed', errorCode: 'not_found' });
+
+      const cloning = makeJob({ id: 'mob-stale', status: 'cloning', startedAt: 4000, updatedAt: 4000 });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [cloning]);
+      });
+      let resolveRefresh!: (value: ProjectImportJob[]) => void;
+      invoke.mockResolvedValueOnce({ ok: false });
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<ProjectImportJob[]>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+      let pendingCancel!: Promise<boolean>;
+      act(() => {
+        pendingCancel = cancelMobileProjectImportJob('dev-new', 'mob-stale', invoke, OWNER_STAMP);
+      });
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+      const newerPush = makeJob({ id: 'mob-newer', status: 'cloning', startedAt: 5000, updatedAt: 5000 });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [newerPush]);
+      });
+      await act(async () => {
+        resolveRefresh([cloning]);
+        expect(await pendingCancel).toBe(false);
+      });
+      expect(observed.map((e) => e.job.id)).toEqual(['mob-newer']);
+
+      let rejectDismiss!: (error: Error) => void;
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            rejectDismiss = reject;
+          }),
+      );
+      let pendingDismiss!: Promise<boolean>;
+      act(() => {
+        pendingDismiss = dismissMobileProjectImportJob('dev-new', 'mob-newer', invoke, OWNER_STAMP);
+      });
+      const pushedReplacement = makeJob({ id: 'mob-after-throw', status: 'cloning', startedAt: 6000, updatedAt: 6000 });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [pushedReplacement]);
+      });
+      const callsBeforeReject = invoke.mock.calls.length;
+      await act(async () => {
+        rejectDismiss(new Error('rpc error'));
+        await expect(pendingDismiss).rejects.toThrow('rpc error');
+      });
+      expect(invoke).toHaveBeenCalledTimes(callsBeforeReject);
+      expect(observed.map((e) => e.job.id)).toEqual(['mob-after-throw']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

@@ -312,3 +312,26 @@ export function parseProjectImportJobs(raw: unknown): ProjectImportJob[] {
   }
   return parsed;
 }
+
+const IMPORT_JOB_STATUS_RANK: Record<ProjectImportJobStatus, number> = {
+  cloning: 0,
+  cancelling: 1,
+  failed: 2,
+  completed: 2,
+};
+
+export function mergeProjectImportJobState(
+  existing: ProjectImportJob | undefined,
+  incoming: ProjectImportJob,
+): ProjectImportJob {
+  if (!existing) return incoming;
+  const existingRank = IMPORT_JOB_STATUS_RANK[existing.status];
+  const incomingRank = IMPORT_JOB_STATUS_RANK[incoming.status];
+  if (existingRank > incomingRank) return existing;
+  if (incomingRank > existingRank) return incoming;
+  if (existing.updatedAt > incoming.updatedAt) return existing;
+  if (incoming.updatedAt > existing.updatedAt) return incoming;
+  if (existing.finishedAt !== undefined && incoming.finishedAt === undefined) return existing;
+  if (incoming.finishedAt !== undefined && existing.finishedAt === undefined) return incoming;
+  return existing;
+}

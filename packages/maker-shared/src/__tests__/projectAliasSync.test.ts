@@ -667,4 +667,36 @@ describe('project import job schema parsing', () => {
     expect(parseProjectImportJob({ ...valid, id: '' })).toBeNull();
     expect(parseProjectImportJobs([valid, null, { id: 'bad' }])).toEqual([valid]);
   });
+
+  it('preserves newer or terminal import job state when merging out-of-order replies', async () => {
+    const { mergeProjectImportJobState } = await import('../projectCreation');
+    const cloning = {
+      id: 'imp-1',
+      name: 'Cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/Cindy',
+      icon: null,
+      status: 'cloning' as const,
+      progress: { phase: 'connecting' as const },
+      startedAt: 1000,
+      updatedAt: 1000,
+    };
+    const progress = {
+      ...cloning,
+      progress: { phase: 'receiving' as const, percent: 50 },
+      updatedAt: 1500,
+    };
+    const cancelling = { ...cloning, status: 'cancelling' as const, updatedAt: 1200 };
+    const failed = { ...cloning, status: 'failed' as const, errorCode: 'network_error' as const, updatedAt: 1000, finishedAt: 1000 };
+    const completed = { ...cloning, status: 'completed' as const, createdProjectKey: 'local:/Users/dev/Projects/Cindy', updatedAt: 1000, finishedAt: 1000 };
+
+    expect(mergeProjectImportJobState(undefined, cloning)).toBe(cloning);
+    expect(mergeProjectImportJobState(failed, cloning)).toBe(failed);
+    expect(mergeProjectImportJobState(completed, cloning)).toBe(completed);
+    expect(mergeProjectImportJobState(cancelling, cloning)).toBe(cancelling);
+    expect(mergeProjectImportJobState(progress, cloning)).toBe(progress);
+    expect(mergeProjectImportJobState(cloning, progress)).toBe(progress);
+    expect(mergeProjectImportJobState(cloning, failed)).toBe(failed);
+    expect(mergeProjectImportJobState(cloning, completed)).toBe(completed);
+  });
 });
