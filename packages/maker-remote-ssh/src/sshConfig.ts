@@ -1102,6 +1102,7 @@ export async function addManagedHostWithInclude(
   mainConfigPath: string,
   managedConfigPath: string,
   assertCurrent?: () => void,
+  assertRollbackCurrent: (() => void) | undefined = assertCurrent,
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
@@ -1111,7 +1112,7 @@ export async function addManagedHostWithInclude(
     await ensureManagedConfigInclude(mainConfigPath, managedConfigPath, assertCurrent);
   } catch (includeError) {
     try {
-      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertCurrent);
+      await restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertRollbackCurrent);
     } catch (rollbackError) {
       throw new AggregateError(
         [includeError, rollbackError],
@@ -1121,7 +1122,7 @@ export async function addManagedHostWithInclude(
     throw includeError;
   }
   return {
-    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertCurrent),
+    rollback: () => restoreManagedConfigIfUnchanged(managedConfigPath, next, existing, assertRollbackCurrent),
   };
 }
 

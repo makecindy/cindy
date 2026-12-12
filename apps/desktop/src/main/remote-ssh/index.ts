@@ -816,7 +816,7 @@ export async function addRemoteSshHost(
     };
     let addReceipt: ManagedHostAddReceipt;
     try {
-      addReceipt = await addManagedHostWithInclude(cfg, sshConfigPath, managedSshConfigPath, check);
+      addReceipt = await addManagedHostWithInclude(cfg, sshConfigPath, managedSshConfigPath, check, scopeCurrent);
     } catch (err) {
       log.warn('failed to write SSH config while adding host', { error: String(err) });
       if ((err as { code?: string }).code === MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE) {
@@ -851,6 +851,7 @@ export async function addRemoteSshHost(
               }
             : {}),
         });
+        current?.();
         throwIpcError(
           'PRECONDITION_FAILED',
           'SSH configuration changed while adding the host; reload it and try again.',

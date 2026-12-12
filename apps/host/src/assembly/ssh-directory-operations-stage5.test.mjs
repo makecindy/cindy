@@ -266,6 +266,36 @@ test('committed Host update and remove finish disconnect and preference cleanup 
     /SSH_CONFIG_RELOAD_REQUIRED/,
   );
   assert.equal(f.state.reloads, 1);
+
+  const g = await fixture(t);
+  const rootConfig = path.join(g.ssh, 'config');
+  await writeFile(rootConfig, '');
+  const controller = new AbortController();
+  let docAlive = true;
+  const doc = { source: 'local', current: () => docAlive };
+  const api = g.capture(doc, controller.signal);
+  const rename = fs.rename.bind(fs);
+  let closedAfterManaged = false;
+  const mock = t.mock.method(fs, 'rename', async (src, dest) => {
+    await rename(src, dest);
+    if (!closedAfterManaged && dest === g.file) {
+      closedAfterManaged = true;
+      docAlive = false;
+      controller.abort();
+    }
+  });
+  try {
+    await assert.rejects(
+      api.add({ id: 'new-rolled-back', hostname: 'new.invalid', user: 'someuser' }),
+      /AbortError|PERMISSION_DENIED/,
+    );
+    assert.equal(closedAfterManaged, true);
+    assert.equal(await readFile(g.file, 'utf8'), g.configuration);
+    assert.equal(await readFile(rootConfig, 'utf8'), '');
+    assert.equal(g.state.reloads, 0);
+  } finally {
+    mock.mock.restore();
+  }
 });
 
 test('revocation during the last session enumeration or grace period stops the next signal', async () => {

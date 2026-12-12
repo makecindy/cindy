@@ -145,6 +145,7 @@ vi.mock('../../maker-host/index.js', () => ({
 }));
 
 import {
+  addRemoteSshHost,
   ensureRemoteHostReady,
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
@@ -1135,6 +1136,38 @@ describe('hosts for the person\'s own devices', () => {
     } finally {
       stopListener();
     }
+  });
+
+  it('passes scopeCurrent as the add rollback guard and rolls back ownership conflicts after window closure', async () => {
+    const added = host('close-add', { hostname: '192.0.2.67' });
+    let windowOpen = true;
+    const docCheck = () => {
+      if (!windowOpen) throw Object.assign(new Error('[PERMISSION_DENIED] window closed'), { code: 'PERMISSION_DENIED' });
+    };
+    const ownerCheck = vi.fn();
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([]))
+      .mockResolvedValueOnce(successfulRead([host(added.id, { managedByCindy: false })]));
+    mocks.addManagedHostWithInclude.mockImplementationOnce(async (_cfg, _main, _managed, _assertCurrent, assertRollback) => {
+      windowOpen = false;
+      return {
+        rollback: async () => {
+          assertRollback?.();
+          return mocks.rollbackAdd();
+        },
+      };
+    });
+    await expect(addRemoteSshHost(added, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.addManagedHostWithInclude).toHaveBeenCalledWith(
+      expect.objectContaining({ id: added.id }),
+      '/virtual/.ssh/config',
+      '/virtual/.ssh/cindy.conf',
+      expect.any(Function),
+      ownerCheck,
+    );
+    expect(ownerCheck).toHaveBeenCalled();
+    expect(mocks.rollbackAdd).toHaveBeenCalledTimes(1);
+    expect(mocks.patchPref).not.toHaveBeenCalled();
   });
 
   it('throws SSH_CONFIG_RELOAD_REQUIRED after disconnecting when refresh fails on a live window', async () => {

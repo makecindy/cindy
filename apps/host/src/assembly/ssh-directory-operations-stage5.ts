@@ -76,7 +76,7 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
         const commit = () => { before(); ports.noSessionReferences(id); };
         const committedConfig = change === 'add' || change === 'remove' || Boolean(editConnection);
         if (change === 'add' && config) {
-          await addManagedHostWithInclude(config, files.userConfig, files.managedConfig, commit);
+          await addManagedHostWithInclude(config, files.userConfig, files.managedConfig, commit, scope);
         } else if (change === 'remove' || editConnection) {
           if (!existing?.managedByCindy || !latest.managedConfigWriteToken || (editConnection && isDeviceHost(existing)))
             throwIpcError('SSH_CONFIG_OWNERSHIP_REQUIRED', 'This SSH configuration cannot be edited');
