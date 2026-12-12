@@ -29,7 +29,7 @@ describe("Gemini 3.8 Flash catalog correction", () => {
       };
       const converted = toCindyProviderModel(stale);
       expect(converted.efforts).toEqual(["low", "medium", "high"]);
-      expect(converted.defaultEffort).toBe("medium");
+      expect(converted.defaultEffort).toBe("high");
       expect(converted.execution.pi.thinkingLevelMap).toEqual({
         off: null,
         minimal: null,

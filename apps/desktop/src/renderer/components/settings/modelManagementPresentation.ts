@@ -1,4 +1,4 @@
-import type { CatalogModel } from '@cindy/model-providers';
+import { clampEffortToSupported, EFFORT_VALUES, type AgentKind, type CatalogModel } from '@cindy/model-providers';
 
 import { modelBrand, type ModelBrand } from '@/lib/modelDisplayNames';
 export { modelBrand, type ModelBrand } from '@/lib/modelDisplayNames';
@@ -87,4 +87,28 @@ export function groupModelsForManagement<T extends Pick<CatalogModel, 'id' | 'na
             : 0),
     )
     .map((group) => ({ ...group, models: sortModelsForManagement(group.models) }));
+}
+
+export function primaryModelAgent(providerId: string, agents: readonly AgentKind[]) {
+  const preferred = providerId === 'openai' ? 'codex' : providerId === 'anthropic' ? 'claude-code' : 'pi';
+  return agents.find(agent => agent === preferred) ?? agents[0] ?? null;
+}
+
+export function modelEffortSelection(providerId: string, entries: readonly {
+  agent: AgentKind;
+  model: CatalogModel;
+  saved: string | undefined;
+}[]) {
+  const adjustable = entries.filter(({ model }) => model.efforts.length).map(({ agent, model, saved }) => ({
+    agent,
+    model,
+    value: model.efforts.find(level => level === saved) ?? model.defaultEffort,
+  }));
+  const efforts = EFFORT_VALUES.filter(level => adjustable.some(({ model }) => model.efforts.includes(level)));
+  const common = efforts.find(intent => adjustable.every(({ model, value }) =>
+    clampEffortToSupported(intent, model.efforts) === value,
+  ));
+  const primary = primaryModelAgent(providerId, adjustable.map(entry => entry.agent));
+  const currentEffort = common ?? adjustable.find(entry => entry.agent === primary)?.value ?? null;
+  return { efforts, currentEffort, mixedEfforts: common ? [] : adjustable };
 }

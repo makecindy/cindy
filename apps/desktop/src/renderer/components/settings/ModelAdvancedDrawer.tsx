@@ -84,7 +84,7 @@ import type {
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
-import { modelBrand } from './modelManagementPresentation';
+import { modelBrand, modelEffortSelection, primaryModelAgent } from './modelManagementPresentation';
 import { ModelPriceOverrideDialog } from './ModelPriceOverrideDialog';
 import { subscriptionPlanModelDetails } from './subscriptionPlanModelDetails';
 import type { UnionModelRow } from './UnifiedModelList';
@@ -261,15 +261,7 @@ export function ModelAdvancedDrawer({
     ...row, avail: chatAgents,
     byAgent: Object.fromEntries(chatAgents.map(agent => [agent, row.byAgent[agent]])),
   } : null, [row, chatAgents]);
-  const primaryCandidates = chatAgents?.length ? chatAgents : row?.avail;
-  const primaryAgent =
-    primaryCandidates?.find((agent) =>
-      provider.id === 'openai'
-        ? agent === 'codex'
-        : provider.id === 'anthropic'
-          ? agent === 'claude-code'
-          : agent === 'pi',
-    ) ?? primaryCandidates?.[0] ?? null;
+  const primaryAgent = primaryModelAgent(provider.id, chatAgents.length ? chatAgents : row?.avail ?? []);
   const primaryModel = row && primaryAgent ? (row.byAgent[primaryAgent] ?? null) : null;
   const planDetails = primaryAgent && primaryModel
     ? subscriptionPlanModelDetails(provider, primaryAgent, primaryModel)
@@ -675,9 +667,6 @@ export function ModelAdvancedDrawer({
     Number.isFinite(displayedLimit) &&
     displayedLimit > editRouteWindow;
 
-  const efforts = EFFORT_ORDER.filter((effort) =>
-    chatAgents.some((a) => row.byAgent[a]?.efforts.includes(effort)),
-  );
   const rememberedEffort = (agent: AgentKind, modelId: string) => {
     const ids = groupRow?.aliasRows
       ? memberTargets.filter((target) => target.agent === agent).map((target) => target.modelId)
@@ -686,17 +675,10 @@ export function ModelAdvancedDrawer({
       .filter((value) => value !== undefined))];
     return values.length === 1 ? values[0] : undefined;
   };
-  const commonEfforts = efforts.filter((intent) => chatAgents.every((agent) => {
-    const model = row.byAgent[agent];
-    return !model?.efforts.length ||
-      clampEffortToSupported(intent, model.efforts) ===
-        (rememberedEffort(agent, model.id) ?? model.defaultEffort);
+  const { efforts, currentEffort, mixedEfforts } = modelEffortSelection(provider.id, chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    return { agent, model, saved: rememberedEffort(agent, model.id) };
   }));
-  const preferredEffort = conversational
-    ? rememberedEffort(primaryAgent, primaryModel.id) ?? primaryModel.defaultEffort
-    : null;
-  const effortMixed = efforts.length > 0 && commonEfforts.length === 0;
-  const currentEffort = preferredEffort ?? commonEfforts[0] ?? null;
   const shownEfforts = EFFORT_ORDER.filter((effort) =>
     chatAgents.some((agent) => {
       const model = row.byAgent[agent];
@@ -974,7 +956,7 @@ export function ModelAdvancedDrawer({
                           disabled: !efforts.includes(effort),
                         }))}
                       />
-                      {effortMixed && (
+                      {mixedEfforts.length > 0 && (
                         <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
                           {t('settings.providers.models.advanced.effortMixed')}
                         </p>

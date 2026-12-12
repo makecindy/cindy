@@ -27,6 +27,7 @@ interface ProviderDefaultPolicy {
   accessKind: 'subscription' | 'managed';
   agents: readonly AgentKind[];
   modelIds: readonly string[];
+  fallbackModelIds?: readonly string[];
   allowOtherModels?: boolean;
   followsSilentSwitch?: boolean;
   serverMarkedAuto?: boolean;
@@ -37,7 +38,8 @@ const DEFAULT_POLICIES: readonly ProviderDefaultPolicy[] = [
     providerId: 'openai',
     accessKind: 'subscription',
     agents: ['codex'],
-    modelIds: ['gpt-6.3-astra', 'chatgpt/gpt-6.3-astra', 'gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
+    modelIds: ['gpt-6.3-astra', 'chatgpt/gpt-6.3-astra', 'gpt-6.2-astra', 'chatgpt/gpt-6.2-astra', 'gpt-6-astra', 'chatgpt/gpt-6-astra'],
+    fallbackModelIds: ['gpt-6.2-sol', 'chatgpt/gpt-6.2-sol'],
   },
   {
     providerId: 'anthropic',
@@ -83,7 +85,7 @@ export function isKnownProductDefaultTupleIdentity(args: {
   );
 }
 
-type ModelSearchPass = 'serverMarkedAuto' | 'serverMarkedGroupAuto' | 'preferred' | 'other';
+type ModelSearchPass = 'serverMarkedAuto' | 'serverMarkedGroupAuto' | 'preferred' | 'fallback' | 'other';
 
 function bySortOrder(a: CatalogModel, b: CatalogModel): number {
   return (a.sortOrder ?? Number.MAX_SAFE_INTEGER) - (b.sortOrder ?? Number.MAX_SAFE_INTEGER);
@@ -115,7 +117,7 @@ function matchingModel(
               (pass !== 'serverMarkedGroupAuto' || model.id !== 'auto'),
           )
           .sort(bySortOrder)
-      : pass === 'preferred'
+      : pass === 'preferred' || pass === 'fallback'
         ? modelIds.map((id) => models.find((model) => model.id === id))
         : models.slice().sort(bySortOrder);
   return candidates.find(
@@ -175,6 +177,7 @@ export function resolveNewMakerDefaultTuples(args: {
     const passes: ModelSearchPass[] = [
       ...(policy.serverMarkedAuto ? ['serverMarkedAuto' as const] : []),
       'preferred',
+      ...(policy.fallbackModelIds ? ['fallback' as const] : []),
       ...(policy.allowOtherModels === false ? [] : ['other' as const]),
     ];
     const searchAgents = (provider: ProviderView): readonly AgentKind[] =>
@@ -187,7 +190,8 @@ export function resolveNewMakerDefaultTuples(args: {
           const vendor = vendorForAgent(agent);
           if (!availableAgents.has(vendor)) continue;
           const silentSwitchTarget = !policy.agents.includes(agent);
-          const model = matchingModel(provider, agent, policy.modelIds, pass, args.isModelEnabled, silentSwitchTarget);
+          const ids = pass === 'fallback' ? policy.fallbackModelIds! : policy.modelIds;
+          const model = matchingModel(provider, agent, ids, pass, args.isModelEnabled, silentSwitchTarget);
           if (!model) continue;
           if (silentSwitchTarget && chatEligibleSourcesForModel([provider], model.id, agent).length === 0) continue;
           tuples.push({ vendor, providerId: provider.id, model: model.id, effort: tupleEffort(model) });

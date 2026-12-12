@@ -25,7 +25,7 @@ describe("Muse Wonder catalog entry", () => {
         contextWindow: 1048576,
         supportsImageInput: true,
         efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
       expect(matched?.entry.maxOutputTokens).toBeUndefined();
     }

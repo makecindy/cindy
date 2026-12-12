@@ -359,7 +359,7 @@
             "contextWindow": 1000000,
             "maxOutput": 30000,
             "efforts": ["low", "medium", "high"],
-            "defaultEffort": "medium",
+            "defaultEffort": "high",
             "status": "active",
             "supportsImageInput": true,
             "cost": {
@@ -378,7 +378,7 @@
             "contextWindow": 500000,
             "maxOutput": 500000,
             "efforts": ["low", "medium", "high"],
-            "defaultEffort": "medium",
+            "defaultEffort": "high",
             "status": "active",
             "supportsImageInput": true,
             "cost": {
@@ -528,6 +528,19 @@
       "docsUrl": "https://api-docs.deepseek.com/guides/anthropic_api",
       "models": [
         {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek-V4-Pro",
+          "contextWindow": 1048576,
+          "supportsImageInput": false,
+          "engineOverrides": {
+            "pi": {
+              "reasoning": true,
+              "reasoningEfforts": ["high", "max"],
+              "reasoningDefaultEffort": "high"
+            }
+          }
+        },
+        {
           "id": "deepseek-flash",
           "name": "DeepSeek V4.1 Flash",
           "contextWindow": 1048576,
@@ -540,19 +553,6 @@
             },
             "codex": {
               "supportsImageInput": false
-            }
-          }
-        },
-        {
-          "id": "deepseek-v4-pro",
-          "name": "DeepSeek-V4-Pro",
-          "contextWindow": 1048576,
-          "supportsImageInput": false,
-          "engineOverrides": {
-            "pi": {
-              "reasoning": true,
-              "reasoningEfforts": ["high", "max"],
-              "reasoningDefaultEffort": "high"
             }
           }
         }
@@ -584,6 +584,12 @@
       "regionHint": "cn",
       "models": [
         {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "contextWindow": 1000000,
+          "supportsImageInput": false
+        },
+        {
           "id": "glm-5.3-flash",
           "name": "GLM-5.3-Flash",
           "contextWindow": 1000000,
@@ -593,12 +599,6 @@
               "supportsImageInput": false
             }
           }
-        },
-        {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextWindow": 1000000,
-          "supportsImageInput": false
         },
         {
           "id": "glm-5.2",
@@ -630,6 +630,12 @@
       "regionHint": "global",
       "models": [
         {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "contextWindow": 1000000,
+          "supportsImageInput": false
+        },
+        {
           "id": "glm-5.3-flash",
           "name": "GLM-5.3-Flash",
           "contextWindow": 1000000,
@@ -639,12 +645,6 @@
               "supportsImageInput": false
             }
           }
-        },
-        {
-          "id": "glm-5.3",
-          "name": "GLM-5.3",
-          "contextWindow": 1000000,
-          "supportsImageInput": false
         },
         {
           "id": "glm-5.2",
@@ -961,7 +961,7 @@
             "pi": {
               "reasoning": true,
               "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -1056,7 +1056,7 @@
             "pi": {
               "reasoning": true,
               "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2717,7 +2717,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2736,7 +2736,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2755,7 +2755,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         },
@@ -2774,7 +2774,7 @@
                 "medium",
                 "high"
               ],
-              "reasoningDefaultEffort": "medium"
+              "reasoningDefaultEffort": "high"
             }
           }
         }
@@ -2803,6 +2803,15 @@
       "docsUrl": "https://openhubs.zhidemai.com/docs",
       "models": [
         {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "engineOverrides": {
+            "pi": {
+              "piApi": "openai-completions"
+            }
+          }
+        },
+        {
           "id": "deepseek-v4-flash",
           "name": "DeepSeek V4 Flash",
           "engineOverrides": {
@@ -2812,15 +2821,6 @@
           },
           "contextWindow": 1048576,
           "maxOutput": 384000
-        },
-        {
-          "id": "kimi-k3.1-pro",
-          "name": "Kimi K3.1 Pro",
-          "engineOverrides": {
-            "pi": {
-              "piApi": "openai-completions"
-            }
-          }
         },
         {
           "id": "glm-5.3",

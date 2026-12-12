@@ -101,7 +101,7 @@ describe('supplier import enables engines that use an offered API', () => {
     for (const agent of agents) expect(provider.models[agent]![0]).toMatchObject({
       api: 'openai-completions', nativeApi: 'google-generative-ai', defaultEnabled: agent === 'pi',
       contextWindow: 1_048_576, maxOutput: 65_536, supportsImageInput: true,
-      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+      efforts: ['low', 'medium', 'high'], defaultEffort: 'high',
     });
   });
 

@@ -94,7 +94,7 @@ describe('bundled model settings integrity', () => {
       expect(gateway.models[agent]).toHaveLength(1);
       expect(gateway.models[agent]![0]).toMatchObject({
         contextWindow: 272_000, contextWindowMax: 1_050_000,
-        efforts: ['medium', 'high', 'xhigh'], defaultEffort: 'medium',
+        efforts: ['medium', 'high', 'xhigh'], defaultEffort: id.startsWith('openai-codex/') || id === 'codex/gpt-6-astra' ? 'medium' : 'high',
         displayEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
       });
     }

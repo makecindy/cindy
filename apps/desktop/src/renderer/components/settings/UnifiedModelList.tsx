@@ -57,6 +57,7 @@ import { ModelAdvancedDrawer } from './ModelAdvancedDrawer';
 import { useModelSettingsSource } from './modelSettingsSource';
 import {
   groupModelsForManagement,
+  modelEffortSelection,
   MANAGEMENT_KIND_ORDER,
   modelBrand,
   sortModelsForManagement,
@@ -146,17 +147,23 @@ function canonicalModelKey(provider: ProviderView, agent: AgentKind, id: string)
   return modelCompactionTarget(provider, agent, id).modelId;
 }
 
-function rowContextWindows(row: UnionModelRow, userProvider: boolean) {
+function rowSettings(row: UnionModelRow, provider: ProviderView, getEffort: typeof getProviderModelEffort) {
+  const userProvider = provider.source === 'user';
+  const entries = [];
   const windows = new Set<number | null>();
   for (const member of row.aliasRows ?? [row]) {
     for (const agent of member.avail) {
       const model = member.byAgent[agent];
       if (!model || !isAgentSelectableModel(model, { userProvider })) continue;
+      entries.push({ agent, model, saved: getEffort(agent, provider.id, model.id) });
       const limit = model.contextWindowOverride ?? model.contextWindow;
       windows.add(Number.isFinite(limit) && limit > 0 ? limit : null);
     }
   }
-  return [...windows].map(limit => limit?.toLocaleString('en-US') ?? '');
+  return {
+    windows: [...windows].map(limit => limit?.toLocaleString('en-US') ?? ''),
+    ...modelEffortSelection(provider.id, entries),
+  };
 }
 
 export function buildUnionRows(provider: ProviderView,
@@ -1110,7 +1117,7 @@ export function UnifiedModelList({
           </Badge>
         )}
         {!capability && (() => {
-          const windows = rowContextWindows(row, provider.source === 'user');
+          const { windows, currentEffort, mixedEfforts } = rowSettings(row, provider, source?.getEffort ?? getProviderModelEffort);
           const price = facts.priced ? pricePresentationOf(row.avail[0], rep) : null;
           const quote = price?.kind === 'priced' && price.current.source !== 'subscription-reference' ? price.current : null;
           return (
@@ -1129,8 +1136,10 @@ export function UnifiedModelList({
                   </span>
                 </>
               )}
-              <span data-model-fact="effort" className={cn(MODEL_FACT_CLASS, 'w-[104px]', facts.priced ? '[@container(min-width:820px)]:block' : '[@container(min-width:620px)]:block')}>
-                {rep.defaultEffort ? t(`effortLevels.${rep.defaultEffort}`, { defaultValue: rep.defaultEffort }) : ''}
+              <span data-model-fact="effort" title={mixedEfforts.length ? mixedEfforts.map(({ agent, value }) =>
+                `${AGENT_LABEL[agent]} · ${value ? t(`effortLevels.${value}`) : '—'}`).join('\n') : undefined}
+                className={cn(MODEL_FACT_CLASS, 'w-[104px]', mixedEfforts.length > 0 && 'underline decoration-dotted underline-offset-4', facts.priced ? '[@container(min-width:820px)]:block' : '[@container(min-width:620px)]:block')}>
+                {currentEffort ? t(`effortLevels.${currentEffort}`) : ''}
               </span>
             </>
           );
