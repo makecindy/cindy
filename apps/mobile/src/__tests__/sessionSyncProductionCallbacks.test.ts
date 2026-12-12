@@ -121,7 +121,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     mobileDebugLog: vi.fn(),
     remoteHistoryAvailable,
     deviceId: 'd1', deviceName: 'test', sessionId: 's1',
-    historyView: { snapshot: { ready: false }, view: { refresh: async (): Promise<void> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
+    historyView: { snapshot: { ready: false }, view: { refreshLatest: async (): Promise<unknown> => undefined, getSnapshot: (): { ready: boolean; error: unknown } => ({ ready: false, error: new Error('[CHANNEL_NOT_ALLOWED] legacy host') }) } },
     remoteSessionStore: store, maker, isHistoryViewUnavailable, shouldBlockSessionSync: () => false,
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
@@ -390,16 +390,74 @@ describe('production session recovery callbacks', () => {
     expect(f.state.syncError).not.toBeNull();
   });
 
-  it('accepts a history view without certifying sparse rows as a complete raw window', async () => {
+  it('does not accept a ready history snapshot until a new tail page is committed', async () => {
     const f = fixture();
     f.bindings.historyView.view.getSnapshot = () => ({ ready: true, error: null });
     await f.sync();
-    expect(f.maker.listMessages).not.toHaveBeenCalled();
+    expect(f.maker.listMessages).toHaveBeenCalledOnce();
     expect(f.store.setMessages).not.toHaveBeenCalled();
-    expect(f.store.setLatestMessageWindow).not.toHaveBeenCalled();
-    expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+    expect(f.store.setLatestMessageWindow).toHaveBeenCalledOnce();
+    expect(f.store.markSessionMessagesSynced).toHaveBeenCalledOnce();
     expect(f.state.synced).not.toBeNull();
   });
+
+  it.each(['raw', 'outline'] as const)('confirms %s after replacing a ready cache with an old latest request pending', async (source) => {
+    const { bindings, coordinator, maker, store } = fixture(true);
+    const tailPage = { version: 1 as const, items: [], hasMore: false, nextCursor: null };
+    const oldPage = deferred<typeof tailPage>();
+    const currentPage = deferred<typeof tailPage>();
+    const currentStarted = deferred<void>();
+    const reset = deferred<void>();
+    const read = vi.fn(() => { currentStarted.resolve(); return currentPage.promise; })
+      .mockImplementationOnce(() => oldPage.promise);
+    const view = new HistoryViewController({ page: read,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const cached = { ...view.getSnapshot(), ready: true, readReceipt: { run: 'previous-run', order: 4 } };
+    await view.restoreCachedView(async () => cached);
+    const oldRead = view.refresh();
+    bindings.historyView.view = view;
+    const unsubscribe = view.subscribe(() => { if (!view.getSnapshot().ready) reset.resolve(); });
+    const sync = coordinator.request({ reason: 'manual', replaceMessages: true });
+    await reset.promise;
+    unsubscribe();
+    expect(view.getSnapshot().readReceipt).toBeUndefined();
+    await view.restoreCachedView(async () => ({ ...cached, readReceipt: { run: 'other-cache-run', order: 9 } }));
+    if (source === 'raw') view.setNetworkAvailable(false);
+    oldPage.resolve(tailPage);
+    await oldRead;
+    expect(view.getSnapshot().readReceipt).toEqual({ run: 'other-cache-run', order: 9 });
+    if (source === 'outline') {
+      await currentStarted.promise;
+      expect(bindings.setMessageHistoryRead).not.toHaveBeenCalled();
+      currentPage.resolve(tailPage);
+    }
+    await sync;
+    expect(bindings.setMessageHistoryRead).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source, synced: true }));
+    expect(read).toHaveBeenCalledTimes(source === 'raw' ? 1 : 2);
+    expect(maker.listMessages).toHaveBeenCalledTimes(source === 'raw' ? 1 : 0);
+    expect(store.setMessages).toHaveBeenCalledTimes(source === 'raw' ? 1 : 0);
+  });
+
+  it('discards a latest page reset after continuous history resolves but before publish', async () => {
+    const tailPage = { version: 1 as const, items: [], hasMore: false, nextCursor: null };
+    const oldPage = deferred<typeof tailPage>();
+    const newPage = deferred<typeof tailPage>();
+    const view = new HistoryViewController({ page: vi.fn(() => newPage.promise).mockImplementationOnce(() => oldPage.promise),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }), expanded: async () => undefined });
+    const oldRead = view.refreshLatest();
+    const reset = oldPage.promise.then(() => view.reset());
+    oldPage.resolve(tailPage);
+    await reset;
+    expect(await oldRead).toBeUndefined();
+    expect(view.getSnapshot().readReceipt).toBeUndefined();
+    const currentRead = view.refreshLatest();
+    newPage.resolve(tailPage);
+    expect(await currentRead).toBe(view.getSnapshot().readReceipt);
+    expect(view.getSnapshot().ready).toBe(true);
+  });
+
 
   it('routes the visible history retry to pagination rather than full sync', () => {
     const values = new Map<string, ts.Expression>();
