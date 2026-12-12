@@ -275,13 +275,28 @@ function lookupGatewayCostDiscount(
   return undefined;
 }
 
+function turnModelCount(details: Record<string, unknown> | null): number {
+  if (!details) return 0;
+  return new Set(extractTurnTokenEntries(details).entries
+    .filter(entry => entry.model.trim().length > 0)
+    .map(entry => entry.model.trim())).size;
+}
+
+function hasUnattributableGatewayRemainder(
+  costRows: readonly UsageCostRow[],
+  details: Record<string, unknown> | null,
+): boolean {
+  return turnModelCount(details) > 1 &&
+    costRows.some(entry => isGatewayBilling(entry) && entry.money.kind === 'actual-cost' && entry.model.trim().length === 0);
+}
+
 function restoreGatewayRowDiscounts(
   costRows: readonly UsageCostRow[],
   details: Record<string, unknown> | null,
   gatewayPricing: ModelPricingCatalog | null | undefined,
   catalogDiscounts: ReadonlyMap<string, number>,
 ): UsageCostMoney[] {
-  const fallbackModel = typeof details?.model === 'string' ? details.model : '';
+  const fallbackModel = typeof details?.model === 'string' && turnModelCount(details) <= 1 ? details.model : '';
   return costRows.map(entry => {
     const isGatewayRow = isGatewayBilling(entry);
     if (!isGatewayRow || entry.money.kind !== 'actual-cost') return entry.money;
@@ -356,7 +371,7 @@ export function summarizePluginSessionMessages(
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
-      if (hasUncoveredModelUsage(costRows, details, registry)) hasUnpricedTurn = true;
+      if (hasUncoveredModelUsage(costRows, details, registry) || hasUnattributableGatewayRemainder(costRows, details)) hasUnpricedTurn = true;
     }
 
     for (const money of monies) {

@@ -339,6 +339,45 @@ describe('collaboration results across the plugin task pipe', () => {
     });
   });
 
+  it('leaves a mixed-model gateway turn unpriced when part of its charge has no model', () => {
+    const at = Date.parse('2026-12-10T00:00:00Z');
+    const gatewayPricing = gatewayPricingCatalog([
+      {
+        id: 'anthropic/claude-opus-5-5',
+        currency: 'CNY',
+        inputCostPerToken: 0.000028,
+        outputCostPerToken: 0.00014,
+        costDiscount: 0.2,
+      },
+    ], 'CNY');
+    const mixed = summarizePluginSessionMessages([{
+      sessionId: 'gw-mixed',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 30, currency: 'CNY', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: {
+          providerId: 'xd',
+          billingSource: 'cindy-ai',
+          model: 'anthropic/claude-opus-5-5',
+          inputTokens: 1_100_000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_100_000,
+          perModelTokens: [
+            { model: 'anthropic/claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'vendor/subagent', inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'anthropic/claude-opus-5-5', providerId: 'xd', billingSource: 'cindy-ai', money: { amount: 22.4, currency: 'CNY', approximate: false, kind: 'actual-cost' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7, gatewayPricing });
+    expect(resolvePluginSessionCostUsage(null, mixed, 7).costUSD).toBeNull();
+  });
+
   it('prices prefixed historical turns and leaves banded or uncovered subagent usage unpriced', () => {
     const at = Date.parse('2026-12-10T00:00:00Z');
     const prefixedCodex = summarizePluginSessionMessages([{
