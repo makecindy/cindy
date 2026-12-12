@@ -46,6 +46,8 @@ export interface ExternalVideoSink {
   pushJpegFrame(lease: string, jpegBase64: string, durationMs?: number, cursor?: unknown): boolean;
   pushH264Frame(lease: string, data: Buffer | Uint8Array, durationMs?: number, cursor?: unknown): void;
   updateCursor(lease: string, cursor: unknown): boolean;
+  canAcceptVideoUpdate?(): boolean;
+  onVideoDrain?(listener: () => void): () => void;
 }
 
 export interface PlatformDesktopAdapter {
@@ -211,6 +213,7 @@ export class RemoteDesktopService {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
         const offer = { lease: lease.lease };
         this.pendingOffer = offer;
+        let replacedNativeLease: string | null = null;
         const requireCurrentLease = () => {
           if (!this.controller.hasLease(offer.lease) || this.pendingOffer !== offer ||
             (ice && !this.isAuthorized(ice.peerDeviceId))) {
@@ -237,7 +240,10 @@ export class RemoteDesktopService {
             ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
             : { kind: 'external' as const };
           requireCurrentLease();
-          if (this.mediaOffer) this.retireMedia(this.mediaOffer, false);
+          if (this.mediaOffer) {
+            replacedNativeLease = this.mediaOffer.lease;
+            this.retireMedia(this.mediaOffer, false);
+          }
           this.mediaOffer = offer;
           const requireCurrentMedia = () => {
             requireCurrentLease();
@@ -252,6 +258,7 @@ export class RemoteDesktopService {
             cursorOverlay: cursorOverlay === true,
             videoSource,
           }, requireCurrentMedia);
+          replacedNativeLease = null;
           requireCurrentMedia();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
             const sink: ExternalVideoSink = {
@@ -260,12 +267,17 @@ export class RemoteDesktopService {
               pushH264Frame: (targetLease, data, durationMs, cursor) =>
                 this.media.pushH264Frame(targetLease, data, durationMs, cursor),
               updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+              canAcceptVideoUpdate: () => this.media.canAcceptVideoUpdate(),
+              onVideoDrain: (listener) => this.media.onVideoDrain(listener),
             };
             this.adapter.startVideoPump(lease, sink, settings, videoContext);
           }
           return answer;
         } catch (error) {
           this.retireMedia(offer);
+          if (replacedNativeLease && replacedNativeLease !== offer.lease && this.mediaOffer === null) {
+            void this.media.stop(replacedNativeLease).catch(() => {});
+          }
           throw error;
         } finally {
           if (this.pendingOffer === offer) this.pendingOffer = null;
