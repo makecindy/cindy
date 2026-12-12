@@ -10037,9 +10037,14 @@
         "pluginNameLabel": "插件",
         "pluginIdLabel": "插件 id",
         "hostsLabel": "企业身份请求域名",
+        "debugTitle": "确认使用 Cindy 调试身份",
+        "debugDescription": "安装后，这个开发副本向下列域名发送请求时，会附带用你当前个人身份签发的调试令牌。请确认这是你刚刚构建的插件；不确认也会照常安装，只是不使用调试身份。",
+        "debugHostsLabel": "接收调试令牌的域名",
         "typedIdLabel": "输入插件 id <strong>{{id}}</strong> 以确认",
         "confirm": "安装并允许自测",
-        "cancel": "取消"
+        "cancel": "取消",
+        "debugConfirm": "安装并使用调试身份",
+        "debugCancel": "仅安装"
       },
       "installConsent": {
         "purposeTitle": "安装后能做什么",
@@ -10349,6 +10354,9 @@
         "networkSecretGhCliDetail": "主机按需读取本机 gh 登录令牌，并且只注入 GitHub API 请求；插件代码无法读取或保存令牌。若 gh 不可用，可在插件设置中配置备用 Personal Access Token。",
         "networkSecretOrganizationIdentity": "将使用你的 Cindy 企业身份作为凭证「{{name}}」",
         "networkSecretOrganizationIdentityDetail": "Cindy 会按需签发短时身份断言，仅由主机发送给明确列出的服务域名；插件代码无法读取或保存令牌。",
+        "networkSecretPublicIdentity": "使用 Cindy 身份：向插件后端提供此插件专属的固定 ID（不含邮箱、手机号等联系方式）",
+        "identityUseTitle": "使用 Cindy 身份",
+        "identityUsePersonal": "个人身份下自动提供：插件专属 ID，不含邮箱、手机号等联系方式",
         "networkSecretOauth": "通过 OAuth 或已连接的账号使用 {{name}}（{{host}}）",
         "networkSecretOauthDetail": "登录和令牌由 Cindy 管理，可新授权或选择已连接的同服务账号。请核对下方权限；使用已连接账号时以其已有权限为准。",
         "networkConnections": "可连接你添加的 {{label}}",
@@ -14994,7 +15002,10 @@
       "portrait": "头像 {{number}}",
       "upload": "上传图片",
       "generateAvatar": "生成头像",
-      "useAvatar": "使用这张"
+      "useAvatar": "使用这张",
+      "liveAvatars": "动态形象",
+      "liveBlackCat": "极简黑猫",
+      "liveBlackCatHint": "随对话状态实时互动"
     },
     "import": {
       "title": "导入伙伴",
