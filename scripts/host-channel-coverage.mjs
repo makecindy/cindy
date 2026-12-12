@@ -506,8 +506,11 @@ const IPC_PROXY_INPUTS = new Map([
   ['ipcChannelUsage.ts:tapIpcChannelUsage', 'observe'],
 ]);
 
-export function scanIpcRegistrations(program, service, sourceFiles) {
-  const sources = sourceFiles.map(file => file.replaceAll('\\', '/'));
+export function scanIpcRegistrations(program, service, sourcePaths) {
+  const sources = sourcePaths.map(file => {
+    const normalized = file.replaceAll('\\', '/');
+    return program.getSourceFile(normalized)?.fileName ?? normalized;
+  });
   const checker = program.getTypeChecker();
   const unresolved = [];
   const registrations = [];
