@@ -266,7 +266,8 @@ const bundle = await build({
       export { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from './packages/maker-shared/src/htmlPreviewCsp.ts';
       export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
-      export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './config/endpoint.json';
+      export { uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from './apps/mobile/src/chat/publicAvatarUpload.ts';
+      export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl, ossApiBaseUrl } from './config/endpoint.json';
     `,
   },
   banner: { js: "import systemDateTime from '@ohos.systemDateTime'; import harmonyUrl from '@ohos.url'; " +

@@ -562,7 +562,8 @@ class ManagementView {
         if (res) {
           resourceActions = this.actions(res);
           resourceDetail = (res.blocks || []).map((b) => b.fallbackMarkdown).filter(Boolean).join('\n');
-          hasReadme = res.capabilities?.readme === true || (res.actions || []).some((a) => a.id === 'readme:get');
+          const capBlock = (res.blocks || []).find((b) => b && (b.id === 'capabilities' || b.primitive === 'plugin-capabilities'));
+          hasReadme = capBlock?.data?.readme === true || res.capabilities?.readme === true || (res.actions || []).some((a) => a.id === 'readme:get');
         }
       } catch { }
       return {

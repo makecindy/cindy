@@ -91,7 +91,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
     '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
     './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
-    './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
+    './nativeMedia': 'export let cleanStaging,cleanExpiredShares,pickFile,uploadFile,uploadPublicAvatarFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
@@ -158,7 +158,7 @@ test('retry an ambiguous PUT against one private object and release staging file
     '@ohos.file.picker':'export default {};','@ohos.file.photoAccessHelper':'export default globalThis.mediaTest.photos;',
     '@ohos.data.uniformTypeDescriptor':"export default {getUniformDataTypeByFilenameExtension:()=>1,getTypeDescriptor:()=>({mimeTypes:['text/plain']})};",
     '@hms.collaboration.rcp':'export default globalThis.mediaTest.rcp;',
-    './protocol.generated':"export const deviceLinkApiBaseUrl='https://test.invalid';",
+    './protocol.generated':"export const deviceLinkApiBaseUrl='https://test.invalid'; export const ossApiBaseUrl='https://oss.test.invalid'; export const GROUP_AVATAR_MAX_BYTES=5*1024*1024; export const uploadPublicAvatar=async()=>'https://cdn.test.invalid/a.png';",
     './media':'export const uploadedFile=(meta,key)=>({...meta,id:key});',
     './platform':'export const request=globalThis.mediaTest.presign;'
   };
@@ -301,7 +301,7 @@ test('share message screenshot stays readable within retention window and is cle
     '@ohos.data.uniformTypeDescriptor': 'export default {};',
     '@hms.collaboration.rcp': 'export default {};',
     '@hms.collaboration.systemShare': 'export default globalThis.shareTest.systemShare;',
-    './protocol.generated': 'export const deviceLinkApiBaseUrl = "https://test.invalid";',
+    './protocol.generated': 'export const deviceLinkApiBaseUrl = "https://test.invalid"; export const ossApiBaseUrl = "https://oss.test.invalid"; export const GROUP_AVATAR_MAX_BYTES = 5 * 1024 * 1024; export const uploadPublicAvatar = async () => "https://cdn.test.invalid/a.png";',
     './platform': 'export const request = async () => ({});',
     './media': 'export const uploadedFile = (m, k) => ({ ...m, id: k });',
   };
@@ -459,9 +459,9 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
     '@ohos.multimedia.cameraPicker': 'export default {};',
     '@ohos.multimedia.camera': 'export default {};',
     '@ohos.file.photoAccessHelper': 'export default {};',
-    '@ohos.data.uniformTypeDescriptor': 'export default { getUniformDataTypeByFilenameExtension: () => "general.plain-text", getTypeDescriptor: () => ({ mimeTypes: ["text/plain"] }) };',
+    '@ohos.data.uniformTypeDescriptor': 'export default { getUniformDataTypeByFilenameExtension: ext => ext === ".png" ? "general.png" : "general.plain-text", getTypeDescriptor: t => ({ mimeTypes: [t === "general.png" ? "image/png" : "text/plain"] }) };',
     '@hms.collaboration.rcp': 'export default globalThis.uploadTest.rcp;',
-    './protocol.generated': 'export const deviceLinkApiBaseUrl = "https://dl.test.invalid";',
+    './protocol.generated': `export const deviceLinkApiBaseUrl = "https://dl.test.invalid"; export const ossApiBaseUrl = "https://oss.test.invalid"; export { uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from ${JSON.stringify(fileURLToPath(new URL('../../mobile/src/chat/publicAvatarUpload.ts', import.meta.url)))};`,
     './platform': 'export const request = (url, body) => globalThis.uploadTest.request(url, body);',
     './media': 'export const uploadedFile = (meta, key) => ({ ...meta, id: key, path: key });',
   };
@@ -472,7 +472,7 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
       name: 'upload-test',
       setup(b) {
         b.onResolve({ filter: /.*/ }, a => a.path in routes ? { namespace: 'upload-stub', path: a.path } : null);
-        b.onLoad({ filter: /.*/, namespace: 'upload-stub' }, a => ({ contents: routes[a.path] }));
+        b.onLoad({ filter: /.*/, namespace: 'upload-stub' }, a => ({ contents: routes[a.path], resolveDir: fileURLToPath(new URL('..', import.meta.url)) }));
       },
     }],
   });
@@ -485,7 +485,8 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
       stat: async () => ({ isFile: () => true, size: 12 }),
       copyFile: async (_fd, dest) => { staged.add(dest); },
       close: async () => {},
-      accessSync: p => staged.has(p),
+      mkdirSync: () => {},
+      accessSync: p => p === '/cache/attachment-staging' || staged.has(p),
       unlink: async p => { staged.delete(p); },
     },
     rcp: {
@@ -494,6 +495,14 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
       createSession: () => ({ fetch: async () => { putCount++; return { statusCode: 200 }; }, cancel: () => {}, close: () => {} }),
     },
     request: async (url, body) => {
+      if (url === 'https://oss.test.invalid/api/oss/presign-put') {
+        presignBodies.push({ url, ...body });
+        return {
+          putUrl: 'https://oss.test.invalid/put/avatar.png',
+          publicUrl: 'https://cdn.test.invalid/avatars/avatar.png',
+          headers: { 'x-oss-meta': 'avatar' },
+        };
+      }
       assert.equal(url, 'https://dl.test.invalid/api/device-link/media/presign-put');
       presignBodies.push(body);
       const key = body.sharedTaskId ? `shared-tasks/${body.sharedTaskId}/file.txt` : 'accounts/me/file.txt';
@@ -501,17 +510,21 @@ test('uploadFile forwards sharedTaskId to presign-put and isolates presign ticke
     },
   };
   try {
-    const { uploadFile } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+    const { uploadFile, uploadPublicAvatarFile } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
     const ctx = { cacheDir: '/cache' };
     const transfer = { cancelled: false, tickets: new Map() };
     const normal = await uploadFile(ctx, 'file://docs/spec.txt', async () => 'tok', transfer, []);
     const shared = await uploadFile(ctx, 'file://docs/spec.txt', async () => 'tok', transfer, [], undefined, undefined, 'st-42');
-    assert.equal(presignBodies.length, 2);
+    const avatarUrl = await uploadPublicAvatarFile(ctx, 'file://media/avatar.png', async () => 'tok', () => true);
+    assert.equal(presignBodies.length, 3);
     assert.equal(presignBodies[0].sharedTaskId, undefined);
     assert.equal(presignBodies[1].sharedTaskId, 'st-42');
+    assert.equal(presignBodies[2].scene, 'avatar');
+    assert.equal(presignBodies[2].contentType, 'image/png');
     assert.equal(normal.path, 'accounts/me/file.txt');
     assert.equal(shared.path, 'shared-tasks/st-42/file.txt');
-    assert.equal(putCount, 2);
+    assert.equal(avatarUrl, 'https://cdn.test.invalid/avatars/avatar.png');
+    assert.equal(putCount, 3);
   } finally {
     delete globalThis.uploadTest;
   }

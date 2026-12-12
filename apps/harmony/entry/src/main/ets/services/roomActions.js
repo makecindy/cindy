@@ -251,22 +251,20 @@ export class RoomActions {
   }
   async pickGroupAvatar(room) {
     this.current(room);
-    if (!this.groupChoices(room).includes('avatar') || !this.app.native?.pickFile || !this.app.native?.uploadFile) {
+    if (!this.groupChoices(room).includes('avatar') || !this.app.native?.pickFile || !this.app.native?.uploadPublicAvatar) {
       throw feedbackError('action_unavailable');
     }
     const uris = await this.app.native.pickFile(this.app.context, true, 1, false);
     if (!Array.isArray(uris) || !uris.length) return false;
-    const uploaded = await this.app.native.uploadFile(
+    const publicUrl = await this.app.native.uploadPublicAvatar(
       this.app.context,
       uris[0],
       () => this.app.token(),
-      { cancelled: false, tickets: new Map() },
-      [],
+      () => this.app.rooms?.active === room || this.app.state?.cloudCompanion?.key === room.key,
     );
     this.current(room);
-    const ref = uploaded?.ossRef || uploaded?.url || uploaded?.uri || '';
-    if (!ref) throw feedbackError('action_unavailable');
-    await this.manage(room, 'avatar', '', ref);
+    if (typeof publicUrl !== 'string' || !/^https:\/\//i.test(publicUrl)) throw feedbackError('action_unavailable');
+    await this.manage(room, 'avatar', '', publicUrl);
     return true;
   }
   async manage(room, action, memberId, value) {

@@ -5,7 +5,7 @@ import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
 import { taskTarget } from './media';
 import { receiveWant } from './sso';
-import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
+import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
 import { callAudio, callPermission } from './callAudio';
 import { dictation } from './dictation';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
@@ -59,7 +59,7 @@ function readAppVersion() {
 
 export function installInputs(workspace) {
   workspace.native = {
-    cleanStaging, cleanExpiredShares, pickFile, uploadFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
+    cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatar: uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
     invalidateExternal() { sequence++; queued = null; },
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {

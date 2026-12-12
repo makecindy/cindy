@@ -8,7 +8,7 @@ import photo from '@ohos.file.photoAccessHelper';
 import util from '@ohos.util';
 import rcp from '@hms.collaboration.rcp';
 import utd from '@ohos.data.uniformTypeDescriptor';
-import { deviceLinkApiBaseUrl } from './protocol.generated';
+import { deviceLinkApiBaseUrl, ossApiBaseUrl, uploadPublicAvatar, GROUP_AVATAR_MAX_BYTES } from './protocol.generated';
 import { request } from './platform';
 import { uploadedFile } from './media';
 
@@ -238,6 +238,52 @@ export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, d
     return uploadedFile({ name, ext, size, sha256, mimeType }, target.key);
   } finally {
     transfer.abort = null;
+    if (session) session.close();
+    if (input) await fs.close(input);
+    if (fs.accessSync(path)) await fs.unlink(path);
+  }
+}
+
+export async function uploadPublicAvatarFile(ctx, uri, token, current = () => true) {
+  const dir = directory(ctx);
+  if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+  const path = dir + '/' + util.generateRandomUUID(true);
+  let input, session;
+  try {
+    input = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    const stat = await fs.stat(input.fd);
+    if (!stat.isFile() || stat.size < 1 || stat.size > GROUP_AVATAR_MAX_BYTES) throw new Error('AVATAR_TOO_LARGE');
+    await fs.copyFile(input.fd, path);
+    const size = (await fs.stat(path)).size;
+    if (size !== stat.size) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+    const name = new fileUri.FileUri(uri).name || '';
+    const ext = (/\.[a-z0-9]{1,12}$/i.exec(name)?.[0] || '').toLowerCase();
+    let rawMime = '';
+    if (ext) {
+      try {
+        const type = utd.getUniformDataTypeByFilenameExtension(ext);
+        rawMime = utd.getTypeDescriptor(type)?.mimeTypes?.find(m => m === 'image/png' || m === 'image/jpeg') || '';
+      } catch { }
+    }
+    const mimeType = rawMime === 'image/png' || ext === '.png'
+      ? 'image/png'
+      : (rawMime === 'image/jpeg' || ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : '');
+    if (!mimeType) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+    const base = String(ossApiBaseUrl || '').replace(/\/$/, '');
+    if (!/^https:\/\//i.test(base)) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+    return await uploadPublicAvatar({
+      current,
+      presign: async body => request(base + '/api/oss/presign-put', body, await token()),
+      put: async (putUrl, stagedPath, headers) => {
+        session = rcp.createSession();
+        const merged = { 'Content-Type': mimeType, ...headers };
+        const req = new rcp.Request(putUrl, 'PUT', merged, new rcp.UploadFromFile(stagedPath));
+        req.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: 15000, transferMs: 120000 } } };
+        const reply = await session.fetch(req);
+        if (reply.statusCode < 200 || reply.statusCode >= 300) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
+      },
+    }, { uri: path, size, mimeType });
+  } finally {
     if (session) session.close();
     if (input) await fs.close(input);
     if (fs.accessSync(path)) await fs.unlink(path);

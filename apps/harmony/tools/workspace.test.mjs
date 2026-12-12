@@ -3921,6 +3921,7 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   const peerCalls = [];
   app.session = { id: 'acct-guest', name: 'Guest' };
   app.token = async () => 'tok-guest';
+  let failNextEnqueue = false;
   app.client = {
     hasServerCapability: () => true,
     isLinkReady: () => true,
@@ -3930,8 +3931,22 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
       if (channel === 'maker:get-pending-interactions') {
         return {
           ok: true,
-          result: [{ request: { requestId: 'req-1', kind: 'permission', toolName: 'Bash', input: { command: 'ls' } } }],
+          result: [
+            { request: { requestId: 'req-1', kind: 'permission', toolName: 'Bash', input: { command: 'ls' } } },
+            {
+              request: {
+                requestId: 'req-risk',
+                kind: 'permission',
+                toolName: 'Bash',
+                input: { command: 'git push --force origin main' },
+              },
+            },
+          ],
         };
+      }
+      if (channel === 'maker:input:enqueue' && failNextEnqueue) {
+        failNextEnqueue = false;
+        throw new Error('timeout');
       }
       if (channel === 'maker:resolve-interaction' || channel === 'maker:input:enqueue' || channel === 'maker:input:stop') {
         return { ok: true, result: { ok: true } };
@@ -3951,8 +3966,13 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.equal(detail.members[0].name, 'Alice');
 
   const approvals = await app.guestTasks.pendingApprovals();
-  assert.equal(approvals.length, 1);
+  assert.equal(approvals.length, 2);
   assert.equal(approvals[0].id, 'req-1');
+  assert.equal(approvals[1].id, 'req-risk');
+  assert.ok(approvals[1].risk);
+  assert.ok(approvals[1].approvalKey);
+  await assert.rejects(app.guestTasks.resolveApproval('req-risk', true));
+  await app.guestTasks.resolveApproval('req-risk', true, approvals[1].approvalKey);
   await app.guestTasks.resolveApproval('req-1', true);
   assert.ok(
     peerCalls.some(
@@ -3986,8 +4006,14 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.equal(pickedAtts.length, 2);
   assert.ok(guestTransfer?.tickets instanceof Map);
   assert.deepEqual(uploadSharedTaskIds, ['st-1', 'st-1']);
+  failNextEnqueue = true;
+  await assert.rejects(app.guestTasks.send('Look at this', undefined, pickedAtts), /timeout/);
+  await assert.rejects(app.guestTasks.send('Look at this', undefined, [docAtt]));
   await app.guestTasks.send('Look at this', undefined, pickedAtts);
-  const enq = peerCalls.find(([, ch]) => ch === 'maker:input:enqueue');
+  const enqCalls = peerCalls.filter(([, ch]) => ch === 'maker:input:enqueue');
+  assert.equal(enqCalls.length, 2);
+  assert.equal(enqCalls[0][2][1].clientId, enqCalls[1][2][1].clientId);
+  const enq = enqCalls[1];
   assert.equal(enq[2][1].attachments, undefined);
   assert.equal(enq[2][1].files.length, 2);
   assert.equal(enq[2][1].files[0].id, 'att-1');
@@ -4373,16 +4399,16 @@ test('group profile management updates topic, description, assistant, avatar and
   await app.manageGroup('topic', '', 'Launch Q4');
   await app.manageGroup('description', '', 'Release checklist');
   await app.manageGroup('assistant', '', 'false');
-  let avatarTransfer;
+  let avatarUri;
   app.native = {
     pickFile: async () => ['file://avatar.png'],
-    uploadFile: async (_ctx, _uri, _tok, transfer) => {
-      avatarTransfer = transfer;
-      return { ossRef: 'https://img.example.invalid/a.png' };
+    uploadPublicAvatar: async (_ctx, uri) => {
+      avatarUri = uri;
+      return 'https://img.example.invalid/a.png';
     },
   };
   assert.equal(await comps.actions.pickGroupAvatar(room), true);
-  assert.ok(avatarTransfer?.tickets instanceof Map);
+  assert.equal(avatarUri, 'file://avatar.png');
   await app.revokeGroupInvitation();
 
   assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.topic === 'Launch Q4' && b.expectedRevision === 4));
@@ -4416,8 +4442,10 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
           ok: true,
           result: {
             ref: { collectionId: 'plugins', kind: 'plugin', id: args[0]?.ref?.id },
-            capabilities: { readme: true },
-            blocks: [{ fallbackMarkdown: 'GitHub integration' }],
+            blocks: [
+              { id: 'about', primitive: 'markdown', fallbackMarkdown: 'GitHub integration' },
+              { id: 'capabilities', primitive: 'plugin-capabilities', data: { readme: true } },
+            ],
             actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
           },
         };

@@ -26,6 +26,7 @@ export struct SharedGuestPage {
   @State private rows: GuestRow[] = [];
   @State private attachments: Attachment[] = [];
   @State private approvals: GuestApproval[] = [];
+  @State private armedApprovalKey: string = '';
   @State private detailInfo?: GuestDetail = undefined;
   @State private sheet: string = '';
   @State private inviteCode: string = '';
@@ -50,7 +51,7 @@ export struct SharedGuestPage {
   }
 
   private resetTask(): void {
-    this.generation++; clearTimeout(this.focusTimer); this.focused = '';
+    this.generation++; clearTimeout(this.focusTimer); this.focused = ''; this.armedApprovalKey = '';
     this.workspace?.guestTasks.close();
     this.taskId = '';
     this.title = '';
@@ -264,9 +265,10 @@ export struct SharedGuestPage {
     });
   }
 
-  private resolveApproval(item: GuestApproval, approved: boolean): void {
+  private resolveApproval(item: GuestApproval, approved: boolean, confirmedKey?: string): void {
+    this.armedApprovalKey = '';
     this.run(async generation => {
-      await this.workspace!.guestTasks.resolveApproval(item.id, approved);
+      await this.workspace!.guestTasks.resolveApproval(item.id, approved, confirmedKey);
       if (generation === this.generation) await this.readLatest(generation);
     });
   }
@@ -370,17 +372,35 @@ export struct SharedGuestPage {
             Column({ space: 8 }) {
               ForEach(this.approvals, (item: GuestApproval) => {
                 Column({ space: 6 }) {
-                  Text(item.title).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+                  Text(this.armedApprovalKey && item.approvalKey === this.armedApprovalKey ? $r('app.string.review_risk') : item.title)
+                    .fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+                  if (this.armedApprovalKey && item.approvalKey === this.armedApprovalKey) {
+                    Text($r('app.string.risk_notice')).fontSize(13 * this.uiScale).fontWeight(FontWeight.Bold).fontColor($r('app.color.warning')).width('100%')
+                  }
+                  if (item.risk) {
+                    Text(item.risk).fontSize(13 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.warning')).width('100%')
+                  }
                   if (item.detail) {
                     Text(item.detail).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
                   }
                   Row({ space: 8 }) {
                     PillAction({ label: $r('app.string.reject'), available: !this.busy, onTap: () => this.resolveApproval(item, false) })
-                    PillAction({ label: $r('app.string.approve'), prominent: true, available: !this.busy, onTap: () => this.resolveApproval(item, true) })
+                    PillAction({
+                      label: item.approvalKey && this.armedApprovalKey === item.approvalKey ? $r('app.string.confirm_risk') : $r('app.string.approve'),
+                      prominent: true,
+                      available: !this.busy,
+                      onTap: () => {
+                        if (item.approvalKey && this.armedApprovalKey !== item.approvalKey) {
+                          this.armedApprovalKey = item.approvalKey;
+                          return;
+                        }
+                        this.resolveApproval(item, true, item.approvalKey ? this.armedApprovalKey : undefined);
+                      },
+                    })
                   }.width('100%')
                 }.width('100%').padding(12).backgroundColor($r('app.color.panel')).borderRadius(12)
                   .border({ width: '1px', color: $r('app.color.line') })
-              }, (item: GuestApproval) => item.id)
+              }, (item: GuestApproval) => item.id + '|' + (item.approvalKey || ''))
             }.width('100%').padding({ left: 16, right: 16, top: 8 })
           }
           List({ scroller: this.scroll }) {

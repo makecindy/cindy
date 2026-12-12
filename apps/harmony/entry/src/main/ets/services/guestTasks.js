@@ -350,20 +350,27 @@ export class GuestTasks {
           id: card.id,
           title: card.title || 'Approval',
           detail: [card.detail, card.code].filter(Boolean).join('\n'),
+          ...(card.risk ? { risk: card.risk } : {}),
+          ...(card.approvalKey ? { approvalKey: card.approvalKey } : {}),
         }));
     } catch {
       return [];
     }
   }
-  async resolveApproval(requestId, approved) {
+  async resolveApproval(requestId, approved, confirmedKey) {
     const a = this.active;
     if (!a || !requestId) throw feedbackError('guest_closed');
-    const req = (a.requests || []).find((entry) => entry?.request?.requestId === requestId)?.request;
+    const entry = (a.requests || []).find((item) => item?.request?.requestId === requestId);
+    const req = entry?.request;
+    if (approved && entry) {
+      const card = presentCards([entry], new Map(), new Map())[0];
+      if (card?.approvalKey && confirmedKey !== card.approvalKey) throw feedbackError('action_unavailable');
+    }
     const choice = approved ? 'allow' : 'deny';
     const decision = req ? decisionFor(req, undefined, choice) : { kind: 'permission', behavior: choice };
     await this.invoke(a, 'maker:resolve-interaction', [requestId, decision]);
     if (Array.isArray(a.requests)) {
-      a.requests = a.requests.filter((entry) => entry?.request?.requestId !== requestId);
+      a.requests = a.requests.filter((item) => item?.request?.requestId !== requestId);
     }
   }
   async pickAttachments(kind, existing = []) {
@@ -400,33 +407,43 @@ export class GuestTasks {
     const a = this.active;
     text = (text || '').trim();
     const selected = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+    const attachmentKey = selected.map((f) => String(f.id || f.path || f.name || '')).join('\0');
     if (!a?.agentKind || (!text && !selected.length) || a.sending || (a.pending &&
-        (a.pending.text !== text || a.pending.followUpId !== followUp?.id))) throw feedbackError('action_unavailable');
-    a.pending ??= { text, clientId: followUp?.id || util.generateRandomUUID(true), followUpId: followUp?.id, createdAt: new Date().toISOString() };
-    const { clientId, createdAt } = a.pending;
-    const { images, files } = messageMedia(selected);
-    a.sending = true;
-    try {
-      const payload = {
-        ...(selected.length ? { files: selected } : {}),
-        clientId,
-        text: followUp?.modelText || text,
-        uiLanguage: this.app.locale || 'zh-CN',
-        createOpts: { agentKind: a.agentKind },
-        persistedContent: JSON.stringify(selected.length ? { text, images, files } : { text }),
-        chatMessage: {
+        (a.pending.text !== text || a.pending.followUpId !== followUp?.id || a.pending.attachmentKey !== attachmentKey))) {
+      throw feedbackError('action_unavailable');
+    }
+    if (!a.pending) {
+      const clientId = followUp?.id || util.generateRandomUUID(true);
+      const createdAt = new Date().toISOString();
+      const { images, files } = messageMedia(selected);
+      a.pending = {
+        text,
+        followUpId: followUp?.id,
+        attachmentKey,
+        payload: {
+          ...(selected.length ? { files: selected } : {}),
           clientId,
-          role: 'user',
-          content: text,
-          ...(images.length ? { images } : {}),
-          ...(files.length ? { files } : {}),
-          isStreaming: false,
-          createdAt,
+          text: followUp?.modelText || text,
+          uiLanguage: this.app.locale || 'zh-CN',
+          createOpts: { agentKind: a.agentKind },
+          persistedContent: JSON.stringify(selected.length ? { text, images, files } : { text }),
+          chatMessage: {
+            clientId,
+            role: 'user',
+            content: text,
+            ...(images.length ? { images } : {}),
+            ...(files.length ? { files } : {}),
+            isStreaming: false,
+            createdAt,
+          },
         },
       };
+    }
+    a.sending = true;
+    try {
       await this.invoke(a, 'maker:input:enqueue', [
         a.task,
-        payload,
+        a.pending.payload,
         { sendAtMs: Date.now() },
       ]);
       a.pending = undefined;
