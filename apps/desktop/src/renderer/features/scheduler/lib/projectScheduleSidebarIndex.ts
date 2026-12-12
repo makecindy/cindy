@@ -2,7 +2,7 @@ import type { AutomationScheduleSessionInfo } from '../../cc-agent/lib/automatio
 import type { ScheduleSidebarIndexRun } from './scheduleSidebarIndexRuns';
 import { isUnreadFailedScheduleRun, isUnreadScheduleRun } from './runUnread';
 import { compareFailedScheduleRuns } from './failedScheduleDismissal';
-import { activeScheduleFailures, readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
+import { activeScheduleFailures, readPrecheckContext, readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 
 export function projectScheduleSidebarIndex(
   runs: readonly ScheduleSidebarIndexRun[],
@@ -26,7 +26,11 @@ export function projectScheduleSidebarIndex(
         finishedAt: run.finishedAt,
         nextFireAt: run.scheduleStatus === 'active' ? run.nextFireAt : undefined,
         failureKind: run.failureKind,
-        preRunBlocked: run.status === 'failed' && run.preRunBlocked === true ? true as const : undefined,
+        ...(run.status === 'failed' && run.preRunBlocked === true ? {
+          preRunBlocked: true as const,
+          scheduleName: run.scheduleName,
+          precheckContext: readPrecheckContext(run.precheckContext),
+        } : {}),
         errorMsg: run.status === 'failed' ? run.errorMsg : undefined,
         prCheckDiagnosis: run.status === 'failed' ? readPrCheckDiagnosis(run.prCheckDiagnosis) : undefined,
         missingPlugin: run.status === 'failed' ? run.missingPlugin : undefined,

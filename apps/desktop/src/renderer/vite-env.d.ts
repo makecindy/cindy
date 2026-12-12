@@ -1530,6 +1530,7 @@ interface ElectronAPI {
         ghostId: string;
         ghostName: string;
         hosts: string[];
+        purpose?: 'debug';
       }) => void,
     ) => () => void;
     resolveForgeOidcInstallConfirm: (
@@ -6596,7 +6597,6 @@ interface ElectronAPI {
       options?: import('../shared/companionCloud').CompanionCloudSyncOptions,
     ) => Promise<import('../shared/companionCloud').CompanionCloudActionResult>;
     listCindyCopies: () => Promise<import('../shared/companionCloud').CompanionCindyCopy[]>;
-    mergeCindy: (keepBotId: string, fromBotIds: string[]) => Promise<import('../shared/companionCloud').CompanionMergeResult>;
     getCompanionAttachment: (botId: string, mediaId: string) => Promise<import('../shared/botGroupChat').BotGroupAttachment>;
     dismissCompanionArrivalNotices: (botId: string) => Promise<void>;
     resolveCompanionAvatar: (request: { avatar: string; deviceId?: string | null; fetch?: boolean }) => Promise<string | null>;
