@@ -80,7 +80,9 @@ export function createCodexThreadStorage(ports: CodexThreadStoragePorts) {
       ? await readCodexThreadStorageReadOnly(threadId)
       : await ownerCodexThreadLocations().readStorage(threadId, {
       home: ports.getCodexHome(),
-      prepare: options?.skipLegacyDiscovery ? async () => undefined : ports.prepareExternalCodexSessionForResume,
+      prepare: options?.skipLegacyDiscovery
+        ? (id) => ports.prepareExternalCodexSessionForResume(id, { skipExternalDiscovery: true })
+        : ports.prepareExternalCodexSessionForResume,
     });
     if (ports.activeOwnerScopeKey() !== ownerScope) throw new Error('Codex history owner changed during preparation');
     return storage;

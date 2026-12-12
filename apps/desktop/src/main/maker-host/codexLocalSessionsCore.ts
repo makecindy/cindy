@@ -510,20 +510,35 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   }
 
   async function prepareExternalCodexSessionForResume(
-    threadId: string, subscription?: { codexHome: string; sourceCodexHome: string },
+    threadId: string,
+    subscription?: { codexHome?: string; sourceCodexHome?: string; skipExternalDiscovery?: boolean },
   ): Promise<string | undefined> {
     const targetHome = subscription?.codexHome ?? getDesktopCodexHome();
     const sourceHome = subscription?.sourceCodexHome;
-    const prepared = await prepareExternalCodexSessionStorage(threadId, targetHome, sourceHome);
+    const prepared = await prepareExternalCodexSessionStorage(
+      threadId,
+      targetHome,
+      sourceHome,
+      subscription?.skipExternalDiscovery ? { skipExternalDiscovery: true } : undefined,
+    );
     return prepared ? prepareCodexRolloutForResume(threadId, prepared, targetHome, true, sourceHome) : prepared;
   }
 
   async function prepareExternalCodexSessionStorage(
-    threadId: string, targetHome: string, sourceHome?: string,
+    threadId: string,
+    targetHome: string,
+    sourceHome?: string,
+    options?: { skipExternalDiscovery?: boolean },
   ): Promise<string | undefined> {
     if (!isLikelyThreadId(threadId)) return;
     const targetDbPath = findLatestStateDb(targetHome);
     if (!targetDbPath) {
+      if (options?.skipExternalDiscovery) {
+        const localThread = findExternalThreadByIdFromRollouts(targetHome, threadId);
+        if (localThread?.rolloutPath && isNonEmptyRolloutFile(localThread.rolloutPath, threadId)) {
+          return localThread.rolloutPath;
+        }
+      }
       log.debug('prepare resume skipped: target Codex state DB missing', { threadId });
       return;
     }
@@ -880,6 +895,17 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         threadId,
         'the private canonical rollout namespace changed during native discovery',
       );
+    }
+
+    if (options?.skipExternalDiscovery) {
+      if (
+        currentHomeThread?.rolloutPath
+        && isNonEmptyRolloutFile(currentHomeThread.rolloutPath, threadId)
+        && !currentHomeCanonicalEmpty
+      ) {
+        return currentHomeThread.rolloutPath;
+      }
+      return;
     }
 
     const found = findExternalThreadById(threadId, sourceHome);
