@@ -14,6 +14,7 @@ import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
 
 const metadata = vi.hoisted(() => new Map<string, WorktreeMeta>());
+const releaseLease = vi.hoisted(() => vi.fn(async (_lease: { owner: string }) => {}));
 vi.mock('../worktree/worktreeStore', () => ({
   get: (id: string) => metadata.get(id),
   getAll: () => [...metadata.values()],
@@ -25,10 +26,10 @@ vi.mock('../worktree/worktreeStore', () => ({
   del: (id: string) => metadata.delete(id),
 }));
 vi.mock('../worktree/runtimeLeases', () => ({
-  acquireWorktreeRuntimeLease: async () => ({}),
+  acquireWorktreeRuntimeLease: async (owner: string) => ({ owner }),
   reapAbandonedWorktreeRuntimeLeases: async () => 0,
   recordWorktreeRuntimeLeaseChild: () => {},
-  releaseWorktreeRuntimeLease: async () => {},
+  releaseWorktreeRuntimeLease: releaseLease,
 }));
 vi.mock('../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -92,6 +93,7 @@ it.each(['relative', 'absolute', 'inherited', 'unset'] as const)(
 afterEach(async () => {
   vi.restoreAllMocks();
   metadata.clear();
+  releaseLease.mockClear();
   vi.unstubAllEnvs();
   if (fixture) await fs.rm(fixture, { recursive: true, force: true });
 });
@@ -447,7 +449,7 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
-it('defers local ACP full checkout until ensureBackgroundCheckoutReady before session/prompt', async () => {
+it.each(['empty', 'tracked'] as const)('accepts the first local ACP prompt after deferred checkout (tree=%s)', async (tree) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-deferred-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
   const repo = path.join(fixture, 'repo');
@@ -457,10 +459,12 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   await git(repo, 'init', '-b', 'main');
   await git(repo, 'config', 'user.name', 'Test');
   await git(repo, 'config', 'user.email', 'test@example.com');
-  await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
-  await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
-  await git(repo, 'add', 'AGENTS.md', 'marker.txt');
-  await git(repo, 'commit', '-m', 'init');
+  if (tree === 'tracked') {
+    await fs.writeFile(path.join(repo, 'AGENTS.md'), '# rules\n');
+    await fs.writeFile(path.join(repo, 'marker.txt'), 'deferred full checkout content');
+    await git(repo, 'add', 'AGENTS.md', 'marker.txt');
+  }
+  await git(repo, 'commit', '--allow-empty', '-m', 'init');
 
   const { createWorktree, ensureBackgroundCheckoutReady } = await import('../worktree/WorktreeManager');
   const created = await createWorktree(
@@ -469,7 +473,9 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   );
   expect(created.ok).toBe(true);
   if (!created.ok) return;
-  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
+  if (tree === 'tracked') {
+    expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('# rules\n');
+  }
 
   const read = Promise.withResolvers<string>();
   const logger: Logger = {
@@ -489,7 +495,8 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
         reply({ sessionId: 'deferred-fixture-session' });
       }
       if (method === 'session/prompt') {
-        void fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8').then((content) => {
+        const contents = tree === 'tracked' ? fs.readFile(path.join(pluginCwd, 'marker.txt'), 'utf8') : git(pluginCwd, 'ls-files');
+        void contents.then((content) => {
           read.resolve(content);
           reply({ stopReason: 'end_turn' });
         }, read.reject);
@@ -517,10 +524,52 @@ it('defers local ACP full checkout until ensureBackgroundCheckoutReady before se
   });
   try {
     await ensureBackgroundCheckoutReady('local-acp-deferred');
-    await session.send({ type: 'user', content: 'Read marker.txt' });
-    await expect(read.promise).resolves.toBe('deferred full checkout content');
+    expect(metadata.get('local-acp-deferred')).not.toHaveProperty('backgroundCheckoutPending');
+    expect(releaseLease).toHaveBeenCalledWith({ owner: 'checkout:local-acp-deferred' });
+    await session.send({ type: 'user', content: 'Inspect this working copy' });
+    await expect(read.promise).resolves.toBe(tree === 'tracked' ? 'deferred full checkout content' : '');
+    expect(await fs.realpath(pluginCwd)).toBe(await fs.realpath(created.meta.path));
   } finally {
     await session.close();
+  }
+}, 30_000);
+
+it.each(['empty', 'config-only', 'failed-selective'] as const)('checks managed checkout readiness (scope=%s)', async (tree) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-empty-scope-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const git = async (cwd: string, ...args: string[]) => (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(fixture, 'init', '-b', 'main');
+  if (tree !== 'empty') {
+    for (const name of ['.claude', '.sivi']) {
+      await fs.mkdir(path.join(fixture, name));
+      await fs.writeFile(path.join(fixture, name, 'rules.txt'), name);
+    }
+    await git(fixture, 'add', '.claude', '.sivi');
+  }
+  await git(fixture, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'init');
+  if (tree === 'failed-selective') {
+    await fs.writeFile(path.join(fixture, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+  const awaitFullCheckout = tree === 'empty';
+  const result = await createWorktree(
+    { sessionId: tree, baseRepo: fixture, name: tree, sourceBranch: 'main' },
+    { awaitFullCheckout, trackBackgroundCheckout: true },
+  );
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  if (!result.ok) return;
+  if (tree === 'failed-selective') {
+    await expect(ensureBackgroundCheckoutReady(tree)).rejects.toThrow();
+    expect(metadata.get(tree)?.backgroundCheckoutPending).toBe(true);
+    return;
+  }
+  await ensureBackgroundCheckoutReady(tree);
+  expect(metadata.get(tree)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(releaseLease).toHaveBeenCalledWith({ owner: `checkout:${tree}` });
+  expect(await git(result.meta.path, 'diff', '--cached', '--name-only', 'HEAD')).toBe('');
+  if (tree === 'config-only') {
+    for (const name of ['.claude', '.sivi']) {
+      expect(await fs.readFile(path.join(result.meta.path, name, 'rules.txt'), 'utf8')).toBe(name);
+    }
   }
 }, 30_000);
 
