@@ -459,6 +459,8 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
   ) => AutoResumeAgentSwitchCause | null;
   claimExternalAutomaticRecovery?: (sessionId: string) => boolean;
+  onScheduledStartupRejected?: (sessionId: string, item: AgentInputQueuedMessage, message: string) => void;
+  scheduledModelFallbackAllowed?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   isResumableTurnErrorCandidate?: (
     signals: InterruptedTurnErrorSignals,
     item?: AgentInputQueuedMessage | null,
@@ -7225,6 +7227,7 @@ export class AgentInputCoordinator {
     }
     const message = sendFailureMessage(result);
     const logFields = sendFailureLogFields(result);
+    const noAutomaticReplay = result.kind === 'host-send' && result.startupAdmission === 'no-automatic-replay';
 
     if (!active.persisted) {
       if (isSessionRunningSendFailure(result)) {
@@ -7247,12 +7250,9 @@ export class AgentInputCoordinator {
           parseAgentErrorCode(result.message)?.code ??
           (result.kind === 'host-send' ? result.code : undefined);
         const failureReason = result.kind === 'host-send' ? result.code : result.reason;
-        this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(
-          sessionId,
-          message,
-          failureCode,
-          failureReason,
-        );
+        if (!noAutomaticReplay) {
+          this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(sessionId, message, failureCode, failureReason);
+        }
         this.emit(sessionId);
         this.deps.onQueueEmptied?.(sessionId);
         return;
@@ -7342,13 +7342,17 @@ export class AgentInputCoordinator {
       const startupAdmission = !item.orcaReportDelivery && result.kind === 'host-send'
         && result.startupAdmission === 'subscription-account-limited';
       const scheduledQuotaAdmission = startupAdmission && this.deps.isScheduledQuotaInput?.(item) === true;
-      const startupFailureSignals = !item.orcaReportDelivery && result.kind === 'host-send' && !startupAdmission
-        ? { message, reason: result.code }
+      const modelNotFound = result.kind === 'host-send' && result.startupAdmission === 'model-not-found';
+      const blockStartupRecovery = noAutomaticReplay
+        || (modelNotFound && (!isAutomaticOriginItem(item) || (item.origin?.kind === 'scheduler'
+          && !this.deps.scheduledModelFallbackAllowed?.(sessionId, item))));
+      const startupFailureSignals = !blockStartupRecovery && !item.orcaReportDelivery && result.kind === 'host-send' && !startupAdmission
+        ? { message, reason: result.code, ...(modelNotFound ? { sdkError: 'model_not_found' } : {}) }
         : null;
       const startupModelGroupRecoverable = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !!startupFailureSignals
         && this.isResumableTurnErrorCandidate(sessionId, message, startupFailureSignals, item);
-      const remoteStartupTakeover = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
+      const remoteStartupTakeover = !blockStartupRecovery && !modelNotFound && !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !startupAdmission && !startupModelGroupRecoverable && !item.orcaReportDelivery
         && result.kind === 'host-send' && result.code === 'LAZY_CREATE_FAILED'
         && latest.pendingQueue[0] === item
@@ -7360,7 +7364,8 @@ export class AgentInputCoordinator {
       if (!cancelledByUserBoundary && !startupAdmission && !startupModelGroupRecoverable && !remoteStartupTakeover) {
         this.notifyRejectedUserTurn(sessionId, item);
       }
-      if (!cancelledByUserBoundary) this.recoverOrcaReportPreparation(sessionId, latest, item, result);
+      if (noAutomaticReplay && item.orcaReportDelivery) item.orcaReportDelivery.recoveryBlocked = true;
+      else if (!cancelledByUserBoundary) this.recoverOrcaReportPreparation(sessionId, latest, item, result);
       if (!latest.queueAbortPending && !latest.autoResumePending
         && startupAdmission && !scheduledQuotaAdmission) {
         const signals = { reason: BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON };
@@ -7387,6 +7392,10 @@ export class AgentInputCoordinator {
         && latest.autoResumePending?.reason !== BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON) {
         this.notifyRejectedUserTurn(sessionId, item);
       }
+      if (item.origin?.kind === 'scheduler' && (modelNotFound || noAutomaticReplay)
+        && !latest.queueAbortPending && !latest.autoResumePending && latest.pendingQueue[0] === item) {
+        this.deps.onScheduledStartupRejected?.(sessionId, item, message);
+      }
       if (!latest.queueAbortPending && scheduledQuotaAdmission) {
         this.notifyUsageLimitedTurnError(sessionId, item, message, { usageLimit: true }, true);
       }
@@ -7397,7 +7406,7 @@ export class AgentInputCoordinator {
         !latest.autoResumePending &&
         !isUsageLimitCandidateCurrent(latest) &&
         !isNetworkRecoveryCandidateCurrent(latest) &&
-        !scheduledQuotaAdmission
+        !scheduledQuotaAdmission && !blockStartupRecovery && !modelNotFound
       ) {
         const failureCode =
           parseAgentErrorCode(result.message)?.code ??

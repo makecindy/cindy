@@ -1,3 +1,4 @@
+import { stripCodexHttpDiagnosticTrailer } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../../interfaces/logger.js';
 import {
   JSONRPC_ERROR_CODE,
@@ -153,13 +154,38 @@ function peekOversizedEnvelope(line: string): OversizedEnvelope {
 }
 
 export class AppServerResponseError extends Error {
+  readonly detail: string;
   readonly code: number;
   readonly data: unknown;
 
-  constructor(method: string, error: JsonRpcErrorObject) {
+  constructor(readonly method: string, error: JsonRpcErrorObject) {
     super(`codex app-server ${method} error ${error.code}: ${error.message}`);
+    this.detail = error.message;
     this.code = error.code;
     this.data = error.data;
+  }
+}
+
+export function codexThreadStartupRejection(error: unknown): 'model-not-found' | 'http-not-found' | undefined {
+  if (!(error instanceof Error) || !(error.cause instanceof AppServerResponseError)) return;
+  const rpc = error.cause;
+  if (rpc.method !== Method.ThreadStart && rpc.method !== Method.ThreadResume) return;
+  const data = rpc.data;
+  const hasModelCode = (value: unknown): boolean => isRecord(value) && (
+    value.code === 'model_not_found' || (isRecord(value.error) && value.error.code === 'model_not_found')
+  );
+  if (hasModelCode(data) || (isRecord(data) && data.codexErrorInfo === 'modelNotFound')) return 'model-not-found';
+  const detail = rpc.detail.trim();
+  if (/^model_not_found(?:\s*:|$)/i.test(detail)) return 'model-not-found';
+  const status = /^(?:unexpected status|HTTP)\s+(?:(404)(?:\s+not found)?|400(?:\s+bad request)?)\s*:\s*/i.exec(detail);
+  const body = (status ? stripCodexHttpDiagnosticTrailer(detail.slice(status[0].length)) : detail).trim();
+  if (body.startsWith('{')) {
+    try {
+      if (hasModelCode(JSON.parse(body))) return 'model-not-found';
+    } catch {}
+  }
+  if (status?.[1] || /^(?:unexpected status\s+|HTTP\s+)?404(?:\s*:?[ \t]*not found)?[.\s]*$/i.test(detail)) {
+    return 'http-not-found';
   }
 }
 

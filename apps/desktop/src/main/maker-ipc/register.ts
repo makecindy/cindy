@@ -23156,6 +23156,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingContinuationOnlyAutoResumeRebuilds,
     pendingRuntimeRebuildAutoResumes,
     closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
+    rearmScheduledModelPreparation: (sessionId, item) => schedulerQueueBridgeHolder?.rearmModelPreparation(sessionId, item),
     maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
@@ -24284,6 +24285,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         || classifyNetworkRecoveryReason({ ...signals, isOffline: true }) === 'network'
         || (mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts))
           && providerGroupService?.mayHandleTurnError(sessionId, signals) === true)),
+    onScheduledStartupRejected: (id, item, message) => schedulerQueueBridgeHolder?.rejectStartup(id, item, message),
+    scheduledModelFallbackAllowed: (sessionId, item) => schedulerQueueBridgeHolder?.modelFallbackAllowed(sessionId, item) === true,
     isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts),
     providerGroupSwitchCandidate: (sessionId, signals, item) =>
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)

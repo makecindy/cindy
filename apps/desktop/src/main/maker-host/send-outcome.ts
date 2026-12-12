@@ -37,7 +37,7 @@ export type HostSendOutcome = {
   [HOST_STARTUP_ERROR_REASON]?: ReturnType<typeof byokModelRelayErrorReason>;
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   busySessionIds?: string[];
-  startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';
+  startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable' | 'model-not-found' | 'no-automatic-replay';
   startupReplayScope?: 'full-bootstrap' | 'none';
   remoteAgentDeviceId?: string;
   accountReadRetryAt?: number;

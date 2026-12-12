@@ -18,6 +18,8 @@ import {
   AcpConnectionClosedError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  AgentStartupResourcesReleasedError,
+  codexThreadStartupRejection,
   TurnDispatchUnconfirmedError,
   PI_CACHE_RECOVERY_EXPECTATION,
   MODEL_REQUEST_CONTROL,
@@ -722,7 +724,12 @@ function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'R
   }
 }
 
-function stoppedSubscriptionAdmission(error: unknown) {
+function startupAdmissionForError(error: unknown) {
+  if (error instanceof AgentStartupCleanupPendingError) return 'no-automatic-replay';
+  const cause = error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError ? error.cause : error;
+  const rejection = codexThreadStartupRejection(cause);
+  if (rejection) return rejection === 'model-not-found' && error instanceof AgentStartupStoppedError
+    ? 'model-not-found' : 'no-automatic-replay';
   if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
@@ -997,7 +1004,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      const admission = stoppedSubscriptionAdmission(startupError);
+      const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
@@ -1137,7 +1144,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      const admission = stoppedSubscriptionAdmission(startupError);
+      const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),

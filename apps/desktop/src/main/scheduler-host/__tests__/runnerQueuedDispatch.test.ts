@@ -3094,6 +3094,38 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.listenerCount()).toBe(0);
   });
 
+  it.each([['Desktop', 'schedule'], ['Host', 'schedule'], ['Desktop', 'session'], ['Host', 'session']] as const)(
+    '%s prepares the selected Pi provider and model after queued Codex preparation (%s group)', async (entry, binding) => {
+    const codex = createSessionHarness(async () => ({ accepted: true }));
+    const pi = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codex.session, { agentKind: 'codex', model: 'first' });
+    Object.assign(pi.session, { agentKind: 'pi', model: 'second' });
+    const queue = createQueueHarness({ busy: true });
+    const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async () => ({ kind: 'pass' }));
+    const opts = {
+      metaModel: 'first', checkModelRoute, prepareModelPreferences: entry === 'Desktop' ? vi.fn(async () => {}) : undefined,
+      modelGroupStart: { prepare: async () => null, canRoute: async () => true, exists: async () => true },
+    };
+    const { runner, replaceLiveSession } = createRunnerHarness(codex.session, queue.deps, opts);
+    mocks.getSessionProvider.mockReturnValue('primary-provider');
+    const fire = runner.fire(heartbeatSchedule(binding === 'schedule'
+      ? { modelGroup: 'daily', modelAgentKind: 'codex', model: 'saved-default' }
+      : { model: undefined, modelAgentKind: undefined, providerId: undefined, effort: undefined, fastMode: false }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const request = queue.enqueueCalls[0]!;
+    expect(request.explicitModelRoute).toBe(false);
+    await request.onPreparing?.();
+    replaceLiveSession(pi.session);
+    opts.metaModel = 'second';
+    mocks.getSessionProvider.mockReturnValue('backup-provider');
+    await request.onPreparing?.('model-switched');
+    await request.onAccepted({ permissionMode: 'ask', planMode: false });
+    if (opts.prepareModelPreferences) expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(2);
+    expect(checkModelRoute).toHaveBeenCalledWith('pi', 'second', 'backup-provider');
+    pi.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
   it('prepares a queued Pi that went cold using its persisted route before acceptance', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     (h.session as { agentKind: string }).agentKind = 'pi';
@@ -3112,6 +3144,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       agentKind: 'pi', model: 'new-model', providerId: 'byom-b',
     }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    expect(queue.enqueueCalls[0]?.explicitModelRoute).toBe(true);
     vi.mocked(maker.getSession).mockReturnValueOnce(undefined);
     await queue.accept();
     expect(transaction).toHaveBeenCalledWith(SESSION_ID, 'new-model', 'byom-b',

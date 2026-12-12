@@ -233,6 +233,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
+  if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
   if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
     isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||

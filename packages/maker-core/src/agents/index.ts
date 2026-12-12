@@ -9,6 +9,7 @@ export type {
   ClaudeSubagentModelAccessResult,
   ClaudeSubagentModelAccessStatus,
 } from './claude-code/subagent-model-access.js';
+export { codexThreadStartupRejection } from './codex/app-server/client.js';
 export { CodexAgent } from './codex/index.js';
 export { findUnenforcedCapabilityRoutes } from './capability-route-support.js';
 export { isCodexExplicitOnlyOverlayRoute } from './codex/capability-routing.js';
