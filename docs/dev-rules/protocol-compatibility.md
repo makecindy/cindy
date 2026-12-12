@@ -252,3 +252,8 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
 - 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
 - 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。
+
+## 同账号远控端按需触发电脑模型自动刷新
+
+- `REMOTE_INVOKE_ALLOWLIST` 与 `BACKGROUND_INVOKE_CHANNELS` 追加既有通道 `maker:provider:models-auto-refresh`；不进入分享访客白名单（`SHARE_LIGHTWEIGHT_INVOKE_CHANNELS`、`sharedTaskDispatch`、`providerShareDispatch`），且桌面 `providerHandlers` 仅对同账号 owner 控制端（`isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'`）放行，并由 `providerModelRefreshCore` 限定仅接受 `'model-selector-open'`，异步触发受 30 分钟冷却与 ETag 条件请求保护的刷新后立即返回 `{ ok: true }`，目录或供应商模型实际变化时经既有 `maker:provider:changed` 推送同步给控制端。
+- 旧被控端或未挂载该通道的 Node Host 返回 `CHANNEL_NOT_ALLOWED` / `DEVICE_LINK_CHANNEL_NOT_ALLOWED` 时，手机端与远控桌面端按连接/设备静默缓存不支持状态并降级为既有只读拉取，不重试刷屏也不报错；旧控制端不调用该通道，行为不变。无新通道名、relay 帧或数据库迁移。

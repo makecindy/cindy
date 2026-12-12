@@ -30,10 +30,11 @@ export type ProviderModelAutoRefreshTrigger =
   | 'foreground'
   | 'system-resume'
   | 'screen-unlock'
-  | 'startup';
+  | 'startup'
+  | 'catalog-updated';
 
 export const PROVIDER_MODEL_FORCED_AUTO_REFRESH_TRIGGERS: readonly ProviderModelAutoRefreshTrigger[] =
-  ['startup'];
+  ['startup', 'catalog-updated'];
 
 export function isForcedProviderModelAutoRefreshTrigger(
   trigger: ProviderModelAutoRefreshTrigger,

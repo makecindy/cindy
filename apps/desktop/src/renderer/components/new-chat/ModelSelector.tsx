@@ -166,6 +166,7 @@ import {
   prefetchDeviceProviders,
   useDeviceProviders,
 } from '@/hooks/useDeviceProviders';
+import { requestRemoteDeviceProviderModelsAutoRefresh } from '@/lib/remoteProviderModelAutoRefresh';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
@@ -4178,6 +4179,7 @@ export function ModelSelector({
       if (nextOpen && !wasOpen && providersOverrideState) {
         providersOverrideState.refresh();
       } else if (nextOpen && !wasOpen && deviceId && !providersOverride && !pluginEngineSessionActive) {
+        void requestRemoteDeviceProviderModelsAutoRefresh(deviceId);
         if (remoteModelListStatusRef.current === 'ready') {
           void Promise.allSettled([
             prefetchDeviceProviders(deviceId),

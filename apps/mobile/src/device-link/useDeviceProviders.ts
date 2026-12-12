@@ -20,6 +20,8 @@ import {
   markDeviceFetchEpoch,
   isDeviceProvidersUnsupportedError,
   isDeviceProvidersVisibilityNotReadyError,
+  isRemoteProviderAutoRefreshEligibleDevice,
+  requestRemoteProviderModelsAutoRefresh,
   subscribeDeviceProviders,
   subscribeDeviceProvidersGen,
   subscribeDeviceProvidersError,
@@ -268,6 +270,23 @@ export function useDeviceProviders(
       });
     return () => { cancelled = true; };
   }, [catalogGeneration, deviceId, maker, pickerOpen, recovering, staleDeviceId, status]);
+
+  useEffect(() => {
+    if (
+      !isRemoteProviderAutoRefreshEligibleDevice(deviceId) ||
+      !pickerOpen ||
+      status !== 'online' ||
+      recovering ||
+      !maker.requestProviderModelsAutoRefresh
+    ) {
+      return;
+    }
+    void requestRemoteProviderModelsAutoRefresh(
+      deviceId,
+      connectionEpoch,
+      () => maker.requestProviderModelsAutoRefresh!(),
+    );
+  }, [connectionEpoch, deviceId, maker, pickerOpen, recovering, status]);
 
   const ready = deviceId !== undefined && readyFor === deviceId && readyGen === getDeviceProvidersGen(deviceId);
   const retained = useRetainedProviderModel(deviceId, maker, ready ? payload : undefined, retainedModel, pickerOpen);

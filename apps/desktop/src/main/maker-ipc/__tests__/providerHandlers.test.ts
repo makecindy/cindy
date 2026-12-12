@@ -1416,6 +1416,41 @@ describe('provider:models-auto-refresh handler', () => {
     ).rejects.toThrow(/PERMISSION_DENIED/);
     expect(requestModelsAutoRefresh).not.toHaveBeenCalled();
   });
+
+  it('allows same-account remote owner controllers to trigger model-selector-open asynchronously', async () => {
+    const harness = new IpcHarness();
+    const assertTrustedSender = vi.fn(() => {
+      throw new Error('[PERMISSION_DENIED] untrusted sender');
+    });
+    let resolveRefresh!: () => void;
+    const requestModelsAutoRefresh = vi.fn(
+      () => new Promise<void>((resolve) => { resolveRefresh = resolve; }),
+    );
+    registerProviderHandlers(
+      harness,
+      makeDeps({
+        assertTrustedSender,
+        isRemoteContextRead: () => true,
+        requestModelsAutoRefresh,
+      }),
+    );
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'model-selector-open'),
+    ).resolves.toEqual({ ok: true });
+    expect(assertTrustedSender).not.toHaveBeenCalled();
+    expect(requestModelsAutoRefresh).toHaveBeenCalledExactlyOnceWith('model-selector-open');
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'providers-open'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_AUTO_REFRESH, 'network-restored'),
+    ).rejects.toThrow(/INVALID_PARAMS/);
+    expect(requestModelsAutoRefresh).toHaveBeenCalledTimes(1);
+
+    resolveRefresh();
+  });
 });
 
 describe('provider OAuth sender boundary', () => {

@@ -174,6 +174,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'sidebar-settings:get-project-icon-image',
   'sidebar-settings:get-project-auto-icon',
   'maker:provider:list',
+  'maker:provider:models-auto-refresh',
   'maker:provider-share:received-catalogs',
   'maker:model-catalog:read',
   'maker:git-safety:get',
