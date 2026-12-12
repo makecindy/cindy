@@ -1,3 +1,4 @@
+import type { Metadata } from 'sharp';
 import {
   UPLOAD_IMAGE_HARD_MAX_LONG_EDGE,
   UPLOAD_IMAGE_MAX_LONG_EDGE,
@@ -5,7 +6,7 @@ import {
   UPLOAD_IMAGE_MIN_SHORT_EDGE,
   planUploadImageResize,
 } from '@cindy/maker-shared/upload-image-resize';
-import { readPngHdrChunks } from '../hdrAvatarToSdr';
+import { readIccCicp, readPngHdrChunks } from '../hdrAvatarToSdr';
 import { createLogger } from '../logger';
 import { getSharp, type SharpModule } from '../utils/lazySharp';
 
@@ -153,15 +154,29 @@ function loadSharp(): SharpModule | null {
   }
 }
 
-function isAnimatedPng(bytes: Buffer): boolean {
-  if (
-    bytes.length < 8
-    || bytes.readUInt32BE(0) !== 0x89504e47
-    || bytes.readUInt32BE(4) !== 0x0d0a1a0a
-  ) {
-    return false;
-  }
-  return readPngHdrChunks(bytes).animated;
+const H273_PRIMARIES_BT709 = 1;
+const H273_TRANSFER_SRGB = 13;
+const H273_TRANSFER_PQ = 16;
+const H273_TRANSFER_HLG = 18;
+
+function hasPngSignature(bytes: Buffer): boolean {
+  return (
+    bytes.length >= 8
+    && bytes.readUInt32BE(0) === 0x89504e47
+    && bytes.readUInt32BE(4) === 0x0d0a1a0a
+  );
+}
+
+function isHdrTransfer(transfer: number | undefined): boolean {
+  return transfer === H273_TRANSFER_PQ || transfer === H273_TRANSFER_HLG;
+}
+
+function isSrgbCicp(cicp: NonNullable<ReturnType<typeof readPngHdrChunks>['cicp']>): boolean {
+  return (
+    cicp.primaries === H273_PRIMARIES_BT709
+    && cicp.transfer === H273_TRANSFER_SRGB
+    && cicp.fullRange
+  );
 }
 
 async function isOpaquePng(
@@ -176,6 +191,22 @@ async function isOpaquePng(
   if (depth !== 'uchar') return false;
   const alphaChannel = stats.channels.at(-1);
   return alphaChannel !== undefined && alphaChannel.min === 255 && alphaChannel.max === 255;
+}
+
+async function canConvertPngToJpeg(
+  bytes: Buffer,
+  meta: Metadata,
+  image: ReturnType<SharpModule>,
+): Promise<boolean> {
+  if (!hasPngSignature(bytes) || meta.format !== 'png') return false;
+  if (meta.depth !== 'uchar') return false;
+  if ((meta.pages ?? 1) > 1) return false;
+  const pngChunks = readPngHdrChunks(bytes);
+  if (pngChunks.animated) return false;
+  if (pngChunks.maxCllNits !== null) return false;
+  if (pngChunks.cicp !== null && !isSrgbCicp(pngChunks.cicp)) return false;
+  if (isHdrTransfer(readIccCicp(meta.icc)?.transfer)) return false;
+  return isOpaquePng(image, meta.hasAlpha, meta.depth);
 }
 
 async function transformSharp(
@@ -198,7 +229,7 @@ async function transformSharp(
   if (!resizeTarget && input.skipWithoutResize) return null;
   let outputFormat: 'jpeg' | 'png' = input.format;
   if (input.format === 'png' && input.convertOpaquePngToJpeg) {
-    if (!isAnimatedPng(input.bytes) && (await isOpaquePng(image, meta.hasAlpha, meta.depth))) {
+    if (await canConvertPngToJpeg(input.bytes, meta, image)) {
       outputFormat = 'jpeg';
     } else if (!resizeTarget) {
       return null;
@@ -212,8 +243,11 @@ async function transformSharp(
       withoutEnlargement: true,
     })
     : image;
+  const encoded = outputFormat === 'jpeg' && input.format === 'png' && meta.icc
+    ? resized.keepIccProfile()
+    : resized;
   const bytes = outputFormat === 'png'
-    ? await resized.png().toBuffer()
-    : await resized.jpeg({ quality: input.quality }).toBuffer();
+    ? await encoded.png().toBuffer()
+    : await encoded.jpeg({ quality: input.quality }).toBuffer();
   return { bytes, format: outputFormat };
 }
