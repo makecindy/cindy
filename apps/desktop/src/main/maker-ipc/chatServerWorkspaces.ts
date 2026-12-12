@@ -30,8 +30,8 @@ export function chatServerWorkspaces(endpoint: string, actorId: string, current:
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   return {
     readPrimary(room: string) { check(); return readPrimary(file(room), record); },
-    read(room: string): z.infer<typeof record> | null {
-      check(); const raw = readAtomicFileSync(file(room));
+    read(room: string, options?: { repair?: boolean }): z.infer<typeof record> | null {
+      check(); const raw = readAtomicFileSync(file(room), options);
       return raw ? record.parse(JSON.parse(raw)) : null;
     },
     save(room: string, value: z.infer<typeof record>) {
@@ -68,9 +68,9 @@ export function chatServerAutoContinueRooms(endpoint: string, actorId: string, c
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   return {
     readPrimary() { check(); return readPrimary(file, rooms) ?? []; },
-    read(): string[] {
+    read(options?: { repair?: boolean }): string[] {
       check();
-      const raw = readAtomicFileSync(file);
+      const raw = readAtomicFileSync(file, options);
       return raw ? rooms.parse(JSON.parse(raw)) : [];
     },
     save(ids: string[]) {
