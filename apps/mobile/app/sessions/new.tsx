@@ -1,3 +1,4 @@
+import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
@@ -4113,6 +4114,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
   }, []);
 
+  const onKeyboardVoice = useComposerKeyboardVoice({
+    active: () => voiceRecordingActiveRef.current,
+    start: startVoiceRecording,
+    stop: () => { void finishVoiceRecording(); },
+    cancel: cancelVoiceForDeviceSwitch,
+  });
+
   const toggleVoiceRecording = useCallback(() => {
     if (voiceRecordingActiveRef.current || voiceState === 'listening') {
       void finishVoiceRecording();
@@ -6989,6 +6997,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 voiceState={voiceState}
                 voiceError={voiceError}
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
+                onKeyboardVoice={onKeyboardVoice}
+                keyboardVoiceEnabled={pluginScreenFocused && !!selectedDeviceId && !creating && voiceUiAvailable}
                 voiceUiAvailable={voiceUiAvailable}
                 voiceIsListening={voiceIsListening}
                 voiceIsProcessing={voiceIsProcessing}
@@ -7973,6 +7983,8 @@ interface NewSessionComposerInputProps {
   voiceState: MobileVoiceState;
   voiceError: string | null;
   voiceSpeakerFiltered: boolean;
+  onKeyboardVoice: ReturnType<typeof useComposerKeyboardVoice>;
+  keyboardVoiceEnabled: boolean;
   voiceUiAvailable: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
@@ -8033,6 +8045,8 @@ function NewSessionComposerInput({
   voiceState,
   voiceError,
   voiceSpeakerFiltered,
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   voiceUiAvailable,
   voiceIsListening,
   voiceIsProcessing,
@@ -8423,6 +8437,8 @@ function NewSessionComposerInput({
         minHeight: COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
       }]}>
         <ResizableComposerInputRow resize={composerResize}
+          onKeyboardVoice={onKeyboardVoice}
+          keyboardVoiceEnabled={keyboardVoiceEnabled}
           accessibilityLabel={t('session.new.firstMessagePlaceholder')}
           bodyScrollGesture={composerResize.scrollGesture}
           bodyScrollEnabled={!composerResize.dragging}

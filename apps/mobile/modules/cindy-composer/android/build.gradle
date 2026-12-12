@@ -1,0 +1,11 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.cindy.composer'
+version = '0.1.0'
+
+android {
+  namespace 'com.cindy.composer'
+}

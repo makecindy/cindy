@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
@@ -30,7 +31,7 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-12
-verifiedRevision: 3fd38bdcf2188a17076ef5e31d176b2cb92dd6a3
+verifiedRevision: f082826ce38f4b1490a72ea101bf80f874af78d1
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -92,3 +93,9 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.
+
+## Dictate a message
+
+Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
+
+On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
