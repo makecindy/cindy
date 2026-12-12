@@ -91,6 +91,9 @@ describe('pi translator', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const toolUses = () => events.filter(event => event.type === 'tool_use').map(event => event.data as {
+      toolName: string; toolUseId: string; input: { plan: Array<{ step: string; status: string }> };
+    });
     send('agent_start');
     send('extension_ui_request', {
       method: 'setWidget', widgetKey: 'plan-todos', widgetLines: ['☐ First'],
@@ -102,18 +105,60 @@ describe('pi translator', () => {
     };
     send('tool_execution_start', tool);
     send('tool_execution_end', { ...tool, result: { content: [{ type: 'text', text: '1 item' }] } });
-    expect(events.filter(event => event.type === 'tool_use').map(event => event.data))
-      .toMatchObject([{ toolName: 'update_plan', input: { plan: [{ step: 'First', status: 'in_progress' }] } }]);
+    expect(toolUses()).toMatchObject([{
+      toolName: 'update_plan', input: { plan: [{ step: 'First', status: 'in_progress' }] },
+    }]);
     expect(events.some(event => event.type === 'tool_result_full'
       && (event.data as { toolUseId?: string }).toolUseId === 'todo-1')).toBe(false);
     send('extension_ui_request', { method: 'setWidget', widgetKey: 'plan-todos', widgetLines: [] });
+    const nativeRow = toolUses()[0];
     send('tool_execution_start', { ...tool, toolCallId: 'todo-2' });
     send('tool_execution_end', { ...tool, toolCallId: 'todo-2', result: {} });
-    expect(events.filter(event => event.type === 'tool_use'
-      && (event.data as { toolName?: string }).toolName === 'TodoWrite')).toHaveLength(1);
+    expect(toolUses()).toMatchObject([
+      { toolUseId: nativeRow.toolUseId, input: { plan: [{ step: 'First', status: 'in_progress' }] } },
+      { input: { plan: [] } },
+      { toolName: 'update_plan', input: { plan: [{ step: 'Second', status: 'pending' }] } },
+    ]);
     disposePiTranslateContext(ctx);
   });
 
+  it('shares one plan identity between update_plan and TodoWrite in an ordinary turn', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const planUpdate = (toolCallId: string, plan: Array<{ step: string; status: string }>) => {
+      const tool = { toolName: 'update_plan', toolCallId, cindyPlanCall: true, args: { plan } };
+      send('tool_execution_start', tool);
+      send('tool_execution_end', { ...tool, result: { details: { cindyPlan: plan } } });
+    };
+    const todoWrite = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
+      const tool = { toolName: 'TodoWrite', toolCallId, args: { todos } };
+      send('tool_execution_start', tool);
+      send('tool_execution_end', { ...tool, result: {} });
+    };
+    send('agent_start');
+    planUpdate('update-1', [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'pending' }]);
+    todoWrite('todo-1', [{ content: 'First', status: 'completed' }, { content: 'Second', status: 'in_progress' }]);
+    planUpdate('update-2', [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'completed' }]);
+    const rows = events.filter(event => event.type === 'tool_use').map(event => event.data as {
+      toolName: string; toolUseId: string; input: { plan: Array<{ step: string; status: string }> };
+    });
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map(row => row.toolUseId)).size).toBe(1);
+    expect(rows[2].input.plan).toEqual([
+      { step: 'First', status: 'completed' },
+      { step: 'Second', status: 'completed' },
+    ]);
+    const history = rows.map((row, index) => ({
+      role: 'tool_use', clientId: 'row-' + index, toolName: row.toolName,
+      toolInput: row.input, toolUseId: row.toolUseId,
+    }));
+    expect(getLatestMessageTodoState(history).insertion?.todos).toMatchObject([
+      { content: 'First', status: 'completed' },
+      { content: 'Second', status: 'completed' },
+    ]);
+    disposePiTranslateContext(ctx);
+  });
   it.each(['agent_settled', 'auto_retry_end'])('clears cancelled progress on %s without changing history on resume', terminal => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

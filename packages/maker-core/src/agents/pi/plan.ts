@@ -2,13 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import type { AgentEvent } from '../../types/events.js';
 
-type Step = { step: string; status: 'pending' | 'in_progress' | 'completed' };
+export type Step = { step: string; status: 'pending' | 'in_progress' | 'completed' };
 
 export function isPiPlan(plan: unknown): plan is Step[] {
   return Array.isArray(plan) && plan.length <= 100 &&
     plan.every(item => item && typeof item.step === 'string' && item.step.length <= 1024 && item.step.trim() &&
       ['pending', 'in_progress', 'completed'].includes(item.status)) &&
     plan.filter(item => item.status === 'in_progress').length <= 1;
+}
+
+export function todoWritePlan(todos: unknown): Step[] | null {
+  if (!Array.isArray(todos) || todos.length > 100) return null;
+  const plan: Step[] = [];
+  for (const item of todos) {
+    if (!item || typeof item !== 'object') return null;
+    const content = (item as { content?: unknown }).content;
+    const status = (item as { status?: unknown }).status;
+    if (typeof content !== 'string' || !content.trim() || content.length > 1024) return null;
+    if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') return null;
+    plan.push({ step: content.trim(), status });
+  }
+  return isPiPlan(plan) ? plan : null;
 }
 
 function widgetSteps(lines: unknown): Step[] | null {
@@ -42,9 +56,6 @@ export class PiPlan {
     return plan.length ? this.publish(plan, false) : this.clear();
   }
 
-  ownsNative(): boolean {
-    return this.current?.native === true;
-  }
 
   clear(): AgentEvent | undefined {
     if (!this.current) return;
