@@ -92,6 +92,7 @@ import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
+import { createMacosHeadlessChromeShellGuardHooks } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
@@ -692,6 +693,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     { PreToolUse: [{ matcher: 'Read', hooks: [createReadImageHook(LOGGER)] }] },
     createBashConcurrencyHooks(commandConcurrencyGate, LOGGER),
     createDesktopInputShellGuardHooks(() => createPluginRegistry().isEnabled('computer'), LOGGER),
+    createMacosHeadlessChromeShellGuardHooks(LOGGER),
   );
   const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
