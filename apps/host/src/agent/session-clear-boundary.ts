@@ -50,6 +50,8 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
         sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL
         WHERE id = ?`).run(boundary, boundary, id);
       db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
+      db.prepare('DELETE FROM session_goals WHERE session_id = ?').run(id);
+      assertCurrent();
       return { applied: true, boundary };
     }).immediate());
     if (mode === 'commit' && result.applied) invalidateSessionGetFlight(id);
