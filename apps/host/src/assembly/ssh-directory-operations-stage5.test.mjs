@@ -73,6 +73,12 @@ test('session references discovered inside the OS directory lock prevent all thr
   }
 });
 
+function sameFile(a, b) {
+  return process.platform === 'win32'
+    ? path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase()
+    : String(a) === String(b);
+}
+
 test('a different managed configuration published after the initial disk read wins for add, update and remove', async t => {
   for (const operation of ['add', 'update', 'remove']) {
     const f = await fixture(t);
@@ -81,7 +87,7 @@ test('a different managed configuration published after the initial disk read wi
     let replaced = false;
     const mock = t.mock.method(fs, 'readFile', async (dest, ...args) => {
       const value = await read(dest, ...args);
-      if (!replaced && dest === f.file) {
+      if (!replaced && sameFile(dest, f.file)) {
         replaced = true;
         await writeFile(f.file, changed);
       }
@@ -240,7 +246,7 @@ test('committed Host update and remove finish disconnect and preference cleanup 
     let closedAfterRename = false;
     const mock = t.mock.method(fs, 'rename', async (src, dest) => {
       await rename(src, dest);
-      if (!closedAfterRename && dest === f.file) {
+      if (!closedAfterRename && sameFile(dest, f.file)) {
         closedAfterRename = true;
         docAlive = false;
         controller.abort();
@@ -278,7 +284,7 @@ test('committed Host update and remove finish disconnect and preference cleanup 
   let closedAfterManaged = false;
   const mock = t.mock.method(fs, 'rename', async (src, dest) => {
     await rename(src, dest);
-    if (!closedAfterManaged && dest === g.file) {
+    if (!closedAfterManaged && sameFile(dest, g.file)) {
       closedAfterManaged = true;
       docAlive = false;
       controller.abort();

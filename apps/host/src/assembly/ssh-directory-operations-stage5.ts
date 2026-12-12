@@ -1,4 +1,13 @@
-import { addManagedHostWithInclude, updateManagedHostFields, removeManagedHost, readSshConfigDetailed, type HostConfig, type RemoteHost } from '@cindy/maker-remote-ssh';
+import {
+  addManagedHostWithInclude,
+  updateManagedHostFields,
+  removeManagedHost,
+  readSshConfigDetailed,
+  MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE,
+  MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE,
+  type HostConfig,
+  type RemoteHost,
+} from '@cindy/maker-remote-ssh';
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
 import { sshDirectoryPaths, withSshDirectoryWriteLease } from '../ssh/directory-write-lease.js';
 import { captureSshActionTarget } from '../ssh/explicit-action.js';
@@ -75,13 +84,22 @@ export function assembleSshDirectoryOperations(ports: DirectoryOperationPorts, l
           existing.user !== config.user || existing.identityFile !== config.identityFile || existing.authMethod !== config.authMethod);
         const commit = () => { before(); ports.noSessionReferences(id); };
         const committedConfig = change === 'add' || change === 'remove' || Boolean(editConnection);
-        if (change === 'add' && config) {
-          await addManagedHostWithInclude(config, files.userConfig, files.managedConfig, commit, scope);
-        } else if (change === 'remove' || editConnection) {
-          if (!existing?.managedByCindy || !latest.managedConfigWriteToken || (editConnection && isDeviceHost(existing)))
+        try {
+          if (change === 'add' && config) {
+            await addManagedHostWithInclude(config, files.userConfig, files.managedConfig, commit, scope);
+          } else if (change === 'remove' || editConnection) {
+            if (!existing?.managedByCindy || !latest.managedConfigWriteToken || (editConnection && isDeviceHost(existing)))
+              throwIpcError('SSH_CONFIG_OWNERSHIP_REQUIRED', 'This SSH configuration cannot be edited');
+            if (change === 'remove') await removeManagedHost(id, files.managedConfig, latest.managedConfigWriteToken, commit);
+            else if (config) await updateManagedHostFields(config, files.managedConfig, latest.managedConfigWriteToken, commit);
+          }
+        } catch (error) {
+          const code = (error as { code?: unknown }).code;
+          if (code === MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE)
+            throwIpcError('SSH_CONFIG_CONCURRENT_MODIFICATION', 'The SSH directory changed while writing');
+          if (code === MANAGED_CONFIG_OWNERSHIP_REQUIRED_CODE)
             throwIpcError('SSH_CONFIG_OWNERSHIP_REQUIRED', 'This SSH configuration cannot be edited');
-          if (change === 'remove') await removeManagedHost(id, files.managedConfig, latest.managedConfigWriteToken, commit);
-          else if (config) await updateManagedHostFields(config, files.managedConfig, latest.managedConfigWriteToken, commit);
+          throw error;
         }
         const postCommit = committedConfig ? scope : active;
         let host: HostSnapshotWithPrefs | null = null;
