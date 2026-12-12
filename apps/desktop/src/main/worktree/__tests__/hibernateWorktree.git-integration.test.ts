@@ -494,7 +494,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
   }, 20_000);
 
-  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'full', 'receipt', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
+  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'packed', 'legacy', 'full', 'receipt', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
     const f = await createWorktreeFixture('lfs');
     const data = Buffer.alloc(256 * 1024 + 7, 0x81);
     const sha = createHash('sha256').update(data).digest('hex');
@@ -530,6 +530,12 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
       return;
     }
+    if (scenario === 'packed' || scenario === 'pointer') {
+      const readme = git(f.repoDir, 'rev-parse', 'HEAD:README.md');
+      git(f.repoDir, 'gc', '--prune=now');
+      await expect(fs.stat(path.join(f.repoDir, '.git', 'objects', readme.slice(0, 2), readme.slice(2))))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+    }
     const unrelated = path.join(f.repoDir, '.git', 'refs', 'broken');
     if (scenario === 'isolated') await fs.writeFile(unrelated, 'invalid\n');
     const backup = vi.spyOn(lfsRecovery, 'pinLfsRecovery');
@@ -540,7 +546,6 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       expect(hibernated, JSON.stringify(hibernated)).toMatchObject({ ok: true, dirtyArchived: false });
     } finally {
       backup.mockRestore();
-      if (scenario === 'isolated') await fs.unlink(unrelated);
     }
     const record = await readRecycleRecord(f.worktreePath, f.sessionId);
     const objects = lfsRecoveryDirectory(record!.snapshot!);
@@ -549,7 +554,10 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref + '^{tree}')).toBe(record!.snapshot!.tree);
     expect(() => git(f.repoDir, 'cat-file', '-e', raw)).toThrow();
     expect((await fs.stat(objects)).isDirectory()).toBe(true);
-    git(f.repoDir, 'gc', '--prune=now');
+    if (scenario !== 'isolated') git(f.repoDir, 'gc', '--prune=now');
+    if (scenario === 'legacy') await fs.rm(path.join(objects, 'recovery.git'), { recursive: true });
+    const env = await lfsRecovery.lfsRecoveryEnv(f.repoDir, record!.snapshot!, record!.losslessVerify!.lfsTree!);
+    expect(env.GIT_DIR).toBe(path.join(objects, 'recovery.git'));
     await fs.rm(clean);
     if (scenario === 'interrupted') {
       const original = lfsRecovery.restoreLfsFiles;
@@ -578,6 +586,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     }
     expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
     expect((await fs.readFile(file)).equals(expected)).toBe(true);
+    if (scenario === 'isolated') expect(await fs.readFile(unrelated, 'utf8')).toBe('invalid\n');
     expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(head);
     expect(git(f.worktreePath, 'branch', '--show-current')).toBe(f.branch);
     expect(git(f.worktreePath, 'show', ':model space.bin')).toBe(pointer.toString().trim());
