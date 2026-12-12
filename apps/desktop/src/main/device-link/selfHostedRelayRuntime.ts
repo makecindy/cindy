@@ -120,6 +120,7 @@ import {
   RelayDeployError,
   uninstallRelayFromServer,
 } from './selfHostedRelayDeploy.js';
+import { claimDockerRelay, DockerRelayClaimError } from './selfHostedRelayDocker.js';
 import { refreshRelayCertificatesSoon } from './selfHostedRelayFrameAuth.js';
 import { createJoinRequest, startAgentNetRelay, tenantVerifyCode, verifyJoinPairingProof, verifyTenantPairingProof, type JoinRequest, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { createNotificationBridge } from '@cindy/agent-net-relay/notification-bridge';
@@ -191,6 +192,7 @@ let pendingTimer: ReturnType<typeof setInterval> | null = null;
 let join: SelfHostedRelayJoinView = { status: 'idle' };
 let joinAbort: AbortController | null = null;
 let deployJob: SelfHostedRelayDeployJobView | null = null;
+let dockerClaiming = false;
 let ownerEpoch = 0;
 
 let accountOffers: RelayAccountOffer[] = [];
@@ -284,15 +286,17 @@ export function getState(): SelfHostedRelayState {
     deployments: config.deployments.map((deployment) => ({
       relayId: deployment.relayId,
       sshHostId: deployment.sshHostId,
+      ...(deployment.kind ? { kind: deployment.kind } : {}),
       address: deployment.address,
       baseUrl: deployment.baseUrl,
       name: deployment.name,
       relayVersion: deployment.complete ? deployment.relayVersion : '',
       deployedAt: deployment.deployedAt,
       active: relay?.relayId === deployment.relayId,
-      upgradeAvailable: Boolean(bundled && deployment.complete && bundled !== deployment.relayVersion),
+      upgradeAvailable: deployment.kind === 'docker' ? false : Boolean(bundled && deployment.complete && bundled !== deployment.relayVersion),
     })),
     deployJob,
+    ...(dockerClaiming ? { dockerClaiming: true } : {}),
     bundledRelayVersion: bundled,
     joinLink: joinLink
       ? { link: joinLink.link, expiresAt: new Date(joinLink.expiresAt).toISOString(), otherAccounts: joinLink.otherAccounts }
@@ -1450,7 +1454,10 @@ function findDeployment(config: RelayConfig, relayId: string): RelayDeployment |
 }
 
 function withDeployment(deployments: RelayDeployment[], record: RelayDeployment): RelayDeployment[] {
-  const same = (deployment: RelayDeployment) => deployment.relayId === record.relayId || deployment.sshHostId === record.sshHostId;
+  const same = (deployment: RelayDeployment) =>
+    deployment.relayId === record.relayId ||
+    (Boolean(record.sshHostId) && deployment.sshHostId === record.sshHostId) ||
+    (record.kind === 'docker' && deployment.kind === 'docker' && deployment.baseUrl === record.baseUrl);
   const index = deployments.findIndex(same);
   if (index < 0) return [...deployments, record];
   return deployments.flatMap((deployment, i) => (i === index ? [record] : same(deployment) ? [] : [deployment]));
@@ -1505,7 +1512,7 @@ function runDeployJob(plan: DeployJobPlan, work: (onStep: (step: SelfHostedRelay
 function deploy(input: { sshHostId: string; address: string; name: string; replaceExisting: boolean }, action: 'deploy' | 'upgrade'): CommandResult {
   const notReady = requireReady();
   if (notReady) return { state: getState(), error: notReady };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   if (!bundledRelayVersion()) return { state: getState(), error: 'BUNDLE_MISSING' };
   const previous = readRelayConfig().deployments.find((deployment) => deployment.sshHostId === input.sshHostId) ?? null;
   const reuse = previous && !input.replaceExisting ? readRelaySecrets(previous.relayId) : null;
@@ -1585,18 +1592,110 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
   return { state: getState() };
 }
 
+async function claimDocker(input: { address: string; name: string; setupToken: string }): Promise<CommandResult> {
+  const notReady = requireReady();
+  if (notReady) return { state: getState(), error: notReady };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
+  const assertOwner = captureOwner();
+  const baseUrl = relayBaseUrlForAddress(input.address);
+  const previous = readRelayConfig().deployments.find((deployment) => deployment.kind === 'docker' && deployment.baseUrl === baseUrl) ?? null;
+  if (previous?.complete) return { state: getState(), error: 'ALREADY_INITIALIZED' };
+  const reuse = previous ? readRelaySecrets(previous.relayId) : null;
+  const relayId = reuse && previous ? previous.relayId : randomUUID();
+  const secrets = reuse ?? generateOwnerSecrets();
+  const init = ownerInitArgs(relayId, secrets, input.name);
+  const record: RelayDeployment = {
+    sshHostId: '',
+    kind: 'docker',
+    address: input.address,
+    baseUrl,
+    relayId,
+    name: input.name,
+    ownerPublicKey: init.ownerPublicKey,
+    relayVersion: '',
+    deployedAt: new Date().toISOString(),
+    complete: false,
+  };
+  dockerClaiming = true;
+  emitChanged();
+  let errorCode: SelfHostedRelayErrorCode | undefined;
+  try {
+    const sharingAuth = await sharingAuthConfig();
+    assertOwner();
+    const previousConfig = readRelayConfig();
+    if (!reuse) writeRelaySecrets(relayId, secrets);
+    writeRelayConfig({ ...previousConfig, deployments: withDeployment(previousConfig.deployments, record) });
+    const agentNetBootstrap = ensureOwnerAgentNetBootstrap(relayId, input.name);
+    const { relayVersion } = await claimDockerRelay({
+      baseUrl,
+      setupToken: input.setupToken,
+      init,
+      agentNetBootstrap,
+      tryVerifyExisting: Boolean(reuse),
+      auth: {
+        issuer: sharingAuth.issuer,
+        region: sharingAuth.region ?? 'global',
+        ...(sharingAuth.peers?.[0]?.region
+          ? { peerIssuer: sharingAuth.peers[0].issuer, peerRegion: sharingAuth.peers[0].region }
+          : {}),
+      },
+      verifyAgentNet: async (url) => {
+        assertOwner();
+        await agentNetClientForRelay(relayId, url).directory();
+        assertOwner();
+      },
+    });
+    assertOwner();
+    const config = readRelayConfig();
+    const name = findDeployment(config, relayId)?.name ?? record.name;
+    const done: RelayDeployment = {
+      ...record,
+      name,
+      relayVersion: relayVersion || bundledRelayVersion() || 'docker',
+      deployedAt: new Date().toISOString(),
+      complete: true,
+    };
+    const inUse = config.active?.relayId === relayId;
+    writeRelayConfig({
+      ...config,
+      deployments: withDeployment(config.deployments, done),
+      ...(inUse ? { active: deploymentActive(done) } : {}),
+    });
+    if (inUse) restartDeviceLinkForRelayChange();
+    log.info('docker relay claimed');
+  } catch (error) {
+    assertOwner();
+    const code = error instanceof DockerRelayClaimError || error instanceof RelayDeployError ? error.code : 'DEPLOY_FAILED';
+    const serverUntouched = code === 'SETUP_TOKEN_INVALID' || code === 'ALREADY_INITIALIZED' || code === 'RATE_LIMITED';
+    if (serverUntouched && !reuse) {
+      const current = readRelayConfig();
+      removeRelayIdentity(relayId);
+      writeRelayConfig({
+        ...current,
+        deployments: current.deployments.filter((item) => item.relayId !== relayId),
+      });
+    }
+    log.warn('docker relay claim failed', { code });
+    errorCode = code;
+  } finally {
+    dockerClaiming = false;
+    emitChanged();
+  }
+  return errorCode ? { state: getState(), error: errorCode } : { state: getState() };
+}
+
 function upgradeDeployment(relayId: string): CommandResult {
   const deployment = findDeployment(readRelayConfig(), relayId);
-  if (!deployment) return { state: getState(), error: 'NO_DEPLOYMENT' };
+  if (!deployment || deployment.kind === 'docker') return { state: getState(), error: 'NO_DEPLOYMENT' };
   return deploy({ sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, replaceExisting: false }, 'upgrade');
 }
 
 function uninstallDeployment(relayId: string, removeData: boolean): CommandResult {
   const notReady = requireReady();
   if (notReady) return { state: getState(), error: notReady };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   const deployment = findDeployment(readRelayConfig(), relayId);
-  if (!deployment) return { state: getState(), error: 'NO_DEPLOYMENT' };
+  if (!deployment || deployment.kind === 'docker') return { state: getState(), error: 'NO_DEPLOYMENT' };
   const target = { sshHostId: deployment.sshHostId, address: deployment.address, name: deployment.name, baseUrl: deployment.baseUrl };
   runDeployJob({ action: 'uninstall', steps: [...RELAY_UNINSTALL_STEPS], target, relayId, serverChanged: true }, async (onStep, assertOwner) => {
     await uninstallRelayFromServer(deployment.sshHostId, deployment, removeData, onStep, assertOwner);
@@ -1624,7 +1723,7 @@ function forgetDeploymentLocally(deployment: RelayDeployment, removeIdentity: bo
 function forgetDeployment(relayId: string): CommandResult {
   const deployment = findDeployment(readRelayConfig(), relayId);
   if (!deployment) return { state: getState(), error: 'NO_DEPLOYMENT' };
-  if (deployJob?.status === 'running') return { state: getState(), error: 'BUSY' };
+  if (deployJob?.status === 'running' || dockerClaiming) return { state: getState(), error: 'BUSY' };
   forgetDeploymentLocally(deployment, true);
   if (deployJob?.relayId === relayId) deployJob = null;
   return { state: getState() };
@@ -1691,6 +1790,7 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
   const secrets = readRelaySecrets(deployment.relayId);
   if (!secrets) return { state: getState(), deploymentStatus: { online: false } };
   let status: SelfHostedRelayDeploymentStatus = { online: false };
+  let reportedVersion: string | null = null;
   try {
     const res = await fetch(`${deployment.baseUrl}/api/device-link/relay/admin/status`, {
       headers: { authorization: `CindyRelay ${secrets.credential}` },
@@ -1698,6 +1798,10 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
     });
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     if (res.ok && body?.relayId === deployment.relayId) {
+      if (typeof body.relayVersion === 'string') {
+        const trimmedVersion = body.relayVersion.trim();
+        if (trimmedVersion.length > 0 && trimmedVersion.length <= 64) reportedVersion = trimmedVersion;
+      }
       status = {
         online: true,
         devices: countOf(body.devices),
@@ -1716,6 +1820,18 @@ async function deploymentStatus(relayId: string): Promise<CommandResult> {
     status = { online: false };
   }
   assertOwner();
+  if (deployment.kind === 'docker' && reportedVersion) {
+    const current = readRelayConfig();
+    const existing = findDeployment(current, deployment.relayId);
+    if (existing?.kind === 'docker' && existing.relayVersion !== reportedVersion) {
+      writeRelayConfig({
+        ...current,
+        deployments: current.deployments.map((item) =>
+          item.relayId === deployment.relayId ? { ...item, relayVersion: reportedVersion } : item,
+        ),
+      });
+    }
+  }
   return { state: getState(), deploymentStatus: status };
 }
 
@@ -2012,6 +2128,8 @@ async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> 
       return { state: getState() };
     case 'deploy':
       return deploy(command, 'deploy');
+    case 'claim-docker':
+      return claimDocker(command);
     case 'upgrade-deployment':
       return upgradeDeployment(command.relayId);
     case 'uninstall-deployment':

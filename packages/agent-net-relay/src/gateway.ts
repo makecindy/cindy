@@ -2,16 +2,20 @@ import { createServer } from 'node:http';
 import { createServer as createSecureServer, type Server as SecureServer } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { createLoopbackIngress } from './ingress.js';
+import { trustedProxies } from './clientAddress.js';
 import { createTurnIngress } from '@cindy/device-link-relay/turn-ingress';
 
 export async function startRelayGateway(options: {
   host: string; port: number; legacyUrl: string; agentNetUrl: string;
   tls?: { cert: string | Buffer; key: string | Buffer };
   turnSocket?: string;
+  trustProxy?: boolean;
+  trustedProxies?: readonly string[];
 }): Promise<{ port: number; updateTls(value: { cert: string | Buffer; key: string | Buffer }): void; close(): Promise<void> }> {
   const protocol = options.tls ? 'https' : 'http';
-  const modern = createLoopbackIngress(options.agentNetUrl, (p) => /^\/api\/agent-net(?:\/|\?|$)/.test(p), protocol);
-  const legacy = createLoopbackIngress(options.legacyUrl, () => true, protocol);
+  const ingressOptions = options.trustProxy ? { trustProxy: true, trustedProxy: trustedProxies(options.trustedProxies) } : undefined;
+  const modern = createLoopbackIngress(options.agentNetUrl, (p) => /^\/api\/agent-net(?:\/|\?|$)/.test(p), protocol, ingressOptions);
+  const legacy = createLoopbackIngress(options.legacyUrl, () => true, protocol, ingressOptions);
   const listener = (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     if (!modern.http(req, res)) legacy.http(req, res);
   };

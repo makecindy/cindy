@@ -1039,3 +1039,175 @@ it('exposes agentNetLocalCredentialsUnreadable and backs up unreadable credentia
   expect(h.noteReenrollmentApprovalRequired).toHaveBeenCalledTimes(1);
   expect(h.noteIdentityRefused).toHaveBeenCalledWith('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
 });
+
+it('preserves a completed Docker deployment when re-claiming the same domain, and recovers an incomplete claim after setup closes', async () => {
+  const existingId = '66666666-6666-4666-8666-666666666666';
+  const existingPub = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.set('account-a', {
+    ...emptyConfig(),
+    deployments: [{
+      sshHostId: '',
+      kind: 'docker',
+      address: 'done.example.com',
+      baseUrl: 'https://done.example.com',
+      relayId: existingId,
+      name: 'Done Docker',
+      ownerPublicKey: existingPub,
+      relayVersion: '0.6.0',
+      deployedAt: '2026-12-07T00:00:00.000Z',
+      complete: true,
+    }],
+  });
+  h.secrets.set(existingId, { credential: 'existing-cred', seed: 'A'.repeat(43) });
+  const fetchSpy = vi.fn();
+  vi.stubGlobal('fetch', fetchSpy);
+
+  const dup = await command({
+    type: 'claim-docker',
+    address: 'done.example.com',
+    name: 'Overwrite attempt',
+    setupToken: 'valid-setup-token-123456',
+  });
+  expect(dup.error).toBe('ALREADY_INITIALIZED');
+  expect(fetchSpy).not.toHaveBeenCalled();
+  expect(h.deleteSecrets).not.toHaveBeenCalledWith(existingId);
+  expect(h.config.get('account-a')!.deployments).toEqual([expect.objectContaining({ relayId: existingId, complete: true, name: 'Done Docker' })]);
+
+  h.writeSecrets.mockImplementation((id: string, secrets: { credential: string; seed: string; agentNet?: unknown }) => {
+    h.secrets.set(id, secrets);
+  });
+  let claimedRelayId = '';
+  let claimedPubKey = '';
+  let setupOpen = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/device-link/relay/docker-setup') {
+      if (!setupOpen) return new Response(JSON.stringify({ error: { code: 'NOT_FOUND' } }), { status: 404 });
+      const body = JSON.parse(String(init?.body)) as { init: { relayId: string; ownerPublicKey: string } };
+      claimedRelayId = body.init.relayId;
+      claimedPubKey = body.init.ownerPublicKey;
+      setupOpen = false;
+      return new Response(JSON.stringify({ event: 'initialized', relayId: claimedRelayId }), { status: 200 });
+    }
+    if (pathname === '/api/device-link/relay/info') {
+      return new Response(JSON.stringify({ relayId: claimedRelayId, relayVersion: '0.6.2', ownerPublicKey: claimedPubKey }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }));
+  h.agentNet.mockRejectedValue(new Error('agent-net warming up'));
+
+  const firstAttempt = command({
+    type: 'claim-docker',
+    address: 'recover.example.com',
+    name: 'Recover Docker',
+    setupToken: 'valid-setup-token-123456',
+  });
+  await vi.runAllTimersAsync();
+  const firstResult = await firstAttempt;
+  expect(firstResult.error).toBe('AGENT_NET_VERIFY_FAILED');
+  expect(firstResult.state.dockerClaiming).toBeUndefined();
+  expect(h.config.get('account-a')!.deployments.find((d) => d.address === 'recover.example.com')).toMatchObject({
+    relayId: claimedRelayId,
+    complete: false,
+  });
+
+  h.agentNet.mockResolvedValue({ devices: [] });
+  const retryAttempt = command({
+    type: 'claim-docker',
+    address: 'recover.example.com',
+    name: 'Recover Docker',
+    setupToken: 'valid-setup-token-123456',
+  });
+  await vi.runAllTimersAsync();
+  const retryResult = await retryAttempt;
+  expect(retryResult.error).toBeUndefined();
+  expect(h.config.get('account-a')!.deployments.find((d) => d.address === 'recover.example.com')).toMatchObject({
+    relayId: claimedRelayId,
+    relayVersion: '0.6.2',
+    complete: true,
+  });
+});
+
+it('blocks forget-deployment and exposes dockerClaiming while a Docker claim is in progress', async () => {
+  h.writeSecrets.mockImplementation((id: string, secrets: { credential: string; seed: string; agentNet?: unknown }) => {
+    h.secrets.set(id, secrets);
+  });
+  const setupGate = deferred<Response>();
+  let claimedRelayId = '';
+  let claimedPubKey = '';
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/device-link/relay/docker-setup') {
+      const body = JSON.parse(String(init?.body)) as { init: { relayId: string; ownerPublicKey: string } };
+      claimedRelayId = body.init.relayId;
+      claimedPubKey = body.init.ownerPublicKey;
+      return setupGate.promise;
+    }
+    if (pathname === '/api/device-link/relay/info') {
+      return new Response(JSON.stringify({ relayId: claimedRelayId, relayVersion: '0.6.2', ownerPublicKey: claimedPubKey }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }));
+  h.agentNet.mockResolvedValue({ devices: [] });
+
+  const claiming = command({
+    type: 'claim-docker',
+    address: 'inflight.example.com',
+    name: 'Inflight Docker',
+    setupToken: 'valid-setup-token-123456',
+  });
+  await vi.runAllTimersAsync();
+
+  expect(claimedRelayId).not.toBe('');
+  expect(getState().dockerClaiming).toBe(true);
+
+  const forgetWhileClaiming = await command({ type: 'forget-deployment', relayId: claimedRelayId });
+  expect(forgetWhileClaiming.error).toBe('BUSY');
+  expect(h.deleteSecrets).not.toHaveBeenCalledWith(claimedRelayId);
+  expect(h.config.get('account-a')!.deployments.some((d) => d.relayId === claimedRelayId)).toBe(true);
+
+  setupGate.resolve(new Response(JSON.stringify({ event: 'initialized', relayId: claimedRelayId }), { status: 200 }));
+  await vi.runAllTimersAsync();
+  const result = await claiming;
+  expect(result.error).toBeUndefined();
+  expect(result.state.dockerClaiming).toBeUndefined();
+  expect(getState().dockerClaiming).toBeUndefined();
+  expect(h.config.get('account-a')!.deployments.find((d) => d.relayId === claimedRelayId)).toMatchObject({ complete: true });
+});
+
+it('refreshes stored relayVersion for a Docker deployment when deployment-status reports a newer container version', async () => {
+  const relayId = '77777777-7777-4777-8777-777777777777';
+  const pubKey = relayPublicKeyOf(nodeRelayAuthCrypto, 'A'.repeat(43))!;
+  h.config.set('account-a', {
+    ...emptyConfig(),
+    deployments: [{
+      sshHostId: '',
+      kind: 'docker',
+      address: 'upgraded.example.com',
+      baseUrl: 'https://upgraded.example.com',
+      relayId,
+      name: 'Upgraded Docker',
+      ownerPublicKey: pubKey,
+      relayVersion: '0.6.0',
+      deployedAt: '2026-12-07T00:00:00.000Z',
+      complete: true,
+    }],
+  });
+  h.secrets.set(relayId, { credential: 'cred-1', seed: 'A'.repeat(43) });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/device-link/relay/admin/status') {
+      return new Response(JSON.stringify({ relayId, relayVersion: '0.7.0', devices: 2, online: 1, certificateExpiresAt: null }), { status: 200 });
+    }
+    if (pathname === '/api/agent-net/info') {
+      return new Response(JSON.stringify({ protocolVersion: 2, features: ['tenants-v1'] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }));
+
+  const res = await command({ type: 'deployment-status', relayId });
+  expect(res.error).toBeUndefined();
+  expect(res.deploymentStatus).toMatchObject({ online: true, devices: 2, onlineDevices: 1, agentNet: true, tenants: true });
+  expect(res.state.deployments.find((d) => d.relayId === relayId)?.relayVersion).toBe('0.7.0');
+  expect(h.config.get('account-a')!.deployments.find((d) => d.relayId === relayId)?.relayVersion).toBe('0.7.0');
+});

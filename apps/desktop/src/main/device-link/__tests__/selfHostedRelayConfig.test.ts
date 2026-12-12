@@ -61,3 +61,30 @@ it('reads a legacy single deployment and writes the list with a legacy copy olde
   invalidateRelayConfigCache();
   expect(readRelayConfig().deployments).toEqual([deployment(1), second]);
 });
+
+it('persists multiple Docker deployments with empty sshHostId and deduplicates by baseUrl', () => {
+  const docker1: RelayDeployment = {
+    ...deployment(4),
+    sshHostId: '',
+    kind: 'docker',
+    address: 'relay-a.example.com',
+    baseUrl: 'https://relay-a.example.com',
+  };
+  const docker2: RelayDeployment = {
+    ...deployment(5),
+    sshHostId: '',
+    kind: 'docker',
+    address: 'relay-b.example.com',
+    baseUrl: 'https://relay-b.example.com',
+  };
+  const dupDocker1: RelayDeployment = {
+    ...deployment(6),
+    sshHostId: '',
+    kind: 'docker',
+    address: 'relay-a.example.com',
+    baseUrl: 'https://relay-a.example.com',
+  };
+  writeRelayConfig({ version: 2, host, active: null, deployments: [deployment(1), docker1, docker2, dupDocker1] });
+  invalidateRelayConfigCache();
+  expect(readRelayConfig().deployments).toEqual([deployment(1), docker1, docker2]);
+});

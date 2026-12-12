@@ -32,6 +32,7 @@ export type SelfHostedRelayCommand =
   | { type: 'cancel-join' }
   | { type: 'use-official' }
   | { type: 'deploy'; sshHostId: string; address: string; name: string; replaceExisting: boolean }
+  | { type: 'claim-docker'; address: string; name: string; setupToken: string }
   | { type: 'upgrade-deployment'; relayId: string }
   | { type: 'uninstall-deployment'; relayId: string; removeData: boolean }
   | { type: 'forget-deployment'; relayId: string }
@@ -78,6 +79,9 @@ export type RelayDeployErrorCode =
   | 'NOT_REACHABLE'
   | 'AGENT_NET_START_FAILED'
   | 'AGENT_NET_VERIFY_FAILED'
+  | 'SETUP_TOKEN_INVALID'
+  | 'ALREADY_INITIALIZED'
+  | 'RATE_LIMITED'
   | 'BUNDLE_MISSING'
   | 'DEPLOY_FAILED';
 
@@ -183,6 +187,7 @@ export type SelfHostedRelayServerCheck =
 export interface SelfHostedRelayDeploymentView {
   relayId: string;
   sshHostId: string;
+  kind?: 'ssh' | 'docker';
   address: string;
   baseUrl: string;
   name: string;
@@ -225,6 +230,7 @@ export interface SelfHostedRelayState {
   };
   deployments: SelfHostedRelayDeploymentView[];
   deployJob: SelfHostedRelayDeployJobView | null;
+  dockerClaiming?: boolean;
   bundledRelayVersion: string | null;
   joinLink: { link: string; expiresAt: string; otherAccounts?: boolean } | null;
   pendingRequests: SelfHostedRelayPairRequestView[];
@@ -263,6 +269,38 @@ export function relayBaseUrlForAddress(address: string): string {
   return address.includes(':') ? `https://[${address}]` : `https://${address}`;
 }
 
+export function normalizeDockerRelayAddress(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || /^http:\/\//i.test(trimmed)) return null;
+  const withoutScheme = trimmed.replace(/^https:\/\//i, '').replace(/\/+$/, '');
+  return normalizeRelayAddress(withoutScheme);
+}
+
+export const DOCKER_SETUP_TOKEN_MIN_LENGTH = 16;
+export const DOCKER_SETUP_TOKEN_MAX_LENGTH = 256;
+
+export function buildDockerComposeSnippet(publicUrl: string, setupToken: string | null): string {
+  const tokenLine = setupToken
+    ? `      SETUP_TOKEN: ${JSON.stringify(setupToken).replace(/\$/g, '$$$$')}`
+    : '      SETUP_TOKEN: "${SETUP_TOKEN:?set a random SETUP_TOKEN (>= 16 chars)}"';
+  return `services:
+  cindy-relay:
+    image: ghcr.io/makecindy/cindy-relay:latest
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: ${publicUrl}
+${tokenLine}
+      TRUSTED_PROXIES: "127.0.0.0/8,::1,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
+      UDP_PORT: "13479"
+    volumes:
+      - cindy-relay-data:/var/lib/cindy-relay
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "13479:13479/udp"
+
+volumes:
+  cindy-relay-data:`;
+}
 function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -351,6 +389,16 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
       const name = normalizeRelayName(raw.name);
       if (!address || !name) return null;
       return { type: 'deploy', sshHostId: raw.sshHostId, address, name, replaceExisting: raw.replaceExisting };
+    }
+    case 'claim-docker': {
+      if (typeof raw.address !== 'string' || typeof raw.setupToken !== 'string') return null;
+      const address = normalizeDockerRelayAddress(raw.address);
+      const name = normalizeRelayName(raw.name);
+      const setupToken = raw.setupToken.trim();
+      if (!address || !name || setupToken.length < DOCKER_SETUP_TOKEN_MIN_LENGTH || setupToken.length > DOCKER_SETUP_TOKEN_MAX_LENGTH) {
+        return null;
+      }
+      return { type: 'claim-docker', address, name, setupToken };
     }
     case 'uninstall-deployment': {
       const relayId = relayIdOf(raw);
