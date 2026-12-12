@@ -278,6 +278,16 @@ function parseTextResetAt(
   nowMs: number,
   opts?: UsageLimitRecoveryParseOptions,
 ): number | null {
+  // Providers may report a wall-clock timestamp with a numeric UTC offset
+  // in prose, for example "reset at 2026-11-09 00:00:00 +0800 CST".
+  const offsetDate = text.match(
+    /\b(?:reset|resets)\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?\s+[+-]\d{4})(?:\s+[A-Z]{2,6})?/i,
+  );
+  if (offsetDate) {
+    const parsed = Date.parse(offsetDate[1]);
+    if (Number.isFinite(parsed) && parsed > nowMs) return parsed;
+  }
+
   const isoMatches = text.match(
     /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})\b/g,
   );
