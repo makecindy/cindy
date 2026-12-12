@@ -71,15 +71,15 @@ test('execution path capture stays bounded on stalled probes and honors cancella
   const root = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'command-path-bounded-')));
   try {
     let releaseStalled: (() => void) | undefined;
+    const controller = new AbortController();
+    let eventLoopTurnRan = false;
     const stalledInspect = () => new Promise<{ physical: string; identity: string }>((resolve) => {
       releaseStalled = () => resolve({ physical: root, identity: '1:1:1' });
+      setImmediate(() => {
+        eventLoopTurnRan = true;
+        controller.abort(new Error('cancelled-by-caller'));
+      });
     });
-    const controller = new AbortController();
-    let timerRan = false;
-    setTimeout(() => {
-      timerRan = true;
-      controller.abort(new Error('cancelled-by-caller'));
-    }, 25);
     await assert.rejects(
       () => captureExecutionPath(root, 'directory', {
         timeoutMs: 500,
@@ -88,7 +88,7 @@ test('execution path capture stays bounded on stalled probes and honors cancella
       }),
       /cancelled-by-caller/,
     );
-    assert.equal(timerRan, true);
+    assert.equal(eventLoopTurnRan, true);
     releaseStalled?.();
 
     let releaseTimeout: (() => void) | undefined;

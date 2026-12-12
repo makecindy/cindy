@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
+import { once } from 'node:events';
 import { realpathSync, renameSync, mkdirSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -85,10 +87,14 @@ test('hook test rejects retired scope on delivery, sanitizes aborted output, and
   try {
     const cwd = path.join(profile, 'work');
     await fs.mkdir(cwd);
+    const server = net.createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as net.AddressInfo;
     const leakyScript = path.join(cwd, 'leaky.cjs');
     await fs.writeFile(
       leakyScript,
-      "process.stdout.write('secret-stdout\\nCINDY_PRECHECK_OK\\n'); process.stderr.write('secret-stderr\\n'); setTimeout(() => {}, 10000);",
+      `const net = require('node:net'); process.stdout.write('secret-stdout\\nCINDY_PRECHECK_OK\\n', () => process.stderr.write('secret-stderr\\n', () => { const s = net.connect(${port}, '127.0.0.1'); s.on('error', () => {}); s.unref(); })); setInterval(() => {}, 10000);`,
     );
     const quickScript = path.join(cwd, 'quick.cjs');
     await fs.writeFile(quickScript, "process.stdout.write('secret-pass\\nCINDY_PRECHECK_OK\\n'); process.stderr.write('secret-err\\n');");
@@ -117,22 +123,30 @@ test('hook test rejects retired scope on delivery, sanitizes aborted output, and
     });
 
     const abortController = new AbortController();
-    const abortedPromise = execute(
-      doc,
-      { targetSessionId: session, workingDir: cwd, command: 'cindy-node-script "leaky.cjs"', timeoutMs: 10_000 },
-      abortController.signal,
-    );
-    setTimeout(() => abortController.abort(), 180);
-    const aborted = await abortedPromise;
-    assert.equal(aborted.status, 'aborted');
-    assert.equal(aborted.aborted, true);
-    assert.equal(aborted.stdout, '');
-    assert.equal(aborted.stderr, '');
-    assert.equal(aborted.stdoutTruncated, false);
-    assert.equal(aborted.stderrTruncated, false);
-    assert.equal('checkSucceeded' in aborted, false);
-    assert.equal('prCheckDiagnosis' in aborted, false);
-    assert.equal('nextCheckAt' in aborted, false);
+    const ready = once(server, 'connection').then(([socket]) => {
+      socket.destroy();
+      abortController.abort();
+    });
+    try {
+      const abortedPromise = execute(
+        doc,
+        { targetSessionId: session, workingDir: cwd, command: 'cindy-node-script "leaky.cjs"', timeoutMs: 10_000 },
+        abortController.signal,
+      );
+      await ready;
+      const aborted = await abortedPromise;
+      assert.equal(aborted.status, 'aborted');
+      assert.equal(aborted.aborted, true);
+      assert.equal(aborted.stdout, '');
+      assert.equal(aborted.stderr, '');
+      assert.equal(aborted.stdoutTruncated, false);
+      assert.equal(aborted.stderrTruncated, false);
+      assert.equal('checkSucceeded' in aborted, false);
+      assert.equal('prCheckDiagnosis' in aborted, false);
+      assert.equal('nextCheckAt' in aborted, false);
+    } finally {
+      server.close();
+    }
 
     for (const retireKind of ['lease', 'session'] as const) {
       authorized = true;
