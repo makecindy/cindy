@@ -1085,6 +1085,49 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     } finally { await session.close(); }
   });
 
+  it('matches parallel plan calls by ID across unrelated starts and expires unused markers', async () => {
+    const handle = await start();
+    const announce = (statusText: string) => captured.onEvent?.({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText,
+    });
+    const begin = (toolCallId: string, toolName = 'update_plan') =>
+      captured.onEvent?.({ type: 'tool_execution_start', toolName, toolCallId });
+    const finish = (toolCallId: string, plan: unknown) => captured.onEvent?.({
+      type: 'tool_execution_end', toolName: 'update_plan', toolCallId, result: { details: { cindyPlan: plan } },
+    });
+    try {
+      await handle.send({ type: 'user', content: 'perform work' });
+      captured.onEvent?.({ type: 'agent_start' });
+      const initial = [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'pending' }];
+      const next = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      announce('a');
+      announce('b');
+      begin('read', 'read');
+      begin('b');
+      begin('a');
+      finish('a', initial);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'read', result: {} });
+      finish('b', next);
+      announce('unused');
+      captured.onEvent?.({ type: 'turn_end' });
+      captured.onEvent?.({ type: 'turn_start' });
+      begin('unused');
+      finish('unused', initial);
+      captured.onEvent?.({ type: 'agent_settled' });
+      const uses = [];
+      for await (const event of handle.events()) {
+        if (event.type === 'tool_use') uses.push(event.data);
+        if (event.type === 'done') break;
+      }
+      expect(uses).toMatchObject([
+        { toolUseId: 'read' },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: initial } },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: next } },
+        { toolName: 'pi:update_plan', toolUseId: 'unused' },
+      ]);
+    } finally { await handle.close(); }
+  });
+
   it('waits for the existing update_plan extension before stopping and clears progress before exit', async () => {
     const deps = buildDeps();
     const agent = new PiAgent(deps);

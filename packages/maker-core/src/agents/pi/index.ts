@@ -3634,7 +3634,7 @@ export class PiAgent extends BaseAgent {
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
-    let nextPlanCall: string | undefined;
+    const announcedPlanCalls = new Set<string>();
     let responsesReceipt: string | undefined;
     let completedResponsesId: string | undefined;
     function readResponsesCompletion(): PiResponsesCompletion | undefined {
@@ -5195,7 +5195,10 @@ export class PiAgent extends BaseAgent {
           }
           if (event.type === 'extension_ui_request') {
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
-              nextPlanCall = ctx.isStreaming && typeof event.statusText === 'string' ? event.statusText : undefined;
+              const id = event.statusText;
+              if (ctx.isStreaming && typeof id === 'string' && id && !ctx.toolNamesByCallId.has(id)) {
+                announcedPlanCalls.add(id);
+              }
               return;
             }
             if (event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
@@ -5384,12 +5387,14 @@ export class PiAgent extends BaseAgent {
             });
           }
           if (event.type === 'tool_execution_start') {
+            const cindyPlanCall = typeof event.toolCallId === 'string' && announcedPlanCalls.delete(event.toolCallId);
             if (event.toolName === 'update_plan') {
-              event = { ...event, cindyPlanCall: Boolean(nextPlanCall && nextPlanCall === event.toolCallId) };
+              event = { ...event, cindyPlanCall };
             }
-            nextPlanCall = undefined;
+          } else if (event.type === 'agent_start' || event.type === 'agent_settled'
+              || event.type === 'turn_end' || event.type === 'auto_retry_start') {
+            announcedPlanCalls.clear();
           }
-          if (event.type === 'agent_start' || event.type === 'agent_settled') nextPlanCall = undefined;
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
