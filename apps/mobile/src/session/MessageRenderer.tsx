@@ -6863,9 +6863,6 @@ function MarkdownBodyBase({
   const [tableFailedRevision, setTableFailedRevision] = useRowState<string | null>(null);
   const bodyInstance = useId();
   const documentKey = richStateKey ?? markdownImageCacheKey ?? bodyInstance;
-  const documentRevision = JSON.stringify([documentKey, text]);
-  const currentDocumentRevision = useRef(documentRevision);
-  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const handleSettledWidthLayout = useCallback((event: LayoutChangeEvent) => {
     if (!measuresSettledWidth) return;
     const nextWidth = Math.round(event.nativeEvent.layout.width);
@@ -6915,11 +6912,17 @@ function MarkdownBodyBase({
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
     && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
+  const documentRevision = useMemo(
+    () => (tableCandidate ? JSON.stringify([documentKey, text]) : ''),
+    [tableCandidate, documentKey, text],
+  );
+  const currentDocumentRevision = useRef(documentRevision);
+  useLayoutEffect(() => { currentDocumentRevision.current = documentRevision; }, [documentRevision]);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
-  const tableFailed = tableFailedRevision === documentRevision;
+  const tableFailed = documentRevision !== '' && tableFailedRevision === documentRevision;
   const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
     && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
-  const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
+  const showTableDocument = mountTableDocument && documentRevision !== '' && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
