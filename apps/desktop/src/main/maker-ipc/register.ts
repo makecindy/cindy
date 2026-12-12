@@ -1277,10 +1277,9 @@ import {
   libraryRootForRuntime,
   isLibraryExtraDirSlot,
   libraryExtraDirSlot,
-  libraryRootFromSlot,
+  validateSessionDirectoryGrants,
   replaceUserExtraDirs,
   splitExtraDirSlots,
-  validateExtraDirs,
 } from './extraDirsValidator.js';
 import {
   applyRemoteDirectoryGrantUpdate,
@@ -1933,6 +1932,7 @@ import {
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { ProductTurnUsageTargetTracker, ProductTurnWallClockTracker } from './turnWallClock.js';
 import { resolveClearSessionBoundary } from './clearSessionBoundary.js';
+import { compactInputOptions } from './sessionControlCore.js';
 import {
   assertAgentCommandListIpcCaller,
   toAgentCommandListFailure,
@@ -5954,25 +5954,7 @@ export function applyDirectoryGrants(
         ? async () => {}
         : createTaskWritableDirsUpdater(sess),
     }, {
-      validate: async (requested) => {
-        if (axis !== 'extraDirs') {
-          return validateExtraDirs(requested, workDir);
-        }
-        const { user, library } = splitExtraDirSlots(requested);
-        const userResult = await validateExtraDirs(user, workDir);
-        const libraryValid: string[] = [];
-        const libraryRejected: Array<{ path: string; reason: string }> = [];
-        for (const slot of library) {
-          const root = libraryRootFromSlot(slot);
-          const checked = await validateExtraDirs([root], workDir);
-          if (checked.valid.length === 1) libraryValid.push(libraryExtraDirSlot(checked.valid[0]));
-          else libraryRejected.push(...checked.rejected);
-        }
-        return {
-          valid: [...userResult.valid, ...libraryValid],
-          rejected: [...userResult.rejected, ...libraryRejected],
-        };
-      },
+      validate: requested => validateSessionDirectoryGrants(axis, requested, workDir),
       readExtraDirs: () => readSessionExtraDirsFromDb(sessionId),
       readWritableDirs: () => readSessionWritableDirsFromDb(sessionId),
       excludeConflicts: async (candidates, blocked) => {
@@ -25780,13 +25762,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!remote) await observeLocalInputClearBoundary(sid);
       await inputCoordinator.ensureQueueRestored(sid).catch(() => undefined);
       await assertRemoteInputControlBoundary(sid, remote, opts);
-      if (!createOpts || typeof createOpts !== 'object') {
-        throwIpcError('INVALID_PARAMS', 'createOpts required');
-      }
-      const typedCreateOpts = createOpts as AgentInputCreateOpts;
-      if (typedCreateOpts.agentKind !== 'claude-code') {
-        throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
-      }
+      const typedCreateOpts = compactInputOptions(createOpts);
       return inputCoordinator.compact(
         sid,
         typedCreateOpts,

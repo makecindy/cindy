@@ -2918,6 +2918,29 @@ describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)'
       expect(deps, `effect deps 应包含 ${dep}`).toContain(dep);
     }
   });
+
+  it('keeps firstMessage typing subscriptions isolated outside NewRemoteSessionScreen render boundary', () => {
+    const screenStart = source.indexOf('export default function NewRemoteSessionScreen()');
+    const paletteStart = source.indexOf('function NewSessionComposerPalette(');
+    const inputStart = source.indexOf('function NewSessionComposerInput(');
+    const goalStart = source.indexOf('function NewSessionGoalSheetForm(');
+    expect(screenStart).toBeGreaterThan(-1);
+    expect(paletteStart).toBeGreaterThan(screenStart);
+    expect(inputStart).toBeGreaterThan(paletteStart);
+    expect(goalStart).toBeGreaterThan(inputStart);
+    const screenBody = source.slice(screenStart, paletteStart);
+    const paletteBody = source.slice(paletteStart, inputStart);
+    const inputBody = source.slice(inputStart, goalStart);
+    expect(screenBody).not.toContain('useSyncExternalStore(firstMessageStore.subscribe');
+    expect(screenBody).not.toContain('useMobileVoiceRecordingTimer(');
+    expect(screenBody).toContain('<NewSessionComposerPalette');
+    expect(screenBody).toContain('<NewSessionComposerInput');
+    expect(screenBody).toContain('<NewSessionGoalSheetForm');
+    expect(screenBody).toContain('effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };');
+    expect(paletteBody).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(source.slice(goalStart)).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(inputBody).toContain('useSyncExternalStore(\n    store.subscribe,\n    store.getSnapshot,');
+  });
 });
 
 describe('closed saved model requires reselection', () => {

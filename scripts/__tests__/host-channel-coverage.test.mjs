@@ -698,7 +698,7 @@ test('embeddedOnlyRegistrars detects embedded-only calls in real bootstrap-elect
 function virtualService(ts, root, files) {
   const slash = name => name.replaceAll('\\', '/');
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
-  const fileNames = [...map.keys()];
+  const fileNames = Object.keys(files);
   const require = createRequire(path.join(root, 'apps/desktop/package.json'));
   for (const dependency of ['electron/electron.d.ts', '@types/node/events.d.ts', 'typescript/lib/lib.es5.d.ts']) {
     const name = require.resolve(dependency);
