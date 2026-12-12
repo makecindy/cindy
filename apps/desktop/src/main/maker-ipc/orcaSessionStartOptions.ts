@@ -17,6 +17,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import {
   knownNonOrcaSessionIds,
   readOrcaRoleFromVendorOptions,
+  rememberOrcaSessionRole,
 } from './orcaMcpHydrationCache.js';
 
 type OrcaRole = 'lead' | 'worker';
@@ -326,7 +327,10 @@ export async function applyLeadVendorOptions(
     const read = handoff.stage(leadSessionId, teamId, briefing ?? undefined);
     if (read) patch.pluginEngineRoleBriefing = read;
   }
-  await live?.setVendorOptions(patch);
+  if (live) {
+    await live.setVendorOptions(patch);
+    rememberOrcaSessionRole(leadSessionId, 'lead');
+  }
 }
 
 export async function prepareAcpRoleBriefingForStart(o: MakerSessionCreateOpts, handoff: AcpLeadBriefingHandoff) {

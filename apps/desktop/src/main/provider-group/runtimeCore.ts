@@ -39,6 +39,7 @@ export interface ProviderGroupRuntimePorts {
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
+  captureCatalogAccess: NonNullable<ProviderGroupDirectoryDeps['captureCatalogAccess']> | null;
   listLocalProviders(): Promise<ProviderView[]>;
   pluginGroups: PluginGroupLocalPorts | null;
   localDeviceName(): string;
@@ -304,6 +305,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       localDeviceName: () => ports.localDeviceName(),
       localAppVersion: () => ports.localAppVersion(),
       listDevices: () => ports.listDevices(),
+      captureCatalogAccess: ports.captureCatalogAccess ?? undefined,
       readDeviceProviders: async (agentDeviceId, options) => rememberPools(agentDeviceId,
         await readDeviceProviderViews(ports.remoteBackgroundInvoke, agentDeviceId,
           { groupMember: true, live: options?.live, ownFreshness: true })),

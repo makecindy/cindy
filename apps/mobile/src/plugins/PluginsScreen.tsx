@@ -1115,6 +1115,7 @@ function PluginDirectory() {
       params: {
         deviceId: selected.row.host.deviceId,
         deviceName: selected.row.host.deviceName,
+        deviceExplicit: "1",
         draft: t("plugins.taskDraft", {
           name: text(selected.row.item.display.title),
         }),

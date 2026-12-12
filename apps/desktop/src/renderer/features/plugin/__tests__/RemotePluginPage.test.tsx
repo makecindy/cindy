@@ -86,6 +86,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     remoteConfiguration: React.ReactNode;
     remoteFileUpdate?: boolean;
     onUpdateFromFile(): void;
+    onUninstall?: () => void;
     onBack(): void;
     detail: { enabled: boolean };
   }) => (
@@ -97,6 +98,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
       {props.remoteConfiguration}
       <button onClick={props.onBack}>Back</button>
       {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
+      {props.onUninstall ? <button onClick={props.onUninstall}>Uninstall</button> : null}
     </>
   ),
 }));
@@ -996,6 +998,30 @@ describe('selected plugin host', () => {
     ui.rerender(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online active />);
     await screen.findByText('computer-a');
   });
+  it('preserves a corrupt receipt fingerprint when uninstalling a remote plugin', async () => {
+    const fingerprint = 'a'.repeat(64);
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0]?.actionId === 'management:snapshot') {
+        const data = snapshot(device);
+        (data.ghosts[0] as { approval: unknown }).approval = { state: 'invalid', fingerprint };
+        return { effects: [], result: data };
+      }
+      return normal(device, channel, args);
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+    fireEvent.click(await screen.findByText('computer-a'));
+    fireEvent.click(screen.getByText('Uninstall'));
+    await waitFor(() =>
+      expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(true),
+    );
+    const call = invoke.mock.calls.find((c) => c[2][0].actionId === 'management:begin')!;
+    expect(call[2][0].input).toMatchObject({
+      kind: 'uninstall',
+      expectedInstalledApproval: 'invalid:' + fingerprint,
+    });
+  });
+
   it('routes enable/disable with target physical instance and approval without reading the local store', async () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('computer-a'));

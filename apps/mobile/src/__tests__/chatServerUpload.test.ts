@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createChatServerUpload } from '@/chat/chatServerUpload';
+import type { ChatUploadPendingTransfer } from '@/chat/chatServerUpload';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 
 const room = '00000000-0000-4000-8000-000000000001';
 const media = '00000000-0000-4000-8000-000000000002';
@@ -7,7 +9,7 @@ const file = { name: 'report.pdf', size: 42, mimeType: 'application/pdf' };
 function fixture() {
   let current = true;
   const request = vi.fn().mockResolvedValue({ id: media, uploadUrl: 'https://upload.example.invalid/signed' });
-  const put = vi.fn(async () => {});
+  const put = vi.fn<Parameters<typeof createChatServerUpload>[0]['put']>(async () => {});
   const upload = createChatServerUpload({ request, put, current: () => current, operationId: () => 'upload-operation' });
   return { request, put, upload, invalidate: () => { current = false; } };
 }
@@ -20,7 +22,7 @@ describe('mobile direct private media upload', () => {
       [`/conversations/${room}/media`, 'POST', { operationId: 'media:upload-operation', name: file.name, type: mimeType, size: 42 }],
       [`/conversations/${room}/media/${media}/complete`, 'POST', { operationId: `seal:${media}` }],
     ]);
-    expect(f.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///picked', mimeType, undefined);
+    expect(f.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///picked', mimeType, undefined, undefined, expect.any(Function));
     expect(result).toMatchObject({ id: media, name: file.name, path: '', ext: '.pdf', category: mimeType.startsWith('image/') ? 'image' : 'file' });
     expect(JSON.stringify(result)).not.toContain('https:');
   });
@@ -28,6 +30,41 @@ describe('mobile direct private media upload', () => {
     const f = fixture(); f.put.mockRejectedValue(new Error('NETWORK'));
     await expect(f.upload(room, file, 'file:///picked')).rejects.toThrow('NETWORK');
     expect(f.request).toHaveBeenCalledTimes(1);
+  });
+  it.each([false, true])('retries only seal when a completed PUT is recovered (%s)', async beginWithReceipt => {
+    const f = fixture();
+    const transfer = { transferId: 'receipt-1', kind: 'chat', mediaId: media, roomId: room, mimeType: file.mimeType } as const;
+    const acknowledgeUpload = vi.fn(async () => {});
+    let pending: ChatUploadPendingTransfer | undefined = beginWithReceipt ? transfer : undefined;
+    configureNativeBackgroundUploadRuntime({
+      platform: 'ios',
+      native: {
+        startUpload: vi.fn(),
+        getUploadResult: async transferId => ({ state: 'completed', transferId, status: 200 }),
+        acknowledgeUpload,
+      },
+    });
+    try {
+      f.put.mockImplementation(async (_url, _uri, _type, _signal, onTransferAttempt) => {
+        await onTransferAttempt?.(transfer.transferId);
+      });
+      const seal = vi.fn().mockRejectedValueOnce(new Error('SERVICE_UNAVAILABLE')).mockResolvedValue(undefined);
+      f.request.mockImplementation(async path => path.endsWith('/complete')
+        ? seal()
+        : { id: media, uploadUrl: 'https://upload.example.invalid/signed' });
+      const upload = () => f.upload(room, file, 'file:///picked', undefined, {
+        pendingTransfer: pending,
+        onPendingTransfer: next => { pending = next ?? undefined; },
+      });
+      await expect(upload()).rejects.toThrow('SERVICE_UNAVAILABLE');
+      expect(pending).toEqual(transfer);
+      await expect(upload()).resolves.toMatchObject({ id: media });
+      expect(f.put).toHaveBeenCalledTimes(beginWithReceipt ? 0 : 1);
+      expect(seal).toHaveBeenCalledTimes(2);
+      expect(acknowledgeUpload).not.toHaveBeenCalled();
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
   });
   it.each(['prepare', 'put', 'complete'])('rejects a late result after owner changes during %s', async stage => {
     const f = fixture();

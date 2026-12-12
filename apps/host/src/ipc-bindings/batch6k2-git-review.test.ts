@@ -15,16 +15,26 @@ import {
   readReviewBranchDiff, readReviewCommitDiff, readReviewCommits, readReviewData, readReviewFileDiff,
   readReviewImagePreview, readReviewMarkdownPreview, readReviewSummary, parseOpenFilePayload, resolveReviewOpenTarget,
 } from '../../../desktop/src/main/git-review/readCore.ts';
-import { defaultScopeResolverDeps, resolveReviewScope } from '../../../desktop/src/main/git-review/scopeResolver.ts';
+import { defaultScopeResolverDeps, resolveReviewScope, withSessionReviewWorkspace } from '../../../desktop/src/main/git-review/scopeResolver.ts';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.ts';
 import type { FileDiff, GitReviewDeps } from '../../../desktop/src/main/git-review/types.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createGitReadAdmission, type GitReadAdmission } from '../agent/git-read-admission.ts';
 import { createReadOnlyReviewBackend } from '../agent/git-review-backend.ts';
+import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
+import { hostBlobStore } from '../media-store.ts';
+import { reviewPdfFixture } from '../../scripts/host-package-pdf.ts';
+import { hostReviewPdf } from '../assembly/review/pdf.ts';
+import { authorizeReviewExplicitArtifacts } from '../../../desktop/src/main/reviewer/reviewArtifactAuthorization.ts';
+import { getLiveReviewOwner } from '../../../desktop/src/main/reviewer/reviewOwnerLiveness.ts';
+import { createHostReviewEvidence } from '../assembly/review/evidence.ts';
+import { prepareHostReview } from '../assembly/review/prepare.ts';
+import { bindHostReview } from '../assembly/review/start.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitReviewIpcBindings } from './git-review.ts';
@@ -196,7 +206,7 @@ async function fixture(context: TestContext) {
   const gitOnly = { resolveScope: (id: string) => resolveReviewScope(id) };
   const preview = { ...gitOnly, createRemotePreviewDeps: () => { throw new Error('remote preview is out of scope'); } };
   return {
-    root, scratch, profile, repo, split, detached, featureOid, bulkOid, events, read, call, panel, gitOnly, preview, openDb, git,
+    db, root, scratch, profile, repo, split, detached, featureOid, bulkOid, events, read, call, panel, gitOnly, preview, openDb, git,
     owner: () => owner,
     setHeld: (value: boolean) => { held = value; },
     countOwnerChecks: () => ownerChecks,
@@ -473,4 +483,216 @@ test('the index copy leaves nothing behind after a sibling git failure, a cancel
   await assert.rejects(exhausted.run(diff, { cwd: f.detached }), /time budget/);
   await exhausted.dispose();
   assert.deepEqual(leftovers(), []);
+});
+
+
+test('local review evidence binds conversation, workspace and media reads to the active source', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run('session-a');
+  for (const table of [messages, mediaRefs]) {
+    f.db.exec('CREATE TABLE ' + getTableName(table) + ' (' + Object.values(getTableColumns(table))
+      .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
+  }
+  f.db.prepare('INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run('first', 'session-a', 'user', 'First request', 1);
+  const reader = createHostReviewEvidence({
+    isOwnerCurrent: stamp => stamp.ownerGeneration === f.owner().ownerGeneration,
+    isOwnerBoundaryPending: () => false,
+    getWorktree: () => ({ getForSession: async () => null }),
+  });
+  const ctx = { caller: 'local' as const, signal: new AbortController().signal, owner: f.owner() };
+  const index = fs.readFileSync(path.join(f.repo, '.git/index'));
+  await reader.withEvidence(ctx, 'session-a', async evidence => {
+    const before = await evidence.readReviewContextFingerprint('session-a');
+    f.db.prepare("UPDATE messages SET content = 'Changed request' WHERE id = 'first'").run();
+    assert.notEqual(await evidence.readReviewContextFingerprint('session-a'), before);
+    await assert.rejects(evidence.readReviewContextFingerprint('session-detached'), /PERMISSION_DENIED/);
+    const snapshot = await evidence.readReviewWorkspaceSnapshot('session-a');
+    assert.ok(snapshot?.workspace.dirty);
+    assert.ok(snapshot.fingerprint);
+    assert.ok(await evidence.reviewWorkspaceFingerprintIsCurrent('session-a', snapshot.fingerprint));
+    assert.deepEqual(fs.readFileSync(path.join(f.repo, '.git/index')), index);
+    const cache = createImageCacheStore(() => f.profile);
+    for (const id of ['session-a', 'session-detached']) {
+      fs.mkdirSync(cache.getSessionDir(id), { recursive: true });
+      fs.writeFileSync(path.join(cache.getSessionDir(id), 'photo.png'), Buffer.from(PNG_A, 'base64'));
+    }
+    assert.equal((await evidence.resolveReviewArtifactPath('xdt-image://session-a/photo.png', f.repo))?.managed, true);
+    assert.equal(await evidence.resolveReviewArtifactPath('xdt-image://session-detached/photo.png', f.repo), null);
+    const hash = 'a'.repeat(64);
+    const url = hostBlobStore.blobUrl(hash, '.png');
+    const blob = hostBlobStore.resolveSafe(url);
+    fs.mkdirSync(path.dirname(blob.absPath), { recursive: true });
+    fs.writeFileSync(blob.absPath, Buffer.from(PNG_B, 'base64'));
+    assert.equal(await evidence.resolveReviewArtifactPath(url, f.repo), null);
+    f.db.prepare('INSERT INTO media_refs (hash, origin_session_id) VALUES (?, ?)').run(hash, 'session-a');
+    assert.equal((await evidence.resolveReviewArtifactPath(url, f.repo))?.absPath, blob.absPath);
+  });
+  await assert.rejects(reader.withEvidence(ctx, 'session-remote', async () => assert.fail()), /NOT_FOUND/);
+  await reader.withEvidence(ctx, 'session-a', async evidence => {
+    const setRemote = f.db.prepare('UPDATE sessions SET remote_host_id = ? WHERE id = ?');
+    setRemote.run('ssh-fixture', 'session-a');
+    try {
+      await assert.rejects(evidence.readReviewWorkspaceSnapshot('session-a'), /Review evidence requires a local source/);
+    } finally {
+      setRemote.run(null, 'session-a');
+    }
+  });
+  let restore: (() => void) | undefined;
+  try {
+    await assert.rejects(reader.withEvidence(ctx, 'session-a', async evidence => {
+      restore = f.swapClient();
+      await evidence.readReviewContextFingerprint('session-a');
+    }), /OWNER_CHANGED/);
+  } finally { restore?.(); }
+});
+
+test('a saturated PDF queue keeps an authorized inline attachment encoded until admission', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run('session-a');
+  f.db.exec('CREATE TABLE messages (' + Object.values(getTableColumns(messages))
+    .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
+  const reader = createHostReviewEvidence({ isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false,
+    getWorktree: () => ({ getForSession: async () => null }) });
+  const ctx = { caller: 'local' as const, signal: new AbortController().signal, owner: f.owner() };
+  const base64 = Buffer.from(reviewPdfFixture()).toString('base64');
+  const attachments = [{ name: 'inline.pdf', category: 'pdf' as const, base64 }];
+  const grant = await authorizeReviewExplicitArtifacts({ workingDir: f.repo, attachments,
+    resolvePath: async () => null, confirm: async () => true });
+  const load = () => reader.withEvidence(ctx, 'session-a', evidence => evidence.loadReviewEvidence({
+    sourceSessionId: 'session-a', workingDir: f.repo, attachments, explicitArtifactGrant: grant,
+  }));
+  const decode = t.mock.method(Buffer, 'from');
+  const decoded = () => decode.mock.calls.filter(call => call.arguments[0] === base64).length;
+  const stop = new AbortController();
+  const run = hostReviewPdf.extractor(stop.signal);
+  const limits = { maxInputBytes: 1024, maxPages: 1, timeoutMs: 5000 };
+  const entered = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<Uint8Array>();
+  const active = assert.rejects(run(() => { entered.resolve(); return late.promise; }, 500, limits), /abort/i);
+  await entered.promise;
+  const queued = assert.rejects(run(async () => assert.fail('cancelled waiter read its snapshot'), 500, limits), /cancel/i);
+  try {
+    const busy = await load();
+    assert.ok(busy.artifactWarnings.some(warning => warning.message.includes('busy')));
+    assert.equal(decoded(), 0);
+  } finally {
+    stop.abort();
+    late.resolve(reviewPdfFixture());
+    await Promise.all([active, queued]);
+  }
+  const accepted = await load();
+  assert.equal(decoded(), 1);
+  assert.ok(accepted.artifactExcerpts.some(excerpt => excerpt.content.includes('Host PDF package')));
+});
+
+test('explicitly selected external review workspace is authorized only for that review operation', async t => {
+  const f = await fixture(t);
+  const nonGitDir = path.join(f.root, 'plain-dir');
+  fs.mkdirSync(nonGitDir, { recursive: true });
+  const selectedRepo = path.join(f.root, 'selected-outside-repo');
+  fs.mkdirSync(selectedRepo, { recursive: true });
+  f.git(selectedRepo, 'init', '-q', '-b', 'main');
+  f.git(selectedRepo, 'config', '--local', 'core.autocrlf', 'false');
+  f.git(selectedRepo, 'config', '--local', 'core.eol', 'lf');
+  fs.writeFileSync(path.join(selectedRepo, 'note.txt'), 'before\n');
+  f.git(selectedRepo, 'add', 'note.txt');
+  f.git(selectedRepo, 'commit', '-q', '-m', 'init');
+  fs.writeFileSync(path.join(selectedRepo, 'note.txt'), 'after\n');
+  const unrelatedOutside = path.join(f.root, 'outside');
+  const escapedSelection = path.join(f.root, 'escape-gitfile');
+  f.db.prepare("INSERT INTO sessions (id, status, title, agent_kind, workspace_kind, working_dir, project_dir, remote_host_id, created_at, updated_at) VALUES (?, 'active', 'Plain', 'codex', 'project', ?, ?, NULL, 1, 1)")
+    .run('session-nongit', nonGitDir, nonGitDir);
+  for (const table of [messages, mediaRefs]) {
+    f.db.exec('CREATE TABLE IF NOT EXISTS ' + getTableName(table) + ' (' + Object.values(getTableColumns(table))
+      .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
+  }
+  const reader = createHostReviewEvidence({
+    isOwnerCurrent: stamp => stamp.ownerGeneration === f.owner().ownerGeneration,
+    isOwnerBoundaryPending: () => false,
+    getWorktree: () => ({ getForSession: async () => null }),
+  });
+  const ctx = { caller: 'local' as const, signal: new AbortController().signal, owner: f.owner() };
+  await reader.withEvidence(ctx, 'session-nongit', async (evidence, authorizeWorkspace) => {
+    await assert.rejects(
+      withSessionReviewWorkspace('session-nongit', selectedRepo, () => evidence.readReviewWorkspaceSnapshot('session-nongit')),
+      /PERMISSION_DENIED/,
+    );
+    authorizeWorkspace(selectedRepo);
+    const snapshot = await withSessionReviewWorkspace('session-nongit', selectedRepo, () => evidence.readReviewWorkspaceSnapshot('session-nongit'));
+    assert.equal(snapshot?.workspace.dirty, true);
+    assert.ok(snapshot?.fingerprint);
+    assert.equal(
+      await withSessionReviewWorkspace('session-nongit', selectedRepo, () => evidence.reviewWorkspaceFingerprintIsCurrent('session-nongit', snapshot.fingerprint)),
+      true,
+    );
+    await assert.rejects(
+      withSessionReviewWorkspace('session-nongit', unrelatedOutside, () => evidence.readReviewWorkspaceSnapshot('session-nongit')),
+      /PERMISSION_DENIED/,
+    );
+    authorizeWorkspace(escapedSelection);
+    await assert.rejects(
+      withSessionReviewWorkspace('session-nongit', escapedSelection, () => evidence.readReviewWorkspaceSnapshot('session-nongit')),
+      /PERMISSION_DENIED/,
+    );
+  });
+  await reader.withEvidence(ctx, 'session-nongit', async evidence => {
+    await assert.rejects(
+      withSessionReviewWorkspace('session-nongit', selectedRepo, () => evidence.readReviewWorkspaceSnapshot('session-nongit')),
+      /PERMISSION_DENIED/,
+    );
+  });
+  const basis = { version: 1 as const };
+  const ports = {
+    admission: { readOwnerStamp: f.owner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0, assertWritable() {} },
+    runtime: { getAgentGraph: () => null, serverDeps: { createSession: async () => ({ id: 'unused' }) }, isPiSelectionInvalid: () => false, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {}, readStoredSession: async () => null },
+    userDataDir: f.profile,
+    processOwner: await getLiveReviewOwner(),
+    currentSession: () => undefined,
+    readResult: async () => '',
+    drain: async () => {},
+    warn() {},
+  };
+  const prepared = await reader.withEvidence(ctx, 'session-nongit', (evidence, authorizeWorkspace) =>
+    prepareHostReview('session-nongit', 'child-selected', undefined, [], evidence, ports, () => {}, async method => {
+      if (method === 'workspace') return selectedRepo;
+      return true;
+    }, basis, authorizeWorkspace));
+  try {
+    assert.equal(prepared.workspace?.workingDir, selectedRepo);
+    assert.match(prepared.prompt, /after/);
+    const launch = await prepared.prepareLaunch();
+    assert.equal(await launch.verifyBeforeStart(), null);
+    assert.equal(await launch.verifyBeforePublish(), null);
+  } finally {
+    await prepared.cleanup?.();
+  }
+});
+
+test('host review describe omits sourceStamp for non-Codex or remote live sessions', async t => {
+  const f = await fixture(t);
+  f.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run('session-a');
+  let liveSession: Record<string, unknown> | undefined = { id: 'session-a', agentKind: 'claude-code', sdkSessionId: 'cc-live-1' };
+  const assembly = testAssemblyContext({
+    profileDir: f.profile,
+    localDbAdmission: { readOwnerStamp: f.owner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0, assertWritable() {} },
+    gitReview: { getWorktree: () => ({ getForSession: async () => null }) },
+    reviewStart: {
+      session: (id: string) => (id === 'session-a' ? liveSession : undefined) as never,
+      queue: {} as never,
+      send: (async () => ({ accepted: false })) as never,
+      window: async () => true,
+      warn() {},
+    },
+  });
+  const invoke = bindHostReview(assembly);
+  const caller = { caller: 'local' as const, callerDocument: 'doc-1', signal: new AbortController().signal, owner: f.owner() };
+  const ccDesc = await invoke([{ step: 'describe', source: 'session-a' }], caller) as { sourceStamp: string | null };
+  assert.equal(ccDesc.sourceStamp, null);
+  liveSession = { id: 'session-a', agentKind: 'codex', sdkSessionId: 'codex-live-1', remoteHostId: 'ssh-1' };
+  const remoteDesc = await invoke([{ step: 'describe', source: 'session-a' }], caller) as { sourceStamp: string | null };
+  assert.equal(remoteDesc.sourceStamp, null);
+  liveSession = { id: 'session-a', agentKind: 'codex', sdkSessionId: 'codex-live-1' };
+  const codexDesc = await invoke([{ step: 'describe', source: 'session-a' }], caller) as { sourceStamp: string | null };
+  assert.match(String(codexDesc.sourceStamp), /\/codex-live-1$/);
 });

@@ -89,6 +89,7 @@ function fixture() {
     return card;
   });
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => (enabled ? config : undefined),
     readCard,

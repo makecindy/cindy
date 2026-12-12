@@ -471,3 +471,45 @@ export function parseComposerDraftMutateResult(value: unknown): ComposerDraftMut
     ...(attachment ? { attachment } : {}),
   };
 }
+
+export const COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS = 15 * 60_000;
+const COMPOSER_DRAFT_UNSUPPORTED_PEER_MAX_ENTRIES = 256;
+
+export interface ComposerDraftUnsupportedPeers {
+  has(deviceId: string, peerEpoch?: number): boolean;
+  add(deviceId: string, peerEpoch?: number): void;
+  delete(deviceId: string): void;
+  clear(): void;
+}
+
+export function createComposerDraftUnsupportedPeers(
+  now: () => number = () => Date.now(),
+): ComposerDraftUnsupportedPeers {
+  const verdicts = new Map<string, { recordedAt: number; peerEpoch: number }>();
+  return {
+    has(deviceId, peerEpoch = 0) {
+      const verdict = verdicts.get(deviceId);
+      if (!verdict) return false;
+      const age = now() - verdict.recordedAt;
+      if (age >= 0 && age < COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS && verdict.peerEpoch === peerEpoch) {
+        return true;
+      }
+      verdicts.delete(deviceId);
+      return false;
+    },
+    add(deviceId, peerEpoch = 0) {
+      verdicts.delete(deviceId);
+      if (verdicts.size >= COMPOSER_DRAFT_UNSUPPORTED_PEER_MAX_ENTRIES) {
+        const oldest = verdicts.keys().next().value;
+        if (oldest !== undefined) verdicts.delete(oldest);
+      }
+      verdicts.set(deviceId, { recordedAt: now(), peerEpoch });
+    },
+    delete(deviceId) {
+      verdicts.delete(deviceId);
+    },
+    clear() {
+      verdicts.clear();
+    },
+  };
+}

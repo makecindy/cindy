@@ -37,6 +37,7 @@ export interface StorageScanParams {
 export interface StorageScanResult {
   success: boolean;
   error?: string;
+  protectionComplete?: boolean;
   zeroRef: recycler.ZeroRefScan;
   cache: recycler.CacheScan;
   tmpFileCount: number;
@@ -53,10 +54,12 @@ export interface StorageCleanupParams {
 }
 
 export interface StorageCleanupResult {
+  protectionComplete?: boolean;
   zeroRef: recycler.DeleteResult;
   cacheEvicted: recycler.DeleteResult;
   deadDirs: legacyDeadDirs.DeadDirCleanResult;
   tmpFilesRemoved: number;
+  tmpFilesSkipped: number;
   freedBytes: number;
 }
 
@@ -77,13 +80,32 @@ const EMPTY_CACHE: recycler.CacheScan = {
   evictable: [],
 };
 
-async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<Set<string>> {
+interface LiveProtection {
+  live: Set<string>;
+  complete: boolean;
+}
+
+function emptyDeletes(count: number): recycler.DeleteResult {
+  return { deleted: 0, freedBytes: 0, skipped: count };
+}
+
+async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<LiveProtection> {
+  let registered: string[] = [];
+  let complete = true;
+  try {
+    registered = deps.getRegisteredDraftUrls?.() ?? [];
+  } catch (err) {
+    complete = false;
+    log.warn('draft protection unavailable; media deletion is withheld', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
   const sources: LiveHashSources = {
-    draftUrls: [...draftUrls, ...(deps.getRegisteredDraftUrls?.() ?? [])],
+    draftUrls: [...draftUrls, ...registered],
     inMemoryQueueTexts: deps.getQueueScanTexts,
     snapshotPayloads: deps.loadSnapshotPayloads,
   };
-  return recycler.collectLiveHashes(sources);
+  return { live: await recycler.collectLiveHashes(sources), complete };
 }
 
 export function createStorageIpcHandlers(deps: StorageIpcDeps) {
@@ -175,13 +197,13 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
         if (params?.scope === 'remote-media') {
           const assertCurrent = captureRemoteMediaOwner();
           const db = deps.db ?? getDbClient().drizzle;
-          const live = await collectLive(deps, params.draftUrls ?? []);
+          const { live, complete } = await collectLive(deps, params.draftUrls ?? []);
           assertCurrent();
           const cache = await recycler.scanCache({ live, limitBytes: 0, integration: REMOTE_MEDIA_INTEGRATION }, db);
           assertCurrent();
-          return { success: true, zeroRef: EMPTY_ZERO_REF, cache, tmpFileCount: 0, deadDirs: [] };
+          return { success: true, protectionComplete: complete, zeroRef: EMPTY_ZERO_REF, cache, tmpFileCount: 0, deadDirs: [] };
         }
-        const live = await collectLive(deps, params?.draftUrls ?? []);
+        const { live, complete } = await collectLive(deps, params?.draftUrls ?? []);
         const [zeroRef, cache, staleTmp, deadDirs] = await Promise.all([
           recycler.scanZeroRef({ live }, deps.db),
           recycler.scanCache({ live }, deps.db),
@@ -195,6 +217,7 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
         };
         return {
           success: true,
+          protectionComplete: complete,
           zeroRef,
           cache: cacheDeduped,
           tmpFileCount: staleTmp.length,
@@ -225,42 +248,46 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
           const finishCleanup = beginRemoteMediaCacheCleanup();
           try {
             deps.clearRemoteMediaMemory?.();
-            const live = await collectLive(deps, params.draftUrls ?? []);
+            const { live, complete } = await collectLive(deps, params.draftUrls ?? []);
             assertCurrent();
-            const cacheEvicted = await recycler.evictCacheBlobs({
+            const cacheEvicted = complete ? await recycler.evictCacheBlobs({
               hashes: params.evictCacheHashes ?? [], live,
               integration: REMOTE_MEDIA_INTEGRATION, assertStillValid: assertCurrent,
-            }, db);
+            }, db) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
             assertCurrent();
-            return { zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
-              deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0,
+            return { protectionComplete: complete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
+              deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
             finishCleanup();
             deps.clearRemoteMediaMemory?.();
           }
         }
-        const live = await collectLive(deps, params.draftUrls ?? []);
-        const zeroRef = await recycler.deleteZeroRefBlobs(
+        const { live, complete } = await collectLive(deps, params.draftUrls ?? []);
+        const zeroRef = complete ? await recycler.deleteZeroRefBlobs(
           { hashes: params.zeroRefHashes ?? [], live },
           deps.db,
-        );
-        const cacheEvicted = await recycler.evictCacheBlobs(
+        ) : emptyDeletes(params.zeroRefHashes?.length ?? 0);
+        const cacheEvicted = complete ? await recycler.evictCacheBlobs(
           { hashes: params.evictCacheHashes ?? [], live },
           deps.db,
-        );
-        const deadDirs = await legacyDeadDirs.cleanDeadDirs(
-          params.deadDirNames ?? [],
-          legacyRoot(),
-        );
-        const tmpFilesRemoved = params.cleanTmpFiles
+        ) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
+        const deadDirs = complete
+          ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot())
+          : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
+        const tmpFilesRemoved = complete && params.cleanTmpFiles
           ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)
           : 0;
+        const tmpFilesSkipped = !complete && params.cleanTmpFiles
+          ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
+          : 0;
         const result: StorageCleanupResult = {
+          protectionComplete: complete,
           zeroRef,
           cacheEvicted,
           deadDirs,
           tmpFilesRemoved,
+          tmpFilesSkipped,
           freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
         };
         log.info('storage cleanup done', {

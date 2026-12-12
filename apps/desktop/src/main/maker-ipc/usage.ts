@@ -100,6 +100,7 @@ import { registerMakerUsageHandlers } from './usageHandlers.js';
 import {
   clearClaudeAccountCapacity,
   clearCodexProviderCapacityQuota,
+  reconcileCodexProviderCapacityAccount,
   flushSubscriptionCapacityStore,
   observeClaudeCapacityQuota,
   observeCodexProviderCapacityQuota,
@@ -131,7 +132,7 @@ const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
     await recordClaudeSubscriptionUsageSnapshot(snapshot);
   },
   clearSnapshot: async () => {
-    clearClaudeAccountCapacity('default');
+    clearClaudeAccountCapacity('default', undefined, 'usage-snapshot-cleared');
     await clearClaudeSubscriptionUsageSnapshot();
   },
   readCachedSnapshot: readClaudeSubscriptionUsageSnapshot,
@@ -257,9 +258,11 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       observeCodexProviderCapacityQuota(providerId, snapshot, snapshot.updatedAt ?? Date.now());
       return recordCodexAccountUsageSnapshot(snapshot, providerId);
     },
-    clearSnapshot: () => {
+    reconcileCapacityAccount: (accountId, cachedAccountId) =>
+      scope === activeOwnerScopeKey() && reconcileCodexProviderCapacityAccount(providerId, accountId, cachedAccountId),
+    clearSnapshot: (options) => {
       if (scope !== activeOwnerScopeKey()) return Promise.resolve();
-      clearCodexProviderCapacityQuota(providerId);
+      if (!options?.preserveCapacity) clearCodexProviderCapacityQuota(providerId);
       return clearCodexAccountUsageSnapshot(providerId);
     },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),

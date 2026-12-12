@@ -10,6 +10,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
   recordWorktreeRuntimeLeaseChild: () => {},
   releaseWorktreeRuntimeLease: async () => {},
   reclaimOrphanedWorktreeRuntimeLeases: reclaimOrphanedRuntimeLeasesMock,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import path from 'node:path';

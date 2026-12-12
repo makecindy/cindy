@@ -97,6 +97,25 @@ SHA-256 时可以省略，宿主改用响应声明的大小（Content-Length 或
 bytes，省略时返回 ok:false；需要兼容它们时，在失败后改用其他途径取得大小再带 bytes 重试。
 下载从获得队列槽位起最多 2 小时（含重试，不计排队），不改变 Node 调用期限。返回 {ok:true,token,bytes,sha256,fromCache}，
 bytes 为实际字节数，没有宿主路径。取消用 cindy.downloads.cancel({id})。
+
+对[企业 BYOK 绑定安装](plugin-harnesses.md#4643-企业-byok-模型附加授权)，
+若成员尚未批准一般联网，宿主每次下载前都会询问，只授权这一个下载和同一域名，不会批准一般联网。
+若 `typeof cindy.downloads.confirm === 'function'`，可以把插件自己的下载确认替换为宿主确认：
+
+```js
+const dl = await cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText });
+if (!dl.ok) return dl;
+return dl.start(); // 此处才开始下载；也可以不调用
+```
+
+`bytes` 必填，`body` 是 1–300 个 UTF-16 单元的纯文本，可选的 `confirmText` 是 1–12 个。
+宿主独立显示插件名、来源域名、文件名和易读的大小。`start()` 不传参，只能下载确认的文件，
+可用一次，5 分钟后失效；实例停用、更新、批准状态或账号变化后也失效。它不再弹第二次确认。
+旧宿主没有该方法，照旧由插件自行确认后调用 `downloads.start`；已批准联网的手装插件直接调用
+`downloads.start` 不弹窗，主动调用 `confirm` 时才询问。
+成员取消或发起确认的插件页关闭／重载时，宿主收起确认框，返回 `{ ok: false, cancelled: true, message }`。
+确认超时或宿主无法打开确认框时，均返回 `{ ok: false, message }`，消息分别说明原因，不带 `cancelled`。这些情况均未下载、没有凭证。
+
 订阅 onHostMessage 的 download-progress 事件：data 含 id、phase、loaded、total、speedBps；
 phase 为 queued/downloading/verifying/retrying/completed/failed/cancelled，retrying 另含 attempt、delayMs。
 无 loaded/total 时显示不确定进度，下载成功不等于解包成功。
@@ -251,7 +270,7 @@ MCP server 的 sampling / elicitation / roots 等 server→client 反向请求�
   最多 2048 个文件、解压后 256MB、.cindy 128MB；超限直接拒绝；
 - `on-demand` 首次 `cindy.node.request` 才启动，缺省空闲 120 秒关闭；停用、更新、
   卸载、退出 Cindy 都立即关闭。`resident` 会随插件启用一直运行，详情页单独显示；
-  交互页面的状态恢复规则与回收验收见 [§4.23](plugin-interactive-pages.md)；
+  插件交互视图的状态恢复规则与回收验收见 [§4.23](plugin-interactive-pages.md)；
 - 每个插件最多 32 条在途请求；单次 params 256KB、单行 stdout 1MB。未收齐换行的 stdout 缓冲区超限会
   杀掉该工作进程，使它的全部在途请求失败。输出前检查完整 JSON 行的字节数，多份响应合并也按总量计。单次请求缺省
   30 秒、上限 120 秒;长任务用 maxTotalMs 开启"有动静就续期",绝对上限 15 分钟
@@ -360,7 +379,7 @@ undefined；不支持时明确报错，远程流程不能回退到在执行设�
 stdout 的 RPC 结果、通知、模型回复或错误；业务状态返回固定摘要。此卡片不改变 Host 的
 network setup/readiness，不能拿 CLI 的登录结果冒充宿主凭据配置已完成。
 
-交互页面不依赖 Node，见[交互页面 MCP Apps（§4.23）](plugin-interactive-pages.md)。
+插件交互视图不依赖 Node，见[插件交互视图（§4.23）](plugin-interactive-pages.md)。
 
 ### 4.12.6 Node 短期鉴权票据上传
 
@@ -383,5 +402,5 @@ Host 阻断已知短期令牌的原样输出，不替代插件保密责任。每
 bindAuthorization，不伪造 Host 授权。只将展示授权 URL 短暂传回自己的页面，轮询凭据、
 兑换结果和密钥留在 Node，不进入页面、KV 或模型。
 
-交互页面的宿主标题、来源提示、全屏按钮声明和页签固定尺寸见 [插件界面扩展](plugin-host-ui.md#标题全屏与可用尺寸)。
+插件交互视图的宿主标题、来源提示、全屏按钮声明和页签固定尺寸见 [插件界面扩展](plugin-host-ui.md#标题全屏与可用尺寸)。
 页签与全屏的页面需自行滚动，不能依赖宿主自动增高；`hostFullscreenButton: false` 只隐藏宿主按钮，不撤销页面请求全屏的能力。

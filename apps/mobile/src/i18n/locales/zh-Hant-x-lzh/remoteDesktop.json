@@ -85,6 +85,7 @@
   "connecting": "方連…",
   "reconnecting": "方重連…",
   "connectionTimeout": "連線逾時。請察網路及機是否在線，然後重連。",
+  "lockScreenServiceRequired": "目標 Windows 機今已鎖屏，且「鎖屏操控」未啟（Cindy 更新或重啟後須重授權）。請先於本機解鎖，並於 Cindy「規制 → 遠端連線 → 遠端桌面 → 鎖屏操控」中重授權後再連。",
   "screenNotRunning": "裝置已閉。請於機上啟之，然後重連。",
   "liveScreenTitle": "裝置畫面",
   "liveScreenConnecting": "正連裝置畫面…",

@@ -8,7 +8,7 @@ import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -75,6 +75,7 @@ const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'Wo
 const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
   useCallback: React.useCallback, useContext: React.useContext, CompanionChatContext: React.createContext({ active: false }),
+  GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
   readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,

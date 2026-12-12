@@ -1,3 +1,4 @@
+import type { NavIconResult, NavIconWarning } from '@cindy/plugin-protocol/nav-icon';
 import type { z } from 'zod';
 import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
@@ -135,9 +136,30 @@ export interface CindyGhostManualIndexItem {
 
 export type CindyGhostManualErrorCode =
   | CindyGhostInfoErrorCode
+  | "MANUAL_INVALID_ARGUMENT"
   | "MANUAL_PATH_NOT_FOUND"
   | "MANUAL_UNAVAILABLE"
   | "INTERNAL";
+
+export interface CindyGhostManualRequest {
+  ghostId?: string;
+  namespace?: string | null;
+  path?: string;
+  query?: string;
+  section?: string;
+  toc?: boolean;
+  offset?: number;
+  limit?: number;
+}
+
+export interface CindyGhostManualHit {
+  ghost_id: string;
+  namespace?: string | null;
+  path: string;
+  section: string | null;
+  line: number;
+  snippet: string;
+}
 
 export interface CindyGhostManualResult {
   ok: boolean;
@@ -145,6 +167,13 @@ export interface CindyGhostManualResult {
   content: string;
   errorCode?: CindyGhostManualErrorCode;
   message?: string;
+  toc?: Array<{ section: string; line: number; depth: number }>;
+  hits?: CindyGhostManualHit[];
+  totalHits?: number;
+  truncated?: boolean;
+  totalChars?: number;
+  remainingChars?: number;
+  nextOffset?: number;
 }
 
 export type CindyGhostCallResult =
@@ -182,11 +211,12 @@ export type CindyForgePackResult =
       id: string;
       name: string;
       version: string;
+      navIcon?: { changes: string[]; warnings: NavIconWarning[] };
       publishToken?: string;
       publishTargets?: Array<'organization' | 'public'> | null;
       note: string;
     }
-  | { ok: false; errorCode: CindyForgePackErrorCode; message: string };
+  | { ok: false; errorCode: CindyForgePackErrorCode; message: string; navIcon?: Extract<NavIconResult, { ok: false }> & { file: string } };
 
 export type CindyForgeInstallResult =
   | {
@@ -295,8 +325,10 @@ export type CindyMediaToolRequest =
 export interface CindyEvaluateToolRequest {
   action: 'list_models' | 'decisions' | 'rerank';
   api?: 'decisions' | 'rerank';
+  include_remote?: boolean;
   model_id?: string;
   provider_id?: string;
+  agent_device_id?: string;
   questions?: Record<string, unknown>;
   state?: unknown;
   query?: string;
@@ -343,11 +375,7 @@ export interface CindyGhostsMcpDeps {
   }): void;
   listAwakeGhosts(): Promise<CindyGhostInfo[]>;
   getAwakeGhost(ghostId: string, namespace?: string | null): Promise<CindyGhostInfoHostResult>;
-  readGhostManual(request: {
-    ghostId: string;
-    namespace?: string | null;
-    path?: string;
-  }): Promise<CindyGhostManualResult>;
+  readGhostManual(request: CindyGhostManualRequest): Promise<CindyGhostManualResult>;
   callGhostTool(request: {
     ghostId: string;
     namespace?: string | null;

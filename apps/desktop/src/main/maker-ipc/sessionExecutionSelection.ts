@@ -12,7 +12,9 @@ export interface SessionModelSelection {
 type Selection = SessionModelSelection;
 type Admission = Parameters<typeof resolveSendToSessionExecutionConfig>[0];
 
-export class SessionModelUnavailableError extends Error {}
+export class SessionModelUnavailableError extends Error {
+  override readonly name = 'SessionModelUnavailableError';
+}
 
 export function resolveSessionExecutionSelection(params: {
   selection: Selection;

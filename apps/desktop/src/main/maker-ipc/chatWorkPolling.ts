@@ -1,9 +1,12 @@
-export interface WorkActor { id: string; busy: boolean; ready: boolean }
+import { isRetryableProbeTransportError } from './chatTransportRecovery.js';
+
+export interface WorkActor { id: string; busy: boolean; ready: boolean; probeWhileBusy?: boolean }
 export interface WorkAvailability { botId: string; pending: boolean; enabled: boolean }
 export interface WorkError { status?: number; retryAt?: number }
 
 const MAX_PARALLEL_ACTIONS = 4;
 const RATE_LIMIT_RECOVERY_MS = 15_000;
+const BUSY_PROBE_MS = 30_000;
 
 export class WorkRequestDeferred extends Error {
   constructor(readonly retryAt: number) { super('CHAT_WORK_DEFERRED'); }
@@ -37,7 +40,7 @@ export function createWorkRequestGate(errorInfo: (error: unknown) => WorkError) 
 }
 
 type State = { revision: number; direct: boolean; available: boolean; wakeAt: number; next: number; misses: number;
-  actionAfter: number; actionFailures: number; probeAfter: number; probeFailures: number };
+  actionAfter: number; actionFailures: number; probeAfter: number; probeFailures: number; probedAt: number };
 
 export function createChatWorkPolling<E>(deps: {
   current(): boolean;
@@ -49,6 +52,7 @@ export function createChatWorkPolling<E>(deps: {
   probe(ids: string[]): Promise<WorkAvailability[]>;
   claim(id: string): Promise<E | null>;
   scan(id: string): Promise<void>;
+  unnoticed(id: string): void;
   accept(execution: E): void;
   empty(id: string): void;
   disabled(id: string): void;
@@ -58,6 +62,7 @@ export function createChatWorkPolling<E>(deps: {
   const probing = new Set<string>();
   const acting = new Set<string>();
   let probes = 0, closed = false;
+  let transport = { failures: 0, retryAt: 0 };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerAt = Infinity;
   const current = () => !closed && deps.current();
@@ -65,7 +70,7 @@ export function createChatWorkPolling<E>(deps: {
     let value = states.get(id);
     if (!value) {
       value = { revision: 0, direct: false, available: false, wakeAt: 0, next: 0, misses: 0,
-        actionAfter: 0, actionFailures: 0, probeAfter: 0, probeFailures: 0 };
+        actionAfter: 0, actionFailures: 0, probeAfter: 0, probeFailures: 0, probedAt: 0 };
       states.set(id, value);
     }
     return value;
@@ -82,16 +87,6 @@ export function createChatWorkPolling<E>(deps: {
     value.misses = Math.min(value.misses + 1, 6);
     value.next = Date.now() + Math.min(2_000 * 2 ** (value.misses - 1), provenEmpty && deps.longIdle() ? 60_000 : 15_000) + Math.random() * 1000;
     if (provenEmpty) deps.empty(id);
-  }
-  function failed(id: string, error: unknown, phase: 'probe' | 'claim' | 'scan') {
-    deps.gate.observe(error);
-    const value = state(id);
-    if (error instanceof WorkRequestDeferred) return;
-    const count = phase === 'probe' ? ++value.probeFailures : ++value.actionFailures;
-    const after = Date.now() + chatWorkBackoffMs(count);
-    if (phase === 'probe') value.probeAfter = after;
-    else value.actionAfter = after;
-    deps.failed(error, phase);
   }
   function act(actor: WorkActor) {
     if (!current() || acting.has(actor.id) || Date.now() < deps.gate.until) return;
@@ -113,20 +108,35 @@ export function createChatWorkPolling<E>(deps: {
         } else idle(actor.id, revision, false);
       }
       if (current()) { value.actionFailures = 0; value.actionAfter = 0; }
-    })().catch(error => { if (current()) failed(actor.id, error, phase); })
-      .finally(() => { acting.delete(actor.id); schedule(); });
+    })().catch(error => {
+      if (!current() || error instanceof WorkRequestDeferred) return;
+      deps.gate.observe(error);
+      value.actionAfter = Date.now() + chatWorkBackoffMs(++value.actionFailures);
+      deps.failed(error, phase);
+    }).finally(() => { acting.delete(actor.id); schedule(); });
   }
   function probe(ids: string[]) {
     probes++;
-    const revisions = new Map(ids.map(id => { probing.add(id); return [id, state(id).revision]; }));
+    const attempt = transport;
+    const revisions = new Map(ids.map(id => { probing.add(id); state(id).probedAt = Date.now(); return [id, state(id).revision]; }));
     void (async () => {
       deps.gate.check();
       const items = await deps.probe(ids);
       if (!current()) return;
+      if (transport === attempt) {
+        transport.failures = 0;
+        transport.retryAt = 0;
+      }
       for (const item of items) {
         const actor = deps.actors().find(actor => actor.id === item.botId);
         const value = state(item.botId);
-        if (!actor || actor.busy || !actor.ready || acting.has(actor.id) || value.revision !== revisions.get(actor.id)) continue;
+        if (!actor || !actor.ready || value.revision !== revisions.get(actor.id)) continue;
+        if (actor.busy) {
+          value.probeFailures = 0; value.probeAfter = 0;
+          if (actor.probeWhileBusy && item.enabled && item.pending) deps.unnoticed(actor.id);
+          continue;
+        }
+        if (acting.has(actor.id)) continue;
         value.probeFailures = 0; value.probeAfter = 0;
         if (!item.enabled) { value.next = Date.now() + 2_000; deps.disabled(actor.id); }
         else if (!item.pending) idle(actor.id, value.revision, true);
@@ -137,9 +147,22 @@ export function createChatWorkPolling<E>(deps: {
         }
       }
     })().catch(error => {
-      if (!current()) return;
-      if (!deps.canProbe()) return;
-      for (const id of ids) if (state(id).revision === revisions.get(id) && !acting.has(id)) failed(id, error, 'probe');
+      if (!current() || !deps.canProbe() || error instanceof WorkRequestDeferred) return;
+      deps.gate.observe(error);
+      if (isRetryableProbeTransportError(error)) {
+        if (transport === attempt) {
+          const failures = attempt.failures + 1;
+          transport = { failures, retryAt: Date.now() + chatWorkBackoffMs(failures) };
+        }
+      } else {
+        for (const id of ids) {
+          const value = state(id);
+          if (value.revision === revisions.get(id)) {
+            value.probeAfter = Date.now() + chatWorkBackoffMs(++value.probeFailures);
+          }
+        }
+      }
+      deps.failed(error, 'probe');
     }).finally(() => { probes--; ids.forEach(id => probing.delete(id)); schedule(); });
   }
   function pump() {
@@ -149,13 +172,22 @@ export function createChatWorkPolling<E>(deps: {
     let nextWake = Infinity;
     for (const actor of deps.actors()) {
       const value = state(actor.id);
-      if (!actor.ready || acting.has(actor.id)) continue;
+      if (!actor.ready) continue;
+      if (actor.busy && actor.probeWhileBusy && deps.canProbe() && !probing.has(actor.id)
+        && Date.now() >= Math.max(value.probeAfter, value.probedAt + BUSY_PROBE_MS)) {
+        if (Date.now() < transport.retryAt) nextWake = Math.min(nextWake, transport.retryAt);
+        else candidates.push(actor.id);
+      }
+      if (acting.has(actor.id)) continue;
       if (value.direct && Date.now() < Math.max(value.wakeAt, value.actionAfter)) {
         nextWake = Math.min(nextWake, Math.max(value.wakeAt, value.actionAfter)); continue;
       }
       if (Date.now() < value.actionAfter || (!value.direct && Date.now() < value.next)) continue;
       if (actor.busy || value.direct || value.available || !deps.canProbe()) act(actor);
-      else if (!probing.has(actor.id) && Date.now() >= value.probeAfter) candidates.push(actor.id);
+      else if (!probing.has(actor.id) && Date.now() >= value.probeAfter) {
+        if (Date.now() < transport.retryAt) nextWake = Math.min(nextWake, transport.retryAt);
+        else candidates.push(actor.id);
+      }
     }
     const probeLimit = deps.gate.recoveringFromRateLimit ? Math.max(0, 1 - acting.size) : 4;
     for (let offset = 0; probes < probeLimit && offset < candidates.length; offset += 128) probe(candidates.slice(offset, offset + 128));
@@ -172,7 +204,8 @@ export function createChatWorkPolling<E>(deps: {
       }
       schedule(Date.now() + 250);
     },
-    reset() {
+    reset(connectionChanged = false) {
+      if (connectionChanged) transport = { failures: 0, retryAt: 0 };
       for (const value of states.values()) {
         value.revision++; value.misses = 0; value.available = false;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;

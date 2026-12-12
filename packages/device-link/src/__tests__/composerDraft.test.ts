@@ -8,9 +8,11 @@ import {
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
+  COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   PUSH_FORWARD_ALLOWLIST,
   REMOTE_INVOKE_ALLOWLIST,
+  createComposerDraftUnsupportedPeers,
   isValidComposerDraftBlobUrl,
   isValidComposerDraftSessionKey,
   parseComposerDraftChangedEvent,
@@ -205,5 +207,41 @@ describe('composerDraft protocol', () => {
       revision: 4,
       updatedAt: 456,
     });
+  });
+});
+
+describe('composer draft unsupported peer verdicts', () => {
+  it('keeps a legacy peer verdict only within its TTL and peer epoch', () => {
+    let now = 1_000;
+    const peers = createComposerDraftUnsupportedPeers(() => now);
+    peers.add('legacy-mac', 3);
+
+    expect(peers.has('legacy-mac', 3)).toBe(true);
+    now += COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS - 1;
+    expect(peers.has('legacy-mac', 3)).toBe(true);
+    expect(peers.has('legacy-mac', 4)).toBe(false);
+    expect(peers.has('legacy-mac', 3)).toBe(false);
+
+    peers.add('legacy-mac', 4);
+    now += COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS;
+    expect(peers.has('legacy-mac', 4)).toBe(false);
+  });
+
+  it('treats a verdict from the future as expired after a clock rollback', () => {
+    let now = 50_000;
+    const peers = createComposerDraftUnsupportedPeers(() => now);
+    peers.add('legacy-mac');
+    now = 10_000;
+    expect(peers.has('legacy-mac')).toBe(false);
+  });
+
+  it('stays bounded by evicting the oldest verdicts first', () => {
+    const peers = createComposerDraftUnsupportedPeers(() => 0);
+    for (let index = 0; index < 300; index += 1) peers.add(`peer-${index}`);
+
+    expect(peers.has('peer-0')).toBe(false);
+    expect(peers.has('peer-43')).toBe(false);
+    expect(peers.has('peer-44')).toBe(true);
+    expect(peers.has('peer-299')).toBe(true);
   });
 });

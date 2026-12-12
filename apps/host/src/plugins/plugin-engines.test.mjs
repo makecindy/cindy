@@ -718,7 +718,7 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { uiLocale: 'en' } }),
     getSession: () => undefined,
-    requestFileConfirmation: async () => false,
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     publish() {},
     assets: {
       nodeWorker: path.join(profile, 'unused-node-worker.cjs'),

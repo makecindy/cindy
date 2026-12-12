@@ -78,12 +78,14 @@ function Harness({
   snooze = false,
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
+  teammateTask = false,
 }: {
   target?: Session;
   blocked?: boolean;
   snooze?: boolean;
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
+  teammateTask?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -95,6 +97,7 @@ function Harness({
         <SessionTaskMenu
           session={target}
           open={open}
+          teammateTask={teammateTask}
           writeBlocked={blocked}
           snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
           allowSnoozeWhenWriteBlocked={allowSnoozeWhenWriteBlocked}
@@ -645,6 +648,19 @@ const projectSnapshot = (settingsVersion: number): HostProjectAliasesSnapshot =>
   aliases: [], platform: 'darwin', settingsVersion,
 });
 const projectTask = { ...session, workspaceKind: 'project', workingDir: '/repo' } as Session;
+
+it('keeps the regular actions for teammate tasks and omits only pin, tags and project settings', () => {
+  projectInfo.local = projectSnapshot(6);
+  const ordinary = render(<Harness target={projectTask} snooze />);
+  openMenu();
+  const ordinaryLabels = labels();
+  for (const label of ['pin', 'tags', 'projectSettings']) expect(ordinaryLabels).toContain(label);
+  ordinary.unmount();
+
+  render(<Harness target={projectTask} snooze teammateTask />);
+  openMenu();
+  expect(labels()).toEqual(ordinaryLabels.filter((label) => !['pin', 'tags', 'projectSettings'].includes(label)));
+});
 
 it('opens project settings from its own group above archive and delete', async () => {
   projectInfo.local = projectSnapshot(6);

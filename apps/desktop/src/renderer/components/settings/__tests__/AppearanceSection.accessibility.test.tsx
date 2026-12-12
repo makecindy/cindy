@@ -116,7 +116,19 @@ describe('AppearanceSection accessibility', () => {
     themeCreation.prepareDraft.mockResolvedValue('prepared');
     render(<AppearanceSection />);
     fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.createTheme.label' }));
-    await waitFor(() => expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new'));
+    await waitFor(() =>
+      expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: expect.objectContaining({
+          workspacePrompt: 'dialogue',
+          workspaceTargetRequest: expect.objectContaining({
+            deviceId: null,
+            deviceName: null,
+            workingDir: null,
+            explicitNoProject: true,
+          }),
+        }),
+      }),
+    );
   });
 
   it('keeps the user in appearance settings when the creation Skill is unavailable', async () => {

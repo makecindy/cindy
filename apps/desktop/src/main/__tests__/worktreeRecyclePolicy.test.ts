@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WorktreeUnmergedIndexError } from '../worktree/contentSnapshot';
-import { WorktreeSubmoduleError } from '../worktree/resourceSafety';
+import { WorktreeGitLockError, WorktreeSubmoduleError } from '../worktree/resourceSafety';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
 import { deferRecycle, MAX_RECYCLE_FAILED_WORK_MS, recycleFailureReason, recyclePolicy } from '../worktree/recyclePolicy';
 
@@ -38,12 +38,24 @@ describe('worktree recycle retry budget', () => {
     value.reason = 'recycle-failed';
     expect(recyclePolicy(value).state).toBe('paused');
   });
-  it('recognizes exact integrity, unmerged-conflict, and submodule errors without treating arbitrary errors as permanent', () => {
+  it('recognizes exact integrity, unmerged-conflict, submodule, and git-lock errors without treating arbitrary errors as permanent', () => {
     expect(recycleFailureReason(new Error('archive content does not match worktree inventory'))).toBe('archive-integrity');
     expect(recycleFailureReason(new WorktreeUnmergedIndexError())).toBe('unmerged-conflict');
     expect(recycleFailureReason(new WorktreeSubmoduleError())).toBe('submodule-unsupported');
+    expect(recycleFailureReason(new WorktreeGitLockError('index.lock'))).toBe('git-locked');
     expect(recycleFailureReason(new Error('temporary unavailable'))).toBe('recycle-failed');
     const overflow = Object.assign(new Error('git ls-files failed'), { cause: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' } });
     expect(recycleFailureReason(overflow)).toBe('git-output-too-large');
+  });
+  it('retries transient git-locked failures before pausing after the failure budget is spent', () => {
+    const value = record();
+    deferRecycle(value, 'git-locked', 100, 1000);
+    expect(recyclePolicy(value)).toEqual({ state: 'retrying', failures: 1, failedWorkMs: 100 });
+    expect(value.nextAttemptAt).toBeGreaterThan(1000);
+    deferRecycle(value, 'git-locked', 100, 2000);
+    expect(recyclePolicy(value)).toEqual({ state: 'retrying', failures: 2, failedWorkMs: 200 });
+    deferRecycle(value, 'git-locked', 100, 3000);
+    expect(recyclePolicy(value)).toEqual({ state: 'paused', failures: 3, failedWorkMs: 300 });
+    expect(value.nextAttemptAt).toBe(0);
   });
 });

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -8,6 +9,7 @@ import { ghostTaskEventApproved, validateGhostManifest, type InstalledGhost } fr
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
 import { handlePluginHostToolRequest } from '../hostToolSlot';
 import { getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller';
+import type { GhostSnapshotMutationRequest } from '../ghostSnapshotCapability';
 
 import {
   createGhostInstallReceipt,
@@ -430,6 +432,63 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
 
     await expect(store.remove('hello')).rejects.toThrow('state root unreadable');
+  });
+
+  it('serializes corrupt receipt cleanup with newer skill snapshot publication', async () => {
+    const original = createSetupReceipt();
+    await store.write(original);
+    const receiptPath = path.join(stateRoot, 'hello.json');
+    await fs.promises.writeFile(receiptPath, '{broken');
+    const invalid = store.readForRecovery('hello', undefined, true);
+    expect(invalid.state).toBe('invalid');
+    if (invalid.state !== 'invalid' || invalid.fingerprint === undefined) throw new Error('invalid receipt fingerprint missing');
+    let releaseEnsure!: () => void;
+    let markEnsureStarted!: () => void;
+    const ensureStarted = new Promise<void>(resolve => { markEnsureStarted = resolve; });
+    const release = new Promise<void>(resolve => { releaseEnsure = resolve; });
+    const mutate = async ({ parentDir, targetName, operation }: GhostSnapshotMutationRequest) => {
+      if (operation === 'ensure') {
+        await fs.promises.mkdir(path.join(parentDir, targetName), { recursive: true });
+        await fs.promises.writeFile(path.join(parentDir, targetName, 'SKILL.md'), 'new');
+        markEnsureStarted();
+        await release;
+        return;
+      }
+      await fs.promises.rm(path.join(parentDir, targetName), { recursive: true, force: true });
+    };
+    const lockedStore = new GhostInstallReceiptStore(() => stateRoot, mutate);
+    const next = createGhostInstallReceipt({
+      ...original,
+      revision: crypto.randomUUID(),
+      manifest: { ...original.manifest, skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] } },
+      skillContentSha256: { 'skills/demo': 'a'.repeat(64) },
+    });
+    const publish = lockedStore.write(next);
+    await ensureStarted;
+    const remove = lockedStore.remove('hello', 'invalid', invalid.fingerprint);
+    releaseEnsure();
+    await publish;
+    await expect(remove).rejects.toThrow('Cannot identify the installed approval');
+    expect(lockedStore.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: next.revision } });
+    expect(fs.existsSync(lockedStore.skillSnapshotRoot('hello', next.revision))).toBe(true);
+    expect(await fs.promises.readFile(path.join(lockedStore.skillSnapshotRoot('hello', next.revision), 'SKILL.md'), 'utf8')).toBe('new');
+  });
+
+  it('refuses corrupt receipt cleanup after a newer receipt was published', async () => {
+    const original = createSetupReceipt();
+    await store.write(original);
+    await fs.promises.writeFile(path.join(stateRoot, 'hello.json'), '{broken');
+    const invalid = store.readForRecovery('hello', undefined, true);
+    if (invalid.state !== 'invalid' || invalid.fingerprint === undefined) throw new Error('invalid receipt fingerprint missing');
+    const next = createGhostInstallReceipt({ ...original, revision: crypto.randomUUID() });
+    await store.write(next);
+    const snapshot = path.join(stateRoot, 'skill-snapshots', 'hello', next.revision);
+    await fs.promises.mkdir(snapshot, { recursive: true });
+    await fs.promises.writeFile(path.join(snapshot, 'SKILL.md'), 'new');
+    await expect(store.remove('hello', 'invalid', invalid.fingerprint))
+      .rejects.toThrow('Cannot identify the installed approval');
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: next.revision } });
+    expect(await fs.promises.readFile(path.join(snapshot, 'SKILL.md'), 'utf8')).toBe('new');
   });
 
   it('propagates transient snapshot-root IO failures from synchronous recovery', () => {

@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronUp,
   Ellipsis,
   GitPullRequest,
   Home,
+  RotateCcw,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   MAX_STATUS_QUERIES,
   prKindLabel,
@@ -23,7 +26,6 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   DropdownMenu,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
@@ -34,6 +36,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import { formatBotListTimestamp } from '@/features/bots/botListDisplay';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { BotTaskStatusIcon, type BotTaskVisualStatus } from '@/features/bots/BotTaskStatusIcon';
+import { TeammateSessionMenu } from '@/features/bots/TeammateSessionMenu';
 import {
   botTaskHarnessLabel,
   botTaskLiveDetail,
@@ -41,17 +44,21 @@ import {
 } from '@/features/bots/useBotWorkspaceData';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
+import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { useSessionLifecycleActions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import {
   useWorkerProjection,
   useWorkerProjectionOwner,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { SessionRenameInput } from '@/features/cc-agent/SessionRenameInput';
-import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
-import { SessionTaskMenu } from '@/features/cc-agent/sidebar/SessionTaskMenu';
+import { canQueueOfflineSessionArchive, hasQueuedOfflineArchive } from '@/features/cc-agent/lib/offlineSessionArchive';
+import { readBindingActionState } from '@/features/cc-agent/lib/sessionBindingAction';
+import { isEmptyDraftSession } from '@/features/cc-agent/lib/sessionDisplayTitle';
+import { SessionSnoozeAction, useSessionSnooze } from '@/features/cc-agent/sidebar/SessionSnoozeAction';
+import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import type { Session } from '@/lib/ccAgent.types';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
@@ -59,7 +66,6 @@ import {
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 import * as sessionService from '@/lib/sessionService';
-import { openTargetInNewWindow } from '@/lib/sidebarNewWindowActivation';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -68,6 +74,34 @@ import type { BotDelegationView } from '../../../../../shared/botDelegation';
 import { isActiveWorkerStatus } from '../../../../../shared/orca-worker-status';
 import { shouldShowOpenPathError } from '../../../../../shared/openPathResult';
 import { registerEmbeddedSidebarHost } from '../../lib/embeddedSidebarHost';
+import { canToggleTaskArchive, useBotInboxArchive } from './useBotInboxArchive';
+
+function BotTaskDetailSnoozeButton({
+  session,
+  onSnoozed,
+}: {
+  session: Session;
+  onSnoozed: () => void;
+}) {
+  const snoozeAction = useSessionSnooze(session, {
+    onSuccess: (until) => {
+      if (until !== null) onSnoozed();
+    },
+  });
+  const handleOpenChange = useCallback(() => undefined, []);
+  return (
+    <SessionSnoozeAction
+      session={session}
+      action={snoozeAction}
+      isActive={false}
+      onOpenChange={handleOpenChange}
+      variant="button"
+      buttonTestId="bot-glance-task-snooze"
+      buttonClassName="w-7 px-0 [@container(min-width:440px)]:w-auto [@container(min-width:440px)]:px-2"
+      labelClassName="hidden [@container(min-width:440px)]:inline"
+    />
+  );
+}
 
 export interface BotTaskDetailPaneProps {
   rootSessionId: string;
@@ -115,18 +149,22 @@ export function BotTaskDetailPane({
   const localDeviceId = useOptionalAuthDeviceId();
   const [pinnedTaskKey, setPinnedTaskKey] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [completingTaskKeys, setCompletingTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const completingKeysRef = useRef<Set<string>>(new Set());
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editTitleValue, setEditTitleValue] = useState('');
   const committedTitleRef = useRef(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId);
-  const status: BotTaskVisualStatus = taskItem?.status ?? 'pending';
+  const status: BotTaskVisualStatus = taskItem ? taskItem.status : 'pending';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
-  const { runSessionAction, unarchiveSession } = useSessionLifecycleActions({
+  const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: 'all',
   });
+  const handlePartnerTaskAction = usePartnerInboxTaskAction();
+  const toggleInboxArchive = useBotInboxArchive();
 
   const effectiveDeviceId =
     taskItem?.session.deviceLinkDeviceId ?? selectedTaskDeviceId ?? null;
@@ -134,6 +172,14 @@ export function BotTaskDetailPane({
     effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
   );
   const taskOriginKey = selectedTaskId ? `${effectiveDeviceId ?? ''}:${selectedTaskId}` : '';
+  const activeTaskKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeTaskKey.current = taskOriginKey;
+    return () => { activeTaskKey.current = null; };
+  }, [taskOriginKey]);
+  const returnIfCurrentTask = useCallback(() => {
+    if (activeTaskKey.current === taskOriginKey) onBack();
+  }, [onBack, taskOriginKey]);
   const originReady = Boolean(selectedTaskId) && (!isRemoteHost || pinnedTaskKey === taskOriginKey);
   const remoteWritesBlocked = Boolean(
     taskItem?.session.deviceLinkDeviceId &&
@@ -225,16 +271,6 @@ export function BotTaskDetailPane({
     navigate(route);
   };
 
-  const openInNewWindow = useCallback(async () => {
-    if (isRemoteHost && effectiveDeviceId) {
-      const existing = remoteProjectsStore.getSessionDeviceId(selectedTaskId);
-      if (existing && existing !== effectiveDeviceId) return;
-      remoteProjectsStore.pinSessionOrigin(effectiveDeviceId, selectedTaskId);
-    }
-    const route = await resolveSessionRoute(selectedTaskId, taskItem?.session);
-    void openTargetInNewWindow(route);
-  }, [effectiveDeviceId, isRemoteHost, selectedTaskId, taskItem?.session]);
-
   const startRename = useCallback(() => {
     if (!taskItem?.session || remoteWritesBlocked) return;
     committedTitleRef.current = false;
@@ -263,31 +299,35 @@ export function BotTaskDetailPane({
     [patchLocal, t, taskItem?.session],
   );
 
-  const handleTogglePin = useCallback(async () => {
-    const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
-    const oldPinnedAt = session.pinnedAt;
-    const nextPinnedAt = oldPinnedAt != null ? null : new Date().toISOString();
-    patchLocal(session.id, { pinnedAt: nextPinnedAt });
-    try {
-      await sessionService.patchMeta(session.id, { pinnedAt: nextPinnedAt });
-    } catch {
-      toast.error(t('ccAgent.sidebar.pinFailed'));
-      patchLocal(session.id, { pinnedAt: oldPinnedAt });
-    }
-  }, [patchLocal, remoteWritesBlocked, t, taskItem?.session]);
-
   const handleArchive = useCallback(async () => {
     const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
+    if (!session) return;
+    if (canQueueOfflineSessionArchive(session)) {
+      if (await readBindingActionState(session.id, session) === 'attached') {
+        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        return;
+      }
+      await queueOfflineArchive(session, undefined);
+      return;
+    }
+    if (remoteWritesBlocked) return;
     await runSessionAction(session.id, 'archive', { activeSessionId: undefined });
-  }, [remoteWritesBlocked, runSessionAction, taskItem?.session]);
+  }, [queueOfflineArchive, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
 
   const handleUnarchive = useCallback(async () => {
     const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
+    if (!session) return;
+    if (session.deviceLinkDeviceId && canQueueOfflineSessionArchive(session) && hasQueuedOfflineArchive(session)) {
+      try {
+        await removeOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
+      } catch {
+        toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+      }
+      return;
+    }
+    if (remoteWritesBlocked) return;
     await unarchiveSession(session.id);
-  }, [remoteWritesBlocked, taskItem?.session, unarchiveSession]);
+  }, [remoteWritesBlocked, t, taskItem?.session, unarchiveSession]);
 
   const handleDelete = useCallback(async () => {
     const session = taskItem?.session;
@@ -300,21 +340,39 @@ export function BotTaskDetailPane({
       confirmVariant: 'destructive',
     });
     if (!confirmed) return;
-    await runSessionAction(session.id, 'delete', { activeSessionId: undefined });
-    onBack();
-  }, [confirm, onBack, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
+    if (await runSessionAction(session.id, 'delete', { activeSessionId: undefined })) returnIfCurrentTask();
+  }, [confirm, remoteWritesBlocked, returnIfCurrentTask, runSessionAction, t, taskItem?.session]);
 
-  const handleCopyDeepLink = useCallback(async () => {
-    const url = buildSessionDeepLink(selectedTaskId, {
-      deviceId: effectiveDeviceId ?? undefined,
+  const completing = completingTaskKeys.has(taskOriginKey);
+  const handleCompleteOrRestore = useCallback(async () => {
+    const session = taskItem?.session;
+    const key = taskOriginKey;
+    if (!session || completingKeysRef.current.has(key)) return;
+    completingKeysRef.current.add(key);
+    setCompletingTaskKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
     });
     try {
-      await navigator.clipboard.writeText(url);
-      toast.success(t('ccAgent.sidebar.deepLink.copied'));
-    } catch {
-      toast.error(t('ccAgent.sidebar.deepLink.copyFailed'));
+      if (session.status === 'archived') {
+        await toggleInboxArchive(session);
+        return;
+      }
+      const outcome = await handlePartnerTaskAction(session, 'complete');
+      if (outcome === 'handled' || outcome === 'marked-read') {
+        returnIfCurrentTask();
+      }
+    } finally {
+      completingKeysRef.current.delete(key);
+      setCompletingTaskKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
-  }, [effectiveDeviceId, selectedTaskId, t]);
+  }, [handlePartnerTaskAction, returnIfCurrentTask, taskItem?.session, taskOriginKey, toggleInboxArchive]);
 
   const handleOpenWorkdir = useCallback(async () => {
     const dirPath = taskItem?.session.worktreePath ?? taskItem?.session.workingDir;
@@ -341,117 +399,160 @@ export function BotTaskDetailPane({
     ? taskItem.session.imChannel
     : t('bots.workspace.homeChatWithPartner', { name: bot.name });
 
-  const statusText = !taskItem
+  const statusText = status === null ? null : !taskItem
     ? t('ccAgent.common.loading')
     : status === 'error'
       ? t('bots.collab.status.failed')
       : status === 'awaiting'
         ? t('bots.avatarStatus.awaiting')
         : status === 'running'
-          ? t('ccAgent.sidebar.inbox.working')
+          ? t('bots.workspace.inProgress')
           : status === 'snoozed'
             ? t('ccAgent.sidebar.inbox.snoozed')
             : status === 'pending'
-              ? t('ccAgent.sidebar.inbox.inbox')
-              : t('ccAgent.sidebar.inbox.archived');
+              ? (taskItem.unreadDone ? t('bots.glance.unread') : null)
+              : t('bots.workspace.done');
+
+  const showInboxActions = taskItem?.bucket !== 'working';
+  const canSnoozeTask = Boolean(
+    taskItem?.session &&
+      taskItem.session.status === 'active' &&
+      !isEmptyDraftSession(taskItem.session) &&
+      !isSharedTaskPeer(taskItem.session.deviceLinkDeviceId ?? ''),
+  );
+  const canCompleteOrRestore = Boolean(taskItem?.session && canToggleTaskArchive(taskItem.session));
+  const isArchivedTask = taskItem?.session.status === 'archived';
+  const completeOrRestoreLabel = isArchivedTask
+    ? t('ccAgent.sidebar.inbox.restore')
+    : t('ccAgent.sidebar.inbox.complete');
 
   return (
     <div
       ref={paneRef}
       data-testid="bot-glance-task-detail"
-      className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
+      className="app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
     >
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] px-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            data-testid="bot-glance-back"
-            onClick={onBack}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-1.5 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <ArrowLeft size={13} aria-hidden />
-            <span>{t('bots.glance.tabTitle')}</span>
-          </button>
-
-          <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-tertiary)]">
-            <BotAvatar bot={bot} size="xs" />
-            <span className="truncate">{bot.name}</span>
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5">
-          <PluginUiSlot
-            position="session.header"
-            sessionId={selectedTaskId}
-            disabled={Boolean(taskItem?.session.remoteHostId || isRemoteHost)}
-          />
-
-          {taskItem?.session ? (
-            <DropdownMenu
-              open={menuOpen}
-              onOpenChange={(open) => {
-                setMenuOpen(open);
-                if (open) {
-                  prefetchDirtyWorktreeForRemoval(
-                    taskItem.session.id,
-                    taskItem.session.deviceLinkDeviceId,
-                  );
-                }
-              }}
-            >
-              <DropdownMenuTrigger asChild>
-                <Tip text={t('ccAgent.sessionHeader.moreActions')}>
-                  <button
-                    ref={menuTriggerRef}
-                    type="button"
-                    data-testid="bot-glance-task-menu"
-                    aria-label={t('ccAgent.sessionHeader.moreActions')}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    <Ellipsis size={14} aria-hidden />
-                  </button>
-                </Tip>
-              </DropdownMenuTrigger>
-              <SessionTaskMenu
-                key={`${taskItem.session.deviceLinkDeviceId ?? ''}:${taskItem.session.id}`}
-                session={taskItem.session}
-                open={menuOpen}
-                writeBlocked={remoteWritesBlocked}
-                returnFocus={() => menuTriggerRef.current?.focus()}
-                onRename={startRename}
-                onPin={() => void handleTogglePin()}
-                onArchive={() => void handleArchive()}
-                onUnarchive={() => void handleUnarchive()}
-                onDelete={() => void handleDelete()}
-                onOpenInNewWindow={() => void openInNewWindow()}
-                move={null}
-                tags={null}
-                exportShare={null}
-                copy={() => (
-                  <DropdownMenuItem
-                    onSelect={() => void handleCopyDeepLink()}
-                    className={MENU_ITEM_CLASS}
-                  >
-                    {t('ccAgent.sidebar.sessionMenu.copySessionLink')}
-                  </DropdownMenuItem>
-                )}
-              />
-            </DropdownMenu>
-          ) : null}
-
-          {!isSidebarWindow() ? (
-            <Tip text={t('bots.workspace.openInMain')}>
+      <div
+        data-testid="bot-glance-task-header"
+        className="[container-type:inline-size] shrink-0 border-b border-[var(--border-default)]"
+      >
+        <div className="flex h-10 items-center justify-between gap-1.5 px-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <Tip text={t('bots.glance.tabTitle')}>
               <button
                 type="button"
-                data-testid="bot-glance-open-in-main"
-                aria-label={t('bots.workspace.openInMain')}
-                onClick={() => void openInMain()}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                data-testid="bot-glance-back"
+                onClick={onBack}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
-                <ArrowUpRight size={14} aria-hidden />
+                <ArrowLeft size={13} aria-hidden />
+                <span className="whitespace-nowrap">{t('rightSidebar.backgroundTasks.back')}</span>
               </button>
             </Tip>
-          ) : null}
+
+            <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-tertiary)]">
+              <BotAvatar bot={bot} size="xs" />
+              <span className="truncate">{bot.name}</span>
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <PluginUiSlot
+              position="session.header"
+              sessionId={selectedTaskId}
+              disabled={Boolean(taskItem?.session.remoteHostId || isRemoteHost)}
+            />
+
+            {showInboxActions && canSnoozeTask && taskItem?.session ? (
+              <BotTaskDetailSnoozeButton
+                key={taskOriginKey}
+                session={taskItem.session}
+                onSnoozed={returnIfCurrentTask}
+              />
+            ) : null}
+
+            {showInboxActions && canCompleteOrRestore && taskItem?.session ? (
+              <Tip text={completeOrRestoreLabel}>
+                <button
+                  type="button"
+                  data-testid="bot-glance-task-complete"
+                  aria-label={completeOrRestoreLabel}
+                  disabled={completing}
+                  onClick={() => void handleCompleteOrRestore()}
+                  className={cn(
+                    'inline-flex h-7 w-7 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-default)] px-0 text-12 font-medium transition-colors disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [@container(min-width:440px)]:w-auto [@container(min-width:440px)]:px-2',
+                    isArchivedTask
+                      ? 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
+                      : 'bg-[var(--surface-chip)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
+                  )}
+                >
+                  {isArchivedTask ? (
+                    <RotateCcw size={13} aria-hidden />
+                  ) : (
+                    <Check size={13} aria-hidden />
+                  )}
+                  <span className="hidden whitespace-nowrap [@container(min-width:440px)]:inline">
+                    {completeOrRestoreLabel}
+                  </span>
+                </button>
+              </Tip>
+            ) : null}
+
+            {taskItem?.session ? (
+              <DropdownMenu
+                open={menuOpen}
+                onOpenChange={(open) => {
+                  setMenuOpen(open);
+                  if (open) {
+                    prefetchDirtyWorktreeForRemoval(
+                      taskItem.session.id,
+                      taskItem.session.deviceLinkDeviceId,
+                    );
+                  }
+                }}
+              >
+                <DropdownMenuTrigger asChild>
+                  <Tip text={t('ccAgent.sessionHeader.moreActions')}>
+                    <button
+                      ref={menuTriggerRef}
+                      type="button"
+                      data-testid="bot-glance-task-menu"
+                      aria-label={t('ccAgent.sessionHeader.moreActions')}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    >
+                      <Ellipsis size={14} aria-hidden />
+                    </button>
+                  </Tip>
+                </DropdownMenuTrigger>
+                <TeammateSessionMenu
+                  key={`${taskItem.session.deviceLinkDeviceId ?? ''}:${taskItem.session.id}`}
+                  session={taskItem.session}
+                  open={menuOpen}
+                  onCloseMenu={() => setMenuOpen(false)}
+                  returnFocus={() => menuTriggerRef.current?.focus()}
+                  onStartRename={startRename}
+                  onDeleteSuccess={returnIfCurrentTask}
+                  fallbackAction={(_id, action) => action === 'archive'
+                    ? handleArchive()
+                    : action === 'unarchive' ? handleUnarchive() : handleDelete()}
+                />
+              </DropdownMenu>
+            ) : null}
+
+            {!isSidebarWindow() ? (
+              <Tip text={t('bots.workspace.openInMain')}>
+                <button
+                  type="button"
+                  data-testid="bot-glance-open-in-main"
+                  aria-label={t('bots.workspace.openInMain')}
+                  onClick={() => void openInMain()}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <ArrowUpRight size={14} aria-hidden />
+                </button>
+              </Tip>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -480,14 +581,16 @@ export function BotTaskDetailPane({
         )}
 
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-11 leading-[1.4] text-[var(--text-tertiary)]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-            {taskItem ? (
-              <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
-            ) : (
-              <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
-            )}
-            <span>{statusText}</span>
-          </span>
+          {statusText !== null ? (
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              {taskItem ? (
+                <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
+              ) : (
+                <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
+              )}
+              <span>{statusText}</span>
+            </span>
+          ) : null}
           {liveDetail ? (
             <>
               <span aria-hidden>·</span>

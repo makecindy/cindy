@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ManualCompactResult } from '@cindy/maker-core';
 import {
-  compactAcpSessionNatively,
+  compactAcpSessionNatively, NativeSessionUnrecoverableError,
   type AcpCompactableSession,
   type AcpCompactionRow,
 } from '../acpNativeCompaction';
@@ -17,6 +17,7 @@ function harness(options: {
   pendingHandoff?: boolean;
   compact?: (instructions?: string) => Promise<ManualCompactResult>;
   restoreFails?: boolean;
+  restorePolicy?: 'host';
 } = {}) {
   const row: AcpCompactionRow | undefined = options.row === null ? undefined : {
     status: 'active', remoteHostId: null, agentDeviceId: null, sdkSessionId: 'native-1', contextTokens: 200_000, ...options.row,
@@ -39,6 +40,7 @@ function harness(options: {
   };
   const log = { info: vi.fn(), warn: vi.fn() };
   const run = (instructions?: string) => compactAcpSessionNatively('task-1', instructions, hooks, {
+    restorePolicy: options.restorePolicy,
     readRow: async () => row,
     getLive: () => live,
     hasPendingHandoff: async () => options.pendingHandoff === true,
@@ -50,6 +52,35 @@ function harness(options: {
 }
 
 describe('plugin engine manual compaction in its own session', () => {
+  it('Host keeps a route admission failure on cold restore', async () => {
+    const h = harness({ live: false, restorePolicy: 'host' });
+    const error = Object.assign(new Error('engine route is unavailable'), { code: 'PRECONDITION_FAILED' });
+    h.restore.mockRejectedValueOnce(error);
+    await expect(h.run()).rejects.toBe(error);
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(h.compactSession).not.toHaveBeenCalled();
+  });
+
+  it('Host restores only the captured native id or propagates the original failure', async () => {
+    const h = harness({ live: false, restorePolicy: 'host' });
+    const { AcpResumeUnavailableError } = await import('@cindy/maker-core');
+    for (const error of [
+      new NativeSessionUnrecoverableError('another-id'),
+      new Error('The native session cannot be recovered'),
+      Object.assign(new Error('local task missing'), { code: 'NOT_FOUND' }),
+      Object.assign(new Error('provider offline'), { code: 'PRECONDITION_FAILED' }),
+      new AcpResumeUnavailableError('native-1', 'unsupported'),
+      new AcpResumeUnavailableError('native-1', 'failed', new Error('transport lost')),
+    ]) {
+      h.restore.mockRejectedValueOnce(error);
+      await expect(h.run()).rejects.toBe(error);
+    }
+    h.restore.mockRejectedValueOnce(new NativeSessionUnrecoverableError('native-1'));
+    await expect(h.run()).resolves.toBeNull();
+    await expect(h.run()).resolves.toMatchObject({ result: { tokensBefore: 120_000 } });
+    expect(h.release).toHaveBeenCalledTimes(8);
+  });
+
   it('compacts a live task natively, guarded like the built-in engines, and keeps the session', async () => {
     const h = harness();
     await expect(h.run()).resolves.toEqual({ result: { tokensBefore: 120_000 } });

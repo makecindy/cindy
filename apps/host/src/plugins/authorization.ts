@@ -22,7 +22,7 @@ import type { GhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKv
 import type { createHostPluginSecrets } from './secrets.js';
 import type { createHostPluginIdentity } from './identity.js';
 import { getRemoteOauthContext } from '../../../desktop/src/main/plugin-oauth/context.js';
-import { ConnectionTokenProvider, type IssuedConnectionToken } from '../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
+import { ConnectionTokenProvider, connectionTokenRequestFor, type IssuedConnectionToken } from '../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { hostOutbound } from '../outbound.mjs';
@@ -30,7 +30,7 @@ import { heldCredentialError, holdCredentialFetch } from '../agent/held-credenti
 
 export interface PluginAccountPorts {
   hasLogin(): boolean;
-  post(service: 'oauthBrokerApiBaseUrl' | 'authApiBaseUrl', path: string, body: Record<string, unknown>): Promise<unknown>;
+  post(service: 'oauthBrokerApiBaseUrl' | 'authApiBaseUrl', path: string, body: Record<string, unknown>, allowedErrorCodes?: readonly string[]): Promise<unknown>;
   endpoint(service: 'oauthBrokerApiBaseUrl'): string;
   openExternal(url: string): Promise<void>;
 }
@@ -112,19 +112,21 @@ export function createHostPluginAuthorization(options: {
   const oauthReadOnly = (roster: {
     lookup(id: string): InstalledGhost | null;
     readFacts<T>(run: () => T): T;
-  }) => {
+  }, sources?: () => ReturnType<typeof connectionSources>) => {
     const { lookup } = roster;
     const refused = () => { throw new Error('Read-only OAuth view'); };
     const view = new GhostOauthAccountManager({
+      connectionSources: sources,
       connectionSource: id => approvedSource(id, current() ? lookup(id) : null),
       vault: { read: secret.readGhostSecret, store: () => false, remove: () => {} },
       fetchImpl: refused as unknown as typeof fetch,
       openExternal: refused,
       resolveBrokerPublicUrl: brokerPublicUrl,
-      isTokenBrokerAuthorized: id => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup)),
+      isTokenBrokerAuthorized: (id, brokerSlug) => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup, brokerSlug)),
       logger: log,
     });
     return {
+      listReusableAccounts: view.listReusableAccounts.bind(view),
       listAccounts: (id: string, key: string, decl?: Parameters<typeof view.listAccounts>[2]) => view.listAccounts(id, key, decl),
       clientConfigured: (id: string, key: string, decl?: Parameters<typeof view.clientConfigured>[2]) => view.clientConfigured(id, key, decl),
     };
@@ -134,9 +136,10 @@ export function createHostPluginAuthorization(options: {
     revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });
-  const connectionTokens = new ConnectionTokenProvider({ issue: async audience => {
+  const connectionTokens = new ConnectionTokenProvider({ issue: async (audience, context) => {
     assertCurrent();
-    const result = await account.post('authApiBaseUrl', '/api/auth/connections/token', { audience });
+    const request = connectionTokenRequestFor(audience, context);
+    const result = await account.post('authApiBaseUrl', request.path, request.body, request.allowedErrorCodes);
     assertCurrent(); return result as IssuedConnectionToken;
   } });
   const stores = { secretSaved: secret.ghostSecretSaved, oauth, connections, kv: options.kv };
@@ -208,17 +211,28 @@ export function createHostPluginAuthorization(options: {
   }
   return {
     oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    reuseViews(roster: Parameters<typeof oauthReadOnly>[0], ids: string[]) {
+      const source = (id: string) => approvedSource(id, roster.lookup(id));
+      const sources = () => ids.flatMap(id => source(id) ?? []);
+      const refused = (): never => { throw new Error('Read-only credential view'); };
+      const vault = { read: secret.readGhostSecret, store: refused, remove: refused };
+      const saved = new GhostSavedCredentialManager({ vault, connectionSource: source, connectionSources: sources,
+        connections: new GhostConnectionManager({ vault: { ...vault, readTail: () => null } }),
+        captureTarget: refused, withMutationLock: refused,
+      });
+      return { saved, oauth: oauthReadOnly(roster, sources) };
+    },
     changed,
     resolveSavedCredential(id: string, key: string) {
       return savedCredentialManager().resolve(id, key);
     },
-    async cleanupSourceReferences(from: string, check?: () => void) {
+    async cleanupSourceReferences(from: string, check?: () => void, to: string | null = null) {
       await withMutationLock(from, () => check?.());
       check?.();
       const targets = secret.listGhostAccountReferenceKeys(options.list().map(installedGhostStoragePart));
-      await savedCredentialManager().relocateSourceReferences(from, null, targets);
+      await savedCredentialManager().relocateSourceReferences(from, to, targets);
       check?.();
-      await oauth.relocateSourceReferences(from, null, targets);
+      await oauth.relocateSourceReferences(from, to, targets);
     },
     bindConnection(args: { ghostId: string; actionId: string; onCommitted(): void }) {
       const ghost = getGhost(args.ghostId); if (!ghost) return null;

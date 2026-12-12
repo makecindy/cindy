@@ -115,10 +115,10 @@ describe('settings discoverability regressions', () => {
     }
     expect(searchSettings(documents, 'with your existing sign-ins').some(({ entry }) => entry.id === 'computerUse.browserTarget')).toBe(true);
   });
-  it('finds the Browser automation switch by both scope hints', () => {
+  it('finds the Browser automation switch by its scope hints', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
-      for (const hint of ['userDefaultToggleHint', 'toggleHint']) {
+      for (const hint of ['userDefaultScopeHint', 'userDefaultToggleHint', 'toggleHint']) {
         const query = searchI18n.t(`settings.computerUse.browser.${hint}`, { lng });
         const result = searchSettings(documents, query).find(
           ({ entry }) => entry.id === 'settings.computerUse.browser.title',

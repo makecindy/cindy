@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  generatedImageStepImages,
   readFailedImageDelivery,
   collectNativeToolMedia,
   readToolProcessMedia,
@@ -117,4 +118,17 @@ it('only offers image delivery retry for a failed Host artifact record', () => {
   expect(readFailedImageDelivery(JSON.stringify(value))).toBe('a'.repeat(64));
   expect(readFailedImageDelivery(JSON.stringify({ ...value, native_image_delivery: { ...value.native_image_delivery, state: 'stored' } }))).toBeNull();
   expect(readFailedImageDelivery(JSON.stringify({ ...value, native_image_delivery: { id: '/tmp/image.png', state: 'failed' } }))).toBeNull();
+});
+
+it("only reads finished images from a generate_image step as generated images", () => {
+  const image = { kind: "image" as const, url: `cindy-media://blobs/${"a".repeat(64)}.png` };
+  const video = { kind: "video" as const, url: `cindy-media://blobs/${"b".repeat(64)}.mp4` };
+  const result = withToolProcessMedia("Generated poster", [image, video]);
+  expect(generatedImageStepImages("generate_image", result)).toEqual([image]);
+  for (const name of ["Read", "imagegen", "mcp__mivo__generate_image", "mcp:mivo:generate_image", undefined]) {
+    expect(generatedImageStepImages(name, result)).toEqual([]);
+  }
+  const delivered = withToolProcessMedia(JSON.stringify({ text: "Generated", xdt_image_url: image.url }), [image]);
+  expect(generatedImageStepImages("generate_image", delivered)).toEqual([]);
+  expect(generatedImageStepImages("generate_image", "Generated poster")).toEqual([]);
 });

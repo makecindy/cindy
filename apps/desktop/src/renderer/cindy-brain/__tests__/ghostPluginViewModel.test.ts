@@ -232,6 +232,15 @@ describe('ghostPluginViewModel', () => {
     });
   });
 
+  it('carries the organization-added mark only for a verified public market installation', () => {
+    const adopted = installed({ publishingSource: { kind: 'public-market', pluginId: `c${'a'.repeat(24)}` }, organizationAdopted: true });
+    expect(toGhostPluginListItem(adopted)).toMatchObject({ origin: 'public', organizationAdopted: true });
+    expect(toGhostPluginListItem(installed({ publishingSource: { kind: 'public-market', pluginId: `c${'a'.repeat(24)}` } })))
+      .not.toHaveProperty('organizationAdopted');
+    expect(toGhostPluginListItem(installed({ publishingSource: { kind: 'local', source: 'manual' }, organizationAdopted: true })))
+      .not.toHaveProperty('organizationAdopted');
+  });
+
   it('maps install-record facts onto the list item', () => {
     const item = toGhostPluginListItem(installed());
 

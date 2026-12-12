@@ -12,7 +12,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
-import { shellQuotePath } from '../hookCommandCore';
+import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
+import { pinHookDirectory } from '../hookScriptFiles';
 
 import {
   buildHookCommand,
@@ -106,6 +107,31 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     expect(
       stabilizeHookCommand('node scripts/schedule-checks/check.mjs', wd, (p) => p === script),
     ).toBe(`node ${shellQuote(script)}`);
+  });
+
+  it('按任务目录固化直接执行的 POSIX 模块路径，保留 shell 的执行方式', () => {
+    const wd = path.join(tmpdir(), "user's project");
+    for (const [command, filename] of [
+      ['./check.mjs', 'check.mjs'],
+      ["'./my checks/检查.mjs'", 'my checks/检查.mjs'],
+      ['"./my checks/检查.mjs"', 'my checks/检查.mjs'],
+    ]) {
+      const file = path.join(wd, filename);
+      expect(stabilizeHookCommand(command, wd, candidate => candidate === file))
+        .toBe(process.platform === 'win32' ? command : shellQuotePath(file));
+    }
+  });
+
+  it('保留依赖 shell、工作目录或尚未落盘的直接命令', () => {
+    const wd = tmpdir();
+    for (const command of [
+      'check.mjs', './check.mjs --verbose', './*.mjs', './check.mjs||./other.mjs',
+      '"./$CHECK.mjs"', './check.mjs\u00a0', 'pnpm check', shellQuotePath(path.join(wd, 'check.mjs')),
+    ]) {
+      expect(stabilizeHookCommand(command, wd, () => true)).toBe(command);
+    }
+    expect(stabilizeHookCommand('./check.mjs', undefined, () => true)).toBe('./check.mjs');
+    expect(stabilizeHookCommand('./check.mjs', wd, () => false)).toBe('./check.mjs');
   });
 
   it('stabilizeHookCommand 把 Claude 临时技能链接换成技能的稳定 .active 路径', () => {
@@ -644,5 +670,268 @@ describe('运行时探测:缺少 Node 时保留原脚本', () => {
       },
     )).rejects.toThrow('Node.js is required');
     expect(readFileSync(old, 'utf8')).toBe('process.exit(0)\n');
+  });
+});
+
+describe('isCwdIndependentPrGateCommand', () => {
+  it('accepts absolute pr-node.cjs / pr-heartbeat-gate.mjs invocations with safe args and env', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const stateDir = path.join(tmpdir(), 'pr-state');
+    expect(isCwdIndependentPrGateCommand(
+      `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `xdt-node ${shellQuote(direct)} --repo makecindy/cindy 17287 --rule final --json --triggered --no-pacing --state-dir ${shellQuote(stateDir)} --max-snapshot-failures 3`,
+      { CINDY_PR_STATE_DIR: stateDir },
+    )).toBe(true);
+  });
+
+  it('rejects relative scripts, shell composition/expansion, cwd-dependent flags, and unsafe env overrides', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const valid = `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`;
+    expect(isCwdIndependentPrGateCommand('node scripts/pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287', {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(wrapper)} other-script.mjs https://github.com/makecindy/cindy/pull/17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} && echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid}; echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/$(cat id)"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/\`cat id\`"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --snapshot ./snap.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --rule-file ./rule.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --state-dir ./pr-state`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(direct)} 17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { PR_SNAPSHOT_SCRIPT: './custom-snapshot.mjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { CINDY_PR_STATE_DIR: './relative-state' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { NODE_OPTIONS: '--require ./preload.cjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { NODE_OPTIONS: '--max-old-space-size=8192' })).toBe(false);
+
+    expect(isCwdIndependentPrGateCommand(
+      `node 'C:\\skills\\pr-node.cjs' pr-heartbeat-gate.mjs 'https://github.com/makecindy/cindy/pull/17287&whoami'`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node 'C:\\skills\\pr-node.cjs' pr-heartbeat-gate.mjs 'https://github.com/makecindy/cindy/pull/17287>out.txt'`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs\\" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { node_options: '--require ./preload.cjs' },
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "/skills/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { CINDY_PR_STATE_DIR: '\\pr-state' },
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\\\server\\share\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\\\?\\C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "%CD%\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "%CD%\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'darwin',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node '/skills/pr-node.cjs' pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { CINDY_PR_STATE_DIR: 'C:\\pr-state' },
+      'darwin',
+    )).toBe(false);
+  });
+});
+
+describe('hook installation ownership and admission', () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, () => {
+    const directory = path.join(root, 'Project');
+    mkdirSync(directory);
+    const script = path.join(directory, 'Check.mjs');
+    writeFileSync(script, 'process.exit(2)\n');
+    const pinned = pinHookDirectory(path.join(root, 'project'));
+    try {
+      expect(pinned.access('check.mjs', 'read')).toBe('process.exit(2)\n');
+      expect(pinned.access('check.mjs', 'create', 'process.exit(1)\n')).toBeNull();
+      expect(readFileSync(script, 'utf8')).toBe('process.exit(2)\n');
+      pinned.access('check.mjs', 'replace', 'process.exit(0)\n');
+      expect(readFileSync(script, 'utf8')).toBe('process.exit(0)\n');
+      expect(pinned.access('new.mjs', 'create', 'process.exit(0)\n')).toBe('');
+      expect(readFileSync(path.join(directory, 'new.mjs'), 'utf8')).toBe('process.exit(0)\n');
+    } finally {
+      pinned.close();
+    }
+  });
+
+  it.each(['old project', 'fallback'])('installs a complete script without touching the previous %s script', async previousLocation => {
+    const fallbackDir = path.join(root, 'fallback');
+    const previousDir = previousLocation === 'fallback' ? fallbackDir : path.join(root, 'old', 'scripts', 'schedule-checks');
+    const workingDir = path.join(root, 'new');
+    mkdirSync(previousDir, { recursive: true });
+    mkdirSync(workingDir);
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('process.exit(0)'));
+    const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
+    const currentCommand = buildHookCommand(previous);
+
+    await expect(generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' }))
+      .rejects.toThrow('outside the approved directory');
+    const result = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
+
+    expect(result.filePath).toBe(path.join(workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(result.test.status).toBe('passed');
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it.each(['complete script', 'model edit'])('keeps a subproject script when a %s moves the schedule to the parent project', async mode => {
+    const workingDir = path.join(root, 'project');
+    const previousDir = path.join(workingDir, 'subproject', 'scripts', 'schedule-checks');
+    mkdirSync(previousDir, { recursive: true });
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    const deps = { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true, requestText };
+    const currentCommand = buildHookCommand(previous);
+
+    let result;
+    if (mode === 'complete script') {
+      const installed = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
+      expect(installed.test.status).toBe('passed');
+      result = installed;
+    } else {
+      result = await generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' });
+    }
+
+    expect(path.dirname(result.filePath)).toBe(path.join(workingDir, 'scripts', 'schedule-checks'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).toHaveBeenCalledTimes(mode === 'model edit' ? 1 : 0);
+  });
+
+  it('still edits a script in place inside the project hooks directory', async () => {
+    const workingDir = path.join(root, 'project');
+    const hooksDir = path.join(workingDir, 'scripts', 'schedule-checks');
+    mkdirSync(hooksDir, { recursive: true });
+    const previous = path.join(hooksDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const deps = { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true };
+
+    const result = await installHookScript(deps, { workingDir, currentCommand: buildHookCommand(previous), script: 'process.exit(0)' });
+
+    expect(result.filePath).toBe(previous);
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(0)\n');
+    expect(result.test.status).toBe('passed');
+  });
+
+  it.runIf(process.platform === 'win32')('edits the existing hook when its Windows directory differs only by case', { timeout: 30_000 }, async () => {
+    const workingDir = path.join(root, 'Project');
+    const hooksDir = path.join(workingDir, 'scripts', 'schedule-checks');
+    mkdirSync(hooksDir, { recursive: true });
+    const previous = path.join(root, 'project', 'Scripts', 'schedule-checks', 'check.mjs');
+    writeFileSync(path.join(hooksDir, 'check.mjs'), 'process.exit(2)\n');
+
+    const result = await installHookScript({ maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true }, {
+      workingDir, currentCommand: buildHookCommand(previous), scheduleName: 'check', script: 'process.exit(0)',
+    });
+
+    expect(result.command).toBe(buildHookCommand(previous));
+    expect(readFileSync(path.join(hooksDir, 'check.mjs'), 'utf8')).toBe('process.exit(0)\n');
+    expect(existsSync(path.join(hooksDir, 'check-2.mjs'))).toBe(false);
+    expect(result.test.status).toBe('passed');
+  });
+
+  it('checks the lease after model completion before creating any directories', async () => {
+    let current = true;
+    await expect(generateHookScript({
+      maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true,
+      requestText: async () => { current = false; return utilitySuccess('```js\nprocess.exit(0)\n```'); },
+      assertCurrent: () => { if (!current) throw Error('lease revoked'); },
+    }, { workingDir: root, description: 'test fixture' })).rejects.toThrow('lease revoked');
+    expect(existsSync(path.join(root, 'scripts'))).toBe(false);
+  });
+
+  it.each(['file', 'directory'])('requires a physical %s for a previous script', async kind => {
+    const dir = path.join(root, 'physical');
+    mkdirSync(dir);
+    const original = path.join(dir, 'original.mjs');
+    writeFileSync(original, 'original');
+    const alias = path.join(root, kind === 'file' ? 'alias.mjs' : 'alias');
+    symlinkSync(kind === 'file' ? original : dir, alias, kind === 'file' ? 'file' : 'junction');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    await expect(generateHookScript({ maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true, requestText }, {
+      description: 'fixture', currentCommand: buildHookCommand(kind === 'file' ? alias : path.join(alias, 'original.mjs')),
+    })).rejects.toThrow();
+    expect(requestText).not.toHaveBeenCalled();
+    expect(readFileSync(original, 'utf8')).toBe('original');
+  });
+
+  it('rechecks admission at the spawn boundary after the cwd probe', async () => {
+    const { executePreRunHook } = await import('../pre-run-hook');
+    const marker = path.join(root, 'started');
+    const file = path.join(root, 'fixture.cjs');
+    writeFileSync(file, 'require("node:fs").writeFileSync(' + JSON.stringify(marker) + ', "yes")');
+    let current = true;
+    const run = executePreRunHook({ command: 'cindy-node-script "' + file + '"', cwd: root,
+      assertCurrent: () => { if (!current) throw Error('lease revoked'); },
+      stdinPayload: { event: 'schedule-pre-run', scheduleId: 's', scheduleName: 'test', runId: 'r', firedAt: 0 } });
+    current = false;
+    await expect(run).rejects.toThrow('lease revoked');
+    expect(existsSync(marker)).toBe(false);
   });
 });

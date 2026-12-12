@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginSettingsCard } from "../plugins/PluginSettingsCard";
 import { openPluginSettingsClient } from "../plugins/pluginSettingsClient";
+import { preparePluginSettingsResources } from "../plugins/pluginSettingsResources";
+import { softFocusRingColor } from "../plugins/pluginFocusRing";
 
 const state = vi.hoisted(() => ({
   windowHeight: 800,
@@ -120,6 +122,7 @@ afterEach(async () => {
   state.cardStyle = undefined;
   state.appState = "active";
   state.web = undefined;
+  state.colors = {};
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -589,4 +592,23 @@ it("activates the Host document before commands and does not deadlock navigation
   state.inject.mockClear();
   await act(async () => finishFetch({ status: 200, mime: "application/json", base64: "e30=" }));
   expect(state.inject).not.toHaveBeenCalled();
+});
+
+it("forwards focus-ring-soft derived from inputCaret into plugin settings theme", async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  state.colors = { inputCaret: "#417CDD" };
+  const root = createRoot(document.createElement("div"));
+  cleanup = async () => { await act(async () => root.unmount()); };
+  await act(async () => root.render(createElement(PluginSettingsCard, {
+    identity: { deviceId: "host", instanceId: "plugin", expectedInstalledApproval: "approval" },
+    active: true, generation: 1, assertCurrent() {}, invokeTarget: vi.fn(), openSession: vi.fn(),
+  })));
+  const prepareMock = vi.mocked(preparePluginSettingsResources);
+  expect(prepareMock).toHaveBeenCalledTimes(1);
+  const injectedTheme = prepareMock.mock.calls[0]?.[1];
+  expect(injectedTheme?.colors["focus-ring"]).toBe("#417CDD");
+  expect(injectedTheme?.colors["focus-ring-soft"]).toBe("rgba(65, 124, 221, 0.5)");
+  expect(softFocusRingColor("#369")).toBe("rgba(51, 102, 153, 0.5)");
+  expect(softFocusRingColor("rgb(10, 20, 30)")).toBe("color-mix(in srgb, rgb(10, 20, 30) 50%, transparent)");
+  expect(softFocusRingColor(undefined)).toBeUndefined();
 });

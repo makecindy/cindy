@@ -934,9 +934,10 @@ export class RemoteDaemonServer {
       if (msg.type === 'outbound-invoke') {
         const callerWs = ws;
         const edge = this.edgeManager?.edge;
+        let requestWritten = false;
         const sendReply = (reply: Extract<DaemonToUpstreamMessage, { type: 'outbound-invoke-result' }>) => {
           if (this.upstream?.ws === callerWs && callerWs.readyState === callerWs.OPEN) {
-            callerWs.send(JSON.stringify(reply));
+            callerWs.send(JSON.stringify({ ...reply, ...(msg.trackRequestWritten ? { requestWritten } : {}) }));
           }
         };
         if (!edge) {
@@ -953,7 +954,16 @@ export class RemoteDaemonServer {
           ? this.createOutboundPreSendOptions(callerWs, msg.id)
           : undefined;
         void edge
-          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs, outboundPreSendOptions)
+          .invokeOutbound(msg.targetDeviceId, msg.payload, msg.timeoutMs, {
+            ...outboundPreSendOptions,
+            ...(msg.trackRequestWritten ? { onRequestWritten: () => {
+              if (requestWritten) return;
+              requestWritten = true;
+              if (this.upstream?.ws === callerWs && callerWs.readyState === callerWs.OPEN) {
+                callerWs.send(JSON.stringify({ type: 'outbound-request-written', id: msg.id }));
+              }
+            } } : {}),
+          })
           .then((result) => {
             sendReply({ type: 'outbound-invoke-result', id: msg.id, ok: true, result });
           })

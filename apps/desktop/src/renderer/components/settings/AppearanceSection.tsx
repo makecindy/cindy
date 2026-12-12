@@ -16,6 +16,7 @@ import type { LucideIcon } from 'lucide-react';
 
 import { basename, cn } from '@/lib/utils';
 import { createLogger } from '@/lib/logger';
+import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
 import { prefillThemeCreatorDraft } from '@/lib/themeCreatorDraft';
 import { resolveIsDark, useTheme } from '@/hooks/useTheme';
 import {
@@ -404,7 +405,7 @@ export function AppearanceSection() {
     setCreatingTheme(true);
     try {
       const result = await prefillThemeCreatorDraft(t('settings.appearance.createTheme.prompt'));
-      if (result === 'prepared') navigate('/cc-agent/new');
+      if (result === 'prepared') openNewTaskLocalDialogue(navigate);
       else if (result === 'unavailable') toast.error(t('settings.appearance.createTheme.unavailable'));
     } catch (error) {
       log.warn('Failed to prepare theme creation draft:', error);

@@ -22,6 +22,7 @@ import {
 } from '../scheduler/lib/archiveScheduleWarning';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import {
+  beginOfflineArchiveReplayWrite,
   getOfflineInboxIntent,
   getOfflineInboxIntentsForDevice,
   removeOfflineInboxIntent,
@@ -462,6 +463,7 @@ export function replayOfflineInboxIntentsForDevice(
         continue;
       }
 
+      const settleArchiveWrite = beginOfflineArchiveReplayWrite(deviceId, intent.sessionId);
       try {
         const updated = await deps.patchMeta(deviceId, intent.sessionId, {
           status: 'archived',
@@ -477,12 +479,14 @@ export function replayOfflineInboxIntentsForDevice(
         });
         await safeRemoveIntent(intent.sessionId);
       } catch (err) {
-        if (isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
+        if (!isStillCurrent(intent) || isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
         await safeRemoveIntent(intent.sessionId);
         if (!isNotFoundError(err)) {
           log.warn('offline inbox replay archive failed', err);
           deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
+      } finally {
+        settleArchiveWrite();
       }
     }
   })();

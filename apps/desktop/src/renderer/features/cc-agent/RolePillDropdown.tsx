@@ -1,6 +1,9 @@
 import { isRunningWorkerStatus } from '../../../shared/orca-worker-status';
-import { isRemoteSessionSticky } from '@/lib/makerTransport';
+import { getSessionOnDevice } from '@/lib/makerTransport';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
+import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import {
   createContext,
@@ -17,7 +20,7 @@ import {
   type WheelEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Folder, Monitor, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
@@ -92,31 +95,46 @@ export function workerDeviceName(
 type WorkerProjectLabel = { name: string; path: string };
 const pendingProjectLabels = new Map<string, Promise<WorkerProjectLabel | null>>();
 
+function workerProjectFromDirectory(directory: string | null): WorkerProjectLabel | null {
+  return directory ? { name: projectDirectoryName(directory), path: directory } : null;
+}
+
 function useWorkerProjectLabel(worker: WorkerInfo): WorkerProjectLabel | null {
-  const { sessionId, executionDevice } = worker;
-  const local = !executionDevice && !isRemoteSessionSticky(sessionId);
-  const [project, setProject] = useState<WorkerProjectLabel | null>(null);
+  const { executionDevice } = worker;
+  const sessionId = executionDevice?.remoteSessionId ?? worker.sessionId;
+  const deviceId = executionDevice?.deviceId ?? getStickySessionDeviceId(sessionId);
+  const readProject = executionDevice?.reachable !== false;
+  const [resolved, setResolved] = useState<{
+    deviceId: string | undefined;
+    sessionId: string;
+    project: WorkerProjectLabel | null;
+  } | null>(null);
   useEffect(() => {
-    setProject(null);
-    if (!local) return;
+    if (!readProject) return;
     const owner = getDataOwnerGeneration();
-    const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId]);
+    const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, sessionId]);
     let pending = pendingProjectLabels.get(key);
     if (!pending) {
-      const request = window.electronAPI?.localDb?.orcaWorkflows?.projectLabel?.(sessionId);
+      const request = deviceId
+        ? window.electronAPI?.deviceLink && getSessionOnDevice(sessionId, deviceId).then((session) => {
+          if (session?.id !== sessionId) return null;
+          return workerProjectFromDirectory(sessionTaskProjectIconDirectory(session));
+        })
+        : window.electronAPI?.localDb?.orcaWorkflows?.projectLabel?.(sessionId);
       if (!request) return;
       pending = request.finally(() => pendingProjectLabels.delete(key));
       pendingProjectLabels.set(key, pending);
     }
     let cancelled = false;
     void pending.then((value) => {
-      if (!cancelled && !isRemoteSessionSticky(sessionId) && isDataOwnerGenerationCurrent(owner)) {
-        setProject(value);
+      if (!cancelled && isDataOwnerGenerationCurrent(owner)
+        && (deviceId || !getStickySessionDeviceId(sessionId))) {
+        setResolved({ deviceId, sessionId, project: value });
       }
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [local, sessionId]);
-  return local ? project : null;
+  }, [deviceId, readProject, sessionId]);
+  return resolved?.deviceId === deviceId && resolved?.sessionId === sessionId ? resolved.project : null;
 }
 
 function useWorkerMetadata(worker: WorkerInfo) {
@@ -125,22 +143,27 @@ function useWorkerMetadata(worker: WorkerInfo) {
   const device = worker.executionDevice;
   const model = device?.reachable === false ? null : simplifyModelName(worker.model);
   const effort = model ? workerEffortLabel(t, worker.effort) : null;
-  const location = device ? workerDeviceName(t, device) : project?.name;
+  const deviceName = device ? workerDeviceName(t, device) : null;
   const modelLine = model ? (
     <span><span>{model}</span>{effort && `\u00a0·\u00a0${effort}`}</span>
   ) : null;
 
-  return { location, path: project?.path, modelLine, model, effort };
+  return { project, deviceName, modelLine, model, effort };
 }
 
 function WorkerMetadata({ worker }: { worker: WorkerInfo }) {
   const { t } = useTranslation();
-  const { location, path, modelLine } = useWorkerMetadata(worker);
+  const { project, deviceName, modelLine } = useWorkerMetadata(worker);
   return (
     <>
-      {location && (
-        <WorkerDetailField label={t(worker.executionDevice ? 'orca.rolePill.deviceLabel' : 'orca.workerProject.label')}>
-          <span title={path}>{location}</span>
+      {project && (
+        <WorkerDetailField label={t('orca.workerProject.label')}>
+          <WorkerLocationLine icon={Folder}><span title={project.path}>{project.name}</span></WorkerLocationLine>
+        </WorkerDetailField>
+      )}
+      {deviceName && (
+        <WorkerDetailField label={t('orca.rolePill.deviceLabel')}>
+          <WorkerLocationLine icon={Monitor}>{deviceName}</WorkerLocationLine>
         </WorkerDetailField>
       )}
       {modelLine && <WorkerDetailField label={t('orca.rolePill.modelLabel')}>
@@ -150,6 +173,15 @@ function WorkerMetadata({ worker }: { worker: WorkerInfo }) {
         <WorkerEngineMark worker={worker} withName />
       </WorkerDetailField>
     </>
+  );
+}
+
+function WorkerLocationLine({ icon: Icon, children }: { icon: typeof Folder; children: ReactNode }) {
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5">
+      <Icon size={12} aria-hidden className="relative top-0.5 shrink-0" />
+      {children}
+    </span>
   );
 }
 
@@ -501,7 +533,7 @@ function WorkerMenuRow({
   onEdit?: (workerId: string) => void;
 }) {
   const { t } = useTranslation();
-  const { location, path, modelLine, model, effort } = useWorkerMetadata(worker);
+  const { project, deviceName, modelLine, model, effort } = useWorkerMetadata(worker);
   const offline = worker.executionDevice?.reachable === false;
   const unavailableLabel = offline ? t('orca.rolePill.deviceUnreachable') : null;
   const summary = unavailableLabel ?? (model ? (
@@ -511,8 +543,7 @@ function WorkerMenuRow({
       {effort && <span className="shrink-0 whitespace-nowrap">{` ${effort}`}</span>}
     </span>
   ) : modelLine);
-  const hasMetadata = Boolean(location || summary);
-  const locationSeparator = location && summary ? '\u00a0· ' : '';
+  const hasMetadata = Boolean(project || deviceName || summary);
   const isError = kind === 'error';
   const ariaName = label ? `${worker.role} #${label}` : worker.role;
   const editLabel = t('orca.rolePill.editWorkerAria', { name: ariaName });
@@ -520,6 +551,8 @@ function WorkerMenuRow({
   const [identifierBase, identifierSuffix = ''] = label?.split(/(-\d+)$/) ?? [];
   const roleRef = useRef<HTMLSpanElement>(null);
   const identifierRef = useRef<HTMLSpanElement>(null);
+  const projectRef = useRef<HTMLSpanElement>(null);
+  const deviceRef = useRef<HTMLSpanElement>(null);
   const metadataRef = useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = useState(false);
   const [actionHovered, setActionHovered] = useState(false);
@@ -529,7 +562,14 @@ function WorkerMenuRow({
     : (kind ? 'group-hover/worker:mr-2.5 group-focus-within/worker:mr-2.5' : 'group-hover/worker:mr-[22px] group-focus-within/worker:mr-[22px]');
 
   useLayoutEffect(() => {
-    const fields = [roleRef.current, identifierRef.current, metadataRef.current, metadataRef.current?.querySelector<HTMLElement>('[data-worker-model-name]')];
+    const fields = [
+      roleRef.current,
+      identifierRef.current,
+      projectRef.current,
+      deviceRef.current,
+      metadataRef.current?.querySelector<HTMLElement>('[data-worker-model-name]'),
+      metadataRef.current?.querySelector<HTMLElement>('[data-worker-unavailable]'),
+    ];
     const measure = () => setClipped(fields.some((field) =>
       field && (field.scrollWidth > field.clientWidth || field.scrollHeight > field.clientHeight),
     ));
@@ -544,7 +584,7 @@ function WorkerMenuRow({
       observer.disconnect();
       document.fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [worker.role, label, location, model, effort, unavailableLabel]);
+  }, [worker.role, label, project?.name, deviceName, model, effort, unavailableLabel]);
 
   return (
     <div className="group/worker relative">
@@ -552,8 +592,10 @@ function WorkerMenuRow({
         text={<div className="max-w-[calc(100vw-32px)] space-y-0.5 [overflow-wrap:anywhere]">
           <div>{worker.role}</div>
           {label && <div>#{label}</div>}
-          {hasMetadata && <div>{location}{locationSeparator}{unavailableLabel ?? modelLine}</div>}
-          {path && path !== location && <div>{path}</div>}
+          {project && <WorkerLocationLine icon={Folder}><span>{project.name}</span></WorkerLocationLine>}
+          {deviceName && <WorkerLocationLine icon={Monitor}><span>{deviceName}</span></WorkerLocationLine>}
+          {(unavailableLabel || modelLine) && <div>{unavailableLabel ?? modelLine}</div>}
+          {project && project.path !== project.name && <div>{project.path}</div>}
         </div>}
         controlledOpen={clipped && !actionHovered ? undefined : false}
         resetHoverOnControlChange
@@ -583,11 +625,15 @@ function WorkerMenuRow({
               </span>
             )}
             {hasMetadata && (
-              <span ref={metadataRef} className="line-clamp-2 [overflow-wrap:anywhere]">
-                {location && <span title={clipped ? undefined : path}>{location}</span>}
-                {locationSeparator}
+              <span ref={metadataRef} data-worker-metadata className="grid min-w-0 gap-0.5">
+                {project && <WorkerLocationLine icon={Folder}>
+                  <span ref={projectRef} className="truncate" title={clipped ? undefined : project.path}>{project.name}</span>
+                </WorkerLocationLine>}
+                {deviceName && <WorkerLocationLine icon={Monitor}>
+                  <span ref={deviceRef} className="truncate">{deviceName}</span>
+                </WorkerLocationLine>}
                 {offline ? (
-                  <span className="text-[var(--warning-fg)]">
+                  <span data-worker-unavailable className="block truncate text-[var(--warning-fg)]">
                     <WifiOff size={11} aria-hidden className="mr-1 inline" />{summary}
                   </span>
                 ) : summary}

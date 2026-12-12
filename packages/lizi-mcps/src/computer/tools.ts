@@ -237,7 +237,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'verify_state',
-    description: 'Verify a bounded postcondition against an exact window after an action. Only status:satisfied proves the condition; unknown is not success. This observation invalidates previous element references: get_window_state again before the next element action.',
+    description: 'Verify a bounded postcondition against an exact window after an action. Only status:satisfied proves the condition; unknown is not success, and it is not failure either (POSTCONDITION_UNVERIFIABLE). Text predicates such as label_contains on web, Electron or other web-content windows stay unknown until timeout_ms; check those with get_window_state and query instead. This observation invalidates previous element references: get_window_state again before the next element action.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
@@ -382,7 +382,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'hotkey',
-    description: 'Press a keyboard shortcut in the target app, e.g. ["cmd","c"]. Session-level chords (lock screen, log out, sleep) are refused with HOTKEY_BLOCKED.',
+    description: 'Press a keyboard shortcut in the target app, e.g. ["cmd","c"]. In the background a shortcut only reaches the window that is key in its app; when it is refused (window_not_key) or nothing changes, run the same command through invoke_menu if the app has a menu item for it, instead of repeating the shortcut. Paste shortcuts are checked like typed text and refused into password fields. Session-level chords (lock screen, log out, sleep) are refused with HOTKEY_BLOCKED.',
     inputShape: {
       pid: z.number().int().positive(),
       keys: z.array(z.string()).min(2),
@@ -413,7 +413,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'invoke_menu',
     description:
-      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without stealing focus or moving the real pointer. Always include pid and window_id.',
+      'Invoke an application menu bar item by exact path (e.g. ["File", "Save"] or ["Edit", "Find", "Find..."]) without moving the real pointer. For an app in the background the menu runs without raising it; when the app is already frontmost, macOS brings this window to the front and opens the menus visibly. Always include pid and window_id.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),

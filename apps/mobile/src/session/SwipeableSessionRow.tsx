@@ -14,6 +14,7 @@ import type { RemoteSession } from '@/session/types';
 import { useDisclosureHold, useDisclosurePrepare } from '@/session/listDisclosureTransition';
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
+import { useWallpaper } from '@/theme/wallpaper';
 import { usePaneEdgeInset } from './SessionPaneDivider';
 
 const BUTTON_SIZE = 56;
@@ -111,6 +112,8 @@ function SwipeableSessionRowInner({
   const previousHideRightActionsRef = useRef(hideRightActions);
   const [mountedActionRowKey, setMountedActionRowKey] = useState<string | null>(null);
   const actionsMounted = mountedActionRowKey === rowKey;
+  const { selected } = useWallpaper();
+  const rowSurface = selected === 'none' || actionsMounted ? colors.surface : 'transparent';
 
   const acquireDisclosureHold = useCallback(() => {
     if (!dragActiveRef.current || disclosureReleaseRef.current || hideRightActions) return;
@@ -342,8 +345,8 @@ function SwipeableSessionRowInner({
     <Swipeable
       ref={methodsRef}
       hitSlop={hitSlop}
-      childrenContainerStyle={{ backgroundColor: colors.surface }}
-      containerStyle={{ backgroundColor: colors.surface }}
+      childrenContainerStyle={{ backgroundColor: rowSurface }}
+      containerStyle={{ backgroundColor: rowSurface }}
       onSwipeableClose={handleClose}
       onSwipeableCloseStartDrag={handleOpenStartDrag}
       onSwipeableOpenStartDrag={handleOpenStartDrag}

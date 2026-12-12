@@ -13,7 +13,7 @@ import type { SearchEvent, SearchMatch, SearchQuery } from './types.js';
 const TEXT_FILE_GLOB_ARGS: string[] = (() => {
   const args: string[] = [];
   for (const ext of SUPPORTED_TEXT_EXTS) {
-    args.push('--glob', `*${ext}`);
+    args.push('--iglob', `*${ext}`);
   }
   for (const name of KNOWN_TEXT_FILENAMES) {
     args.push('--iglob', name);
@@ -64,16 +64,19 @@ const KILL_GRACE_MS = 200;
 
 export interface RipgrepSearcherOptions {
   rgPath: string;
+  projectRootOnly?: boolean;
   logger: SearcherLogger;
 }
 
 export class RipgrepSearcher extends EventEmitter {
+  private readonly projectRootOnly: boolean;
   private readonly rgPath: string;
   private readonly log: SearcherLogger;
   private readonly active = new Map<string, ActiveSearch>();
 
   constructor(opts: RipgrepSearcherOptions) {
     super();
+    this.projectRootOnly = opts.projectRootOnly === true;
     this.rgPath = opts.rgPath;
     this.log = opts.logger;
   }
@@ -89,9 +92,10 @@ export class RipgrepSearcher extends EventEmitter {
       ...TEXT_FILE_GLOB_ARGS,
     ];
     if (!query.caseSensitive) args.push('-i');
-    args.push('--', query.query, query.workdir);
+    if (this.projectRootOnly) args.push('--no-config', '--no-follow');
+    args.push('--', query.query, this.projectRootOnly ? '.' : query.workdir);
 
-    this.log.debug('rg spawn', { searchId, query: query.query, caseSensitive: query.caseSensitive });
+    this.log.debug('rg spawn', { searchId, ...(!this.projectRootOnly && { query: query.query }), caseSensitive: query.caseSensitive });
 
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -142,7 +146,7 @@ export class RipgrepSearcher extends EventEmitter {
         return;
       }
       if (parsed.type === 'match') {
-        const m = toSearchMatch(searchId, parsed as RgJsonMatch, query.workdir);
+        const m = toSearchMatch(searchId, parsed as RgJsonMatch, query.workdir, this.projectRootOnly);
         if (!m) return;
         state.matchCount += 1;
         this.emit('event', { type: 'match', ...m } satisfies SearchEvent);
@@ -272,10 +276,14 @@ function toSearchMatch(
   searchId: string,
   m: RgJsonMatch,
   workdir: string,
+  projectRootOnly: boolean,
 ): SearchMatch | null {
   const absPath = extractPath(m.data.path);
   if (!absPath) return null;
-  const rel = path.relative(workdir, absPath).split(path.sep).join('/');
+  const target = projectRootOnly ? path.resolve(workdir, absPath) : absPath;
+  const relative = path.relative(workdir, target);
+  if (projectRootOnly && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) return null;
+  const rel = relative.split(path.sep).join('/');
   const lineText = extractText(m.data.lines).replace(/\r?\n$/, '');
   return {
     searchId,

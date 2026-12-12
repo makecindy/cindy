@@ -229,7 +229,7 @@ it('retains bundled, runtime official, built-in auxiliary/embedding, and unwrapp
   expect(publicModel('k3.1-pro')).toBe('moonshotai/kimi-k3.1-pro');
   expect(publicModel('qwen3-coder-next')).toBe('qwen3-coder-next');
   expect(publicModel('ark-code-latest')).toBe('ark-code-latest');
-  expect(publicModel('LongCat-2.0')).toBe('LongCat-2.0');
+  expect(publicModel('LongCat-2.0')).toBe('longcat/LongCat-2.0');
   expect(publicModel('deepseek-v4.1-flash-20261017')).toBe('deepseek/deepseek-v4.1-flash');
   expect(publicModel('cindy/auto-review')).toBe('cindy/auto-review');
   expect(publicModel('cindy/web-search')).toBe('cindy/web-search');
@@ -260,9 +260,9 @@ it.each([
   ['global.anthropic.claude-opus-5-5', 'anthropic/claude-opus-5-5'],
   ['gemini-4-neon-xhigh', 'google/gemini-4-neon'],
   ['xai/grok-4.7-build-fast', 'xai/grok-4.7-build-fast'],
-  ['deepseek-v4p1-flash-1017', 'deepseek-v4.1-flash-1017'],
+  ['deepseek-v4p1-flash-1017', 'aliyun-model-studio-global/deepseek-v4.1-flash-1017'],
   ['US.anthropic.claude-opus-5.5-v1:0[1m]', 'anthropic/claude-opus-5-5'],
-  ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek/deepseek-v4.1-flash'],
+  ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek-ai/DeepSeek-V4.1-Flash'],
 ])('normalizes the public model variant %s', (raw, expected) => {
   expect(publicModel(raw)).toBe(expected);
 });

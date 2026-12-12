@@ -165,6 +165,7 @@ export interface ReviewRunnerHandle {
 }
 
 export interface ReviewCardWrite {
+  needsDelivery?: boolean;
   sourceSessionId: string;
   sourceCardClientId: string;
   sourceAgentKind: PreparedReviewRun['sourceAgentKind'];
@@ -173,6 +174,7 @@ export interface ReviewCardWrite {
 }
 
 export interface ReviewStartHandlerDeps {
+  onTerminalWriteError?(): void;
   assertCaller(event: unknown): void;
   captureSourceAccessGuard(sourceSessionId: string): () => Promise<void>;
   waitUntilReady(sourceSessionId: string): Promise<void>;
@@ -264,10 +266,16 @@ export function registerReviewStartHandler(
   registry: IpcHandlerRegistry,
   deps: ReviewStartHandlerDeps,
 ): ReviewRunControl {
+  const control = createReviewStartHandler(deps);
+  registry.handle(MAKER_INVOKE.START_REVIEW, control.start);
+  return control;
+}
+
+export function createReviewStartHandler(deps: ReviewStartHandlerDeps, cardKey = (runId: string) => `review:${runId}`) {
   const activeReviewsBySource = new Map<string, { runId: string; reviewerSessionId: string }>();
   const activeStopNotifiersByReviewer = new Map<string, () => boolean>();
 
-  registry.handle(MAKER_INVOKE.START_REVIEW, async (event, raw: unknown) => {
+  const start = async (event: unknown, raw: unknown) => {
     deps.assertCaller(event);
     const request = readStartReviewRequest(raw);
     const assertSourceAccess = deps.captureSourceAccessGuard(request.sourceSessionId);
@@ -278,7 +286,7 @@ export function registerReviewStartHandler(
 
     const runId = deps.createRunId();
     const reviewerSessionId = deps.createReviewerSessionId();
-    const sourceCardClientId = `review:${runId}`;
+    const sourceCardClientId = cardKey(runId);
     activeReviewsBySource.set(request.sourceSessionId, { runId, reviewerSessionId });
 
     let disposeReviewEvents: (() => void) | null = null;
@@ -398,6 +406,11 @@ export function registerReviewStartHandler(
           status: card.meta.status,
           error: error instanceof Error ? error.message : String(error),
         });
+        deps.onTerminalWriteError?.();
+        if (deps.onTerminalWriteError && (card.meta.failureCode !== 'interrupted' || card.result)) {
+          completedResult = '';
+          return persistTerminalCard({ ...card, result: '', meta: { ...card.meta, status: 'failed', failureCode: 'interrupted' } });
+        }
         scheduleTerminalCardRetry();
         return;
       }
@@ -442,6 +455,7 @@ export function registerReviewStartHandler(
       result: string,
       error?: string,
       failureCode?: ReviewFailureCode,
+      needsDelivery?: boolean,
     ): Promise<void> => {
       const currentSourceAgentKind = sourceAgentKind;
       if (!runningMeta || !currentSourceAgentKind) {
@@ -463,6 +477,7 @@ export function registerReviewStartHandler(
         sourceCardClientId,
         sourceAgentKind: currentSourceAgentKind,
         meta: nextMeta,
+        ...(needsDelivery && { needsDelivery }),
         result,
       });
     };
@@ -550,7 +565,7 @@ export function registerReviewStartHandler(
             await closeReviewer();
             return;
           }
-          await updateSourceCard('completed', result);
+          await updateSourceCard('completed', result, undefined, undefined, parsed.findingsCount !== 0);
           if (parsed.findingsCount !== 0 && terminalCardPersisted && deps.forwardResultToSource) {
             await deps
               .forwardResultToSource({
@@ -703,10 +718,10 @@ export function registerReviewStartHandler(
       }
       throw error;
     }
-  });
+  };
 
-  return {
-    noteReviewerStopRequested: (reviewerSessionId) =>
+  return { start,
+    noteReviewerStopRequested: (reviewerSessionId: string) =>
       activeStopNotifiersByReviewer.get(reviewerSessionId)?.() ?? false,
   };
 }

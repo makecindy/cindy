@@ -8,7 +8,7 @@ import {
   providerShareFavoriteWireKey,
   type ProviderShareFavoriteSource,
 } from '@cindy/device-link';
-import { resolveStoredModelEntry } from '@cindy/model-providers';
+import { resolveStoredModelEntry } from '@cindy/model-providers/unified-selection';
 import {
   __flushForTest as flushRemoteAgentModelMemory,
   __resetForTest as resetRemoteAgentModelMemory,
@@ -76,6 +76,57 @@ async function mount(onSelect=vi.fn(async()=>true),extra: Record<string, unknown
   }
   return {onSelect,onClose};
 }
+it.each([
+  { verified: false, limit: undefined, expected: 'models.picker.windowUnverified' },
+  { verified: true, limit: undefined, expected: 'models.picker.contextSuffix' },
+  { verified: false, limit: 500_000, expected: 'models.picker.contextSuffix' },
+])('labels custom Pi windows from their source even at 500K: %j', async ({ verified, limit, expected }) => {
+  const entry = test.entries[0];
+  test.entries = [{
+    ...entry, candidates: ['pi'], recommended: 'pi', nativeAgent: 'pi',
+    capabilities: { pi: { ...entry.capabilities.codex, wireModelId: 'model', contextWindow: 500_000,
+      contextWindowVerified: verified, contextWindowOverride: limit } },
+  }];
+  await mount(undefined, {
+    agentKind: 'pi', activeModelId: 'model',
+    providers: [{ id: 'account', source: 'user', name: 'Provider', models: {}, connected: true }],
+    unified: { scope: 'user-device', agents: ['pi'], loadCapabilities: async () => ({}), onSelect: vi.fn() },
+  });
+  const row = test.view.groups[0].rows[0];
+  expect(row.windowNotice).toBe(verified || limit ? undefined : expected);
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain(expected);
+});
+
+it('shows the Pi window notice for a custom member of a builtin-led route', async () => {
+  const { mobileUnifiedEntries } = await vi.importActual<typeof import('@/session/unifiedMobileModels')>('@/session/unifiedMobileModels');
+  test.entriesFor = (providers, agents) => mobileUnifiedEntries(providers, agents, undefined, true);
+  const providers = ['builtin', 'user'].map(source => ({
+    id: source, name: source, source, agents: ['pi'], auth: { method: 'apiKey' }, connected: true, routing: { pi: {} },
+    models: { pi: [{ id: source + '-model', name: source, contextWindow: 500_000, efforts: [], defaultEffort: null }] },
+  }));
+  const route = { id: 'mixed', name: 'Mixed', sources: providers.map(p => ({ providerId: p.id })) };
+  await mount(undefined, {
+    agentKind: 'pi', activeModelId: 'builtin-model', selectedProviderId: 'builtin', providers,
+    unified: { scope: 'user-device', agents: ['pi'], onSelect: vi.fn(), loadCapabilities: async () => ({}),
+      modelGroups: { rows: [], onSelect: vi.fn(), onAttach: vi.fn(), sourceRoutesPayload: {
+        groups: [], sourceRoutes: [route], expandedRoutes: providers.map(p => ({
+          id: 'route-' + p.id, name: p.name, parent: route,
+          candidates: [{ agentKind: 'pi', providerId: p.id, model: p.models.pi[0].id }],
+        })),
+      } },
+    },
+  });
+  const rows = test.view.groups.flatMap((g: any) => g.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  expect(rows.map((r: any) => r.config.modelId).sort()).toEqual(['builtin-model', 'user-model']);
+  const custom = rows.find((r: any) => r.config.modelId === 'user-model');
+  expect(rows.find((r: any) => r.config.modelId === 'builtin-model').windowNotice).toBeUndefined();
+  expect(custom.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(custom));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  expect(test.view.options.context).not.toContain('models.picker.contextSuffix');
+});
+
 it('searches and previews a folded source then applies its complete configuration', async () => {
   const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
   test.entries.push(hidden);
@@ -2602,4 +2653,64 @@ it.each([
   await act(async () => test.view.options.onChange({ ...favoriteRow.config, effort: 'high' }));
   expect(onSelect).not.toHaveBeenCalled();
   expect(onAttach).not.toHaveBeenCalled();
+});
+
+it('enables model rows and retries failed agent capabilities when capabilities arrive while open', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn()
+    .mockRejectedValueOnce(new Error('LINK_TIMEOUT'))
+    .mockResolvedValue({ hasFastMode: true });
+  const renderSheet = async (capabilities: { hasFastMode: boolean } | null, agents: string[]) => {
+    await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+      visible: true,
+      onClose: vi.fn(),
+      providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+      agentKind: 'codex',
+      capabilities,
+      activeModelId: 'codex/model',
+      selectedProviderId: 'account',
+      selectedEffort: 'medium',
+      selectedFastMode: false,
+      modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn() },
+      unified: { scope: 'user-device', agents, loadCapabilities, onSelect },
+    } as any)));
+  };
+
+  await renderSheet(null, ['codex']);
+  expect(test.view.groups[0].rows[0].disabled).toBe(true);
+  expect(loadCapabilities).toHaveBeenCalledTimes(1);
+
+  await renderSheet({ hasFastMode: true }, ['codex']);
+  expect(test.view.groups[0].rows[0].disabled).toBe(false);
+  expect(loadCapabilities).toHaveBeenCalledTimes(2);
+  await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onSelect).toHaveBeenCalledTimes(1);
+});
+
+it('updates already-cached primary capabilities when refreshed capabilities arrive while open', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn(async () => ({ hasFastMode: false }));
+  const renderSheet = async (capabilities: { hasFastMode: boolean }) => {
+    await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+      visible: true,
+      onClose: vi.fn(),
+      providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+      agentKind: 'codex',
+      capabilities,
+      activeModelId: 'codex/model',
+      selectedProviderId: 'account',
+      selectedEffort: 'medium',
+      selectedFastMode: false,
+      modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn() },
+      unified: { scope: 'user-device', agents: ['codex'], loadCapabilities, onSelect },
+    } as any)));
+  };
+
+  await renderSheet({ hasFastMode: false });
+  const row = test.view.groups[0].rows[0];
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.fastCapable).toBe(false);
+
+  await renderSheet({ hasFastMode: true });
+  expect(test.view.options.fastCapable).toBe(true);
 });

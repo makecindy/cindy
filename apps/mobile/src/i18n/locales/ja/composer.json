@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "リモートメディアの取得をキャンセルしました",
     "fileMenu": {
       "openBrowser": "ファイルブラウザーを開く",
-      "sendToSession": "セッションに送信",
+      "sendToSession": "タスクに送信",
       "copyPath": "パスをコピー",
       "quickPreview": "クイックプレビュー",
       "revealInBrowser": "ファイルブラウザーで表示",

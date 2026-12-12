@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
+import { MessageNavRailCell } from '../../../src/renderer/components/settings/MessageNavRailCell';
 import { ConversationStream } from '../../../src/renderer/features/right-sidebar/plugins/subagents/ConversationStream';
 import type { SubagentConversationItem } from '../../../src/renderer/features/right-sidebar/plugins/subagents/subagentConversation';
 import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
@@ -26,6 +27,15 @@ const toolMessages: ChatMessage[] = [
   ]).flat(),
   { clientId: 'final', role: 'assistant', content: '已完成合成检查。', assistantPhase: 'final_answer', turnCompleted: true },
 ];
+
+const navigationMessages = messages.slice(0, 24);
+function CompanionNavigation() {
+  return <div className="flex h-screen flex-col bg-[var(--surface)]" data-ui-page-subject>
+    <div className="shrink-0"><MessageNavRailCell /></div>
+    <div className="min-h-0 flex-1"><MessageStream workingDir="" historyLoaded simplifiedBotConversation
+      sessionId="fixture-companion" messages={navigationMessages} /></div>
+  </div>;
+}
 
 const headerSession = 'transcript-header-scroll';
 function ResizableHeader() {
@@ -58,5 +68,5 @@ function Subject({ subagent, tools, header }: { subagent: boolean; tools: boolea
 void mountPage({ route: '/fixture',
   host: () => ({ agentIsland: { onSessionActivity: subscription('activity') }, maker: { polishWorkingStatus: async () => null },
     onSelectionContextMenuAddToChat: subscription('selection-context-menu') }),
-  render: ctx => <Subject subagent={ctx.case === 'subagent'} tools={ctx.case === 'tools'} header={ctx.case === 'header'} />,
+  render: ctx => ctx.case === 'companion-navigation' ? <CompanionNavigation /> : <Subject subagent={ctx.case === 'subagent'} tools={ctx.case === 'tools'} header={ctx.case === 'header'} />,
 });

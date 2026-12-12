@@ -175,24 +175,50 @@ describe('stateless Responses reasoning recovery', () => {
     expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, recovered]);
   });
 
-  it('recovers the named encrypted reasoning rejection after the missing-item retry', async () => {
+  it.each([
+    { name: 'full stateless history', link: {} },
+    { name: 'history linked to a response', link: { previous_response_id: 'resp_prior' } },
+    { name: 'history linked to a conversation', link: { conversation: 'conv_prior' } },
+  ])('recovers encrypted reasoning after the missing-item retry with $name', async ({ link }) => {
+    const linked = Object.keys(link).length > 0;
     const foreignSealed = { type: 'reasoning', id: 'rs_foreign_sealed', encrypted_content: 'foreign' };
-    const invalid = JSON.stringify({ error: {
+    const anotherForeign = { type: 'reasoning', id: 'rs_another_foreign', encrypted_content: 'foreign-2' };
+    const anotherReference = { type: 'item_reference', id: anotherForeign.id };
+    const preserved = [
+      ...retained.slice(2),
+      { type: 'reasoning', summary: [] },
+      { type: 'function_call_output', call_id: 'call_2', output: '{"encrypted_content":"business-data"}' },
+    ];
+    const invalid = (id: string) => JSON.stringify({ error: {
       code: 'invalid_encrypted_content',
-      message: 'The encrypted content for item rs_foreign_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
+      message: `The encrypted content for item ${id} could not be verified. Reason: Encrypted content could not be decrypted or parsed.`,
     } });
-    const upstream = await startFakeUpstream((idx, _body, res) => {
-      res.writeHead(idx === 0 ? 404 : idx === 1 ? 400 : 200, { 'content-type': 'application/json' });
-      res.end([missing, invalid, '{"output":[]}'][idx] ?? invalid);
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      const { input } = JSON.parse(body) as {
+        input: Array<{ id?: string; type?: string; encrypted_content?: string | null }>;
+      };
+      const missingId = input.some((item) => item.id === stale.id && item.encrypted_content === null)
+        ? stale.id
+        : !linked && input.some((item) => item.type === 'item_reference' && item.id === anotherReference.id) &&
+          !input.some((item) => item.type === 'reasoning' && item.id === anotherReference.id)
+          ? anotherReference.id : undefined;
+      const rejected = input.find((item) => item.type === 'reasoning' && (
+        item.id === foreignSealed.id || (!linked && item.id === anotherForeign.id)
+      ))?.id;
+      res.writeHead(missingId ? 404 : rejected ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(missingId ? missing.replace(stale.id, missingId) : rejected ? invalid(rejected) : '{"output":[]}');
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url, transformRequest: [], recoveryRules: [missingReasoningItemRecoveryRule],
     });
-    const request = { store: false, input: [stale, foreignSealed, ...retained] };
+    const remaining = [anotherForeign, anotherReference, ...retained.slice(0, 2)];
+    const afterMissing = [foreignSealed, ...remaining, ...preserved];
+    const request = { store: false, ...link, input: [stale, ...afterMissing] };
+    const recovered = linked ? [...remaining, ...preserved] : preserved;
     expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
-    expect(upstream.bodies.map((body) => JSON.parse(body).input))
-      .toEqual([request.input, [foreignSealed, ...retained], retained]);
+    expect(upstream.bodies.map((body) => JSON.parse(body)))
+      .toEqual([request, { ...request, input: afterMissing }, { ...request, input: recovered }]);
   });
 
   it('passes through a chunked 404 above the inspection cap without dropping bytes or retrying', async () => {

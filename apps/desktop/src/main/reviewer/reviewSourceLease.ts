@@ -21,7 +21,7 @@ function reviewSourceLeaseAgentMeta(lease: ReviewSourceLease): string {
   return JSON.stringify({ reviewSourceLease: lease });
 }
 
-function reviewSourceLeaseToken(lease: ReviewSourceLease): string {
+export function reviewSourceLeaseToken(lease: ReviewSourceLease): string {
   return JSON.stringify({
     version: lease.version,
     runId: lease.runId,

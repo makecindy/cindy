@@ -452,6 +452,14 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     );
   }
 
+  sendProactiveText(
+    userId: string,
+    text: string,
+    opts: outbound.FeishuProactiveTextOptions,
+  ): Promise<{ messageId: string }> {
+    return outbound.sendProactiveText(userId, text, opts);
+  }
+
   startStreamingText(
     userId: string,
     initial?: string,
@@ -739,7 +747,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return result;
   }
 
-  sendFile(userId: string, absPath: string, displayName?: string, opts?: { threadTs?: string }): Promise<SendFileResult> {
+  sendFile(
+    userId: string,
+    absPath: string,
+    displayName?: string,
+    opts?: Parameters<typeof outbound.sendFile>[3],
+  ): Promise<SendFileResult> {
     return outbound.sendFile(userId, absPath, displayName, opts);
   }
 
@@ -831,6 +844,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   unpinMessage(messageId: string): Promise<void> {
     return outbound.unpinMessage(messageId);
+  }
+
+  addReactionStrict(messageId: string, emojiType: string): Promise<string> {
+    return outbound.addReactionStrict(messageId, emojiType);
   }
 
   recallMessage(messageId: string): Promise<void> {

@@ -76,14 +76,11 @@ export class StartupInterruptedAutoResumeRunner {
     if (rawCandidates.length === 0) return { mode: 'none', count: 0 };
 
     const ordered = [...rawCandidates].sort((a, b) => b.interruptedAt - a.interruptedAt);
-    const eligible: string[] = [];
-    for (const candidate of ordered) {
-      if (this.cancelled) return { mode: 'none', count: 0 };
-      const ok = await this.deps.isEligible(candidate.sessionId).catch(() => false);
-      if (ok && !(await this.deps.isAutoResumeStopped(candidate.sessionId).catch(() => false))) {
-        eligible.push(candidate.sessionId);
-      }
-    }
+    const verdicts = await Promise.all(ordered.map(async ({ sessionId }) => (
+      await this.deps.isEligible(sessionId).catch(() => false)
+      && !(await this.deps.isAutoResumeStopped(sessionId).catch(() => false))
+    )));
+    const eligible = ordered.filter((_, index) => verdicts[index]).map(({ sessionId }) => sessionId);
     if (this.cancelled || eligible.length === 0) {
       return { mode: 'none', count: 0 };
     }

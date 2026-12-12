@@ -129,6 +129,7 @@ export interface MobileOutboxThumb {
 }
 
 export interface MobileOutboxDisplayItem {
+  maintenanceDraft?: import('./durableOutbox').DurableOutboxRecord;
   deliveryAccepted?: boolean;
   waitingForPrevious?: boolean;
   historyConfirmation?: import('./durableOutbox').OutboxHistoryConfirmation;

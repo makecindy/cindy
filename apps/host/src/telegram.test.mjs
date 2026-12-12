@@ -12,6 +12,7 @@ import { eq } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_FEISHU_CARDS, HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makePing, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
@@ -296,6 +297,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const discordRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/discord' });
   await once(discordRelay, 'listening');
   const discordFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD];
+  const discordHelloFeatures = [...discordFeatures, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2];
   const discordAppId = '555555555555555555';
   const discordCode = 'FIXT-DCRD';
   const discordLink = `https://discord.com/oauth2/authorize?client_id=${discordAppId}`;
@@ -327,7 +329,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       discordRelay.emit('fixture-frame', frame);
       if (frame.type === 'hello') {
         assert.equal(frame.payload.deviceId, 'fixture-host');
-        assert.deepEqual([...frame.payload.features].sort(), [...discordFeatures].sort());
+        assert.deepEqual([...frame.payload.features].sort(), [...discordHelloFeatures].sort());
         if (discordRelayMode === 'reject-hello') {
           socket.close(4001, discordCode);
           return;
@@ -865,9 +867,24 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await until(() => firstReply(), readTestLog);
     assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
     assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
-    const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
+    const feishuSessions = opened.db.prepare("SELECT id, working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
     assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
+    await until(() => !queue.isTurnRunning(feishuSessions[0].id), readTestLog);
+    const deliveredBeforeFailure = feishuDelivered.length;
+    sendFailure = 'throw';
+    await emit('Lark startup failure');
+    const errors = () => opened.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'error'")
+      .all(feishuSessions[0].id).map(row => JSON.parse(row.content));
+    await until(() => errors().length && feishuDelivered.length > deliveredBeforeFailure, readTestLog);
+    const [error] = errors();
+    assert.equal(error.reason, 'unknown_startup_failure');
+    assert.equal(error.source, 'session.send');
+    assert.equal(feishuDelivered.slice(deliveredBeforeFailure).filter(text => text.includes(error.message)).length, 1);
+    assert.doesNotMatch(JSON.stringify([error, feishuDelivered.slice(deliveredBeforeFailure)]), /Synthetic pre-dispatch error/);
+    await emit('Lark same task recovered');
+    await until(() => feishuDelivered.some(text => text.includes('Fixture reply for') && text.includes('Lark same task recovered')), readTestLog);
+    assert.equal(errors().length, 1);
     await emit('Lark group turn', {
       senderId: 'g/oc_fixture_lark_group', chatId: 'oc_fixture_lark_group',
       speaker: { id: 'ou_feishu_owner', name: 'Fixture owner', isOwner: true },

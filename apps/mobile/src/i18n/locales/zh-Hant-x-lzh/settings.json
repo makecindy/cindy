@@ -191,7 +191,7 @@
     "checking": "方察",
     "checkingAccessibility": "方察更新",
     "testFlightCheckingAccessibility": "方察內容更新",
-    "testFlightUpdateManaged": "新測試版請於 TestFlight 中安裝。",
+    "testFlightUpdateManaged": "新測試版請於 TestFlight 中安裝；亦可在 TestFlight 啟「自動更新」，靜候後台自升。",
     "testFlightNoContentUpdate": "今無可用之內容更新。",
     "testFlightContentUpdateUnavailable": "此建置不能察內容更新。",
     "googlePlayUpdateManaged": "新版請於 Google Play 中更新。",
@@ -243,7 +243,10 @@
     "liveActivityHint": "於鎖屏及動態島示方行之差事。與訊告分設，兩不相涉。",
     "liveActivitySystemOff": "iOS 設定已闔 {{appName}} 之「即時動態」，須於系統設定啟之，方得顯示。",
     "liveActivityOpenSystem": "啟系統設定",
-    "liveActivitySaveFailed": "此番已生效，然未能存之。"
+    "liveActivitySaveFailed": "此番已生效，然未能存之。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "於鎖屏及狀態列示方行之差事。與訊告分設，兩不相涉。",
+    "liveUpdatesSystemOff": "Android 設定已闔 {{appName}} 之「即時更新」，須於系統設定啟之，方得顯示。"
   },
   "about": {
     "sectionTitle": "關於此手機",
@@ -695,5 +698,40 @@
     "sectionTitle": "群賢",
     "officialGroupLabel": "Cindy 議事群",
     "officialGroupHint": "於 Cindy 中入官群，與同道商榷得失、陳言獻策。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "診斷與問疾",
+    "toggle": "自遣崩潰與異常之診",
+    "footer": "正式之版默閉，TestFlight、Beta、Canary 諸試版默啟，可隨時閉之。僅遣去敏後之誤類、誤碼與計數，不上呈言談、附件及手機所存之詳錄。",
+    "unconfigured": "此版未設診斷上呈。",
+    "status": {
+      "idle": "無待遣之診",
+      "uploading": "方遣…",
+      "pending": "待遣 {{n}} 條",
+      "lastUpload": "近呈於 {{time}}",
+      "lastUploadCode": "近呈於 {{time}} · #{{code}}",
+      "waitingNetwork": "待聯網後自補遣"
+    },
+    "snapshot": "遣今時狀態之摹",
+    "upload": "上呈診斷記錄",
+    "sending": "方遣…",
+    "enabledFeedback": "已啟，遇崩潰或異常則自遣其診。",
+    "disabledFeedback": "已閉，手機待遣之診已清。",
+    "saveFailed": "設定未能存，重啟後或復原值。",
+    "result": {
+      "uploaded": "已遣，編號 #{{code}}",
+      "uploadedCopied": "已遣，編號 #{{code}} 已錄",
+      "uploadedNoCode": "已遣",
+      "queuedOffline": "網路不通，聯網後自補遣。",
+      "queuedRetry": "暫未遣成，稍後自再試。",
+      "offline": "網路不通，請聯網後再試。",
+      "unconfigured": "此版未設診斷上呈。",
+      "consentRequired": "上呈診斷前，須同意隱私政策。",
+      "consentUnknown": "暫不能明隱私之許，請稍後再試。",
+      "authPending": "方驗登入之狀，請稍後再試。",
+      "busy": "方遣，請稍候。",
+      "disabled": "請先啟自遣崩潰與異常之診。",
+      "failed": "遣而未成，請稍後再試。"
+    }
   }
 }

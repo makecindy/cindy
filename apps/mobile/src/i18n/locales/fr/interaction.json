@@ -42,9 +42,9 @@
     "kind": "Autorisation",
     "deny": "Refuser",
     "denyAccessibility": "Refuser la demande d'autorisation",
-    "alwaysAllow": "Autoriser pour la session",
-    "alwaysAllowAccessibility": "Toujours autoriser les demandes d'autorisation pour cette session",
-    "alwaysAllowConfirm": "Confirmer l'autorisation pour cette session",
+    "alwaysAllow": "Autoriser pour la tâche",
+    "alwaysAllowAccessibility": "Toujours autoriser les demandes d'autorisation pour cette tâche",
+    "alwaysAllowConfirm": "Confirmer l'autorisation pour cette tâche",
     "allowOnce": "Autoriser une fois",
     "allowOnceAccessibility": "Autoriser la demande d'autorisation une fois",
     "allowOnceConfirm": "Confirmer l'autorisation unique",
@@ -188,7 +188,7 @@
       "label": "Issue"
     },
     "rename_sessions_confirm": {
-      "title": "Noms de sessions à confirmer",
+      "title": "Noms de tâches à confirmer",
       "label": "Renommer"
     },
     "ghost_grant_confirm": {
@@ -326,7 +326,7 @@
       "INLINE_INVALID": "Cette configuration n'est pas valide. Vérifiez-la et réessayez.",
       "INLINE_UNAVAILABLE": "Cette version de Cindy ne peut pas enregistrer cette configuration dans la conversation. Mettez Cindy à jour et réessayez.",
       "SAVE_FAILED": "Impossible d'enregistrer cette configuration. Réessayez.",
-      "WINDOW_CLOSED": "La fenêtre qui a lancé la configuration a été fermée. Revenez à la session et réessayez.",
+      "WINDOW_CLOSED": "La fenêtre qui a lancé la configuration a été fermée. Revenez à la tâche et réessayez.",
       "TARGET_UNAVAILABLE": "Ce plugin est désactivé, désinstallé ou indisponible. Vérifiez le plugin et réessayez.",
       "ASSESSMENT_FAILED": "Impossible d'actualiser l'état de la configuration. Réessayez.",
       "TIMEOUT": "Délai de configuration dépassé. Réessayez."
@@ -555,7 +555,7 @@
     "anonymous": "Anonyme",
     "useAnonymous": "Utiliser une mention anonyme",
     "envLine": "Environnement du client d'envoi (joint automatiquement à l'envoi) : client {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · langue de l'interface {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID du modèle {{modelId}} (cette session)",
+    "runtimeLine": "Harness {{harness}} · ID du modèle {{modelId}} (cette tâche)",
     "regionLine": "Région du build : {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

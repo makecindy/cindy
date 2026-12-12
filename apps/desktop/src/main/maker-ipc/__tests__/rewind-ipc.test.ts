@@ -60,6 +60,21 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   isDataOwnerBroadcastScopeCurrent: mocks.isOwnerCurrent,
 }));
 
+vi.mock('../../localDb/orcaTeamStore.js', async () => {
+  const { createOrcaTeamRosterNotes } = await import('../orcaTeamRosterNote.js');
+  const owner = {};
+  return {
+    orcaTeamRosterNotes: createOrcaTeamRosterNotes({
+      getOwner: () => owner,
+      readTeamId: async () => 'team-1',
+      readRoster: async () => ({
+        teamId: 'team-1',
+        members: [{ workerId: 'worker-1', label: 'developer', role: 'developer' }],
+      }),
+    }),
+  };
+});
+
 vi.mock('../../localDb/ipc/subagentRuns.js', () => ({
   broadcastSubagentRunsInvalidated: mocks.broadcastSubagentRunsInvalidated,
 }));
@@ -78,6 +93,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn() }),
 }));
 
+import { orcaTeamRosterNotes } from '../../localDb/orcaTeamStore.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { registerMakerRewindIpc } from '../rewind.js';
 import { acquireSendToSessionLock } from '../sendToSessionLock.js';
@@ -152,6 +168,31 @@ describe('maker rewind IPC stop-then-rewind', () => {
     mocks.commitRewindAtMessage.mockResolvedValueOnce({ id: 'session-1' });
     await mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!({}, 'session-1', 'message-1');
     expect(mocks.releaseSessionAfterHistoryAction).toHaveBeenLastCalledWith('session-1', { rewindCommitted: true });
+  });
+
+  it('replays the roster only after a committed rewind and ignores old receipts', async () => {
+    const leadId = 'rewound-lead';
+    const initial = await orcaTeamRosterNotes.plan(leadId);
+    initial!.accept();
+    const oldReceipt = await orcaTeamRosterNotes.captureReceipt(leadId);
+    const commit = mocks.handlers.get(MAKER_INVOKE.REWIND_COMMIT)!;
+
+    mocks.previewRewindAtMessage.mockResolvedValueOnce({ id: leadId });
+    await mocks.handlers.get(MAKER_INVOKE.REWIND_PREVIEW)!({}, leadId, 'message-1');
+    mocks.commitRewindAtMessage.mockRejectedValueOnce(new Error('rewind failed'));
+    await expect(commit({}, leadId, 'message-1')).rejects.toThrow('rewind failed');
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+
+    mocks.commitRewindAtMessage.mockResolvedValueOnce({ id: leadId });
+    await commit({}, leadId, 'message-1');
+    oldReceipt!.confirmRoster([
+      { workerId: 'worker-1', label: 'developer', role: 'developer' },
+    ], 'team-1');
+    const restored = await orcaTeamRosterNotes.plan(leadId);
+    expect(restored).toMatchObject({ note: expect.stringContaining('当前名单（尚未完整确认）') });
+    expect(restored?.note).toContain('worker-1');
+    restored!.accept();
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
   });
 
   it('does not rewind after account changes during restoration', async () => {

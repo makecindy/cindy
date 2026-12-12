@@ -7,7 +7,7 @@ import { reconcileMobileMessageRenderItems } from '../session/messageRenderRecon
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
-import { attachCompanionStartedTasks, companionConversationItems } from '../session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
   return { id: `id-${index}`, clientId: `client-${index}`, sessionId: 'session', role, content, toolUseId,
@@ -36,6 +36,35 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
   const render = () => buildMobileHistoryRenderItems({ view, snapshot: view.getSnapshot(), messages: [], streaming, sessionId: 'session' });
   return { view, details, expanded, render };
 }
+
+it('keeps a hidden wake-up as a timing boundary in live and reloaded companion history', async () => {
+  const commentary = { assistantPhase: 'commentary' as const };
+  const rows = [
+    row(0, 'user', 'Start check'),
+    { ...row(5, 'assistant', 'Checking'), agentMeta: commentary },
+    row(300, 'user', '[UI_ACTION_TRIGGER] Wake up'),
+    { ...row(305, 'assistant', 'Checking again'), agentMeta: commentary },
+    { ...row(310, 'assistant', 'Done'), agentMeta: { turnCompleted: true } },
+  ];
+  const { view } = harness(rows);
+  const render = (messages: RemoteMessage[]) => {
+    const window = buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session', keepHiddenTurnBoundaries: true } },
+    });
+    return companionProcessItems(window.items, false).map(item => item.type === 'work_group'
+      ? [item.startedAtMs, item.durationMs] : item.key);
+  };
+  const expected = ['message-client-0', [Date.parse(rows[0]!.createdAt), 5_000],
+    [Date.parse(rows[2]!.createdAt), 10_000], 'message-client-310'];
+  try {
+    expect(render(rows)).toEqual(expected);
+    await view.refresh();
+    expect(render([])).toEqual(expected);
+  } finally {
+    view.setActive(false);
+  }
+});
 
 describe('remote history preserves original folding', () => {
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
@@ -879,4 +908,38 @@ it('relocates an async ask_user when streaming prefix cache spans its reply', ()
     .filter((item) => item.type === 'message')
     .map((item) => item.type === 'message' ? `${item.message.kind}:${item.message.source.clientId}` : '');
   expect(afterIds).toEqual(['user:u0', 'assistant:a0', 'user:u1', 'ask_user:ask1', 'assistant:stream']);
+});
+
+
+it('does not close a running root turn when expanding subagent user details', async () => {
+  const report = { ...row(1, 'assistant', '## Summary\n\n- First result\n- Second result'), agentMeta: { turnCompleted: true } };
+  const agent = { ...call(2, 'Agent', 'agent-1'), content: { toolName: 'Agent', toolUseId: 'agent-1', input: { description: 'Inspect' } } };
+  const rows = [
+    row(0, 'user', 'Investigate'),
+    report,
+    agent,
+    { ...row(3, 'user', 'Child request'), agentMeta: { parentUuid: 'agent-1' } },
+    { ...row(4, 'assistant', 'Child progress'), agentMeta: { parentUuid: 'agent-1', isStreaming: true } },
+  ];
+  const { view, details, render } = harness(rows, true, true);
+  const finalKeys = (items: readonly MobileMessageRenderItem[]): string[] => items.flatMap(item => {
+    if (item.type === 'message') return item.message.isTurnFinalAssistant ? [item.message.key] : [];
+    if (item.type === 'work_group') return finalKeys(item.children);
+    if (item.type === 'subagent_group') return finalKeys(item.childItems);
+    return [];
+  });
+  try {
+    await view.refresh();
+    const collapsed = render();
+    expect(finalKeys(collapsed)).toEqual([]);
+    expect(details).not.toHaveBeenCalled();
+    const card = collapsed.find(item => item.type === 'subagent_group');
+    if (card?.type !== 'subagent_group' || !card.deferred) throw new Error('Missing deferred subagent');
+    card.deferred.toggle();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(card.deferred!.key!)?.complete).toBe(true));
+    expect(finalKeys(buildMobileMessageRenderItems(rows, { isSessionStreaming: true }))).toEqual([]);
+    expect(finalKeys(render())).toEqual([]);
+  } finally {
+    view.setActive(false);
+  }
 });

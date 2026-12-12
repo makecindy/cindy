@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "29a05e3b-a912-4565-9512-e1af75532b0e",
+  "id": "8c16cdc8-8ef5-4bc5-a726-8e20bdf885a2",
   "prevId": "5c691448-11b2-4fe0-a043-adbf9d5b79dc",
   "tables": {
     "account_usage_snapshots": {
@@ -3793,108 +3793,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "orca_fork_checkpoints": {
-      "name": "orca_fork_checkpoints",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "integer",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "lead_session_id": {
-          "name": "lead_session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "message_id": {
-          "name": "message_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "recorded_at": {
-          "name": "recorded_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "worker_permission_mode": {
-          "name": "worker_permission_mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "roster": {
-          "name": "roster",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "uniq_orca_fork_message": {
-          "name": "uniq_orca_fork_message",
-          "columns": [
-            "message_id"
-          ],
-          "isUnique": true
-        },
-        "idx_orca_fork_team": {
-          "name": "idx_orca_fork_team",
-          "columns": [
-            "team_id",
-            "id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "orca_fork_checkpoints_team_id_orca_teams_id_fk": {
-          "name": "orca_fork_checkpoints_team_id_orca_teams_id_fk",
-          "tableFrom": "orca_fork_checkpoints",
-          "tableTo": "orca_teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "orca_fork_checkpoints_message_id_messages_id_fk": {
-          "name": "orca_fork_checkpoints_message_id_messages_id_fk",
-          "tableFrom": "orca_fork_checkpoints",
-          "tableTo": "messages",
-          "columnsFrom": [
-            "message_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "orca_remote_opens": {
       "name": "orca_remote_opens",
       "columns": {
@@ -4816,6 +4714,139 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
+    },
+    "review_start_receipts": {
+      "name": "review_start_receipts",
+      "columns": {
+        "source_session_id": {
+          "name": "source_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "operation_id": {
+          "name": "operation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "child_id": {
+          "name": "child_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "card_id": {
+          "name": "card_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "owner_scope": {
+          "name": "owner_scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "original_token": {
+          "name": "original_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "holder_token": {
+          "name": "holder_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "publish_basis": {
+          "name": "publish_basis",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "uniq_review_start_receipts_child": {
+          "name": "uniq_review_start_receipts_child",
+          "columns": [
+            "child_id"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "review_start_receipts_source_session_id_sessions_id_fk": {
+          "name": "review_start_receipts_source_session_id_sessions_id_fk",
+          "tableFrom": "review_start_receipts",
+          "tableTo": "sessions",
+          "columnsFrom": [
+            "source_session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "review_start_receipts_source_session_id_operation_id_pk": {
+          "columns": [
+            "source_session_id",
+            "operation_id"
+          ],
+          "name": "review_start_receipts_source_session_id_operation_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "review_start_basis_envelope": {
+          "name": "review_start_basis_envelope",
+          "value": "\"review_start_receipts\".\"publish_basis\" IS NULL OR (\n    length(CAST(\"review_start_receipts\".\"publish_basis\" AS BLOB)) <= 1048576 AND json_valid(\"review_start_receipts\".\"publish_basis\")\n    AND json_type(\"review_start_receipts\".\"publish_basis\", '$.version') IS 'integer' AND json_extract(\"review_start_receipts\".\"publish_basis\", '$.version') > 0)"
+        },
+        "review_start_outcome_envelope": {
+          "name": "review_start_outcome_envelope",
+          "value": "\"review_start_receipts\".\"outcome\" IS NULL OR (\n    length(CAST(\"review_start_receipts\".\"outcome\" AS BLOB)) <= 1048576 AND json_valid(\"review_start_receipts\".\"outcome\")\n    AND json_type(\"review_start_receipts\".\"outcome\", '$.version') IS 'integer' AND json_extract(\"review_start_receipts\".\"outcome\", '$.version') > 0)"
+        }
+      }
     },
     "right_sidebar_tabs": {
       "name": "right_sidebar_tabs",
@@ -8414,52 +8445,6 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "orca_fork_tracked_sessions": {
-      "name": "orca_fork_tracked_sessions",
-      "columns": {
-        "session_id": {
-          "name": "session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "orca_fork_tracked_sessions_team_id_orca_teams_id_fk": {
-          "name": "orca_fork_tracked_sessions_team_id_orca_teams_id_fk",
-          "tableFrom": "orca_fork_tracked_sessions",
-          "tableTo": "orca_teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "orca_fork_tracked_sessions_session_id_team_id_pk": {
-          "name": "orca_fork_tracked_sessions_session_id_team_id_pk",
-          "columns": [
-            "session_id",
-            "team_id"
-          ]
-        }
-      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     }

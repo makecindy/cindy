@@ -42,9 +42,9 @@
     "kind": "권한",
     "deny": "거부",
     "denyAccessibility": "권한 요청 거부",
-    "alwaysAllow": "이 세션에서 항상 허용",
-    "alwaysAllowAccessibility": "이 세션에서 권한 요청 항상 허용",
-    "alwaysAllowConfirm": "이 세션 허용 확인",
+    "alwaysAllow": "이 작업에서 항상 허용",
+    "alwaysAllowAccessibility": "이 작업에서 권한 요청 항상 허용",
+    "alwaysAllowConfirm": "이 작업 허용 확인",
     "allowOnce": "한 번 허용",
     "allowOnceAccessibility": "권한 요청 한 번 허용",
     "allowOnceConfirm": "한 번 허용 확인",
@@ -188,7 +188,7 @@
       "label": "이슈"
     },
     "rename_sessions_confirm": {
-      "title": "세션 이름 변경을 확인해 주세요",
+      "title": "작업 이름 변경을 확인해 주세요",
       "label": "이름 변경"
     },
     "ghost_grant_confirm": {
@@ -326,7 +326,7 @@
       "INLINE_INVALID": "설정 내용이 올바르지 않습니다. 확인한 후 다시 시도하세요.",
       "INLINE_UNAVAILABLE": "이 Cindy 버전에서는 채팅에서 이 설정을 저장할 수 없습니다. Cindy를 업데이트한 후 다시 시도하세요.",
       "SAVE_FAILED": "설정을 저장할 수 없습니다. 다시 시도하세요.",
-      "WINDOW_CLOSED": "설정을 시작한 창이 닫혔습니다. 세션으로 돌아가 다시 시도하세요.",
+      "WINDOW_CLOSED": "설정을 시작한 창이 닫혔습니다. 작업으로 돌아가 다시 시도하세요.",
       "TARGET_UNAVAILABLE": "플러그인이 비활성화되었거나 제거되었거나 사용할 수 없습니다. 플러그인 상태를 확인한 후 다시 시도하세요.",
       "ASSESSMENT_FAILED": "설정 상태를 새로 고칠 수 없습니다. 다시 시도하세요.",
       "TIMEOUT": "설정 대기 시간이 초과되었습니다. 다시 시도하세요."
@@ -551,7 +551,7 @@
     "anonymous": "익명",
     "useAnonymous": "익명 서명 사용",
     "envLine": "제출 클라이언트 환경(제출 시 자동 첨부): 클라이언트 {{appVersion}} · {{platform}} {{arch}}({{osVersion}}) · 표시 언어 {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (지금 이 세션)",
+    "runtimeLine": "Harness {{harness}} · Model ID {{modelId}} (지금 이 작업)",
     "regionLine": "빌드 지역: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

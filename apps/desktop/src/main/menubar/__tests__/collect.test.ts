@@ -31,7 +31,7 @@ import {
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
-import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
+import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
@@ -591,26 +591,32 @@ describe('collectMenubarInputs', () => {
     }));
   });
 
-  it('projects a single Bailian monthly quota to the panel and widget', async () => {
+  it('projects each separately authorized Bailian monthly quota to the panel and widgets', async () => {
     const route = { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header' as const };
     const personal = (id: string, catalogPresetId = 'aliyun-bailian-token-plan-cn') =>
       provider({ id, source: 'user', auth: { method: 'apiKey' }, routing: { pi: { ...route, catalogPresetId } } });
     const resetsAt = NOW + 10_000;
-    const read = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
-      status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota', usedPercent: 20, resetsAt, fetchedAt: NOW },
-    }));
+    const read = vi.fn(async (providerId: string, _agent: string): Promise<ProviderAccountUsageResult> => {
+      if (providerId === 'not-linked') return { status: 'unavailable', error: 'no-credentials' };
+      return { status: 'ready', stale: false,
+        snapshot: { kind: 'bailian-personal-quota', usedPercent: providerId === 'personal' ? 20 : 65, resetsAt, fetchedAt: NOW } };
+    });
     const view = await panel(deps({
-      listProviders: async () => [personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
+      listProviders: async () => [personal('not-linked'), personal('personal'), personal('alias'), personal('team', 'aliyun-bailian-token-plan-team-cn')],
       readBailianPersonal: read,
       activities: () => [{ sessionId: 'bailian-task', phase: 'running', startedAtMs: NOW - 1000 } as never],
       sessionRow: async () => ({ title: 'Bailian task', model: 'qwen3', agentKind: 'pi', providerId: 'personal' }),
     }));
-    expect(read.mock.calls).toEqual([['personal', 'pi']]);
+    expect(read.mock.calls).toEqual([['not-linked', 'pi'], ['personal', 'pi'], ['alias', 'pi']]);
     expect(view.sources.find(s => s.id === 'personal')).toMatchObject({ value: '80', resetsAtMs: resetsAt, active: false });
-    expect(view.sources.some(s => s.id === 'alias')).toBe(false);
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources).toEqual([
-      expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
-    ]);
+    expect(view.sources.find(s => s.id === 'alias')).toMatchObject({ value: '35', resetsAtMs: resetsAt });
+    expect(view.sources.some(s => s.id === 'not-linked')).toBe(false);
+    for (const target of ['mobile', 'desktop'] as const) {
+      expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target)?.sources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'personal', value: '80', resetsAtMs: resetsAt }),
+        expect.objectContaining({ id: 'alias', value: '35', resetsAtMs: resetsAt }),
+      ]));
+    }
   });
 
   it('projects the current local Qianfan allowance to the overview and desktop widget without a reset', async () => {
@@ -858,10 +864,10 @@ describe('collectMenubarInputs', () => {
     const routing = (await panel(collectDeps)).routing!;
     expect(routing.scopes.map((scope) => [scope.id, scope.nodeIds])).toEqual([['merged', ['m:auto:openai']], ['routes', ['r:daily']]]);
     const openai = routing.nodes['m:auto:openai'];
-    expect(openai.cell.value).toBe('60');
+    expect(openai.cell.value).toBe('62');
     expect(openai.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     const row = routing.nodes[routing.nodes['r:daily'].childIds[0]];
-    expect(row.cell.value).toBe('60');
+    expect(row.cell.value).toBe('62');
     expect(row.childIds.map((id) => routing.nodes[id].cell.value)).toEqual(['10', '65']);
     expect(row.childIds.map((id) => routing.nodes[id].detailId)).toEqual(['openai', 'openai:account:extra']);
     expect((await panel(deps({ readRoutes: () => ({ routes: [] }) }))).routing).toBeUndefined();
@@ -2054,6 +2060,14 @@ describe('plugin engine quota collection', () => {
     expect(providerLogo('acp-plugin:_root__cindy-antigravity-acp:antigravity', 'Google Gemini')).toBe(
       logoForKind('google', 'Google Gemini'),
     );
+    expect(providerLogo('acp-plugin:legacy:cli', 'Antigravity')).toBe(
+      logoForKind('google', 'Google Gemini'),
+    );
+    expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-claude')).toBe(
+      logoForKind('anthropic', 'Anthropic'),
+    );
+    expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-cindy')).toBe(MENUBAR_CINDY_LOGO);
+    expect(logoForKind('openai-spectrum', 'OpenAI')).toBe(logoForKind('openai', 'OpenAI'));
   });
 
   it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {
@@ -2339,9 +2353,9 @@ describe('plugin engine quota collection', () => {
     });
     expect(view.sources.map(source => source.name)).toEqual(['主号', 'bob']);
     expect(view.details['openai'].title).toBe('主号');
-    expect(view.details['openai'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai'].actionLabel).toBe('Start a session with 团队号池');
     expect(view.details['openai:account:second'].title).toBe('团队号池');
-    expect(view.details['openai:account:second'].actionLabel).toBe('Start a task with 团队号池');
+    expect(view.details['openai:account:second'].actionLabel).toBe('Start a session with 团队号池');
 
     const generatedLegacy = codexSource(provider({
       id: 'openai-legacy',

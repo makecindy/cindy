@@ -14,6 +14,7 @@ export interface UseRemoteSessionExitOptions {
   mirroredSession: Session | null | undefined;
   remoteConn: RemoteConnectionStatus;
   ownsWindowRoute: boolean;
+  onDeleted(): void;
   onExit(): void;
   onToastEnded(): void;
   onNotifySharedTaskEnded?: (deviceId: string | undefined) => boolean;
@@ -27,6 +28,7 @@ export function useRemoteSessionExit({
   mirroredSession,
   remoteConn,
   ownsWindowRoute,
+  onDeleted,
   onExit,
   onToastEnded,
   onNotifySharedTaskEnded = notifySharedTaskEnded,
@@ -74,12 +76,14 @@ export function useRemoteSessionExit({
   }, [mirroredSession, remoteDeviceId, matchingDeletion]);
 
   const callbacksRef = useRef({
+    onDeleted,
     onExit,
     onToastEnded,
     onNotifySharedTaskEnded,
     onIgnoredByEmbeddedView,
   });
   callbacksRef.current = {
+    onDeleted,
     onExit,
     onToastEnded,
     onNotifySharedTaskEnded,
@@ -107,7 +111,8 @@ export function useRemoteSessionExit({
     if (decision.toastOffline && !sharedTaskEnded) {
       callbacksRef.current.onToastEnded();
     }
-    callbacksRef.current.onExit();
+    if (matchingDeletion) callbacksRef.current.onDeleted();
+    else callbacksRef.current.onExit();
   }, [
     sessionId,
     storeRemoteDeviceId,

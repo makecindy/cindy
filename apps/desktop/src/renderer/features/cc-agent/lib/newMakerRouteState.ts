@@ -11,13 +11,25 @@ export interface NewMakerDialogueTargetRequest {
   explicitNoProject?: boolean;
 }
 
+export interface NewMakerWorkspaceTargetRequest {
+  requestId: string;
+  deviceId: string | null;
+  deviceName: string | null;
+  remoteHostId?: string | null;
+  workingDir: string | null;
+  explicitNoProject: boolean;
+  preserveWorkspaceIfSameDevice?: boolean;
+  rememberDeviceWorkspace?: boolean;
+}
+
 export interface NewMakerFolderPickerRequest {
   requestId: string;
 }
 
 export interface NewMakerRouteState {
-  workspacePrompt: 'generic' | 'dialogue';
+  workspacePrompt: 'generic' | 'dialogue' | 'project';
   dialogueTargetRequest?: NewMakerDialogueTargetRequest;
+  workspaceTargetRequest?: NewMakerWorkspaceTargetRequest;
   restoreLastCreatedWorkspace?: true;
   folderPickerRequest?: NewMakerFolderPickerRequest;
 }
@@ -38,6 +50,9 @@ export function shouldPrefillDefaultNewTaskWorkingDir(
   ) {
     return false;
   }
+  if (readNewMakerWorkspaceTargetRequest(state)) {
+    return false;
+  }
   const request = readNewMakerDialogueTargetRequest(state);
   return (
     (!request || request.deviceId === null) &&
@@ -49,6 +64,7 @@ export function shouldPrefillDefaultNewTaskWorkingDir(
 }
 
 let dialogueTargetRequestSequence = 0;
+let workspaceTargetRequestSequence = 0;
 let folderPickerRequestSequence = 0;
 
 export function isSameNewMakerDevice(
@@ -147,6 +163,126 @@ export function readNewMakerDialogueTargetRequest(
     ...(workingDir ? { workingDir } : {}),
     ...(record.explicitNoProject === true ? { explicitNoProject: true } : {}),
   };
+}
+
+export function makeProjectNewMakerRouteState(target: {
+  deviceId?: string | null;
+  deviceName?: string | null;
+  remoteHostId?: string | null;
+  workingDir: string;
+  rememberDeviceWorkspace?: boolean;
+}): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
+  workspaceTargetRequestSequence += 1;
+  const deviceId =
+    typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
+      ? target.deviceId.trim()
+      : null;
+  const deviceName =
+    deviceId !== null
+      ? (typeof target.deviceName === 'string' && target.deviceName.trim().length > 0
+          ? target.deviceName.trim()
+          : deviceId)
+      : null;
+  const workingDir = target.workingDir.trim();
+  const remoteHostId =
+    deviceId === null && typeof target.remoteHostId === 'string' && target.remoteHostId.trim().length > 0
+      ? target.remoteHostId.trim()
+      : null;
+  return {
+    workspacePrompt: 'project',
+    workspaceTargetRequest: {
+      requestId: `${Date.now()}-${workspaceTargetRequestSequence}`,
+      deviceId,
+      deviceName,
+      ...(remoteHostId ? { remoteHostId } : {}),
+      workingDir,
+      explicitNoProject: false,
+      ...(target.rememberDeviceWorkspace !== false ? { rememberDeviceWorkspace: true } : {}),
+    },
+  };
+}
+
+export function makeExplicitDialogueWorkspaceRouteState(target: {
+  deviceId?: string | null;
+  deviceName?: string | null;
+  preserveWorkspaceIfSameDevice?: boolean;
+  rememberDeviceWorkspace?: boolean;
+}): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
+  workspaceTargetRequestSequence += 1;
+  const deviceId =
+    typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
+      ? target.deviceId.trim()
+      : null;
+  const deviceName =
+    deviceId !== null
+      ? (typeof target.deviceName === 'string' && target.deviceName.trim().length > 0
+          ? target.deviceName.trim()
+          : deviceId)
+      : null;
+  return {
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      requestId: `${Date.now()}-${workspaceTargetRequestSequence}`,
+      deviceId,
+      deviceName,
+      workingDir: null,
+      explicitNoProject: true,
+      ...(target.preserveWorkspaceIfSameDevice === true ? { preserveWorkspaceIfSameDevice: true } : {}),
+      ...(target.rememberDeviceWorkspace === true ? { rememberDeviceWorkspace: true } : {}),
+    },
+  };
+}
+
+export function readNewMakerWorkspaceTargetRequest(
+  state: unknown,
+): NewMakerWorkspaceTargetRequest | null {
+  if (!state || typeof state !== 'object') return null;
+  const request = (state as Record<string, unknown>).workspaceTargetRequest;
+  if (!request || typeof request !== 'object') return null;
+  const record = request as Record<string, unknown>;
+  if (typeof record.requestId !== 'string' || record.requestId.length === 0) return null;
+  const deviceId = record.deviceId;
+  const deviceName = record.deviceName;
+  if (deviceId !== null && (typeof deviceId !== 'string' || deviceId.trim().length === 0)) return null;
+  if (deviceName !== null && typeof deviceName !== 'string') return null;
+  if (deviceId === null && deviceName !== null) return null;
+  const rawWorkingDir = record.workingDir;
+  if (rawWorkingDir !== null && (typeof rawWorkingDir !== 'string' || rawWorkingDir.trim().length === 0)) {
+    return null;
+  }
+  const workingDir = typeof rawWorkingDir === 'string' ? rawWorkingDir.trim() : null;
+  if (typeof record.explicitNoProject !== 'boolean') return null;
+  if (workingDir !== null && record.explicitNoProject) return null;
+  const rawRemoteHostId = record.remoteHostId;
+  if (rawRemoteHostId !== undefined && rawRemoteHostId !== null) {
+    if (
+      deviceId !== null ||
+      workingDir === null ||
+      typeof rawRemoteHostId !== 'string' ||
+      rawRemoteHostId.trim().length === 0
+    ) {
+      return null;
+    }
+  }
+  const remoteHostId = typeof rawRemoteHostId === 'string' ? rawRemoteHostId.trim() : null;
+  return {
+    requestId: record.requestId,
+    deviceId: deviceId === null ? null : deviceId.trim(),
+    deviceName: deviceId === null ? null : (deviceName?.trim() || deviceId.trim()),
+    ...(remoteHostId ? { remoteHostId } : {}),
+    workingDir,
+    explicitNoProject: record.explicitNoProject,
+    ...(record.preserveWorkspaceIfSameDevice === true ? { preserveWorkspaceIfSameDevice: true } : {}),
+    ...(record.rememberDeviceWorkspace === true ? { rememberDeviceWorkspace: true } : {}),
+  };
+}
+
+export function consumeNewMakerWorkspaceTargetRequest(state: unknown): unknown {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
+  if (!Object.prototype.hasOwnProperty.call(state, 'workspaceTargetRequest')) return state;
+  const remainingState = { ...(state as Record<string, unknown>) };
+  delete remainingState.workspaceTargetRequest;
+  return remainingState;
 }
 
 export function consumeNewMakerDialogueTargetRequest(state: unknown): unknown {

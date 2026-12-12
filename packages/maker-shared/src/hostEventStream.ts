@@ -1,5 +1,6 @@
 export type HostRecoveryReason = 'initial' | 'restarted' | 'history-lost' | 'invalid-cursor' | 'legacy';
 export interface HostConnectionState {
+  instanceId?: string;
   status: 'connecting' | 'connected' | 'disconnected' | 'authorization-required';
   connection: number;
   recovery: number;
@@ -37,6 +38,7 @@ export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>)
 export function startHostEventStream(input: {
   confirmations?: boolean;
   nativeSkillProgress?: boolean;
+  projectSearch?: boolean;
   open: (query: string, signal: AbortSignal) => Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'body'>>;
   beforeEvents?: (signal: AbortSignal) => Promise<void>;
   onEvent: (event: Record<string, any>) => void;
@@ -81,6 +83,7 @@ export function startHostEventStream(input: {
     try {
       const query = new URLSearchParams({ protocol: '2' });
       if (input.confirmations) query.set('confirmations', '1');
+      if (input.projectSearch) query.set('projectSearch', '1');
       if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
       if (seq !== null) query.set('since', String(seq));
       if (runtime !== null) query.set('runtime', runtime);
@@ -124,6 +127,10 @@ export function startHostEventStream(input: {
           return;
         }
         if (versioned && !started) throw new Error('Host event before stream start');
+        if (frame.type === 'project_search') {
+          if (input.projectSearch && versioned && ready && typeof frame.streamId === 'string') input.onEvent(frame);
+          return;
+        }
         if (frame.type === 'host_prompt') {
           if (!input.confirmations || !versioned || !ready
             || !['ghosts:confirm-request', 'ghosts:confirm-dismissed', 'ghosts:install-consent:request', 'ghosts:install-consent:dismissed'].includes(String(frame.channel))

@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["maker:chat-embedding:get", "maker:chat-embedding:reset", "maker:chat-embedding:set"],
+  "nativeOwnerPush": ["maker:chat-embedding:changed"]
+}

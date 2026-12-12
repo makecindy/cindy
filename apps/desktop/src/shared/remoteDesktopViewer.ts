@@ -10,6 +10,7 @@ export const REMOTE_VIEWER = {
   STATE: 'remote-desktop-viewer:state',
   REQUEST: 'remote-desktop-viewer:request',
   ICE: 'remote-desktop-viewer:ice',
+  LINK: 'remote-desktop-viewer:link',
   CLIPBOARD: 'remote-desktop-viewer:clipboard',
   CLOSE: 'remote-desktop-viewer:close',
   CLOSE_REQUESTED: 'remote-desktop-viewer:close-requested',
@@ -112,7 +113,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   privacyScreen: true,
   hostMute: false,
   clipboardSync: false,
-  lockOnExit: true,
+  lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
 };
@@ -178,6 +179,7 @@ export interface RemoteDesktopViewerApi {
     mediaAttempt?: string,
   ): Promise<unknown>;
   ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
+  linkDirect?(generation: number): Promise<boolean>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;

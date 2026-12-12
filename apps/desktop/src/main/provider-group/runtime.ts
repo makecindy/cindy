@@ -47,6 +47,7 @@ const runtime = createProviderGroupRuntime({
   readSubscriptionPoolModelAvailability: (...args) => readSubscriptionPoolModelAvailability(...args),
   getReceivedShares: (...args) => getReceivedShares(...args),
   providerShareAccessEpoch: (shareId) => providerShareAccessEpoch(shareId),
+  captureCatalogAccess: null,
   listLocalProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   localDeviceName: () => deviceName(),
   localAppVersion: () => app.getVersion(),

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectGeneratedFiles } from '../../../renderer/lib/generatedFiles';
 import { resolveToolFilePath } from '../../../renderer/lib/localPathResolver';
-import { localTaskImagePath } from '../../cindy-media/taskImageMarkdown';
+import { localTaskImagePath, taskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
 import { localText, RemoteEventProjection } from '../controller/eventProjection';
@@ -310,6 +310,51 @@ describe('remote file references on the task computer', () => {
     const imagePath = localTaskImagePath(/\((.+)\)/.exec(text(output[0]))![1]);
     expect(imagePath && path.normalize(imagePath)).toBe(path.join(real, 'a.png'));
     expect(fs.readFileSync(imagePath!, 'utf8')).toBe('image bytes');
+  });
+
+  it.each(['snapshot', 'deltas'])('delivers encoded workspace paths in Markdown destinations via %s', async (delivery) => {
+    const virtual = '/Users/provider/Library/Application Support/Cindy/workspace';
+    const { real, controller } = setup(virtual);
+    const file = 'screen (1).png';
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kDRsAAAAASUVORK5CYII=', 'base64');
+    fs.writeFileSync(path.join(real, file), png);
+    const dest = encodeURI(virtual + '/' + file);
+    const escapedFile = 'screen (1)).png';
+    fs.writeFileSync(path.join(real, escapedFile), png);
+    const escapedDest = encodeURI(virtual) + '/screen%20\\(1\\)\\).png';
+    const angledFile = 'screen ](1.png';
+    fs.writeFileSync(path.join(real, angledFile), png);
+    const angledDest = (virtual + '/' + angledFile).replaceAll(' ', '%20');
+    const prefix = encodeURI(virtual);
+    const controls = [
+      'https://example.org' + dest, 'cindy-media://blobs/a%20b.png', './a%20b.png', '/unknown/a%20b.png',
+      prefix + '-other/a.png', prefix + '/%2e%2e/out.png', prefix + '/a%2Fb.png', prefix + '/invalid%ZZ.png',
+    ];
+    const tail = controls.map(url => `[keep](${url})`).join('');
+    const reply = `前![a](${dest})![b](<${angledDest}> "图")![c](${escapedDest})[文件](${dest})后${tail}`;
+    const output = await eventsFrom(controller, (delivery === 'snapshot' ? [reply] : [...reply]).map(chunk => ({
+      type: 'text', source: 'codex', data: { text: chunk, isFinal: delivery === 'snapshot' },
+    })));
+    const projected = output.map(text).join('');
+    const images = taskImageReferences(projected);
+    expect(images).toHaveLength(3);
+    for (const [index, image] of images.entries()) {
+      const local = localTaskImagePath(image.url);
+      expect(local && path.normalize(local)).toBe(path.join(real, [file, angledFile, escapedFile][index]!));
+      expect(fs.readFileSync(local!)).toEqual(png);
+    }
+    expect(images[1].title).toBe('图');
+    expect(projected).toBe(`前${images.map(image => image.raw).join('')}[文件](${images[0].url})后${tail}`);
+  });
+
+  it('releases an unrelated streamed Markdown destination before its closing delimiter', () => {
+    const { workspace } = setup('/Users/provider/Library/Application Support/Cindy/workspace');
+    const projection = new RemoteEventProjection(workspace);
+    const partial = '![avatar](</assets/screenshot';
+    const output = [...partial].flatMap(chunk => projection.project({
+      type: 'text', source: 'codex', data: { text: chunk, isFinal: false },
+    }));
+    expect(output.map(text).join('')).toBe(partial);
   });
 
   describe.each([['完整回复', true], ['逐字流式', false]])('file:// links with bare spaces (%s)', (_delivery, final) => it.each([

@@ -4,9 +4,15 @@ import { requestSessionArchiveSync } from './sessionArchiveSync.js';
 type SessionRuntimeCleanup = (sessionId: string) => void;
 
 let sessionRuntimeCleanup: SessionRuntimeCleanup | null = null;
+let onTerminalStatusAdmitted: SessionRuntimeCleanup | undefined;
 
-export function setSessionRuntimeCleanup(cleanup: SessionRuntimeCleanup | null): void {
+export function setSessionRuntimeCleanup(cleanup: SessionRuntimeCleanup | null, beforeTerminalStatus?: SessionRuntimeCleanup): void {
   sessionRuntimeCleanup = cleanup;
+  onTerminalStatusAdmitted = beforeTerminalStatus;
+}
+
+export function notifySessionTerminalStatusAdmitted(sessionId: string): void {
+  onTerminalStatusAdmitted?.(sessionId);
 }
 
 export function cleanupSessionRuntimeForTerminalStatus(sessionId: string, status: unknown): void {

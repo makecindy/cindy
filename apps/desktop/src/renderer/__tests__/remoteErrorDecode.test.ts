@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 
 import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, makerChatStore } from '@/lib/makerChatStore';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
@@ -21,18 +22,20 @@ describe('decodeRemoteErrorMessage', () => {
       expect(enqueue).toHaveBeenCalledOnce();
     } finally { vi.unstubAllGlobals(); }
   });
-  it('preserves subscription guidance through the actual enqueue rejection', async () => {
-    const raw = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1900000000000';
+  it.each(['bound account', 'plugin cooldown'])('preserves %s guidance through the actual enqueue rejection', async scenario => {
+    const raw = 'LAZY_CREATE_FAILED: ' + (scenario === 'bound account'
+      ? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1900000000000' : pluginPoolUnavailableMessage('cooling', 1900000000000));
     const enqueue = vi.fn().mockRejectedValue(new Error(raw));
     vi.stubGlobal('window', { dispatchEvent: vi.fn(), electronAPI: { maker: { input: { enqueue },
       autoTitle: vi.fn().mockResolvedValue({ applied: true, done: true }) } } });
     try {
-      const id = 'local-task-subscription-reject';
+      const id = `local-task-subscription-reject-${scenario}`;
       expect(await makerChatStore.sendMessage(id, 'continue', 'test-model', 'medium', 'auto', '/test')).toBe(false);
       expect(makerChatStore.getSnapshot(id).error).toBe(raw);
-      expect(decodeRemoteErrorMessage(raw)).toBe(i18n.t('chat.subscriptionAccountError.limitedUntil', {
-        resetAt: new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000),
-      }));
+      const resetAt = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000);
+      expect(decodeRemoteErrorMessage(raw)).toBe(scenario === 'bound account'
+        ? i18n.t('chat.subscriptionAccountError.limitedUntil', { resetAt })
+        : i18n.t('chat.subscriptionAccountError.poolCooling') + ' ' + i18n.t('chat.subscriptionAccountError.poolRetryUntil', { resetAt }));
     } finally { vi.unstubAllGlobals(); }
   });
 

@@ -1,4 +1,5 @@
 import { encodeCursor } from '@cindy/mcps/history-cursor';
+import { GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState } from '@cindy/plugin-protocol';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
   declaredGhostTaskEventTopics, ghostTaskEventApproved,
@@ -27,6 +28,18 @@ export class GhostTaskEventIndex {
   }
 
   wantsNativeRecovery(): boolean { return this.topics.has('native-recovery'); }
+
+  wantsComposerSnapshot(owner: DataOwnerPushStamp): boolean {
+    return this.topics.has(GHOST_COMPOSER_STATE_TOPIC) && this.owner?.dataOwnerId === owner.dataOwnerId &&
+      this.owner.ownerGeneration === owner.ownerGeneration;
+  }
+
+  publishComposerSnapshot(data: GhostComposerState, owner: DataOwnerPushStamp, stillCurrent: () => boolean,
+    gateway: () => GhostSubscriptionGateway): void {
+    const ghosts = this.topics.get(GHOST_COMPOSER_STATE_TOPIC);
+    if (!ghosts?.length || !this.wantsComposerSnapshot(owner)) return;
+    gateway().publishComposerSnapshot(ghosts, data, stillCurrent);
+  }
 
   publishNativeRecovery(data: GhostNativeRecoveryData, owner: DataOwnerPushStamp,
     gateway: () => GhostSubscriptionGateway): void {

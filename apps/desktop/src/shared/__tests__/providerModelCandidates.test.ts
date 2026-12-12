@@ -93,6 +93,9 @@ describe('supplemental preset candidates', () => {
     } }));
     expect(saved.runtimes.pi.models[0]).not.toHaveProperty('route');
     const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    registry.interfaceProfiles = registry.interfaceProfiles?.filter(
+      profile => !(profile.providerId === presetId && profile.modelIds?.includes(modelId)),
+    );
     const build = () => buildUserProvider(saved, { presets: [preset], modelRegistry: registry }).models.pi![0];
     expect(build().route).toEqual({ baseUrl, wireProtocol: candidate.route!.wireProtocol });
 

@@ -331,11 +331,16 @@ export async function readFile(
   const truncated = st.size > MAX_FILE_BYTES;
   const handle = await fs.open(realAbs, 'r');
   try {
-    const buf = Buffer.alloc(Math.min(st.size, MAX_FILE_BYTES));
-    if (buf.length > 0) {
-      await handle.read(buf, 0, buf.length, 0);
+    const readLen = Math.min(st.size, MAX_FILE_BYTES);
+    const buf = Buffer.alloc(readLen);
+    let filled = 0;
+    while (filled < readLen) {
+      const { bytesRead } = await handle.read(buf, filled, readLen - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
     }
-    const probe = buf.subarray(0, Math.min(buf.length, 4096));
+    const content = buf.subarray(0, filled);
+    const probe = content.subarray(0, Math.min(content.length, 4096));
     if (isBinaryProbe(probe, sub)) {
       const err = new Error(`binary file: ${relPath}`);
       (err as Error & { code?: string }).code = 'BINARY_FILE';
@@ -344,7 +349,7 @@ export async function readFile(
     return {
       relPath: sub,
       resolvedPath: path.relative(await fs.realpath(workdir), realAbs).split(path.sep).join('/'),
-      content: buf.toString('utf8'),
+      content: content.toString('utf8'),
       size: st.size,
       mtimeMs: st.mtimeMs,
       truncated,

@@ -33,16 +33,17 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
     agentKind === 'acp'
       ? ''
       : ghostTaskSystemPrompt(sessionId, agentKind === 'claude-code' ? 'cc' : agentKind, !(agentKind === 'pi' && agentDeviceId));
-  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal) => {
-    if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal);
+  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, assertStartCurrent?: () => void) => {
+    const observer = assertStartCurrent ? { assertStartCurrent } : undefined;
+    if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal, observer);
     const taskPrompt = o.id ? readTaskPrompt(o.id, o.agentKind, o.agentDeviceId) : '';
-    if (!taskPrompt) return maker.createSession(o, signal);
+    if (!taskPrompt) return maker.createSession(o, signal, observer);
     const runtimeOpts = { ...o,
       ...(o.agentKind === 'pi' ? { [TASK_SYSTEM_PROMPT]: taskPrompt } : {
         userPrompt: assembleSystemPromptSections(o.userPrompt?.trim() ?? '', [{ name: 'task', order: 0, text: taskPrompt }]),
       }),
     };
-    return maker.createSession(runtimeOpts, signal).then(session => {
+    return maker.createSession(runtimeOpts, signal, observer).then(session => {
       appliedTaskPrompts.set(session, taskPrompt);
       return session;
     });
@@ -70,7 +71,7 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
 
 export function createPrepareTaskRuntimePluginTurn({
   maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, applyRoute, log,
-  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin,
+  readClaudeApiKey, hasClaudeNativeLogin = defaultHasClaudeNativeLogin, managedAcpRequestSupported,
 }: {
   maker: Pick<Maker, 'getSession'>;
   runtimePluginControl: ReturnType<typeof createRuntimePluginControl>;
@@ -80,11 +81,13 @@ export function createPrepareTaskRuntimePluginTurn({
   log: Pick<MakerSendTransactionDeps['log'], 'info'>;
   readClaudeApiKey?(): string | null;
   hasClaudeNativeLogin?(): boolean;
+  managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
 }): NonNullable<MakerSendTransactionDeps['prepareRuntimeTurn']> {
   const taskRuntimePlugins = createTaskRuntimePlugins({
     control: runtimePluginControl, readSettings: readRuntimePluginSettings,
     hasCompanionPayloadPlugins,
     readCompanionPayloadTargets,
+    managedAcpRequestSupported,
     requestSupported: async (sessionId, selected) => {
       if (maker.getSession(sessionId)?.remoteHostId) return false;
       if (selected.agentKind !== 'cc') return true;
@@ -171,7 +174,7 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
   resolveGhostControlPointPlugin: PluginHost['resolveGhostControlPointPlugin'];
   capturePluginTarget(pluginId: string): string | null;
 }) {
-  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown) => {
+  return async (caller: Caller, botId: unknown, pluginId?: unknown, enabled?: unknown, scope: unknown = 'main') => {
     assertCaller(caller);
     const owner = captureDataOwnerBroadcastScope();
     const db = getCurrentDbClientSnapshot();
@@ -184,6 +187,9 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
     assertCurrent();
     if (typeof botId !== 'string' || !botId || botId.length > 256) {
       throwIpcError('INVALID_PARAMS', 'Invalid companion id');
+    }
+    if (scope !== 'main' && scope !== 'delegations') {
+      throwIpcError('INVALID_PARAMS', 'Invalid companion plugin scope');
     }
     let change: { pluginId: string; enabled: boolean; target: string | null } | undefined;
     if (pluginId !== undefined || enabled !== undefined) {
@@ -207,10 +213,10 @@ export function createCompanionPayloadPluginHandler<Owner, Caller>({
         if (capturePluginTarget(pluginId) !== target) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
         }
-      });
+      }, scope);
       assertCurrent();
     }
-    return Object.keys(readCompanionPayloadGrants(botId));
+    return Object.keys(readCompanionPayloadGrants(botId, scope));
   };
 }
 

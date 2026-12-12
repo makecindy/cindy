@@ -40,6 +40,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../host.js', () => ({
   startInstalledPluginPublish: startInstalledMock,
+  readOwnedPublisherTransfer: snapshotForOwnerMock,
   getPluginPublisherConfirmBridge: vi.fn(() => ({ resolve: confirmResolveMock })),
   getPluginPublisherOrchestrator: vi.fn(() => ({
     snapshotForOwner: snapshotForOwnerMock,
@@ -119,9 +120,7 @@ describe('plugin-publisher IPC owner boundary', () => {
   it('hides status and cancel while the app-session boundary is pending', () => {
     boundaryPendingMock.mockReturnValue(true);
 
-    expect(handler('plugin-publisher:status')(event, 'transfer-1')).toEqual({
-      progress: null,
-    });
+    expect(() => handler('plugin-publisher:status')(event, 'transfer-1')).toThrow(/account changed/i);
     expect(handler('plugin-publisher:cancel')(event, 'transfer-1')).toEqual({
       cancelled: false,
     });

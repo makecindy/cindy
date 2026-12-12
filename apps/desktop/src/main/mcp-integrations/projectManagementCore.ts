@@ -9,13 +9,13 @@ import { tryGetDbClient } from '../localDb/client/current.js';
 import { listRecentWorkdirs, listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
 import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliasesCore.js';
 import { botSessionLinks, recentWorkdirs, sessions } from '../localDb/schema.js';
-import { loadSidebarSettingsSnapshot, setLocalProjectHidden } from '../sidebarSettingsStoreCore.js';
+import { inspectSidebarHiddenProjectKeys, loadSidebarSettingsSnapshot, setLocalProjectHidden } from '../sidebarSettingsStoreCore.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
 import type { ProjectsRootState } from '../../shared/projectsRoot.js';
 import { readProjectsRootDirectory } from '../projects-root-settings.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { isIpcError } from '../../shared/ipc-errors.js';
+import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   validateLocalProjectDirectory,
@@ -104,6 +104,7 @@ async function requireRegisteredProject(
 async function nearestVisibleProject(
   context: LocalProjectContext,
   workingDir: string,
+  readHiddenKeys: () => readonly string[] | null = () => loadSidebarSettingsSnapshot().hiddenProjectKeys,
 ): Promise<string | null> {
   if (!path.isAbsolute(workingDir) || workingDir.includes('\0')) return null;
   if (process.platform !== 'win32' && workingDir.includes('\\')) return null;
@@ -111,22 +112,30 @@ async function nearestVisibleProject(
     .select({ path: recentWorkdirs.path })
     .from(recentWorkdirs);
   context.assertCurrent();
-  const hidden = new Set(
-    loadSidebarSettingsSnapshot().hiddenProjectKeys.map((key) =>
-      projectKeyComparisonKey(key, process.platform),
-    ),
-  );
+  const keys = readHiddenKeys();
+  const hidden = keys && new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
   for (let directory = path.normalize(workingDir); ;) {
     const match = rows.find((row) => workingDirEquals(row.path, directory));
-    if (match && !hidden.has(identity(match.path))) {
-      const checked = await validateExistingLocalProjectDirectory(match.path).catch(() => null);
-      context.assertCurrent();
-      if (checked?.ok) return match.path;
+    if (match) {
+      if (!hidden) throwIpcError('PRECONDITION_FAILED', 'Sidebar project visibility is not available yet');
+      if (!hidden.has(identity(match.path))) {
+        const checked = await validateExistingLocalProjectDirectory(match.path).catch(() => null);
+        context.assertCurrent();
+        if (checked?.ok) return match.path;
+      }
     }
     const parent = path.dirname(directory);
     if (parent === directory) return null;
     directory = parent;
   }
+}
+
+export async function readNewTaskWorkspaceKind(workingDir: string) {
+  const result = await withLocalProjectContext(undefined, async context => ({
+    ok: true as const, projectDir: await nearestVisibleProject(context, workingDir, inspectSidebarHiddenProjectKeys),
+  }));
+  if (!result.ok) throwIpcError(isIpcErrorCode(result.errorCode) ? result.errorCode : 'PRECONDITION_FAILED', result.message);
+  return result.projectDir ? 'project' : 'dialogue';
 }
 
 export async function resolveSessionProject(params: {

@@ -1,7 +1,7 @@
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { providerSharePickerState, type DeviceView, type ProviderShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
-import { remoteInvocationModels } from '@cindy/model-providers';
+import { remoteInvocationModels } from '@cindy/model-providers/remote-models';
 import type { NewSessionRemoteAgentPick } from './newSession';
 import { matchesEntry, mobileUnifiedEntries } from './unifiedMobileModels';
 

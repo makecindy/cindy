@@ -10,7 +10,7 @@ const FETCH_DOH_ENDPOINTS: ReadonlyArray<{ url: (host: string) => string; header
   },
 ];
 
-const inFlightFetchDoh = new Map<string, Promise<string | null>>();
+const inFlightFetchDoh = new Map<string, Promise<string[]>>();
 
 export function isIpv4Literal(address: string): boolean {
   const parts = address.split('.');
@@ -49,16 +49,36 @@ export function splitHostPort(server: string): [string, number] {
   return [server.slice(0, index), Number(server.slice(index + 1))];
 }
 
-export function parseDohIpv4(body: string): string | null {
+export function parseDohIpv4All(body: string): string[] {
   let parsed: { Status?: unknown; Answer?: unknown };
-  try { parsed = JSON.parse(body); } catch { return null; }
-  if (parsed.Status !== 0 || !Array.isArray(parsed.Answer)) return null;
+  try { parsed = JSON.parse(body); } catch { return []; }
+  if (parsed.Status !== 0 || !Array.isArray(parsed.Answer)) return [];
+  const addresses: string[] = [];
   for (const record of parsed.Answer) {
     if (!record || typeof record !== 'object') continue;
     const { type, data } = record as { type?: unknown; data?: unknown };
-    if (type === 1 && typeof data === 'string' && isIpv4Literal(data) && !isFakeIp(data)) return data;
+    if (type === 1 && typeof data === 'string' && isIpv4Literal(data) && !isFakeIp(data) && !addresses.includes(data)) {
+      addresses.push(data);
+    }
   }
-  return null;
+  return addresses;
+}
+
+export function parseDohIpv4(body: string): string | null {
+  return parseDohIpv4All(body)[0] ?? null;
+}
+
+export function selectRelayServerAddress(
+  current: string | null,
+  candidates: readonly string[],
+  preferAlternate = false,
+): string | null {
+  if (candidates.length === 0) return null;
+  if (current === null || !candidates.includes(current)) return candidates[0] ?? null;
+  if (!preferAlternate) return current;
+  const ordered = [...new Set(candidates)].sort();
+  const idx = ordered.indexOf(current);
+  return ordered[(idx + 1) % ordered.length] ?? current;
 }
 
 export interface FetchDohOptions {
@@ -66,15 +86,15 @@ export interface FetchDohOptions {
   timeoutMs?: number;
 }
 
-export function resolveHostViaFetchDoh(host: string, options: FetchDohOptions = {}): Promise<string | null> {
+export function resolveHostsViaFetchDoh(host: string, options: FetchDohOptions = {}): Promise<string[]> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
-  if (typeof fetchFn !== 'function') return Promise.resolve(null);
+  if (typeof fetchFn !== 'function') return Promise.resolve([]);
   const timeoutMs = options.timeoutMs ?? DOH_TIMEOUT_MS;
-  return new Promise<string | null>((resolve) => {
+  return new Promise<string[]>((resolve) => {
     const controllers: AbortController[] = [];
     let remaining = FETCH_DOH_ENDPOINTS.length;
     let settled = false;
-    const settle = (value: string | null) => {
+    const settle = (value: string[]) => {
       if (settled) return;
       settled = true;
       for (const controller of controllers) {
@@ -96,29 +116,33 @@ export function resolveHostViaFetchDoh(host: string, options: FetchDohOptions = 
             headers: endpoint.headers,
             signal: controller.signal,
           });
-          if (!response.ok) return null;
+          if (!response.ok) return [];
           const body = await response.text();
-          if (body.length > MAX_DOH_BODY_BYTES) return null;
-          return parseDohIpv4(body);
+          if (body.length > MAX_DOH_BODY_BYTES) return [];
+          return parseDohIpv4All(body);
         } catch {
-          return null;
+          return [];
         } finally {
           clearTimeout(timer);
         }
-      })().then((address) => {
-        if (address) { settle(address); return; }
+      })().then((addresses) => {
+        if (addresses.length > 0) { settle(addresses); return; }
         remaining -= 1;
-        if (remaining === 0) settle(null);
+        if (remaining === 0) settle([]);
       });
     }
   });
 }
 
-function resolveFetchDohDeduplicated(host: string, options: FetchDohOptions): Promise<string | null> {
-  if (options.fetchImpl) return resolveHostViaFetchDoh(host, options);
+export function resolveHostViaFetchDoh(host: string, options: FetchDohOptions = {}): Promise<string | null> {
+  return resolveHostsViaFetchDoh(host, options).then((addresses) => addresses[0] ?? null);
+}
+
+function resolveFetchDohAllDeduplicated(host: string, options: FetchDohOptions): Promise<string[]> {
+  if (options.fetchImpl) return resolveHostsViaFetchDoh(host, options);
   const existing = inFlightFetchDoh.get(host);
   if (existing) return existing;
-  const pending = resolveHostViaFetchDoh(host, options).catch(() => null).finally(() => {
+  const pending = resolveHostsViaFetchDoh(host, options).catch(() => [] as string[]).finally(() => {
     if (inFlightFetchDoh.get(host) === pending) inFlightFetchDoh.delete(host);
   });
   inFlightFetchDoh.set(host, pending);
@@ -127,39 +151,69 @@ function resolveFetchDohDeduplicated(host: string, options: FetchDohOptions): Pr
 
 export interface ResolveUdpServerPortableOptions {
   systemLookup: (host: string) => Promise<string | null>;
+  systemLookupAll?: (host: string) => Promise<readonly string[]>;
   resolveReal?: (host: string) => Promise<string | null>;
+  resolveAllReal?: (host: string) => Promise<readonly string[]>;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   dohTimeoutMs?: number;
 }
 
-export async function resolveUdpServerPortable(
+function formatHostPort(address: string, port: number): string {
+  return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
+}
+
+export async function resolveUdpServerCandidatesPortable(
   server: string,
   options: ResolveUdpServerPortableOptions,
-): Promise<string> {
+): Promise<string[]> {
   const [host, port] = splitHostPort(server);
-  if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return server;
-  if (isIpv4Literal(host) || host.includes(':')) return server;
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return [server];
+  if (isIpv4Literal(host) || host.includes(':')) return [server];
   const timeoutMs = options.timeoutMs ?? SYSTEM_LOOKUP_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), timeoutMs);
     (timer as { unref?: () => void }).unref?.();
   });
-  let address: string | null;
+  let rawAddresses: readonly string[] | null;
   try {
-    address = await Promise.race([
-      Promise.resolve(options.systemLookup(host)).catch(() => null),
-      late,
-    ]);
+    const lookupPromise = options.systemLookupAll
+      ? Promise.resolve(options.systemLookupAll(host)).catch(() => [] as string[])
+      : Promise.resolve(options.systemLookup(host)).then((addr) => (addr ? [addr] : [])).catch(() => [] as string[]);
+    rawAddresses = await Promise.race([lookupPromise, late]);
   } finally {
     clearTimeout(timer);
   }
-  if (!address) return server;
-  if (!isFakeIp(address)) return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
-  const real = options.resolveReal
-    ? await Promise.resolve(options.resolveReal(host)).catch(() => null)
-    : await resolveFetchDohDeduplicated(host, { fetchImpl: options.fetchImpl, timeoutMs: options.dohTimeoutMs });
-  const chosen = real && isIpv4Literal(real) && !isFakeIp(real) ? real : address;
-  return chosen.includes(':') ? `[${chosen}]:${port}` : `${chosen}:${port}`;
+  const addresses: string[] = [];
+  for (const addr of rawAddresses ?? []) {
+    if (typeof addr === 'string' && addr.length > 0 && !addresses.includes(addr)) addresses.push(addr);
+  }
+  if (addresses.length === 0) return [server];
+  if (!addresses.every((addr) => isFakeIp(addr))) {
+    return addresses.filter((addr) => !isFakeIp(addr)).map((addr) => formatHostPort(addr, port));
+  }
+  let realRaw: readonly string[];
+  if (options.resolveAllReal) {
+    realRaw = await Promise.resolve(options.resolveAllReal(host)).catch(() => [] as string[]);
+  } else if (options.resolveReal) {
+    const one = await Promise.resolve(options.resolveReal(host)).catch(() => null);
+    realRaw = one ? [one] : [];
+  } else {
+    realRaw = await resolveFetchDohAllDeduplicated(host, { fetchImpl: options.fetchImpl, timeoutMs: options.dohTimeoutMs });
+  }
+  const real: string[] = [];
+  for (const addr of realRaw) {
+    if (typeof addr === 'string' && isIpv4Literal(addr) && !isFakeIp(addr) && !real.includes(addr)) real.push(addr);
+  }
+  const chosen = real.length > 0 ? real : addresses;
+  return chosen.map((addr) => formatHostPort(addr, port));
+}
+
+export async function resolveUdpServerPortable(
+  server: string,
+  options: ResolveUdpServerPortableOptions,
+): Promise<string> {
+  const candidates = await resolveUdpServerCandidatesPortable(server, options);
+  return candidates[0] ?? server;
 }

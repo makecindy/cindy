@@ -571,6 +571,152 @@ export function findLatestMessageTodoInsertion<TMessage extends MessageRenderSou
   return getLatestMessageTodoState(messages, options).insertion;
 }
 
+export interface LivePlanTracker {
+  seedFromMessages(messages: readonly MessageRenderSourceMessageLike[]): void;
+  applyToolUse(toolName: string, input: unknown, toolUseId?: string): boolean;
+  applyToolResult(toolUseId: string | undefined, resultText: string): boolean;
+  applyTerminalSnapshot(plan: unknown): boolean;
+  getPlan(): MessageRenderTodoItem[] | null;
+}
+
+function sameTodoItems(
+  left: readonly MessageRenderTodoItem[] | null,
+  right: readonly MessageRenderTodoItem[] | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.content !== b.content || a.status !== b.status || a.activeForm !== b.activeForm) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function createLivePlanTracker(): LivePlanTracker {
+  const messages: MessageRenderSourceMessageLike[] = [];
+  const trackedTaskToolUseIds = new Set<string>();
+  let currentTurnStartIndex = 0;
+  let hasCurrentTurnPlanEvent = false;
+  let currentTodos: MessageRenderTodoItem[] | null = null;
+  let sequence = 0;
+  let seededHistory = false;
+
+  const recompute = (): boolean => {
+    if (!hasCurrentTurnPlanEvent) return false;
+    const state = getLatestMessageTodoState(messages);
+    const next = state.insertion && state.insertion.todos.length > 0
+      ? state.insertion.todos.map((item) => ({ ...item }))
+      : null;
+    if (sameTodoItems(currentTodos, next)) return false;
+    currentTodos = next;
+    return true;
+  };
+
+  const applyToolUse = (toolName: string, input: unknown, toolUseId?: string): boolean => {
+    if (!isAgentPlanToolName(toolName)) return false;
+    hasCurrentTurnPlanEvent = true;
+    const normalizedToolUseId =
+      typeof toolUseId === 'string' && toolUseId.length > 0 ? toolUseId : undefined;
+    const isTaskTool = TASK_PLAN_TOOL_NAMES.has(toolName);
+    if (isTaskTool && normalizedToolUseId) {
+      trackedTaskToolUseIds.add(normalizedToolUseId);
+    }
+    const nextMessage: MessageRenderSourceMessageLike = {
+      clientId: `live-plan-use-${++sequence}`,
+      role: 'tool_use',
+      toolName,
+      toolInput: input,
+      ...(normalizedToolUseId ? { toolUseId: normalizedToolUseId } : {}),
+    };
+    const lastIndex = messages.length - 1;
+    const lastMessage = lastIndex >= currentTurnStartIndex ? messages[lastIndex] : undefined;
+    if (
+      !isTaskTool &&
+      lastMessage &&
+      lastMessage.role === 'tool_use' &&
+      toolNameOf(lastMessage) === toolName
+    ) {
+      messages[lastIndex] = nextMessage;
+    } else {
+      messages.push(nextMessage);
+    }
+    return recompute();
+  };
+
+  return {
+    seedFromMessages(history: readonly MessageRenderSourceMessageLike[]): void {
+      if (seededHistory) return;
+      const liveTail = messages.slice(currentTurnStartIndex);
+      const livePlanToolUseIds = collectAgentPlanToolUseIds(liveTail);
+      const firstLiveIndex = history.findIndex(message =>
+        message.role === 'tool_use' &&
+        !hasSubagentParent(message) &&
+        livePlanToolUseIds.has(toolUseIdOf(message) ?? ''),
+      );
+      const historyEnd = firstLiveIndex < 0 ? history.length : firstLiveIndex;
+      const planToolUseIds = collectAgentPlanToolUseIds(history.slice(0, historyEnd));
+      for (const toolUseId of trackedTaskToolUseIds) planToolUseIds.add(toolUseId);
+      let keptAnyPlan = false;
+      const seeded: MessageRenderSourceMessageLike[] = [];
+      for (const [index, message] of history.entries()) {
+        if (isAgentPlanToolResult(message, planToolUseIds) && !hasSubagentParent(message)) {
+          seeded.push(message);
+          keptAnyPlan = true;
+          continue;
+        }
+        if (index >= historyEnd) continue;
+        if (isPlanUserBoundary(message)) {
+          seeded.push(message);
+          continue;
+        }
+        if (isAgentPlanToolName(toolNameOf(message)) && !hasSubagentParent(message)) {
+          seeded.push(message);
+          keptAnyPlan = true;
+        }
+      }
+      if (!keptAnyPlan) {
+        return;
+      }
+      messages.length = 0;
+      messages.push(...seeded, {
+        clientId: 'live-plan-turn-boundary',
+        role: 'user',
+        content: 'turn',
+      }, ...liveTail);
+      currentTurnStartIndex = seeded.length + 1;
+      seededHistory = true;
+      recompute();
+    },
+
+    applyToolUse,
+
+    applyToolResult(toolUseId: string | undefined, resultText: string): boolean {
+      if (!toolUseId || !trackedTaskToolUseIds.has(toolUseId)) return false;
+      messages.push({
+        clientId: `live-plan-result-${++sequence}`,
+        role: 'tool_result',
+        toolUseId,
+        content: { toolUseId, result: resultText },
+      });
+      return recompute();
+    },
+
+    applyTerminalSnapshot(plan: unknown): boolean {
+      if (!Array.isArray(plan)) return false;
+      if (plan.length === 0 && !hasCurrentTurnPlanEvent) return false;
+      return applyToolUse('update_plan', { plan });
+    },
+
+    getPlan(): MessageRenderTodoItem[] | null {
+      if (!hasCurrentTurnPlanEvent || !currentTodos || currentTodos.length === 0) return null;
+      return currentTodos.map((item) => ({ ...item }));
+    },
+  };
+}
+
 export function getLatestMessageTodoState<TMessage extends MessageRenderSourceMessageLike>(
   messages: readonly TMessage[],
   options: MessageRenderTodoGroupingOptions = {},

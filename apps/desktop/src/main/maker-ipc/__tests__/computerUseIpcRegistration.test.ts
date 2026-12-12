@@ -265,15 +265,19 @@ ${registration}{});
       '    if (hostClientMode) {\n      makerIpcsRegistered = true;',
       '      return;\n    }\n',
     );
+    const registerAtContextListIpc = vi.fn((readOwner: () => unknown) => readOwner());
     const registerClientDesktopCommands = vi.fn();
     const registerChatDisplayCacheIpc = vi.fn();
     const registerFileBrowserTreeIpc = vi.fn();
+    const registerRemoteSshInstallCommandIpc = vi.fn();
     const projectWindowOwnerStamp = vi.fn(() => ({ dataOwnerId: 'owner', ownerGeneration: 7 }));
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
         {
           hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc, registerChatDisplayCacheIpc,
+          registerRemoteSshInstallCommandIpc,
+          registerAtContextListIpc, isAppSessionBoundaryPending: () => false,
           ipcMain: {}, console: { error: consoleError }, projectWindowOwnerStamp,
         },
       )();
@@ -281,9 +285,11 @@ ${registration}{});
     const register = vi.fn();
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
+    expect(registerAtContextListIpc).toHaveReturnedWith({ dataOwnerId: 'owner', ownerGeneration: 7 });
     expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
     expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
     expect(registerChatDisplayCacheIpc).toHaveBeenCalledWith(projectWindowOwnerStamp);
+    expect(registerRemoteSshInstallCommandIpc).toHaveBeenCalledTimes(1);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });

@@ -64,13 +64,15 @@ async function besideDir(dir: string): Promise<string> {
   }
 }
 
-async function copyMemoryRecords(sourceDir: string, targetDir: string): Promise<number> {
+async function copyMemoryRecords(sourceDir: string, targetDir: string, assertWritable?: () => void): Promise<number> {
   const entries = await readEntries(sourceDir);
   let copied = 0;
   for (const entry of entries) {
     if (!entry.isFile() || !parseFilename(entry.name)) continue;
+    assertWritable?.();
     await fs.mkdir(targetDir, { recursive: true });
     try {
+      assertWritable?.();
       await fs.copyFile(path.join(sourceDir, entry.name), path.join(targetDir, entry.name), fsConstants.COPYFILE_EXCL);
       copied++;
     } catch (error) {
@@ -95,19 +97,19 @@ async function kindAt(file: string): Promise<'file' | 'dir' | 'other' | null> {
 }
 
 async function mergeSkillTree(sourceRoot: string, source: string, target: string, skipped: string[],
-  ancestors: Set<string>): Promise<number> {
+  ancestors: Set<string>, assertWritable?: () => void): Promise<number> {
   const realSource = await fs.realpath(source);
   if (ancestors.has(realSource)) return 0;
   ancestors.add(realSource);
   try {
-    return await mergeSkillEntries(sourceRoot, source, target, skipped, ancestors);
+    return await mergeSkillEntries(sourceRoot, source, target, skipped, ancestors, assertWritable);
   } finally {
     ancestors.delete(realSource);
   }
 }
 
 async function mergeSkillEntries(sourceRoot: string, source: string, target: string, skipped: string[],
-  ancestors: Set<string>): Promise<number> {
+  ancestors: Set<string>, assertWritable?: () => void): Promise<number> {
   let written = 0;
   for (const entry of await readEntries(source)) {
     const from = path.join(source, entry.name);
@@ -129,11 +131,13 @@ async function mergeSkillEntries(sourceRoot: string, source: string, target: str
     if (existing !== null && existing !== kind) to = kind === 'dir' ? await besideDir(to) : await besideName(to);
     if (kind === 'dir') {
       if (ancestors.has(real)) continue;
+      assertWritable?.();
       await fs.mkdir(to, { recursive: true });
-      written += await mergeSkillTree(sourceRoot, real, to, skipped, ancestors);
+      written += await mergeSkillTree(sourceRoot, real, to, skipped, ancestors, assertWritable);
       continue;
     }
     try {
+      assertWritable?.();
       await fs.copyFile(real, to, fsConstants.COPYFILE_EXCL);
       written++;
     } catch (error) {
@@ -144,14 +148,16 @@ async function mergeSkillEntries(sourceRoot: string, source: string, target: str
       let present = false;
       for (const sibling of siblings) if (await sameContent(real, sibling)) present = true;
       if (present) continue;
-      await fs.copyFile(real, await besideName(to), fsConstants.COPYFILE_EXCL);
+      const fallback = await besideName(to);
+      assertWritable?.();
+      await fs.copyFile(real, fallback, fsConstants.COPYFILE_EXCL);
       written++;
     }
   }
   return written;
 }
 
-async function copySkillFolders(sourceDir: string, workspace: string): Promise<{ copied: number; skippedLinks: string[]; targetDir: string }> {
+async function copySkillFolders(sourceDir: string, workspace: string, assertWritable?: () => void): Promise<{ copied: number; skippedLinks: string[]; targetDir: string }> {
   let copied = 0;
   const skippedLinks: string[] = [];
   let targetDir = path.join(workspace, '.agents', 'skills');
@@ -167,8 +173,9 @@ async function copySkillFolders(sourceDir: string, workspace: string): Promise<{
     let target = path.join(targetDir, entry.name);
     const existing = await kindAt(target);
     if (existing !== null && existing !== 'dir') target = await besideDir(target);
+    assertWritable?.();
     await fs.mkdir(target, { recursive: true });
-    if (await mergeSkillTree(skillRoot, skillRoot, target, skippedLinks, new Set()) > 0) copied++;
+    if (await mergeSkillTree(skillRoot, skillRoot, target, skippedLinks, new Set(), assertWritable) > 0) copied++;
   }
   return { copied, skippedLinks, targetDir };
 }
@@ -179,15 +186,17 @@ async function isOwnRepository(workspace: string): Promise<boolean> {
   return fs.lstat(path.join(workspace, '.git')).then(() => true, () => false);
 }
 
-async function snapshotTeammateProject(botId: string, workspace: string, label: string): Promise<void> {
+async function snapshotTeammateProject(botId: string, workspace: string, label: string, assertWritable?: () => void): Promise<void> {
   if (!await isOwnRepository(workspace)) return;
   if (!await isTeammateProjectIgnoreReady(workspace).catch(() => false)) {
     log.info('teammate project version deferred until its .gitignore is completed', { botId, label });
     return;
   }
   try {
-    await createSnapshotDetailed(workspace, { label, meta: { sessionId: 'bot-project', kind: 'manual' } });
+    assertWritable?.();
+    await createSnapshotDetailed(workspace, { label, meta: { sessionId: 'bot-project', kind: 'manual' }, assertCurrent: assertWritable });
   } catch (error) {
+    assertWritable?.();
     log.warn('teammate project snapshot failed', { botId, error: String(error) });
   }
 }
@@ -196,15 +205,19 @@ export async function moveTeammateMemoryIntoProject(input: {
   botId: string;
   ownerRoot: string;
   workspace: string;
+  assertWritable?: () => void;
 }): Promise<number | null> {
   const receipt = path.join(botProfileDir(input.ownerRoot, input.botId), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE);
   if (await fs.lstat(receipt).then(() => true, () => false)) return null;
   const target = unlinkedTeammateProjectMemoryDir(input.workspace);
-  const copied = await copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target);
+  const copied = await copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target, input.assertWritable);
+  input.assertWritable?.();
   await fs.mkdir(target, { recursive: true });
+  input.assertWritable?.();
   await writeIfMissing(path.join(target, MEMORY_STORAGE_MIGRATION_RECEIPT),
     `${JSON.stringify({ schemaVersion: 1, migratedAt: new Date().toISOString() })}\n`);
-  if (copied > 0) await snapshotTeammateProject(input.botId, input.workspace, 'Move teammate memory into the project');
+  if (copied > 0) await snapshotTeammateProject(input.botId, input.workspace, 'Move teammate memory into the project', input.assertWritable);
+  input.assertWritable?.();
   await fs.writeFile(receipt, `${JSON.stringify({ version: 1, movedAt: new Date().toISOString(), copied }, null, 2)}\n`, 'utf8');
   if (copied > 0) log.info('teammate memory moved into its project', { botId: input.botId, copied });
   return copied;
@@ -385,42 +398,49 @@ export interface BotProjectWorkspaceInput {
   displayName: string;
   ownerRoot: string;
   legacyUserDataDir?: string;
+  assertWritable?: () => void;
 }
 
 export async function prepareBotProjectWorkspace(
   input: BotProjectWorkspaceInput,
   nameBotProject: ReturnType<typeof createBotProjectNamer>,
 ): Promise<BotProjectPreparation> {
-  const workspace = await ensureBotWorkspaceDir(input.ownerRoot, input.botId, input.legacyUserDataDir);
-  const ignore = await ensureTeammateProjectIgnored({ botId: input.botId, workspace });
-  const moved = await moveTeammateMemoryIntoProject({ botId: input.botId, ownerRoot: input.ownerRoot, workspace });
+  const { assertWritable } = input;
+  assertWritable?.();
+  const workspace = await ensureBotWorkspaceDir(input.ownerRoot, input.botId, input.legacyUserDataDir, assertWritable);
+  const ignore = await ensureTeammateProjectIgnored({ botId: input.botId, workspace, assertWritable });
+  const moved = await moveTeammateMemoryIntoProject({ botId: input.botId, ownerRoot: input.ownerRoot, workspace, assertWritable });
   const alreadyUpgraded = await hasTeammateUpgraded(input.ownerRoot, input.botId);
-  const v1Copied = alreadyUpgraded ? 0 : await copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace));
+  const v1Copied = alreadyUpgraded ? 0 : await copyMemoryRecords(botProfileMemoryDir(input.ownerRoot, input.botId), teammateProjectMemoryDir(workspace), assertWritable);
   const memoriesCopied = (moved ?? 0) + v1Copied;
   const skills = alreadyUpgraded
     ? { copied: 0, targetDir: path.join(workspace, '.agents', 'skills'), skippedLinks: [] }
-    : await copySkillFolders(path.join(botProfileDir(input.ownerRoot, input.botId), 'skills'), workspace);
+    : await copySkillFolders(path.join(botProfileDir(input.ownerRoot, input.botId), 'skills'), workspace, assertWritable);
   if (skills.copied > 0 && skills.targetDir !== path.join(workspace, '.agents', 'skills')) {
     skills.skippedLinks.push(`.agents/skills is a link, so the skills were put in ${path.relative(workspace, skills.targetDir)}/`);
   }
-  const templated = await applyTeammateTemplate(workspace, input.displayName, undefined, undefined, templateFromProjectHistory(workspace));
+  const templated = await applyTeammateTemplate(workspace, input.displayName, undefined, undefined, templateFromProjectHistory(workspace), assertWritable);
+  assertWritable?.();
   await writeIfMissing(path.join(workspace, 'CLAUDE.md'), '@AGENTS.md\n');
+  assertWritable?.();
   setBotProjectSkillsDir(input.ownerRoot, input.botId, true);
   let repository: BotProjectPreparation['repository'];
   try {
-    repository = ignore === 'ready' ? await ensureWorkspaceRepository(workspace) : 'failed';
+    repository = ignore === 'ready' ? await ensureWorkspaceRepository(workspace, assertWritable) : 'failed';
     if (repository === 'already-git' && v1Copied > 0) {
-      await snapshotTeammateProject(input.botId, workspace, 'Copy teammate memories into the project');
+      await snapshotTeammateProject(input.botId, workspace, 'Copy teammate memories into the project', assertWritable);
     }
     if (repository === 'already-git' && templated) {
-      await snapshotTeammateProject(input.botId, workspace, `Apply teammate template v${TEAMMATE_TEMPLATE_VERSION}`);
+      await snapshotTeammateProject(input.botId, workspace, `Apply teammate template v${TEAMMATE_TEMPLATE_VERSION}`, assertWritable);
     }
   } catch (error) {
+    assertWritable?.();
     log.warn('teammate project repository setup failed', { botId: input.botId, error: String(error) });
     repository = 'failed';
   }
   const projectDir = normalizeRecentWorkdirPath(workspace);
   if (projectDir) {
+    assertWritable?.();
     await nameBotProject(input.botId, projectDir, input.displayName);
   }
   return { workingDir: workspace, repository, registered: false, memoriesCopied, skillsCopied: skills.copied, skippedSkillLinks: skills.skippedLinks };

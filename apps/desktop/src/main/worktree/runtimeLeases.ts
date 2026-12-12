@@ -305,7 +305,7 @@ async function isAbandonedLease(
   return Date.now() - mtimeMs > grace;
 }
 
-export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
+async function readCompatibleInstancePids(): Promise<Set<number> | null> {
   const registry = path.join(getUserDataDir(), '.dev-instances');
   const names = new Set((await fs.readdir(registry)).map((name) => name.replace(/\.bak$/, '')));
   const compatiblePids = new Set([process.pid]);
@@ -362,6 +362,12 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
     }
   }
+  return compatiblePids;
+}
+
+export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
+  const compatiblePids = await readCompatibleInstancePids();
+  if (!compatiblePids) return null;
   const paths = new Set<string>();
   for (const directory of [runtimeRoot(), sharedRuntimeRoot()]) {
     let leases: string[];
@@ -385,6 +391,52 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
     }
   }
   return paths;
+}
+
+export async function reapAbandonedWorktreeRuntimeLeases(
+  worktreePath: string,
+  assertWriteAllowed?: () => void,
+): Promise<number> {
+  let compatiblePids: Set<number> | null;
+  try {
+    compatiblePids = await readCompatibleInstancePids();
+  } catch {
+    return 0;
+  }
+  if (!compatiblePids) return 0;
+  const target = await physicalWorktreeKey(worktreePath);
+  let reaped = 0;
+  for (const directory of [runtimeRoot(), sharedRuntimeRoot()]) {
+    let names: string[];
+    try {
+      names = await fs.readdir(directory);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!leaseNamePattern.test(name)) continue;
+      const file = path.join(directory, name);
+      try {
+        const lease = JSON.parse(await fs.readFile(file, 'utf8')) as {
+          version?: unknown;
+          pid?: unknown;
+          path?: unknown;
+          processIdentity?: unknown;
+          childPid?: unknown;
+          childPids?: unknown;
+          heartbeatMs?: unknown;
+        };
+        if (lease.version !== 1 || typeof lease.path !== 'string') continue;
+        if (lease.path !== target && await physicalWorktreeKey(lease.path) !== target) continue;
+        if (!(await isAbandonedLease(file, lease, compatiblePids))) continue;
+        assertWriteAllowed?.();
+        await fs.unlink(file);
+        reaped += 1;
+      } catch {
+      }
+    }
+  }
+  return reaped;
 }
 
 export async function reclaimOrphanedWorktreeRuntimeLeases(

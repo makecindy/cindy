@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import {
+  forgetRemoteDraftDevicePresence,
   markRemoteDraftDeviceReconnected,
+  observeRemoteDraftDevicePresence,
   onRemoteNewSessionDraftCleared,
   setComposerDraftRemoteSessionResolver,
 } from '@/lib/composerDraftStore';
@@ -186,24 +188,27 @@ export function useComposerDraftHost(): void {
     });
     const deviceLink = window.electronAPI?.deviceLink;
     const offPresence = deviceLink?.onPresenceChanged?.((snap) => {
-      if (snap.online && snap.deviceId) {
-        markRemoteDraftDeviceReconnected(snap.deviceId);
+      if (!snap.deviceId) return;
+      observeRemoteDraftDevicePresence({ ...snap, online: snap.online && snap.remoteControlEnabled !== false });
+      if (snap.online) {
         notifyRemoteOutboxReconnect(snap.deviceId);
         makerChatStore.resumeRemoteOptimisticSends();
       }
     });
     const offReopened = deviceLink?.onPeerLinkReopened?.((payload) => {
       if (payload.deviceId) {
-        markRemoteDraftDeviceReconnected(payload.deviceId);
+        void markRemoteDraftDeviceReconnected(payload.deviceId);
         notifyRemoteOutboxReconnect(payload.deviceId);
         makerChatStore.resumeRemoteOptimisticSends();
       }
     });
     const offStatus = deviceLink?.onStatusChanged?.((payload) => {
-      if (payload.status === 'online') {
-        notifyRemoteOutboxReconnect();
-        makerChatStore.resumeRemoteOptimisticSends();
+      if (payload.status !== 'online') {
+        forgetRemoteDraftDevicePresence();
+        return;
       }
+      notifyRemoteOutboxReconnect();
+      makerChatStore.resumeRemoteOptimisticSends();
     });
     const onBrowserOnline = () => {
       notifyRemoteOutboxReconnect();

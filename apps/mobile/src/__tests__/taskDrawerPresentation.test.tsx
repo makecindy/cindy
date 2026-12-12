@@ -103,3 +103,96 @@ it('keeps the floating drawer visible when the layout re-renders without a share
   act(() => root.render(<Page width={440} />));
   expect(state.surface.name).toBe('group'); expect(state.surface.open).toBe(true);
 });
+it('closes an open floating surface cleanly on route unmount instead of unmounting while visible', () => {
+  const Scene = ({ showOwner }: { showOwner: boolean }) => (
+    <TaskDrawerPresentationProvider>
+      {showOwner ? (
+        <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: 'task', name: 'task' }}>
+          <Owner name="task" />
+        </NavigationRouteContext.Provider></NavigationContext.Provider>
+      ) : <div />}
+    </TaskDrawerPresentationProvider>
+  );
+  act(() => root.render(<Scene showOwner />));
+  state.unmounts = 0;
+  act(() => state.drawer.openSessionListDrawer());
+  expect(state.surface.open).toBe(true);
+  act(() => root.render(<Scene showOwner={false} />));
+  expect(state.surface.open).toBe(false);
+  expect(state.surface.persistent).toBe(false);
+  expect(state.surface.immediateExit).toBe(true);
+  expect(state.unmounts).toBe(0);
+  state.persistent = true;
+  act(() => root.render(<Scene showOwner={false} />));
+  expect(state.surface.open).toBe(false);
+  expect(state.surface.persistent).toBe(false);
+  act(() => state.surface.onClosed());
+  expect(state.unmounts).toBe(1);
+});
+it('keeps closing cleanly when unmounted mid-close and invokes onClosed so rotation never wedges portrait state', () => {
+  const Scene = ({ showOwner }: { showOwner: boolean }) => (
+    <TaskDrawerPresentationProvider>
+      {showOwner ? (
+        <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: 'task', name: 'task' }}>
+          <Owner name="task" />
+        </NavigationRouteContext.Provider></NavigationContext.Provider>
+      ) : <div />}
+    </TaskDrawerPresentationProvider>
+  );
+  act(() => root.render(<Scene showOwner />));
+  state.unmounts = 0;
+  act(() => state.drawer.openSessionListDrawer());
+  act(() => state.drawer.closeSessionListDrawer());
+  expect(state.surface.open).toBe(false);
+  expect(state.drawer.sessionListDrawerOverlayMounted).toBe(true);
+  act(() => root.render(<Scene showOwner={false} />));
+  expect(state.unmounts).toBe(0);
+  expect(state.surface.immediateExit).toBe(true);
+  act(() => state.surface.onClosed());
+  expect(state.unmounts).toBe(1);
+});
+it('recovers via watchdog if a releasing surface never reports onClosed', () => {
+  vi.useFakeTimers();
+  try {
+    const Scene = ({ showOwner }: { showOwner: boolean }) => (
+      <TaskDrawerPresentationProvider>
+        {showOwner ? (
+          <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={{ key: 'task', name: 'task' }}>
+            <Owner name="task" />
+          </NavigationRouteContext.Provider></NavigationContext.Provider>
+        ) : <div />}
+      </TaskDrawerPresentationProvider>
+    );
+    act(() => root.render(<Scene showOwner />));
+    state.unmounts = 0;
+    act(() => state.drawer.openSessionListDrawer());
+    act(() => root.render(<Scene showOwner={false} />));
+    expect(state.unmounts).toBe(0);
+    act(() => { vi.advanceTimersByTime(1300); });
+    expect(state.unmounts).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('skips republishing when owner props and contexts are unchanged', () => {
+  let renders = 0;
+  function CountingSurface(props: any) {
+    renders++;
+    return <Surface {...props} />;
+  }
+  const stableAction = () => undefined;
+  const route = { key: 'same', name: 'same' };
+  const Scene = ({ tick }: { tick: number }) => (
+    <TaskDrawerPresentationProvider>
+      <div data-tick={tick} />
+      <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={route}>
+        <TaskDrawerPresentation element={<CountingSurface name="same" width={400} open={false} persistent={false} onClosed={stableAction} />} />
+      </NavigationRouteContext.Provider></NavigationContext.Provider>
+    </TaskDrawerPresentationProvider>
+  );
+  act(() => root.render(<Scene tick={1} />));
+  const afterInitial = renders;
+  act(() => root.render(<Scene tick={2} />));
+  act(() => root.render(<Scene tick={3} />));
+  expect(renders).toBe(afterInitial);
+});

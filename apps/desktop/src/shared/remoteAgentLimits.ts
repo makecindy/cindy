@@ -75,12 +75,17 @@ export interface RemoteAgentLimitsView {
   usage: RemoteAgentLimitUsage;
 }
 
-export function remoteAgentLimitErrorKey(error: unknown): string | null {
+export function remoteAgentBusyReason(error: unknown): 'DEVICE_LIMIT' | 'TOTAL_LIMIT' | 'BUSY' | null {
   const message = error instanceof Error ? error.message : typeof error === 'string'
     ? error : (error as { message?: unknown } | null)?.message;
   if (typeof message !== 'string') return null;
   if (sharedTaskRecoveryReason(message)) return null;
   const reason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
-  return reason ? `chat.remoteError.REMOTE_AGENT_${reason}`
-    : message.includes('[REMOTE_AGENT_BUSY]') ? 'chat.remoteError.REMOTE_AGENT_BUSY' : null;
+  if (reason === 'DEVICE_LIMIT' || reason === 'TOTAL_LIMIT') return reason;
+  return message.includes('[REMOTE_AGENT_BUSY]') ? 'BUSY' : null;
+}
+
+export function remoteAgentLimitErrorKey(error: unknown): string | null {
+  const reason = remoteAgentBusyReason(error);
+  return reason ? `chat.remoteError.REMOTE_AGENT_${reason}` : null;
 }

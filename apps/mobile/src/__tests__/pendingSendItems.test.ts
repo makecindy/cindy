@@ -20,6 +20,8 @@ import {
 import { buildOutboxItem, type MobileOutboxDisplayItem } from '@/session/sessionOutbox';
 import type { QueuedRemoteMessage, RemoteMessage } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { buildQueueRowPresentation, confirmedQueueClientIds } from '@/session/inputProjection';
+import { bindOutboxProjection } from '@/session/durableOutboxDelivery';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { buildMobileStreamingRenderWindow } from '@/session/messageRenderStreamingCache';
 import { computeVanishedQueueItems } from '@/session/queueSettling';
@@ -175,6 +177,17 @@ describe('reply before user echo', () => {
     expect(visible.map((entry) => entry.key)).toEqual(['message-sent', 'message-reply', 'message-next']);
     expect(visible[0]).toEqual({ ...initial[0], historyConfirmation: 'unconfirmed' });
     expect(visible[1]).toBe(initial[1]);
+  });
+
+  it.each(['unconfirmed', 'requested'] as const)('retires %s controls as soon as the matching user row enters history', (historyConfirmation) => {
+    const history = buildMobileMessageRenderItems([
+      row('sent', 'user', 0), row('reply', 'assistant', 1),
+    ], { isSessionStreaming: false });
+    const pending = build({ outbox: [
+      outboxItem('sent', { historyConfirmation }), outboxItem('next', { historyConfirmation: 'unconfirmed' }),
+    ] });
+    expect(mergePendingSendItems(history, pending, NO_IDS, new Set(['sent'])))
+      .toEqual([...history, pending[1]]);
   });
 
   it('keeps a later attachment in place without a sending or upload spinner', () => {
@@ -811,6 +824,60 @@ describe('buildPendingSendItems', () => {
       remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: coldId, isTurnRunning: true }], beforeTool);
       expect(remoteSessionStore.isSessionRunning(coldId)).toBe(true);
       expect(remoteSessionStore.getSessionRunStatus(coldId).runtimeTurnRunning).toBe(true);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  });
+
+  it.each(['push', 'enqueue result'] as const)('shows queued actions on a matching %s before local handoff', (source) => {
+    const sessionId = 'pending-receipt';
+    const deviceId = 'host';
+    const epoch = 7;
+    const clientId = 'pending-1';
+    const local = { sessionId, pendingQueue: [queued(clientId)] };
+    const render = (device = deviceId, connection = epoch, overrides: Parameters<typeof build>[0] = {}) => {
+      const projection = remoteSessionStore.getInputProjection(sessionId);
+      const presentationByClientId = new Map(projection.pendingQueue.map((item, originalIndex) => [
+        item.clientId, buildQueueRowPresentation({ busy: false, item, originalIndex, projection,
+          queueLength: projection.pendingQueue.length }),
+      ]));
+      return build({ queue: projection.pendingQueue, sendingClientIds: new Set([clientId]),
+        confirmedQueueClientIds: confirmedQueueClientIds(projection, device, connection),
+        presentationByClientId, outbox: [outboxItem(clientId, { dispatching: true })], ...overrides });
+    };
+    try {
+      remoteSessionStore.setInputProjectionOptimistically(sessionId, local);
+      const before = remoteSessionStore.getInputProjection(sessionId);
+      expect(render()[0].phase).toBe('sending');
+      if (source === 'push') {
+        remoteSessionStore.applyRemotePush(deviceId, 'maker:input:projection', local, epoch);
+      } else {
+        bindOutboxProjection(remoteSessionStore, sessionId, deviceId, () => epoch)(before);
+      }
+      expect(remoteSessionStore.getInputProjection(sessionId)).not.toBe(before);
+      const rows = render();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ clientId, phase: 'queued', queueIndex: 1, actions: { remove: { disabled: false } } });
+      expect(pendingSendSpins(rows[0].phase)).toBe(false);
+      const failed = outboxItem(clientId, { failed: true, errorText: 'enqueue refused' });
+      expect(render(deviceId, epoch, { outbox: [failed] })).toMatchObject([
+        { clientId, phase: 'failed', queueIndex: null, errorText: 'enqueue refused' },
+      ]);
+      expect(render(deviceId, epoch, { outbox: [failed], unsent: [{ item: queued(clientId), generation: 'g1' }] }))
+        .toMatchObject([{ clientId, phase: 'failed', unsentGeneration: 'g1' }]);
+      expect(render('other')[0].phase).toBe('sending');
+      expect(render(deviceId, epoch + 1)[0].phase).toBe('sending');
+      expect(render(deviceId, epoch, { editingClientId: clientId })[0].phase).toBe('editing');
+      expect(render(deviceId, epoch, { steeringClientIds: new Set([clientId]) })[0].phase).toBe('sending');
+      const late = bindOutboxProjection(remoteSessionStore, sessionId, deviceId, () => epoch);
+      remoteSessionStore.setInputProjectionOptimistically(sessionId, { ...local, pendingQueue: [...local.pendingQueue, queued('next')] });
+      expect(render()[0].phase).toBe('queued');
+      remoteSessionStore.applyRemotePush(deviceId, 'maker:input:projection', { sessionId, pendingQueue: [] }, epoch);
+      remoteSessionStore.setInputProjectionOptimistically(sessionId, before);
+      expect(late(before)).toBeUndefined();
+      expect(render()[0].phase).toBe('sending');
+      remoteSessionStore.applyRemotePush(deviceId, 'maker:input:projection', { ...local, sessionId: 'other' }, epoch);
+      expect(render()[0].phase).toBe('sending');
     } finally {
       remoteSessionStore.clear();
     }

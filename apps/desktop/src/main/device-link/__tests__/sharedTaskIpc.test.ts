@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
   close: vi.fn(),
   forget: vi.fn(),
   host: { activeSharedTaskIds: vi.fn(() => []), open: vi.fn(), close: vi.fn() },
+  settings: {} as { sharedTaskGuestDelegation?: boolean },
+  writeSetting: vi.fn(),
+  waitForRelay: vi.fn(async () => undefined),
 }));
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: (event: unknown, raw: unknown) => Promise<unknown>) => h.handlers.set(channel, handler) } }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'owner' }));
@@ -17,6 +20,10 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => h.context }));
 vi.mock('../sharedTaskRuntime.js', () => ({ requireSharedTaskHost: () => h.host }));
 vi.mock('../sharedTaskApi.js', () => ({ sharedTaskApi: { list: h.list, close: h.close }, forgetSharedTaskList: h.forget }));
+vi.mock('../settings-store.desktop.js', () => ({
+  readDeviceLinkSettings: () => h.settings,
+  writeDeviceLinkSetting: (key: 'sharedTaskGuestDelegation', value: boolean) => { h.writeSetting(key, value); h.settings = { ...h.settings, [key]: value }; },
+}));
 
 const invoke = (channel: string, command: unknown) => h.handlers.get(channel)!({}, command);
 const commands = [
@@ -28,7 +35,7 @@ const commands = [
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.handlers.clear(); h.context = null;
+  h.handlers.clear(); h.context = null; h.settings = {};
   h.list.mockResolvedValue([]);
 });
 
@@ -83,5 +90,34 @@ describe('shared-task IPC availability', () => {
     h.context = {};
     await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'owned' }))
       .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+});
+
+describe('shared-task guest delegation setting IPC', () => {
+  it('reads and saves the owner setting on this computer even while the relay is offline', async () => {
+    registerSharedTaskIpc(() => false, () => false, h.waitForRelay);
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' })).resolves.toEqual({ guestDelegation: false });
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings', guestDelegation: true })).resolves.toEqual({ guestDelegation: true });
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' })).resolves.toEqual({ guestDelegation: true });
+    expect(h.writeSetting).toHaveBeenCalledExactlyOnceWith('sharedTaskGuestDelegation', true);
+    expect(h.waitForRelay).not.toHaveBeenCalled();
+    expect(h.trusted).toHaveBeenCalledTimes(3);
+  });
+
+  it('refuses guests and other devices of the account before reading or writing', async () => {
+    registerSharedTaskIpc(() => true, () => true, h.waitForRelay);
+    for (const context of [{ sharedTask: {} }, {}]) {
+      h.context = context;
+      await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings', guestDelegation: true })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings' })).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
+    expect(h.writeSetting).not.toHaveBeenCalled();
+    expect(h.settings).toEqual({});
+  });
+
+  it('rejects a non-boolean value without saving', async () => {
+    registerSharedTaskIpc(() => true, () => true, h.waitForRelay);
+    await expect(invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'settings', guestDelegation: 'yes' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(h.writeSetting).not.toHaveBeenCalled();
   });
 });

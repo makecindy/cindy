@@ -4,7 +4,36 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { scanClaudeSlashCommands, scanWorkspaceFileResources } from './palette-scanner.js';
+import { captureProjectRoot } from './project-root-identity.js';
+import { scanClaudeSlashCommands, scanProjectAtResources, scanWorkspaceFileResources } from './palette-scanner.js';
+
+describe('scanProjectAtResources', () => {
+  it('caps project agent descriptions at 500 characters for frontmatter and fallback', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-project-agents-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const agentsDir = path.join(root, '.claude', 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    const description = 'a'.repeat(480) + ' first-marker ' + 'b'.repeat(300) + ' tail-marker';
+    const fallbackDescription = 'c'.repeat(500) + ' fallback-tail-marker';
+    const newline = String.fromCharCode(10);
+    await writeFile(path.join(agentsDir, 'frontmatter.md'), '---' + newline + 'description: ' + description + newline + '---' + newline + newline + '# Frontmatter agent' + newline, 'utf8');
+    await writeFile(path.join(agentsDir, 'fallback.md'), fallbackDescription + newline, 'utf8');
+    const identity = await captureProjectRoot(root);
+    const check = () => {};
+
+    const result = await scanProjectAtResources(identity, true, 20, undefined, check);
+    const frontmatterAgent = result.items.find((item) => item.relPath === '.claude/agents/frontmatter.md');
+    const fallbackAgent = result.items.find((item) => item.relPath === '.claude/agents/fallback.md');
+    expect(frontmatterAgent?.description).toHaveLength(500);
+    expect(frontmatterAgent?.description).toContain('first-marker');
+    expect(frontmatterAgent?.description).not.toContain('tail-marker');
+    expect(fallbackAgent?.description).toHaveLength(500);
+    expect(fallbackAgent?.description).not.toContain('fallback-tail-marker');
+
+    const tailQuery = await scanProjectAtResources(identity, true, 20, 'fallback-tail-marker', check);
+    expect(tailQuery.items.some((item) => item.relPath === '.claude/agents/fallback.md')).toBe(false);
+  });
+});
 
 describe('scanWorkspaceFileResources', () => {
   it('finds deep queried documents after the unfiltered cap would truncate', async () => {

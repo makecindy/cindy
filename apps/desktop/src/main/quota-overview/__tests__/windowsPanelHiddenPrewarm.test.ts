@@ -6,6 +6,10 @@ const mocks = vi.hoisted(() => {
   let lastWindow: unknown = null;
   return {
     ipcListeners,
+    ipcOn: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+      ipcListeners.set(channel, listener);
+    }),
+    handle: vi.fn(),
     getWindow: () => lastWindow,
     setWindow: (next: unknown) => {
       lastWindow = next;
@@ -18,9 +22,7 @@ vi.mock('electron', () => ({
     commandLine: { hasSwitch: () => true, appendSwitch: vi.fn(), removeSwitch: vi.fn() },
   },
   ipcMain: {
-    on: (channel: string, listener: (...args: unknown[]) => void) => {
-      mocks.ipcListeners.set(channel, listener);
-    },
+    on: mocks.ipcOn,
     removeListener: (channel: string) => {
       mocks.ipcListeners.delete(channel);
     },
@@ -42,24 +44,25 @@ vi.mock('../panelController.js', () => ({
     view = { sources: [] };
     start() {}
     stop() {}
-    handle() {}
-    updateSettings() {}
+    handle = mocks.handle;
+    updateSettings(patch: { enabled: boolean }) { this.settings.enabled = patch.enabled; }
   },
 }));
 
 vi.mock('../../resource-usage-window/window.js', () => ({
   createResourceUsageWindow: () => {
     let visible = false;
+    let destroyed = false;
     let bounds = { x: 0, y: 0, width: 360, height: 516 };
     const webContents = Object.assign(new EventEmitter(), {
       id: 7,
       send: vi.fn(),
       getZoomFactor: () => 1,
-      isDestroyed: () => false,
+      isDestroyed: () => destroyed,
     });
     const win = Object.assign(new EventEmitter(), {
       webContents,
-      isDestroyed: () => false,
+      isDestroyed: () => destroyed,
       isVisible: () => visible,
       isFocused: () => visible,
       isMinimized: () => false,
@@ -86,7 +89,11 @@ vi.mock('../../resource-usage-window/window.js', () => ({
         visible = false;
         win.emit('hide');
       }),
-      destroy: vi.fn(),
+      destroy: vi.fn(() => {
+        destroyed = true;
+        visible = false;
+        win.emit('closed');
+      }),
     });
     mocks.setWindow(win);
     return win;
@@ -96,7 +103,12 @@ vi.mock('../../resource-usage-window/window.js', () => ({
 import { TRAY_EVENT } from '../../../shared/quotaTray.js';
 import { WindowsQuotaPanel } from '../windowsPanel.js';
 
-type FakeWindow = EventEmitter & { webContents: unknown; isVisible: () => boolean };
+type FakeWindow = EventEmitter & {
+  webContents: { isDestroyed: () => boolean };
+  isVisible: () => boolean;
+  isDestroyed: () => boolean;
+  destroy: ReturnType<typeof vi.fn>;
+};
 
 describe('WindowsQuotaPanel hidden prewarm', () => {
   const originalPlatform = process.platform;
@@ -105,6 +117,7 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
   beforeEach(() => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     mocks.ipcListeners.clear();
+    mocks.ipcOn.mockClear();
     mocks.setWindow(null);
     const owner = {
       isDestroyed: () => false,
@@ -116,6 +129,7 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
 
   afterEach(() => {
     panel.dispose();
+    vi.useRealTimers();
     Object.defineProperty(process, 'platform', { value: originalPlatform });
   });
 
@@ -130,5 +144,52 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
     onTrayEvent({ sender: win.webContents }, 'painted');
 
     expect(win.isVisible()).toBe(true);
+  });
+
+  it('destroys hidden, hovering and visible cards and rebuilds without accumulating timers or IPC listeners', () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
+    const bounds = { x: 1690, y: 940, width: 20, height: 20 };
+    const position = { x: 1700, y: 950 };
+    panel.prewarm();
+    for (let cycle = 0; cycle < 10; cycle++) {
+      const win = mocks.getWindow() as FakeWindow;
+      expect(win.isDestroyed()).toBe(false);
+      panel.hover(bounds, position);
+      if (cycle % 2) {
+        vi.advanceTimersByTime(100);
+        ipc({ sender: win.webContents }, 'ready');
+        ipc({ sender: win.webContents }, 'painted');
+        expect(win.isVisible()).toBe(true);
+        ipc({ sender: win.webContents }, 'refresh');
+        expect(mocks.handle).toHaveBeenLastCalledWith({ type: 'refresh' });
+      }
+      expect(panel.setEnabled(false).enabled).toBe(false);
+      panel.setEnabled(false);
+      expect(win.destroy).toHaveBeenCalledTimes(1);
+      expect(win.isDestroyed()).toBe(true);
+      expect(win.webContents.isDestroyed()).toBe(true);
+      panel.hover(bounds, position);
+      panel.toggle(bounds);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(mocks.getWindow()).toBe(win);
+      expect(panel.setEnabled(true).enabled).toBe(true);
+      const replacement = mocks.getWindow() as FakeWindow;
+      expect(replacement).not.toBe(win);
+      panel.prewarm();
+      expect(mocks.getWindow()).toBe(replacement);
+      panel.toggle(bounds);
+      ipc({ sender: win.webContents }, 'painted');
+      expect(replacement.isVisible()).toBe(false);
+      ipc({ sender: replacement.webContents }, 'painted');
+      expect(replacement.isVisible()).toBe(true);
+      panel.dismiss();
+      expect(mocks.ipcListeners.get(TRAY_EVENT)).toBe(ipc);
+    }
+    expect(mocks.ipcOn).toHaveBeenCalledTimes(1);
+    panel.dispose();
+    expect(mocks.ipcListeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -54,10 +54,11 @@ import { absorbSessionStarting } from '@/lib/sessionStartingStore';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
 import type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
-import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
+import { projectKeyForDeepLink, type ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import type { PinnedSortBy } from '../../hooks/helpers/sidebarFilterCore';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 export type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
 
 const HEADER_HOVER_ACTION_CLASS = cn(
@@ -148,6 +149,8 @@ function ViewStyleMenu({
 }
 
 export interface PinnedSectionProps {
+  scrollAnchor?: SidebarScrollAnchorTracker;
+  projectKeyScope?: ProjectKeyComparisonScope;
   inboxMode?: boolean;
   sortBy: PinnedSortBy;
   onSortByChange: (next: PinnedSortBy) => void;
@@ -174,6 +177,8 @@ export interface PinnedSectionProps {
 }
 
 export function PinnedSection({
+  scrollAnchor,
+  projectKeyScope,
   inboxMode = false,
   sortBy,
   onSortByChange,
@@ -224,7 +229,7 @@ export function PinnedSection({
   const selfDeviceId = useOptionalAuthDeviceId();
   const [revealNonce, setRevealNonce] = useState<number | null>(null);
   if (collapsed && pendingFocus && pendingFocus.nonce !== revealNonce) {
-    const platform = window.electronAPI.platform;
+    const platform = projectKeyScope ?? window.electronAPI.platform;
     const comparisonKey = (projectKey: string) =>
       projectKeyComparisonKey(projectKey, platform) ?? projectKey;
     const target = comparisonKey(
@@ -387,7 +392,8 @@ export function PinnedSection({
 
   return (
     <div data-sortable-scope="pinned" className="flex flex-col w-full">
-      <div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
+      <div data-scroll-key="s:pinned" className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">
         <div className="flex min-w-0 items-center gap-1">
           <button
             type="button"

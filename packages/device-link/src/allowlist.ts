@@ -39,8 +39,6 @@ import {
   COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS,
-  COMPANION_CLOUD_MERGE_CHANNEL,
-  COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   COMPANION_CLOUD_TARGETS_CHANNEL,
 } from './companionCloud.js';
 import {
@@ -49,6 +47,7 @@ import {
   SESSION_SYNC_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
@@ -83,8 +82,11 @@ export const DL_VOICE_DICTIONARY_GET_CHANNEL = 'device-link:voice:dictionary:get
 
 export const DL_VOICE_DICTIONARY_MUTATE_CHANNEL = 'device-link:voice:dictionary:mutate';
 
+export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';
+
 const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:close-session',
   'maker:abort-session',
   'maker:send',
@@ -175,6 +177,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:git-safety:get',
   'git-context:get-for-session',
   'git-context:pr-refs:list',
+  'git-context:pr-refs:list-all',
   'git-context:pr-refs:manage',
   'git-context:pr-status',
   'git-context:mr-status',
@@ -294,7 +297,6 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   COMPANION_LIVE_CHANNEL,
   COMPANION_CLOUD_TARGETS_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL,
   COMPANION_CLOUD_FLUSH_CHANNEL,
   'maker:rewind:preview',
   'maker:rewind:commit',
@@ -378,6 +380,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'desktop-cmd:run',
   'worktree:detect-cwd',
   'worktree:list-branches',
+  'worktree:list-sparse-profiles',
   'worktree:checkout',
   'worktree:branch-sync-status',
   'worktree:sync-branch',
@@ -474,6 +477,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'local-db:session:error-persisted',
   'sidebar-settings:project-order-changed',
   'local-db:project-aliases:changed',
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
@@ -492,6 +496,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,
   'maker:create-session': 120_000,
+  [CREATE_SESSION_AND_ENQUEUE_CHANNEL]: 120_000,
   'worktree:sync-branch': 90_000,
   'worktree:discard-precreated': 60_000,
   'worktree:cancel-precreated': 60_000,
@@ -502,7 +507,6 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [DL_SESSION_HANDOFF_CHANNEL]: 65_000,
   [ORCA_REMOTE_WORKER_OPEN_CHANNEL]: ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
   [COMPANION_CLOUD_HAND_OVER_CHANNEL]: COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS,
-  [COMPANION_CLOUD_MERGE_CHANNEL]: COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   [COMPANION_CLOUD_FLUSH_CHANNEL]: COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS,
   [SETUP_SNAPSHOT_CHANNEL]: SETUP_SNAPSHOT_TIMEOUT_MS,
   [SETUP_TRANSFER_CHANNEL]: SETUP_TRANSFER_TIMEOUT_MS,

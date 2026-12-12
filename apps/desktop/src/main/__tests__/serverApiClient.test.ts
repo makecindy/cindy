@@ -750,6 +750,42 @@ describe('serverApiFetch', () => {
     expect(mocks.ownerInvalidations.size).toBe(0);
   });
 
+  it('keeps legacy local selection available without sending either cross-device mutation', async () => {
+    const { pluginAutomationAccount } = await import('../device-link/pluginAutomationHost.desktop.js');
+    const legacyHost = { revision: 1, selected: true, isPrimary: true, deviceName: 'Home' };
+    const cleared = { revision: 2, selected: false, isPrimary: false, deviceName: null };
+    mocks.netFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify(legacyHost)))
+      .mockResolvedValueOnce(new Response(JSON.stringify(cleared)));
+    const account = pluginAutomationAccount('public/cindy-contacts');
+    const role = await account.read();
+    expect(account.prepareCrossDeviceSelection(role, { targetDeviceId: 'other' })).toBeNull();
+    expect(account.prepareCrossDeviceSelection(role, { clearAnyDevice: true })).toBeNull();
+    expect(mocks.netFetch).toHaveBeenCalledOnce();
+    await expect(account.select(role.revision, false)).resolves.toEqual(cleared);
+    expect(JSON.parse(mocks.netFetch.mock.calls[1][1].body))
+      .toEqual({ key: 'public/cindy-contacts', revision: 1, useThisDevice: false });
+  });
+
+  it.each([
+    { change: { targetDeviceId: 'other' }, selected: true, deviceId: 'other' },
+    { change: { clearAnyDevice: true }, selected: false, deviceId: null },
+  ])('verifies the account state returned for $change', async ({ change, selected, deviceId }) => {
+    const { pluginAutomationAccount } = await import('../device-link/pluginAutomationHost.desktop.js');
+    const role = { revision: 1, selected: true, isPrimary: false, deviceName: 'Home', deviceId: 'home' };
+    const updatedRole = { revision: 2, selected, isPrimary: false, deviceName: selected ? 'Other' : null, deviceId };
+    mocks.netFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify(updatedRole)))
+      .mockResolvedValueOnce(new Response(JSON.stringify(role)));
+    const account = pluginAutomationAccount('public/cindy-contacts');
+    const select = account.prepareCrossDeviceSelection(role, change)!;
+    await expect(select()).resolves.toEqual(updatedRole);
+    expect(JSON.parse(mocks.netFetch.mock.calls[0][1].body))
+      .toEqual({ key: 'public/cindy-contacts', revision: 1, useThisDevice: false, ...change });
+    await expect(select()).rejects.toThrow('The automation host selection could not be verified');
+    expect(mocks.netFetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['INVALID_TOKEN', 'UNAUTHORIZED'])('%s refresh 一次后重试', async (code) => {
     mocks.getAccessToken.mockReturnValueOnce('token-a').mockReturnValueOnce('token-b');
     mocks.refresh.mockResolvedValue(true);

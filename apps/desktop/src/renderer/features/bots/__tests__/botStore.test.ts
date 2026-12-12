@@ -9,6 +9,7 @@ import {
   getBotProfiles,
   ensureBotProfilesLoaded,
   removeBotProfile,
+  retryBotInvitation,
   setCanonicalBotSession,
   setBotHidden,
   setBotPinned,
@@ -122,6 +123,17 @@ describe('bot profile store', () => {
 
   afterEach(() => {
     for (const id of createdIds.splice(0)) removeBotProfile(id);
+  });
+
+  it('retries a failed invitation through the dedicated bridge instead of updating the profile', async () => {
+    const retryInvitation = vi.fn(async () => {});
+    const update = vi.fn();
+    vi.stubGlobal('window', { electronAPI: { localDb: { bots: { retryInvitation, update, list: async () => [] } } } });
+    try {
+      await retryBotInvitation('failed-companion');
+      expect(retryInvitation).toHaveBeenCalledExactlyOnceWith('failed-companion');
+      expect(update).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('keeps a newer companion read position when an older profile list finally resolves', async () => {

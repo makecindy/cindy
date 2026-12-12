@@ -79,6 +79,38 @@ describe('durable attempt history', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('recreates an externally deleted attempt directory and cleans up late aborted writes', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'snapshot-attempts-'));
+    try {
+      const store = new SnapshotAttemptStore(root);
+      const first = await store.record('resilient-s', 'm1');
+      await fs.rm(path.join(root, 'git-snapshot-attempts'), { recursive: true, force: true });
+      const second = await store.record('resilient-s', 'm2');
+      expect(await store.read('resilient-s')).toEqual([second]);
+      expect(first.id).not.toBe(second.id);
+
+      const originalWriteFile = fs.writeFile.bind(fs);
+      let releaseWrite!: () => void;
+      const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (filePath, data, opts) => {
+        await writeGate;
+        const { signal: _ignored, ...rest } = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>;
+        return originalWriteFile(filePath, data, rest);
+      });
+      try {
+        const budget = new OperationBudget(20);
+        await expect(budget.run(() => store.record('resilient-s', 'm3'))).rejects.toThrow('Snapshot operation deadline exceeded');
+        releaseWrite();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      } finally {
+        writeSpy.mockRestore();
+      }
+      expect(await store.read('resilient-s')).toEqual([second]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 const canLinkFile = (() => {

@@ -51,7 +51,7 @@ import type {
   MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
 import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
-import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
+import { SHARE_EXCLUDE_ATTR, SHARE_SOURCE_ATTR, SHARE_STRIP_CLASS_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
 import {
@@ -119,6 +119,7 @@ import {
   type GhostSummonDisplay,
 } from './GhostSummonCard';
 import { MessageSourceLabels } from './MessageSourceLabels';
+import { AutomationRequestOpen, AutomationRequestPill } from './AutomationOriginBadge';
 import { BotTaskLetterOpen, BotTaskLetterPill } from './BotStartedTasks';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
 import { UserAgentMessage } from './UserAgentMessage';
@@ -736,6 +737,7 @@ export function UserMessage({
   } | null>(null);
   const [orcaExpanded, setOrcaExpanded] = useState(false);
   const [letterExpanded, setLetterExpanded] = useState(false);
+  const [automationExpanded, setAutomationExpanded] = useState(false);
   const [longMessageExpanded, setLongMessageExpanded] = useState(false);
   const [pastedTextPreview, setPastedTextPreview] = useState<string | null>(null);
   const activeFileChipRef = useRef<HTMLElement | null>(null);
@@ -1007,12 +1009,25 @@ export function UserMessage({
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
     && automationOrigin?.kind === 'session' && !automationOrigin.orca;
+  const pluginBodyOptions: Parameters<typeof renderPluginUiBody>[0] = pluginUi.messageBody ? {
+    position: 'message.body',
+    role: 'user',
+    sessionId,
+    clientId: messageClientId ?? clientId,
+    disabled: isRemoteFileOrigin(sessionFileCtx.origin),
+    plugin: sourcePlugin?.pluginId,
+    context: () => ({ message: { clientId: messageClientId, role: 'user', content } }),
+  } : undefined;
+  const collapsedAutomationRequest =
+    isScheduledAutomation && !editing && !orcaCommunication && !hookSource && !botLetter;
   const letterPreview = botLetter
     ? (displayContent.split('\n').find((line) => line.trim()) ?? '').trim()
     : '';
+  const showAutomationPluginBody = collapsedAutomationRequest && automationExpanded && !!pluginBodyOptions;
+  const automationBodyClass = 'chat-content-text w-full select-text whitespace-pre-wrap text-12 leading-[1.55] text-[var(--text-secondary)] [overflow-wrap:anywhere]';
   const attachmentsInBubble =
-    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && (hasImages || hasFiles);
-  const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter
+    simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest && (hasImages || hasFiles);
+  const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter && !collapsedAutomationRequest
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
   const dmThread = useBotDmThreadForMessage(
     simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
@@ -1025,7 +1040,8 @@ export function UserMessage({
       createdAt={createdAt}
       copyText={copyText}
       copyLinkText={messageDeepLink}
-      align={hookSource || botLetter ? 'left' : 'right'}
+      align={hookSource || botLetter || collapsedAutomationRequest ? 'left' : 'right'}
+      messageRole={collapsedAutomationRequest ? 'user' : undefined}
       hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
@@ -1069,7 +1085,7 @@ export function UserMessage({
       ? (
           <UserImageStrip
             tileHeight={imageTileHeight}
-            align={hookSource || botLetter || attachmentsInBubble ? 'start' : 'end'}
+            align={hookSource || botLetter || collapsedAutomationRequest || attachmentsInBubble ? 'start' : 'end'}
           >
             {images.map((img, idx) => {
               const isUrlMode = 'url' in img;
@@ -1098,7 +1114,7 @@ export function UserMessage({
       <div
         className={cn(
           'flex flex-wrap items-end gap-1.5',
-          hookSource || botLetter || attachmentsInBubble ? 'justify-start' : 'justify-end',
+          hookSource || botLetter || collapsedAutomationRequest || attachmentsInBubble ? 'justify-start' : 'justify-end',
         )}
       >
         {files.map((f, idx) => (
@@ -1126,10 +1142,12 @@ export function UserMessage({
       data-selection-quote-scope=""
       className={cn(
         'flex w-full',
-        orcaCommunication || hookSource || botLetter ? 'justify-start' : 'justify-end',
+        orcaCommunication || hookSource || botLetter || collapsedAutomationRequest ? 'justify-start' : 'justify-end',
         bubbleActions && 'group/message',
         simplifiedBotConversation && 'chat-bubble-layout',
-        botLetter && 'group/letter pl-[38px]',
+        (botLetter || collapsedAutomationRequest) && 'group/letter',
+        (botLetter || (collapsedAutomationRequest && simplifiedBotConversation)) && 'pl-[38px]',
+        collapsedAutomationRequest && !automationExpanded && simplifiedBotConversation && '-mb-1.5',
       )}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -1138,8 +1156,10 @@ export function UserMessage({
       <div
         className={cn(
           'flex min-w-0 flex-col gap-2',
-          botLetter || (simplifiedBotConversation && hookSource)
+          botLetter || (collapsedAutomationRequest && simplifiedBotConversation) || (simplifiedBotConversation && hookSource)
             ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-full items-start')
+            : collapsedAutomationRequest
+            ? 'w-full min-w-0 items-start'
             : orcaSender
             ? 'w-full min-w-0 items-start'
             : orcaCommunication || hookSource
@@ -1267,6 +1287,50 @@ export function UserMessage({
             {fileAttachmentNodes}
             {historyNotice}
             {letterExpanded && (
+              <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
+                {messageActions}
+              </div>
+            )}
+          </>
+        ) : collapsedAutomationRequest && automationOrigin ? (
+          <>
+            <AutomationRequestPill
+              automationOrigin={automationOrigin}
+              expanded={automationExpanded}
+              onToggle={() => setAutomationExpanded((value) => !value)}
+            />
+            {(automationExpanded || displayBubbleBody.trim()) && (
+              <div
+                data-testid="automation-request-body"
+                {...{ [SHARE_STRIP_CLASS_ATTR]: 'hidden' }}
+                className={cn(
+                  'w-full flex-col items-start gap-1.5 border-l border-[var(--border-default)] pl-2.5',
+                  automationExpanded ? 'flex' : 'hidden',
+                )}
+              >
+                {displayBubbleBody.trim() && (
+                  <div
+                    data-selection-quote-body={automationExpanded && !showAutomationPluginBody ? '' : undefined}
+                    {...(showAutomationPluginBody ? { [SHARE_STRIP_CLASS_ATTR]: 'hidden' } : {})}
+                    className={cn(automationBodyClass, showAutomationPluginBody && 'hidden')}
+                  >
+                    {displayBubbleBody}
+                  </div>
+                )}
+                {showAutomationPluginBody && displayBubbleBody.trim() && (
+                  <div className="w-full" {...{ [SHARE_EXCLUDE_ATTR]: '' }}>
+                    {renderPluginUiBody(pluginBodyOptions,
+                      <div data-selection-quote-body="" className={automationBodyClass}>{displayBubbleBody}</div>
+                    )}
+                  </div>
+                )}
+                {automationExpanded && <AutomationRequestOpen automationOrigin={automationOrigin} />}
+              </div>
+            )}
+            {imageAttachmentNodes}
+            {fileAttachmentNodes}
+            {historyNotice}
+            {automationExpanded && (
               <div className="opacity-0 transition-opacity group-hover/letter:opacity-100 focus-within:opacity-100 motion-reduce:transition-none">
                 {messageActions}
               </div>
@@ -1474,9 +1538,7 @@ export function UserMessage({
                         )}
                       </div>
                     ) : displayBubbleBody.trim() ? (
-                      renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'user', sessionId, clientId: messageClientId ?? clientId,
-                        disabled: isRemoteFileOrigin(sessionFileCtx.origin), plugin: sourcePlugin?.pluginId,
-                        context: () => ({ message: { clientId: messageClientId, role: 'user', content } }) } : undefined,
+                      renderPluginUiBody(pluginBodyOptions,
                       <div
                         data-selection-quote-body=""
                         className={cn(

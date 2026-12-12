@@ -1,10 +1,20 @@
-import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  formatRemoteError,
+  isAccessRevokedRemoteError,
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+} from '@cindy/maker-shared/device-link-contract';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   refreshRemoteScheduleMirror,
   type RefreshResult,
 } from '../../device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '../../device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '../../device-link/unresponsiveDevicesStore';
 
 type Listener = () => void;
 type DeviceListener = (deviceId: string | null) => void;
@@ -64,6 +74,16 @@ export function formatScheduleReadSyncError(
   return result.firstError ?? result.failed[0] ?? String(result.failed.length);
 }
 
+function isRetryableRemoteScheduleReadError(error: unknown): boolean {
+  return isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error);
+}
+
+function shouldSkipRemoteScheduleMirrorRefresh(error: unknown): boolean {
+  if (isRetryableRemoteScheduleReadError(error) || isAccessRevokedRemoteError(error)) return true;
+  const text = formatRemoteError(error);
+  return text.includes('REMOTE_DISABLED') || text.includes('CHANNEL_NOT_ALLOWED');
+}
+
 export async function markScheduleRunsReadAndSync(
   runIds: readonly string[],
   deviceId?: string,
@@ -71,8 +91,11 @@ export async function markScheduleRunsReadAndSync(
   const owner = getDataOwnerGeneration();
   const processed: string[] = [];
   const failed: string[] = [];
+  const failedReasons: unknown[] = [];
   let firstError: string | undefined;
   let refreshResult: RemoteScheduleRefreshFailure | undefined;
+  let queuedPendingReplay = false;
+  const flushSeqBefore = deviceId ? getDeviceFlushSeq(deviceId) : 0;
   if (runIds.length > 0) {
     if (deviceId) {
       remoteProjectsStore.markScheduleRunsReadOptimistically(deviceId, runIds);
@@ -91,9 +114,11 @@ export async function markScheduleRunsReadAndSync(
         if (deviceId && sameOwner) remoteProjectsStore.confirmScheduleRunRead(deviceId, runId);
         return;
       }
+      failedReasons.push(result.reason);
       if (deviceId && sameOwner) {
-        if (isTransientRemoteError(result.reason)) {
+        if (isRetryableRemoteScheduleReadError(result.reason)) {
           remoteProjectsStore.markScheduleRunsReadOptimistically(deviceId, [runId], { pendingReplay: true });
+          queuedPendingReplay = true;
         } else {
           remoteProjectsStore.revertScheduleRunRead(deviceId, runId);
         }
@@ -103,22 +128,46 @@ export async function markScheduleRunsReadAndSync(
         firstError = result.reason instanceof Error ? result.reason.message : String(result.reason);
       }
     });
+    if (deviceId && sameOwner && queuedPendingReplay) {
+      if (inFlightRemoteScheduleReadFlushes.has(deviceId)) {
+        rerunPendingScheduleReadFlushes.add(deviceId);
+      } else if (getDeviceFlushSeq(deviceId) !== flushSeqBefore && !unresponsiveDevicesStore.has(deviceId)) {
+        void flushPendingRemoteScheduleRunReads(deviceId);
+      }
+    }
   }
   if (deviceId) {
     if (!isDataOwnerGenerationCurrent(owner)) {
       return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
     }
+    const skipMirrorRefresh =
+      runIds.length > 0 &&
+      processed.length === 0 &&
+      failedReasons.length === runIds.length &&
+      failedReasons.every(shouldSkipRemoteScheduleMirrorRefresh);
     try {
-      let refresh = await refreshRemoteScheduleMirror(deviceId);
-      if (refresh.result === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
-        refresh = await refreshRemoteScheduleMirror(deviceId);
-      }
-      if (refresh.result !== 'ok' && firstError === undefined) {
-        const { error } = refresh;
-        firstError = error === undefined
-          ? refresh.result === 'gave-up' ? 'DEVICE_UNRESPONSIVE' : `Remote schedule refresh: ${refresh.result}`
-          : error instanceof Error ? error.message : String(error);
-        refreshResult = refresh.result;
+      if (!skipMirrorRefresh) {
+        let refresh = await refreshRemoteScheduleMirror(deviceId, {
+          background: false,
+          includeBindings: false,
+          maxAttempts: 3,
+          maxTimeoutAttempts: 1,
+        });
+        if (refresh.result === 'superseded' && remoteProjectsStore.getDeviceIds().includes(deviceId)) {
+          refresh = await refreshRemoteScheduleMirror(deviceId, {
+            background: false,
+            includeBindings: false,
+            maxAttempts: 3,
+            maxTimeoutAttempts: 1,
+          });
+        }
+        if (refresh.result !== 'ok' && firstError === undefined) {
+          const { error } = refresh;
+          firstError = error === undefined
+            ? refresh.result === 'gave-up' ? 'DEVICE_UNRESPONSIVE' : `Remote schedule refresh: ${refresh.result}`
+            : error instanceof Error ? error.message : String(error);
+          refreshResult = refresh.result;
+        }
       }
     } catch (error) {
       firstError ??= error instanceof Error ? error.message : String(error);
@@ -133,13 +182,29 @@ export async function markScheduleRunsReadAndSync(
 }
 
 const inFlightRemoteScheduleReadFlushes = new Map<string, Promise<void>>();
+const rerunPendingScheduleReadFlushes = new Set<string>();
+const deviceFlushSeq = new Map<string, number>();
+
+subscribeDataOwnerGeneration(() => {
+  deviceFlushSeq.clear();
+  rerunPendingScheduleReadFlushes.clear();
+});
+
+function getDeviceFlushSeq(deviceId: string): number {
+  return deviceFlushSeq.get(deviceId) ?? 0;
+}
+
+function bumpDeviceFlushSeq(deviceId: string): void {
+  deviceFlushSeq.set(deviceId, getDeviceFlushSeq(deviceId) + 1);
+}
 
 export function flushPendingRemoteScheduleRunReads(deviceId: string): Promise<void> {
-  if (!deviceId) return Promise.resolve();
-  const existing = inFlightRemoteScheduleReadFlushes.get(deviceId);
-  if (existing) return existing;
+  if (!deviceId || unresponsiveDevicesStore.has(deviceId)) return Promise.resolve();
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return Promise.resolve();
+  bumpDeviceFlushSeq(deviceId);
+  const existing = inFlightRemoteScheduleReadFlushes.get(deviceId);
+  if (existing) return existing;
   const owner = getDataOwnerGeneration();
   const pendingRunIds = remoteProjectsStore.getPendingScheduleRunReads(deviceId);
   if (pendingRunIds.length === 0) return Promise.resolve();
@@ -155,7 +220,7 @@ export function flushPendingRemoteScheduleRunReads(deviceId: string): Promise<vo
       if (result.status === 'fulfilled') {
         remoteProjectsStore.confirmScheduleRunRead(deviceId, runId);
         progressed = true;
-      } else if (!isTransientRemoteError(result.reason)) {
+      } else if (!isRetryableRemoteScheduleReadError(result.reason)) {
         remoteProjectsStore.revertScheduleRunRead(deviceId, runId);
       }
     });
@@ -168,6 +233,14 @@ export function flushPendingRemoteScheduleRunReads(deviceId: string): Promise<vo
   })().finally(() => {
     if (inFlightRemoteScheduleReadFlushes.get(deviceId) === run) {
       inFlightRemoteScheduleReadFlushes.delete(deviceId);
+      if (
+        rerunPendingScheduleReadFlushes.delete(deviceId) &&
+        isDataOwnerGenerationCurrent(owner) &&
+        !unresponsiveDevicesStore.has(deviceId) &&
+        remoteProjectsStore.getPendingScheduleRunReads(deviceId).length > 0
+      ) {
+        void flushPendingRemoteScheduleRunReads(deviceId);
+      }
     }
   });
   inFlightRemoteScheduleReadFlushes.set(deviceId, run);

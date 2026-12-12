@@ -36,15 +36,24 @@ describe('projectKeyComparisonKey', () => {
     );
   });
 
-  it('preserves case for local POSIX and remote/device project keys', () => {
+  it('preserves case for local POSIX, SSH, and device POSIX project keys', () => {
     expect(projectKeyComparisonKey('local:/Users/Lee/Repo', 'darwin')).toBe(
       'local:/Users/Lee/Repo',
     );
     expect(projectKeyComparisonKey('remote:host-a:C:/Repo/Cindy', 'win32')).toBe(
       'remote:host-a:C:/Repo/Cindy',
     );
-    expect(projectKeyComparisonKey('device:device-a:C:/Repo/Cindy', 'win32')).toBe(
-      'device:device-a:C:/Repo/Cindy',
+    expect(projectKeyComparisonKey('device:device-a://mnt/Repo', 'win32')).toBe(
+      'device:device-a://mnt/Repo',
+    );
+  });
+
+  it('matches a persisted Windows device key even on a non-Windows controller', () => {
+    expect(projectKeyComparisonKey('device:Windows-PC:C:/Repo/Cindy', 'darwin')).toBe(
+      projectKeyComparisonKey('device:Windows-PC:c:/repo/cindy', 'darwin'),
+    );
+    expect(projectKeyComparisonKey('device:Windows-PC:C:/Repo/Cindy', 'linux')).toBe(
+      'device:Windows-PC:c:/repo/cindy',
     );
   });
 });

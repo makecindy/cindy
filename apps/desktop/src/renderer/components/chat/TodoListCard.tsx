@@ -83,19 +83,33 @@ function PlanInProgressIcon({
       data-inline-plan-step-active={variant === 'inline' ? 'true' : undefined}
       data-plan-step-light={animated ? 'breathing' : 'steady'}
     >
-      <span
+      <Circle
+        size={18}
+        strokeWidth={1.5}
         aria-hidden="true"
+        focusable="false"
         data-plan-step-ring="true"
-        className="box-border size-[16.125px] rounded-full border-[1.125px] border-current"
+        className="shrink-0"
       />
       <span
         aria-hidden="true"
         data-plan-step-light-dot="true"
         className={cn(
-          'absolute inset-0 m-auto box-border size-1.5 rounded-full border-[3px] border-current',
+          'pointer-events-none absolute inset-0 inline-flex items-center justify-center',
           animated && 'plan-step-light-breathing',
         )}
-      />
+      >
+        <svg
+          width={18}
+          height={18}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+          className="shrink-0"
+        >
+          <circle cx="12" cy="12" r="4" fill="currentColor" />
+        </svg>
+      </span>
     </span>
   );
 }

@@ -236,7 +236,9 @@ function expireRegionRetention(): void {
   }
   const previous = receivedSnapshot.received;
   const next = previous.filter(share => !expired.has(retentionRegionOf(share)));
-  if (next.length !== previous.length) setReceived(next, { clearEmpty: true });
+  if (next.length !== previous.length) {
+    setReceived(next, { clearEmpty: true, retryCatalogShareIds: receivedSnapshot.retryCatalogShareIds });
+  }
   armRegionRetentionTimer();
 }
 

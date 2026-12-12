@@ -1,6 +1,7 @@
 import { validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
 import { inspectSettingsJson } from './maker-host/inspect-settings-json.js';
 
+import { ANDROID_DEFAULTS as DEFAULTS, normalizeAndroidSettings as normalize, normalizeNullableString, type AndroidAutomationSettings } from './savedSettingsProjections.js';
 import { app } from 'electron';
 import path from 'node:path';
 
@@ -12,31 +13,10 @@ import {
 
 const log = desktopMakerLogger.child('android-automation-settings-store');
 
-export interface AndroidAutomationSettings {
-  defaultDeviceSerial: string | null;
-  adbPathOverride: string | null;
-}
-
-const DEFAULTS: AndroidAutomationSettings = {
-  defaultDeviceSerial: null,
-  adbPathOverride: null,
-};
+export type { AndroidAutomationSettings } from './savedSettingsProjections.js';
 
 function settingsFilePath(): string {
   return path.join(app.getPath('userData'), 'android-automation-settings.json');
-}
-
-function normalizeNullableString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
-}
-
-function normalize(raw: unknown): AndroidAutomationSettings {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
-  const r = raw as Record<string, unknown>;
-  return {
-    defaultDeviceSerial: normalizeNullableString(r.defaultDeviceSerial),
-    adbPathOverride: normalizeNullableString(r.adbPathOverride),
-  };
 }
 
 const store = createOverrideSettingsFile<AndroidAutomationSettings>({
@@ -78,3 +58,7 @@ export function resetAndroidAutomationSettings(): AndroidAutomationSettings {
 }
 
 export const __testing = { normalize, DEFAULTS };
+
+export function updateAndroidSetting(field: keyof AndroidAutomationSettings, value: string | null, assertWritable: () => void) {
+  return store.updateAtomic(() => ({ [field]: normalizeNullableString(value) }), { assertWritable });
+}

@@ -50,6 +50,8 @@ git -C <source-repo> show '<full-commit>:apps/desktop/src/preload/ghostPreload.t
 | manifest 声明与校验 | `packages/plugin-protocol/src/manifest.ts`、`apps/desktop/src/shared/ghost.ts` |
 | 电子脑能调用的公开桥接方法 | `apps/desktop/src/preload/ghostPreload.ts` |
 | 管子请求的处理、资格与权限 | `apps/desktop/src/main/cindy-brain/index.ts` 及对应的 `*Slot.ts` / 服务实现 |
+| 订阅用量与任务额度 | `packages/lizi-mcps/src/xdt-helper/subscription_usage.ts`、`apps/desktop/src/main/subscription-accounts/usageView.ts`、`apps/desktop/src/main/mcp-integrations/sessionQuota.ts` |
+| 公开模型参考价 | `apps/desktop/src/main/cindy-brain/modelPricesSlot.ts` |
 | 设置页、panel、mainView 同源端点 | `apps/desktop/src/main/cindy-brain/runtime/electronSandboxAdapter.ts` |
 | 手机与远程页面 | `apps/desktop/src/main/cindy-brain/mobilePageService.ts`、`apps/mobile/src/plugins/PluginPage.tsx`、`packages/device-link/src/pluginPages.ts` |
 | 打包校验与产物 | `apps/desktop/src/main/cindy-brain/forge.ts` |

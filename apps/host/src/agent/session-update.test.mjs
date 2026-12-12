@@ -100,7 +100,7 @@ async function fixture(t, opts = {}) {
     getMaker: () => maker, getMakerIfReady: () => maker,
     modelGroups: opts.modelGroups?.(async id => (await database.drizzle.select().from(sessions).where(eq(sessions.id, id)))[0]),
     publish: event => events.push(event),
-    createDbMessage: async () => {},
+    createDbMessage: opts.createDbMessage ?? (async () => {}),
     pendingHandoff: { set() {}, readGeneration: () => 0 },
     listProviderViews: async () => opts.providerViews ?? VIEWS,
     resolveConfiguredContextWindow: (_catalog, _agentKind, _providerId, modelId, budget) => {
@@ -134,6 +134,7 @@ async function fixture(t, opts = {}) {
     restoreTaskToActive,
     persistSessionFields: (...args) => selection.persistSessionFields(...args),
     publish: event => events.push(event),
+    onPinned: opts.onPinned ?? (() => {}),
     setModel: (...args) => selection.setModel(...args),
     move: sessionMove.move,
     ...(opts.onSoftDelete ? { onSoftDelete: opts.onSoftDelete } : {}),
@@ -1396,6 +1397,44 @@ test('Host smart-route recovery normalizes an offline scheduled baseline permiss
   assert.equal(sessionPatchEvents(f, id).findLast(event => Object.hasOwn(event.patch, 'permissionMode'))?.patch.permissionMode, 'ask');
 });
 
+test('Host moves a task off a source turned off in an auto route, counts the pick, explains it, and stays quiet when nothing else can take over', { timeout: 30_000 }, async t => {
+  const id = 'host-source-disabled';
+  const notes = [];
+  const committed = [];
+  let decision = {
+    action: 'switch', cause: 'source-disabled', selection: { type: 'route', id: 'src:auto' },
+    groupName: 'OpenAI Auto', fromLabel: 'Big · prov-a', toLabel: 'Big · prov-b', fromSource: 'Provider A', decisionId: 'pick-1',
+    crossEngine: false, crossLocation: false,
+    target: { agentKind: 'cc', providerId: 'prov-b', model: 'big', agentDeviceId: null },
+  };
+  const f = await fixture(t, {
+    createDbMessage: async (sessionId, message) => { notes.push([sessionId, message.agentMeta?.pluginModelRoute]); },
+    modelGroups: readTask => ({
+      projectBinding: () => null,
+      readBeforeSendSessionRow: readTask,
+      describeTurnSwitchCause: (cause, detail) => `${cause}:${detail?.source}`,
+      commitTurnRoutePick: decisionId => { committed.push(decisionId); },
+      evaluateTurnRouting: async () => decision,
+    }),
+  });
+  await f.task(id);
+
+  await f.selection.applyPendingAgentSwitch(id);
+  assert.equal((await f.row(id)).providerId, 'prov-b');
+  assert.deepEqual(committed, ['pick-1']);
+  assert.deepEqual(notes.at(-1), [id, {
+    pluginName: 'OpenAI Auto', outcome: 'routed', modelName: 'Big · prov-b',
+    reason: 'source-disabled:Provider A', source: 'model-group',
+  }]);
+
+  const notesBeforeKeep = notes.length;
+  decision = { action: 'keep', reason: 'no-alternative' };
+  await f.selection.applyPendingAgentSwitch(id);
+  assert.equal((await f.row(id)).providerId, 'prov-b');
+  assert.deepEqual(committed, ['pick-1']);
+  assert.equal(notes.length, notesBeforeKeep);
+});
+
 test('Host can recover an ACP companion task to a built-in engine without enabling ACP automation targets', { timeout: 30_000 }, async t => {
   const id = 'companion-acp-recovery';
   let target = { agentKind: 'acp', providerId: 'acp-plugin:fixture:healthy', model: 'online-model', agentDeviceId: null };
@@ -1444,4 +1483,23 @@ test('Host Worker runtime writes cannot stage a switch from an ACP source observ
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   assert.equal(accepted.effectiveProfile.agentKind, 'acp');
   assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+});
+
+test('pin: pinning through /sessions/update asks for the card summary once, unpinning does not, and a failing request leaves the update applied', { timeout: 30_000 }, async t => {
+  const pinned = [];
+  let failNext = false;
+  const f = await fixture(t, { onPinned: id => {
+    pinned.push(id);
+    if (failNext) throw new Error('summary trigger failed');
+  } });
+  await f.task('pin-a');
+  await f.update('pin-a', { pinnedAt: new Date(5000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a']);
+  await f.update('pin-a', { title: 'Renamed while pinned' });
+  await f.update('pin-a', { pinnedAt: null });
+  assert.deepEqual(pinned, ['pin-a']);
+  failNext = true;
+  await f.update('pin-a', { pinnedAt: new Date(6000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a', 'pin-a']);
+  assert.equal((await f.row('pin-a')).pinnedAt, 6000);
 });

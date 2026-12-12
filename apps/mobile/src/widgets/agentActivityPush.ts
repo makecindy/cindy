@@ -18,8 +18,13 @@ import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import type { AgentActivitySink } from "./agentActivitySync";
 
 export interface ActivityPushRegistration {
+  platform?: "ios" | "android";
+  supported?: boolean;
   accountScope: string | null;
   enabled: boolean;
+  active?: boolean;
+  notificationsEnabled?: boolean;
+  canPostPromoted?: boolean;
   startToken: string | null;
   updateToken: string | null;
   activityId: string | null;
@@ -28,6 +33,10 @@ export interface ActivityPushRegistration {
   isStale?: boolean;
   confirmedAt?: number | null;
   staleAt?: number | null;
+}
+export interface AndroidActivityChannels {
+  fcmToken: string | null;
+  directStream: boolean;
 }
 export interface ActivityRecoveryState {
   failure?: { enabled: boolean; until: number; delay: number };
@@ -39,22 +48,69 @@ export interface ActivityRecoveryState {
   expiryDeadline?: number;
 }
 export interface AgentActivityNative extends AgentActivitySink {
+  isSupported?(): boolean;
   updateForeground?(account: string, json: string | null, observedAtMs: number): void;
-  configureAccount?(accountScope: string | null): Promise<void>;
+  configureAccount?(accountScope: string | null, userId?: string | null, channelName?: string | null): Promise<void>;
+  setPreferenceEnabled?(enabled: boolean): Promise<void>;
+  openSystemSettings?(): Promise<boolean>;
   getPushRegistration?(): Promise<ActivityPushRegistration>;
   addListener?(
     event: "pushRegistrationChanged" | "foregroundActivityConflict",
     listener: () => void,
   ): { remove(): void };
 }
-export const agentActivityNative =
-  Platform.OS === "ios"
-    ? requireOptionalNativeModule<AgentActivityNative>("CindyAgentActivity")
-    : null;
+function loadAgentActivityNative(): AgentActivityNative | null {
+  if (Platform.OS === "ios") {
+    return requireOptionalNativeModule<AgentActivityNative>("CindyAgentActivity");
+  }
+  if (Platform.OS === "android") {
+    const mod = requireOptionalNativeModule<AgentActivityNative>("CindyAgentActivity");
+    return mod?.isSupported?.() === true ? mod : null;
+  }
+  return null;
+}
+export const agentActivityNative = loadAgentActivityNative();
 const path = "/api/device-link/live-activity";
 const EXPIRED_GRACE_MS = 20_000;
+const ANDROID_FCM_TOKEN_PATTERN = /^[\x21-\x7e]{1,512}$/;
 let generation = 0;
 const requests = new Set<Promise<void>>();
+
+function normalizeAndroidFcmToken(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return ANDROID_FCM_TOKEN_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+async function readDefaultAndroidChannels(): Promise<AndroidActivityChannels> {
+  const [fcmToken, directStream] = await Promise.all([
+    (async () => {
+      try {
+        const notifications = (await import("@/notifications/nativeNotifications")).default;
+        const deviceToken = await notifications.getDevicePushTokenAsync();
+        return normalizeAndroidFcmToken(deviceToken?.data);
+      } catch {
+        return null;
+      }
+    })(),
+    (async () => {
+      try {
+        const [{ readPushEnabled }, { readChatBackgroundEnabled }] = await Promise.all([
+          import("@/notifications/pushNotifications"),
+          import("@/notifications/chatBackground"),
+        ]);
+        const [pushEnabled, backgroundEnabled] = await Promise.all([
+          readPushEnabled(),
+          readChatBackgroundEnabled(),
+        ]);
+        return pushEnabled && backgroundEnabled;
+      } catch {
+        return false;
+      }
+    })(),
+  ]);
+  return { fcmToken, directStream };
+}
 
 function sendRegistration(
   baseUrl: string,
@@ -112,6 +168,7 @@ export function startActivityPushSync(options: {
   initiallyRegistered?: boolean;
   paused?: boolean;
   recovery?: ActivityRecoveryState;
+  readAndroidChannels?(): Promise<AndroidActivityChannels>;
 }) {
   const native = agentActivityNative;
   if (!native?.getPushRegistration || getActiveSelfHostedRelay()) {
@@ -191,18 +248,25 @@ export function startActivityPushSync(options: {
       const registration = await native.getPushRegistration!();
       assertCurrent();
       if (registration.accountScope !== options.accountScope) return;
+      const isAndroid = Platform.OS === "android" || registration.platform === "android";
       const effectiveEnabled = registration.enabled && !paused;
-      const environment = effectiveEnabled
+      const environment = !isAndroid && effectiveEnabled
         ? await readIosPushEnvironment()
         : null;
+      const androidChannels = isAndroid && effectiveEnabled
+        ? await (options.readAndroidChannels ?? readDefaultAndroidChannels)()
+        : null;
       assertCurrent();
-      if (effectiveEnabled &&
+      if (!isAndroid && effectiveEnabled &&
           environment !== "development" && environment !== "production") {
         throw new Error("Unknown ActivityKit APNs signing environment");
       }
       const { isStale, confirmedAt, staleAt, ...wireRegistration } = registration;
+      const normalizedFcmToken = isAndroid ? normalizeAndroidFcmToken(androidChannels?.fcmToken) : null;
+      const directStream = isAndroid && androidChannels?.directStream === true;
+      const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       const identity = JSON.stringify([captured, owner.generation, options.accountScope,
-        registration.activityId, registration.updateToken]);
+        registration.activityId, isAndroid ? `${normalizedFcmToken ?? ""}:${directStream}` : registration.updateToken]);
       if (recovery.identity !== identity) {
         watchExpiry(registration.activityId, false);
         recovery.identity = identity;
@@ -215,7 +279,7 @@ export function startActivityPushSync(options: {
       if (isStale === false && recovery.wasStale)
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
-      watchExpiry(registration.activityId, effectiveEnabled && isStale === true && !!registration.updateToken);
+      watchExpiry(registration.activityId, effectiveEnabled && isStale === true && hasLiveActivity);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -227,39 +291,55 @@ export function startActivityPushSync(options: {
       }
       const failure = recovery.failure;
       if (recovery.pendingRefreshActivity !== registration.activityId || isStale === false ||
-          registration.dismissed || !effectiveEnabled || !registration.updateToken) {
+          registration.dismissed || !effectiveEnabled || !hasLiveActivity) {
         recovery.pendingRefreshActivity = undefined;
       }
       const wantsRefresh = (refresh || becameStale || recovery.pendingRefreshActivity !== undefined) && isStale !== false &&
-        effectiveEnabled && !registration.dismissed && !!registration.updateToken &&
+        effectiveEnabled && !registration.dismissed && hasLiveActivity &&
         AppState.currentState === "active";
       const refreshAt = (recovery.lastRefreshAt ?? -Infinity) + 30_000;
       const shouldRefresh = wantsRefresh && Date.now() >= refreshAt;
       if (failure && wantsRefresh) recovery.pendingRefreshActivity = registration.activityId;
-      const body = {
-        accountScope: wireRegistration.accountScope,
-        enabled: effectiveEnabled,
-        startToken: wireRegistration.startToken,
-        updateToken: wireRegistration.updateToken,
-        activityId: wireRegistration.activityId,
-        dismissed: wireRegistration.dismissed,
-        supportsInputPushToken: wireRegistration.supportsInputPushToken,
-        schemaVersion: 1,
-        labels: options.labels,
-        urlScheme: options.urlScheme,
-        appVariant: resolvePushAppVariant(AUTH_REGION),
-        apnsEnv: environment === "development" ? "sandbox" : "prod",
-      };
-      const key = effectiveEnabled ? JSON.stringify(body) : "disabled";
-      if (
-        effectiveEnabled &&
-        !registration.startToken &&
-        !registration.updateToken
-      ) {
+      const body = isAndroid
+        ? {
+            platform: "android" as const,
+            accountScope: wireRegistration.accountScope,
+            enabled: effectiveEnabled,
+            fcmToken: normalizedFcmToken,
+            directStream,
+            active: registration.active === true,
+            dismissed: wireRegistration.dismissed,
+            schemaVersion: 1,
+            labels: options.labels,
+            urlScheme: options.urlScheme,
+            appVariant: resolvePushAppVariant(AUTH_REGION),
+          }
+        : {
+            accountScope: wireRegistration.accountScope,
+            enabled: effectiveEnabled,
+            startToken: wireRegistration.startToken,
+            updateToken: wireRegistration.updateToken,
+            activityId: wireRegistration.activityId,
+            dismissed: wireRegistration.dismissed,
+            supportsInputPushToken: wireRegistration.supportsInputPushToken,
+            schemaVersion: 1,
+            labels: options.labels,
+            urlScheme: options.urlScheme,
+            appVariant: resolvePushAppVariant(AUTH_REGION),
+            apnsEnv: environment === "development" ? "sandbox" : "prod",
+          };
+      const missingDeliveryChannel = isAndroid
+        ? !normalizedFcmToken && !directStream
+        : !registration.startToken && !registration.updateToken;
+      const shouldUnregisterMissingChannel = isAndroid && effectiveEnabled && missingDeliveryChannel &&
+        (accepted || (last !== undefined && last !== "disabled"));
+      if (effectiveEnabled && missingDeliveryChannel && !shouldUnregisterMissingChannel) {
         options.onRegistered(false);
         return;
       }
-      if (failure?.enabled === effectiveEnabled && Date.now() < failure.until && (key !== last || wantsRefresh)) {
+      const sendPut = effectiveEnabled && !shouldUnregisterMissingChannel;
+      const key = sendPut ? JSON.stringify(body) : "disabled";
+      if (failure?.enabled === sendPut && Date.now() < failure.until && (key !== last || wantsRefresh)) {
         deferredRegistration ||= key !== last;
         backgroundDemand ||= trigger !== "retry" && key !== last;
         retryAfter(failure.until - Date.now());
@@ -281,17 +361,17 @@ export function startActivityPushSync(options: {
         assertCurrent();
       }
       if (trigger === "retry" && AppState.currentState !== "active") return;
-      const refreshStale = shouldRefresh && AppState.currentState === "active";
+      const refreshStale = shouldRefresh && sendPut && AppState.currentState === "active";
       if (key === last && !refreshStale) return;
       const refreshedAt = Date.now();
       try {
         await sendRegistration(
           baseUrl,
           token,
-          effectiveEnabled ? "PUT" : "DELETE",
-          effectiveEnabled ? {
+          sendPut ? "PUT" : "DELETE",
+          sendPut ? {
             ...body,
-            ...(registration.updateToken && times.staleAt !== null ? { staleAt: times.staleAt } : {}),
+            ...(hasLiveActivity && times.staleAt !== null ? { staleAt: times.staleAt } : {}),
             ...(refreshStale ? { refreshStale: true } : {}),
           } : undefined,
         );
@@ -301,7 +381,7 @@ export function startActivityPushSync(options: {
         const retryAt = error && typeof error === "object" && "retryAt" in error && typeof error.retryAt === "number"
           ? error.retryAt : 0;
         const until = Math.max(Date.now() + delay, retryAt);
-        recovery.failure = { enabled: effectiveEnabled, until, delay };
+        recovery.failure = { enabled: sendPut, until, delay };
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
         if ((accepted || deferredRegistration || paused) && key !== last &&
@@ -324,13 +404,12 @@ export function startActivityPushSync(options: {
       retry = undefined;
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
-      accepted = !paused;
+      accepted = sendPut;
+      const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {
-        outcome: "accepted", refresh: refreshStale, hasActivity: effectiveEnabled && !!registration.updateToken,
+        outcome: "accepted", refresh: refreshStale, hasActivity: registeredWithBackground,
       });
-      options.onRegistered(
-        effectiveEnabled && !!registration.updateToken,
-      );
+      options.onRegistered(registeredWithBackground);
     } catch (error) {
       if (
         error &&
@@ -391,7 +470,11 @@ export async function unregisterActivityPush(
 ): Promise<void> {
   generation += 1;
   try {
-    await agentActivityNative?.configureAccount?.(null);
+    if (Platform.OS === "android") {
+      await agentActivityNative?.configureAccount?.(null, null, null);
+    } else {
+      await agentActivityNative?.configureAccount?.(null);
+    }
   } catch {
   }
   try {
@@ -399,7 +482,8 @@ export async function unregisterActivityPush(
   } catch {
   }
   await Promise.allSettled([...requests]);
-  if (!accessToken || Platform.OS !== "ios" || getActiveSelfHostedRelay())
+  const supportedPlatform = Platform.OS === "ios" || (Platform.OS === "android" && agentActivityNative !== null);
+  if (!accessToken || !supportedPlatform || getActiveSelfHostedRelay())
     return;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3_000);

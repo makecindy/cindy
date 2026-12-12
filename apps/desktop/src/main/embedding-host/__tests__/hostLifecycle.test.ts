@@ -410,59 +410,41 @@ describe('chat embedding availability wiring', () => {
     expect(bootstrapSource).toContain('await shutdownChatEmbeddingConsumer();');
   });
 
-  it('routes unavailable enable requests through the stable capability error', () => {
-    const start = bootstrapSource.indexOf('MAKER_IPC_INVOKE.CHAT_EMBEDDING_SET');
-    const end = bootstrapSource.indexOf('MAKER_IPC_INVOKE.CHAT_EMBEDDING_RESET', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const handler = bootstrapSource.slice(start, end);
-    expect(handler).toMatch(/throwIpcError\(\s*'UNSUPPORTED_CAPABILITY'/);
-    expect(handler).not.toContain("requireAppCapability('canUseCindyGateway'");
-  });
-
-  it('rejects stale renderer owner stamps before mutating an account setting', () => {
-    const setStart = bootstrapSource.indexOf('MAKER_IPC_INVOKE.CHAT_EMBEDDING_SET');
-    const resetStart = bootstrapSource.indexOf('MAKER_IPC_INVOKE.CHAT_EMBEDDING_RESET', setStart);
-    const resetEnd = bootstrapSource.indexOf('MAKER_IPC_INVOKE.GIT_SAFETY_GET', resetStart);
-    const setHandler = bootstrapSource.slice(setStart, resetStart);
-    const resetHandler = bootstrapSource.slice(resetStart, resetEnd);
-
-    const setGuard = setHandler.indexOf('assertChatEmbeddingMutationOwner(owner);');
-    const setWrite = setHandler.indexOf('await writeChatEmbeddingEnabled');
-    const resetGuard = resetHandler.indexOf('assertChatEmbeddingMutationOwner(owner);');
-    const resetWrite = resetHandler.indexOf('await resetChatEmbeddingSettings');
-    expect(setGuard).toBeGreaterThanOrEqual(0);
-    expect(setWrite).toBeGreaterThan(setGuard);
-    expect(resetGuard).toBeGreaterThanOrEqual(0);
-    expect(resetWrite).toBeGreaterThan(resetGuard);
-    expect(bootstrapSource).toMatch(/throwIpcError\(\s*'PRECONDITION_FAILED'/);
-  });
-
-  it('converts persist failures to a stable IPC error after runtime reconcile', () => {
+  it('routes all three settings handlers through the shared control wired to the local runtime', () => {
     expect(bootstrapSource).toContain(
-      "import { rethrowChatEmbeddingPersistError } from './maker-host/chat-embedding-persist-error.js';",
+      'ipcMain.handle(MAKER_IPC_INVOKE.CHAT_EMBEDDING_GET, async () => chatEmbeddingControl.get());',
     );
-
-    const setStart = bootstrapSource.indexOf('MAKER_IPC_INVOKE.CHAT_EMBEDDING_SET');
-    const resetStart = bootstrapSource.indexOf('MAKER_IPC_INVOKE.CHAT_EMBEDDING_RESET', setStart);
-    const resetEnd = bootstrapSource.indexOf('MAKER_IPC_INVOKE.GIT_SAFETY_GET', resetStart);
-    const setHandler = bootstrapSource.slice(setStart, resetStart);
-    const resetHandler = bootstrapSource.slice(resetStart, resetEnd);
-
-    const setReconcile = setHandler.indexOf('await scheduleChatEmbeddingRuntimeReconcile();');
-    const setRethrow = setHandler.indexOf(
-      "rethrowChatEmbeddingPersistError(error, 'Failed to save chat embedding settings')",
+    expect(bootstrapSource).toMatch(
+      /ipcMain\.handle\(MAKER_IPC_INVOKE\.CHAT_EMBEDDING_SET, async \(_e, enabled: unknown, owner: unknown\) =>\s*chatEmbeddingControl\.set\(enabled, owner\)\);/,
     );
-    expect(setReconcile).toBeGreaterThanOrEqual(0);
-    expect(setRethrow).toBeGreaterThan(setReconcile);
-    expect(setHandler).not.toMatch(/throw error;?/);
-
-    const resetReconcile = resetHandler.indexOf('await scheduleChatEmbeddingRuntimeReconcile();');
-    const resetRethrow = resetHandler.indexOf(
-      "rethrowChatEmbeddingPersistError(error, 'Failed to reset chat embedding settings')",
+    expect(bootstrapSource).toMatch(
+      /ipcMain\.handle\(MAKER_IPC_INVOKE\.CHAT_EMBEDDING_RESET, async \(_e, owner: unknown\) =>\s*chatEmbeddingControl\.reset\(owner\)\);/,
     );
-    expect(resetReconcile).toBeGreaterThanOrEqual(0);
-    expect(resetRethrow).toBeGreaterThan(resetReconcile);
-    expect(resetHandler).not.toMatch(/throw error;?/);
+    const start = bootstrapSource.indexOf('const chatEmbeddingControl = createChatEmbeddingControl({');
+    const wiring = bootstrapSource.slice(start, bootstrapSource.indexOf('\n});\n', start));
+    expect(start).toBeGreaterThanOrEqual(0);
+    for (const port of [
+      'store: chatEmbeddingSettingsStore,', 'available: isChatEmbeddingAvailable,', 'owner: getActiveDataOwnerPushStamp,',
+      'boundaryPending: isAppSessionBoundaryPending,', 'reconcile: scheduleChatEmbeddingRuntimeReconcile,',
+    ]) expect(wiring).toContain(port);
+  });
+
+  it('keeps client mode off the local profile file and forwards only current-owner Host pushes', () => {
+    expect(bootstrapSource).toMatch(
+      /function isLocalChatEmbeddingEnabled\(\): boolean \{\s*return !hostClientMode && isChatEmbeddingAvailable\(\)/,
+    );
+    expect(bootstrapSource).toMatch(
+      /configureAdditionalSettingsRuntime\(\{\s*chatEmbedding: \{\s*context: chatEmbeddingDefaultContext,\s*available: \(\) => !hostClientMode && isChatEmbeddingAvailable\(\)/,
+    );
+    expect(bootstrapSource.match(/readChatEmbeddingSettings\(/g)).toHaveLength(1);
+    expect(bootstrapSource).toMatch(
+      /function rebindChatEmbeddingSettingsWatcher\(\): void \{\s*if \(hostClientMode\) return;/,
+    );
+    const start = bootstrapSource.indexOf('if (channel === MAKER_PUSH.CHAT_EMBEDDING_CHANGED) {');
+    const forward = bootstrapSource.slice(start, bootstrapSource.indexOf('return;\n      }', start));
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(forward).toContain('!matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;');
+    expect(forward).toContain('isAppSessionBoundaryPending()');
+    expect(forward).toContain('if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, ownerStamp);');
   });
 });

@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import fsSync from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+} from '../../../shared/desktopRemoteOutboxContract.js';
 import {
   DESKTOP_REMOTE_OUTBOX_TTL_MS,
   createDesktopRemoteOutboxStore,
@@ -124,6 +129,36 @@ describe('remoteOutboxStoreCore', () => {
     expect(await restarted.list()).toEqual([]);
   });
 
+  it('keeps committed records and sequences on read or rename failure, including TTL normalization', async () => {
+    const store = makeStore();
+    const file = path.join(tmpDir, owner, 'desktop-remote-outbox.json');
+    const message = (id: string, url: string) => ({
+      kind: 'message', sessionId: 's', deviceId: 'd', clientId: id, createdAt: clock,
+      queued: { clientId: id, content: '', createdAt: 'now', attachments: [{ id: 'a', name: 'a', category: 'image', url }] },
+    });
+    await store.upsert(message('expired', BLOB_B));
+    clock += DESKTOP_REMOTE_OUTBOX_TTL_MS;
+    await store.upsert(message('current', BLOB_A));
+    clock++;
+    const bytes = await fs.readFile(file);
+    for (const operation of [
+      () => store.removeSession('s'), () => store.remove({ sessionId: 's', clientId: 'current' }),
+      () => store.upsert(message('current', BLOB_B)), () => store.upsert(message('new', BLOB_B)),
+      () => store.list(),
+    ]) {
+      const rename = vi.spyOn(fsSync, 'renameSync').mockImplementation(() => { throw new Error('rename failed'); });
+      try { await expect(operation()).rejects.toThrow('rename failed'); }
+      finally { rename.mockRestore(); }
+      expect(await fs.readFile(file)).toEqual(bytes);
+      for (const reader of [store, makeStore()]) expect(reader.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B]);
+    }
+    const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    try { await expect(store.upsert(message('new', BLOB_A))).rejects.toThrow('denied'); }
+    finally { read.mockRestore(); }
+    expect(await fs.readFile(file)).toEqual(bytes);
+    expect((await store.list()).map(row => row.clientId)).toEqual(['current']);
+  });
+
   it('isolates records per owner and expires records past TTL', async () => {
     const store = makeStore();
     await store.upsert({
@@ -195,5 +230,24 @@ describe('remoteOutboxStoreCore', () => {
     expect(list[0]?.kind).toBe('creation');
     expect(list[0]?.clientId).toBe('c0');
     expect(list[205]?.clientId).toBe('c205');
+  });
+
+  it('rejects empty and over-limit sessionId/clientId in remove and removeSession using shared bounds', async () => {
+    const store = makeStore();
+    const maxClientId = 'c'.repeat(DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
+    const maxSessionId = 's'.repeat(DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH);
+
+    expect(await store.remove({ sessionId: maxSessionId, clientId: maxClientId })).toBe(false);
+    expect(await store.removeSession(maxSessionId)).toBe(0);
+
+    await expect(store.remove({ sessionId: 's1', clientId: '' })).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(
+      store.remove({ sessionId: 's1', clientId: `${maxClientId}x` }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(
+      store.remove({ sessionId: `${maxSessionId}x`, clientId: 'c1' }),
+    ).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(store.removeSession('')).rejects.toThrow('[INVALID_PARAMS]');
+    await expect(store.removeSession(`${maxSessionId}x`)).rejects.toThrow('[INVALID_PARAMS]');
   });
 });

@@ -51,6 +51,19 @@ describe('live group tool authority', () => {
     await expect(old.refresh()).rejects.toThrow();
     await expect(authorizeGroupTool('lane', 'bot', 'owner-action')).resolves.toBeDefined();
   });
+  it('refreshes the selected execution when another client starts in the same lane', async () => {
+    const grant = { botId: 'bot', mode: 'owner' as const, isCurrent: () => true };
+    const validateFirst = vi.fn(async () => {});
+    const validateSecond = vi.fn(async () => {});
+    releases.push(registerGroupToolAuthority('lane', { ...grant, validate: validateFirst }, 'first'));
+    const first = await authorizeGroupTool('lane', 'bot', 'owner-action');
+    releases.push(registerGroupToolAuthority('lane', { ...grant, validate: validateSecond }, 'second'));
+    validateFirst.mockRejectedValueOnce(new GroupToolAuthorizationError());
+    await expect(first.refresh()).rejects.toMatchObject({ code: 'GROUP_AUTHORIZATION_REQUIRED' });
+    expect(validateFirst).toHaveBeenCalledTimes(2);
+    expect(validateSecond).not.toHaveBeenCalled();
+    await expect(authorizeGroupTool('lane', 'bot', 'owner-action', 'second')).resolves.toBeDefined();
+  });
   it('denies transient failures but retries validation on the same live execution', async () => {
     const validate = vi.fn().mockRejectedValueOnce(new Error('network timeout')).mockResolvedValue(undefined);
     releases.push(registerGroupToolAuthority('lane', { botId: 'bot', mode: 'owner', isCurrent: () => true, validate }));

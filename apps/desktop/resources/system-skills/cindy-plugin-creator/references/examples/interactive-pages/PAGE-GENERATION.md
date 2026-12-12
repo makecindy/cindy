@@ -1,12 +1,12 @@
-# Cindy MCP Apps 页面生成手册
+# Cindy 交互视图生成手册
 
-给生成页面的模型（对话 AI 或业务后端的模型）和开发者。页面在 Cindy 里叫「交互页面」，即 Cindy 作宿主的标准 MCP Apps 页面。需要 Cindy **0.1.122-beta** 及以上（执行端和查看端）。
+给生成页面的模型（对话 AI 或业务后端的模型）和开发者。Cindy 承载的这类页面叫「交互视图」，页面协议兼容 MCP Apps 标准。需要 Cindy **0.1.122-beta** 及以上（执行端和查看端）。
 
 ## 1. 你要输出什么
 
 - 一个**完整 HTML 文档**（`<!doctype html>` 开头），显示在对话卡片里。
 - 用官方 SDK：`import { App } from '@modelcontextprotocol/ext-apps'`。Cindy 为所有页面提供 SDK。**不写 importmap，不从 CDN 或其他地址加载 SDK。**（加载器换出的页面再写映射会被浏览器忽略。）
-- 每个页面只建一个 `App`，先 `connect()` 再调其他方法。
+- 页面同一时间只保留一个 `App`。连接和工具调用都设置超时，连接或读取失败时提供可点击的重试。
 - **首屏数据直接写进 HTML**，不要等 `ontoolresult`。
 - 动态值一律转义；接口数据用 `textContent` / `value` / 创建元素显示，不拼进 `innerHTML`、`<script>` 或 `onclick`。
 - 页面只调用所属插件提供的工具。工具背后是插件自己的存储还是业务后端由插件决定，**后端可选**；不要在页面里写后端地址。
@@ -23,14 +23,16 @@
 </head>
 <body>
   <main id="content"><!-- 首屏数据直接写在这里 --></main>
-  <form id="form"><input name="title" required><button>保存</button></form>
+  <form id="form"><input name="title" required><button id="save" disabled>保存</button></form>
   <p id="status" role="status">正在连接…</p>
+  <button id="retry" type="button" hidden>重试连接</button>
   <script type="module">
     import { App } from '@modelcontextprotocol/ext-apps';
-    const app = new App({ name: '页面', version: '1.0.0' }, {}, { autoResize: true });
+    let app;
     const lifetime = new AbortController();
     const LONG = { timeout: 30 * 60 * 1000, maxTotalTimeout: 30 * 60 * 1000, signal: lifetime.signal };
     const status = document.querySelector('#status'), form = document.querySelector('#form');
+    const save = document.querySelector('#save'), retry = document.querySelector('#retry');
     async function call(name, args) {
       const result = await app.callServerTool({ name, arguments: args }, LONG);
       if (result.isError) throw new Error(result.content?.find(x => x.type === 'text')?.text || '操作未完成');
@@ -39,24 +41,40 @@
     let request;
     form.onsubmit = async event => {
       event.preventDefault();
-      const button = form.querySelector('button');
-      if (button.disabled || !form.reportValidity()) return;
+      if (save.disabled || !form.reportValidity()) return;
       const body = Object.fromEntries(new FormData(form));
       const fingerprint = JSON.stringify(body);
       if (!request || request.fingerprint !== fingerprint) request = { fingerprint, idempotencyKey: crypto.randomUUID() };
-      button.disabled = true; status.textContent = '正在保存…';
+      save.disabled = true; status.textContent = '正在保存…';
       try {
         const result = await call('api_write', { path: '/api/records', body, idempotencyKey: request.idempotencyKey });
         status.textContent = '已保存 ' + result.structuredContent.id;
         request = undefined;
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { save.disabled = false; }
     };
     const theme = c => { if (c.theme) document.documentElement.style.colorScheme = c.theme; };
-    app.onhostcontextchanged = () => theme(app.getHostContext() ?? {});
-    app.onteardown = async () => { lifetime.abort(); return {}; };
-    try { await app.connect(); theme(app.getHostContext() ?? {}); status.textContent = ''; }
-    catch { status.textContent = '无法连接，请确认 Cindy 版本后重新打开。'; }
+    async function connect() {
+      retry.hidden = true;
+      status.textContent = '正在连接…';
+      const next = new App({ name: '页面', version: '1.0.0' }, {}, { autoResize: true });
+      next.onhostcontextchanged = () => theme(next.getHostContext() ?? {});
+      next.onteardown = async () => { lifetime.abort(); return {}; };
+      try {
+        await next.connect(undefined, { timeout: 10_000, maxTotalTimeout: 10_000, signal: lifetime.signal });
+        app = next;
+        theme(app.getHostContext() ?? {});
+        status.textContent = '';
+        save.disabled = false;
+      } catch {
+        await next.close().catch(() => {});
+        if (lifetime.signal.aborted) return;
+        status.textContent = '连接失败，请重试。';
+        retry.hidden = false;
+      }
+    }
+    retry.onclick = connect;
+    void connect();
   </script>
 </body>
 </html>
@@ -66,7 +84,7 @@
 
 | 方法 | 说明 |
 | --- | --- |
-| `callServerTool({name, arguments}, {timeout, maxTotalTimeout, signal})` | 调插件工具。两个超时都设 `30 * 60 * 1000`（默认只等 60 秒，审批可能更久）。`isError` 为业务失败；拒绝、超时、取消会抛异常，两种都要处理 |
+| `callServerTool({name, arguments}, {timeout, maxTotalTimeout, signal})` | 按用途显式设置两个超时。普通首屏读取用短预算，可能等待审批的调用均可设 `30 * 60 * 1000`。处理 `isError` 和 Promise 拒绝 |
 | `sendMessage({role:'user', content})` | 以用户身份发消息回对话，AI 接着处理。只在用户明确点击时调用；可带本卡已有图片的 `resource_link` |
 | `updateModelContext({content} 或 {structuredContent})` | 更新给 AI 的上下文，只放精简信息 |
 | `openLink({url})` | 用浏览器打开链接。只在响应用户点击时调用；是否另外提示由宿主决定 |
@@ -81,7 +99,7 @@
 
 ### 主题首帧和系统外观
 
-页面声明 `color-scheme: light dark`（例如在 `:root` 上）时，Cindy 会在页面首帧预置当前 Cindy 主题和页面未定义的颜色变量（`--color-*`），并在主题切换时更新这些由宿主预置的变量。页面自己定义的颜色变量保持作者值。只声明 `light` 或只声明 `dark` 的页面保持作者自己的外观。页面里的 `@media (prefers-color-scheme: ...)` 仍按浏览器系统外观匹配；这一点目前只依据浏览器规则推断，尚未在所有平台实测，页面若要完全跟随 Cindy 主题应优先使用宿主变量。
+页面声明 `color-scheme: light dark`（例如在 `:root` 上）时，Cindy 会在页面首帧预置当前 Cindy 主题和页面未定义的颜色变量（`--color-*`），并在主题切换时更新这些由宿主预置的变量。页面自己定义的颜色变量保持作者值。只声明 `light` 或只声明 `dark` 的页面保持作者自己的外观。页面里的 `@media (prefers-color-scheme: ...)` 仍按浏览器系统外观匹配；这一点目前只依据浏览器规则推断，尚未在所有平台实测，页面若要完全跟随 Cindy 主题应优先使用宿主变量。两种主题下都要看得清骨架。`onhostcontextchanged` 应用主题或尺寸变化时保留尚未完成的首次加载。
 
 ## 4. 标准工具
 
@@ -130,6 +148,6 @@
 | 现象 | 怎么改 |
 | --- | --- |
 | `import` SDK 失败 | 确认执行端和查看端 ≥ 0.1.122-beta；远程打开时缩小页面。不要改用 CDN |
-| 页面一直显示加载中 | 别等 `ontoolresult`，首屏数据写进 HTML |
+| 页面一直显示加载中 | 首屏数据写进 HTML。连接或首屏读取超时时退出加载，显示可点击的重试 |
 | 直接请求返回 401、被拦截或跨域报错 | 见「凭证」：需要身份走 `api_read` / `api_write`，否则声明域名、对方开 CORS |
 | 换内容后页面空白、按钮失灵 | 把片段 `document.write` 进了整个文档；改用 `innerHTML` 替换容器 |

@@ -12,7 +12,8 @@ import {
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
-import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute } from '@cindy/model-providers';
+import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
+import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
 import {
   chatEligibleSourcesForModel,
   effectiveSourceIdForModel,

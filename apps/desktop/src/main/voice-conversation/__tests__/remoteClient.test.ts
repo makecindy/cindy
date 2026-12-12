@@ -214,15 +214,29 @@ describe('DesktopRemoteVoiceClient', () => {
   it.each([
     [{ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'not allowed' } }, true, 'remote_unsupported_host'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_UNAVAILABLE' } }, false, 'remote_unsupported_host'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_UNAVAILABLE: Voice call service is not ready' } }, false, 'remote_unsupported_host'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'invalid_request' } }, true, 'remote_unsupported_host'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'INVALID_PARAMS: invalid_request' } }, true, 'remote_unsupported_host'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_MODEL_UNAVAILABLE' } }, false, 'remote_model_unavailable'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_MODEL_UNAVAILABLE: model_unavailable' } }, false, 'remote_model_unavailable'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'speech_format_unsupported' } }, false, 'remote_model_unavailable'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: speech_format_unsupported' } }, false, 'remote_model_unavailable'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CONVERSATION_BUSY' } }, false, 'busy'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CONVERSATION_BUSY: busy' } }, false, 'busy'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_QUOTA_EXCEEDED' } }, false, 'quota_exceeded'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_QUOTA_EXCEEDED: quota_exceeded' } }, false, 'quota_exceeded'],
     [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_REALTIME_GUIDE_OUTDATED' } }, false, 'realtime_guide_outdated'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: realtime_guide_outdated' } }, false, 'realtime_guide_outdated'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: invalid_companion' } }, false, 'invalid_companion'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: invalid_session' } }, false, 'invalid_session'],
     [{ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } }, false, 'remote_host_offline'],
     [{ ok: false, error: { code: 'REMOTE_DISABLED', message: 'disabled' } }, false, 'remote_host_offline'],
     [{ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } }, false, 'remote_host_offline'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: '[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized' } }, false, 'remote_host_offline'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: upstream server is busy, please retry' } }, false, 'connection'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: SQLITE_BUSY: database is locked' } }, false, 'connection'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: upstream invalid_request_error' } }, true, 'connection'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: 'VOICE_CALL_FAILED: upstream call ended unexpectedly' } }, false, 'connection'],
   ] as const)('classifies remote start error %j as %s', async (response, ordinary, expected) => {
     const fake = createFakeTransport();
     fake.invoke.mockResolvedValueOnce(response as InvokeResultPayload);
@@ -430,6 +444,132 @@ describe('DesktopRemoteVoiceClient', () => {
     expect(sent.length).toBe(chunkBytes * chunkCount);
     expect(sent[0]).toBe(1);
     expect(sent.at(-1)).toBe(chunkCount);
+  });
+
+  it('waits on the uplink promise gate under fake timers and unblocks if the call ends mid-flight', async () => {
+    vi.useFakeTimers();
+    const fake = createFakeTransport();
+    const client = new DesktopRemoteVoiceClient({
+      getTransport: () => fake.transport,
+      hasDictation: () => false,
+      isBusy: () => false,
+      isAccountChanging: () => false,
+      owner: () => 'owner-1',
+      emit: () => {},
+      uplinkFlushDelayMs: 60_000,
+      pingIntervalMs: 60_000,
+    });
+    clients.push(client);
+    await client.start(1, { remote: true, deviceId: 'mac-studio', callId: 'call-1', sessionId: 'sess-1' });
+    fake.invoke.mockClear();
+
+    let releaseFirst!: () => void;
+    fake.invoke.mockImplementationOnce(
+      () => new Promise<InvokeResultPayload>((resolve) => {
+        releaseFirst = () => resolve({ ok: true, result: { ok: true } });
+      }),
+    );
+    fake.invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+
+    client.audio(1, 'call-1', makePcm(2_560, 0x01), 1);
+    client.audio(1, 'call-1', makePcm(640, 0x02), 1);
+
+    let finishDone = false;
+    const finishPromise = client.finishUtterance(1, 'call-1').then(() => {
+      finishDone = true;
+    });
+    await Promise.resolve();
+    expect(finishDone).toBe(false);
+
+    releaseFirst();
+    await finishPromise;
+    expect(finishDone).toBe(true);
+    expect(fake.invoke.mock.calls.map((c) => (c[2][0] as { op: string }).op)).toEqual([
+      'audio',
+      'audio',
+      'finish-utterance',
+    ]);
+
+    fake.invoke.mockClear();
+    let releaseHung!: () => void;
+    fake.invoke.mockImplementationOnce(
+      () => new Promise<InvokeResultPayload>((resolve) => {
+        releaseHung = () => resolve({ ok: true, result: { ok: true } });
+      }),
+    );
+    fake.invoke.mockResolvedValue({ ok: true, result: { ok: true } });
+
+    client.audio(1, 'call-1', makePcm(2_560, 0x03), 1);
+    const waitingFinish = client.finishUtterance(1, 'call-1');
+    await Promise.resolve();
+    await client.end(1, 'call-1');
+    await waitingFinish;
+    expect(fake.invoke.mock.calls.map((c) => (c[2][0] as { op: string }).op)).toEqual([
+      'audio',
+      'end',
+    ]);
+    releaseHung();
+    await Promise.resolve();
+  });
+
+  it.each([
+    {
+      label: 'non-offline timeout sends best-effort end once',
+      error: { code: 'INVOKE_TIMEOUT', message: 'timed out' },
+      expectedText: 'connection',
+      expectEnd: true,
+    },
+    {
+      label: 'offline error skips end',
+      error: { code: 'DEVICE_OFFLINE', message: 'offline' },
+      expectedText: 'host_offline',
+      expectEnd: false,
+    },
+    {
+      label: 'already-ended host skips end',
+      error: { code: 'IPC_ERROR', message: 'VOICE_CALL_ENDED: call_ended' },
+      expectedText: 'connection',
+      expectEnd: false,
+    },
+  ] as const)('handles resumeFromDictation set-muted failure: $label', async ({ error, expectedText, expectEnd }) => {
+    const fake = createFakeTransport();
+    const emit = vi.fn();
+    const client = new DesktopRemoteVoiceClient({
+      getTransport: () => fake.transport,
+      hasDictation: () => false,
+      isBusy: () => false,
+      isAccountChanging: () => false,
+      owner: () => 'owner-1',
+      emit,
+      pingIntervalMs: 60_000,
+    });
+    clients.push(client);
+    await client.start(1, { remote: true, deviceId: 'mac-studio', callId: 'call-1', sessionId: 'sess-1' });
+    fake.invoke.mockResolvedValueOnce({ ok: true, result: { inputGeneration: 2 } });
+    await client.suspendForDictation();
+    fake.invoke.mockClear();
+    emit.mockClear();
+
+    fake.invoke
+      .mockResolvedValueOnce({ ok: false, error })
+      .mockResolvedValue({ ok: true, result: { ok: true } });
+
+    await client.resumeFromDictation();
+    await client.end(1, 'call-1');
+
+    expect(emit).toHaveBeenCalledExactlyOnceWith(1, {
+      callId: 'call-1',
+      inputGeneration: 2,
+      event: { type: 'error', text: expectedText },
+    });
+    expect(client.isBusy()).toBe(false);
+    expect(hasVoiceConversationLease()).toBe(false);
+    const endCalls = fake.invoke.mock.calls.filter(
+      ([, , args]) => (args[0] as RemoteVoiceCallRequest).op === 'end',
+    );
+    expect(endCalls).toEqual(
+      expectEnd ? [['mac-studio', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'call-1' }]]] : [],
+    );
   });
 
   it('demuxes realtime-audio-chunk pushes with exact sampleRate and unblocks readSpeech on interrupt', async () => {

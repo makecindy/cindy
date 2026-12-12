@@ -1828,5 +1828,22 @@ describe('chat interaction controls', () => {
       expect(within(menu).queryByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeNull();
       expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
     });
+
+    it('hides alsoSend and shareToMain in topic mode and renders a read-only banner when the topic root is deleted', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Inside topic' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: 'Topic Title' }, replies: [replyMsg], hasMore: false });
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true };
+      const { unmount } = render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Inside topic');
+      expect(screen.queryByRole('checkbox', { name: k('alsoSend') })).toBeNull();
+      expect(screen.queryByRole('button', { name: k('shareToGroup') })).toBeNull();
+      unmount();
+
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, deleted: true }, replies: [replyMsg], hasMore: false });
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Inside topic');
+      expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
+      expect(screen.getByText('bots.groupChat.errors.topicRootDeleted')).toBeTruthy();
+    });
   });
 });

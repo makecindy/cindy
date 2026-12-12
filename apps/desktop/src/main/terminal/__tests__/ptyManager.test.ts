@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -822,6 +824,39 @@ describe('PtyManager.spawn env scrubbing', () => {
       }
     }
   });
+});
+
+describe('terminal resources after shell exit', () => {
+  it.each(['win32', 'darwin', 'linux'] as const)('retains output and never kills the exited PID on %s', platform => {
+    const dispose = vi.fn();
+    const destroy = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _agent: { _useConpty: true, _useConptyDll: false, inSocket: { destroy }, _conoutSocketWorker: { dispose } },
+    });
+    const manager = new PtyManager({ platform, spawn: () => pty, sink: { emitData: vi.fn(), emitExit: vi.fn() } });
+    const owner = makeFakeWebContents();
+    manager.create({ id: 'term', owner, cwd: tmpdir(), retainOutput: true });
+    pty.__triggerData('final output');
+    pty.__triggerExit({ exitCode: 0 });
+    expect(manager.read('term').chunks[0]?.data).toBe('final output');
+    expect(dispose).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0);
+    pty.__triggerExit({ exitCode: 0 });
+    manager.dispose('term');
+    expect(dispose).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0);
+    expect(destroy).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0);
+    expect(pty.kill).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, with or without disposal', () => {
+    const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
+    for (const args of [[], ['--dispose']]) {
+      const result = spawnSync(process.execPath, ['--import', 'tsx', fixture, ...args], {
+        encoding: 'utf8', timeout: 10_000, windowsHide: true,
+      });
+      expect(result.error, result.stderr).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+    }
+  }, 25_000);
 });
 
 describe('PtyManager.disposeOwner (webContents destroyed)', () => {

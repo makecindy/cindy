@@ -1,9 +1,10 @@
 import { createOrcaTeamEnd } from '../orcaTeamEnd.js';
+import { rememberOrcaSessionRole } from '../orcaMcpHydrationCache.js';
 import { admitTaskAction, captureTaskActionGuard } from '../taskActionAuthorization.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -131,7 +132,9 @@ describe('model Orca cleanup authority', () => {
   const callbacks = source.slice(source.indexOf('    switchFocus: async ('), source.indexOf('    listAvailableModels: async ('));
   const disable = source.slice(source.indexOf('  async function clearLeadOrcaRoleState('), source.indexOf('  setSideChatArchiveCleanup('));
   function compile(bindings: Record<string, unknown>, text = `return ({${callbacks}});`) {
-    return new Function('createOrcaTeamEnd', ...Object.keys(bindings), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(createOrcaTeamEnd, ...Object.values(bindings));
+    const transpiled = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', ...Object.keys(bindings), transpiled);
+    return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, ...Object.values(bindings));
   }
 
   it('leaves the team retryable when strict close fails after draining a Worker delivery', async () => {
@@ -354,12 +357,13 @@ describe('OrcaTeamService updateWorker', () => {
     });
     expect(result).toEqual({ ok: true, workerId: 'worker-1', role: 'Reviewer', label: 'backend-2' });
     expect(deps.updateWorkerIdentity).toHaveBeenCalledWith({
+      leadSessionId: 'lead-1',
       workerId: 'worker-1',
       role: 'Reviewer',
       label: 'backend-2',
       previousRole: 'Researcher',
       previousLabel: 'research',
-    });
+    }, undefined);
     expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
     expect(getWorker()).toMatchObject({ role: 'Reviewer', label: 'backend-2' });
   });
@@ -808,6 +812,7 @@ describe('OrcaTeamService', () => {
     const directSend = vi.fn();
     const normalEnqueue = vi.fn();
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       createId: () => 'startup-continue',
       getSessionMeta: async () => ({}),
       getSessionRowSnapshot: async () => ({ title: 'Worker', status: 'active', userSendAt: null }),
@@ -878,7 +883,7 @@ describe('OrcaTeamService', () => {
     if (state === 'available') {
       expect(result).toMatchObject({ queued: true });
       await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ content: CONTINUE_AFTER_APP_EXIT_PROMPT }),
+        expect.objectContaining({ content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}` }),
         expect.objectContaining({ planMode: true, orcaRole: 'worker' }),
       ));
       expect(getWorker().status).toBe('running');
@@ -3893,6 +3898,24 @@ describe('OrcaTeamService superseded worker failure notices', () => {
       service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1' }),
     ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
     expect(getWorker().status).toBe('done');
+  });
+
+  it('preserves error status during archiveWorker only when preserveErrorStatus is set', async () => {
+    const { deps, service, setWorker, getWorker } = createDeps();
+    setWorker(createWorker({ status: 'error' }));
+
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('error');
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
+
+    setWorker(createWorker({ status: 'idle' }));
+    await expect(
+      service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'worker-1', preserveErrorStatus: true }),
+    ).resolves.toEqual({ ok: true, workerId: 'worker-1' });
+    expect(getWorker().status).toBe('done');
+    expect(deps.updateWorkerStatus).toHaveBeenCalledWith('worker-1', 'done');
   });
 
   it('hands the stale failure notice back in the receipt when the lead re-dispatches an errored worker', async () => {

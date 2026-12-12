@@ -35,6 +35,7 @@ interface SessionRenameInputProps {
   inputClassName?: string;
   containerClassName?: string;
   activeForeground?: boolean;
+  commitOnOutsideInteraction?: boolean;
 }
 
 export function SessionRenameInput({
@@ -46,6 +47,7 @@ export function SessionRenameInput({
   inputClassName,
   containerClassName,
   activeForeground = false,
+  commitOnOutsideInteraction = true,
 }: SessionRenameInputProps) {
   const { t } = useTranslation(['common', 'aiRename']);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -70,6 +72,7 @@ export function SessionRenameInput({
   const latestRef = useRef({ value, onCommit });
   latestRef.current = { value, onCommit };
   useEffect(() => {
+    if (!commitOnOutsideInteraction) return;
     const onPointerDownOutside = (e: PointerEvent) => {
       const el = containerRef.current;
       if (!el || el.contains(e.target as Node)) return;
@@ -77,7 +80,7 @@ export function SessionRenameInput({
     };
     document.addEventListener('pointerdown', onPointerDownOutside, true);
     return () => document.removeEventListener('pointerdown', onPointerDownOutside, true);
-  }, []);
+  }, [commitOnOutsideInteraction]);
 
   const handleAiRename = async () => {
     if (generating) return;
@@ -109,7 +112,7 @@ export function SessionRenameInput({
       ref={containerRef}
       className={cn('relative flex items-center', containerClassName)}
       onBlur={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        if (!commitOnOutsideInteraction || e.currentTarget.contains(e.relatedTarget as Node | null)) return;
         onCommit(value);
       }}
       onKeyDown={(e) => {

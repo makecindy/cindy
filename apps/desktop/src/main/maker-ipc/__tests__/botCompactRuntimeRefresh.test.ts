@@ -330,6 +330,26 @@ describe('capability refresh input admission', () => {
     expect(preflight).toHaveBeenCalledOnce();
   });
 
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('reports %s only to sends waiting on that refresh', async limit => {
+    const h = createSession();
+    let rejectRefresh!: (error: Error) => void;
+    const refresh = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRefresh = reject; }))
+      .mockResolvedValue('refreshed');
+    const coordinator = createBotCompactRuntimeRefreshCoordinator({ hasPendingInteraction: () => false, refresh });
+    coordinator.noteBoundary(h.session);
+    const background = coordinator.attempt(h.session);
+    const admit = () => prepareBotCapabilityEpochBeforeSend(h.session, {
+      readSession: async () => botChat, preflight: async () => true, coordinator,
+    });
+    const signal = '[REMOTE_AGENT_BUSY] [' + limit + ']';
+    const send = expect(admit()).rejects.toMatchObject({ message: signal });
+    rejectRefresh(new Error(signal + ' private provider details'));
+    await send;
+    await expect(background).resolves.toBe('deferred');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await expect(admit()).resolves.toBe('refreshed');
+  });
+
   it('keeps failed refresh retryable without treating failure as permission to send', async () => {
     const h = createSession();
     const refresh = vi.fn().mockRejectedValueOnce(new Error('preflight unavailable')).mockResolvedValue('refreshed');

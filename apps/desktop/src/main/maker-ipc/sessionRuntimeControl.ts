@@ -229,11 +229,15 @@ export function recordSessionRuntimeRouteChange(
   return recorded;
 }
 
+export function getSessionRuntimeGeneration(sessionId: string): number {
+  return states.get(sessionId)?.generation ?? 0;
+}
+
 export function sessionRuntimeGenerationMatches(
   sessionId: string,
   expectedGeneration: number | undefined,
 ): boolean {
-  return expectedGeneration === undefined || (states.get(sessionId)?.generation ?? 0) === expectedGeneration;
+  return expectedGeneration === undefined || getSessionRuntimeGeneration(sessionId) === expectedGeneration;
 }
 
 export function recordUserSessionRuntimeMutation(

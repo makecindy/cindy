@@ -107,7 +107,7 @@ export interface FinishSessionTerminalEventDeps {
     ProductTurnUsageTargetTracker,
     'remember' | 'finish'
   >;
-  readonly agentInputCoordinatorHolder: Pick<
+  readonly agentInputCoordinatorHolder: (Pick<
     AgentInputCoordinator,
     | 'getQueueControlSnapshot'
     | 'getAutoResumeAttemptToken'
@@ -116,7 +116,7 @@ export interface FinishSessionTerminalEventDeps {
     | 'isAutoResumeDeferred'
     | 'getActiveInputClientId'
     | 'getProviderGroupSwitchHoldId'
-  > | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isExecutionPaused'>>) | null;
   readonly contextOverflowRolloverHolder: Pick<
     ReturnType<typeof createContextOverflowRollover>,
     'claim' | 'tryRecover'
@@ -138,6 +138,9 @@ export interface FinishSessionTerminalEventDeps {
   ) => void;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly workerTurnStartSequencer: Pick<
     ReturnType<typeof createWorkerTurnStartSequencer>,
@@ -148,6 +151,7 @@ export interface FinishSessionTerminalEventDeps {
     sessionId: string,
     policy: QuietTurnArchivePolicy,
     turnToken: string,
+    excludeRunId?: string,
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
@@ -416,7 +420,20 @@ export function finishSessionTerminalEvent(
       );
     }
     if (!isContinuationBoundary) {
-      deps.markTurnEndedAfterPersistDrain(session.id, event);
+      const holdTurnEndForAutoResume =
+        event.turnScope !== 'background' &&
+        (deps.hasPendingInMemoryAutoResumeRecovery
+          ? deps.hasPendingInMemoryAutoResumeRecovery(session.id)
+          : deps.agentInputCoordinatorHolder?.isExecutionPaused?.(session.id) !== true &&
+            (autoResumeSuppressesPersist ||
+              deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
+              deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
+      if (holdTurnEndForAutoResume) {
+        deps.noteTurnEndHeldForAutoResume?.(session.id, event);
+      } else {
+        deps.clearHeldTurnEndForAutoResume?.(session.id);
+        deps.markTurnEndedAfterPersistDrain(session.id, event);
+      }
       if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
         deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
       }
@@ -457,7 +474,8 @@ export function finishSessionTerminalEvent(
             event.sessionTurnGeneration,
           );
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken);
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
+            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken, excludeRunId);
           } else {
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(session.id);

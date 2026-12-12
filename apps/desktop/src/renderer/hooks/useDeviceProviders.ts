@@ -49,6 +49,7 @@ export type DeviceProvidersEvent =
   | ({ status: 'ready' } & DeviceProvidersPayload)
   | { status: 'error'; error: string; unsupported: boolean };
 const listeners = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
+const observers = new Map<string, Set<(event: DeviceProvidersEvent) => void>>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -176,18 +177,21 @@ export function isDeviceProvidersUnsupportedError(error: unknown): boolean {
 
 function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): void {
   for (const listener of listeners.get(deviceId) ?? []) listener(event);
+  for (const observer of observers.get(deviceId) ?? []) observer(event);
 }
 
 export function subscribeDeviceProviders(
   deviceId: string,
   listener: (event: DeviceProvidersEvent) => void,
+  options?: { observeOnly?: boolean },
 ): () => void {
-  const bucket = listeners.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
+  const subscriptions = options?.observeOnly ? observers : listeners;
+  const bucket = subscriptions.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
   bucket.add(listener);
-  listeners.set(deviceId, bucket);
+  subscriptions.set(deviceId, bucket);
   return () => {
     bucket.delete(listener);
-    if (bucket.size === 0) listeners.delete(deviceId);
+    if (bucket.size === 0) subscriptions.delete(deviceId);
   };
 }
 

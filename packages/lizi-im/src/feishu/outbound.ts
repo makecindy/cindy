@@ -5,7 +5,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { open as openFile, type FileHandle } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
@@ -357,7 +359,10 @@ export function bindClient(c: BotCredentials): void {
   S().lastBoundCreds = c;
   S().creds = c;
   const redact = getScope().redactRestErrors;
-  const createHttp = () => redact ? createRedactedFeishuRestHttp(Lark.defaultHttpInstance) : Lark.defaultHttpInstance;
+  const createHttp = () => {
+    const http = Lark.defaultHttpInstance as unknown as Lark.HttpInstance;
+    return redact ? createRedactedFeishuRestHttp(http) : http;
+  };
   const rest = createFeishuTenantRest(createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
@@ -608,17 +613,29 @@ async function createMessage(
   msgType: string,
   content: string,
   uuid?: string,
+  assertCurrent?: () => void | Promise<void>,
 ): Promise<{ messageId: string; chatId?: string }> {
-  const c = ensureClient();
+  const post = async <T>(request: (client: Lark.Client) => Promise<T>): Promise<T> => {
+    try {
+      const validation = assertCurrent?.();
+      if (validation) await validation;
+    } catch {
+      throw new UnsentMessageReceipt();
+    }
+    return request(ensureClient());
+  };
   if (target.kind === 'reply') {
-    const sendReply = (inThread: boolean) => ensureClient().im.v1.message.reply({
-      path: { message_id: target.messageId },
-      data: {
-        content,
-        msg_type: msgType,
-        ...(inThread ? { reply_in_thread: true } : {}),
-      },
-    });
+    ensureClient();
+    const sendReply = (inThread: boolean) => post((client) =>
+      client.im.v1.message.reply({
+        path: { message_id: target.messageId },
+        data: {
+          content,
+          msg_type: msgType,
+          ...(inThread ? { reply_in_thread: true } : {}),
+        },
+      }),
+    );
     const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
     const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
     const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
@@ -656,7 +673,7 @@ async function createMessage(
     try {
       res = await sendReply(inThread);
     } catch (err) {
-      if (topicKey && rejectedMessagePost(err)) {
+      if (topicKey && (err instanceof UnsentMessageReceipt || rejectedMessagePost(err))) {
         ensureClient();
         topicReceipts!.remove(receiptKey!);
       }
@@ -706,10 +723,10 @@ async function createMessage(
     }
     return { messageId: id };
   }
-  const res = await c.im.v1.message.create({
+  const res = await post((client) => client.im.v1.message.create({
     params: { receive_id_type: target.kind },
     data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
-  });
+  }));
   if (res.code && res.code !== 0) {
     if (!res.data?.message_id) throw new RejectedMessagePost(res.code, '[feishu/outbound] create: no message_id in response');
     throw new UnverifiedMessageReceipt(res.data.message_id);
@@ -810,6 +827,34 @@ function ensureClient(): Lark.Client {
 
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+}
+
+export interface FeishuProactiveTextOptions {
+  plain: boolean;
+  replyToMessageId?: string;
+  assertCurrent: () => void;
+}
+
+export async function sendProactiveText(
+  userId: string,
+  text: string,
+  opts: FeishuProactiveTextOptions,
+): Promise<{ messageId: string }> {
+  opts.assertCurrent();
+  const msgType = opts.plain ? 'text' : 'interactive';
+  const content = JSON.stringify(opts.plain ? { text } : buildMarkdownCardV2(text));
+  const send = (target: SendTarget) => createMessage(target, msgType, content, undefined, opts.assertCurrent);
+  const replyToMessageId = opts.replyToMessageId;
+  if (replyToMessageId) {
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+      send({ kind: 'reply', messageId: replyToMessageId }),
+    );
+  }
+  return withSendTarget(userId, undefined, async (target) => {
+    const result = await send(target);
+    if (!opts.plain && isPinnedAccountCurrent()) registerCardLane(userId, result.messageId);
+    return result;
+  });
 }
 
 export function sendDirectText(userId: string, text: string): Promise<{ messageId: string }> {
@@ -1410,10 +1455,18 @@ export async function sendFile(
   userId: string,
   absPath: string,
   displayName?: string,
-  opts?: { threadTs?: string },
+  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void },
 ): Promise<FeishuSendFileResult> {
   try {
-    return await withSendTarget(userId, opts, (target) => sendFileToTarget(target, absPath, displayName));
+    const send = (target: SendTarget) =>
+      sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
+    const replyToMessageId = opts?.replyToMessageId;
+    if (replyToMessageId) {
+      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+        send({ kind: 'reply', messageId: replyToMessageId }),
+      );
+    }
+    return await withSendTarget(userId, opts, send);
   } catch {
     getLog().error('[feishu/outbound] sendFile: target or delivery unavailable');
     return { ok: false, reason: 'SEND_FAIL' };
@@ -1545,7 +1598,269 @@ function normalizeWindowsHandlePath(raw: string): string | null {
   return /^[A-Za-z]:\\/.test(unprefixed) ? unprefixed : null;
 }
 
+type WindowsNativeHandle = number | bigint;
+type WindowsForeignType = string | object;
+type WindowsNativeCall = (...args: unknown[]) => WindowsNativeHandle;
+
+interface WindowsNativeLibrary {
+  func(signature: string): WindowsNativeCall;
+  func(name: string, result: WindowsForeignType, params: WindowsForeignType[]): WindowsNativeCall;
+}
+
+interface WindowsKoffiBinding {
+  load(name: string | null): WindowsNativeLibrary;
+  struct(fields: Record<string, WindowsForeignType>): object;
+  pointer(type: WindowsForeignType): object;
+  sizeof(type: WindowsForeignType): number;
+}
+
+interface WindowsHandleApi {
+  objectAttributesSize: number;
+  handleSize: number;
+  getOsfhandle: WindowsNativeCall;
+  getFinalPathNameByHandleW: WindowsNativeCall;
+  getFileInformationByHandle: WindowsNativeCall;
+  getFileInformationByHandleEx: WindowsNativeCall;
+  closeHandle: WindowsNativeCall;
+  ntCreateFile: WindowsNativeCall;
+}
+
+const WIN32_FILE_READ_ATTRIBUTES = 0x00000080;
+const WIN32_SYNCHRONIZE = 0x00100000;
+const WIN32_FILE_SHARE_ALL = 0x00000007;
+const WIN32_FILE_SHARE_READ_WRITE = 0x00000003;
+const WIN32_FILE_OPEN = 0x00000001;
+const WIN32_FILE_DIRECTORY_FILE = 0x00000001;
+const WIN32_FILE_NON_DIRECTORY_FILE = 0x00000040;
+const WIN32_FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
+const WIN32_FILE_OPEN_REPARSE_POINT = 0x00200000;
+const WIN32_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+const WIN32_FILE_ATTRIBUTE_TAG_INFO_CLASS = 9;
+const WIN32_FINAL_PATH_CAPACITY = 32_768;
+
+function loadWindowsHandleApi(): WindowsHandleApi | null {
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    const ffi = createRequire(filename)('koffi') as WindowsKoffiBinding;
+    const currentProcess = ffi.load(null);
+    const kernel32 = ffi.load('kernel32.dll');
+    const ntdll = ffi.load('ntdll.dll');
+    const unicodeString = ffi.struct({
+      Length: 'uint16_t',
+      MaximumLength: 'uint16_t',
+      Buffer: 'str16',
+    });
+    const objectAttributes = ffi.struct({
+      Length: 'uint32_t',
+      RootDirectory: 'intptr_t',
+      ObjectName: ffi.pointer(unicodeString),
+      Attributes: 'uint32_t',
+      SecurityDescriptor: 'void *',
+      SecurityQualityOfService: 'void *',
+    });
+    return {
+      objectAttributesSize: ffi.sizeof(objectAttributes),
+      handleSize: ffi.sizeof('intptr_t'),
+      getOsfhandle: currentProcess.func('intptr_t uv_get_osfhandle(int)'),
+      getFinalPathNameByHandleW: kernel32.func(
+        'uint32_t GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)',
+      ),
+      getFileInformationByHandle: kernel32.func(
+        'int GetFileInformationByHandle(intptr_t, void *)',
+      ),
+      getFileInformationByHandleEx: kernel32.func(
+        'int GetFileInformationByHandleEx(intptr_t, int32_t, void *, uint32_t)',
+      ),
+      closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
+      ntCreateFile: ntdll.func('NtCreateFile', 'int32_t', [
+        'void *',
+        'uint32_t',
+        ffi.pointer(objectAttributes),
+        'void *',
+        'void *',
+        'uint32_t',
+        'uint32_t',
+        'uint32_t',
+        'uint32_t',
+        'void *',
+        'uint32_t',
+      ]),
+    };
+  } catch {
+    return null;
+  }
+}
+
+let windowsHandleApiLoader: () => WindowsHandleApi | null = loadWindowsHandleApi;
+let cachedWindowsHandleApi: WindowsHandleApi | null | undefined;
+
+function getWindowsHandleApi(): WindowsHandleApi | null {
+  if (cachedWindowsHandleApi === undefined) {
+    cachedWindowsHandleApi = windowsHandleApiLoader();
+  }
+  return cachedWindowsHandleApi;
+}
+
+export function setWindowsHandleLoaderForTest(
+  loader: (() => WindowsHandleApi | null) | null,
+): void {
+  windowsHandleApiLoader = loader ?? loadWindowsHandleApi;
+  cachedWindowsHandleApi = undefined;
+}
+
+function isInvalidWindowsHandle(handle: WindowsNativeHandle): boolean {
+  const value = BigInt(handle);
+  return value === 0n || value === -1n || value === 0xffffffffffffffffn;
+}
+
+function readWindowsHandle(buffer: Buffer, handleSize: number): bigint {
+  return handleSize === 8 ? buffer.readBigInt64LE(0) : BigInt(buffer.readInt32LE(0));
+}
+
+function windowsHandlePathNative(api: WindowsHandleApi, fd: number): string | null {
+  if (!Number.isInteger(fd) || fd < 0) return null;
+  try {
+    const handle = api.getOsfhandle(fd);
+    if (isInvalidWindowsHandle(handle)) return null;
+    const buffer = Buffer.alloc(WIN32_FINAL_PATH_CAPACITY * 2);
+    const length = Number(
+      api.getFinalPathNameByHandleW(handle, buffer, WIN32_FINAL_PATH_CAPACITY, 0),
+    );
+    if (length === 0 || length >= WIN32_FINAL_PATH_CAPACITY) return null;
+    return normalizeWindowsHandlePath(buffer.toString('utf16le', 0, length * 2));
+  } catch {
+    return null;
+  }
+}
+
+function openWindowsRelativeHandle(
+  api: WindowsHandleApi,
+  parent: WindowsNativeHandle,
+  segment: string,
+  directory: boolean,
+): bigint | null {
+  const byteLength = Buffer.byteLength(segment, 'utf16le');
+  if (byteLength === 0 || byteLength + 2 > 0xffff) return null;
+  const output = Buffer.alloc(api.handleSize);
+  const ioStatus = Buffer.alloc(api.handleSize * 2);
+  const attributes = {
+    Length: api.objectAttributesSize,
+    RootDirectory: parent,
+    ObjectName: {
+      Length: byteLength,
+      MaximumLength: byteLength + 2,
+      Buffer: segment,
+    },
+    Attributes: 0,
+    SecurityDescriptor: null,
+    SecurityQualityOfService: null,
+  };
+  const options =
+    WIN32_FILE_SYNCHRONOUS_IO_NONALERT |
+    WIN32_FILE_OPEN_REPARSE_POINT |
+    (directory ? WIN32_FILE_DIRECTORY_FILE : WIN32_FILE_NON_DIRECTORY_FILE);
+  const status = Number(
+    api.ntCreateFile(
+      output,
+      WIN32_FILE_READ_ATTRIBUTES | WIN32_SYNCHRONIZE,
+      attributes,
+      ioStatus,
+      null,
+      0,
+      directory ? WIN32_FILE_SHARE_READ_WRITE : WIN32_FILE_SHARE_ALL,
+      WIN32_FILE_OPEN,
+      options,
+      null,
+      0,
+    ),
+  );
+  const opened = readWindowsHandle(output, api.handleSize);
+  if (status < 0 || isInvalidWindowsHandle(opened)) {
+    if (!isInvalidWindowsHandle(opened)) api.closeHandle(opened);
+    return null;
+  }
+  const tag = Buffer.alloc(8);
+  const hasTag = Number(
+    api.getFileInformationByHandleEx(opened, WIN32_FILE_ATTRIBUTE_TAG_INFO_CLASS, tag, tag.length),
+  );
+  if (!hasTag || (tag.readUInt32LE(0) & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
+    api.closeHandle(opened);
+    return null;
+  }
+  return opened;
+}
+
+function sameWindowsHandleFile(
+  api: WindowsHandleApi,
+  left: WindowsNativeHandle,
+  right: WindowsNativeHandle,
+): boolean {
+  const leftInfo = Buffer.alloc(52);
+  const rightInfo = Buffer.alloc(52);
+  if (
+    !Number(api.getFileInformationByHandle(left, leftInfo)) ||
+    !Number(api.getFileInformationByHandle(right, rightInfo))
+  ) {
+    return false;
+  }
+  const leftIndexHigh = leftInfo.readUInt32LE(44);
+  const leftIndexLow = leftInfo.readUInt32LE(48);
+  const rightIndexHigh = rightInfo.readUInt32LE(44);
+  const rightIndexLow = rightInfo.readUInt32LE(48);
+  if ((leftIndexHigh === 0 && leftIndexLow === 0) || (rightIndexHigh === 0 && rightIndexLow === 0)) {
+    return false;
+  }
+  return (
+    leftInfo.readUInt32LE(28) === rightInfo.readUInt32LE(28) &&
+    leftIndexHigh === rightIndexHigh &&
+    leftIndexLow === rightIndexLow
+  );
+}
+
+function windowsHandleContainmentNative(
+  api: WindowsHandleApi,
+  sourceFd: number,
+  rootFd: number,
+  segments: readonly string[],
+): boolean {
+  if (!Number.isInteger(sourceFd) || sourceFd < 0 || !Number.isInteger(rootFd) || rootFd < 0) {
+    return false;
+  }
+  const opened: bigint[] = [];
+  try {
+    const root = api.getOsfhandle(rootFd);
+    const source = api.getOsfhandle(sourceFd);
+    if (isInvalidWindowsHandle(root) || isInvalidWindowsHandle(source)) return false;
+    let parent: WindowsNativeHandle = root;
+    for (let index = 0; index < segments.length; index += 1) {
+      const next = openWindowsRelativeHandle(
+        api,
+        parent,
+        segments[index]!,
+        index < segments.length - 1,
+      );
+      if (next === null) return false;
+      opened.push(next);
+      parent = next;
+    }
+    return opened.length > 0 && sameWindowsHandleFile(api, opened[opened.length - 1]!, source);
+  } catch {
+    return false;
+  } finally {
+    for (let index = opened.length - 1; index >= 0; index -= 1) {
+      try {
+        api.closeHandle(opened[index]!);
+      } catch {
+      }
+    }
+  }
+}
+
 async function windowsHandlePath(fd: number): Promise<string | null> {
+  const nativeApi = getWindowsHandleApi();
+  if (nativeApi) {
+    return windowsHandlePathNative(nativeApi, fd);
+  }
   const powershell = windowsPowerShellPath();
   if (!powershell) return null;
   const output = await runHandlePathHelper(
@@ -1669,13 +1984,24 @@ function linuxHandleContainment(
   }
 }
 
+function validWindowsContainmentSegments(segments: readonly string[]): boolean {
+  return (
+    validContainmentSegments(segments) &&
+    segments.every((segment) => !segment.includes('\\') && !segment.includes(':'))
+  );
+}
+
 async function windowsHandleContainment(
   sourceFd: number,
   rootFd: number,
   segments: readonly string[],
 ): Promise<boolean> {
-  if (!validContainmentSegments(segments) || segments.some((segment) => segment.includes('\\'))) {
+  if (!validWindowsContainmentSegments(segments)) {
     return false;
+  }
+  const nativeApi = getWindowsHandleApi();
+  if (nativeApi) {
+    return windowsHandleContainmentNative(nativeApi, sourceFd, rootFd, segments);
   }
   const powershell = windowsPowerShellPath();
   if (!powershell) return false;
@@ -1733,7 +2059,8 @@ async function sendFileToTarget(
   target: SendTarget,
   absPath: string,
   displayName?: string,
-  uuid?: string,
+  asDocument = false,
+  assertCurrent?: () => void,
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
 
@@ -1748,6 +2075,8 @@ async function sendFileToTarget(
     const stat = await handle.stat({ bigint: true });
     const identity = { dev: String(stat.dev), ino: String(stat.ino) };
     const realPath = await attestedRealPath(handle.fd, identity);
+    assertCurrent?.();
+    ensureClient();
     const result = await sendFileSourceToTarget(
       c,
       target,
@@ -1755,9 +2084,11 @@ async function sendFileToTarget(
         absPath,
         size: Number(stat.size),
         createReadStream: () => handle.createReadStream({ autoClose: false }),
+        ...(assertCurrent ? { assertCurrent } : {}),
       },
       displayName,
-      uuid,
+      undefined,
+      asDocument,
     );
     if (result.ok) {
       result.uploadedSource = {
@@ -1778,6 +2109,7 @@ async function sendFileSourceToTarget(
   source: OutboundFileSource,
   displayName?: string,
   uuid?: string,
+  asDocument = false,
 ): Promise<FeishuSendFileResult> {
   const log = getLog();
   const baseName = path.basename(source.absPath);
@@ -1786,7 +2118,7 @@ async function sendFileSourceToTarget(
   if (source.size === 0) return { ok: false, reason: 'EMPTY' };
   if (source.size > FEISHU_FILE_SIZE_LIMIT) return { ok: false, reason: 'TOO_LARGE' };
 
-  if (isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
+  if (!asDocument && isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
     return sendImageMessage(c, target, source.createReadStream, uuid, source.assertCurrent);
   }
 
@@ -1809,11 +2141,9 @@ async function sendFileSourceToTarget(
     return { ok: false, reason: 'UPLOAD_FAIL' };
   }
 
-  try { await source.assertCurrent?.(); }
-  catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
   try {
     const content = JSON.stringify({ file_key: fileKey });
-    const res = await createMessage(target, 'file', content, uuid);
+    const res = await createMessage(target, 'file', content, uuid, source.assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,
@@ -2195,6 +2525,19 @@ export async function unpinMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/pins/${encodeURIComponent(messageId)}` });
 }
 
+export async function addReactionStrict(messageId: string, emojiType: string): Promise<string> {
+  const res = await callApi({
+    method: 'POST',
+    path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+    data: { reaction_type: { emoji_type: emojiType } },
+  });
+  const data = (res.data ?? {}) as { reaction_id?: string };
+  if (typeof data.reaction_id !== 'string' || !data.reaction_id) {
+    throw new FeishuApiError({ msg: 'missing reaction_id in response' });
+  }
+  return data.reaction_id;
+}
+
 export async function recallMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
 }
@@ -2229,11 +2572,9 @@ async function sendImageMessage(
     const imageKey = (upRes as { image_key?: string }).image_key;
     if (!imageKey) return { ok: false, reason: 'UPLOAD_FAIL' };
 
-    try { await assertCurrent?.(); }
-    catch { return { ok: false, reason: 'UPLOAD_FAIL' }; }
     const content = JSON.stringify({ image_key: imageKey });
     posting = true;
-    const res = await createMessage(target, 'image', content, uuid);
+    const res = await createMessage(target, 'image', content, uuid, assertCurrent);
     return {
       ok: true,
       messageId: res.messageId,

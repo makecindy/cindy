@@ -3,9 +3,12 @@ export const MXGRAPH_HIDDEN_ATTR = 'data-mxgraph-hidden';
 
 const HIDDEN_ATTR = HIDDEN_ANIMATION_ATTR;
 
+export function getNativeWindowHidden(): boolean | undefined {
+  return (window as Window & GateWindow).__xdtHiddenAnimationGateLastHidden;
+}
+
 export function isWindowHidden(): boolean {
-  const target = window as Window & GateWindow;
-  return target.__xdtHiddenAnimationGateLastHidden ?? document.documentElement.hasAttribute(HIDDEN_ATTR);
+  return getNativeWindowHidden() ?? document.documentElement.hasAttribute(HIDDEN_ATTR);
 }
 
 interface GateWindow {

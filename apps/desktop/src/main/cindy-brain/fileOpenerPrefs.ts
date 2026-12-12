@@ -21,6 +21,10 @@ export function isPluginFileOpenerEnabled(instance: string): boolean {
   return store.read()[instance] !== false;
 }
 
-export function setPluginFileOpenerEnabled(instance: string, enabled: boolean): void {
-  store.writePatch({ [instance]: enabled });
+export async function setPluginFileOpenerEnabled(
+  instance: string,
+  enabled: boolean,
+  assertWritable?: () => void,
+): Promise<void> {
+  await store.writePatchAtomic({ [instance]: enabled }, { assertWritable });
 }

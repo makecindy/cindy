@@ -69,8 +69,8 @@
       "pairingLabel": "Code d'appairage",
       "pairingAria": "Code d'appairage {{digits}}",
       "pairingHint": "Avant d'approuver, vous pouvez lui demander via le canal par lequel vous avez envoyé le lien : « Quel code d'appairage voyez-vous ? » Approuvez s'il correspond.",
-      "callout": "Une fois la demande approuvée, {{name}} pourra utiliser les modèles {{provider}} dans ses propres sessions. L'Agent s'exécute sur l'ordinateur qui héberge ce fournisseur et la consommation est imputée à votre {{provider}}. Vous pouvez suspendre ou retirer l'accès à tout moment dans « {{provider}} · Accès distant et partage ».",
-      "calloutGroup": "Une fois la demande approuvée, {{name}} pourra utiliser les modèles {{provider}} dans ses propres sessions. Le groupe de fournisseurs choisit l'ordinateur qui exécute l'Agent, et la consommation est imputée à votre {{provider}}. Vous pouvez suspendre ou retirer l'accès à tout moment dans « {{provider}} · Accès distant et partage ».",
+      "callout": "Une fois la demande approuvée, {{name}} pourra utiliser les modèles {{provider}} dans ses propres tâches. L'Agent s'exécute sur l'ordinateur qui héberge ce fournisseur et la consommation est imputée à votre {{provider}}. Vous pouvez suspendre ou retirer l'accès à tout moment dans « {{provider}} · Accès distant et partage ».",
+      "calloutGroup": "Une fois la demande approuvée, {{name}} pourra utiliser les modèles {{provider}} dans ses propres tâches. Le groupe de fournisseurs choisit l'ordinateur qui exécute l'Agent, et la consommation est imputée à votre {{provider}}. Vous pouvez suspendre ou retirer l'accès à tout moment dans « {{provider}} · Accès distant et partage ».",
       "calloutClaudeEmail": "Pendant que {{name}} l'utilise, l'Agent peut voir l'adresse e-mail avec laquelle vous vous connectez à Claude.",
       "calloutUnknown": "Si vous ne connaissez pas cette personne, refusez ; le lien cesse de fonctionner une fois la demande refusée.",
       "approve": "Approuver le partage",
@@ -121,9 +121,9 @@
     "members": {
       "title": "Personnes avec qui vous partagez",
       "statusActive": "Actif",
-      "statusRunning_one": "Actif · {{count}} session en cours d'exécution",
-      "statusRunning_many": "Actif · {{count}} sessions en cours d'exécution",
-      "statusRunning_other": "Actif · {{count}} sessions en cours d'exécution",
+      "statusRunning_one": "Actif · {{count}} tâche en cours d'exécution",
+      "statusRunning_many": "Actif · {{count}} tâches en cours d'exécution",
+      "statusRunning_other": "Actif · {{count}} tâches en cours d'exécution",
       "statusPaused": "En pause",
       "empty": "Vous n'avez encore partagé avec personne. Créez un lien de partage et envoyez-le ; une fois que la personne aura demandé l'accès et que vous l'aurez approuvé, elle apparaîtra ici.",
       "footer": "Pour suspendre ou supprimer un partage, ou modifier le groupe de fournisseurs, utilisez Paramètres → Fournisseurs sur un ordinateur."

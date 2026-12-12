@@ -5,6 +5,7 @@ import type { BotLifecycleActionRequest, BotLifecycleActionResult } from '../../
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 import type { BotSkillSummary } from '../../../shared/botSkill';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 import type { BotProfile, BotProfileUpdatePatch } from './botStore';
 
 export type BotCapabilityKind = 'skill' | 'mcp' | 'toolset';
@@ -23,6 +24,11 @@ type VoiceApi = Window['electronAPI']['voiceConversation'];
 type ImConnectionApi = Window['electronAPI']['botImConnection'];
 type WechatApi = Window['electronAPI']['wechatBot'];
 
+export interface BotModelDefaults {
+  modelChain: BotModelRoute[];
+  modelGroups?: ModelGroupsConfig;
+}
+
 export interface BotSettingsTarget {
   kind: 'local' | 'remote';
   deviceId?: string;
@@ -36,7 +42,7 @@ export interface BotSettingsTarget {
     retryInvitation(botId: string): Promise<void>;
   };
   lifecycle: { run(request: BotLifecycleActionRequest): Promise<BotLifecycleActionResult> };
-  useDefaultModelChain(): BotModelRoute[];
+  useModelDefaults(): BotModelDefaults;
   useHiddenVendors(): MakerVendor[];
   useRoster(): ReadonlyArray<{ id: string; name: string; status?: string }>;
   memory: Bots['memory'];

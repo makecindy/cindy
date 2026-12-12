@@ -90,7 +90,7 @@ export class SilentStopAutoResumeGuard {
     s.breakerWarned = false;
   }
 
-  onSilentStop(sessionId: string, doneAt: number): SilentStopDecision {
+  onSilentStop(sessionId: string, doneAt: number, sleepInterrupted = false): SilentStopDecision {
     const s = this.state(sessionId);
     const now = this.now();
     if (!this.deps.isEnabled()) {
@@ -109,6 +109,10 @@ export class SilentStopAutoResumeGuard {
         lastTurnStartAt: s.lastTurnStartAt,
       });
       return { action: 'skip', why: 'superseded' };
+    }
+    if (sleepInterrupted) {
+      s.pendingResume = true;
+      return { action: 'resume' };
     }
     if (s.resumeCount >= SILENT_STOP_SESSION_BREAKER_LIMIT) {
       if (!s.breakerWarned) {

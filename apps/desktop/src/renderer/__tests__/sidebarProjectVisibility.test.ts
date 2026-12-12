@@ -184,31 +184,34 @@ describe('sidebar project visibility', () => {
     ).toEqual([lowerCaseProjectTask]);
   });
 
-  it('uses Windows comparison keys for bulk projections without folding other scopes', () => {
+  it('uses Windows drive identity for local and device keys without folding SSH or POSIX paths', () => {
     const hidden = new Set([
       'local:C:/Repo',
       'remote:host-a:C:/Repo',
       'device:device-a:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
       'local:/Users/Lee/Repo',
     ]);
     const projects = [
       project('local:c:/repo'),
       project('remote:host-a:c:/repo'),
       project('device:device-a:c:/repo'),
+      project('device:device-a:/users/lee/repo'),
       project('local:/users/lee/repo'),
     ];
     const hiddenComparisonKeys = buildProjectKeyComparisonSet(hidden, 'win32');
 
     expect(projectKeyComparisonSetHas(hiddenComparisonKeys, 'local:c:/repo', 'win32')).toBe(true);
     expect(projectKeyComparisonSetHas(hiddenComparisonKeys, 'remote:host-a:c:/repo', 'win32')).toBe(false);
-    expect(projectKeyComparisonSetHas(hiddenComparisonKeys, 'device:device-a:c:/repo', 'win32')).toBe(false);
+    expect(projectKeyComparisonSetHas(hiddenComparisonKeys, 'device:device-a:c:/repo', 'win32')).toBe(true);
+    expect(projectKeyComparisonSetHas(hiddenComparisonKeys, 'device:device-b:c:/repo', 'win32')).toBe(false);
     expect(projectKeyComparisonSetHas(hiddenComparisonKeys, 'local:/users/lee/repo', 'win32')).toBe(false);
 
     expect(
       visibleSidebarProjects(projects, hidden, 'win32').map((entry) => entry.projectKey),
     ).toEqual([
       'remote:host-a:c:/repo',
-      'device:device-a:c:/repo',
+      'device:device-a:/users/lee/repo',
       'local:/users/lee/repo',
     ]);
 
@@ -232,7 +235,7 @@ describe('sidebar project visibility', () => {
       expect.objectContaining({ workspaceKind: 'dialogue' }),
     );
     expect(presented[1]).toBe(remoteSession);
-    expect(presented[2]).toBe(deviceSession);
+    expect(presented[2]).toEqual(expect.objectContaining({ workspaceKind: 'dialogue' }));
     expect(presented[3]).toBe(posixSession);
   });
 

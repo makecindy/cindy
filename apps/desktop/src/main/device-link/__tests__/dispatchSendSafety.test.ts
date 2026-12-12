@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ipcMain } from 'electron';
 import {
   DeviceLinkClient,
   DeviceLinkError,
@@ -12,6 +13,10 @@ import {
   DL_UNSUBSCRIBE_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   MAX_FRAME_BYTES,
+  ORCA_WORKER_PERMISSION_PREFERENCE,
+  ORCA_WORKER_ROLES_GET,
+  ORCA_WORKER_ROLES_APPLY,
+  sharedTaskGuestPeer,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   type InvokeResultPayload,
@@ -24,6 +29,10 @@ import {
 } from '@cindy/device-link';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { setControllerPlatform } from '../controllerPlatform';
+import * as appSession from '../../appSessionState.js';
+import { setSharedTaskDispatchHost } from '../sharedTaskDispatch.js';
+import type { SharedTaskHost } from '../sharedTaskHost.js';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
@@ -32,6 +41,7 @@ import { handleGithubReadInvoke } from '../../git-context/githubToolRouting';
 import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 
 vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
   app: {
     getAppPath: () => '/tmp/xdt-maker-test/app',
     getPath: () => '/tmp/xdt-maker-test',
@@ -52,7 +62,8 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, pushSessionActivityToController, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
-import { __testing as registry } from '../invoke-registry';
+import { __testing as registry, installInvokeCapture } from '../invoke-registry';
+import { registerRetiredBotDelegationIpc } from '../../maker-ipc/retiredBotDelegationIpc.js';
 import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
@@ -155,6 +166,70 @@ it.each(['completed', 'error'] as const)('only sends minimal Worker activity to 
     relay.dispose();
   }
 });
+
+it.each([ORCA_WORKER_ROLES_GET, ORCA_WORKER_ROLES_APPLY, ORCA_WORKER_PERMISSION_PREFERENCE])(
+  'binds %s Worker preference access to the original inbound phone link and owner', async channel => {
+    let generation = 0;
+    const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => generation };
+    __testing.setActiveClient(client as never);
+    const open = () => __testing.handleLinkOpen(client as never, 'phone', String(++generation), {
+      controllerName: 'Phone', protocolVersion: 1, appVersion: '1.0.0', capabilities: [],
+    });
+    const guards: (() => void)[] = [];
+    let reconnectDuringInvoke = false;
+    registry.register(channel, () => {
+      const guard = getDeviceLinkInvokeContext()?.assertWorkerPreferenceAccess;
+      if (!guard) throw Error('Missing Worker access guard');
+      guard();
+      if (reconnectDuringInvoke) { open(); guard(); }
+      guards.push(guard);
+      return 'accepted';
+    });
+    const invoke = (src = 'phone') => runInvoke(src, { channel, args: [] });
+    const owner = vi.spyOn(appSession, 'activeOwnerScopeKey').mockReturnValue('cloud:A:1');
+    try {
+      setControllerPlatform('phone', 'ios');
+      for (let round = 0; round < 20; round++) {
+        owner.mockReturnValue(`cloud:A:${2 * round + 1}`);
+        open();
+        await expect(invoke()).resolves.toEqual({ ok: true, result: 'accepted' });
+        const old = guards.at(-1)!;
+        open();
+        await expect(invoke()).resolves.toEqual({ ok: true, result: 'accepted' });
+        const current = guards.at(-1)!;
+        expect(old).toThrow('PERMISSION_DENIED');
+        expect(current).not.toThrow();
+        deviceLinkSettings.value.revokedControllers = ['phone'];
+        expect(current).toThrow('PERMISSION_DENIED');
+        deviceLinkSettings.value.revokedControllers = [];
+        deviceLinkSettings.value.remoteControlEnabled = false;
+        expect(current).toThrow('PERMISSION_DENIED');
+        deviceLinkSettings.value.remoteControlEnabled = true;
+        owner.mockReturnValue(`cloud:B:${2 * round + 2}`);
+        expect(current).toThrow('PERMISSION_DENIED');
+      }
+
+      reconnectDuringInvoke = true;
+      await expect(invoke()).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('PERMISSION_DENIED') } });
+      reconnectDuringInvoke = false;
+      setSharedTaskDispatchHost({
+        capturePeer: () => ({
+          author: { sharedTaskId: 'task', sessionId: 'session', memberId: 'guest', accountId: 'other', displayName: 'Guest' },
+          isCurrent: () => true, authorize: () => true,
+        }),
+        peerStatus: () => 'available',
+      } as Pick<SharedTaskHost, 'capturePeer' | 'peerStatus'> as SharedTaskHost);
+      await expect(invoke(sharedTaskGuestPeer('task', 'guest', 'phone'))).resolves.toMatchObject({
+        ok: false, error: { message: expect.stringContaining('PERMISSION_DENIED') },
+      });
+      expect(guards).toHaveLength(40);
+    } finally {
+      owner.mockRestore();
+      setControllerPlatform('phone', null);
+      setSharedTaskDispatchHost(null);
+    }
+  },
+);
 
 it('admits attributed GitHub writes only on the originating Host link', async () => {
   const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => 1 };
@@ -1274,6 +1349,20 @@ it('preserves structured NOT_FOUND only for the exact client ID read', async () 
 });
 
 describe('remote companion Session visibility at the device-link boundary', () => {
+  it('returns the retirement result for a legacy cancel through the registered device invoke', async () => {
+    const { handle, removeHandler } = ipcMain;
+    installInvokeCapture();
+    try {
+      registerRetiredBotDelegationIpc();
+      expect(await runInvoke('ctrl-1', { channel: 'maker:bot-delegation:cancel', args: ['delegation-id'] }))
+        .toMatchObject({ ok: true, result: { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      registry.reset();
+      ipcMain.handle = handle;
+      ipcMain.removeHandler = removeHandler;
+    }
+  });
+
   it.each([
     ['local-db:sessions:get', ['s1']],
     ['local-db:messages:list', ['s1', {}]],

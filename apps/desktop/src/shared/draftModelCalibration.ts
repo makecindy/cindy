@@ -7,6 +7,7 @@ import {
   isCustomRoutedProvider,
   isModelSelectableForNewRoute,
   nativeDefaultSourceId,
+  providerCatalogId,
   type AgentKind,
   type CatalogModel,
   type ProviderView,
@@ -30,23 +31,50 @@ function factoryModelForAgent(
   return tuple ? { model: tuple.model, providerId: tuple.providerId } : null;
 }
 
+export function isFallbackOnlyDefaultProvider(provider: ProviderView | null | undefined): boolean {
+  if (!provider) return false;
+  return provider.auth ? providerCatalogId(provider) === 'xai' : provider.id === 'xai';
+}
+
+function isPreferredSubscriptionProvider(provider: ProviderView): boolean {
+  return provider.access?.kind === 'subscription' && !isFallbackOnlyDefaultProvider(provider);
+}
+
 function providersByPreference(
   providers: readonly ProviderView[],
   agent: AgentKind,
 ): ProviderView[] {
   const connected = connectedProvidersForAgent([...providers], agent);
-  const subscription = connected.filter((p) => p.access?.kind === 'subscription');
-  const rest = connected.filter((p) => p.access?.kind !== 'subscription');
-  return [...subscription, ...rest];
+  const preferredSubscription = connected.filter(isPreferredSubscriptionProvider);
+  const regular = connected.filter(
+    (p) => !isPreferredSubscriptionProvider(p) && !isFallbackOnlyDefaultProvider(p),
+  );
+  const fallbackOnly = connected.filter(isFallbackOnlyDefaultProvider);
+  return [...preferredSubscription, ...regular, ...fallbackOnly];
 }
 
-function firstModelByOrder(provider: ProviderView, agent: AgentKind): CatalogModel | undefined {
+function isCandidateModelEnabled(
+  provider: ProviderView,
+  agent: AgentKind,
+  model: CatalogModel,
+  isModelEnabled?: ModelEnabledPredicate,
+): boolean {
+  return isModelEnabled ? isModelEnabled(agent, provider.id, model) : model.defaultEnabled !== false;
+}
+
+function firstModelByOrder(
+  provider: ProviderView,
+  agent: AgentKind,
+  isModelEnabled?: ModelEnabledPredicate,
+  visibleOnly = false,
+): CatalogModel | undefined {
   const userProvider = provider.source === 'user';
   const chatModels = (provider.models[agent] ?? []).filter((m) =>
     isModelSelectableForNewRoute(m, { userProvider }),
   );
   if (chatModels.length === 0) return undefined;
-  const visible = chatModels.filter((m) => m.defaultEnabled !== false);
+  const visible = chatModels.filter((m) => isCandidateModelEnabled(provider, agent, m, isModelEnabled));
+  if (visibleOnly && visible.length === 0) return undefined;
   const pool = visible.length > 0 ? visible : chatModels;
   return pool
     .slice()
@@ -63,9 +91,15 @@ export interface PickedConnectedModel {
 export function pickFirstConnectedModelForAgent(
   providers: readonly ProviderView[],
   agent: AgentKind,
+  isModelEnabled?: ModelEnabledPredicate,
 ): PickedConnectedModel | null {
-  for (const provider of providersByPreference(providers, agent)) {
-    const first = firstModelByOrder(provider, agent);
+  const ranked = providersByPreference(providers, agent);
+  for (const provider of ranked) {
+    const visibleFirst = firstModelByOrder(provider, agent, isModelEnabled, true);
+    if (visibleFirst) return { model: visibleFirst.id, providerId: provider.id };
+  }
+  for (const provider of ranked) {
+    const first = firstModelByOrder(provider, agent, isModelEnabled, false);
     if (first) return { model: first.id, providerId: provider.id };
   }
   return null;
@@ -74,13 +108,14 @@ export function pickFirstConnectedModelForAgent(
 function markedDefaultModelIdForAgent(
   providers: readonly ProviderView[],
   agent: AgentKind,
+  isModelEnabled?: ModelEnabledPredicate,
 ): string | null {
   for (const provider of providersByPreference(providers, agent)) {
     const userProvider = provider.source === 'user';
     const flagged = (provider.models[agent] ?? [])
       .filter(
         (model) =>
-          model.defaultEnabled !== false &&
+          isCandidateModelEnabled(provider, agent, model, isModelEnabled) &&
           (model.newSessionDefault?.includes(agent) ?? false) &&
           isModelSelectableForNewRoute(model, { userProvider }),
       )
@@ -102,8 +137,8 @@ export function pickDraftProviderForModel(
   if (preferredProviderId && sources.some((provider) => provider.id === preferredProviderId)) {
     return preferredProviderId;
   }
-  const subscription = sources.find((provider) => provider.access?.kind === 'subscription');
-  return subscription?.id ?? sources[0]?.id ?? null;
+  return (sources.find(isPreferredSubscriptionProvider) ??
+    sources.find((provider) => !isFallbackOnlyDefaultProvider(provider)) ?? sources[0])?.id ?? null;
 }
 
 export function resolveDraftProviderForModel(
@@ -150,21 +185,37 @@ export function pickConnectedModelForAgent(
   preferredModelId: string,
   isModelEnabled?: ModelEnabledPredicate,
 ): PickedConnectedModel | null {
-  const ranked = providersByPreference(providers, agent);
-  if (ranked.length === 0) return null;
+  const connected = providersByPreference(providers, agent);
+  const ranked = connected.filter(
+    (provider) => !isFallbackOnlyDefaultProvider(provider),
+  );
   const factory = factoryModelForAgent(ranked, agent, isModelEnabled);
   if (factory) return factory;
-  const flaggedModelId = markedDefaultModelIdForAgent(ranked, agent);
+  const flaggedModelId = markedDefaultModelIdForAgent(ranked, agent, isModelEnabled);
   if (flaggedModelId !== null) {
     for (const provider of ranked) {
       const matching = (provider.models[agent] ?? []).find(
         (m) =>
           m.id === flaggedModelId &&
-          m.defaultEnabled !== false &&
+          isCandidateModelEnabled(provider, agent, m, isModelEnabled) &&
           isModelSelectableForNewRoute(m, { userProvider: provider.source === 'user' }),
       );
       if (matching) return { model: flaggedModelId, providerId: provider.id };
     }
+  }
+  for (const provider of ranked) {
+    const preferred = (provider.models[agent] ?? []).find((m) => m.id === preferredModelId);
+    if (
+      preferred &&
+      isCandidateModelEnabled(provider, agent, preferred, isModelEnabled) &&
+      isModelSelectableForNewRoute(preferred, { userProvider: provider.source === 'user' })
+    ) {
+      return { model: preferredModelId, providerId: provider.id };
+    }
+  }
+  for (const provider of connected) {
+    const visibleFirst = firstModelByOrder(provider, agent, isModelEnabled, true);
+    if (visibleFirst) return { model: visibleFirst.id, providerId: provider.id };
   }
   for (const provider of ranked) {
     const preferred = (provider.models[agent] ?? []).find((m) => m.id === preferredModelId);
@@ -176,7 +227,7 @@ export function pickConnectedModelForAgent(
       return { model: preferredModelId, providerId: provider.id };
     }
   }
-  return pickFirstConnectedModelForAgent(ranked, agent);
+  return pickFirstConnectedModelForAgent(connected, agent, isModelEnabled);
 }
 
 export interface DraftModelCalibrationInput {
@@ -194,6 +245,19 @@ export interface DraftModelCalibrationResult {
   providerId: string | null;
 }
 
+export function resolveCalibratedDraftProviderPreference(
+  providers: readonly ProviderView[],
+  preferredProviderId: string | null | undefined,
+  calibratedProviderId: string | null,
+): string | null {
+  if (!preferredProviderId) return null;
+  if (calibratedProviderId && calibratedProviderId !== preferredProviderId &&
+    isFallbackOnlyDefaultProvider(providers.find((provider) => provider.id === preferredProviderId))) {
+    return null;
+  }
+  return preferredProviderId;
+}
+
 export function calibrateDraftModel({
   providers,
   agent,
@@ -204,11 +268,12 @@ export function calibrateDraftModel({
   isModelEnabled,
 }: DraftModelCalibrationInput): DraftModelCalibrationResult {
   if (chosenByUser || providersLoading) return { model, providerId: null };
-  const connectedPreferred = preferredProviderId
+  const preferred = preferredProviderId
     ? connectedProvidersForAgent([...providers], agent).find(
         (provider) => provider.id === preferredProviderId,
       )
     : undefined;
+  const connectedPreferred = isFallbackOnlyDefaultProvider(preferred) ? undefined : preferred;
   if (connectedPreferred) {
     const followsGroupDefault =
       isCindyDistributedProvider(connectedPreferred) &&
@@ -219,12 +284,12 @@ export function calibrateDraftModel({
       : [connectedPreferred];
     const factory = factoryModelForAgent(factoryScope, agent, isModelEnabled);
     if (factory) return factory;
-    const markedModelId = markedDefaultModelIdForAgent(providers, agent);
+    const markedModelId = markedDefaultModelIdForAgent(providers, agent, isModelEnabled);
     const matchingMarkedModel = markedModelId
       ? (connectedPreferred.models[agent] ?? []).find(
           (candidate) =>
             candidate.id === markedModelId &&
-            candidate.defaultEnabled !== false &&
+            isCandidateModelEnabled(connectedPreferred, agent, candidate, isModelEnabled) &&
             isModelSelectableForNewRoute(candidate, {
               userProvider: connectedPreferred.source === 'user',
             }),
@@ -350,7 +415,7 @@ export function resolveDraftEffectiveProviderId(args: {
   });
   return effectiveSourceIdForModel(
     [...candidates],
-    providerId ?? calibration.providerId,
+    resolveCalibratedDraftProviderPreference(candidates, providerId, calibration.providerId) ?? calibration.providerId,
     calibration.model,
     agent,
   );

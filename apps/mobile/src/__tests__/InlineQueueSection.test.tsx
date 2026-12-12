@@ -72,6 +72,17 @@ it('keeps readiness and in-flight gates, then re-enables recovery', async () => 
   expect(host.textContent).toContain('message.queuePresentation.row.busy');
   await show(); expect(button('retry').disabled).toBe(false);
 });
+it('follows the host recovery action when the host publishes one', async () => {
+  await show({ projection: { ...projection, tailRecovery: { id: 't1', action: 'dismiss' } } });
+  expect(button('retry')).toBeNull(); expect(button('clearError').disabled).toBe(false);
+  await show({ projection: { ...projection, error: '[REMOTE_COMPAT_MODE_UNSUPPORTED] old', tailRecovery: { id: 't1', action: 'retry', targetClientId: 'c1' } } });
+  expect(button('retry').disabled).toBe(false);
+  await show({ projection: { ...projection, error: '[REMOTE_COMPAT_MODE_UNSUPPORTED] old' } });
+  expect(button('retry')).toBeNull();
+  await show({ projection: { ...projection, error: 'thread not found', errorRetryText: null, tailRecovery: { id: 't2', action: 'continue' } },
+    onContinueAfterError: vi.fn() });
+  expect(button('retry')).toBeNull();
+});
 it('allows clearing an error without retry content', async () => {
   await show({ projection: { ...projection, errorRetryText: null } });
   expect(button('retry').disabled).toBe(true); expect(button('clearError').disabled).toBe(false);

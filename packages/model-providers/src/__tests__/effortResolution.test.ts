@@ -8,8 +8,21 @@ import {
   resolveIntentReselectEffort,
   resolveProviderSwitchEffort,
   clampEffortToSupported,
+  orderEffortsForDisplay,
 } from '../effortResolution.js';
 import type { Effort } from '../types.js';
+
+describe('orderEffortsForDisplay', () => {
+  it('keeps provider-defined order when the list includes a level with no known rank', () => {
+    const efforts = ['high', 'adaptive', 'low'] as const;
+    expect(orderEffortsForDisplay(efforts)).toEqual(efforts);
+  });
+
+  it('orders known tiers without adding missing levels or rewriting ids', () => {
+    expect(orderEffortsForDisplay(['ultra', 'max', 'minimal', 'xhigh']))
+      .toEqual(['minimal', 'xhigh', 'max', 'ultra']);
+  });
+});
 
 describe('resolveEffort —— 选中模型后 effort 落档优先级', () => {
   const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];

@@ -1,9 +1,10 @@
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup } from '../workspace-migration/service.js';
+import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
+import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type Database from 'better-sqlite3';
 
@@ -40,7 +41,9 @@ export interface OpenOwnerDatabaseOptions {
   ownerId: string;
   isPackaged: boolean;
   drizzleDir: string;
+  checkMaintenance?: WorkspaceMaintenanceCheck;
   sqliteVecExtPath?: string;
+  admission?: AdmissionLease;
 }
 
 export interface OpenedOwnerDatabase {
@@ -85,7 +88,7 @@ export async function openOwnerDatabase(
   let writerLease: SchemaMigrationLease | null = lease.kind === 'writer' ? lease.lease : null;
   let db: Database.Database | null = null;
   try {
-    await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataDir, ownerId), lease.kind === 'writer');
+    await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataDir, ownerId), lease.kind === 'writer', undefined, options.checkMaintenance);
     if (writerLease) prepareModelDefaultsProfile(dbPath);
     db = createBetterSqliteDatabase(dbPath);
     applyPragmas(db);
@@ -96,7 +99,11 @@ export async function openOwnerDatabase(
       sharedPassive: false,
       checkCompatibility: () => checkMigrationCompatibility(db!, drizzleDir, dbPath),
       prepareRuntimeManifest: () => {
-        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!));
+        if (options.admission) {
+          options.admission.assertCurrent();
+          if (options.admission.profile !== fs.realpathSync(userDataDir)) throw new Error('HANDOVER_UNVERIFIED');
+        }
+        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!), !!options.admission);
       },
       runMigrations: () => runMigrations(db!, dbPath),
       handleSchemaDrift: async () => undefined,

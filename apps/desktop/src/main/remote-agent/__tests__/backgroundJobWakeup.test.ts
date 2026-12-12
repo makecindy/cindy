@@ -336,8 +336,9 @@ describe('BackgroundWakeDeferral', () => {
   });
 
   function setup(opts?: {
-    beforeEnqueue?: (state: { ready: boolean }) => void;
+    beforeEnqueue?: (state: { ready: boolean }) => void | Promise<void>;
     rejectSends?: number;
+    beforeReject?: () => void;
     throwSends?: number;
     unrestored?: boolean;
   }) {
@@ -356,13 +357,14 @@ describe('BackgroundWakeDeferral', () => {
         send: async (input) => {
           if (rejectionsLeft > 0) {
             rejectionsLeft -= 1;
+            opts?.beforeReject?.();
             return { ok: false };
           }
           if (throwsLeft > 0) {
             throwsLeft -= 1;
             throw new Error('host temporarily unavailable');
           }
-          opts?.beforeEnqueue?.(state);
+          await opts?.beforeEnqueue?.(state);
           input.assertDispatchCurrent?.();
           sent.push(input.message);
           return { ok: true, queuedMessageId: input.clientId };
@@ -421,6 +423,55 @@ describe('BackgroundWakeDeferral', () => {
     t.state.ready = true;
     await t.signal();
     expect(t.sent).toEqual([]);
+  });
+
+  it('excludes observed jobs from a merged wake while it is held', async () => {
+    const t = setup();
+    await t.exit('bash_read');
+    await t.exit('bash_unread');
+    t.notifier.onJobObserved('bash_read');
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_unread');
+    expect(t.sent[0]).not.toContain('bash_read');
+  });
+
+  it('preserves a delivering batch when coalescing cannot retract it', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const beforeEnqueue = vi.fn().mockImplementationOnce(() => blocked);
+    const t = setup({ beforeEnqueue });
+    await t.exit('bash_read');
+    await t.exit('bash_first');
+    t.state.ready = true;
+    await t.signal();
+    expect(beforeEnqueue).toHaveBeenCalledTimes(1);
+    await t.exit('bash_second');
+    t.notifier.onJobObserved('bash_read');
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_first');
+    expect(t.sent[0]).not.toContain('bash_read');
+    await t.signal();
+    expect(t.sent).toHaveLength(2);
+    expect(t.sent[1]).toContain('bash_second');
+  });
+
+  it('does not retry a rejected wake invalidated during delivery', async () => {
+    let notifier: RemoteExecBackgroundNotifier;
+    const beforeEnqueue = vi.fn();
+    const t = setup({ rejectSends: 1, beforeReject: () => notifier.onAbort(), beforeEnqueue });
+    notifier = t.notifier;
+    await t.exit('bash_old');
+    t.state.ready = true;
+    await t.signal();
+    await t.signal();
+    expect(beforeEnqueue).not.toHaveBeenCalled();
+    await t.exit('bash_new');
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_new');
   });
 
   it('restores the session queue before deciding, so an unrestored session still gets its wake', async () => {

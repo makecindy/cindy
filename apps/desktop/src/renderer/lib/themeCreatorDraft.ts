@@ -2,7 +2,7 @@ import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKind
 import { CINDY_THEME_CREATOR_NAME } from '../../shared/cindyBuiltInSkills';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
-import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { draftHasContent, getDraft, plainTextToTiptapDoc, saveDraft } from './composerDraftStore';
 import { isSlashCommandUnavailable, loadAllCommands } from './slashCommands';
 
@@ -39,6 +39,5 @@ export async function prefillThemeCreatorDraft(
       focusAtEnd: true,
     });
   }
-  resetDraftWorkspaceTargets();
   return 'prepared';
 }

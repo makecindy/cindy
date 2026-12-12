@@ -12,6 +12,7 @@ import {
   modelGroupCandidateKey,
   modelGroupRouteEffort,
   modelGroupSourceKey,
+  replaceModelGroupSources,
   normalizeModelGroupsConfig,
   sanitizeModelGroupNote,
   type ModelGroupAgentKind,
@@ -538,7 +539,9 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
         void _was;
         route = change.autoSwitch ? rest : { ...rest, autoSwitch: false };
       }
-      if (change.sources !== undefined) route.sources = resolveMembers(change.sources, current.sources, false, ctx);
+      if (change.sources !== undefined) {
+        route = replaceModelGroupSources(route, resolveMembers(change.sources, current.sources, false, ctx));
+      }
       if (exceptions) {
         const { exceptions: _was, ...rest } = route;
         void _was;

@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
 const source = readFileSync(new URL('../mcp-providers.ts', import.meta.url), 'utf8');
-const start = source.indexOf('      sendToSession: async ({');
+const start = source.indexOf('      sendToSession: guardSharedTaskDispatch(');
 const callback = source.slice(start, source.indexOf('      botMessaging:', start));
 const wired = ts.transpileModule(`return {${callback}}.sendToSession;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -23,10 +23,12 @@ function fixture() {
   const noteRemote = vi.fn(async (_child: string) => {});
   const captureRemote = vi.fn((_caller: string) => noteRemote);
   const dependencies = {
+    guardSharedTaskDispatch: (_dispatcherOf: unknown, sendToSession: unknown) => sendToSession,
     tryGetOrcaCollabService: () => ({ sendToSession: send }),
     captureBotCreatedTaskResponsibility: capture,
     beginTeammateTaskCreation: begin,
     reportGroupTaskCreated: report,
+    reportGroupTaskResumed: vi.fn(),
     normalizeAutoTitle,
     getDeviceId: () => 'local',
     checkWorktreeBaseRefArg: () => ({ ok: true }),
@@ -68,7 +70,9 @@ it('binds the actual device-mode creation to the opening turn and the returned q
 it('does not turn a message to an existing task into responsibility', async () => {
   const f = fixture();
   f.send.mockResolvedValueOnce({ ok: true, wakeKind: 'queued', targetSessionId: 'existing' });
-  await f.call({ targetSessionId: 'existing', dispatcherSessionId: 'canonical-bot', message: 'A message' });
+  await expect(f.call({ targetSessionId: 'existing', dispatcherSessionId: 'canonical-bot', message: 'A message' }))
+    .resolves.toMatchObject({ ok: true, targetSessionId: 'existing' });
+  expect(f.report).not.toHaveBeenCalled();
   expect(f.capture).not.toHaveBeenCalled();
   expect(f.record).not.toHaveBeenCalled();
   expect(f.begin).not.toHaveBeenCalled();

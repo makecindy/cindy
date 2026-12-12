@@ -60,12 +60,14 @@ function ensureStarted(): Promise<void> {
       AGENT_NET_TRAFFIC: AGENT_NET_RTC_LOCAL.TRAFFIC,
     });
     ipcMain.handle(DIRECT_LINK_LOCAL.EVENT, (event, payload: unknown) => {
+      if (host.retiringSender(event)) return;
       host.assertSender(event);
-      bridge.receive(payload);
+      finishDataTraffic!.receive(event.sender, () => bridge.receive(payload));
     });
     ipcMain.handle(AGENT_NET_RTC_LOCAL.EVENT, (event, payload: unknown) => {
+      if (host.retiringSender(event)) return;
       host.assertSender(event);
-      agentNetRtcBridge.receive(payload);
+      finishDataTraffic!.receive(event.sender, () => agentNetRtcBridge.receive(payload));
     });
   }
   const generation = epoch;

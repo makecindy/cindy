@@ -307,7 +307,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
           </Button>
           {trailing ? <HStack modifiers={[padding({ horizontal: spacing.lg })]}>{trailing}</HStack> : null}
         </VStack>
-        <SwipeActions.Actions edge="leading" allowsFullSwipe={false}>
+        <SwipeActions.Actions edge="leading" allowsFullSwipe={!busy}>
           <Button
             label={t('devices.list.menu.renameDevice')}
             systemImage="pencil"
@@ -316,7 +316,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
             testID={`deviceManagement.rename.${device.deviceId}`}
           />
         </SwipeActions.Actions>
-        <SwipeActions.Actions edge="trailing" allowsFullSwipe={false}>
+        <SwipeActions.Actions edge="trailing" allowsFullSwipe={!busy}>
           <Button
             label={t('devices.common.delete')}
             systemImage="trash"

@@ -45,6 +45,7 @@ async function fixture() {
     callTool,
   } as unknown as Client);
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => config,
     readCard: async (_session, id) => {

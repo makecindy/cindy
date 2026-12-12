@@ -5,6 +5,7 @@ import {
 } from '@cindy/maker-shared/message-window';
 import { buildMessageStreamRenderProjection, buildCachedRenderItems, buildRenderItems, groupWorkRuns, selectVisibleMessages, collectTurnFinalAssistantClientIds,
   findLastUserMessageClientId, planSessionBelongsToLatestUserTurn } from '../components/chat/MessageStream';
+import { createStreamingMessageProjection } from '../components/chat/streamingMessageProjection';
 import { deriveNavRailEntries } from '../components/chat/messageNavRailModel';
 import { collectAssistantTurnUsageDetails } from '../lib/userTurnUsage';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails';
@@ -488,6 +489,96 @@ it.each([true, false])('places desktop async ask_user at its reply slot and excl
     expect(visibleKinds).toEqual(['user:u1', 'work_group', 'assistant:a1', 'ask_user:ask1', 'work_group', 'assistant:a2']);
     const workGroups = result.items.filter((item) => item.type === 'work_group');
     expect(workGroups[1]?.type === 'work_group' ? workGroups[1].durationMs : undefined).toBe(30_000);
+  } finally {
+    view.setActive(false);
+  }
+});
+
+it('hides expired-hydrated ask_user rows in historyView while still pending and reveals them once settled', async () => {
+  const base = Date.parse('2026-12-10T01:53:00Z');
+  const at = (sec: number) => new Date(base + sec * 1000).toISOString();
+  const rows: HistoryChatMessage[] = [
+    {
+      id: 'ask-withdrawn', clientId: 'ask-withdrawn', role: 'ask_user', content: 'Old question?', createdAt: at(0),
+      askUserRequestId: 'async-question:old', askUserStatus: 'expired', askUserWithdrawalReason: 'merged',
+      askUserQuestions: [{ id: 'async-question:old', question: 'Old question?' }],
+    },
+    {
+      id: 'ask-pending', clientId: 'ask-pending', role: 'ask_user', content: 'Fix 3 issues?', createdAt: at(10),
+      askUserRequestId: 'async-question:live-1', askUserStatus: 'expired',
+      askUserQuestions: [{ id: 'async-question:live-1', question: 'Fix 3 issues?' }],
+    },
+    { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Summary text.', createdAt: at(15), turnCompleted: true },
+  ];
+  const view = new HistoryViewController<HistoryChatMessage>({
+    page: async () => ({ version: 1, items: [{ type: 'messages', key: 'page', messages: rows }], hasMore: false, nextCursor: null }),
+    details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => undefined,
+  });
+  await view.refresh();
+  const historyProjection = createStreamingMessageProjection();
+  try {
+    const whilePending = buildMessageStreamRenderProjection({
+      historyView: view,
+      historySnapshot: view.getSnapshot(),
+      historyLiveMessages: [],
+      isSessionStreaming: false,
+      historyProjection,
+      generatedFilesItemCache: new Map(),
+      renderOptions: { pendingAskUserRequestIds: new Set(['async-question:live-1']) },
+      buildRaw: () => ({ ...buildRenderItems(rows), items: groupWorkRuns(buildRenderItems(rows).items, false) }),
+    });
+    const pendingAskIds = whilePending.items
+      .filter((item) => item.type === 'message' && item.message.role === 'ask_user')
+      .map((item) => item.type === 'message' ? item.message.askUserRequestId : '');
+    expect(pendingAskIds).toEqual(['async-question:old']);
+
+    const afterDismiss = buildMessageStreamRenderProjection({
+      historyView: view,
+      historySnapshot: view.getSnapshot(),
+      historyLiveMessages: [],
+      isSessionStreaming: false,
+      historyProjection,
+      generatedFilesItemCache: new Map(),
+      renderOptions: { pendingAskUserRequestIds: undefined },
+      buildRaw: () => ({ ...buildRenderItems(rows), items: groupWorkRuns(buildRenderItems(rows).items, false) }),
+    });
+    const settledAskIds = afterDismiss.items
+      .filter((item) => item.type === 'message' && item.message.role === 'ask_user')
+      .map((item) => item.type === 'message' ? item.message.askUserRequestId : '');
+    expect(settledAskIds).toEqual(['async-question:old', 'async-question:live-1']);
+
+    const afterAnswerBeforeSnapshotRefresh = buildMessageStreamRenderProjection({
+      historyView: view,
+      historySnapshot: view.getSnapshot(),
+      historyLiveMessages: [
+        {
+          id: 'ask-pending',
+          clientId: 'ask-pending',
+          role: 'ask_user',
+          content: 'Fix 3 issues?',
+          createdAt: at(10),
+          askUserRequestId: 'async-question:live-1',
+          askUserStatus: 'answered',
+          askUserAnswers: { 'async-question:live-1': '先不管' },
+          askUserReply: '先不管',
+          askUserQuestions: [{ id: 'async-question:live-1', question: 'Fix 3 issues?' }],
+        },
+      ],
+      isSessionStreaming: false,
+      historyProjection,
+      generatedFilesItemCache: new Map(),
+      renderOptions: { pendingAskUserRequestIds: undefined },
+      buildRaw: () => ({ ...buildRenderItems(rows), items: groupWorkRuns(buildRenderItems(rows).items, false) }),
+    });
+    const answeredItem = afterAnswerBeforeSnapshotRefresh.items.find(
+      (item) => item.type === 'message' && item.message.askUserRequestId === 'async-question:live-1',
+    );
+    expect(answeredItem?.type === 'message' ? answeredItem.message : null).toMatchObject({
+      askUserStatus: 'answered',
+      askUserAnswers: { 'async-question:live-1': '先不管' },
+      askUserReply: '先不管',
+    });
   } finally {
     view.setActive(false);
   }

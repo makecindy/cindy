@@ -1,3 +1,4 @@
+import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
 import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
@@ -2139,7 +2140,37 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('persists cloud fallback provenance with the avatar and only releases it for a real image', async () => {
+  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
+    const imageFetch = await import('../../../im/publicImageFetch');
+    const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
+    try {
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const restored = await restoreCloudAvatar(actor.avatar);
+      expect(restored).toEqual({ portable: '🤖', fallback: true });
+      if (!('portable' in restored)) throw new Error('Expected a portable fallback');
+      const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
+      const cat = 'cindy://avatar/live/blackcat';
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
+      expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
+
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      const { api, calls } = fakeApi(() => ({}));
+      const saved = await readCompanionActorProfile(bot.id);
+      await publishCompanionActorProfile({
+        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      });
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
+      });
+      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally { download.mockRestore(); }
+  });
+
+  it('preserves cloud fallback provenance across ordinary edits and releases it on image selection', async () => {
     const created = await createBotProfile({ name: 'Restored fallback', avatar: '🤖' }, { avatarFallback: true });
     const readProvenance = (botId = created.id) => {
       const row = h.sqlite!.prepare(`SELECT v.capabilities_json AS json FROM bot_profiles p
@@ -2985,15 +3016,17 @@ describe('Bot canonical Session lifecycle', () => {
       CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
       CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
-    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', orca_role = 'worker' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .rejects.toThrow(/Restore the managed task/);
-    h.sqlite!.prepare("UPDATE sessions SET status = 'active', orca_role = NULL WHERE id = ?").run(first.sessionId);
-    expect(emitSessionCreated).toHaveBeenCalledExactlyOnceWith(first.sessionId);
-    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(first.sessionId);
+    const second = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
+    expect(second).toMatchObject({ ok: true, created: true });
+    if (!second.ok) throw new Error(second.message);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'archived' });
+    expect(h.sqlite!.prepare('SELECT archived_at AS archivedAt FROM bot_session_links WHERE session_id = ?').get(first.sessionId))
+      .toEqual({ archivedAt: expect.any(Number) });
+    expect(emitSessionCreated).toHaveBeenCalledTimes(2);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(1, first.sessionId);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(2, second.sessionId);
+    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(second.sessionId);
     const canonical = h.sqlite!.prepare(
       'SELECT working_dir AS workingDir, model, permission_mode AS permissionMode FROM sessions WHERE id = ?',
     ).get(created.session.id);
@@ -3001,7 +3034,7 @@ describe('Bot canonical Session lifecycle', () => {
       `SELECT s.source, s.status, s.title, s.workspace_kind AS workspaceKind, s.working_dir AS workingDir,
               s.model, s.permission_mode AS permissionMode, l.role, l.route_key AS routeKey
        FROM sessions s JOIN bot_session_links l ON l.session_id = s.id WHERE s.id = ?`,
-    ).get(first.sessionId)).toEqual({
+    ).get(second.sessionId)).toEqual({
       source: 'bot',
       status: 'active',
       title: '[TG·群] 100123',
@@ -3026,7 +3059,7 @@ describe('Bot canonical Session lifecycle', () => {
     );
 
     await expect(archiveBotChannelLanes({ routeKeyPrefix: 'im:telegram:777:' }))
-      .resolves.toEqual([first.sessionId]);
+      .resolves.toEqual([second.sessionId]);
     await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBeNull();
     const fresh = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
     expect(fresh).toMatchObject({ ok: true, created: true });
@@ -5267,6 +5300,70 @@ describe('Bots list unread projection', () => {
     )) as Array<{ id: string; unreadCount: number }>;
     return rows.find((row) => row.id === botId)!.unreadCount;
   }
+
+  it('refuses local Host topic creation and reuse before permission or workspace writes', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId, rootClientId: 'existing' };
+    for (const id of ['existing', 'new']) {
+      insertMessage(rootSessionId, { id, role: 'user', content: id, createdAt: 1 });
+    }
+    const channel = 'local-db:bots:dm-thread:ensure';
+    const first = await invoke(channel, body);
+    const sibling = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:telegram:777:dm', title: 'Sibling' });
+    if (!sibling.ok) throw new Error('Channel fixture was not created');
+    const db = h.sqlite!;
+    db.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id IN (?, ?)").run(first.sessionId, sibling.sessionId);
+    const changes = () => db.prepare('SELECT total_changes()').pluck().get();
+    const before = changes();
+    const prepare = vi.spyOn(await import('../../../maker-ipc/botWorkspaceRuntime.js'), 'privateBotWorkspace');
+    const tx = vi.fn(h.tx!);
+    h.tx = tx;
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const outcomes = await Promise.allSettled([
+        invoke(channel, body), invoke(channel, { ...body, rootClientId: 'new' }),
+      ]);
+      expect(changes()).toBe(before);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(tx).not.toHaveBeenCalled();
+      for (const outcome of outcomes) expect(outcome).toMatchObject({
+        status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' },
+      });
+    } finally {
+      setHostClientMode(originalMode);
+      prepare.mockRestore();
+    }
+  });
+
+  it('refuses a local Host topic list before patching a reply or acknowledging its settlement', async () => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+    const { sessionId } = await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' });
+    insertMessage(sessionId, { id: 'reply', role: 'assistant', content: 'Accepted', createdAt: 2,
+      agentMeta: { samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    const record = assistantSamplingSettlements.put({ sessionId, persistId: 'reply', patch: { samplingAttemptPending: false } });
+    const bytes = readFileSync(record.file);
+    const meta = () => h.sqlite!.prepare('SELECT agent_meta FROM messages WHERE session_id = ? AND client_id = ?')
+      .pluck().get(sessionId, 'reply');
+    const before = meta();
+    const originalMode = isHostClientMode();
+    try {
+      setHostClientMode(true);
+      const [outcome] = await Promise.allSettled([invoke('local-db:bots:dm-thread:list', body)]);
+      expect(meta()).toBe(before);
+      expect(readFileSync(record.file)).toEqual(bytes);
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { code: 'UNSUPPORTED_CAPABILITY' } });
+    } finally {
+      setHostClientMode(originalMode);
+    }
+    const rows = await invoke('local-db:bots:dm-thread:list', body);
+    expect(rows).toEqual([expect.objectContaining({ sessionId, replyCount: 1 })]);
+    expect(JSON.parse(meta() as string)).toMatchObject({ samplingAttemptPending: false, turnCompleted: true });
+    expect(existsSync(record.file)).toBe(false);
+  });
 
   it('does not let a host automatic seed hide replies past a complete window read position', async () => {
     const sessionId = await canonicalFor('bot-1');

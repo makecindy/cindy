@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MobileWorktreeDetectCwdResult } from '@/device-link/mobileMakerTransport';
+import { worktreeBranchGroups } from '@/session/worktreeBranchGroups';
 import { parseReleasedMobileWorktreeCreateResult } from './releasedMobileWorktreeCreateParser';
 import {
   applyWorktreePreferenceOnHost,
@@ -857,5 +858,27 @@ describe('deferred offline worktree queuing', () => {
       .toEqual({ status: 'recovering' });
     expect(worktreeEligibilityFromError(Object.assign(new Error('peer timed out'), { code: 'FILE_PEER_TIMEOUT' })))
       .toEqual({ status: 'recovering' });
+  });
+});
+
+describe('worktree source branch options', () => {
+  const defaultRef = 'refs/remotes/origin/main';
+  const featureRef = 'refs/remotes/upstream/feature/example';
+
+  it('searches the remote display name and keeps the full ref distinct from a local branch', () => {
+    const local = ['main', 'upstream/feature/example'];
+    const groups = worktreeBranchGroups(local, defaultRef, [featureRef, defaultRef], 'UPSTREAM/feature');
+    expect(groups).toEqual({
+      count: 4, hasRemote: true, remoteBranches: [featureRef], localBranches: ['upstream/feature/example'],
+    });
+  });
+
+  it('preserves the default and local choices on old hosts with either response shape', () => {
+    expect(worktreeBranchGroups(['main'], defaultRef, undefined, '')).toEqual({
+      count: 2, hasRemote: true, remoteBranches: [defaultRef], localBranches: ['main'],
+    });
+    expect(worktreeBranchGroups(['main'], undefined, undefined, '')).toEqual({
+      count: 1, hasRemote: false, remoteBranches: [], localBranches: ['main'],
+    });
   });
 });

@@ -28,6 +28,7 @@ import {
   GHOST_NODE_CHILD_MODE_FLAG,
   GHOST_NODE_MAX_CHILDREN_PER_GHOST,
   GHOST_NODE_REQUEST_MAX_TOTAL_MS,
+  ghostInstallApprovalToken,
   isGhostNodeMcpReservedMethod,
   parseGhostNodeChildToHostMessage,
 } from '../../shared/ghost.js';
@@ -40,14 +41,18 @@ import {
   GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV,
   GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
 } from '@cindy/plugin-protocol';
 
+import type { LocalUpdateProcessWait } from './pluginRetirement.js';
+
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
+const CHILD_PROXY_PREPARE_TIMEOUT_MS = 5_000;
 const PROCESS_STOP_GRACE_MS = 2_000;
 const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
 const WORKER_START_ATTEMPTS = 3;
@@ -77,6 +82,7 @@ export interface NodeWorkerProcess {
   stderr: NodeWorkerReadable;
   redactStderr?: boolean;
   hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
+  byokBindingRemoved?: true;
   pid?: number;
   killed?: boolean;
   reconcileExit?(): boolean;
@@ -264,7 +270,13 @@ function readDiagnosticAdapterKilled(child: NodeWorkerProcess): boolean | 'unkno
   }
 }
 
+interface UsageRpcFeedback {
+  onPreview?: (usage: unknown) => void;
+  retryTimedOutUsage?: boolean;
+}
+
 interface PendingRpc {
+  onUsagePreview?: (usage: unknown) => void;
   manifestSnapshot: string;
   approvalRevision?: string;
   hostAbort: AbortController;
@@ -308,6 +320,23 @@ function harnessIdentity(ghost: InstalledGhost): string {
   return `${ghost.dir}\u0000${ghost.approval?.state === 'approved' ? ghost.approval.revision : ''}`;
 }
 
+function nodeInstallIdentity(ghost: InstalledGhost): string {
+  const node = ghost.manifest.node;
+  const normalized = node?.secretBindings
+    ? {
+        ...node,
+        secretBindings: node.secretBindings.map((binding) => ({
+          oauthSecret: binding.oauthSecret,
+          key: binding.key,
+          methods: binding.methods,
+          entry: binding.entry,
+          url: binding.url,
+        })),
+      }
+    : node;
+  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, normalized]);
+}
+
 interface StartingChildProcEntry {
   exited: boolean;
   ghostId: string;
@@ -318,6 +347,7 @@ interface StartingChildProcEntry {
 
 interface WorkerEntry {
   ghost: InstalledGhost;
+  installIdentity: string;
   hostToolIdentity: { dir: string; approvalRevision: string | undefined };
   ownerScopeSnapshot: unknown;
   entryRel: string;
@@ -553,6 +583,11 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
+  private hasDifferentWorkerInstall(ghostId: string, identity: string): boolean {
+    return [...this.workers.values()].some(entry =>
+      GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId && entry.installIdentity !== identity);
+  }
+
   async startResident(ghost: InstalledGhost): Promise<void> {
     this.stoppedGhosts.delete(GhostNodeRuntimeBroker.instanceId(ghost));
     if (ghost.enabled) this.resumeHarnesses(GhostNodeRuntimeBroker.instanceId(ghost));
@@ -587,23 +622,28 @@ export class GhostNodeRuntimeBroker {
   async handleRequest(
     ghostId: string,
     payload: unknown,
-    options?: { recordActivity?: boolean },
+    options?: { recordActivity?: boolean; usageFeedback?: UsageRpcFeedback },
   ): Promise<GhostPipeNodeResult> {
     const recordActivity = options?.recordActivity !== false;
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || !ghost.manifest.node) {
       return errorResult('PERMISSION_DENIED', '插件未申请本地 Node 权限，或当前未启用');
     }
+    const instanceId = GhostNodeRuntimeBroker.instanceId(ghost);
+    const requestInstall = nodeInstallIdentity(ghost);
+    if (this.hasDifferentWorkerInstall(instanceId, requestInstall)) {
+      return errorResult('PERMISSION_DENIED', '插件正在切换版本，请稍后重试');
+    }
     this.stoppedGhosts.delete(ghostId);
     const requestGeneration = this.stopGeneration.get(ghostId)?.value ?? 0;
     const requestManifest = JSON.stringify(ghost.manifest);
-    const requestDirectory = ghost.dir;
     const requestStillCurrent = (): boolean => {
       const current = this.deps.getGhost(ghostId);
       return !this.destroyed && current?.enabled === true
-        && current.dir === requestDirectory
         && (this.stopGeneration.get(ghostId)?.value ?? 0) === requestGeneration
-        && JSON.stringify(current.manifest) === requestManifest;
+        && nodeInstallIdentity(current) === requestInstall
+        && JSON.stringify(current.manifest) === requestManifest
+        && !this.hasDifferentWorkerInstall(instanceId, requestInstall);
     };
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return errorResult('INVALID_REQUEST', 'node-request 载荷必须是对象');
@@ -817,7 +857,7 @@ export class GhostNodeRuntimeBroker {
       }
       entry = await this.ensureWorker(ghost, entryRel, ownerScopeSnapshot);
       this.assertOwnerScopeUsable(ghostId, ownerScopeSnapshot);
-      if (!requestStillCurrent()) {
+      if (!requestStillCurrent() || entry.installIdentity !== requestInstall) {
         clearHostSecrets(hostSecrets);
         return errorResult('PERMISSION_DENIED', '插件已停止或更新，请重新发起调用');
       }
@@ -844,8 +884,10 @@ export class GhostNodeRuntimeBroker {
           return errorResult('RATE_LIMITED', '这个插件同时等待的 Node 请求太多');
         }
       }
+      if (!requestStillCurrent() || entry.installIdentity !== requestInstall) {
+        return errorResult('PERMISSION_DENIED', '插件已停止或更新，请重新发起调用');
+      }
       if (hostSecrets) {
-        if (!requestStillCurrent()) return errorResult('PERMISSION_DENIED', '插件已停止或更新，请重新发起调用');
         for (const v of Object.values(hostSecrets)) {
           if (v) entry.exposedSecretValues.add(v);
         }
@@ -862,6 +904,7 @@ export class GhostNodeRuntimeBroker {
         signal,
         signal ? request.callId as string : undefined,
         secretInputCompleted,
+        options?.usageFeedback,
       );
       if (hostSecrets) {
         clearHostSecrets(hostSecrets);
@@ -1100,7 +1143,18 @@ export class GhostNodeRuntimeBroker {
     for (const proc of [...(this.liveProcesses.get(ghostId) ?? [])]) proc.reconcileExit?.();
   }
 
-  private readonly childReservations = new Map<string, number>();
+  private readonly childReservations = new Map<WorkerEntry, number>();
+
+  private currentChildReservations(ghostId: string): number {
+    let total = 0;
+    for (const [entry, count] of this.childReservations) {
+      if (
+        GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId
+        && this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) === entry
+      ) total += count;
+    }
+    return total;
+  }
 
   private replyToWorker(entry: WorkerEntry, message: GhostNodeChildToWorkerMessage): void {
     if (!this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), entry.ownerScopeSnapshot)) return;
@@ -1148,19 +1202,65 @@ export class GhostNodeRuntimeBroker {
       fail('子进程入口必须逐字命中 ghost.json 申报清单(node.entry / node.entries)');
       return;
     }
-    const reserved = this.childReservations.get(ghostId) ?? 0;
+    const reserved = this.currentChildReservations(ghostId);
     if (this.childCountOf(ghostId) + reserved >= GHOST_NODE_MAX_CHILDREN_PER_GHOST) {
       fail(`同时在世的子进程最多 ${GHOST_NODE_MAX_CHILDREN_PER_GHOST} 个`);
       return;
     }
-    this.childReservations.set(ghostId, reserved + 1);
+    this.childReservations.set(entry, (this.childReservations.get(entry) ?? 0) + 1);
+    this.clearIdleTimer(entry);
     try {
       await this.spawnChildReserved(entry, message, ghostId);
     } finally {
-      const left = (this.childReservations.get(ghostId) ?? 1) - 1;
-      if (left <= 0) this.childReservations.delete(ghostId);
-      else this.childReservations.set(ghostId, left);
+      const left = (this.childReservations.get(entry) ?? 1) - 1;
+      if (left <= 0) this.childReservations.delete(entry);
+      else this.childReservations.set(entry, left);
+      this.scheduleIdleStop(entry);
     }
+  }
+
+  private childEntryIsApprovedHarness(ghost: InstalledGhost | null, entryRel: string): boolean {
+    if (!ghost || !ghost.enabled || ghost.approval?.state !== 'approved') return false;
+    return approvedGhostHarnesses(ghost).some(
+      (harness) => harness.protocol === 'acp' && harness.entry === entryRel,
+    );
+  }
+
+  private async resolveChildHarnessProxy(ghostId: string, entryRel: string): Promise<string | undefined> {
+    if (!this.childEntryIsApprovedHarness(this.deps.getGhost(ghostId), entryRel)) return undefined;
+    try {
+      const pendingProxy = this.deps.prepareLocalHarnessProxy?.();
+      if (!pendingProxy) return undefined;
+      const harnessProxy = await this.boundProxyPrepare(pendingProxy);
+      if (!harnessProxy) return undefined;
+      const current = this.deps.getGhost(ghostId);
+      return this.childEntryIsApprovedHarness(current, entryRel) ? harnessProxy : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private boundProxyPrepare(promise: Promise<string | undefined>): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = this.setTimer(() => {
+        if (settled) return;
+        settled = true;
+        resolve(undefined);
+      }, CHILD_PROXY_PREPARE_TIMEOUT_MS);
+      timer.unref?.();
+      promise.then((value) => {
+        if (settled) return;
+        settled = true;
+        this.clearTimer(timer);
+        resolve(value);
+      }, () => {
+        if (settled) return;
+        settled = true;
+        this.clearTimer(timer);
+        resolve(undefined);
+      });
+    });
   }
 
   private async spawnChildReserved(
@@ -1184,6 +1284,19 @@ export class GhostNodeRuntimeBroker {
       return;
     }
 
+    const harnessProxy = await this.resolveChildHarnessProxy(ghostId, message.entry);
+    const current = this.deps.getGhost(ghostId);
+    if (
+      this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) !== entry
+      || this.stoppedGhosts.has(ghostId)
+      || !current
+      || nodeInstallIdentity(current) !== entry.installIdentity
+      || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      || (message.rpcId !== undefined && !this.isLiveBoundRpc(entry, message.rpcId))
+    ) {
+      fail('插件状态已变化，子进程不再启动');
+      return;
+    }
     let proc: NodeWorkerProcess;
     try {
       proc = this.deps.spawnChildProcess(
@@ -1192,6 +1305,7 @@ export class GhostNodeRuntimeBroker {
         ghostId,
         message.args ?? [],
         entry.ghost.manifest.node?.inheritEnv === true,
+        harnessProxy,
       );
     } catch (error) {
       fail(error instanceof Error ? error.message : '子进程启动失败');
@@ -1326,6 +1440,7 @@ export class GhostNodeRuntimeBroker {
   private readonly harnessSpawnBlocked = new Set<string>();
 
   resumeHarnesses(ghostId: string): void {
+    if (this.deps.startBlockedReason?.(ghostId)) return;
     this.harnessSpawnBlocked.delete(ghostId);
     this.cancelProcessDrainWaiters(ghostId);
   }
@@ -1402,6 +1517,8 @@ export class GhostNodeRuntimeBroker {
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
+    const blocked = this.deps.startBlockedReason?.(ghostId);
+    if (blocked) throw new AgentStartupStoppedError(new Error(blocked));
     const readGhostSafely = (): InstalledGhost | null => {
       try {
         return this.deps.getGhost(ghostId);
@@ -1440,6 +1557,7 @@ export class GhostNodeRuntimeBroker {
     const byokRelay = options?.hostModelProxy?.byokRelay;
     const revokedStartup = () => new AcpConnectionClosedError({
       reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+      ...(byokRelay?.bindingRemoved?.() ? { byokBindingRemoved: true } as const : {}),
     });
     const rejectRevokedStartup = (): never => {
       const error = revokedStartup();
@@ -1477,7 +1595,8 @@ export class GhostNodeRuntimeBroker {
       return !this.destroyed && !this.harnessSpawnBlocked.has(ghostId)
         && (this.stopGeneration.get(ghostId)?.value ?? 0) === generation
         && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
-        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
+        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId)
+        && !this.deps.startBlockedReason?.(ghostId);
     };
     let proc: NodeWorkerProcess;
     try {
@@ -1511,7 +1630,7 @@ export class GhostNodeRuntimeBroker {
         };
       }
       if (byokRelay && (!isLocalWorkspace || !stillApproved() || !byokRelay.current()
-        || !ghost.approvedByokModelRelay?.includes(harnessId))) {
+        || (!ghost.approvedByokModelRelay?.includes(harnessId) && !byokRelay.administratorAuthorized?.()))) {
         throw revokedStartup();
       }
       const hostModelProxy = options?.hostModelProxy;
@@ -1520,6 +1639,7 @@ export class GhostNodeRuntimeBroker {
         [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: hostModelProxy.token,
         [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: hostModelProxy.protocol,
         [GHOST_HARNESS_HOST_MODEL_ID_ENV]: hostModelProxy.modelId,
+        ...(hostModelProxy.profileDir ? { [GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV]: hostModelProxy.profileDir } : {}),
         ...(hostModelProxy.contextWindow !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV]: String(hostModelProxy.contextWindow) } : {}),
         ...(hostModelProxy.maxOutputTokens !== undefined
@@ -1679,6 +1799,9 @@ export class GhostNodeRuntimeBroker {
     this.stopGeneration.set(ghostId, { value: (previousGeneration?.value ?? 0) + 1, blockingReason: reason });
     this.cancelProcessDrainWaiters(ghostId);
     this.stoppedGhosts.add(ghostId);
+    for (const start of this.startControllers.values()) {
+      if (start.id === ghostId) start.controller.abort(new WorkerStartError('Node 工作进程启动已取消', false, true));
+    }
     this.harnessSpawnBlocked.add(ghostId);
     this.deps.onStopped?.(ghostId);
     for (const harness of [...(this.harnessProcesses.get(ghostId) ?? [])]) {
@@ -1692,17 +1815,24 @@ export class GhostNodeRuntimeBroker {
     }
   }
 
-  async stopAndWait(ghostId: string, reason?: 'plugin-update'): Promise<void> {
+  async stopAndWait(ghostId: string, reason?: 'plugin-update', update?: LocalUpdateProcessWait, onSettledLate?: () => void): Promise<void> {
     this.stoppedGhosts.add(ghostId);
     this.reconcileProcessExits(ghostId);
     const processes = new Set(this.liveProcesses.get(ghostId) ?? []);
-    const exited = [...processes].map((process) => this.waitForProcessExit(process, ghostId));
+    const nextGeneration = (this.stopGeneration.get(ghostId)?.value ?? 0) + 1;
+    const stopCurrent = () => !this.destroyed && this.stopGeneration.get(ghostId)?.value === nextGeneration &&
+      this.harnessSpawnBlocked.has(ghostId) && !this.liveProcesses.get(ghostId)?.size;
+    const wait = update && { signal: update.signal, onTimeout: (error: Error) => update.onTimeout(error, stopCurrent) };
+    const exited = [...processes].map(process => this.waitForProcessExit(process, ghostId, wait));
     this.stop(ghostId, reason);
     const generation = this.stopGeneration.get(ghostId)?.value ?? 0;
     try {
       await Promise.all(exited);
     } catch (error) {
-      this.notifyWhenStopSettlesLate(ghostId, processes, generation);
+      if (onSettledLate && this.stopGeneration.get(ghostId)?.value === generation) {
+        this.whenProcessesExited(ghostId, onSettledLate);
+      }
+      if (!update) this.notifyWhenStopSettlesLate(ghostId, processes, generation);
       throw error;
     }
   }
@@ -1723,7 +1853,8 @@ export class GhostNodeRuntimeBroker {
     });
   }
 
-  private waitForProcessExit(process: NodeWorkerProcess, ghostId: string): Promise<void> {
+  private waitForProcessExit(process: NodeWorkerProcess, ghostId: string,
+    update?: { signal: AbortSignal; onTimeout(error: Error): void }): Promise<void> {
     return new Promise((resolve, reject) => {
       let settled = false;
       let processError: Error | null = null;
@@ -1732,24 +1863,36 @@ export class GhostNodeRuntimeBroker {
         if (settled) return;
         settled = true;
         if (timer) this.clearTimer(timer);
+        update?.signal.removeEventListener('abort', abort);
+        process.off?.('exit', exit);
         outcome();
       };
-      timer = this.setTimer(
-        () =>
-          settle(() =>
-            reject(
-              processError
-                ? new Error(`插件 Node 进程停止失败(${ghostId}): ${processError.message}`)
-                : new Error(`插件 Node 进程停止超时(${ghostId})`),
-            ),
-          ),
-        PROCESS_STOP_WAIT_TIMEOUT_MS,
-      );
+      const exit = () => settle(resolve);
+      const abort = () => settle(() => reject(update?.signal.reason));
+      const failure = (error: Error) => new Error(`插件 Node 进程停止失败(${ghostId}): ${error.message}`);
+      const reconcile = () => {
+        if (settled || !process.reconcileExit) return;
+        try { process.reconcileExit(); } catch (error) { settle(() => reject(error)); }
+        if (!settled) {
+          timer = this.setTimer(reconcile, 1_000);
+          timer.unref?.();
+        }
+      };
+      timer = this.setTimer(() => {
+        const error = processError ? failure(processError) : new Error(`插件 Node 进程停止超时(${ghostId})`);
+        if (update && !processError) {
+          update.onTimeout(error);
+          reconcile();
+        } else settle(() => reject(error));
+      }, PROCESS_STOP_WAIT_TIMEOUT_MS);
       timer.unref?.();
-      process.once('exit', () => settle(resolve));
+      process.once('exit', exit);
       process.once('error', (error) => {
         processError = error;
+        if (update) settle(() => reject(failure(error)));
       });
+      update?.signal.addEventListener('abort', abort, { once: true });
+      if (update?.signal.aborted) abort();
     });
   }
 
@@ -1930,6 +2073,9 @@ export class GhostNodeRuntimeBroker {
 
   destroyAll(): void {
     this.destroyed = true;
+    for (const { controller } of this.startControllers.values()) {
+      controller.abort(new WorkerStartError('Node 工作进程启动已取消', false, true));
+    }
     for (const ghostId of [...this.processDrainWaiters.keys()]) {
       this.cancelProcessDrainWaiters(ghostId);
     }
@@ -1939,8 +2085,8 @@ export class GhostNodeRuntimeBroker {
     for (const [key, entry] of [...this.workers]) this.stopWorker(key, entry);
   }
 
+  private readonly startControllers = new Map<string, { id: string; scope: unknown; controller: AbortController }>();
   private readonly startingWorkers = new Map<string, Promise<WorkerEntry>>();
-  private readonly startingWorkerScopes = new Map<string, unknown>();
 
   private readonly stoppedGhosts = new Set<string>();
   private readonly stopGeneration = new Map<string, {
@@ -1958,10 +2104,22 @@ export class GhostNodeRuntimeBroker {
     entryRel: string,
     ownerScopeSnapshot: unknown,
   ): Promise<WorkerEntry> {
-    const key = GhostNodeRuntimeBroker.keyOf(GhostNodeRuntimeBroker.instanceId(ghost), entryRel);
+    const ghostId = GhostNodeRuntimeBroker.instanceId(ghost);
+    const installIdentity = nodeInstallIdentity(ghost);
+    const assertInstall = (entry?: WorkerEntry) => {
+      const blocked = this.deps.startBlockedReason?.(ghostId);
+      if (blocked) throw new WorkerStartError(blocked, false, true);
+      if (this.hasDifferentWorkerInstall(ghostId, installIdentity) ||
+        (entry && entry.installIdentity !== installIdentity)) {
+        throw new WorkerStartError('插件正在切换版本，请稍后重试', false, true);
+      }
+    };
+    assertInstall();
+    const key = GhostNodeRuntimeBroker.keyOf(ghostId, entryRel);
     const inflight = this.startingWorkers.get(key);
     if (inflight) {
       const entry = await inflight;
+      assertInstall(entry);
       this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
       this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), entry.ownerScopeSnapshot);
       return entry;
@@ -1972,14 +2130,17 @@ export class GhostNodeRuntimeBroker {
       this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), existing.ownerScopeSnapshot);
       return existing;
     }
-    this.startingWorkerScopes.set(key, ownerScopeSnapshot);
-    const starting = this.startWorkerWithRetry(ghost, entryRel, key, ownerScopeSnapshot);
+    const controller = new AbortController();
+    this.startControllers.set(key, { id: GhostNodeRuntimeBroker.instanceId(ghost), scope: ownerScopeSnapshot, controller });
+    const starting = this.startWorkerWithRetry(ghost, entryRel, key, ownerScopeSnapshot, controller.signal);
     this.startingWorkers.set(key, starting);
     try {
-      return await starting;
+      const entry = await starting;
+      assertInstall(entry);
+      return entry;
     } finally {
+      this.startControllers.delete(key);
       this.startingWorkers.delete(key);
-      this.startingWorkerScopes.delete(key);
     }
   }
 
@@ -1988,6 +2149,7 @@ export class GhostNodeRuntimeBroker {
     entryRel: string,
     key: string,
     ownerScopeSnapshot: unknown,
+    signal: AbortSignal,
   ): Promise<WorkerEntry> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
     if (this.destroyed || this.stoppedGhosts.has(GhostNodeRuntimeBroker.instanceId(ghost))) {
@@ -2000,7 +2162,9 @@ export class GhostNodeRuntimeBroker {
     let lastError = new Error('Node 工作进程启动失败');
     for (let attempt = 1; attempt <= WORKER_START_ATTEMPTS; attempt++) {
       if (attempt > 1) {
-        await this.delay(WORKER_START_RETRY_DELAYS_MS[attempt - 2] ?? 750);
+        signal.throwIfAborted();
+        await this.delay(WORKER_START_RETRY_DELAYS_MS[attempt - 2] ?? 750, signal);
+        signal.throwIfAborted();
         this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
         if (this.destroyed || this.stoppedGhosts.has(GhostNodeRuntimeBroker.instanceId(ghost))) throw lastError;
         const fresh = this.deps.getGhost(GhostNodeRuntimeBroker.instanceId(ghost));
@@ -2028,6 +2192,7 @@ export class GhostNodeRuntimeBroker {
           key,
           ownerScopeSnapshot,
           attemptDiagnostic,
+          signal,
         );
         debugDiagnostic(this.deps.log, 'ghost node startup settlement', {
           ghostId: ghost.manifest.id,
@@ -2083,6 +2248,7 @@ export class GhostNodeRuntimeBroker {
     key: string,
     ownerScopeSnapshot: unknown,
     attemptDiagnostic: StartAttemptDiagnostic,
+    signal: AbortSignal,
   ): Promise<WorkerEntry> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
     const node = ghost.manifest.node;
@@ -2110,6 +2276,7 @@ export class GhostNodeRuntimeBroker {
     attemptDiagnostic.pid = readChildDiagnosticPid();
     const entry: WorkerEntry = {
       ghost,
+      installIdentity: nodeInstallIdentity(ghost),
       hostToolIdentity: { dir: ghost.dir,
         approvalRevision: ghost.approval?.state === 'approved' ? ghost.approval.revision : undefined },
       ownerScopeSnapshot,
@@ -2226,12 +2393,16 @@ export class GhostNodeRuntimeBroker {
       await new Promise<void>((resolve, reject) => {
         let settled = false;
         let startTimer: NodeJS.Timeout | null = null;
+        const abort = () => settle(() => reject(signal.reason));
         const settle = (outcome: () => void) => {
           if (settled) return;
           settled = true;
+          signal.removeEventListener('abort', abort);
           if (startTimer) this.clearTimer(startTimer);
           outcome();
         };
+        if (signal.aborted) { abort(); return; }
+        signal.addEventListener('abort', abort, { once: true });
         startTimer = this.setTimer(
           () =>
             settle(() => {
@@ -2313,9 +2484,17 @@ export class GhostNodeRuntimeBroker {
     return entry;
   }
 
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = this.setTimer(resolve, ms);
+  private delay(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        this.clearTimer(timer);
+        reject(signal.reason);
+      };
+      const timer = this.setTimer(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', abort, { once: true });
       timer.unref?.();
     });
   }
@@ -2357,6 +2536,7 @@ export class GhostNodeRuntimeBroker {
     signal?: AbortSignal,
     callId?: string,
     secretInputCompleted = false,
+    usageFeedback?: UsageRpcFeedback,
   ): Promise<unknown> {
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), ownerScopeSnapshot);
     if (signal?.aborted) return Promise.reject(new NodeRpcError('cancelled', 'The tool call was cancelled'));
@@ -2364,6 +2544,7 @@ export class GhostNodeRuntimeBroker {
     const id = String(entry.nextId++);
     return new Promise((resolve, reject) => {
       const pending: PendingRpc = {
+        onUsagePreview: usageFeedback?.onPreview,
         manifestSnapshot: JSON.stringify(entry.ghost.manifest),
         approvalRevision: entry.ghost.approval?.state === 'approved' ? entry.ghost.approval.revision : undefined,
         hostAbort: new AbortController(),
@@ -2412,8 +2593,9 @@ export class GhostNodeRuntimeBroker {
           id,
           method,
           params,
-          ...(signal || (hostSecrets && Object.keys(hostSecrets).length > 0)
+          ...(signal || usageFeedback || (hostSecrets && Object.keys(hostSecrets).length > 0)
             ? { cindy: {
+                ...(usageFeedback ? { usagePreview: true, retryTimedOutUsage: usageFeedback.retryTimedOutUsage === true } : {}),
                 ...(signal ? { cancelWithCall: true } : {}),
                 ...(secretInputCompleted ? { secretInputCompleted: true } : {}),
                 ...(hostSecrets && Object.keys(hostSecrets).length > 0 ? { secrets: hostSecrets } : {}),
@@ -2556,6 +2738,16 @@ export class GhostNodeRuntimeBroker {
       });
       return;
     }
+    if (msg.method === 'cindy/harness-usage-preview' && msg.params && typeof msg.params === 'object') {
+      const { requestId, usage } = msg.params as Record<string, unknown>;
+      const pending = typeof requestId === 'string' ? entry.pending.get(requestId) : undefined;
+      if (pending?.onUsagePreview && this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), pending.ownerScopeSnapshot)) {
+        const accept = pending.onUsagePreview;
+        pending.onUsagePreview = undefined;
+        accept(usage);
+      }
+      return;
+    }
     if (typeof msg.method === 'string') {
       this.deps.sendToGhost?.(GhostNodeRuntimeBroker.instanceId(entry.ghost), {
         type: 'event',
@@ -2602,8 +2794,8 @@ export class GhostNodeRuntimeBroker {
       this.stopWorker(key, entry);
     }
     if (!hasCurrentWorker) {
-      for (const [key, scope] of this.startingWorkerScopes) {
-        if (key.startsWith(`${ghostId}::`) && isGhostOwnerScopeUsable(this.deps.ownerScope, scope)) {
+      for (const { id, scope } of this.startControllers.values()) {
+        if (id === ghostId && isGhostOwnerScopeUsable(this.deps.ownerScope, scope)) {
           hasCurrentWorker = true;
           break;
         }

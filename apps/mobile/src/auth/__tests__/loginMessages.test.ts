@@ -14,7 +14,7 @@ import {
   resolveLoginLocale,
   type LoginLocale,
 } from "@/auth/loginMessages";
-import { LOGIN_CONSENT_DIALOG } from "@/auth/loginSkinLayout";
+import { LOGIN_CONSENT_DIALOG, LOGIN_ERROR_TEXT, LOGIN_TEXT_LINK } from "@/auth/loginSkinLayout";
 
 const LOCALES: LoginLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
 
@@ -48,6 +48,17 @@ describe("loginMessages 5 语 catalog", () => {
       expect(catalog.endpointGateSubtitle, `locale=${locale}`).toContain(
         "{reason}",
       );
+    }
+  });
+
+  it("首屏扫码提示逐语只含一个 {action},拼上扫码登录后单行放得下", () => {
+    const estimate = (text: string) =>
+      [...text].reduce((sum, character) => sum + ((character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : 1) * LOGIN_TEXT_LINK.font, 0);
+    for (const locale of LOCALES) {
+      const catalog = loginMessages[locale];
+      expect(catalog.scanPrompt.split("{action}"), `locale=${locale}`).toHaveLength(2);
+      const line = catalog.scanPrompt.replace("{action}", catalog.signupScan);
+      expect(estimate(line), `locale=${locale} ${line}`).toBeLessThanOrEqual(LOGIN_ERROR_TEXT.width * 0.9);
     }
   });
 

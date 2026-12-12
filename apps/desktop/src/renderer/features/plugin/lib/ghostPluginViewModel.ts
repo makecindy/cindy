@@ -15,6 +15,8 @@ import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import { marketItemMatchesInstalledGhost, type PluginPresentationOrigin } from './pluginMarketPresentation';
 
 export interface GhostPluginListItem {
+  byokManagedBy?: string[];
+  engineWithoutModelTools?: true;
   id: string;
   ghostId: string;
   installationLabelKey?: 'localDevelopment' | 'publicInstall' | 'organizationInstall';
@@ -23,6 +25,7 @@ export interface GhostPluginListItem {
   description: string;
   publisherKind?: PluginMarketItem['publisherKind'];
   origin?: PluginPresentationOrigin;
+  organizationAdopted?: boolean;
   version: string;
   enabled: boolean;
   canUse: boolean;
@@ -49,6 +52,7 @@ export function ghostPrimaryAction(
 }
 export interface GhostPluginDetail extends GhostPluginListItem {
   releaseNotes?: string;
+  byokBindingRequired?: true;
   trust: GhostTrustInfo;
   author: string | null;
   contents: readonly string[];
@@ -224,6 +228,8 @@ export function toGhostPluginListItem(
   };
   return {
     id: installedGhostStoragePart(ghost),
+    ...(ghost.byokManagedBy ? { byokManagedBy: ghost.byokManagedBy } : {}),
+    ...(manifest.harnesses?.length && pluginDetailTools(manifest).length === 0 ? { engineWithoutModelTools: true as const } : {}),
     ghostId: manifest.id,
     ...(ghost.namespaceState === 'confirmed' ? {
       installationLabelKey: ghost.namespace === 'local' || ghost.publishingSource?.kind === 'local'
@@ -239,6 +245,8 @@ export function toGhostPluginListItem(
       : ghost.publishingSource?.kind === 'local' || (ghost.namespaceState === 'confirmed' && ghost.namespace === 'local') ? 'local'
         : ghost.namespaceState === 'confirmed' && ghost.namespace && ghost.namespace !== 'local'
           ? 'organization' : undefined,
+    ...(ghost.organizationAdopted === true && (ghost.publishingSource === undefined || ghost.publishingSource.kind === 'public-market')
+      ? { organizationAdopted: true } : {}),
     version: manifest.version,
     enabled: ghost.enabled,
     canUse: Boolean(manifest.command),
@@ -277,10 +285,17 @@ export function toGhostPluginDetail(
     ...listItem,
     trust: listItem.trust!,
     releaseNotes: manifest.releaseNotes,
+    ...(ghost.byokBindingRequired ? { byokBindingRequired: true as const } : {}),
     author: listItem.origin === 'public' && listItem.publisherKind !== 'official'
       ? null : presentation ? presentation.author : ghostFallbackDisplayAuthor(ghost),
     contents: ghostContentKeys(manifest),
-    permissions: ghostPermissionItems(manifest),
+    permissions: [
+      ...ghostPermissionItems(manifest),
+      ...(ghost.deferredDownloadHosts ?? []).map(host => ({
+        key: `network:download:${host}`, kind: 'network' as const, labelKey: 'downloadHost', labelArgs: { host },
+        detailKey: 'downloadHostApproval',
+      })),
+    ],
     tools: pluginDetailTools(manifest),
     hasSettingsUi: Boolean(manifest.settingsHtml),
     hasTaskPreferences:

@@ -180,6 +180,40 @@ describe('group row', () => {
     expect(byId('botGroups.item.mac.g-ext')?.querySelector('[data-testid="botGroup.externalBadge"]')?.textContent).toBe('groupChat.externalBadge');
     expect(byId('botGroups.item.mac.g-int')?.querySelector('[data-testid="botGroup.externalBadge"]')).toBeNull();
   });
+
+  it('never shows an error dot on group rows even for legacy error phase while preserving awaiting status', async () => {
+    const errored = row('mac', 'g-err', { timestamp: 10, preview: 'hi', teammateActivity: { phase: 'error' } });
+    const awaiting = row('mac', 'g-wait', { timestamp: 9, preview: 'hi', teammateActivity: { phase: 'needs-interaction' } });
+    await act(async () => root.render(el('div', null,
+      el(BotGroupListRow, { key: errored.key, row: errored, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: awaiting.key, row: awaiting, online: true, last: true, onPress: () => {} }),
+    )));
+    expect(byId('botGroups.item.mac.g-err')?.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
+    expect(byId('botGroups.item.mac.g-wait')?.querySelector('[data-testid="teammate.status.awaiting"]')).not.toBeNull();
+  });
+
+  it('distinguishes @me blue count from ordinary neutral count and omits duplicate avatar unread dots', async () => {
+    const plain = {
+      ...row('', 'g-plain', { timestamp: 10, preview: 'hi', lastReplyAt: 10 }),
+      lastReplySequence: '10',
+      chatUnread: { count: 3, mentioned: false, threadCount: 0, threadMentioned: false },
+    };
+    const mentioned = {
+      ...row('', 'g-mention', { timestamp: 11, preview: '@me hi', lastReplyAt: 11 }),
+      lastReplySequence: '11',
+      chatUnread: { count: 2, mentioned: true, threadCount: 0, threadMentioned: false },
+    };
+    await act(async () => root.render(el('div', null,
+      el(BotGroupListRow, { key: plain.key, row: plain, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentioned.key, row: mentioned, online: true, last: true, onPress: () => {} }),
+    )));
+    const plainRow = byId('botGroups.item..g-plain')!;
+    const mentionRow = byId('botGroups.item..g-mention')!;
+    expect(plainRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('3');
+    expect(plainRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+    expect(mentionRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('@ 2');
+    expect(mentionRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  });
 });
 
 describe('create from the home teammate section + menu', () => {

@@ -9,7 +9,7 @@ import {
   removeRecentWorkdir,
 } from './localDb/ipc/recentWorkdirsCore.js';
 import { restoreLocalProjectVisibility } from './sidebarSettingsStoreCore.js';
-import { readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
+import { readProjectDirectoryIdentities, readProjectDirectories, setProjectDirectories } from './projectDirectoryStore.js';
 import {
   projectAliasComparisonKey,
   parseProjectDirectories,
@@ -273,6 +273,7 @@ async function writeProjectInfo(
       if (!status.held) throwIpcError('INTERNAL', 'Project settings are busy');
       assertCurrent();
       const previousDirectories = currentDirectories();
+      const previousIdentities = directories && readProjectDirectoryIdentities(projectKey);
       const previouslyRegistered = body.create ? await hasRecentWorkdir(projectKey.slice(6)) : true;
       if (authorizedProjectKey !== projectKey) {
         await authorizeProjectDirectoryChanges({
@@ -373,7 +374,7 @@ async function writeProjectInfo(
         if (registered && !previouslyRegistered)
           await removeRecentWorkdir(projectKey.slice(6), process.platform, ...dispatchGuard);
         if (directoriesWritten)
-          await setProjectDirectories(projectKey, previousDirectories, assertCurrent);
+          await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);
         if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
         if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
         if ('icon' in changes)

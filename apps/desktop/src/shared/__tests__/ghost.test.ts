@@ -29,6 +29,22 @@ it.each([2, 3])('preserves preferred navigation icons and ignores malformed hint
   }
 });
 
+it('ignores invalid navigation paths without changing installation permissions in either reader', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.92', id: 'nav-icon', name: 'Navigation', version: '1.0.0', entry: 'main.js' };
+  const view = { html: 'view.html', icon: 'globe' };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    for (const navIcon of ['../a.svg', 'CON.svg', 'icon.png', 17, null]) {
+      const result = validate({ ...base, mainView: { ...view, navIcon } });
+      expect(result).toMatchObject({ ok: true, manifest: { mainView: view } });
+      if (result.ok) expect(result.manifest.mainView).not.toHaveProperty('navIcon');
+    }
+  }
+  const before = validateGhostManifest({ ...base, mainView: view });
+  const after = validateGhostManifest({ ...base, mainView: { ...view, navIcon: 'assets/nav.svg' } });
+  if (!before.ok || !after.ok) throw new Error('invalid navigation fixture');
+  expect(ghostPermissionProjectionFingerprint(after.manifest)).toBe(ghostPermissionProjectionFingerprint(before.manifest));
+});
+
 it('validates and projects each host tool group independently in both manifest readers', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'host-tools', name: 'Host tools', version: '1.0.0', entry: 'main.js' };
   const agent = { hostTools: ['history', 'scheduler', 'terminal', 'future-group'] };

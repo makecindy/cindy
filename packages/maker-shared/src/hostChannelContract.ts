@@ -2,6 +2,12 @@ export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
+function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return {};
+  const expectedTailRecoveryId = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
+}
+
 export interface HostChannelDef {
   readonly desktopChannel: string;
   readonly webPath: string;
@@ -451,6 +457,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
       return {
         sessionId,
         ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+        ...tailRecoveryGuardBody(opts),
       };
     },
   },
@@ -458,7 +465,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:clear-error',
     webPath: 'maker.input.clearError',
     hostPath: '/api/input/clear-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => ({ sessionId, ...tailRecoveryGuardBody(opts) }),
   },
 
   {
@@ -710,6 +717,39 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 
   {
+    desktopChannel: 'model-groups:alignment-plan',
+    webPath: 'modelGroups.alignmentPlan',
+    hostPath: '/api/model-groups/alignment-plan',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-apply',
+    webPath: 'modelGroups.alignmentApply',
+    hostPath: '/api/model-groups/alignment-apply',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-undo',
+    webPath: 'modelGroups.alignmentUndo',
+    hostPath: '/api/model-groups/alignment-undo',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-pending',
+    webPath: 'modelGroups.alignmentPending',
+    hostPath: '/api/model-groups/alignment-pending',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+
+  {
     desktopChannel: 'plugin-market:list-installed',
     webPath: 'pluginMarket.listInstalled',
     hostPath: '/api/plugins/list',
@@ -786,6 +826,16 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 ];
 
+export const HOST_PROJECT_SEARCH = {
+  start: { desktopChannel: 'maker:search:start', path: '/api/project-search/start' },
+  cancel: { desktopChannel: 'maker:search:cancel', path: '/api/project-search/cancel' },
+} as const;
+
+export const HOST_TERMINAL_SHELL_READS = {
+  list: { desktopChannel: 'terminal:list-available-shells', hostPath: '/api/terminal/list-available-shells' },
+  preference: { desktopChannel: 'terminal:get-default-shell-pref', hostPath: '/api/terminal/get-default-shell-pref' },
+} as const;
+
 export function createHostChannelHandlers(
   request: (path: string, body: unknown, method: 'POST' | 'GET') => Promise<unknown>,
 ): Record<string, (args?: unknown[]) => Promise<unknown>> {
@@ -803,3 +853,11 @@ export function unsupportedHostChannel(path: string): Error & { code: string } {
     code: 'HOST_CHANNEL_UNSUPPORTED',
   });
 }
+
+export const HOST_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:migration:startup-progress',
+  path: '/control/startup/migration',
+  bind: '/control/startup/migration/bind',
+  header: 'x-cindy-migration-binding',
+  challenge: 'x-cindy-migration-document',
+} as const;

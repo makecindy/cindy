@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { isDeferredHistoryPush, deferredToolBoundary } from '../historyViewPush';
+import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 import * as subscriptions from '../subscriptions';
 afterEach(() => subscriptions.__testing.reset());
 describe('per-controller deferred history', () => {
@@ -83,6 +84,19 @@ describe('per-controller deferred history', () => {
     expect(deferredToolBoundary(start)).toEqual(push('tool_use', { toolUseId: 't', toolName: 'Read', input: null }));
     expect(JSON.stringify(start).length).toBeGreaterThan(100000);
   });
+});
+
+it('sends generate_image results with images live while screenshots and the step header stay folded', () => {
+  const image = withToolProcessMedia('Generated', [{ kind: 'image', url: `cindy-media://blobs/${'a'.repeat(64)}.png` }]);
+  const names = (id: string) => id === 'gen' ? 'generate_image' : 'Read';
+  const created = (toolUseId: string, content = image) => ({ sessionId: 's', message: { role: 'tool_result', toolUseId, content } });
+  const event = (type: string, data: Record<string, unknown>) => ({ sessionId: 's', event: { type, data } });
+  expect(isDeferredHistoryPush('local-db:messages:created', created('gen'), names)).toBe(false);
+  expect(isDeferredHistoryPush('local-db:messages:created', created('read'), names)).toBe(true);
+  expect(isDeferredHistoryPush('local-db:messages:created', created('gen', 'Generated'), names)).toBe(true);
+  expect(isDeferredHistoryPush('maker:event', event('tool_result_full', { toolUseId: 'gen', fullText: image }), names)).toBe(false);
+  expect(isDeferredHistoryPush('maker:event', event('tool_result_full', { toolUseId: 'read', fullText: image }), names)).toBe(true);
+  expect(isDeferredHistoryPush('maker:event', event('tool_use', { toolUseId: 'gen', toolName: 'generate_image' }), names)).toBe(true);
 });
 
 it('restores raw pushes only for the disabled view and rejects its late reads/intents', () => {

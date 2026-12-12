@@ -14,10 +14,11 @@ import { initLogger } from '../../desktop/src/main/logger.ts';
 import { setProjectHidden } from '../../desktop/src/main/sidebarSettingsStoreCore.ts';
 import { configureUserDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { normalizeProjectKey } from '../../desktop/src/shared/projectKeys.ts';
-import { applySidebarSettingsChange } from './sidebar-settings-change.ts';
+import { applySidebarSettingsChange as writeSidebarSettingsChange } from './sidebar-settings-change.ts';
 
 const ALPHA = '/work/alpha';
 const PINNED = 'local:/work/pinned';
+const applySidebarSettingsChange = (change: unknown) => writeSidebarSettingsChange(change, () => {});
 
 function setup(t: test.TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-sidebar-change-'));

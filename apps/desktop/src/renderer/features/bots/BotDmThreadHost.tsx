@@ -17,7 +17,7 @@ import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
-import { isBotDmThreadUnread, useBotDmThreadList } from './botDmThreads';
+import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from './botDmThreads';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles } from './botStore';
@@ -52,7 +52,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const topicProjections = useMemo(() => (profile?.sessions ?? []).filter((session) =>
     session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === rootSessionId), [profile?.sessions, rootSessionId]);
   const topicSessionIds = useMemo(() => topicProjections.map((session) => session.id).sort(), [topicProjections]);
-  const { threads, reload, readVersion } = useBotDmThreadList(bot.id, rootSessionId, topicSessionIds, enabled && windowShown);
+  const { threads, unavailable, reload, readVersion } = useBotDmThreadList(bot.id, rootSessionId, topicSessionIds, enabled && windowShown);
 
   const sidebarBucket = useSyncExternalStore(
     useCallback(
@@ -124,9 +124,10 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         return next;
       }, { replace: true });
       reload();
-    }).catch(() => {
+    }).catch((error) => {
       if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
-      setOpen({ rootClientId, state: { kind: 'failed', message: t('bots.dmThread.openFailed') } });
+      setOpen({ rootClientId, state: isDmThreadUnavailable(error)
+        ? { kind: 'unavailable' } : { kind: 'failed', message: t('bots.dmThread.openFailed') } });
     });
   }, [bot.id, reload, rootSessionId, setSearchParams, t]);
 
@@ -186,7 +187,14 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   return (
     <BotDmThreadsProvider value={value}>
       <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {enabled && unavailable && (useNativeSidebar || open?.state.kind !== 'unavailable') && (
+            <p role="status" className="shrink-0 px-5 py-2 text-13 text-[var(--text-secondary)]">
+              {t('bots.dmThread.clientUnavailable')}
+            </p>
+          )}
+          {children}
+        </div>
         {!useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel
             key={open.rootClientId}

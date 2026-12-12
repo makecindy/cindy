@@ -43,8 +43,12 @@ export function MathFormulaWebView({
   const readingMultiplier = useReadingMultiplier();
   const runtime = useContext(RichContentContext);
   const [width, setWidth] = useState(0);
+  const [recoveryCount, setRecoveryCount] = useState(0);
   const heightCacheKey = JSON.stringify([source, width, readingMultiplier]);
   const cacheKey = JSON.stringify(['math', heightCacheKey, mathBackground, colors.textPrimary, colors.textSecondary]);
+  useEffect(() => {
+    setRecoveryCount(0);
+  }, [cacheKey]);
   const cachedMarkup = useMemo(() => active ? runtime?.get(cacheKey) : undefined, [runtime, cacheKey, active]);
   const mountWebView = useDeferredRichContent(active && (!runtime || width > 0), cacheKey);
   const renderIdentityRef = useRef({ active, cacheKey });
@@ -123,11 +127,14 @@ export function MathFormulaWebView({
     <View style={[styles.container, wallpaperActive && styles.containerTransparent, { height }]} testID={testID}
       onLayout={runtime ? (event) => setWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>
       {mountWebView ? <WebView
-        key={cacheKey}
+        key={`${cacheKey}:${recoveryCount}`}
         automaticallyAdjustContentInsets={false}
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={onMessage}
+        onRenderProcessGone={() => {
+          setRecoveryCount((value) => (value < 1 ? value + 1 : value));
+        }}
         originWhitelist={['*']}
         scrollEnabled
         setSupportMultipleWindows={false}

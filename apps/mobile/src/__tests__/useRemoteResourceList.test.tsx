@@ -485,3 +485,28 @@ it('re-reads only failed hosts on Home focus return while reusing validated heal
   expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
   expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc')).toHaveLength(3);
 });
+
+it('reuses focused topic subscriptions across brief drawer close and reopen, then releases after grace or background', async () => {
+  vi.useFakeTimers();
+  await render(true, 'bot-groups');
+  expect(h.link.subscribe).toHaveBeenCalledTimes(4);
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  await render(false, 'bot-groups');
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  await render(true, 'bot-groups');
+  expect(h.link.subscribe).toHaveBeenCalledTimes(4);
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  await render(false, 'bot-groups');
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(h.link.unsubscribe).toHaveBeenCalledTimes(4);
+
+  await render(true, 'bot-groups');
+  expect(h.link.subscribe).toHaveBeenCalledTimes(8);
+  await render(false, 'bot-groups');
+  await act(async () => { h.app.currentState = 'background'; h.app.listeners.forEach(fn => fn('background')); });
+  expect(h.link.unsubscribe).toHaveBeenCalledTimes(8);
+});

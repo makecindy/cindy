@@ -1,3 +1,4 @@
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import type { ScheduleEventProjection } from '@cindy/maker-shared/schedule-events';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -13,6 +14,10 @@ import {
 } from '@/session/remoteReadReplay';
 
 type ScheduleReadTransport = Pick<MobileMakerTransport, 'schedule'>;
+
+function isRetryableScheduleReadError(error: unknown): boolean {
+  return isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error);
+}
 
 export async function markSessionScheduleRunsRead(
   maker: ScheduleReadTransport,
@@ -51,7 +56,7 @@ export async function markSessionScheduleRunsRead(
       if (!runId) return;
       if (result.status === 'fulfilled') {
         confirmMobileScheduleRunRead(deviceId, runId);
-      } else if (queueTransientReplay && isTransientRemoteError(result.reason)) {
+      } else if (queueTransientReplay && isRetryableScheduleReadError(result.reason)) {
         markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [runId], { pendingReplay: true });
       } else {
         revertMobileScheduleRunRead(deviceId, runId);
@@ -68,7 +73,7 @@ export async function markSessionScheduleRunsRead(
     }
   }
   const transientError = results.find(
-    (result): result is PromiseRejectedResult => result.status === 'rejected' && isTransientRemoteError(result.reason),
+    (result): result is PromiseRejectedResult => result.status === 'rejected' && isRetryableScheduleReadError(result.reason),
   )?.reason;
   if (transientError) throw transientError;
   return marked;

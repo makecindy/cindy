@@ -16,10 +16,8 @@ export interface FeishuCompanionPorts {
   canRun(id: string): boolean;
   ensureCanonical(id: string, check: () => void): Promise<{ sessionId: string }>;
   primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
-  restore(id: string): Promise<unknown>;
 }
-export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof createHostCompanionAssembly> | null,
-  restore: FeishuCompanionPorts['restore']): FeishuCompanionPorts {
+export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof createHostCompanionAssembly> | null): FeishuCompanionPorts {
   return {
     canRun: id => assembly()?.runtime()?.canRun(id) === true,
     captureHome: async id => (await assembly()?.runtime()?.captureHome(id)) ?? null,
@@ -30,7 +28,6 @@ export function hostFeishuCompanionPorts(assembly: () => ReturnType<typeof creat
       return local.ensureCanonical(id, check);
     },
     primaryRoute: async config => (await assembly()?.local()?.readEffectiveBotModelChain(config))?.[0] ?? null,
-    restore,
   };
 }
 export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
@@ -45,7 +42,7 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
     const check = () => { p.check(); home.assertCurrent(); };
     check();
     const lanes = createBotChannelLanes({ captureOwner: () => ({ userDataDir: p.root, assertCurrent: check }),
-      primaryRoute: p.primaryRoute, restore: p.restore, created: p.created, onDeletedArchive() {},
+      primaryRoute: p.primaryRoute, created: p.created,
       syncLane: sync.syncBotLanePermission, syncLinked: sync.syncBotLinkedLanePermissions });
     if (create && target.kind === 'channel') {
       const lane = await lanes.ensure({ botId, routeKey: target.routeKey, title: target.title });

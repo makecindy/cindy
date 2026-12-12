@@ -70,6 +70,7 @@ export interface RemoteWorktreeCreateRequest {
   name: string;
   sourceBranch: string;
   recoveryKey: string;
+  sparseProfile?: string;
 }
 
 export type ConfirmedRemoteWorktreeCreateResult =
@@ -488,6 +489,9 @@ export function parseRemoteWorktreeCreateResult(
       sourceBranch: meta.sourceBranch as string,
       createdAt: meta.createdAt as string,
       recoveryKey: meta.recoveryKey,
+      ...(typeof meta.sparseProfile === 'string' && meta.sparseProfile.trim()
+        ? { sparseProfile: meta.sparseProfile }
+        : {}),
     },
   };
 }
@@ -845,6 +849,7 @@ export interface PrecreateRemoteDraftWorktreeInput {
   baseRepo: string;
   name: string;
   sourceBranch: string;
+  sparseProfile?: string;
   resolveName: (name: string) => Promise<string>;
   makeRecoveryKey: () => string;
   invoke: RemoteWorktreeInvoke;
@@ -910,6 +915,7 @@ export async function precreateRemoteDraftWorktree(
       name,
       sourceBranch: input.sourceBranch.trim() || 'HEAD',
       recoveryKey,
+      ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
     };
     const parse = createResultParserOverride ?? parseRemoteWorktreeCreateResult;
     const resp = parse(await invoke('worktree:create', [createRequest]), createRequest);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, FolderOpen, RefreshCw } from 'lucide-react';
 
@@ -8,7 +8,6 @@ import { Tip } from '@/components/ui/tooltip';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
 import { SettingsCard } from '@/components/ui/settings-rows';
-import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import type { GhostHandoffFile } from '../../../shared/ghost';
 import { PluginLimitedList } from './PluginPermissionList';
 
@@ -29,6 +28,7 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
   const [failed, setFailed] = useState(false);
   const ownerGeneration = useOptionalDataOwnerGeneration();
   const request = useRef(0);
+  const receipt = useRef<string | null>(null);
   const shownGhost = useRef(ghostId);
   useLayoutEffect(() => {
     shownGhost.current = ghostId;
@@ -37,41 +37,55 @@ export function GhostHandoffFilesSection({ ghostId, declared }: { ghostId: strin
   const refresh = useCallback(async () => {
     if (shownGhost.current !== ghostId) return;
     const current = ++request.current;
+    setFolder(null);
+    let source: string | null;
     try {
-      const [next, nextFolder] = await Promise.all([
-        window.electronAPI.ghosts.handoffList(ghostId),
-        window.electronAPI.ghosts.handoffFolder(ghostId),
-      ]);
-      if (current !== request.current) return;
-      setFiles(next);
-      setFolder(nextFolder);
+      const result = await window.electronAPI.ghosts.handoffList(ghostId, true);
+      source = Array.isArray(result) ? null : result.source;
+      if (current !== request.current) {
+        if (source) void window.electronAPI.ghosts.handoffList(ghostId, source).catch(() => {});
+        return;
+      }
+      receipt.current = source;
+      setFiles(Array.isArray(result) ? result : result.files);
       setFailed(false);
     } catch {
       if (current === request.current) setFailed(true);
+      return;
     }
+    if (source && await window.electronAPI.ghosts.handoffFolder(ghostId, source).catch(() => null)
+      && current === request.current) setFolder(source);
   }, [ghostId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const api = window.electronAPI.ghosts;
     setFiles(null);
     setFolder(null);
     setFailed(false);
     void refresh();
-  }, [refresh, ownerGeneration]);
+    return () => {
+      ++request.current;
+      if (receipt.current) void Promise.resolve(api.handoffList(ghostId, receipt.current)).catch(() => {});
+      receipt.current = null;
+    };
+  }, [refresh, ghostId, ownerGeneration]);
 
   if (!declared && (failed || !files?.length)) return null;
-  return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} failed={failed} refresh={refresh} />;
+  return <HandoffFilesBody ghostId={ghostId} files={files} folder={folder} clearFolder={source => setFolder(current => current === source ? null : current)} failed={failed} refresh={refresh} />;
 }
 
 function HandoffFilesBody({
   ghostId,
   files,
   folder,
+  clearFolder,
   failed,
   refresh,
 }: {
   ghostId: string;
   files: GhostHandoffFile[] | null;
   folder: string | null;
+  clearFolder: (source: string) => void;
   failed: boolean;
   refresh: () => Promise<void>;
 }) {
@@ -88,11 +102,9 @@ function HandoffFilesBody({
   );
   const openFolder = () => {
     if (!folder) return;
-    void window.electronAPI.openPath(folder).then(
-      (result) => {
-        if (shouldShowOpenPathError(result)) toast.error(t('settings.ghosts.errors.generic'));
-      },
-      () => toast.error(t('settings.ghosts.errors.generic')),
+    void window.electronAPI.ghosts.handoffFolder(ghostId, folder, true).then(
+      result => { if (!result) clearFolder(folder); },
+      () => { clearFolder(folder); toast.error(t('settings.ghosts.errors.generic')); },
     );
   };
 

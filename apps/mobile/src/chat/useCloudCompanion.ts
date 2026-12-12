@@ -4,6 +4,7 @@ import { useFocusEffect } from 'expo-router';
 import type { ChatActor, ChatSetHomeResult } from './chatServerClient';
 import { useChatClient } from './useChatServer';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { cacheCloudHome, patchCachedCloudHome, peekCachedCloudHome, readCachedCloudHome,
   subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -45,7 +46,18 @@ export function useCloudCompanionHome(enabled: boolean) {
         const enrich = (patch: { deviceNames?: Array<[string, string]>; cindyIds?: string[] }) =>
           patchCachedCloudHome(api.userId, api.realm, patch, current);
         await Promise.all([
-          readDeviceList().then(({ devices }) => enrich({ deviceNames: devices.map(device => [device.deviceId, device.name]) }), () => undefined),
+          readDeviceList().then(({ devices }) => {
+            const merged = new Map<string, string>();
+            for (const [id, name] of previousNames) {
+              const known = knownMobileDeviceName(id, name);
+              if (known) merged.set(id, known);
+            }
+            for (const device of devices) {
+              const known = knownMobileDeviceName(device.deviceId, device.name);
+              if (known) merged.set(device.deviceId, known);
+            }
+            return enrich({ deviceNames: [...merged.entries()] });
+          }, () => undefined),
           api.client.cindyCompanionIds(actors, cindyIds, current).then(ids => enrich({ cindyIds: ids })),
         ]);
       }

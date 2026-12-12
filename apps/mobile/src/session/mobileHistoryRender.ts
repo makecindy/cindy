@@ -25,6 +25,7 @@ export function buildMobileHistoryRenderItems(options: {
   sessionId: string;
   sessionSource?: string | null;
   pendingQuestionIds?: ReadonlySet<string>;
+  keepHiddenTurnBoundaries?: boolean;
   pendingHandoff?: ReadonlySet<string>;
   onOrderedOverlayTail?(row: RemoteMessage): void;
   staleTail?: ReadonlySet<string>;
@@ -54,6 +55,7 @@ export function buildMobileHistoryRenderItems(options: {
         sessionId: options.sessionId,
         sessionSource: options.sessionSource,
         pendingQuestionIds: options.pendingQuestionIds,
+        keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
       }, taskUpdates: options.taskUpdates,
     }).items,
@@ -101,7 +103,8 @@ export function buildMobileSessionRenderWindow({
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
   let orderedOverlayTail: RemoteMessage | undefined;
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
-    ...history, cacheKey: raw.cacheKey, onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+    ...history, cacheKey: raw.cacheKey, keepHiddenTurnBoundaries: raw.options.keepHiddenTurnBoundaries,
+    onOrderedOverlayTail: row => { orderedOverlayTail = row; },
   });
   const readingTail = resolveHistoryReadingTail(
     history.snapshot.ready ? history.snapshot.items : undefined, raw.messages, orderedOverlayTail,

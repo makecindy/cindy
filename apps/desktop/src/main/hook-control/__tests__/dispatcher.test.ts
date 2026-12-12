@@ -25,6 +25,7 @@ import {
   type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
+import { imText } from '../../im/shared/imText';
 import { setMainLocale } from '../../i18n.desktop';
 
 import {
@@ -46,7 +47,9 @@ import {
 import {
   buildHookSessionTitle,
   createHookDispatcher,
+  MAX_SESSION_BUSY_DEFERRALS,
   normalizeTaskSource,
+  sessionBusyBeforeDispatchOutcome,
   type HookContinuationWatchRequest,
   type HookDispatcherDeps,
   type HookRunOutcome,
@@ -221,12 +224,12 @@ function makeDispatcher(overrides?: {
   config?: HookConnectionConfig | null;
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
+  prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
   buildContextPrefix?: HookDispatcherDeps['buildContextPrefix'];
   collectGroupHistoryImages?: HookDispatcherDeps['collectGroupHistoryImages'];
   dialogue?: HookDispatcherDeps['dialogue'];
   abortSession?: HookDispatcherDeps['abortSession'];
   archiveSessionRow?: HookDispatcherDeps['archiveSessionRow'];
-  restoreArchivedSession?: HookDispatcherDeps['restoreArchivedSession'];
   subscribeUiContinuation?: HookDispatcherDeps['subscribeUiContinuation'];
   subscribeUiSessionIntervention?: HookDispatcherDeps['subscribeUiSessionIntervention'];
   subscribeUiTurnDispatching?: HookDispatcherDeps['subscribeUiTurnDispatching'];
@@ -250,12 +253,12 @@ function makeDispatcher(overrides?: {
     runner,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
+    prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
     buildContextPrefix: overrides?.buildContextPrefix,
     collectGroupHistoryImages: overrides?.collectGroupHistoryImages,
     dialogue: overrides?.dialogue,
     abortSession: overrides?.abortSession,
     archiveSessionRow: overrides?.archiveSessionRow,
-    restoreArchivedSession: overrides?.restoreArchivedSession,
     subscribeUiContinuation: overrides?.subscribeUiContinuation,
     subscribeUiSessionIntervention: overrides?.subscribeUiSessionIntervention,
     subscribeUiTurnDispatching: overrides?.subscribeUiTurnDispatching,
@@ -344,6 +347,16 @@ describe('任务失败原因进主日志(issue #5912)', () => {
         errorReason: 'UPSTREAM_OVERLOADED',
       },
       expectedReason: 'upstream-overload',
+    },
+    {
+      requestId: 'req-upstream-server-error',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: 'The upstream model service returned a server error.',
+        errorReason: 'upstream-server-error',
+      },
+      expectedReason: 'upstream-server-error',
     },
     {
       requestId: 'req-overload-message-only',
@@ -1716,38 +1729,34 @@ describe('dispatcher 核心语义', () => {
     fr2.finish();
   });
 
-  it.each([null, 'previous'])('Done 后同一绑定接回原任务（指定任务 %s）', async (sessionId) => {
+  it.each([null, 'previous'])('归档后同一绑定新建任务而非复活原任务（指定任务 %s）', async (sessionId) => {
     const bindings = memoryBindings();
     const message = telegramDispatch({ sessionId });
     bindings.set('conn-1', message.externalKey, 'previous');
-    const previous = { workingDir: WS_DIR, usable: false, resumableArchive: true };
+    const previous = { workingDir: WS_DIR, usable: false };
     const fr = fakeRunner({ sessions: { previous } });
-    const { d } = makeDispatcher({
-      runner: fr.runner, bindings,
-      restoreArchivedSession: async () => { previous.usable = true; },
-    });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
     const c = collector();
     d.handleDispatch('conn-1', message, c.send);
     await tick();
-    expect(c.last('task.ack')!.payload.sessionId).toBe('previous');
-    expect(fr.calls[0]).toMatchObject({ sessionId: 'previous', isNew: false });
+    expect(c.last('task.ack')!.payload.sessionId).not.toBe('previous');
+    expect(fr.calls[0]).toMatchObject({ isNew: true });
     fr.finish();
     await tick();
   });
 
   it.each([
-    { sessionId: 'takeover', resumableArchive: false },
-    { sessionId: null, resumableArchive: true },
-  ])('等待会话检查时取消，不接管或恢复任务（指定任务 $sessionId）', async ({ sessionId, resumableArchive }) => {
+    { sessionId: 'takeover', usable: true },
+    { sessionId: null, usable: false },
+  ])('等待会话检查时取消，不接管也不新建任务（指定任务 $sessionId）', async ({ sessionId, usable }) => {
     const message = telegramDispatch({ sessionId });
     const bindings = memoryBindings();
     bindings.set('conn-1', message.externalKey, 'previous');
     const fr = fakeRunner();
-    const info = { workingDir: WS_DIR, usable: !resumableArchive, resumableArchive };
+    const info = { workingDir: WS_DIR, usable };
     let finishInspect!: (value: typeof info) => void;
     const inspect = vi.fn(() => new Promise<typeof info>((resolve) => { finishInspect = resolve; }));
-    const restoreArchivedSession = vi.fn(async () => { info.usable = true; });
-    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings, restoreArchivedSession });
+    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings });
     const c = collector();
 
     d.handleDispatch('conn-1', message, c.send);
@@ -1758,7 +1767,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
 
     expect(bindings.get('conn-1', message.externalKey)).toBe('previous');
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
     expect(fr.calls).toHaveLength(0);
     expect(c.ofType('task.ack')).toEqual([]);
     d.dispose();
@@ -1767,49 +1775,16 @@ describe('dispatcher 核心语义', () => {
   it.each([
     { sessionId: 'other-task', workingDir: WS_DIR },
     { sessionId: null, workingDir: path.resolve('/outside-the-project') },
-  ])('未绑定或已移出项目的归档任务保持归档 ($sessionId)', async ({ sessionId, workingDir }) => {
+  ])('未绑定或已移出项目的归档任务同样创建新任务 ($sessionId)', async ({ sessionId, workingDir }) => {
     const bindings = memoryBindings();
     const message = telegramDispatch({ sessionId });
     bindings.set('conn-1', message.externalKey, 'previous');
-    const archived = { workingDir, usable: false, resumableArchive: true };
+    const archived = { workingDir, usable: false };
     const fr = fakeRunner({ sessions: { previous: archived, 'other-task': archived } });
-    const restoreArchivedSession = vi.fn(async () => { archived.usable = true; });
-    const { d } = makeDispatcher({ runner: fr.runner, bindings, restoreArchivedSession });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
     const c = collector();
     d.handleDispatch('conn-1', message, c.send);
     await tick();
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
-    expect(fr.calls[0]).toMatchObject({ isNew: true });
-    fr.finish();
-    await tick();
-  });
-
-  it('Done 回收与新消息同时到达时，在恢复锁内重新检查目录', async () => {
-    setSessionRouteLockImplementation(withSendToSessionLock);
-    const bindings = memoryBindings();
-    const message = telegramDispatch();
-    bindings.set('conn-1', message.externalKey, 'archiving');
-    const previous = { workingDir: WS_DIR, usable: false, resumableArchive: true };
-    const fr = fakeRunner({ sessions: { archiving: previous } });
-    const restoreArchivedSession = vi.fn(async () => { previous.usable = true; });
-    const { d } = makeDispatcher({ runner: fr.runner, bindings, restoreArchivedSession });
-    const c = collector();
-    let finishCleanup!: () => void;
-    let cleanupStarted!: () => void;
-    const started = new Promise<void>((resolve) => { cleanupStarted = resolve; });
-    const cleanup = withSessionRouteLock('archiving', async () => {
-      cleanupStarted();
-      await new Promise<void>((resolve) => { finishCleanup = resolve; });
-      previous.resumableArchive = false;
-    });
-    await started;
-    d.handleDispatch('conn-1', message, c.send);
-    await tick();
-    finishCleanup();
-    await cleanup;
-    await tick(30);
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
-    expect(c.last('task.ack')!.payload.sessionId).not.toBe('archiving');
     expect(fr.calls[0]).toMatchObject({ isNew: true });
     fr.finish();
     await tick();
@@ -4264,6 +4239,335 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     expect(c.ofType('task.ack')).toEqual([]);
     expect(fr.calls).toHaveLength(0);
   });
+
+  it('慢速 worktree 超过 ack 等待窗口时先回 accepted 并持续上报进度，就绪后以同一 sessionId 启动', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      let resolvePrepare!: (res: PrepareWorktreeResult) => void;
+      let capturedSessionId: string | undefined;
+      let emitProgress: ((progress: { phase: 'cloning' | 'checkout' | 'refreshing'; percent?: number }) => void) | undefined;
+      const { d, bindings } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 20,
+        prepareWorktree: async (_dir, options) => {
+          capturedSessionId = options?.sessionId;
+          emitProgress = options?.onProgress;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolvePrepare = resolve;
+          });
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch(
+        'conn-1',
+        dispatch({ requestId: 'r-slow', externalKey: 'feishu:topic:slow-1', source: { im: 'feishu' } }),
+        c.send,
+      );
+      await vi.advanceTimersByTimeAsync(25);
+
+      expect(capturedSessionId).toEqual(expect.any(String));
+      expect(c.last('task.ack')?.payload).toMatchObject({
+        requestId: 'r-slow',
+        result: 'accepted',
+        sessionId: capturedSessionId,
+      });
+      expect(bindings.get('conn-1', 'feishu:topic:slow-1')).toBe(capturedSessionId);
+      expect(fr.calls).toHaveLength(0);
+      expect(c.ofType('turn.progress').map((frame) => frame.payload.text)).toEqual([
+        imText('imBot.text.hook.dispatch.preparingWorktree'),
+      ]);
+
+      await vi.advanceTimersByTimeAsync(4_100);
+      emitProgress?.({ phase: 'cloning', percent: 42 });
+      expect(c.ofType('turn.progress').map((frame) => frame.payload.text)).toEqual([
+        imText('imBot.text.hook.dispatch.preparingWorktree'),
+        imText('imBot.text.hook.dispatch.preparingWorktreeProgress', { percent: 42 }),
+      ]);
+
+      const wt = path.join(WS_DIR, '.cindy-worktrees', 'slow-wt');
+      resolvePrepare({
+        ok: true,
+        sessionId: capturedSessionId!,
+        path: wt,
+        cleanup: async () => {},
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fr.calls).toHaveLength(1);
+      expect(fr.calls[0]).toMatchObject({
+        isNew: true,
+        sessionId: capturedSessionId,
+        workingDir: wt,
+      });
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('worktree 持续上报进度时续期卡死超时；无进度卡死后仍超时回退共享目录', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      let resolveFirst!: (res: PrepareWorktreeResult) => void;
+      let firstSessionId: string | undefined;
+      let firstSignal: AbortSignal | undefined;
+      let firstProgress: ((progress: { phase: 'cloning' | 'checkout' | 'refreshing'; percent?: number }) => void) | undefined;
+      let secondSignal: AbortSignal | undefined;
+      let calls = 0;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktreeTimeoutMs: 50,
+        prepareWorktree: async (_dir, options) => {
+          calls += 1;
+          if (calls === 1) {
+            firstSessionId = options?.sessionId;
+            firstSignal = options?.signal;
+            firstProgress = options?.onProgress;
+            return new Promise<PrepareWorktreeResult>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          secondSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>(() => {});
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-alive', externalKey: 'feishu:topic:alive' }), c.send);
+      await vi.advanceTimersByTimeAsync(30);
+      firstProgress?.({ phase: 'cloning', percent: 20 });
+      await vi.advanceTimersByTimeAsync(30);
+      firstProgress?.({ phase: 'cloning', percent: 55 });
+      await vi.advanceTimersByTimeAsync(30);
+      firstProgress?.({ phase: 'cloning', percent: 85 });
+      expect(firstSignal?.aborted).toBe(false);
+
+      const wt = path.join(WS_DIR, '.cindy-worktrees', 'alive-wt');
+      resolveFirst({ ok: true, sessionId: firstSessionId!, path: wt, cleanup: async () => {} });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fr.calls[0]).toMatchObject({ isNew: true, sessionId: firstSessionId, workingDir: wt });
+      fr.finish();
+      await vi.advanceTimersByTimeAsync(0);
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-stalled', externalKey: 'feishu:topic:stalled' }), c.send);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(secondSignal?.aborted).toBe(true);
+      expect(fr.calls[1]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ack 后等待 worktree 期间收到 task.cancel 会中止创建、清理未落库绑定并回 cancelled', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const lateCleanup = vi.fn(async () => {});
+      let seenSignal: AbortSignal | undefined;
+      let resolvePrepare!: (res: PrepareWorktreeResult) => void;
+      const { d, bindings } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktree: async (_dir, options) => {
+          seenSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolvePrepare = resolve;
+          });
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-stop', externalKey: 'feishu:topic:stop' }), c.send);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+      expect(seenSignal?.aborted).toBe(false);
+
+      d.cancel('conn-1', 'r-stop');
+      expect(seenSignal?.aborted).toBe(true);
+
+      resolvePrepare({
+        ok: true,
+        sessionId: c.last('task.ack')!.payload.sessionId!,
+        path: path.join(WS_DIR, '.cindy-worktrees', 'late-stop'),
+        cleanup: lateCleanup,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(lateCleanup).toHaveBeenCalledTimes(1);
+      expect(fr.calls).toHaveLength(0);
+      expect(bindings.get('conn-1', 'feishu:topic:stop')).toBeNull();
+      expect(c.last('turn.end')?.payload).toMatchObject({
+        requestId: 'r-stop',
+        status: 'cancelled',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('首条消息 ack 后等待 worktree 期间同 key 续发会复用排队；首条被取消时排队消息接管新建', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      let calls = 0;
+      let resolveFirst!: (res: PrepareWorktreeResult) => void;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktree: async (_dir, options) => {
+          calls += 1;
+          if (calls === 1) {
+            return new Promise<PrepareWorktreeResult>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return {
+            ok: true,
+            sessionId: options!.sessionId!,
+            path: path.join(WS_DIR, '.cindy-worktrees', 'promoted-wt'),
+            cleanup: async () => {},
+          };
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch(
+        'conn-1',
+        dispatch({ requestId: 'r-first', externalKey: 'feishu:topic:q1', prompt: 'first' }),
+        c.send,
+      );
+      await vi.advanceTimersByTimeAsync(15);
+      const sessionId = c.last('task.ack')!.payload.sessionId!;
+
+      d.handleDispatch(
+        'conn-1',
+        dispatch({ requestId: 'r-second', externalKey: 'feishu:topic:q1', prompt: 'second' }),
+        c.send,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c.last('task.ack')?.payload).toMatchObject({
+        requestId: 'r-second',
+        result: 'queued',
+        sessionId,
+      });
+
+      d.cancel('conn-1', 'r-first');
+      resolveFirst({ ok: false, message: 'Worktree creation aborted' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(c.ofType('turn.end')[0]?.payload).toMatchObject({
+        requestId: 'r-first',
+        status: 'cancelled',
+      });
+      expect(fr.calls).toHaveLength(1);
+      expect(fr.calls[0]).toMatchObject({
+        isNew: true,
+        sessionId,
+        workingDir: path.join(WS_DIR, '.cindy-worktrees', 'promoted-wt'),
+        prompt: 'second',
+      });
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('不同仓库的 worktree 预建互不队头阻塞', async () => {
+    const repoB = path.resolve('/repos/other-fast-repo');
+    const config = {
+      ...CONFIG,
+      workspaces: { xdmaker: WS_DIR, fast: repoB },
+    };
+    const fr = fakeRunner();
+    let releaseRepoA!: () => void;
+    const { d } = makeDispatcher({
+      runner: fr.runner,
+      config,
+      prepareWorktree: async (dir, options) => {
+        if (dir === WS_DIR) {
+          await new Promise<void>((resolve) => {
+            releaseRepoA = resolve;
+          });
+        }
+        return {
+          ok: true,
+          sessionId: options?.sessionId ?? 'wt-fast',
+          path: path.join(dir, '.cindy-worktrees', 'wt'),
+          cleanup: async () => {},
+        };
+      },
+    });
+    const c = collector();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-a', externalKey: 'feishu:topic:a', workspace: 'xdmaker' }),
+      c.send,
+    );
+    await tick();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-b', externalKey: 'feishu:topic:b', workspace: 'fast' }),
+      c.send,
+    );
+    await tick();
+
+    expect(c.ofType('task.ack').map((frame) => frame.payload.requestId)).toEqual(['r-b']);
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]?.workingDir).toBe(path.join(repoB, '.cindy-worktrees', 'wt'));
+
+    releaseRepoA();
+    await tick();
+    expect(c.ofType('task.ack').map((frame) => frame.payload.requestId)).toEqual(['r-b', 'r-a']);
+    fr.finish();
+    fr.finish();
+  });
+
+  it('ack 后等待 worktree 期间 deactivateAccount 会中止创建、回收晚到 worktree 并干净 drain', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const lateCleanup = vi.fn(async () => {});
+      let seenSignal: AbortSignal | undefined;
+      let resolvePrepare!: (res: PrepareWorktreeResult) => void;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktree: async (_dir, options) => {
+          seenSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolvePrepare = resolve;
+          });
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-deact-post', externalKey: 'feishu:topic:d2' }), c.send);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+
+      const draining = d.deactivateAccount();
+      expect(seenSignal?.aborted).toBe(true);
+      resolvePrepare({
+        ok: true,
+        sessionId: c.last('task.ack')!.payload.sessionId!,
+        path: path.join(WS_DIR, '.cindy-worktrees', 'late-deact'),
+        cleanup: lateCleanup,
+      });
+      await draining;
+
+      expect(lateCleanup).toHaveBeenCalledTimes(1);
+      expect(fr.calls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('task.cancel(/stop)', () => {
@@ -4933,7 +5237,10 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
 
   const REOPEN_FEATURES = [HOOK_FEATURE_TURN_REOPEN];
 
-  async function failOneTask(opts?: { features?: readonly string[] }) {
+  async function failOneTask(opts?: {
+    features?: readonly string[];
+    dispatchOverrides?: Partial<TaskDispatchPayload>;
+  }) {
     const cr = continuationRunner();
     const sig = signalSource();
     const c = collector();
@@ -4945,7 +5252,7 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
       subscribeUiTurnUndispatched: sig.subscribeUndispatched,
     });
     d.onConnected('conn-1', c.send, opts?.features ?? REOPEN_FEATURES);
-    d.handleDispatch('conn-1', dispatch(), c.send);
+    d.handleDispatch('conn-1', dispatch(opts?.dispatchOverrides), c.send);
     await tick();
     const sessionId = c.last('task.ack')!.payload.sessionId!;
     cr.finish({ status: 'error', finalText: '', errorMessage: 'boom' });
@@ -4992,6 +5299,71 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(end.status).toBe('ok');
     expect(end.finalText).toBe('这次成了');
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === 'req-1')).toHaveLength(1);
+  });
+
+  it.each([true, false])('官方飞书续跑保留 Markdown 兼容帧并按协商显示计划面板 (%s)', async (negotiated) => {
+    vi.useFakeTimers();
+    try {
+      const { cr, sig, c, d, sessionId } = await failOneTask({
+        features: [...REOPEN_FEATURES, HOOK_FEATURE_MESSAGE_OPS, ...(negotiated ? ['feishu-progress-ops-v1'] : [])],
+        dispatchOverrides: { externalKey: 'feishu:dm:cli_app:ou_user:g1', source: { im: 'feishu' } },
+      });
+      sig.retry(sessionId);
+      await tick();
+      const { requestId } = c.last('turn.reopen')!.payload;
+      const watch = cr.latest();
+      const textWithoutPlan = '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts';
+      const plan = {
+        title: '0/1 · 执行核对',
+        items: [{ content: '执行核对', status: 'in_progress' as const }],
+      };
+      const text = '**0/1 · 执行核对**\n◉ **执行核对**\n\n---\n' + textWithoutPlan;
+      const progressOps = () => c.ofType('msg.op').filter((op) =>
+        op.payload.requestId === requestId && op.payload.purpose === 'turn-progress',
+      );
+      const cardElements = (action: ReturnType<typeof progressOps>[number]['payload']['action']) => {
+        if (action.kind !== 'send' && action.kind !== 'edit') throw new Error('expected a card action');
+        return (JSON.parse(action.text) as {
+          body: { elements: Array<{ tag: string; expanded?: boolean; content?: string }> };
+        }).body.elements;
+      };
+
+      watch.onProgress(text, { textWithoutPlan, plan });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(negotiated ? 1 : 0);
+      if (negotiated) {
+        const [first] = progressOps();
+        expect(first.payload.action.kind).toBe('send');
+        expect(cardElements(first.payload.action)).toEqual([
+          expect.objectContaining({ tag: 'collapsible_panel', expanded: true }),
+          expect.objectContaining({ tag: 'markdown', content: textWithoutPlan }),
+        ]);
+        d.onMessageOpResult({ opId: first.payload.opId, ok: true, messageId: '700' });
+        await tick();
+      }
+
+      watch.onProgress(textWithoutPlan, { textWithoutPlan, plan: null });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text: textWithoutPlan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(negotiated ? 2 : 0);
+      if (negotiated) {
+        const [, edit] = progressOps();
+        expect(edit.payload.action.kind).toBe('edit');
+        expect(cardElements(edit.payload.action)).toEqual([
+          expect.objectContaining({ tag: 'markdown', content: textWithoutPlan }),
+        ]);
+        d.onMessageOpResult({ opId: edit.payload.opId, ok: true, messageId: '700' });
+      }
+      watch.onSettling?.();
+      watch.onProgress(text, { textWithoutPlan, plan });
+      expect(c.ofType('turn.progress')).toHaveLength(2);
+      watch.onEnd({ status: 'ok', finalText: '核对完成', errorMessage: null, durationMs: 1 });
+      await tick();
+      expect(c.last('turn.end')?.payload.requestId).toBe(requestId);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('server 没宣告 turn-reopen 能力时完全不启用(不记账, 信号空转)', async () => {
@@ -5817,6 +6189,57 @@ describe('官方 Telegram 进度消息由客户端渲染(telegram-progress-ops-v
       vi.useRealTimers();
     }
   });
+
+  it('官方飞书进度带 plan 元数据时在 msg.op 卡片里拆成独立展开面板，turn.progress 仍带完整 Markdown', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const { d } = makeDispatcher({ runner: fr.runner });
+      const c = collector();
+      d.onConnected('conn-1', c.send, [
+        HOOK_FEATURE_MESSAGE_OPS,
+        'feishu-progress-ops-v1',
+        'feishu-final-ops-v1',
+      ]);
+      d.handleDispatch(
+        'conn-1',
+        dispatch({
+          externalKey: 'feishu:dm:cli_app:ou_user:g1',
+          source: { im: 'feishu' },
+        }),
+        c.send,
+      );
+      await tick();
+      const plan = {
+        title: '1/2 · 执行核对',
+        items: [
+          { content: '准备环境', status: 'completed' as const },
+          { content: '执行核对', status: 'in_progress' as const },
+        ],
+      };
+      fr.calls[0].onProgress!(
+        '**1/2 · 执行核对**\n☑ 准备环境\n◉ **执行核对**\n\n---\n⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts',
+        {
+          textWithoutPlan: '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts',
+          plan,
+        },
+      );
+      expect(c.ofType('turn.progress')[0]?.payload.text).toContain('☑ 准备环境');
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      const [op] = progressOps(c.sent);
+      expect(op).toBeDefined();
+      const action = op!.payload.action as { kind: 'send'; text: string };
+      const card = JSON.parse(action.text) as { body: { elements: Array<{ tag: string; expanded?: boolean; content?: string }> } };
+      expect(card.body.elements.map((el) => el.tag)).toEqual(['collapsible_panel', 'markdown']);
+      expect(card.body.elements[0]?.expanded).toBe(true);
+      expect(card.body.elements[1]?.content).toBe('⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts');
+      fr.finish();
+      await tick();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('official IM question capability', () => {
@@ -6027,6 +6450,31 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(card.body.elements[1].content).toBe('**答案**');
     expect(c.sent.findIndex((m) => m.type === 'turn.end')).toBeGreaterThan(c.sent.indexOf(finals[0]));
     expect(end.clientFinal).toEqual({ complete: true });
+  });
+
+  it('官方飞书仅有计划时也通过 dispatcher 终稿门禁', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = respondingCollector(d, () => ({}));
+    d.onConnected('conn-1', c.send, ['msg-op-v1', 'feishu-progress-ops-v1', 'feishu-final-ops-v1']);
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ externalKey: 'feishu:dm:cli_app:ou_alice:g1', source: { im: 'feishu' } }),
+      c.send,
+    );
+    await tick();
+    fr.finish({
+      finalText: '',
+      process: {
+        title: '过程记录 · 1/1 · 1 项 · 1s',
+        lines: [],
+        plan: { title: '1/1 · 计划步骤', items: [{ content: '计划步骤', status: 'pending' }] },
+      },
+    });
+    await tick(40);
+
+    expect(ops(c.sent, 'turn-final')).toHaveLength(1);
+    expect(c.last('turn.end')!.payload.clientFinal).toEqual({ complete: true });
   });
 
   it.each([
@@ -6543,4 +6991,197 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
+  const LIVE = 'sess-live';
+  const KEY = 'team-slack:C1:1.1';
+
+  function liveSessionDispatcher(abortSession = vi.fn(async () => undefined)) {
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    const fr = fakeRunner({ sessions: { [LIVE]: { workingDir: WS_DIR, usable: true } } });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, abortSession });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    return { d, fr, c, abortSession };
+  }
+
+  it.each(['outcome', 'throw'] as const)(
+    '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
+    async (via) => {
+      vi.useFakeTimers();
+      const bindings = memoryBindings();
+      bindings.set('conn-1', KEY, LIVE);
+      const calls: HookRunRequest[] = [];
+      let attempts = 0;
+      const busy = new Set<string>();
+      const runner: HookSessionRunner = {
+        isBusy: (id) => busy.has(id),
+        inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+        run: async (req) => {
+          calls.push(req);
+          attempts += 1;
+          if (attempts === 1) {
+            busy.add(LIVE);
+            if (via === 'throw') {
+              throw Object.assign(new Error(`SESSION_RUNNING: Session ${LIVE} is already running a turn`), {
+                code: 'SESSION_RUNNING',
+              });
+            }
+            return sessionBusyBeforeDispatchOutcome(0);
+          }
+          return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
+        },
+      };
+      const { d } = makeDispatcher({ runner, bindings });
+      const c = collector();
+      try {
+        d.onConnected('conn-1', c.send);
+        d.handleDispatch('conn-1', dispatch(), c.send);
+        await tick(30);
+        expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted', sessionId: LIVE });
+        expect(calls).toHaveLength(1);
+        expect(c.ofType('turn.end')).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(calls).toHaveLength(1);
+        expect(c.ofType('turn.end')).toHaveLength(0);
+
+        busy.delete(LIVE);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await tick(30);
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
+        const ends = c.ofType('turn.end').map((m) => m.payload);
+        expect(ends).toHaveLength(1);
+        expect(ends[0]).toMatchObject({ requestId: 'req-1', status: 'ok', finalText: '接上了', errorMessage: null });
+      } finally {
+        d.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('上一条收口时会话已被别处占用，排队的下一条等空闲再开跑', async () => {
+    vi.useFakeTimers();
+    const { d, fr, c } = liveSessionDispatcher();
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'a' }), c.send);
+      await tick(30);
+      d.handleDispatch('conn-1', dispatch({ requestId: 'b' }), c.send);
+      await tick(30);
+      expect(c.ofType('task.ack').map((m) => m.payload.result)).toEqual(['accepted', 'queued']);
+
+      fr.busy.add(LIVE);
+      fr.finish({ finalText: 'A' });
+      await tick(30);
+      expect(fr.calls).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(fr.calls).toHaveLength(1);
+
+      fr.busy.delete(LIVE);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await tick(30);
+      expect(fr.calls).toHaveLength(2);
+      fr.finish({ finalText: 'B' });
+      await tick(30);
+      expect(c.ofType('turn.end').map((m) => [m.payload.requestId, m.payload.status])).toEqual([
+        ['a', 'ok'],
+        ['b', 'ok'],
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('等待期间取消只撤掉本条，不去停正在占用会话的那一轮', async () => {
+    vi.useFakeTimers();
+    const { d, fr, c, abortSession } = liveSessionDispatcher();
+    try {
+      d.handleDispatch('conn-1', dispatch(), c.send);
+      await tick(30);
+      fr.busy.add(LIVE);
+      fr.finish(sessionBusyBeforeDispatchOutcome(0));
+      await tick(30);
+
+      d.cancel('conn-1', 'req-1');
+      await tick(30);
+      fr.busy.delete(LIVE);
+      await vi.advanceTimersByTimeAsync(4_000);
+
+      expect(fr.calls).toHaveLength(1);
+      expect(abortSession).not.toHaveBeenCalled();
+      expect(c.ofType('turn.end').map((m) => m.payload)).toEqual([
+        expect.objectContaining({ requestId: 'req-1', status: 'cancelled', errorMessage: null }),
+      ]);
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('provider 已受理后才撞上会话占用时照常收口，不重跑同一条消息', async () => {
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    const calls: HookRunRequest[] = [];
+    const runner: HookSessionRunner = {
+      isBusy: () => false,
+      inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+      run: async (req) => {
+        calls.push(req);
+        await req.onProviderAccepted?.();
+        return sessionBusyBeforeDispatchOutcome(0);
+      },
+    };
+    const { d } = makeDispatcher({ runner, bindings });
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    d.handleDispatch('conn-1', dispatch(), c.send);
+    await tick(30);
+    expect(calls).toHaveLength(1);
+    expect(c.ofType('turn.end').map((m) => [m.payload.requestId, m.payload.status])).toEqual([['req-1', 'error']]);
+    d.dispose();
+  });
+
+  it('会话持续拒收超过上限后按本地化文案失败，不外露 SESSION_RUNNING', async () => {
+    vi.useFakeTimers();
+    const bindings = memoryBindings();
+    bindings.set('conn-1', KEY, LIVE);
+    let attempts = 0;
+    const runner: HookSessionRunner = {
+      isBusy: () => false,
+      inspect: async () => ({ workingDir: WS_DIR, usable: true }),
+      run: async () => {
+        attempts += 1;
+        return sessionBusyBeforeDispatchOutcome(0);
+      },
+    };
+    const { d } = makeDispatcher({ runner, bindings });
+    const c = collector();
+    try {
+      d.onConnected('conn-1', c.send);
+      d.handleDispatch('conn-1', dispatch(), c.send);
+      await tick(30);
+      for (let i = 0; i < MAX_SESSION_BUSY_DEFERRALS; i += 1) {
+        expect(c.ofType('turn.end')).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await tick(30);
+      }
+      expect(attempts).toBe(MAX_SESSION_BUSY_DEFERRALS + 1);
+      const ends = c.ofType('turn.end').map((m) => m.payload);
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({
+        requestId: 'req-1',
+        status: 'error',
+        errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+      });
+      expect(ends[0].errorMessage).not.toContain('SESSION_RUNNING');
+    } finally {
+      d.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

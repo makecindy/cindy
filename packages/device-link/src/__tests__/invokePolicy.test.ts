@@ -11,6 +11,7 @@ import {
   isInteractiveInvoke,
   isPeerResetRetryableInvoke,
   PROVIDER_GROUP_REMOTE_CHANNEL,
+  PROVIDER_SHARE_GROUP_STATUS_REQUEST,
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
@@ -131,12 +132,18 @@ describe('remote invoke policy boundaries', () => {
       'maker:remote-resources:manifest',
       'maker:remote-resources:list',
       'maker:model-catalog:read',
+      'ghosts:composer-list',
       'sidebar-settings:get-project-auto-icon',
       'sidebar-settings:get-project-icon-image',
     ]) {
       expect(isBackgroundInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel)).toBe('background');
       expect(isInteractiveInvoke(channel)).toBe(false);
+    }
+    for (const channel of ['local-db:sessions:patch-meta', 'maker:schedule:mark-run-read']) {
+      expect(isInteractiveInvoke(channel)).toBe(true);
+      expect(resolveInvokePriority(channel, true)).toBe('interactive');
+      expect(isBackgroundInvoke(channel)).toBe(false);
     }
     expect(isPeerResetRetryableReadChannel('maker:model-catalog:read')).toBe(false);
     expect(isCompletedInvokeRetryableReadChannel('maker:model-catalog:read')).toBe(false);
@@ -221,6 +228,13 @@ describe('remote invoke policy boundaries', () => {
     expect(isControllerCoalescibleListingChannel('maker:get-capabilities')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:schedule:list-sidebar-index-runs')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('ghosts:composer-list')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:model-catalog:read')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-agent-commands')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-agent-skills')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-available-agents')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-plugin-engines')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:remote-resources:manifest')).toBe(true);
     expect(isControllerCoalescibleListingChannel('local-db:sessions:get')).toBe(false);
     expect(isControllerCoalescibleListingChannel('maker:send')).toBe(false);
 
@@ -282,6 +296,85 @@ describe('remote invoke policy boundaries', () => {
         preserveWireEncodingFlags: false,
       }),
     ).toEqual(scheduleCompact);
+
+    expect(normalizeRemoteListingArgsKey('maker:provider:list', [{ liveShareCatalog: true }])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:model-catalog:read', [{ op: 'locations' }])).toEqual({
+      key: 'maker:model-catalog:read\u0000[{"op":"locations"}]',
+      fresh: false,
+    });
+    expect(normalizeRemoteListingArgsKey('maker:model-catalog:read', [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }])).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'share:a',
+        channel: 'maker:provider:list',
+        args: [{ liveShareCatalog: true }],
+      }]),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'share:a',
+        channel: 'maker:provider:list',
+        args: [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }],
+      }]),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        channel: 'maker:provider:list',
+        args: [],
+        op: 'read',
+        agentDeviceId: 'dev-a',
+      }]),
+    ).toEqual(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'dev-a',
+        channel: 'maker:provider:list',
+        args: [],
+      }]),
+    );
+    expect(canCoalesceRemoteListing({ channel: 'maker:model-catalog:read', args: [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }] })).toBe(false);
+
+    const skillBase = normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo' }]);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo', forceReload: false }])).toEqual(skillBase);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo', forceReload: true }])).toEqual({
+      key: skillBase!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo', forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo' }] })).toBe(true);
+
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]))
+      .toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', null])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', new Date()])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', null])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', new Date()])).toBeNull();
+
+    const composerA = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['b', 'a', 'b'], omitIcons: false }]);
+    const composerASame = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { knownIcons: ['a', 'b'], iconRefs: 1 }]);
+    const composerB = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-b', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+    const composerOmit = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { iconRefs: 1, omitIcons: true, knownIcons: ['a', 'b'] }]);
+    const composerLegacy = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a']);
+    expect(composerA).toEqual(composerASame);
+    expect(composerB?.key).not.toBe(composerA?.key);
+    expect(composerOmit?.key).not.toBe(composerA?.key);
+    expect(composerLegacy?.key).not.toBe(composerA?.key);
+    for (const invalidComposerArgs of [
+      [null],
+      [null, { iconRefs: 1 }],
+      ['/repo-a', null],
+      ['/repo-a', {}],
+      ['/repo-a', { omitIcons: false }],
+      ['/repo-a', { knownIcons: [] }],
+      ['/repo-a', new Date()],
+      ['/repo-a', { iconRefs: 1, knownIcons: Array.from({ length: 513 }, () => 'a'.repeat(32)) }],
+    ]) {
+      expect(normalizeRemoteListingArgsKey('ghosts:composer-list', invalidComposerArgs)).toBeNull();
+      expect(canCoalesceRemoteListing({ channel: 'ghosts:composer-list', args: invalidComposerArgs })).toBe(false);
+    }
   });
 });
 
@@ -440,7 +533,16 @@ describe('properties from fix history', () => {
         fc.constantFrom(undefined, null, 'all'),
         fc.constantFrom(undefined, null, {}, { includePinned: false }, { tagCatalog: 1 }, { fresh: true, includePinned: false }),
         fc.array(fc.anything({ withBigInt: true }), { maxLength: 4 }),
-        fc.constantFrom(SESSION_LIST, 'maker:get-capabilities', 'maker:provider:list', 'maker:send'),
+        fc.constantFrom(
+          SESSION_LIST,
+          'maker:get-capabilities',
+          'maker:provider:list',
+          'ghosts:composer-list',
+          'maker:model-catalog:read',
+          'maker:list-agent-commands',
+          'maker:list-agent-skills',
+          'maker:send',
+        ),
         (limit, status, options, junk, channel) => {
           expect(normalizeRemoteListingArgsKey(SESSION_LIST, [limit, status, options])?.key)
             .toBe(normalizeRemoteListingArgsKey(SESSION_LIST, [])?.key);

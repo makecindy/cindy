@@ -18,6 +18,10 @@ import { createDbClientForHandle } from '../localDb/client/createDbClientForHand
 import * as schema from '../localDb/schema';
 
 let receiptDir: string;
+vi.mock('../userDataPath', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../userDataPath')>()),
+  getUserDataDir: () => receiptDir,
+}));
 vi.mock('../ownerContext', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../ownerContext')>()),
   activeDataOwnerId: () => 'example-owner',

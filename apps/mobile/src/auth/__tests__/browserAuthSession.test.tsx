@@ -72,7 +72,10 @@ vi.mock('expo-network', () => ({
 vi.mock('expo-web-browser', () => ({
   maybeCompleteAuthSession() {}, openAuthSessionAsync: native.open,
 }));
-vi.mock('expo-modules-core', () => ({ requireNativeModule: () => ({ addCustomField() {} }) }));
+vi.mock('expo-modules-core', () => ({
+  requireNativeModule: () => ({ addCustomField() {} }),
+  requireOptionalNativeModule: () => null,
+}));
 vi.mock('@/config/env', () => ({
   BUILD_AUTH_REGION: 'cn', MOBILE_REDIRECT_URL: 'cindycn://auth',
   WECHAT_APP_ID: '', WECHAT_UNIVERSAL_LINK: '',

@@ -211,7 +211,11 @@ describe('interrupted continuation enqueue contract', () => {
     expect(drainableHead).toBeGreaterThan(-1);
     expect(enqueuePreview).toBeGreaterThan(drainableHead);
     expect(drainImmediate).toBeGreaterThan(enqueuePreview);
-    expect(coordinatorSource).toContain('!automaticOrigin && !isUiContinuationItem(item)');
+    expect(coordinatorSource).toContain('const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;');
+    expect(coordinatorSource).toContain('const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;');
+    expect(coordinatorSource.slice(drainableHead, drainImmediate)).toMatch(
+      /if \(!automaticOrigin && !uiContinuation && item\.silent !== true\) \{\s*this\.deps\.previewQueuedUserTurn\?\.\(sessionId, item\);\s*\}/,
+    );
   });
 
   it('rolls back Agent Island enqueue preview when the queued item is discarded, rejected, or blocked', () => {

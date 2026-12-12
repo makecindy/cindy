@@ -25,7 +25,7 @@ function relay(id: string): { view: ProviderView; config: CustomProviderConfig }
   };
 }
 
-function profile(t: TestContext, switchedOn = true) {
+function profile(t: TestContext, switchedOn = true, awaitRecordingWrites = false) {
   const flip = (value: string | undefined) => {
     if (value === undefined) delete process.env[SWITCH];
     else process.env[SWITCH] = value;
@@ -34,10 +34,18 @@ function profile(t: TestContext, switchedOn = true) {
   flip(switchedOn ? '1' : undefined);
   t.after(() => flip(inherited));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-provider-sync-'));
+  const writes = new Set<Promise<void>>();
+  const trackWrite = <T>(operation: Promise<T>): Promise<T> => {
+    const settled = operation.then(() => {}, () => {});
+    writes.add(settled);
+    void settled.then(() => writes.delete(settled));
+    return operation;
+  };
   const settle = async () => {
     for (let quiet = 0; quiet < 3;) {
+      if (writes.size) await Promise.all([...writes]);
       await new Promise(resolve => setImmediate(resolve));
-      quiet = process.getActiveResourcesInfo().some(kind => /^(FSReq|FileHandle)/.test(kind)) ? 0 : quiet + 1;
+      quiet = writes.size || process.getActiveResourcesInfo().some(kind => /^(FSReq|FileHandle)/.test(kind)) ? 0 : quiet + 1;
     }
   };
   const stops: Array<() => void> = [];
@@ -97,6 +105,12 @@ function profile(t: TestContext, switchedOn = true) {
   };
   const warnings: string[] = [];
   const recording = (sync = host()) => {
+    if (awaitRecordingWrites) {
+      const submit = sync.submit.bind(sync);
+      const writeDefinition = sync.writeDefinition.bind(sync);
+      t.mock.method(sync, 'submit', (...args: Parameters<typeof submit>) => trackWrite(submit(...args)));
+      t.mock.method(sync, 'writeDefinition', (...args: Parameters<typeof writeDefinition>) => trackWrite(writeDefinition(...args)));
+    }
     const use = createHostProviderUse({
       sync,
       facts,
@@ -336,7 +350,7 @@ test('sends nothing that says where an API provider connects, what it offers or 
 });
 
 test('records nothing while the profile is held for the desktop, and catches up at once when it is handed back hours later', async t => {
-  const p = profile(t);
+  const p = profile(t, true, true);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   p.state.held = true;
   const { use } = p.recording();

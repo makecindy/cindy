@@ -120,6 +120,77 @@ describe('createGhostThemeInjector · webview 主题注入状态机', () => {
     await flush();
     expect(webview.insertCSS).not.toHaveBeenCalled();
   });
+
+  it('旧请求失败不会让已注入的相同主题失去去重', async () => {
+    const webview = mockWebview();
+    const first = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(first.promise);
+    let css = 'light';
+    const injector = createGhostThemeInjector(webview, () => css);
+    injector.inject();
+    css = 'dark';
+    injector.inject();
+    await flush();
+    css = 'light';
+    injector.inject();
+    await flush();
+
+    first.reject(new Error('Guest detached'));
+    await flush();
+    injector.inject();
+
+    expect(webview.insertCSS).toHaveBeenCalledTimes(3);
+  });
+
+  it('旧请求晚于新主题完成时只移除旧请求的样式', async () => {
+    const webview = mockWebview();
+    const first = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(first.promise);
+    let css = 'light';
+    const injector = createGhostThemeInjector(webview, () => css);
+    injector.inject();
+    css = 'dark';
+    injector.inject();
+    await flush();
+
+    first.resolve('old-key');
+    await flush();
+
+    expect(webview.removeInsertedCSS).toHaveBeenCalledExactlyOnceWith('old-key');
+  });
+
+  it('旧页面的注入结果不会移除新页面的样式', async () => {
+    const webview = mockWebview();
+    const previousDocument = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(previousDocument.promise);
+    const injector = createGhostThemeInjector(webview, () => 'light');
+    injector.onDomReady();
+    injector.onDomReady();
+    await flush();
+
+    previousDocument.resolve('old-document-key');
+    await flush();
+
+    expect(webview.removeInsertedCSS).not.toHaveBeenCalled();
+  });
+
+  it('insertCSS 同步抛出未附着异常时不外泄，且附着后可重试注入', async () => {
+    const webview = mockWebview();
+    webview.insertCSS
+      .mockImplementationOnce(() => {
+        throw new Error(
+          'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+        );
+      })
+      .mockResolvedValueOnce('key-1');
+    const injector = createGhostThemeInjector(webview, () => 'body { color: red; }');
+
+    expect(() => injector.inject()).not.toThrow();
+    await flush();
+    expect(() => injector.inject()).not.toThrow();
+    await flush();
+    expect(webview.insertCSS).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('isSafeGhostThemeValue · 注入值合法性守卫(纵深防御)', () => {
@@ -190,6 +261,30 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
       {
         tokenValue: (token) =>
           token === '--motion-fast' ? '150ms' : token === '--motion-spinner-cycle' ? '1000ms' : '',
+      },
+    );
+  });
+
+  it('向插件沙箱页透传 --focus-ring-soft，使插件表单可复用柔和聚焦环', () => {
+    withDomStubs(
+      () => {
+        for (const css of [
+          buildGhostThemeVarsBlock(),
+          buildGhostThemeCss(),
+          buildGhostSettingsThemeCss(),
+          buildGhostPluginSettingsThemeCss(),
+        ]) {
+          expect(css).toContain('--focus-ring: #417CDD;');
+          expect(css).toContain('--focus-ring-soft: rgba(65, 124, 221, 0.5);');
+        }
+      },
+      {
+        tokenValue: (token) =>
+          token === '--focus-ring'
+            ? '#417CDD'
+            : token === '--focus-ring-soft'
+              ? 'rgba(65, 124, 221, 0.5)'
+              : '',
       },
     );
   });

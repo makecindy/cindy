@@ -45,6 +45,12 @@ import { hostedContextWindowBudget } from '../host/hostedStartOptions';
 
 let root: string;
 
+it('requires a literal hosted ACP Skill grant from the controller', () => {
+  for (const value of [undefined, false, 'true', 1, {}]) {
+    expect(decodeStartOptions({ model: 'm', acpSkillsAllowed: value }).acpSkillsAllowed).toBeUndefined();
+  }
+});
+
 it('roundtrips the project memory locator without requiring it from older senders', () => {
   const input = { model: 'm', workingDir: '/project', makerMemoryEnabled: true,
     makerMemoryProjectDir: '/project/.cindy/memory', makerMemoryIndexSnapshot: '' };

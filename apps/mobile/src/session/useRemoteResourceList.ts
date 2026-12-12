@@ -23,6 +23,45 @@ import { retryRemoteSyncRead, type RemoteSyncRun, useRemoteSyncCoordinator } fro
 import { startBoundedStartupRead } from './mobileHomeStartup';
 import { useStableValue } from '@/utils/useStableValue';
 
+const FOCUSED_TOPIC_RELEASE_GRACE_MS = 10_000;
+
+interface HeldTopicSubscriptions {
+  scopeKey: string;
+  releases: Array<() => void>;
+  graceTimer: ReturnType<typeof setTimeout> | null;
+  graceAppListener: { remove(): void } | null;
+}
+
+function releaseHeldTopics(held: HeldTopicSubscriptions): void {
+  if (held.graceTimer !== null) {
+    clearTimeout(held.graceTimer);
+    held.graceTimer = null;
+  }
+  if (held.graceAppListener) {
+    held.graceAppListener.remove();
+    held.graceAppListener = null;
+  }
+  const releases = held.releases;
+  held.releases = [];
+  held.scopeKey = '';
+  for (const release of releases) release();
+}
+
+function scheduleHeldTopicsRelease(held: HeldTopicSubscriptions): void {
+  if (held.releases.length === 0) return;
+  if (AppState.currentState !== 'active') {
+    releaseHeldTopics(held);
+    return;
+  }
+  if (held.graceTimer !== null) return;
+  held.graceAppListener = AppState.addEventListener('change', (nextState) => {
+    if (nextState !== 'active') releaseHeldTopics(held);
+  });
+  held.graceTimer = setTimeout(() => {
+    releaseHeldTopics(held);
+  }, FOCUSED_TOPIC_RELEASE_GRACE_MS);
+}
+
 export function useRemoteResourceList(collectionId: string, rawTargets: readonly RemoteResourceHostTarget[], enabled = true) {
   const targets = useStableValue(
     rawTargets,
@@ -303,36 +342,105 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
   }, [collectionId, enabled, read, readKey, requestRefresh, status, targets]));
+  const sessionsTopicsRef = useRef<HeldTopicSubscriptions>({
+    scopeKey: '',
+    releases: [],
+    graceTimer: null,
+    graceAppListener: null,
+  });
+  const groupViewTopicsRef = useRef<HeldTopicSubscriptions>({
+    scopeKey: '',
+    releases: [],
+    graceTimer: null,
+    graceAppListener: null,
+  });
+  useEffect(() => () => {
+    releaseHeldTopics(sessionsTopicsRef.current);
+    releaseHeldTopics(groupViewTopicsRef.current);
+  }, []);
+  const targetsScopeKey = useMemo(
+    () => JSON.stringify([binding, collectionId, targets.map((target) => target.deviceId)]),
+    [binding, collectionId, targets],
+  );
+  useEffect(() => {
+    if (sessionsTopicsRef.current.scopeKey && sessionsTopicsRef.current.scopeKey !== targetsScopeKey) {
+      releaseHeldTopics(sessionsTopicsRef.current);
+    }
+    if (groupViewTopicsRef.current.scopeKey && (
+      groupViewTopicsRef.current.scopeKey !== targetsScopeKey
+      || status !== 'online'
+      || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID
+    )) {
+      releaseHeldTopics(groupViewTopicsRef.current);
+    }
+  }, [collectionId, status, targetsScopeKey]);
   useFocusEffect(useCallback(() => {
-    if (!enabled) return;
+    const held = sessionsTopicsRef.current;
+    if (!enabled) {
+      scheduleHeldTopicsRelease(held);
+      return;
+    }
+    if (held.graceTimer !== null) {
+      clearTimeout(held.graceTimer);
+      held.graceTimer = null;
+    }
+    if (held.graceAppListener) {
+      held.graceAppListener.remove();
+      held.graceAppListener = null;
+    }
+    if (held.scopeKey !== targetsScopeKey) releaseHeldTopics(held);
     let cancelled = false;
-    let cleanups: Array<() => void> = [];
-    queueMicrotask(() => {
-      if (cancelled) return;
-      cleanups = targets.map((target) => startFocusedTopicSubscription({
-        deviceId: target.deviceId, owner: `remote-collection:${collectionId}:${target.deviceId}`,
-        subscribe, topic: 'sessions', unsubscribe,
-      }));
-    });
-    return () => { cancelled = true; cleanups.forEach((cleanup) => cleanup()); };
-  }, [binding, collectionId, enabled, subscribe, targets, unsubscribe]));
+    if (held.releases.length === 0) {
+      queueMicrotask(() => {
+        if (cancelled || held.releases.length > 0) return;
+        held.scopeKey = targetsScopeKey;
+        held.releases = targets.map((target) => startFocusedTopicSubscription({
+          deviceId: target.deviceId, owner: `remote-collection:${collectionId}:${target.deviceId}`,
+          subscribe, topic: 'sessions', unsubscribe,
+        }));
+      });
+    }
+    return () => {
+      cancelled = true;
+      scheduleHeldTopicsRelease(held);
+    };
+  }, [collectionId, enabled, subscribe, targets, targetsScopeKey, unsubscribe]));
   useFocusEffect(useCallback(() => {
-    if (!enabled || status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
-    let releaseViews: Array<() => void> = [];
+    const held = groupViewTopicsRef.current;
+    if (!enabled || status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) {
+      if (status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) releaseHeldTopics(held);
+      else scheduleHeldTopicsRelease(held);
+      return;
+    }
+    if (held.graceTimer !== null) {
+      clearTimeout(held.graceTimer);
+      held.graceTimer = null;
+    }
+    if (held.graceAppListener) {
+      held.graceAppListener.remove();
+      held.graceAppListener = null;
+    }
+    if (held.scopeKey !== targetsScopeKey) releaseHeldTopics(held);
     const sync = () => {
       if (AppState.currentState === 'active') {
-        if (!releaseViews.length) releaseViews = targets.map(target => startFocusedTopicSubscription({
-          deviceId: target.deviceId, owner: 'bot-groups-list-view', topic: botGroupViewTopic(),
-          subscribe, unsubscribe,
-        }));
-      } else stop();
+        if (!held.releases.length) {
+          held.scopeKey = targetsScopeKey;
+          held.releases = targets.map(target => startFocusedTopicSubscription({
+            deviceId: target.deviceId, owner: 'bot-groups-list-view', topic: botGroupViewTopic(),
+            subscribe, unsubscribe,
+          }));
+        }
+      } else releaseHeldTopics(held);
     };
-    const stop = () => { releaseViews.forEach(release => release()); releaseViews = []; };
     let cancelled = false;
     queueMicrotask(() => { if (!cancelled) sync(); });
     const foreground = AppState.addEventListener('change', sync);
-    return () => { cancelled = true; foreground.remove(); stop(); };
-  }, [binding, collectionId, enabled, status, subscribe, targets, unsubscribe]));
+    return () => {
+      cancelled = true;
+      foreground.remove();
+      scheduleHeldTopicsRelease(held);
+    };
+  }, [collectionId, enabled, status, subscribe, targets, targetsScopeKey, unsubscribe]));
   const ownState = state.binding === binding;
   const visibleItems = useMemo(() => revoked.size ? state.items.filter(row => !revoked.has(row.host.deviceId)) : state.items, [state.items, revoked]);
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(

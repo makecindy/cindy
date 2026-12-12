@@ -57,6 +57,7 @@ import Svg, {
   Line,
   Circle,
   Text as SvgText,
+  TSpan,
 } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/AuthContext";
@@ -126,7 +127,7 @@ import { useSessionQuickSend } from './SessionQuickSendContext';
 import { useSessionPluginCall } from './SessionPluginCallContext';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
 
-const richPalette = (colors: ThemeColors): RichPalette => ({
+export const richPalette = (colors: ThemeColors): RichPalette => ({
   primary: colors.textPrimary,
   secondary: colors.textSecondary,
   tertiary: colors.textTertiary,
@@ -878,17 +879,19 @@ function RichDocumentView({
     </View>
   );
 }
-function AnswerVector({
+export function AnswerVector({
   node,
   palette,
   style,
+  rawColors = false,
 }: {
   node: RichNode;
   palette: RichPalette;
   style?: StyleProp<ViewStyle>;
+  rawColors?: boolean;
 }) {
   const [width, setWidth] = useState(0);
-  const vector = richVector(node, palette);
+  const vector = richVector(node, palette, { rawColors });
   const dims = vector.viewBox.split(" ").map(Number);
   const box = StyleSheet.flatten(style) ?? {};
   const height = Math.min(
@@ -921,7 +924,13 @@ function AnswerVector({
           createElement(
             types[shape.type] as React.ComponentType<any>,
             { ...shape.props, key: index },
-            shape.text,
+            shape.runs
+              ? shape.runs.map((run, at) => (
+                  <TSpan key={at} fill={run.fill}>
+                    {run.text}
+                  </TSpan>
+                ))
+              : shape.text,
           ),
         )}
       </Svg>

@@ -14,17 +14,20 @@ import type {
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
 } from '../../shared/conversationSearch';
+import type { RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import type { Session } from '@/lib/ccAgent.types';
 import { fuzzyMatch } from '@/features/cc-agent/lib/fuzzyMatch';
-import { isTaskListSession } from '@/lib/orcaSessionIdentity';
+import { isSearchableSession } from '@/lib/orcaSessionIdentity';
 import {
   MACHINE_ALL,
   MACHINE_LOCAL,
   type MachineSelection,
 } from '@/features/device-link/selectedMachineStore';
 import {
+  deviceLinkProjectKey,
   normalizeProjectKey,
   projectKeyComparisonKey,
+  type ProjectKeyComparisonScope,
 } from '../../shared/projectKeys';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -323,7 +326,7 @@ export function searchCachedSessionsByTitle(
   }> = [];
 
   sessions.forEach((session, index) => {
-    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isTaskListSession(session)) return;
+    if ((session.source === 'bot' && !isTeammateTaskSession(session)) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) || !isSearchableSession(session)) return;
     if (projectTasksOnly && session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) return;
     if (allowed && !allowed.has(session.id)) return;
     if (!matchesPluginSessionSource(session, filters.pluginSource)) return;
@@ -435,7 +438,7 @@ export function filterResultsByRequestFilters(
       if (!CINDY_MAKE_ENABLED && isCindyMakeSource(item.session.source)) return false;
       if (!matchesPluginSessionSource(item.session, filters.pluginSource)) return false;
       if (!matchesWorkingDirSet(sessionTaskProjectDirectory(item.session), allowedDirs)) return false;
-      if (!isTaskListSession(item.session)) return false;
+      if (!isSearchableSession(item.session)) return false;
       if (!matchesStatus(item.session.status, status)) return false;
       if (agentKind !== 'all' && item.session.agentKind !== agentKind) return false;
       if (activityCutoff !== null && sessionActivityMs(item.session) < activityCutoff) {
@@ -449,8 +452,9 @@ export function filterResultsByRequestFilters(
 export function shouldReleaseConversationSearchLock(args: {
   lockedProjectKey: string | null;
   visibleProjects: readonly { projectKey: string }[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   machineSelection?: MachineSelection;
+  authoritativeRemoteCatalogs?: RemoteProjectCatalogs;
 }): boolean {
   if (!args.lockedProjectKey) return false;
   if (
@@ -459,11 +463,18 @@ export function shouldReleaseConversationSearchLock(args: {
   ) {
     return true;
   }
-  if (args.visibleProjects.length === 0) return false;
   const lockedComparison = projectKeyComparisonKey(
     args.lockedProjectKey,
     args.localPlatform,
   );
+  if (args.visibleProjects.length === 0) {
+    const deviceId = deviceIdFromProjectKey(args.lockedProjectKey);
+    const rows = deviceId === null ? undefined : args.authoritativeRemoteCatalogs?.get(deviceId);
+    return deviceId !== null && rows !== undefined && !rows.some(row =>
+      row.hidden !== true && row.exists !== false &&
+      projectKeyComparisonKey(deviceLinkProjectKey(deviceId, row.path), args.localPlatform) === lockedComparison,
+    );
+  }
   if (lockedComparison == null) return true;
   return !args.visibleProjects.some((project) => {
     const comparison = projectKeyComparisonKey(project.projectKey, args.localPlatform);

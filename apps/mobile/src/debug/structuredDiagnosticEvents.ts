@@ -1,0 +1,311 @@
+import {
+  bucketMediaSizeBytes,
+  classifyMediaUploadErrorCode,
+  classifySyncErrorCode,
+  classifyTurnErrorCode,
+  type StructuredDiagnosticEventInput,
+  type StructuredDiagnosticMeta,
+} from '@cindy/maker-shared/diagnostic-events';
+import { isSyncErrorCode } from './syncErrorCode';
+import { JS_ERROR_NAMES } from './diagnosticEvents';
+
+export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => void;
+
+let sink: StructuredDiagnosticSink | null = null;
+
+export function setStructuredDiagnosticSink(next: StructuredDiagnosticSink | null): void {
+  sink = next;
+}
+
+function emit(build: () => StructuredDiagnosticEventInput | null): void {
+  const current = sink;
+  if (!current) return;
+  try {
+    const input = build();
+    if (input) current(input);
+  } catch {
+  }
+}
+
+function boundedCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e12
+    ? Math.round(value)
+    : undefined;
+}
+
+function compactMeta(entries: Record<string, string | number | boolean | null | undefined>): StructuredDiagnosticMeta {
+  const meta: StructuredDiagnosticMeta = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (value !== undefined) meta[key] = value;
+  }
+  return meta;
+}
+
+export type StructuredJsErrorKind = 'render' | 'uncaught';
+
+export function buildJsErrorDiagnostic(
+  kind: StructuredJsErrorKind,
+  fields: Readonly<Record<string, number | string>>,
+): StructuredDiagnosticEventInput {
+  const name = JS_ERROR_NAMES.find((value) => value === fields.name) ?? 'other';
+  return {
+    level: 'error',
+    category: kind === 'render' ? 'react-error' : 'runtime-error',
+    code: kind === 'render' ? 'JS_RENDER_ERROR' : 'JS_UNCAUGHT_ERROR',
+    message: kind === 'render' ? 'render error' : 'uncaught error',
+    meta: compactMeta({
+      errorName: name,
+      line: boundedCount(fields.line1),
+      column: boundedCount(fields.column1),
+      fatal: kind === 'uncaught',
+      handled: kind === 'render',
+    }),
+  };
+}
+
+export function recordJsErrorDiagnostic(
+  kind: StructuredJsErrorKind,
+  fields: Readonly<Record<string, number | string>>,
+): void {
+  emit(() => buildJsErrorDiagnostic(kind, fields));
+}
+
+export interface SyncFailureDiagnosticInput {
+  phase: string;
+  errorCode?: string;
+  elapsedMs?: number;
+  count?: number;
+  generation?: number;
+  connection?: number;
+}
+
+const SYNC_PHASES = new Set(['subscription', 'history', 'pending', 'projection', 'goal']);
+const EXPECTED_SYNC_STATES = new Set([
+  'SYNC_ABORTED',
+  'SYNC_DEVICE_OFFLINE',
+  'SYNC_NOT_CONNECTED',
+  'SYNC_LINK_NOT_OPEN',
+  'SYNC_AUTH_EXPIRED',
+]);
+
+export function buildSyncFailureDiagnostic(input: SyncFailureDiagnosticInput): StructuredDiagnosticEventInput | null {
+  const mobileCode = isSyncErrorCode(input.errorCode)
+    ? input.errorCode
+    : 'SYNC_FAILED';
+  if (EXPECTED_SYNC_STATES.has(mobileCode)) return null;
+  return {
+    level: 'warn',
+    category: 'sync-error',
+    code: classifySyncErrorCode(undefined, mobileCode.replace(/^SYNC_/, '')),
+    message: 'sync phase failed',
+    meta: compactMeta({
+      source: 'recovery',
+      phase: SYNC_PHASES.has(input.phase) ? input.phase : 'other',
+      reason: mobileCode,
+      elapsedMs: boundedCount(input.elapsedMs),
+      itemCount: boundedCount(input.count),
+      generation: boundedCount(input.generation),
+      connection: boundedCount(input.connection),
+    }),
+  };
+}
+
+export const SYNC_DIAGNOSTIC_THROTTLE_MS = 60_000;
+const MAX_SYNC_THROTTLE_KEYS = 32;
+const syncThrottle = new Map<string, number>();
+
+export function recordSyncFailureDiagnostic(input: SyncFailureDiagnosticInput, now: number = Date.now()): void {
+  emit(() => {
+    const event = buildSyncFailureDiagnostic(input);
+    if (!event) return null;
+    const { phase, reason } = event.meta as StructuredDiagnosticMeta;
+    const key = `${String(event.code)}:${String(phase)}:${String(reason)}`;
+    const last = syncThrottle.get(key);
+    if (last !== undefined && now - last >= 0 && now - last < SYNC_DIAGNOSTIC_THROTTLE_MS) return null;
+    syncThrottle.delete(key);
+    syncThrottle.set(key, now);
+    while (syncThrottle.size > MAX_SYNC_THROTTLE_KEYS) {
+      const oldest = syncThrottle.keys().next().value;
+      if (oldest === undefined) break;
+      syncThrottle.delete(oldest);
+    }
+    return event;
+  });
+}
+
+export function resetSyncDiagnosticThrottle(): void {
+  syncThrottle.clear();
+}
+
+export interface ProjectCatalogReadFailureDiagnosticInput {
+  error: unknown;
+  durationMs: number;
+  consecutiveFailures: number;
+}
+
+export function buildProjectCatalogReadFailureDiagnostic(
+  input: ProjectCatalogReadFailureDiagnosticInput,
+): StructuredDiagnosticEventInput {
+  const error = input.error;
+  const rawCode = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined;
+  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return {
+    level: 'warn',
+    category: 'sync-error',
+    code: classifySyncErrorCode(text, rawCode),
+    message: 'project catalog read failed',
+    meta: compactMeta({
+      source: 'new-session',
+      phase: 'project-catalog',
+      durationMs: boundedCount(input.durationMs),
+      retryCount: boundedCount(input.consecutiveFailures),
+    }),
+  };
+}
+
+export function recordProjectCatalogReadFailureDiagnostic(input: ProjectCatalogReadFailureDiagnosticInput): void {
+  emit(() => buildProjectCatalogReadFailureDiagnostic(input));
+}
+
+export interface MediaUploadFailureDiagnosticInput {
+  error: unknown;
+  uploadKind: 'image' | 'file' | 'audio' | 'video';
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  stage: 'composer' | 'outbox';
+}
+
+const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'text', 'application']);
+
+function mediaTypeOf(mimeType: string | null | undefined): string {
+  if (typeof mimeType !== 'string') return 'unknown';
+  const top = mimeType.split('/', 1)[0]?.trim().toLowerCase() ?? '';
+  return MEDIA_TYPES.has(top) ? top : 'other';
+}
+
+function httpStatusOf(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const record = error as Record<string, unknown>;
+  const status = [record.status, record.statusCode, record.httpStatus].find(
+    (value): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599,
+  );
+  return status;
+}
+
+export function buildMediaUploadFailureDiagnostic(input: MediaUploadFailureDiagnosticInput): StructuredDiagnosticEventInput {
+  const sizeBytes = boundedCount(input.sizeBytes);
+  return {
+    level: 'warn',
+    category: 'media-error',
+    code: classifyMediaUploadErrorCode(input.error),
+    message: 'media upload failed',
+    meta: compactMeta({
+      uploadKind: input.uploadKind,
+      mediaType: mediaTypeOf(input.mimeType),
+      sizeBucket: sizeBytes === undefined ? undefined : bucketMediaSizeBytes(sizeBytes),
+      stage: input.stage,
+      httpStatus: httpStatusOf(input.error),
+    }),
+  };
+}
+
+export function recordMediaUploadFailureDiagnostic(input: MediaUploadFailureDiagnosticInput): void {
+  emit(() => buildMediaUploadFailureDiagnostic(input));
+}
+
+export interface TurnConfigDiagnosticInput {
+  outcome: 'configured' | 'empty' | 'invalid' | 'timeout' | 'request-failed';
+  elapsedMs?: number;
+  serverCount?: number;
+  status?: number;
+}
+
+export function buildTurnConfigDiagnostic(input: TurnConfigDiagnosticInput): StructuredDiagnosticEventInput | null {
+  if (input.outcome === 'configured') return null;
+  const status = typeof input.status === 'number' && Number.isInteger(input.status) ? input.status : undefined;
+  return {
+    level: 'warn',
+    category: 'transport-issue',
+    code: classifyTurnErrorCode({
+      status,
+      emptyServers: input.outcome === 'empty',
+      timeout: input.outcome === 'timeout',
+      invalidResponse: input.outcome === 'invalid',
+      networkError: input.outcome === 'request-failed' && status === undefined,
+    }),
+    message: 'remote desktop ice config failed',
+    meta: compactMeta({
+      service: 'remote-desktop',
+      stage: 'ice-config',
+      reason: input.outcome,
+      httpStatus: status,
+      elapsedMs: boundedCount(input.elapsedMs),
+      serverCount: boundedCount(input.serverCount),
+    }),
+  };
+}
+
+export function recordTurnConfigDiagnostic(input: TurnConfigDiagnosticInput): void {
+  emit(() => buildTurnConfigDiagnostic(input));
+}
+
+const REMOTE_DESKTOP_FALLBACK_REASONS: Readonly<Record<string, string>> = {
+  failed: 'ICE_CONNECTION_FAILED',
+  disconnected: 'ICE_CONNECTION_FAILED',
+  'connect-timeout': 'ICE_CONNECTION_FAILED',
+  answer: 'RTC_SIGNALING_FAILED',
+  offer: 'RTC_SIGNALING_FAILED',
+};
+const SILENT_REMOTE_DESKTOP_FALLBACK_REASONS = new Set(['background', 'host', 'closed']);
+
+export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): StructuredDiagnosticEventInput | null {
+  const known = typeof reason === 'string' ? reason : 'other';
+  if (SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(known)) return null;
+  const code = REMOTE_DESKTOP_FALLBACK_REASONS[known];
+  return {
+    level: 'warn',
+    category: 'transport-issue',
+    code: code ?? 'RTC_MEDIA_FALLBACK',
+    message: 'remote desktop media fell back',
+    meta: compactMeta({
+      service: 'remote-desktop',
+      stage: 'media',
+      reason: code ? known : 'other',
+    }),
+  };
+}
+
+export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): void {
+  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
+}
+
+const MOBILE_ROUTES = new Set([
+  '/', '/(auth)/login', '/settings', '/plugins', '/sessions/new', '/sessions/[sessionId]',
+  '/devices/desktop/[deviceId]', '/resources/[collectionId]', '/resources/[collectionId]/[resourceId]',
+  '/companions/groups/[groupId]', '/companions/direct/[threadId]', '/companions/cloud/[actorId]',
+]);
+
+export function mobileDiagnosticRoute(route: string): string {
+  return MOBILE_ROUTES.has(route) ? route : 'other';
+}
+
+export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: string | null; foregroundElapsedMs?: number }): StructuredDiagnosticEventInput {
+  return {
+    level: 'warn',
+    category: 'runtime-error',
+    code: 'JS_STALL_SEVERE',
+    message: 'js thread stalled',
+    ...(context?.route ? { route: mobileDiagnosticRoute(context.route) } : {}),
+    meta: compactMeta({
+      durationMs: boundedCount(stalledMs),
+      foregroundElapsedMs: boundedCount(context?.foregroundElapsedMs),
+      appState: 'active',
+    }),
+  };
+}
+
+export function recordJsStallDiagnostic(stalledMs: number): void {
+  emit(() => buildJsStallDiagnostic(stalledMs));
+}

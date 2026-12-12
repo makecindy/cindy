@@ -194,8 +194,15 @@ export const AssistantMessage = memo(function AssistantMessage({
     pluginEngineTask ? null : makerKind,
     currentSessionId ? originDeviceId(sessionFileOrigin) : undefined,
   );
+  const remoteDeviceId = originDeviceId(sessionFileOrigin) ?? null;
   const isRemote = Boolean(remoteHostId);
-  const sharedGuest = isSharedTaskPeer(originDeviceId(sessionFileOrigin) ?? '');
+  const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
+  const learningSurface = sharedGuest
+    ? 'task-readonly'
+    : simplifiedBotConversation
+      ? 'teammate'
+      : 'task';
+  const memoryTargetDeviceId = sharedGuest ? null : remoteDeviceId;
   const forkSupported =
     !isRemote && (pluginEngineTask || !agentKind || (capabilities?.fork?.supported ?? true));
   const handleFork = useForkAtMessage({
@@ -378,19 +385,17 @@ export const AssistantMessage = memo(function AssistantMessage({
         && (simplifiedBotConversation || (Array.isArray(botLearning) && botLearning.length > 0)) && (
         <BotLearningFooter
           receipts={botLearning}
-          surface={simplifiedBotConversation
-            ? 'teammate'
-            : originDeviceId(sessionFileOrigin) ? 'task-readonly' : 'task'}
+          surface={learningSurface}
           task={workingDir ? { workingDir, remoteHostId } : undefined}
+          remoteDeviceId={memoryTargetDeviceId}
         />
       )}
       {!isStreaming && content.trim() && Array.isArray(memoryReads) && memoryReads.length > 0 && (
         <MemoryReadsFooter
           reads={memoryReads}
-          surface={simplifiedBotConversation
-            ? 'teammate'
-            : originDeviceId(sessionFileOrigin) ? 'task-readonly' : 'task'}
+          surface={learningSurface}
           task={workingDir ? { workingDir, remoteHostId } : undefined}
+          remoteDeviceId={memoryTargetDeviceId}
           compactTop={Array.isArray(botLearning) && botLearning.length > 0}
         />
       )}

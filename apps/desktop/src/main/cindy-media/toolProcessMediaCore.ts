@@ -26,6 +26,7 @@ export function createToolProcessMedia(ports: ToolMediaPorts) {
     db: LedgerDb,
     assertStillValid: () => void,
     origin?: ToolMediaOrigin,
+    onStoredFromBytes?: (url: string) => void,
   ): Promise<ProcessMediaRef[]> {
     const result: ProcessMediaRef[] = [];
     for (const item of items) {
@@ -65,6 +66,7 @@ export function createToolProcessMedia(ports: ToolMediaPorts) {
         const mimeType = sniffMediaMime(buffer, item.mimeType ?? dataUrl?.header[1]);
         if (!mimeType?.startsWith(item.kind + '/')) continue;
         const media = await ingestMedia({ buffer, mimeType, refs: [], assertStillValid }, db);
+        if (encoded) onStoredFromBytes?.(media.url);
         result.push({ kind: item.kind, url: media.url });
       } catch {
         assertStillValid();

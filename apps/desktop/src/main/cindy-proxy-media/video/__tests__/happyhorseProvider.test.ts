@@ -104,6 +104,7 @@ describe('happyhorse provider · submit body shape', () => {
     const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('happyhorse-1.0-i2v');
+    expect(body.parameters).toEqual({ resolution: '720P', duration: 5 });
     expect(body.input.media).toEqual([
       { type: 'first_frame', url: 'data:image/png;base64,AAAA' },
     ]);
@@ -129,6 +130,7 @@ describe('happyhorse provider · submit body shape', () => {
     const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('happyhorse-1.0-r2v');
+    expect(body.parameters).toEqual({ resolution: '720P', duration: 5 });
     expect(body.input.media).toEqual([
       { type: 'reference_image', url: 'data:image/png;base64,ONE' },
       { type: 'reference_image', url: 'data:image/png;base64,TWO' },

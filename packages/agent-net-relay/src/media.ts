@@ -40,6 +40,19 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
   const key = randomBytes(32), hash = createHash('sha256');
   const check = () => { options.signal?.throwIfAborted(); options.assertCurrent?.(); };
   let id: string | undefined;
+  let inFlight: Promise<void> | null = null;
+  let inFlightError: unknown = null;
+  const drainInFlight = async () => {
+    if (!inFlight) return;
+    const pending = inFlight;
+    inFlight = null;
+    await pending;
+    if (inFlightError !== null) {
+      const error = inFlightError;
+      inFlightError = null;
+      throw error;
+    }
+  };
   try {
   check();
   for (const [index, publicKey] of [api.identity.transportKey, transportKey].entries()) {
@@ -54,29 +67,46 @@ export async function uploadEncryptedMedia(api: AgentNetClient, recipient: strin
     } finally { wrapping.fill(0); }
   }
   const headerSha256 = createHash('sha256').update(header).digest('hex');
-    const created = await api.createMedia(recipient, encryptedSize(size), options.signal);
+    const totalEncrypted = encryptedSize(size);
+    const created = await api.createMedia(recipient, totalEncrypted, options.signal);
     id = created.id; check();
     if (!Number.isSafeInteger(created.chunkBytes) || created.chunkBytes < BLOCK + tagBytes || created.chunkBytes > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('MEDIA_STREAM_UNSUPPORTED');
-    let batch: Buffer[] = [header], bytes = header.length, written = 0;
+    let batch: Buffer[] = [header], bytes = header.length, queued = 0, written = 0;
     const flush = async () => {
-      check(); const body = Buffer.concat(batch, bytes);
-      const result = await api.putMediaChunk(id!, written, body, options.signal); check();
-      written += bytes; if (result.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+      await drainInFlight();
+      check();
+      const body = Buffer.concat(batch, bytes);
+      const offset = queued;
+      queued += bytes;
       batch = []; bytes = 0;
+      const pending = (async () => {
+        const result = await api.putMediaChunk(id!, offset, body, options.signal);
+        check();
+        written += body.length;
+        if (result.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+      })();
+      inFlight = pending.catch((error) => { inFlightError = error; });
     };
     for (let offset = 0, index = 0; offset < size; offset += BLOCK, index++) {
-      check(); const plain = await read(offset, Math.min(BLOCK, size - offset)); check();
+      check();
+      if (inFlightError !== null) await drainInFlight();
+      const plain = await read(offset, Math.min(BLOCK, size - offset)); check();
       if (plain.byteLength !== Math.min(BLOCK, size - offset)) throw new Error('MEDIA_SOURCE_CHANGED');
       hash.update(plain);
       const cipher = createCipheriv('aes-256-gcm', key, nonceFor(header, index)); cipher.setAAD(aadFor(header, index));
       const encrypted = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
-      if (bytes + encrypted.length > created.chunkBytes) await flush();
+      const limit = api.directUploadChunkLimit
+        ? api.directUploadChunkLimit(id, created.chunkBytes, totalEncrypted, queued)
+        : created.chunkBytes;
+      if (bytes + encrypted.length > limit) await flush();
       batch.push(encrypted); bytes += encrypted.length; options.onProgress?.(Math.min(size, offset + plain.length));
     }
     if (bytes) await flush();
-    if (written !== encryptedSize(size)) throw new Error('MEDIA_SIZE_MISMATCH');
+    await drainInFlight();
+    if (written !== totalEncrypted) throw new Error('MEDIA_SIZE_MISMATCH');
     return { id, sha256: hash.digest('hex'), headerSha256 };
   } catch (error) {
+    if (inFlight) await inFlight.catch(() => undefined);
     if (id) await api.request('DELETE', '/media/' + encodeURIComponent(id), undefined, { signal: AbortSignal.timeout(3000) }).catch(() => undefined);
     throw error;
   } finally { key.fill(0); }

@@ -11,6 +11,7 @@ import {
   TOOL_ROW_VERB_I18N_KEY,
   UPDATED_VERB_I18N_KEY,
 } from '../../shared/agentActionVerbKeys';
+import { DEFAULT_AGENT_ISLAND_STRINGS } from '../../shared/agentIsland';
 
 const locales = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
 
@@ -124,6 +125,7 @@ function readLocale(locale: (typeof locales)[number]) {
   return JSON.parse(
     readFileSync(resolve(__dirname, '..', 'i18n', 'locales', locale, 'common.json'), 'utf8'),
   ) as {
+    agentIsland?: { native?: { updatingTasks?: string } };
     chat?: {
       agentActionRow?: {
         fileChange?: Record<string, unknown>;
@@ -136,6 +138,11 @@ function readLocale(locale: (typeof locales)[number]) {
 }
 
 describe('agent actions i18n', () => {
+  it('describes todo list updates in English and in the native fallback', () => {
+    expect(readLocale('en').agentIsland?.native?.updatingTasks).toBe('Updating to-do list');
+    expect(DEFAULT_AGENT_ISLAND_STRINGS.updatingTasks).toBe('Updating to-do list');
+  });
+
   it('keeps row verb labels and status labels translated in every supported locale', () => {
     for (const locale of locales) {
       const row = readLocale(locale).chat?.agentActionRow;

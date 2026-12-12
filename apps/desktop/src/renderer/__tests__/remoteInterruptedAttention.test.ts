@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   projectSidebarSessionActivity,
   resolveSidebarRightStatus,
 } from '../features/cc-agent/sidebar/sidebarRightStatus';
 import { resolveCollapsedAttention } from '../features/cc-agent/sidebar/projectCollapsedAttention';
+
+const awaitingAnswer = vi.hoisted(() => new Set<string>());
+vi.mock('@/hooks/usePendingAlertAttention', () => ({
+  isInterruptedAwaitingAnswer: (sessionId: string) => awaitingAnswer.has(sessionId),
+}));
 
 const interruption = {
   status: 'active',
@@ -49,5 +54,35 @@ describe('persisted interruption on remote Desktop', () => {
         sessions: [{ id: 'old', ...interruption, lastTurnEndedAt: 1000 }],
       }),
     ).toEqual({ tone: null, errorSessionIds: [] });
+  });
+
+  it('shows an interruption that stopped on an unanswered question as waiting, until a new turn', () => {
+    awaitingAnswer.add('asking');
+    try {
+      const input = {
+        sessionId: 'asking',
+        interruption,
+        attentionKind: undefined,
+        isUrgentFromContext: false,
+        isRunning: false,
+        hasAttentionNotification: false,
+      };
+      expect(resolveSidebarRightStatus(projectSidebarSessionActivity(input))).toBe('awaiting');
+      expect(resolveSidebarRightStatus(projectSidebarSessionActivity({
+        ...input,
+        interruption: { ...interruption, activeTurnStartedAt: 2000 },
+        isRunning: true,
+      }))).toBe('running');
+      expect(resolveCollapsedAttention({
+        sessions: [{ id: 'asking', ...interruption }],
+        runningSessionIds: new Set<string>(),
+        notifications: new Set<string>(),
+        attentionKinds: new Map(),
+        urgentSessionIds: new Set<string>(),
+        remotePhaseOf: () => undefined,
+      })).toEqual({ tone: null, errorSessionIds: [] });
+    } finally {
+      awaitingAnswer.clear();
+    }
   });
 });

@@ -20,6 +20,11 @@ describe('settings search anchor contract', () => {
         eager: true,
         import: 'default',
       }),
+      import.meta.glob<string>('../../../features/device-link/SharedTaskGuestDelegationSetting.tsx', {
+        query: '?raw',
+        eager: true,
+        import: 'default',
+      }),
     );
     const productionSources = Object.entries(sources)
       .filter(([path]) => !path.includes('__tests__') && !path.endsWith('/SettingsSearchBox.tsx'))

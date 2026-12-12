@@ -104,5 +104,14 @@
   "returnToTasks": "Kembali ke daftar tugas",
   "closeAllLabel": "Hentikan semua berbagi",
   "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan.",
-  "joinedManageIntro": "Setelah keluar, kamu tidak bisa lagi mengakses berbagi ini; host dan anggota lain tidak terpengaruh."
+  "joinedManageIntro": "Setelah keluar, kamu tidak bisa lagi mengakses berbagi ini; host dan anggota lain tidak terpengaruh.",
+  "agentNetRequired": "Tugas bersama ini menggunakan Agent-Net yang sedang mati di ponsel ini. Aktifkan Agent-Net di Pengaturan → Koneksi, lalu coba lagi.",
+  "agentNetUpdateRequired": "Tugas bersama ini menggunakan Agent-Net. Perbarui aplikasi untuk membuka tugas ini.",
+  "agentNetIdentityRequired": "Koneksi Agent-Net di ponsel ini belum siap. Periksa atau gabung ulang Agent-Net di Pengaturan → Koneksi, lalu coba lagi.",
+  "onlyEncryptedBlocksLegacy": "Tugas bersama ini menggunakan jalur lama yang diblokir saat «Hanya pakai koneksi terenkripsi» aktif. Nonaktifkan opsi tersebut atau minta host mengaktifkan Agent-Net.",
+  "relayBlocksLegacy": "Tugas bersama ini menggunakan jalur lama yang diblokir karena server relay saat ini mewajibkan koneksi terenkripsi Agent-Net. Ganti relay di Pengaturan → Koneksi atau minta host mengaktifkan Agent-Net.",
+  "legacyChannelBlocked": "Tugas bersama ini menggunakan jalur lama yang diblokir oleh relay atau pengaturan koneksi terenkripsi saat ini. Periksa Pengaturan → Koneksi atau minta host mengaktifkan Agent-Net.",
+  "hostOffline": "Komputer host sedang offline. Coba masuk lagi setelah komputer kembali online.",
+  "hostRemoteDisabled": "Kontrol jarak jauh sedang dimatikan di komputer host, sehingga tugas ini belum bisa dibuka.",
+  "openConnectionSettings": "Buka Pengaturan Koneksi"
 }

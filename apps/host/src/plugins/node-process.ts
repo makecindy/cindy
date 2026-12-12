@@ -11,7 +11,7 @@ import {
 } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 import { toolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.js';
 
-export function createNodePluginProcessFactory(workerEntry: string) {
+export function createNodePluginProcessFactory(workerEntry: string, assertNewWork?: () => void) {
   return (
     entryPath: string,
     _cwd: string,
@@ -22,6 +22,7 @@ export function createNodePluginProcessFactory(workerEntry: string) {
     resolveExtraEnv?: ResolvePluginChildExtraEnv,
     overrideEnv?: Readonly<Record<string, string>>,
   ) => {
+    assertNewWork?.();
     if (childArgs !== undefined) {
       const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
       mergeMissingEnv(env, resolveExtraEnv?.(env));
@@ -73,8 +74,9 @@ export function createNodePluginProcessFactory(workerEntry: string) {
 export function createHostNodeRuntimeBroker(
   workerEntry: string,
   deps: Omit<GhostNodeRuntimeBrokerDeps, 'spawnProcess' | 'spawnChildProcess'>,
+  assertNewWork?: () => void,
 ) {
-  const spawn = createNodePluginProcessFactory(workerEntry);
+  const spawn = createNodePluginProcessFactory(workerEntry, assertNewWork);
   return new GhostNodeRuntimeBroker({
     ...deps,
     spawnProcess: (entryPath, cwd, ghostId, inheritEnv) => spawn(entryPath, cwd, ghostId, undefined, inheritEnv),

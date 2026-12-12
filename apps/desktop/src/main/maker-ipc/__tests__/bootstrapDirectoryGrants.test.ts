@@ -263,7 +263,7 @@ describe('bootstrap directory-grant wiring', () => {
     const prepareGrants = bootstrap.indexOf('await prepareDirectoryGrantsForBootstrap(');
     expect(callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)
       && callback.body.statements.some(statement => ts.isReturnStatement(statement)
-        && statement.expression?.getText(source) === 'createSessionWithRuntimePlugins(o, creationSignal)')).toBe(true);
+        && statement.expression?.getText(source) === 'createSessionWithRuntimePlugins(o, creationSignal, assertAccess)')).toBe(true);
     expect(bootstrap).toContain('await withSharedSessionResumeRecovery(o, start,');
     expect(prepareGrants).toBeGreaterThanOrEqual(0);
     expect(prepareGrants).toBeLessThan(runtimeFactory?.getStart(source) ?? -1);

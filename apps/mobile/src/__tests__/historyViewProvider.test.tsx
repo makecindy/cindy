@@ -2435,6 +2435,73 @@ describe('Provider network recovery priority', () => {
     expect(client.stop).not.toHaveBeenCalled();
   });
 
+  it('deduplicates redundant foreground network recovery when getNetworkStateAsync returns the unchanged network, while still restarting on real route changes', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+    expect(client.restartConnection).not.toHaveBeenCalled();
+
+    client.notifyNetworkChanged.mockClear();
+    client.restartConnection.mockClear();
+    networkEvents.read.mockResolvedValueOnce({ ...wifi, type: 'CELLULAR' });
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.restartConnection).toHaveBeenCalledWith('network-path-changed');
+  });
+
+  it('does not swallow foreground network recovery after leaving online for connecting and returning via inactive to active', async () => {
+    const client = transport.clients[0];
+    client.status = 'online';
+    await act(async () => {
+      networkEvents.network(wifi);
+    });
+    client.notifyNetworkChanged.mockClear();
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'background'; networkEvents.app('background');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
+
+    client.notifyNetworkChanged.mockClear();
+    await act(async () => {
+      client.status = 'connecting';
+      client.statusChanged('connecting');
+    });
+
+    networkEvents.read.mockResolvedValueOnce(wifi);
+    await act(async () => {
+      networkEvents.state = 'inactive'; networkEvents.app('inactive');
+    });
+    await act(async () => {
+      networkEvents.state = 'active'; networkEvents.app('active');
+    });
+    expect(client.notifyNetworkChanged).toHaveBeenCalledTimes(1);
+    expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: false });
+  });
+
   it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {
     vi.useFakeTimers();
     const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
@@ -2856,5 +2923,63 @@ describe('Provider Agent-Net peer redial window', () => {
     expect((client.options as { timing?: unknown })?.timing).toMatchObject(expectedTiming);
     expect((client.crossAccountOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
     expect((client.legacyOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
+  });
+
+  it.each(['REMOTE_DISABLED', 'DEVICE_OFFLINE'] as const)('updates cached presence after rehydration returns %s', async (code) => {
+    const client = transport.clients[0]!;
+    const online: PresenceSnapshot = {
+      deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+    };
+    client.openLink.mockResolvedValue(accepted(supported));
+    await act(async () => {
+      client.presenceChanged(online);
+      await context.openLink('host');
+      await context.subscribe('home', 'host', ['sessions']);
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+
+    client.openLink.mockRejectedValueOnce(new DeviceLinkError(code, 'host unavailable'));
+    await act(async () => {
+      client.status = 'connecting'; client.statusChanged('connecting');
+      client.status = 'online'; client.statusChanged('online');
+    });
+    expect(client.openLink).toHaveBeenCalledTimes(2);
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(context.getPresenceSnapshots?.()).toContainEqual({
+      ...online,
+      online: code === 'REMOTE_DISABLED',
+      remoteControlEnabled: code !== 'REMOTE_DISABLED',
+    });
+
+    await act(async () => client.presenceChanged(online));
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+  });
+
+  it('tracks live presence snapshots via getPresenceSnapshots and clears them on account switch', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => {
+      client.presenceChanged({
+        deviceId: 'studio',
+        deviceName: 'Dash的Mac Studio',
+        platform: 'darwin',
+        app: 'cindy',
+        appVersion: '0.1.300',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        lastSeenAt: 1000,
+      });
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(expect.objectContaining({
+      deviceId: 'studio',
+      deviceName: 'Dash的Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+    }));
+
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(context.getPresenceSnapshots?.()).toEqual([]);
   });
 });

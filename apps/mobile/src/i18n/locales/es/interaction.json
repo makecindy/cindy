@@ -42,9 +42,9 @@
     "kind": "Permiso",
     "deny": "Denegar",
     "denyAccessibility": "Denegar solicitud de permiso",
-    "alwaysAllow": "Permitir siempre en esta sesión",
-    "alwaysAllowAccessibility": "Permitir siempre solicitudes de permiso en esta sesión",
-    "alwaysAllowConfirm": "Confirmar permiso para esta sesión",
+    "alwaysAllow": "Permitir siempre en esta tarea",
+    "alwaysAllowAccessibility": "Permitir siempre solicitudes de permiso en esta tarea",
+    "alwaysAllowConfirm": "Confirmar permiso para esta tarea",
     "allowOnce": "Permitir una vez",
     "allowOnceAccessibility": "Permitir solicitud de permiso una vez",
     "allowOnceConfirm": "Confirmar permitir una vez",
@@ -188,7 +188,7 @@
       "label": "Incidencia"
     },
     "rename_sessions_confirm": {
-      "title": "Los nombres de las sesiones necesitan confirmación",
+      "title": "Los nombres de las tareas necesitan confirmación",
       "label": "Cambiar nombre"
     },
     "ghost_grant_confirm": {
@@ -326,7 +326,7 @@
       "INLINE_INVALID": "Esta configuración no es válida. Revísala y vuelve a intentarlo.",
       "INLINE_UNAVAILABLE": "Esta versión de Cindy no puede guardar esta configuración en el chat. Actualiza Cindy y vuelve a intentarlo.",
       "SAVE_FAILED": "No se pudo guardar esta configuración. Inténtalo de nuevo.",
-      "WINDOW_CLOSED": "La ventana que inició la configuración se cerró. Vuelve a la sesión e inténtalo de nuevo.",
+      "WINDOW_CLOSED": "La ventana que inició la configuración se cerró. Vuelve a la tarea e inténtalo de nuevo.",
       "TARGET_UNAVAILABLE": "Este complemento está deshabilitado, desinstalado o no disponible. Revisa el complemento y vuelve a intentarlo.",
       "ASSESSMENT_FAILED": "No se pudo actualizar el estado de la configuración. Inténtalo de nuevo.",
       "TIMEOUT": "Se agotó el tiempo de configuración. Inténtalo de nuevo."
@@ -555,7 +555,7 @@
     "anonymous": "Anónimo",
     "useAnonymous": "Usar atribución anónima",
     "envLine": "Entorno del cliente que se enviará (se adjunta automáticamente al enviar): cliente {{appVersion}} · {{platform}} {{arch}} ({{osVersion}}) · idioma de la interfaz {{uiLanguage}}",
-    "runtimeLine": "Harness {{harness}} · ID del modelo {{modelId}} (esta sesión)",
+    "runtimeLine": "Harness {{harness}} · ID del modelo {{modelId}} (esta tarea)",
     "regionLine": "Región de compilación: {{region}}",
     "regionCodeCn": "CN",
     "regionCodeDev": "Dev",

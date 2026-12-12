@@ -11,6 +11,7 @@ import {
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
+import { isProviderLogoKind } from '@cindy/model-providers/branding';
 import { modelBrand } from '@cindy/model-providers/model-brand';
 import type { ProviderView } from '@cindy/model-providers';
 
@@ -26,12 +27,14 @@ import {
   type MenubarSourceCell,
 } from '../../shared/menubarQuota.js';
 import {
+  MODEL_GROUP_AUTO_PREFIX,
+  type ModelGroupAgentKind,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
-import { monogramLogo, providerLogo } from './logos.js';
+import { knownLogoForKind, monogramLogo, providerLogo } from './logos.js';
 import type { MenubarSourceInput, MenubarSubscriptionInput, MenubarTranslate } from './snapshot.js';
 
 export interface MenubarRouteModelRef {
@@ -41,6 +44,7 @@ export interface MenubarRouteModelRef {
 
 export interface MenubarRouteMemberInput {
   providerId: string;
+  agentKind?: ModelGroupAgentKind;
   agentDeviceId?: string;
   accountId?: string;
   name: string;
@@ -57,7 +61,7 @@ export interface MenubarRouteSourceInput {
 }
 
 export type MenubarRouteInput =
-  | { kind: 'merged'; id: string; name: string; members: MenubarRouteMemberInput[] }
+  | { kind: 'merged'; id: string; name: string; logoSvg?: string; members: MenubarRouteMemberInput[] }
   | { kind: 'custom'; id: string; name: string; sources: MenubarRouteSourceInput[] };
 
 export interface MenubarRouteCatalog {
@@ -96,6 +100,28 @@ function sameProviderHeading(parentName: string, name: string, geminiProvider?: 
 
 function fallbackNameFromProviderId(providerId: string): string | null {
   return isAntigravityProviderId(providerId) ? GOOGLE_GEMINI_PROVIDER_NAME : null;
+}
+
+function autoMergedRouteLogo(routeId: string): string | null {
+  if (!routeId.startsWith(MODEL_GROUP_AUTO_PREFIX)) return null;
+  const family = routeId.slice(MODEL_GROUP_AUTO_PREFIX.length);
+  if (family === 'antigravity') return knownLogoForKind('google');
+  return isProviderLogoKind(family) ? knownLogoForKind(family) : null;
+}
+
+function isMergedRouteLendingCandidate(
+  sources: readonly ModelGroupSource[],
+  candidate: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>,
+): boolean {
+  const candidateDevice = candidate.agentDeviceId || undefined;
+  const matching = sources.filter(
+    (source) =>
+      !source.off
+      && source.providerId === candidate.providerId
+      && (source.agentDeviceId || undefined) === candidateDevice
+      && (!source.accountId || !candidate.accountId || source.accountId === candidate.accountId),
+  );
+  return matching.length > 0 && matching.every((source) => source.sameModelsOnly === true);
 }
 
 function matchedProviderName(sources: readonly MenubarSourceInput[]): string | null {
@@ -156,7 +182,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     const exact = exactSourceFor(providerId, agentDeviceId);
     if (exact?.logoSvg) return exact.logoSvg;
     const provider = providerNames.get(providerId);
-    if (provider) return providerLogo(provider.id, provider.name, provider.routing as never);
+    if (provider) return providerLogo(provider.id, provider.name, provider.routing as never, provider.logoKind);
     const anySource = sourcesByProvider.get(providerId);
     if (anySource?.logoSvg) return anySource.logoSvg;
     return providerLogo(providerId, nameOf(providerId, agentDeviceId));
@@ -164,7 +190,7 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
   const modelRef = (id: string): MenubarRouteModelRef => ({ id, name: catalog.modelName(id) ?? formatModelShort(id) });
   const member = (
     source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>,
-    extra: Pick<MenubarRouteMemberInput, 'models' | 'partial'> = {},
+    extra: Pick<MenubarRouteMemberInput, 'agentKind' | 'models' | 'partial'> = {},
   ): MenubarRouteMemberInput => ({
     providerId: source.providerId,
     ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
@@ -177,11 +203,19 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
   const expanded = config.routes.filter((route) => route.parent);
   const routes: MenubarRouteInput[] = [];
   const mergedNames = new Map<string, string>();
+  const mergedLogos = new Map<string, string>();
+  const mergedSources = new Map<string, readonly ModelGroupSource[]>();
   for (const route of config.sourceRoutes ?? []) {
     mergedNames.set(route.id, route.name);
+    mergedSources.set(route.id, route.sources);
+    const activeSources = route.sources.filter((source) => !source.off);
+    const primarySource = route.sources.find((source) => !source.off && !source.sameModelsOnly)
+      ?? route.sources.find((source) => !source.sameModelsOnly);
+    const mergedLogo = autoMergedRouteLogo(route.id)
+      ?? (primarySource ? logoOf(primarySource.providerId, primarySource.agentDeviceId) : '');
+    if (mergedLogo) mergedLogos.set(route.id, mergedLogo);
     if (route.hidden) continue;
     const children = expanded.filter((child) => child.parent?.id === route.id);
-    const activeSources = route.sources.filter((source) => !source.off);
     const geminiProvider = isGeminiMenubarRoute(
       route.id,
       activeSources
@@ -190,10 +224,11 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     );
     const members = activeSources.map((source) => {
       if (!source.sameModelsOnly && !geminiProvider) return member(source);
+      const sourceDevice = source.agentDeviceId || undefined;
       const models = new Map<string, MenubarRouteModelRef>();
       for (const child of children) {
         for (const candidate of child.candidates) {
-          if (candidate.off || candidate.providerId !== source.providerId || candidate.agentDeviceId !== source.agentDeviceId) continue;
+          if (candidate.off || candidate.providerId !== source.providerId || (candidate.agentDeviceId || undefined) !== sourceDevice) continue;
           if (source.accountId && candidate.accountId !== source.accountId) continue;
           const ref = modelRef(candidate.model);
           if (geminiProvider && !isGoogleGeminiModel(candidate.model, ref.name)) continue;
@@ -205,7 +240,15 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
         ...(source.sameModelsOnly ? { partial: true } : {}),
       });
     });
-    if (members.length > 0) routes.push({ kind: 'merged', id: route.id, name: route.name, members });
+    if (members.length > 0) {
+      routes.push({
+        kind: 'merged',
+        id: route.id,
+        name: route.name,
+        ...(mergedLogo ? { logoSvg: mergedLogo } : {}),
+        members,
+      });
+    }
   }
   for (const route of config.routes) {
     if (route.parent || route.hidden) continue;
@@ -216,18 +259,23 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
           model,
           name: nameOf(candidate.providerId, candidate.agentDeviceId),
           logoSvg: logoOf(candidate.providerId, candidate.agentDeviceId),
-          members: [member(candidate, { models: [model] })],
+          members: [member(candidate, { agentKind: candidate.agentKind, models: [model] })],
         };
       }
       const merged = candidate.merged;
       const child = mergedNames.has(merged.id)
         ? expanded.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model)
         : undefined;
+      const ownerSources = mergedSources.get(merged.id) ?? [];
       return {
         model,
         name: mergedNames.get(merged.id) ?? nameOf(candidate.providerId, candidate.agentDeviceId),
-        logoSvg: logoOf(candidate.providerId, candidate.agentDeviceId),
-        members: child?.candidates.filter((item) => !item.off).map((item) => member(item, { models: [modelRef(item.model)] })) ?? [],
+        logoSvg: mergedLogos.get(merged.id) ?? autoMergedRouteLogo(merged.id) ?? logoOf(candidate.providerId, candidate.agentDeviceId),
+        members: child?.candidates.filter((item) => !item.off).map((item) => member(item, {
+          agentKind: item.agentKind,
+          models: [modelRef(item.model)],
+          ...(isMergedRouteLendingCandidate(ownerSources, item) ? { partial: true } : {}),
+        })) ?? [],
       };
     });
     if (sources.length > 0) routes.push({ kind: 'custom', id: route.id, name: route.name, sources });
@@ -313,7 +361,7 @@ function levelOf(remaining: number): MenubarLevel {
   return level === 'crit' ? 'error' : level;
 }
 
-function poolAccountId(source: MenubarSourceInput): string | null {
+export function poolAccountId(source: MenubarSourceInput): string | null {
   if (source.kind !== 'subscription' || !source.pooled) return null;
   const local = source.device ? source.id.slice(`remote:${source.device.id}:`.length) : source.id;
   const marker = local.lastIndexOf(':account:');
@@ -626,10 +674,18 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     members: readonly MenubarRouteMemberInput[],
     name: string,
     logoSvg: string,
-    options: { sources: readonly MenubarSourceInput[]; listUnread: boolean; parentName?: string; geminiProvider?: boolean; rawName?: string },
+    options: {
+      sources: readonly MenubarSourceInput[];
+      listUnread: boolean;
+      parentName?: string;
+      geminiProvider?: boolean;
+      rawName?: string;
+      preferLogoOnPartialOnly?: boolean;
+    },
   ): Built | null => {
     const seen = new Set<string>();
     const accounts: Built[] = [];
+    const primaryAccounts: Built[] = [];
     const matchedSources: MenubarSourceInput[] = [];
     for (const item of members) {
       for (const source of options.sources) {
@@ -641,15 +697,34 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           : options.geminiProvider && !item.partial && source.kind === 'subscription' && antigravityGeminiModels(source)
             ? liveAntigravityGeminiModels.get(source.id)
             : item.models;
-        accounts.push(leaf(`${prefix}/a:${source.id}`, source, models));
+        const built = leaf(`${prefix}/a:${source.id}`, source, models);
+        accounts.push(built);
+        if (!item.partial) primaryAccounts.push(built);
       }
     }
+    const usePartialOverrideLogo = Boolean(
+      options.preferLogoOnPartialOnly
+      && primaryAccounts.length === 0
+      && members.some((item) => item.partial)
+      && logoSvg,
+    );
     if (accounts.length === 0) return options.listUnread ? unread(prefix, name, logoSvg) : null;
     if (accounts.length === 1) {
       const only = accounts[0]!;
       delete nodes[only.node.id];
       builtById.delete(only.node.id);
-      return keep({ ...only, node: { ...only.node, id: prefix, cell: { ...only.node.cell, id: prefix } } });
+      return keep({
+        ...only,
+        node: {
+          ...only.node,
+          id: prefix,
+          cell: {
+            ...only.node.cell,
+            id: prefix,
+            ...(usePartialOverrideLogo ? { logoSvg } : {}),
+          },
+        },
+      });
     }
     accounts.sort((a, b) => a.order - b.order);
     const device = remoteDeviceName(matchedSources);
@@ -657,13 +732,31 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       ? displayName(matchedProviderName(matchedSources) ?? fallbackNameFromProviderId(options.rawName) ?? options.rawName)
       : name;
     const groupName = device && !resolvedName.toLowerCase().includes(device.toLowerCase()) ? `${resolvedName} · ${device}` : resolvedName;
-    const built = group(prefix, groupName, accounts[0]!.node.cell.logoSvg || logoSvg, accounts, 'routing.accounts');
+    const groupLogo =
+      primaryAccounts.find((account) => account.node.cell.logoSvg)?.node.cell.logoSvg
+      || (usePartialOverrideLogo ? logoSvg : '')
+      || accounts.find((account) => account.node.cell.logoSvg)?.node.cell.logoSvg
+      || logoSvg;
+    const built = group(prefix, groupName, groupLogo, accounts, 'routing.accounts');
     if (device && options.parentName && sameProviderHeading(options.parentName, resolvedName, options.geminiProvider)) {
       built.node = { ...built.node, cell: { ...built.node.cell, name: device } };
       keep(built);
     }
     return built;
   };
+
+  const resolveMergedRouteLogo = (
+    route: Extract<MenubarRouteInput, { kind: 'merged' }>,
+    connectionEntries: readonly { built: Built; primary: boolean }[],
+    routeName: string,
+  ): string => (
+    autoMergedRouteLogo(route.id)
+    || connectionEntries.find((entry) => entry.primary && entry.built.node.cell.logoSvg)?.built.node.cell.logoSvg
+    || route.members.find((item) => !item.partial && item.logoSvg)?.logoSvg
+    || route.logoSvg
+    || connectionEntries.find((entry) => entry.built.node.cell.logoSvg)?.built.node.cell.logoSvg
+    || monogramLogo(routeName)
+  );
 
   const covered = new Set<string>();
   const mergedBuilt: Built[] = [];
@@ -681,14 +774,17 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         route.id,
         route.members.filter((item) => !item.partial),
       );
-      const connections = [...byConnection].flatMap(([key, members]) =>
-        memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
+      const connectionEntries = [...byConnection].flatMap(([key, members]) => {
+        const built = memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
           sources: visibleRoutable,
           listUnread: false,
           parentName: routeName,
           geminiProvider,
           rawName: members[0]!.name,
-        }) ?? []);
+        });
+        return built ? [{ built, primary: members.some((item) => !item.partial) }] : [];
+      });
+      const connections = connectionEntries.map((entry) => entry.built);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
         delete nodes[connections[0]!.node.id];
@@ -699,16 +795,16 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         if (item.partial) continue;
         for (const source of visibleRoutable) if (matches(source, item)) covered.add(source.id);
       }
+      const mergedLogo = resolveMergedRouteLogo(route, connectionEntries, routeName);
       connections.sort((a, b) => a.order - b.order);
       const only = connections.length === 1 ? connections[0]! : null;
       if (only && only.node.childIds.length > 0) {
         const lifted = only.node.childIds.map((childId) => builtById.get(childId)!);
         delete nodes[only.node.id];
         builtById.delete(only.node.id);
-        mergedBuilt.push(group(id, routeName, only.node.cell.logoSvg, lifted, 'routing.accounts'));
+        mergedBuilt.push(group(id, routeName, mergedLogo, lifted, 'routing.accounts'));
       } else {
-        const logo = connections.find((child) => child.node.cell.logoSvg)?.node.cell.logoSvg ?? monogramLogo(routeName);
-        mergedBuilt.push(group(id, routeName, logo, connections, 'routing.sources'));
+        mergedBuilt.push(group(id, routeName, mergedLogo, connections, 'routing.sources'));
       }
     } else {
       const id = `r:${route.id}`;
@@ -721,7 +817,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           )
           : source.name;
         const title = t('routing.modelSource', { model: source.model.name, name: displayName(resolvedSourceName) });
-        const built = memberNode(`${id}/c:${index}`, source.members, title, source.logoSvg, { sources: host.routable, listUnread: true })!;
+        const built = memberNode(`${id}/c:${index}`, source.members, title, source.logoSvg, {
+          sources: host.routable,
+          listUnread: true,
+          preferLogoOnPartialOnly: true,
+        })!;
         const resolvedTitle = built.node.childIds.length > 0 ? built.node.title : title;
         const node: MenubarRouteNode = {
           ...built.node,

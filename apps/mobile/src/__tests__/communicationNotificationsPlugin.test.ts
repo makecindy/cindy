@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -62,6 +62,35 @@ describe('communication notification extension', () => {
       targetName: 'CindyNotificationService', bundleIdentifier: `${bundleIdentifier}.CindyNotificationService`,
       entitlements: { 'keychain-access-groups': [`$(AppIdentifierPrefix)${bundleIdentifier}.agent-net-notifications`] },
     }]);
+  });
+
+  it('replaces legacy Android teammate PNG drawables with WebP assets and keep rules', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-notification-android-'));
+    roots.push(root);
+    const drawableDir = path.join(root, 'app/src/main/res/drawable-nodpi');
+    mkdirSync(drawableDir, { recursive: true });
+    const legacyPng = path.join(drawableDir, 'cindy_teammate_cindy.png');
+    writeFileSync(legacyPng, 'legacy');
+
+    const config = { name: 'Cindy', slug: 'cindy', version: '2.3.4', ios: { bundleIdentifier: 'com.xd.cindycn' } };
+    const configured = plugin(config);
+    await configured.mods.android.dangerous({
+      ...configured,
+      modResults: null,
+      modRequest: {
+        projectRoot: path.resolve(import.meta.dirname, '../..'),
+        platformProjectRoot: root,
+      },
+    });
+
+    expect(existsSync(legacyPng)).toBe(false);
+    for (const name of ['cindy', 'dash', 'lizi']) {
+      const bytes = readFileSync(path.join(drawableDir, `cindy_teammate_${name}.webp`));
+      expect(bytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
+      expect(bytes.subarray(8, 12).toString('ascii')).toBe('WEBP');
+    }
+    const keepXml = readFileSync(path.join(root, 'app/src/main/res/raw/cindy_chat_keep.xml'), 'utf8');
+    expect(keepXml).toContain('tools:keep="@drawable/cindy_teammate_*"');
   });
 });
 

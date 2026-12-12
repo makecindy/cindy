@@ -20,7 +20,7 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => nav.navigate }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: nav.pin } }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ resolveSessionRoute: nav.route }));
 
-import { BotGroupLiveTaskCard, BotGroupTaskCard } from '../BotGroupTaskCard';
+import { BotGroupLiveTaskCard, BotGroupMessageTasks, BotGroupTaskCard } from '../BotGroupTaskCard';
 
 const task = (state: BotGroupTaskCardView['state'], summary?: string): BotGroupTaskCardView => ({
   meta: { v: 1, role: 'delegation-request', delegationId: 'task-1', fromBotId: 'bot-a', fromBotName: 'LiZi', toBotId: null,
@@ -102,5 +102,34 @@ describe('BotGroupLiveTaskCard', () => {
   it('shows where the task stopped after its state', () => {
     render(<BotGroupLiveTaskCard task={{ ...live, state: 'idle', summary: 'Preflight failed' }} />);
     expect(screen.getByTitle('bots.groupChat.task.askedBy · bots.groupChat.task.live.idle · Preflight failed')).toBeTruthy();
+  });
+
+  it('renders multiple public task entries alongside deduplicated owner-only private task entries', async () => {
+    nav.navigate.mockClear(); nav.pin.mockClear();
+    render(
+      <BotGroupMessageTasks
+        groupId="group-1"
+        liveTasks={[
+          { ...live, taskId: 'task-1', title: 'Fix login', openable: true, here: true },
+          { ...live, taskId: 'task-2', title: 'Update docs', state: 'running', openable: true, here: true },
+        ]}
+        process={{
+          groupId: 'group-1',
+          executionId: 'exec-1',
+          sessionId: 'lane-1',
+          clientId: 'client-1',
+          startedTasks: [
+            { taskId: 'task-1' },
+            { taskId: 'private-task-3', deviceId: 'remote-mac' },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getAllByTestId('bot-group-live-task')).toHaveLength(2);
+    const privateEntries = screen.getAllByTestId('bot-group-private-task');
+    expect(privateEntries).toHaveLength(1);
+    fireEvent.click(privateEntries[0]!.querySelector('button')!);
+    await waitFor(() => expect(nav.navigate).toHaveBeenCalledWith('/cc-agent/private-task-3'));
+    expect(nav.pin).toHaveBeenCalledWith('remote-mac', 'private-task-3');
   });
 });

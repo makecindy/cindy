@@ -9,10 +9,11 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-05
-verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
+verified: 2026-12-09
+verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
 ---
 
 Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
@@ -26,6 +27,10 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Where can I find a Feishu topic startup error?
+
+Open the task for that topic in the Cindy desktop app and check its message history. If the task is already open, the error appears there as soon as it is saved. When Cindy has a reason it can share, such as a subscription usage limit, the topic reply and the task history both show it.
 
 ## What if a queued WeChat message expires?
 

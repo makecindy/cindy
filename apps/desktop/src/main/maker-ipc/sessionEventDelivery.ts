@@ -26,14 +26,14 @@ export interface DeliverSessionEventDeps {
   readonly sessionListActivityTracker: SessionListActivityTracker;
   readonly attemptBotCompactRuntimeRefresh: (session: Session, reason: string) => void;
   readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'captureWorkerTerminalTurn'> | null;
-  readonly agentInputCoordinatorHolder: Pick<
+  readonly agentInputCoordinatorHolder: (Pick<
     AgentInputCoordinator,
     | 'bindErrorPersistId'
     | 'onExternalTurnSettled'
     | 'isAutoResumePending'
     | 'isAutoResumeDeferred'
     | 'getProviderGroupSwitchHoldId'
-  > | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isExecutionPaused'>>) | null;
   readonly overflowSuppressedBroadcasts: Map<
     string,
     { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
@@ -62,6 +62,9 @@ export interface DeliverSessionEventDeps {
   readonly gatewayCodexRestartHolder?: Pick<DeferredCodexRestartService, 'onSessionSettled'> | null;
   readonly refreshRemoteCodexMcpOnTurnSettledHolder: ((sessionId: string) => void) | null;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
+  readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly gitSnapshotCoordinator: Pick<GitSnapshotCoordinator, 'onTurnEnd' | 'onTurnAbort'> | null;
   readonly reportAgentCindyGatewayKeyRejected?: () => void;
   readonly turnNotificationRegistry?: Pick<TurnNotificationRegistry, 'isSilenced'> | null;
@@ -158,7 +161,19 @@ export function deliverSessionEvent(
   } else if (shouldMarkTurnStatusIdleAfterBroadcast) {
     const wasInTurn = deps.sessionTurnActivityTracker.isSessionInTurn(session.id);
     deps.sessionTurnActivityTracker.scheduleIdleAfterStatusBroadcast(session.id);
-    deps.markTurnEndedAfterPersistDrain(session.id, event);
+    const holdTurnEndForAutoResume =
+      event.turnScope !== 'background' &&
+      (deps.hasPendingInMemoryAutoResumeRecovery
+        ? deps.hasPendingInMemoryAutoResumeRecovery(session.id)
+        : deps.agentInputCoordinatorHolder?.isExecutionPaused?.(session.id) !== true &&
+          (deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true ||
+            deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true));
+    if (holdTurnEndForAutoResume) {
+      deps.noteTurnEndHeldForAutoResume?.(session.id, event);
+    } else {
+      deps.clearHeldTurnEndForAutoResume?.(session.id);
+      deps.markTurnEndedAfterPersistDrain(session.id, event);
+    }
     const turnSilenced =
       deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) ??
       isEventMarkedSilentCompletion(attributedEvent);

@@ -29,7 +29,7 @@ export interface PullRequestScope {
   checkWrite(): void;
   held: boolean;
   holdGeneration: number;
-  readToken(): Promise<GithubTokenReadResult>;
+  readToken(allowRefresh?: boolean): Promise<GithubTokenReadResult>;
   fetchGithub: typeof fetch;
   fetchGitlab(origin: string, signal: AbortSignal, isCurrent?: () => boolean): typeof fetch;
 }
@@ -102,7 +102,7 @@ export function createHostPullRequestReader(deps: {
   }
   const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
   const transportScope = (token: string) => digest([active().scope.key, token]);
-  async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>) {
+  async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>, allowCredentialRefresh = true) {
     const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
     const gitlabPluginDigests = new Map<string, string>();
@@ -121,7 +121,7 @@ export function createHostPullRequestReader(deps: {
       }
     };
     const [token, gitlab] = await Promise.all([
-      github ? scope.readToken() : noGithubToken,
+      github ? scope.readToken(allowCredentialRefresh) : noGithubToken,
       Promise.all(hosts.map(async host => {
         const normalizedHost = host.toLowerCase();
         const entry = gitlabChain(scope.key, normalizedHost);
@@ -270,12 +270,12 @@ export function createHostPullRequestReader(deps: {
   });
 
   return {
-    async statuses(ctx: Context, value: unknown, options: unknown) {
+    async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true) {
       const queries = parsePullRequestQueries(value);
       const refresh = (options as { refresh?: unknown } | null)?.refresh === true;
       const hosts = [...new Set(queries.flatMap(q => q.provider === 'gitlab' && q.host ? [q.host] : []))].sort();
       return run(ctx, queries.some(q => q.provider !== 'gitlab'), hosts, refresh, async () =>
-        (await statusService().getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal })).map(withoutPrMetadata));
+        (await statusService().getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal })).map(withoutPrMetadata), allowCredentialRefresh);
     },
     read(ctx: Context, method: GithubReadMethod, value: unknown) {
       let args: ReturnType<typeof parseGithubReadArgs>;

@@ -39,7 +39,7 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
       if (valid() && sequence.current === run) setState({ binding, loading: false, failed: true });
     }
   }, [api, binding, groupId, valid]);
-  const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId,
+  const sourceVersion = JSON.stringify([source.revision, source.archived, source.dissolvedAt, source.notificationMode, source.notificationModeInherited, source.assistantDeviceId, source.chatMode, source.topicPostPermission,
     source.members.map(member => [member.actorId, member.role, member.status])]);
   useEffect(() => { void refresh(); }, [refresh, sourceVersion]);
 
@@ -91,6 +91,8 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
         if (typeof input.allowMemberInvites === 'boolean') action.allowMemberInvites = input.allowMemberInvites;
         if (typeof input.allowMemberMentionAll === 'boolean') action.allowMemberMentionAll = input.allowMemberMentionAll;
         if (typeof input.allowMentionAllBots === 'boolean') action.allowMentionAllBots = input.allowMentionAllBots;
+        if (input.chatMode === 'standard' || input.chatMode === 'topic') action.chatMode = input.chatMode;
+        if (input.topicPostPermission === 'all' || input.topicPostPermission === 'managers') action.topicPostPermission = input.topicPostPermission;
         if (input.replyMode === 'all' || input.replyMode === 'mentioned') action.responseMode = input.replyMode;
         if (input.speakingMode === 'auto' || input.speakingMode === 'sequential') action.speakingMode = input.speakingMode;
         if (typeof input.organizerBotId === 'string' || input.organizerBotId === null) action.organizerId = input.organizerBotId;

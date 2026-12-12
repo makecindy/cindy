@@ -11,7 +11,8 @@ const log = createLogger('exec-file-diagnostic');
 
 export type ExecFileDiagnosticSource =
   | 'worktree.git'
-  | 'worktree.git.process-table';
+  | 'worktree.git.process-table'
+  | 'worktree.restore.mkdir';
 
 export type DiagnosticFailureLevel = 'info' | 'warn' | 'silent';
 

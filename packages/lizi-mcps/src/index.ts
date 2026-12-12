@@ -33,6 +33,7 @@ export * from './orca/index.js';
 
 export * from './session-context.js';
 export * from './session-path-auth.js';
+export { parseSlackUploadReservation } from './slackFileUpload.js';
 
 export * from './lsp/index.js';
 

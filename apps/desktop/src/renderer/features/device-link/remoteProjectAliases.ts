@@ -1,3 +1,5 @@
+import { useMemo, useSyncExternalStore } from 'react';
+import type { ProjectKeyComparisonScope } from '../../../shared/projectKeys';
 import {
   createProjectAliasMirror,
   type CachedProjectAliases,
@@ -76,3 +78,8 @@ export const remoteProjectAliases = {
     );
   },
 };
+
+export function useRemoteProjectKeyScope(localPlatform: string): ProjectKeyComparisonScope {
+  const remotePlatforms = useSyncExternalStore(remoteProjectAliases.subscribe, remoteProjectAliases.getSnapshot);
+  return useMemo(() => ({ localPlatform, remotePlatforms }), [localPlatform, remotePlatforms]);
+}

@@ -11,6 +11,8 @@ import { CCAgentIndexRedirect } from '@/features/cc-agent/CCAgentIndexRedirect';
 import { SecondaryWindowBootGate } from '@/features/cc-agent/SecondaryWindowBootGate';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { NewMakerDraftRoute } from '@/features/cc-agent/NewMakerDraftRoute';
+import { makeEntryNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
+import { NEW_TASK_ROUTE } from '@/features/cc-agent/lib/newTaskEntry';
 import { OrcaWorkflowRoute } from '@/features/cc-agent/OrcaWorkflowRoute';
 import { LegacySkillDetailRedirect } from '@/features/skillhub/LegacySkillDetailRedirect';
 import { loadPluginPage } from '@/features/plugin/GhostPluginRoute';
@@ -24,6 +26,10 @@ import {
 
 function EmptyRouteFallback() {
   return null;
+}
+
+function LegacyNewTaskRedirect() {
+  return <Navigate to={NEW_TASK_ROUTE} state={makeEntryNewMakerRouteState()} replace />;
 }
 
 export const router = createHashRouter([
@@ -74,7 +80,7 @@ export const router = createHashRouter([
                           { index: true, element: <CCAgentIndexRedirect /> },
                           { path: 'boot', element: <SecondaryWindowBootGate /> },
                           { path: 'new', element: <NewMakerDraftRoute /> },
-                          { path: 'new-dialogue', element: <Navigate to="/cc-agent/new" replace /> },
+                          { path: 'new-dialogue', element: <LegacyNewTaskRedirect /> },
                           {
                             path: 'scheduled',
                             lazy: () => import('@/features/scheduler').then(({ SchedulerPage }) => ({ Component: SchedulerPage })),
@@ -88,7 +94,7 @@ export const router = createHashRouter([
                               })),
                             HydrateFallback: EmptyRouteFallback,
                           },
-                          { path: 'orca/new', element: <Navigate to="/cc-agent/new" replace /> },
+                          { path: 'orca/new', element: <LegacyNewTaskRedirect /> },
                           { path: 'orca/:sessionId', element: <OrcaWorkflowRoute /> },
                           { path: ':sessionId', element: <CCAgentSessionView /> },
                         ],

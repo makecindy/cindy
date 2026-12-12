@@ -1,3 +1,4 @@
+import { listReusableAccounts } from '../listReusableAccounts.js';
 import * as http from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -300,6 +301,7 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
     const h = setup();
     const ghost = { manifest: h.consumerManifest, enabled: true, approval: { state: 'approved' } };
     const handlers = createAccountReuseIpc({
+      listReusableAccounts, getGhostSavedCredentialManager: () => { throw new Error('Unexpected saved credential access'); },
       assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
       isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
       getGhostOauthAccountManager: () => h.mgr, getGhostSetupChangeBus: () => ({ emit() {} }),

@@ -2,8 +2,16 @@ import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
 import type { FilePeerPreview, FilePeerRange } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
-type PeerUpload = (device: string, uri: string, metadata: Omit<PeerAttachment, 'ticket'>, signal?: AbortSignal) => Promise<string | null>;
+type PeerUpload = (
+  device: string,
+  uri: string,
+  metadata: Omit<PeerAttachment, 'ticket'>,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+) => Promise<string | null>;
 let upload: PeerUpload | null = null;
+type PeerUploadAvailability = (device: string, size: number) => boolean;
+let uploadAvailability: PeerUploadAvailability | null = null;
 let reset: ((device: string) => void) | null = null;
 export function installPeerReset(value: (device: string) => void) {
   reset = value;
@@ -27,9 +35,20 @@ export function installPeerStreamTransport(
 }
 export function peerStreamTransport(device: string): boolean { return streamTransport?.(device) === true; }
 export function peerStreamPath(device: string): 'direct' | 'relay' | null { return streamPath?.(device) ?? null; }
-export function installPeerUpload(value: PeerUpload) {
+export function installPeerUpload(value: PeerUpload, available?: PeerUploadAvailability) {
   upload = value;
-  return () => { if (upload === value) upload = null; };
+  uploadAvailability = available ?? null;
+  return () => {
+    if (upload === value) {
+      upload = null;
+      uploadAvailability = null;
+    }
+  };
+}
+export function canAttemptMobilePeerUpload(device: string, size: number): boolean {
+  if (!upload) return false;
+  if (!uploadAvailability) return true;
+  try { return uploadAvailability(device, size) === true; } catch { return true; }
 }
 export async function tryMobilePeerUpload(...args: Parameters<PeerUpload>) { return upload?.(...args) ?? null; }
 type PeerUploadProbe = (device: string, size: number) => Promise<boolean>;

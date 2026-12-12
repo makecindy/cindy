@@ -2609,6 +2609,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ])
           if (Number.isFinite(value) && value >= 0 && value <= 4096)
             mouseButtons.style[edge] = value + "px";
+        const wheelRightInset = message.wheelRightInset;
+        if (
+          Number.isFinite(wheelRightInset) &&
+          wheelRightInset >= 0 &&
+          wheelRightInset <= 4096
+        ) {
+          wheel.style.marginRight = wheelRightInset + "px";
+        }
         showMouseButtons = message.enabled === true;
         for (const name of ["left", "right", "wheel"])
           if (typeof message.labels?.[name] === "string")

@@ -21,9 +21,10 @@ import { useGlobalTabs, type PluginViewTabState } from './globalTabs';
 import { getBucket, subscribe } from './store';
 import { projectAvailableTabs, buildTabAvailabilities } from './tabAvailability';
 import { tabGroupPanelComponent } from './TabGroupPanel';
-import { tabGroupOf, useTabGroupAssignments } from './tabGroups';
+import { getPendingTabGroupResetToken, tabGroupOf, usePendingTabGroupResetToken, useTabGroupAssignments } from './tabGroups';
 
 const log = createLogger('rightSidebar.tabGroupPanes');
+const RESET_ACK_TIMEOUT_MS = 30_000;
 
 export type EdgeTabGroupId = Exclude<TabGroupId, 'right'>;
 export const EDGE_TAB_GROUP_IDS = TAB_GROUP_IDS.filter(
@@ -91,6 +92,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const bucket = useSyncExternalStore(subscribeBucket, getBucketSnapshot);
   const globalTabs = useGlobalTabs();
   const assignments = useTabGroupAssignments();
+  const pendingResetToken = usePendingTabGroupResetToken();
   const poppedOut = useSidebarTabWindowsState();
   const installedGhosts = useInstalledGhosts();
 
@@ -129,14 +131,27 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const presentKey = [...present].sort().join(',');
 
   const [layoutRevision, setLayoutRevision] = useState(0);
+  const [resetToken, setResetToken] = useState<string | null>(null);
   useEffect(() => {
     const api = window.electronAPI?.layout;
     if (!api?.onChanged) return;
-    return api.onChanged(() => setLayoutRevision((revision) => revision + 1));
+    return api.onChanged(({ tabGroupResetToken }) => {
+      if (tabGroupResetToken && tabGroupResetToken === getPendingTabGroupResetToken()) {
+        setResetToken(tabGroupResetToken);
+      }
+      setLayoutRevision((revision) => revision + 1);
+    });
   }, []);
 
   const mountedOnChatRef = useRef(new Set<EdgeTabGroupId>());
   const regions = usePluginUiRegions();
+  const resettingTabGroups = pendingResetToken !== null && resetToken === pendingResetToken;
+
+  useEffect(() => {
+    if (!resettingTabGroups) return;
+    const timeout = window.setTimeout(() => setResetToken(null), RESET_ACK_TIMEOUT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [pendingResetToken, resettingTabGroups]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;
@@ -157,9 +172,9 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
         });
       }
       setPanelKindParked(kind, !availableOnRoute || !regions.workspace || !regions.tools);
-      ensurePaneInTree(groupId);
+      if (!resettingTabGroups) ensurePaneInTree(groupId);
     }
-  }, [present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
+  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;

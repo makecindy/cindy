@@ -1199,6 +1199,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         ['amazon-ergo-1.0', 'openai-completions'],
         ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
         ['tinsel-alpha-free', 'openai-responses'],
+        ['muse-ember-1.1-free', 'openai-responses'],
         ['subq-savant-1.4-free', 'openai-responses'],
       ] : [];
       expect(provider.models?.map(model => model.id), id).toEqual([
@@ -3736,6 +3737,9 @@ it.each([
   olderPreset.runtimes.pi!.models = olderPreset.runtimes.pi!.models.filter(model => model.id !== modelId);
   const presets = [olderPreset];
   const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+  modelRegistry.interfaceProfiles = modelRegistry.interfaceProfiles?.filter(
+    profile => !(profile.providerId === presetId && profile.modelIds?.includes(modelId)),
+  );
   modelRegistry.models.push({
     id: modelId, name: candidate.name, status: 'active',
     routes: [{ providerId: presetId, modelId, agents: ['claude-code', 'codex'] }],

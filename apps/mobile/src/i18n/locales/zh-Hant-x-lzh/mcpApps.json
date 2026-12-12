@@ -19,6 +19,7 @@
   "serverId": "MCP 伺服器 ID：{{id}}",
   "exitFullscreen": "出全螢幕",
   "mobileUpdateRequired": "請更新手機上之 Cindy，再啟此卡。",
+  "webViewUpdateRequired": "系統之 WebView 版本過舊。請於應用程式商店更新 Android System WebView，再啟此頁。",
   "openOnPluginComputer": "請於運行此法器之機啟此頁。",
   "filesOnExecutionComputer": "卷之內容，請於行事之機觀之",
   "source": {

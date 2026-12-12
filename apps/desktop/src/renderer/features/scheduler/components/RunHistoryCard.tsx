@@ -14,7 +14,9 @@ import {
   isScheduleActionExpired,
   isScheduleModelOverloaded,
   localizeScheduleSubscriptionError,
+  readPrecheckContext,
   readPrCheckDiagnosis,
+  precheckDescription,
   scheduleFailureDetails,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
@@ -184,6 +186,8 @@ export function RunHistoryCard({
     firedAt: run.firedAt,
     ...(typeof run.finishedAt === 'number' ? { finishedAt: run.finishedAt } : {}),
     scheduleId: run.scheduleId,
+    scheduleName,
+    precheckContext: readPrecheckContext(run.preRunHookResult?.precheckContext),
     failureKind: classifyScheduleFailure(run),
     ...(run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
     ...(run.errorMsg ? { errorMsg: run.errorMsg } : {}),
@@ -218,6 +222,7 @@ export function RunHistoryCard({
   const boundTask = pluginEngineRecoveryKey && run.sessionId
     ? (sessionReference?.sessionId === run.sessionId ? sessionReference.title?.trim() : undefined) || run.sessionId
     : undefined;
+  const description = precheckDescription(failureSnapshot, failures => t('chat.unreadFailedScheduleBanner.checkStreak', { failures }));
   const failureMessage = boundTask
     ? `${errorMessage} ${t('scheduler.presentation.destination.boundSession', { id: boundTask })}`
     : errorMessage;
@@ -333,7 +338,8 @@ export function RunHistoryCard({
     openAutomationAiResolve({
       failures: [
         {
-          ...(deviceId ? { deviceId, ...(deviceName ? { deviceName } : {}) } : {}),
+          deviceId: deviceId ?? null,
+          ...(deviceId && deviceName ? { deviceName } : {}),
           scheduleId: run.scheduleId,
           ...(scheduleName ? { scheduleName } : {}),
           runId: run.id,
@@ -342,6 +348,7 @@ export function RunHistoryCard({
           sessionId: run.sessionId,
           failureKind: failureSnapshot.failureKind,
           preRunBlocked: failureSnapshot.preRunBlocked,
+          precheckContext: failureSnapshot.precheckContext,
           errorMsg: run.errorMsg,
           missingPlugin,
           prCheckDiagnosis,
@@ -482,6 +489,7 @@ export function RunHistoryCard({
       {showError && (run.status === 'failed' ? (
         <ErrorNotice
           message={failureMessage}
+          description={description && <span className="whitespace-pre-line break-words">{description}</span>}
           details={run.errorMsg!}
           actions={(
             <Button
@@ -495,14 +503,23 @@ export function RunHistoryCard({
             </Button>
           )}
           onDiagnose={() => {
-            prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
-              run.sessionId
-                ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
-                : null, {
-                message: errorMessage,
-                details: scheduleFailureDetails({ ...run, runId: run.id }),
-              }));
-            navigate('/cc-agent/new');
+            const state = prefillErrorDiagnosisDraft(
+              buildErrorDiagnosisPrompt(
+                t,
+                run.sessionId
+                  ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
+                  : null,
+                {
+                  message: errorMessage,
+                  details: scheduleFailureDetails(failureSnapshot),
+                },
+              ),
+              {
+                deviceId: deviceId ?? null,
+                ...(deviceId && deviceName ? { deviceName } : {}),
+              },
+            );
+            navigate('/cc-agent/new', { state });
           }}
         />
       ) : errorKey && i18n.exists(errorKey) ? (

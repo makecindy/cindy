@@ -22,6 +22,8 @@ export class SafeStorageUnavailableError extends Error {
  * @property {(value: string) => string} encrypt
  * @property {(value: string) => string} decrypt
  * @property {(key: string) => string | null} read
+ * @property {(key: string, changed: () => void) => () => void} observeSnapshot
+ * @property {(key: string) => Promise<string | null>} readSnapshot
  * @property {(key: string) => string | null} revision
  * @property {(key: string, value: string, assertCommit?: () => void) => void} write
  * @property {(key: string, assertCommit?: () => void) => void} remove
@@ -31,7 +33,9 @@ export class SafeStorageUnavailableError extends Error {
  * Resolve the OS key once, then expose the same synchronous semantics the
  * Desktop credential helpers use.
  *
- * @param {{userDataDir: string, keyringApplication?: string, keyPromise?: Promise<Buffer>}} options
+ * @param {{userDataDir: string, keyringApplication?: string, keyPromise?: Promise<Buffer>,
+ *   codec?: {encrypt(value: string): string, decrypt(value: string): string,
+ *     decryptSnapshot?(value: string): Promise<string>} }} options
  * @returns {Promise<CredentialStore>}
  */
 export async function createCredentialStore(options) {
@@ -111,6 +115,21 @@ export async function createCredentialStore(options) {
   return {
     encrypt: value => codec.encrypt(value),
     decrypt: value => decryptCached(value),
+    observeSnapshot(recordKey, changed) {
+      const file = recordPath(recordKey);
+      fs.watchFile(file, { persistent: false, interval: 5000 }, changed);
+      return () => fs.unwatchFile(file, changed);
+    },
+    async readSnapshot(recordKey) {
+      let ciphertext;
+      try {
+        ciphertext = await fs.promises.readFile(recordPath(recordKey), 'utf8');
+      } catch (error) {
+        if (error?.code === 'ENOENT') return null;
+        throw error;
+      }
+      return codec.decryptSnapshot ? await codec.decryptSnapshot(ciphertext) : codec.decrypt(ciphertext);
+    },
     revision(recordKey) {
       return readFileRevision(recordPath(recordKey));
     },

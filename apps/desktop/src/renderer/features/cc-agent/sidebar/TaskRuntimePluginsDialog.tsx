@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/select';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { GHOST_CONTROL_POINTS, type GhostControlPointCandidate, type GhostControlPointFailureAction } from '../../../../shared/ghost';
+import { pluginEngineHostProviderIdFromProviderId } from '../../../../shared/pluginEngines';
 import { RUNTIME_PLUGIN_POINTS, type RuntimePluginPoint, type RuntimePluginSettings } from '../../../../shared/pluginRuntime';
 
 export function TaskRuntimePluginsDialog({ session, onDismiss }: { session: Session; onDismiss(): void }) {
@@ -59,8 +60,10 @@ export function TaskRuntimePluginsDialog({ session, onDismiss }: { session: Sess
             if (!list.length) return null;
             const nativeToolHook = point === 'will-tool-call' || point === 'did-tool-result';
             const isAcp = (session.agentKind as string) === 'acp' || session.providerId?.startsWith('acp-plugin:') === true;
+            const hostProvider = pluginEngineHostProviderIdFromProviderId(session.providerId);
+            const managedAcp = isAcp && hostProvider && !hostProvider.startsWith('byok-');
             const unsupported = nativeToolHook && (session.agentKind === 'codex' || isAcp || !!session.remoteHostId || !!session.agentDeviceId)
-              || point === 'will-model-request' && (isAcp || !!session.remoteHostId || !!session.agentDeviceId)
+              || point === 'will-model-request' && ((isAcp && !managedAcp) || !!session.remoteHostId || !!session.agentDeviceId)
               || point === 'system-prompt' && session.agentKind === 'pi' && !!session.agentDeviceId;
             const spec = GHOST_CONTROL_POINTS[point];
             return <fieldset key={point} disabled={busy || !loaded} className="flex flex-col gap-2">

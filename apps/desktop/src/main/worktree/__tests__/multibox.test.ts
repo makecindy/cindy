@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,8 +15,10 @@ vi.mock('../gitExec', () => ({
 import {
   buildMultiboxGitEnv,
   buildMultiboxRemoveArgs,
+  buildMultiboxUiArgs,
   invalidateMultiboxProbeCache,
   normalizeMultiboxWarnings,
+  openMultiboxUi,
   parseMultiboxAddResult,
   parseMultiboxConfig,
   parseMultiboxProgressLine,
@@ -257,5 +260,50 @@ describe('multibox config parsing & zero-regression routing', () => {
     expect(normalized?.[0]).toBe('Unity Client/Library/ left behind');
     expect(normalized?.[1]?.length).toBe(500);
     expect(normalized?.[1]?.endsWith('…')).toBe(true);
+  });
+
+  it('openMultiboxUi validates repo, spawns git multibox ui hidden on Windows, and classifies errors', async () => {
+    expect(await openMultiboxUi('relative/path')).toEqual({ ok: false, reason: 'invalid-repo' });
+
+    const resolvedRoot = await fs.realpath(tmpRoot);
+    gitExecMock.mockRejectedValueOnce(new Error('not a git repository'));
+    expect(await openMultiboxUi(tmpRoot)).toEqual({ ok: false, reason: 'invalid-repo' });
+
+    gitExecMock.mockResolvedValue({ stdout: `${resolvedRoot}\n`, stderr: '' });
+    const spawnCalls: Array<{ command: string; args: readonly string[]; windowsHide: boolean }> = [];
+    const makeSpawn = (exitCode: number, stderrText = '') =>
+      vi.fn((command: string, args: readonly string[], options: { windowsHide: boolean }) => {
+        spawnCalls.push({ command, args, windowsHide: options.windowsHide });
+        const emitter = new EventEmitter();
+        const stderrEmitter = Object.assign(new EventEmitter(), { destroy: vi.fn() });
+        const proc = {
+          stderr: stderrEmitter,
+          once: emitter.once.bind(emitter),
+          unref: vi.fn(),
+        };
+        queueMicrotask(() => {
+          if (stderrText) stderrEmitter.emit('data', Buffer.from(stderrText, 'utf8'));
+          emitter.emit('exit', exitCode, null);
+        });
+        return proc;
+      });
+
+    const okResult = await openMultiboxUi(tmpRoot, { spawnProcess: makeSpawn(0) });
+    expect(okResult).toEqual({ ok: true });
+    expect(spawnCalls[0]).toEqual({
+      command: 'git',
+      args: buildMultiboxUiArgs(resolvedRoot),
+      windowsHide: true,
+    });
+
+    const missingUiResult = await openMultiboxUi(tmpRoot, {
+      spawnProcess: makeSpawn(1, 'multibox: multibox-ui binary not found'),
+    });
+    expect(missingUiResult).toEqual({ ok: false, reason: 'missing-ui' });
+
+    const unavailableResult = await openMultiboxUi(tmpRoot, {
+      spawnProcess: makeSpawn(1, "git: 'multibox' is not a git command"),
+    });
+    expect(unavailableResult).toEqual({ ok: false, reason: 'unavailable' });
   });
 });

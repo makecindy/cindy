@@ -63,7 +63,7 @@ import {
   retractSubmittedDialogueCreation,
 } from '../session/mobileDurableOutbox';
 import { createOutboxMessageLeases, createOutboxSessionAccess } from '../session/mobileOutboxSessionAdapter';
-import { completeNewSessionDurableEdit, getNewSessionCreationTask, hasLiveNewSessionCreation, holdNewSessionCreationDraft, prepareNewSessionCreationForEdit, restoreNewSessionDurableEdit, startNewSessionCreation } from '../session/newSessionCreation';
+import { completeNewSessionDurableEdit, dismissRecoveredPrecreatedSession, getNewSessionCreationTask, hasLiveNewSessionCreation, holdNewSessionCreationDraft, prepareNewSessionCreationForEdit, restoreNewSessionDurableEdit, startNewSessionCreation } from '../session/newSessionCreation';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import { listPendingPrecreatedWorktrees, recoverPendingPrecreatedWorktrees, registerPendingPrecreatedWorktree } from '../session/precreatedWorktreeRecovery';
 import { completePrecreatedWorktreeRecovery } from '../session/completePrecreatedWorktreeRecovery';
@@ -74,6 +74,53 @@ function worktreeCreatedResult(request: WorktreeCreateRequest): MobileWorktreeCr
   return { ok: true, meta: { ...request, path: '/repo/.cindy-worktrees/new', branch: 'cindy/new',
     createdAt: '2026-10-23T00:00:00.000Z' } };
 }
+
+it('reclaims a preview reseeded during host cancellation only after confirmation settles', async () => {
+  const { run } = harness();
+  await run();
+  let record = mobileDurableOutbox.getSnapshot()[0];
+  record = await mobileDurableOutbox.update(record, { state: 'confirming', cancelRequested: true,
+    creation: { ...record.creation!, needsHostCreation: undefined } });
+  const manager = createOutboxMessageLeases({
+    isCurrent: () => true, getRecords: () => mobileDurableOutbox.getSnapshot(),
+    hidden: () => false, needsReconciliation: () => false, restoreEditable: () => false,
+    dismissCancelled: dismissRecoveredPrecreatedSession, store: remoteSessionStore,
+  });
+  try {
+    manager.refresh();
+    expect(remoteSessionStore.getSessions()).toEqual([expect.objectContaining({
+      id: record.item.sessionId, creationPreviewOnly: true,
+    })]);
+    remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, { status: 'deleted' });
+    manager.refresh();
+    expect(remoteSessionStore.getSessions()).toHaveLength(1);
+    await mobileDurableOutbox.update(record, { cleanupOutcome: 'cancelled', state: 'host-owned' });
+    manager.refresh();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+    manager.refresh();
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+  } finally {
+    manager.dispose();
+  }
+});
+
+it.each(['host-created', 'accepted', 'other-owner'] as const)('does not reclaim confirmed or unrelated previews: %s', async scenario => {
+  await harness().run();
+  const initial = mobileDurableOutbox.getSnapshot()[0];
+  const record = await mobileDurableOutbox.update(initial, {
+    state: 'host-owned', cancelRequested: true, cleanupOutcome: scenario === 'accepted' ? 'accepted' : 'cancelled',
+    creation: { ...initial.creation!, ...(scenario === 'host-created' ? { hostCreated: true } : {}) },
+  });
+  const dismissCancelled = vi.fn();
+  const manager = createOutboxMessageLeases({
+    isCurrent: () => scenario !== 'other-owner', getRecords: () => [record],
+    hidden: () => false, needsReconciliation: () => false, restoreEditable: () => false,
+    dismissCancelled, store: remoteSessionStore,
+  });
+  manager.refresh();
+  expect(dismissCancelled).not.toHaveBeenCalled();
+  manager.dispose();
+});
 
 beforeEach(async () => {
   setMobileAuthOwner(null);

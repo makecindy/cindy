@@ -4,3 +4,5 @@
 > **适用路径**：`packages/lizi-im/src/telegram/**`、`apps/desktop/src/main/im/telegram/**`、`apps/desktop/src/main/hook-control/**`
 
 个人 Telegram 与官方 hook 的后台结果、代输入续接和远程后台命令唤醒使用同一套 [IM 轮次与续接回传规则](../dev-rules/im-turn-flow.md)。仍属于原入站轮次的结果不另发；回传不扩大渠道权限。
+
+桌面端主动外发（`cindy_im` / `im-outbound-v2`）：个人 Telegram 与官方 Telegram 服务端同步支持原生 GFM 表格渲染（优先 `sendRichMessage`，4xx 回落按 CJK 宽对齐的 `<pre>` 等宽表格，超长表续段自动补表头）、编辑、批量撤回（校验 bot 归属）、表情回应、置顶、本地群窗口读历史与原生投票；官方通道需两端协商 `im-outbound-v2`，旧服务端优雅降级回 `im-outbound-v1`，详见 [`im-outbound-messaging.md`](../dev-rules/protocol-compatibility/im-outbound-messaging.md)。

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { useTranslation } from "react-i18next";
 import { taskSnoozeUntil } from "@cindy/maker-shared/live-task-priority";
@@ -57,6 +57,7 @@ export function AgentActivityBridge() {
     presenceVersion,
   } = link;
   const { t } = useTranslation();
+  const isAndroid = Platform.OS === "android";
   const accountId = user?.id;
   const liveActivity = useLiveActivityPreference();
   const liveActivityReady = liveActivity.ready;
@@ -193,14 +194,24 @@ export function AgentActivityBridge() {
   useEffect(() => {
     if (!native || !initialized) return;
     if (native.configureAccount) {
-      void native
-        .configureAccount(isAuthenticated ? (scope ?? null) : null)
-        .catch(() => {});
+      const nextScope = isAuthenticated ? (scope ?? null) : null;
+      const call = isAndroid
+        ? native.configureAccount(
+            nextScope,
+            isAuthenticated ? (accountId ?? null) : null,
+            t("settings.notifications.liveUpdates"),
+          )
+        : native.configureAccount(nextScope);
+      void call.catch(() => {});
       return;
     }
     native.setState(null);
     return () => native?.setState(null);
-  }, [initialized, isAuthenticated, accountId, accountGeneration, scope]);
+  }, [initialized, isAuthenticated, accountId, accountGeneration, scope, isAndroid, t]);
+  useEffect(() => {
+    if (!native?.setPreferenceEnabled || !liveActivityReady) return;
+    void native.setPreferenceEnabled(!liveActivityOff).catch(() => {});
+  }, [liveActivityReady, liveActivityOff]);
   useEffect(() => {
     if (!native || liveActivityReady) return;
     const listener = AppState.addEventListener("change", (state) => {
@@ -255,7 +266,31 @@ export function AgentActivityBridge() {
     const listener = AppState.addEventListener("change", (state) => {
       if (state === "active") sync.sync(true);
     });
+    let disposed = false;
+    const cleanups: Array<() => void> = [];
+    if (isAndroid) {
+      void Promise.all([
+        import("@/notifications/androidPushAvailability"),
+        import("@/notifications/chatBackground"),
+        import("@/notifications/pushNotifications"),
+        import("@/notifications/nativeNotifications"),
+      ]).then(([availability, chatBg, pushNotif, nativeNotif]) => {
+        if (disposed) return;
+        cleanups.push(availability.subscribeAndroidPushAvailability(() => { void sync.sync(); }));
+        cleanups.push(chatBg.subscribeChatBackground(() => { void sync.sync(); }));
+        cleanups.push(pushNotif.subscribePushPreferences(() => { void sync.sync(); }));
+        let lastToken: unknown;
+        const tokenSub = nativeNotif.default.addPushTokenListener((deviceToken) => {
+          if (deviceToken.data === lastToken) return;
+          lastToken = deviceToken.data;
+          void sync.sync();
+        });
+        cleanups.push(() => tokenSub.remove());
+      }).catch(() => {});
+    }
     return () => {
+      disposed = true;
+      for (const cleanup of cleanups) cleanup();
       listener.remove();
       sync.dispose();
     };
@@ -304,6 +339,8 @@ export function AgentActivityBridge() {
         },
         staleDetail: t("devices.liveActivity.waitingForUpdate"),
         url: (deviceId, sessionId) => Linking.createURL(`/sessions/${encodeURIComponent(sessionId)}`, { queryParams: { deviceId } }),
+        rootUrl: Linking.createURL("/"),
+        ongoingOnly: isAndroid,
         write: (state, observedAt) => write(scope, state ? JSON.stringify(state) : null, observedAt),
       });
     };
@@ -407,6 +444,7 @@ export function AgentActivityBridge() {
         {
           ...filterInputs,
           scope: currentScope,
+          ongoingOnly: isAndroid,
           isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,

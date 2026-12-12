@@ -11,7 +11,7 @@ const PUSH_DURATION = 960;
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 const CLOSED = '[hidden], [aria-hidden="true"], [data-state="closed"]';
 
-export type PluginRecommendationOrder = { ids: string[]; completed?: number };
+export type PluginRecommendationOrder = { ids: string[]; completed?: number; seenIds?: string[] };
 export type PluginRecommendationDeck = { items: readonly PluginMarketItem[]; outgoingId?: string };
 
 export function selectPluginRecommendationBatch(items: readonly PluginMarketItem[], ids: readonly string[]) {
@@ -21,15 +21,30 @@ export function selectPluginRecommendationBatch(items: readonly PluginMarketItem
     .filter(item => item !== undefined);
 }
 
-function shuffleBatch(items: readonly PluginMarketItem[], currentIds: readonly string[]) {
+function shuffleList<T>(items: readonly T[]) {
   const shuffled = [...items];
   for (let index = shuffled.length - 1; index > 0; index--) {
     const other = Math.floor(Math.random() * (index + 1));
     [shuffled[index], shuffled[other]] = [shuffled[other]!, shuffled[index]!];
   }
-  const batch = shuffled.slice(0, 3);
-  if (batch.every(item => currentIds.includes(item.pluginId))) batch[2] = shuffled[3]!;
-  return batch.map(item => item.pluginId);
+  return shuffled;
+}
+
+export function shufflePluginRecommendationBatch(
+  items: readonly PluginMarketItem[],
+  currentIds: readonly string[],
+  seenIds: readonly string[] = currentIds,
+) {
+  const unique = [...new Map(items.map(item => [item.pluginId, item])).values()];
+  const candidateIds = new Set(unique.map(item => item.pluginId));
+  const current = new Set(currentIds.filter(id => candidateIds.has(id)));
+  const seen = new Set([...seenIds, ...currentIds].filter(id => candidateIds.has(id)));
+  const unseen = shuffleList(unique.filter(item => !seen.has(item.pluginId)));
+  const recycled = shuffleList(unique.filter(item => !current.has(item.pluginId) && seen.has(item.pluginId)));
+  const visible = shuffleList(unique.filter(item => current.has(item.pluginId)));
+  const ids = [...unseen, ...recycled, ...visible].slice(0, 3).map(item => item.pluginId);
+  const nextSeen = unseen.length >= 3 ? [...new Set([...seen, ...ids])] : ids;
+  return { ids, seenIds: nextSeen };
 }
 
 export function PluginRecommendationSlots({ loading, items, order, active, busy, trackInstallProgress = false, shuffle, renderItem }: {
@@ -66,6 +81,7 @@ export function PluginRecommendationSlots({ loading, items, order, active, busy,
       const ids = slots.map(item => item.pluginId);
       if (ids.some(id => !order.ids.includes(id))) order.completed = 0;
       order.ids = ids;
+      order.seenIds = [...new Set([...(order.seenIds ?? []), ...ids])];
     }
     synchronizeRef.current?.();
   });
@@ -145,11 +161,12 @@ export function PluginRecommendationSlots({ loading, items, order, active, busy,
         if (clock.playState === 'running') clock.pause();
       } else if (!push && (order.completed ?? 0) >= 3 && (shuffleRef.current?.candidates.length ?? 0) > 3) {
         const next = shuffleRef.current!;
-        const ids = shuffleBatch(next.candidates, order.ids);
+        const batch = shufflePluginRecommendationBatch(next.candidates, order.ids, order.seenIds);
         order.completed = 0;
-        order.ids = ids;
+        order.ids = batch.ids;
+        order.seenIds = batch.seenIds;
         clock.currentTime = 0;
-        next.onChange(ids);
+        next.onChange(batch.ids);
       } else if (clock.playState === 'finished' ||
         (typeof clock.currentTime === 'number' && clock.currentTime >= ROTATION_DURATION)) {
         begin();
@@ -278,10 +295,11 @@ export function PluginRecommendationSlots({ loading, items, order, active, busy,
       <h2 className="text-16 font-medium text-[var(--text-primary)]">{shuffle.title}</h2>
       <Button variant="secondary" size="sm" compact disabled={!canShuffle} onClick={event => {
         if (!canShuffle) return;
-        const ids = shuffleBatch(shuffle.candidates, slots.map(item => item.pluginId));
+        const batch = shufflePluginRecommendationBatch(shuffle.candidates, slots.map(item => item.pluginId), order.seenIds);
         order.completed = 0;
-        order.ids = ids;
-        shuffle.onChange(ids);
+        order.ids = batch.ids;
+        order.seenIds = batch.seenIds;
+        shuffle.onChange(batch.ids);
         synchronizeRef.current?.(true);
         if (event.detail > 0) event.currentTarget.blur();
       }}>{shuffle.label}</Button>

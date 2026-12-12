@@ -155,13 +155,17 @@ export interface RemoteScheduleRun {
   failureKind?: 'precheck' | 'rate-limit' | 'execution';
   failureRecovered?: boolean;
   missingPlugin?: unknown;
+  preRunBlocked?: true;
+  precheckContext?: unknown;
   prCheckDiagnosis?: unknown;
   preRunTransientQuiet?: true;
   preRunHookResult?: {
+    automationHost?: { hostOnly?: boolean };
     decision?: string;
     checkSucceeded?: boolean;
     transientQuiet?: boolean;
     stderr?: string;
+    precheckContext?: unknown;
     prCheckDiagnosis?: unknown;
     missingPlugin?: unknown;
   };

@@ -105,6 +105,22 @@ describe('PluginBackgroundTasksSection', () => {
     expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.backgroundTasks.refresh');
   });
 
+  it.each(['success', 'error'])('keeps a revoked task out of the latest list after a stale %s', async outcome => {
+    const first = Promise.withResolvers<{ items: unknown[] }>();
+    listBackgroundTasks.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ items: [] });
+    renderSection();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.backgroundTasks.refresh' }));
+    expect(await screen.findByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
+
+    await act(async () => {
+      if (outcome === 'error') first.reject(new Error('Earlier read failed'));
+      else first.resolve({ items: [{ taskId: 'revoked', title: 'Revoked task', status: 'active', updatedAt: 3, running: false }] });
+    });
+    expect(screen.queryByText('Revoked task')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.backgroundTasks.open' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.backgroundTasks.empty')).toBeTruthy();
+  });
+
   it('refreshes when a hiddenAt patch arrives', async () => {
     listBackgroundTasks.mockResolvedValueOnce({ items: [] });
     renderSection();

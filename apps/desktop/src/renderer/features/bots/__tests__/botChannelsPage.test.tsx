@@ -489,6 +489,25 @@ describe('BotChannelsPage', () => {
     expect(screen.getByRole('dialog')).toBe(dialog);
   });
 
+  it('reserves bleed padding and suppresses horizontal overflow in the Feishu dialog scroller', async () => {
+    installApi({ connections: [] });
+    render(<BotChannelsPage bot={mia} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: /bots\.channels\.platform\.feishu/ }));
+
+    const beginButton = within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' });
+    const scroller = beginButton.closest('.overflow-y-auto');
+    expect(scroller).toBeTruthy();
+    expect(scroller?.classList.contains('overflow-x-hidden')).toBe(true);
+    expect(scroller?.classList.contains('px-1')).toBe(true);
+    expect(scroller?.classList.contains('pb-1')).toBe(true);
+    expect(scroller?.classList.contains('pt-1')).toBe(true);
+    expect(scroller?.classList.contains('-mx-1')).toBe(true);
+    expect(scroller?.classList.contains('-mb-1')).toBe(true);
+  });
+
   it('keeps a timed-out Telegram bot in the form and connects on the next try without re-entering it', async () => {
     const api = installApi({ connections: [] });
     api.add.mockRejectedValueOnce(

@@ -55,7 +55,7 @@ function readRenderCallbacks(node: ts.Node) {
 }
 readRenderCallbacks(loginTree);
 function productionRender(name: string, state: any, overrides: Record<string, unknown> = {}) {
-  const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput'].map((key) => [key, key]));
+  const components = Object.fromEntries(['LoginPanel', 'LoginTitleBlock', 'LoginPrimaryButton', 'LoginSkinPhoneInput', 'LoginSkinInput', 'LoginSocialRow', 'LoginSocialButton', 'LoginSocialGlyph', 'AppleLogoGlyph', 'LoginErrorText', 'LoginTextLinkSlot', 'LoginSsoOrgHistoryList', 'LoginMethodRow', 'LoginTextAction', 'LoginInlinePrompt', 'LoginResendCountdown', 'LoginLoadingRing', 'CodeInput'].map((key) => [key, key]));
   const bindings = { React, ...loginLayout, ...components, isValidEmail, CN_PHONE_PREFIX, isCompleteCnPhone, sanitizeCnPhoneInput, toCnE164,
     auth: { loginState: state, isBusy: false, dispatchLoginAction: vi.fn(async () => undefined), clearAuthError: vi.fn() },
     loginText: (key: string) => key, authErrorText: (code: string) => code,
@@ -63,6 +63,7 @@ function productionRender(name: string, state: any, overrides: Record<string, un
     backNode: null, errorNode: null, accountRecoveryNode: null, resendDeadline: null, ssoOrgMode: false, ssoOrg: '', ssoOrgHistory: [], ssoOrgHistoryOpen: false,
     socialProviderModes: new Map([['apple', 'native'], ['google', 'browser']]),
     requireConsent: vi.fn((action: () => void) => action()), Platform: { OS: 'android' },
+    isQrScanSupported: () => true, router: { push: vi.fn() },
     LoginConsentRow: 'LoginConsentRow', consentAccepted: false, setConsentAccepted: vi.fn(), openLegalLink: vi.fn(),
     getSsoOrgHistorySnapshot: () => [], ssoOrgEditedRef: { current: false },
     verificationCode: '', bindingContact: '', bindingCode: '', ssoVerificationCode: '', styles: {},
@@ -96,17 +97,56 @@ describe('production login state renderers', () => {
     expect(reset).toHaveBeenCalledOnce();
   });
 
-  it.each(['phone', 'email', 'apple', 'google', 'sso'])('routes the actual %s entry through its consent authority', (entry) => {
+  it.each(['phone', 'email', 'apple', 'google', 'sso', 'scan'])('routes the actual %s entry through its consent authority', (entry) => {
     const requireConsent = vi.fn();
     const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
     const rendered = productionRender('renderIdentifier', state, { requireConsent, identifierKind: entry === 'email' ? 'email' : 'phone', identifier: entry === 'email' ? 'user@example.invalid' : '13800000000' });
     if (entry === 'phone' || entry === 'email') control(rendered.tree, 'login.continueButton').onPress();
-    else control(rendered.tree, entry === 'sso' ? 'login.ssoEntryButton' : 'login.' + entry + 'Button').onPress();
+    else control(rendered.tree, entry === 'sso' ? 'login.ssoEntryButton' : entry === 'scan' ? 'login.scanPrompt' : 'login.' + entry + 'Button').onPress();
     expect(rendered.bindings.auth.dispatchLoginAction).not.toHaveBeenCalled();
     if (entry === 'sso') {
       expect(requireConsent).not.toHaveBeenCalled();
       expect(rendered.bindings.setSsoOrgMode).toHaveBeenCalledWith(true);
     } else expect(requireConsent).toHaveBeenCalledOnce();
+  });
+
+  it('prompts QR sign-in under the first-screen continue button and opens the scanner only after consent', () => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state);
+    const prompt = control(rendered.tree, 'login.scanPrompt');
+    expect(prompt).toMatchObject({ template: 'scanPrompt', actionLabel: 'signupScan', disabled: false });
+    expect(control(rendered.tree, 'login.scanButton')).toBeUndefined();
+    prompt.onPress();
+    expect(rendered.bindings.requireConsent).toHaveBeenCalledOnce();
+    expect(rendered.bindings.auth.clearAuthError).toHaveBeenCalledOnce();
+    expect((rendered.bindings.router as { push: ReturnType<typeof vi.fn> }).push).toHaveBeenCalledWith('/qr-scan');
+    expect(rendered.bindings.auth.dispatchLoginAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['auth error', { error: 'Code expired', errorNode: React.createElement('LoginErrorText', { testID: 'login.error' }, 'Code expired') }],
+    ['format error', { identifierFormatError: 'phone' }],
+  ])('yields the QR prompt slot to the %s', (_label, overrides) => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state, overrides);
+    expect(control(rendered.tree, 'login.error')).toBeDefined();
+    expect(control(rendered.tree, 'login.scanPrompt')).toBeUndefined();
+  });
+
+  it('hides the first-screen QR prompt on builds without the camera module', () => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state, { isQrScanSupported: () => false });
+    expect(control(rendered.tree, 'login.scanPrompt')).toBeUndefined();
+  });
+
+  it('keeps the first-screen QR prompt inert while login is busy', () => {
+    const state = { step: 'identifier', providers: { social: ['apple', 'google'], phone: true, email: true } };
+    const rendered = productionRender('renderIdentifier', state, { disabled: true });
+    const prompt = control(rendered.tree, 'login.scanPrompt');
+    expect(prompt.disabled).toBe(true);
+    prompt.onPress();
+    expect(rendered.bindings.requireConsent).not.toHaveBeenCalled();
+    expect((rendered.bindings.router as { push: ReturnType<typeof vi.fn> }).push).not.toHaveBeenCalled();
   });
 
   it.each(['agree', 'dismiss', 'context-changed'])('continues only the still-authorized consent action: %s', (finish) => {

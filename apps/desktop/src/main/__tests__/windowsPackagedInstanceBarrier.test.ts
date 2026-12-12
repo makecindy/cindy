@@ -21,8 +21,10 @@ vi.mock('node:child_process', async () => {
 
 import {
   acquireWindowsPackagedInstanceBarrier,
+  type WindowsPackagedInstanceBarrierLease,
   __testing,
 } from '../windowsPackagedInstanceBarrier.js';
+import { createSharedBarrierGuard } from '../worktree/legacyRuntimeGuard.js';
 
 describe('windowsPackagedInstanceBarrier', () => {
   it('parses only complete helper statuses', () => {
@@ -262,4 +264,121 @@ public static class CindyBarrierWindowFixture {
       }
     },
   );
+
+  it('shares a single in-process barrier across concurrent, nested, releasing, and crashed leases without self-deadlock', async () => {
+    const leases: Array<{ held: boolean; releaseCalls: number; finishRelease?: () => void }> = [];
+    let acquireInFlightResolve: ((lease: WindowsPackagedInstanceBarrierLease) => void) | null = null;
+    const acquireMock = vi.fn(async () => {
+      const state: { held: boolean; releaseCalls: number; finishRelease?: () => void } = {
+        held: true,
+        releaseCalls: 0,
+      };
+      leases.push(state);
+      const lease: WindowsPackagedInstanceBarrierLease = {
+        isHeld: () => state.held,
+        release: () => {
+          state.releaseCalls += 1;
+          state.held = false;
+          if (state.finishRelease) {
+            return new Promise<void>((resolve) => {
+              const prev = state.finishRelease;
+              state.finishRelease = () => {
+                prev?.();
+                resolve();
+              };
+            });
+          }
+          return Promise.resolve();
+        },
+      };
+      if (leases.length === 1) {
+        return new Promise<WindowsPackagedInstanceBarrierLease>((resolve) => {
+          acquireInFlightResolve = resolve;
+          queueMicrotask(() => {
+            if (acquireInFlightResolve) {
+              const r = acquireInFlightResolve;
+              acquireInFlightResolve = null;
+              r(lease);
+            }
+          });
+        });
+      }
+      return lease;
+    });
+
+    const guard = createSharedBarrierGuard(acquireMock);
+    const opts = { userDataDir: 'C:\\Users\\Test\\CindyDev', programName: 'Cindy' };
+
+    let firstHeldBefore!: boolean;
+    let firstHeldAfterSecond!: boolean;
+    let secondHeld!: boolean;
+    let nestedHeld!: boolean;
+    let resumeFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { resumeFirst = resolve; });
+    let markFirstReady!: () => void;
+    const firstReady = new Promise<void>((resolve) => { markFirstReady = resolve; });
+
+    const firstTask = guard(opts, async (isHeld) => {
+      firstHeldBefore = isHeld();
+      markFirstReady();
+      await firstGate;
+      firstHeldAfterSecond = isHeld();
+      return 'first';
+    });
+
+    const secondTask = guard(opts, async (isHeld) => {
+      secondHeld = isHeld();
+      await guard(opts, async (innerHeld) => {
+        nestedHeld = innerHeld();
+      });
+      return 'second';
+    });
+
+    await expect(secondTask).resolves.toBe('second');
+    await firstReady;
+    expect(acquireMock).toHaveBeenCalledTimes(1);
+    expect(leases[0].releaseCalls).toBe(0);
+    expect(firstHeldBefore).toBe(true);
+    expect(secondHeld).toBe(true);
+    expect(nestedHeld).toBe(true);
+
+    leases[0].finishRelease = () => {};
+
+    resumeFirst();
+    await vi.waitFor(() => expect(leases[0].releaseCalls).toBe(1));
+
+    const thirdTask = guard(opts, async (isHeld) => isHeld());
+    await Promise.resolve();
+    expect(acquireMock).toHaveBeenCalledTimes(1);
+
+    leases[0].finishRelease?.();
+    await expect(firstTask).resolves.toBe('first');
+    expect(firstHeldAfterSecond).toBe(true);
+    await expect(thirdTask).resolves.toBe(true);
+    expect(acquireMock).toHaveBeenCalledTimes(2);
+    expect(leases[1].releaseCalls).toBe(1);
+
+    let resumeDeadHolder!: () => void;
+    const deadHolderGate = new Promise<void>((resolve) => { resumeDeadHolder = resolve; });
+    let markDeadHolderReady!: () => void;
+    const deadHolderReady = new Promise<void>((resolve) => { markDeadHolderReady = resolve; });
+    let deadObserved!: boolean;
+
+    const deadHolderTask = guard(opts, async (isHeld) => {
+      markDeadHolderReady();
+      await deadHolderGate;
+      deadObserved = isHeld();
+    });
+    await deadHolderReady;
+    expect(acquireMock).toHaveBeenCalledTimes(3);
+    leases[2].held = false;
+
+    await expect(guard(opts, async (isHeld) => isHeld())).resolves.toBe(true);
+    expect(acquireMock).toHaveBeenCalledTimes(4);
+    expect(leases[3].releaseCalls).toBe(1);
+
+    resumeDeadHolder();
+    await deadHolderTask;
+    expect(deadObserved).toBe(false);
+  });
 });

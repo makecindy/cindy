@@ -71,6 +71,7 @@ it.each(cases)(
       return { session: live, didInjectOrcaInstructions: false, didInjectProjectContext: true };
     });
     const deps: MakerSendTransactionDeps = {
+      planOrcaRosterNote: async () => null,
       getResolvedMainLocale: () => 'en', getMainClassicalStyle: () => 'plain',
       readMcpAppModelContext: async () => ({ text: '', consume: () => {}, assertCurrent: async () => {} }),
       getSession: () => live, closeSession: async () => {}, closeSessionIfCurrent: async () => {},

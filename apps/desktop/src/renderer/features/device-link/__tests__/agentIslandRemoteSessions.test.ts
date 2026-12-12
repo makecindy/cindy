@@ -232,7 +232,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       expect(state.sessions.get('a-1')).toMatchObject({ phase: 'completed', unread: true, completionNotification: 'silent' });
       expect(state.activeTransientSessionId).toBeNull();
       relay.publish([activity]);
-      relay.publish([{ ...activity, phase: 'error' }]);
+      relay.publish([{ ...activity, phase: 'error', lastActivityAtMs: Date.now() }]);
       expect(events).toEqual(['error']);
     } finally {
       relay.dispose();

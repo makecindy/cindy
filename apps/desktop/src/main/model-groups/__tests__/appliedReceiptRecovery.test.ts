@@ -49,6 +49,7 @@ function open() {
   fx.db = () => client;
   const store = createSessionModelChoiceStore(() => client);
   const ports: RunModelGroupBeforeSendPorts = {
+    commitRoutePick: () => {},
     readSession: async () =>
       db
         .prepare(

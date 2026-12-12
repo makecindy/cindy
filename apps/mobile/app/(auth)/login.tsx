@@ -69,6 +69,7 @@ import {
   LoginConsentDialog,
   LoginConsentRow,
   LoginErrorText,
+  LoginInlinePrompt,
   LoginLoadingRing,
   LoginMethodRow,
   LoginPanel,
@@ -589,6 +590,7 @@ export function LoginScreen({
     const formatErrorText = identifierFormatError
       ? loginText(identifierFormatError === 'email' ? 'invalidEmail' : 'invalidPhone')
       : null;
+    const qrScanEntry = isQrScanSupported();
     const identifierHasError = !!error || identifierFormatError != null;
     const identifierErrorNode = formatErrorText ? (
       <LoginErrorText testID="login.error">{formatErrorText}</LoginErrorText>
@@ -652,6 +654,21 @@ export function LoginScreen({
           />
           {accountRecoveryNode}
           {identifierErrorNode}
+          {qrScanEntry && !identifierHasError ? (
+            <LoginInlinePrompt
+              actionLabel={loginText('signupScan')}
+              disabled={disabled}
+              onPress={() => {
+                if (disabled) return;
+                requireConsent(() => {
+                  auth.clearAuthError();
+                  router.push('/qr-scan');
+                });
+              }}
+              template={loginText('scanPrompt')}
+              testID="login.scanPrompt"
+            />
+          ) : null}
         </LoginPanel>
         <LoginSocialRow
           count={

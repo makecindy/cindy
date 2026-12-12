@@ -40,12 +40,17 @@ export function registerLayoutIpc(): void {
     return result;
   });
 
-  ipcMain.handle('layout:reset', () => store.reset());
+  ipcMain.handle('layout:reset', (_event, token: unknown) => {
+    if (token !== undefined && (typeof token !== 'string' || !/^[a-f0-9-]{36}$/i.test(token))) {
+      throwIpcError('INVALID_PARAMS', 'invalid tab group reset token');
+    }
+    return store.reset(token as string | undefined);
+  });
 }
 
-function broadcastLayoutChanged(layout: Layout): void {
+function broadcastLayoutChanged(layout: Layout, tabGroupResetToken?: string): void {
   BrowserWindow.getAllWindows().forEach((window) => {
     if (window.isDestroyed()) return;
-    window.webContents.send('layout:changed', { layout });
+    window.webContents.send('layout:changed', { layout, ...(tabGroupResetToken && { tabGroupResetToken }) });
   });
 }

@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "Recuperación remota de medios cancelada",
     "fileMenu": {
       "openBrowser": "Abrir explorador de archivos",
-      "sendToSession": "Enviar a la sesión",
+      "sendToSession": "Enviar a la tarea",
       "copyPath": "Copiar ruta",
       "quickPreview": "Vista previa rápida",
       "revealInBrowser": "Mostrar en el explorador de archivos",

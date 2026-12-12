@@ -16,12 +16,27 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+const bridge = vi.hoisted(() => ({ on: vi.fn(), removeListener: vi.fn(), expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
+  ipcRenderer: { invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, sendSync: bridge.sendSync },
   webUtils: { getPathForFile: vi.fn() },
 }));
+
+it('delivers the original member notification generation to the detached sidebar', async () => {
+  const previous = process.argv;
+  process.argv = [...previous, '--cindy-host-client-mode'];
+  try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
+  const [channel, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'host-client:orca-members-changed')!;
+  const owner = { dataOwnerId: 'account', ownerGeneration: 3 };
+  deliver({}, ['lead'], owner);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(['lead'], owner);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith(channel, deliver);
+});
 
 it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
   await import('../../../preload/sidebarWindowPreload');
@@ -44,6 +59,10 @@ it('reads indexed thread pages through the detached sidebar preload', async () =
   bridge.invoke.mockClear().mockResolvedValueOnce(page);
   await expect(api.maker.chatServer.listThreads(input)).resolves.toBe(page);
   expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:listThreads', input);
+  const editInput = { groupId: 'group-1', messageId: 'm-1', text: 'edited', expectedRevision: 1, clientId: 'op-1' };
+  bridge.invoke.mockClear().mockResolvedValueOnce({ ok: true, revision: 2 });
+  await expect(api.maker.chatServer.editMessage(editInput)).resolves.toEqual({ ok: true, revision: 2 });
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:editMessage', editInput);
 });
 
 it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {

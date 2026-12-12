@@ -50,8 +50,13 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   const cwd = resolve(dirname(runner), '..');
   const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
   const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
-  assert.ok(full.length);
+  const groups = ['1/4', '2/4', '3/4', '4/4'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
+  assert.ok(groups.every(files => files.length > 0));
+  for (const files of groups) {
+    const heavyReviews = files.filter(file => /\/private-review-(cards|run|settlement)\.test\.ts$/.test(file));
+    assert.ok(heavyReviews.length <= 1, heavyReviews.join(', '));
+  }
+  const shards = groups.flat();
   assert.equal(new Set(shards).size, shards.length);
   assert.deepEqual(shards.sort(), full);
 });
@@ -61,12 +66,12 @@ test('Host shards use measured weights and assign new files deterministically', 
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\nsrc/c.test.ts\t9000\n');
-  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts']) {
+  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
   }
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
-  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
+  for (const [shard, files] of [['1/4', ['src/c.test.ts']], ['2/4', ['src/b.test.mjs']], ['3/4', ['src/a.test.mjs', 'src/e.test.ts']], ['4/4', ['src/d.test.ts']]]) {
     const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);

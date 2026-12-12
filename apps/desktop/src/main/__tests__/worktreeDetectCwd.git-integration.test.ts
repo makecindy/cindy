@@ -26,6 +26,7 @@ vi.mock('../worktree/worktreeStore', () => ({
 }));
 vi.mock('../worktree/runtimeLeases', () => ({
   acquireWorktreeRuntimeLease: async () => ({}),
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
   recordWorktreeRuntimeLeaseChild: () => {},
   releaseWorktreeRuntimeLease: async () => {},
 }));

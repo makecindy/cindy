@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
+import { historyViewLeaves, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
   const db = new DatabaseSync(':memory:');
@@ -98,6 +100,28 @@ describe('SQLite history outline', () => {
     const result = withHistoryArtifacts({ id: '1', clientId: '1', role: 'tool_use', content, createdAt: '2026-09-25T00:00:00Z' });
     expect(result.historyArtifacts).toMatchObject([{ path: '/work/report.md', source: 'tool' }]);
   });
+  it('keeps generated pictures at web and xdt image addresses outside reopened folded work', () => {
+    const at = (id: number) => new Date(1_700_000_000_000 + id * 1000).toISOString();
+    const step = (id: number, toolName: string, url: string): HistoryMessageSource[] => [
+      { id: String(id), clientId: `c${id}`, role: 'tool_use', createdAt: at(id),
+        content: outline('tool_use', { toolName, toolUseId: `t${id}`, acpKind: 'other', input: {} }) },
+      { id: String(id + 1), clientId: `c${id + 1}`, role: 'tool_result', createdAt: at(id + 1), toolUseId: `t${id}`,
+        content: outline('tool_result', withToolProcessMedia('Done', [{ kind: 'image', url }])) },
+      { id: String(id + 2), clientId: `c${id + 2}`, role: 'assistant', createdAt: at(id + 2), content: `after ${toolName}` },
+    ];
+    const rows = [
+      { id: '0', clientId: 'c0', role: 'user', createdAt: at(0), content: 'Draw a poster' },
+      ...step(1, 'Read', 'https://images.example/screen.png'),
+      ...step(4, 'generate_image', 'https://images.example/poster.png'),
+      ...step(7, 'generate_image', 'xdt-image://fixture/poster.png'),
+      { id: '10', clientId: 'c10', role: 'assistant', createdAt: at(10), content: 'Done', agentMeta: { turnCompleted: true } },
+    ].map(withHistoryArtifacts);
+    const shown = historyViewLeaves(projectHistoryView(rows, false, true))
+      .flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
+    expect(shown).toEqual(expect.arrayContaining(['5', '8']));
+    expect(shown).not.toContain('2');
+  });
+
   it('folds plain-text tool output while keeping artifact candidates and failures', () => {
     const body = 'Checking original UI image catalogs: 55\n'.repeat(50000);
     expect(outline('tool_result', body, null, true)).toBe('');

@@ -1,14 +1,24 @@
 export interface ConversationListState { conversationId: string; hidden: boolean; revision: number }
-export interface HiddenChatGroup { id: string; name: string; revision: number }
+export interface HiddenChatGroup { id: string; name: string; revision: number; dissolvedAt?: string | null }
 export type HiddenChatGroupsAction = { type: 'list' } | { type: 'restore'; id: string; revision: number };
 
 type HiddenRoom = { id: string; name: string; state: string; kind: string; archived: boolean; dissolved_at?: string | null; list_hidden: boolean; list_revision: number };
 type Request = <T>(path: string, method?: 'GET' | 'POST', body?: unknown) => Promise<T>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function state(value: unknown): ConversationListState {
+export class InvalidConversationListReceipt extends Error {
+  constructor() { super('INVALID_CHAT_LIST_STATE'); }
+}
+
+function parseState(value: unknown): ConversationListState | null {
   const row = value as ConversationListState | null;
   if (!row || !uuid.test(row.conversationId) || typeof row.hidden !== 'boolean'
-    || !Number.isSafeInteger(row.revision) || row.revision < 1) throw new Error('INVALID_CHAT_LIST_STATE');
+    || !Number.isSafeInteger(row.revision) || row.revision < 1) return null;
+  return row;
+}
+
+function state(value: unknown): ConversationListState {
+  const row = parseState(value);
+  if (!row) throw new Error('INVALID_CHAT_LIST_STATE');
   return row;
 }
 
@@ -21,7 +31,7 @@ async function* recoveryRooms(request: Request) {
     for (const room of page) {
       if (!room || !uuid.test(room.id) || (after && room.id <= after)) throw new Error('INVALID_CHAT_PAGE');
       after = room.id;
-      if (room.state !== 'joined' || room.kind !== 'group' || room.archived || room.dissolved_at) continue;
+      if (room.state !== 'joined' || room.kind !== 'group' || (room.archived && !room.dissolved_at)) continue;
       if (typeof room.name !== 'string' || typeof room.list_hidden !== 'boolean'
         || !Number.isSafeInteger(room.list_revision) || room.list_revision < (room.list_hidden ? 1 : 0)) {
         throw new Error('INVALID_CHAT_LIST_STATE');
@@ -73,9 +83,9 @@ export function createConversationListState() {
     return rows.get(room.id);
   };
   const writeHidden = async (request: Request, id: string, hidden: boolean, operationId: string, expectedRevision: number) => {
-    const result = state(await request('/conversations/' + id + '/list-state', 'POST', { operationId, hidden, expectedRevision }));
-    if (result.conversationId !== id || result.hidden !== hidden || result.revision <= expectedRevision) {
-      throw new Error('INVALID_CHAT_LIST_STATE');
+    const result = parseState(await request('/conversations/' + id + '/list-state', 'POST', { operationId, hidden, expectedRevision }));
+    if (!result || result.conversationId !== id || result.hidden !== hidden || result.revision <= expectedRevision) {
+      throw new InvalidConversationListReceipt();
     }
     merge(result);
     if (rows.get(id)?.hidden !== hidden) throw new Error('REVISION_CONFLICT');
@@ -104,7 +114,12 @@ export function createConversationListState() {
       for await (const room of recoveryRooms(request)) {
         const row = observeRoom(room);
         if (room.list_hidden && row?.hidden && row.revision === room.list_revision) {
-          groups.push({ id: room.id, name: room.name, revision: row.revision });
+          groups.push({
+            id: room.id,
+            name: room.name,
+            revision: row.revision,
+            ...(room.dissolved_at ? { dissolvedAt: room.dissolved_at } : {}),
+          });
         }
       }
       return groups.filter(group => rows.get(group.id)?.revision === group.revision);

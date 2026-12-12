@@ -20,6 +20,7 @@ export interface BackupDbProgress {
 
 export interface BackupDbOptions {
   onProgress?: (progress: BackupDbProgress) => void;
+  onFailure?: (error: unknown) => void;
 }
 
 export async function backupDb(
@@ -50,6 +51,7 @@ export async function backupDb(
   } catch (err) {
     log.error('[localDb] backupDb failed', err);
     cleanupFailedBackupArtifacts(backupPath);
+    options?.onFailure?.(err);
     return null;
   }
 }

@@ -17,6 +17,143 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it.each([
+    { basePath: 'api', apiVersion: 'v1' },
+    { basePath: 'api/v1beta', apiVersion: 'v1beta' },
+  ])('prepares Gemini $apiVersion generation under the approved model from $basePath', async ({ basePath, apiVersion }) => {
+    const model = 'gemini-fixture';
+    const protocol = 'google-generative-ai';
+    const contents = [{ role: 'user', parts: [{ text: 'Original context' }] }];
+    const folded = [{ role: 'user', parts: [{ text: 'Folded context' }] }];
+    const upstreamBody = 'data: {"candidates":[]}\n\n';
+    const outboundFetch = vi.fn(async () => new Response(upstreamBody, {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    let current = true;
+    const prepareModelRequest = vi.fn(async () => ({ kind: 'transformed' as const,
+      request: { model: 'other-model', contents: folded }, isCurrent: async () => current,
+    }));
+    const customProvider: CustomProviderConfig = {
+      id: 'my-gemini', name: 'My Gemini', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: `https://example.test/${basePath}?tenant=example`, wireProtocol: protocol,
+        models: [{ id: model, name: 'Gemini', contextWindow: 1_000_000, maxOutputTokens: 8192 }],
+      } },
+    };
+    const route = await resolveHostModelProxyRoute({ hostProviderId: 'my-gemini', modelId: model, supportedProtocols: [protocol] }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => customProvider,
+      readCustomProviderKey: () => 'fixture-upstream-key',
+    });
+    const proxy = await openPluginHarnessModelProxy(route, { outboundFetch, prepareModelRequest });
+    const inference = (path: string, token = proxy.token) => fetch(`${proxy.url}/${apiVersion}/models/${path}`, {
+      method: 'POST', headers: { 'x-goog-api-key': token }, body: JSON.stringify({ model: 'body-model', contents }),
+    });
+    try {
+      expect((await inference(`${model}:streamGenerateContent`, 'invalid')).status).toBe(401);
+      expect((await inference(`${model}:countTokens`)).status).toBe(404);
+      expect(prepareModelRequest).not.toHaveBeenCalled();
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      const listed = await fetch(`${proxy.url}/${apiVersion}/models`, { headers: { 'x-goog-api-key': proxy.token } });
+      expect(await listed.json()).toEqual({ models: [{ name: `models/${model}`, inputTokenLimit: 1_000_000,
+        outputTokenLimit: 8192, supportedGenerationMethods: ['generateContent', 'streamGenerateContent'],
+      }] });
+      const stream = await inference('another-model:streamGenerateContent?key=untrusted');
+      expect(stream.headers.get('content-type')).toBe('text/event-stream');
+      expect(await stream.text()).toBe(upstreamBody);
+      expect(prepareModelRequest).toHaveBeenCalledWith({ contents, model }, expect.any(AbortSignal));
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/${apiVersion}/models/${model}:streamGenerateContent?tenant=example&alt=sse`, expect.objectContaining({
+        body: JSON.stringify({ contents: folded }), redirect: 'manual',
+        headers: expect.objectContaining({ 'x-goog-api-key': 'fixture-upstream-key' }),
+      }));
+
+      current = false;
+      expect((await inference(`${model}:generateContent`)).status).toBe(200);
+      expect(outboundFetch).toHaveBeenLastCalledWith(`https://example.test/api/${apiVersion}/models/${model}:generateContent?tenant=example`, expect.objectContaining({
+        body: JSON.stringify({ contents }),
+      }));
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('rewrites only authorized inference and never forwards a plugin-selected model', async () => {
+    const input = [{ role: 'user', content: 'Original context' }];
+    const folded = [{ role: 'user', content: 'Folded context' }];
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    let canApply = true;
+    const prepareModelRequest = vi.fn(async () => ({
+      kind: 'transformed' as const,
+      request: { model: 'different-model', input: folded },
+      isCurrent: async () => canApply,
+    }));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'provider', protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://example.test/v1', upstreamModelId: 'allowed-model',
+      resolveUpstreamHeaders: async () => ({ authorization: 'Bearer upstream-secret' }),
+    }, { outboundFetch, prepareModelRequest });
+    const inference = (token: string) => fetch(`${proxy.url}/responses`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: 'requested-model', input }),
+    });
+    try {
+      expect((await inference('invalid')).status).toBe(401);
+      expect(prepareModelRequest).not.toHaveBeenCalled();
+      expect((await inference(proxy.token)).status).toBe(200);
+      expect(prepareModelRequest).toHaveBeenCalledWith({ model: 'allowed-model', input }, expect.any(AbortSignal));
+      expect(outboundFetch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        body: JSON.stringify({ model: 'allowed-model', input: folded }),
+        headers: expect.objectContaining({ authorization: 'Bearer upstream-secret' }),
+      }));
+
+      canApply = false;
+      expect((await inference(proxy.token)).status).toBe(200);
+      expect(outboundFetch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        body: JSON.stringify({ model: 'allowed-model', input }),
+      }));
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it.each([true, false])('rejects upstream revocation during the final rewrite check (current: %s)', async current => {
+    const outboundFetch = vi.fn(async () => new Response('{}'));
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<boolean>();
+    let authorized = true;
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'provider', protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://example.test/v1', upstreamModelId: 'allowed-model',
+      assertAuthorized: () => {
+        if (!authorized) throw new Error('Provider was revoked');
+      },
+      resolveUpstreamHeaders: async () => ({ authorization: 'Bearer fixture' }),
+    }, {
+      outboundFetch,
+      prepareModelRequest: async () => ({
+        kind: 'transformed', request: { input: 'folded' },
+        isCurrent: () => {
+          started.resolve();
+          return finish.promise;
+        },
+      }),
+    });
+    try {
+      const pending = fetch(`${proxy.url}/responses`, {
+        method: 'POST', headers: { authorization: `Bearer ${proxy.token}` },
+        body: JSON.stringify({ input: 'original' }),
+      });
+      await Promise.race([started.promise, pending.then(() => { throw new Error('Request bypassed the rewrite check'); })]);
+      authorized = false;
+      finish.resolve(current);
+      expect((await pending).status).toBe(403);
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve(false);
+      await proxy.close();
+    }
+  });
+
   it('routes a saved OpenCode Go model through Responses and rechecks the same route before forwarding', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
     const modelId = 'subq-savant-1.4-free';
@@ -778,6 +915,204 @@ describe('pluginHarnessModelProxy', () => {
       expect(new TextDecoder().decode(first.value)).toContain('"delta":"part"');
       failStream();
       await expect(reader.read()).rejects.toThrow();
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('resolves Google Gemini API preset and Pi-only google-generative-ai providers with x-goog-api-key auth', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'google-gemini-api')!;
+    const presetConfig: CustomProviderConfig = JSON.parse(JSON.stringify({
+      id: 'my-gemini-api',
+      name: preset.name,
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: presetConnectionRuntime(preset, 'codex', preset.runtimes.codex!.models.slice(0, 2)),
+        pi: presetConnectionRuntime(preset, 'pi', preset.runtimes.pi!.models.slice(0, 2)),
+      },
+    }));
+    const piOnlyConfig: CustomProviderConfig = {
+      id: 'pi-only-gemini',
+      name: 'Pi Only Gemini',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          wireProtocol: 'openai-chat',
+          catalogPresetId: 'google-gemini-api',
+          models: [{ id: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash' }],
+        },
+      },
+    };
+    const customGeminiConfig: CustomProviderConfig = {
+      id: 'custom-gemini-gateway',
+      name: 'Custom Gemini Gateway',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gemini-gw.example/custom/v1beta',
+          wireProtocol: 'google-generative-ai',
+          headers: { 'X-Goog-Api-Key': 'stale-runtime-key', 'x-custom-gw': '1' },
+          models: [{ id: 'gemini-custom', name: 'Gemini Custom' }],
+        },
+      },
+    };
+
+    const configs = new Map<string, CustomProviderConfig>([
+      [presetConfig.id, presetConfig],
+      [piOnlyConfig.id, piOnlyConfig],
+      [customGeminiConfig.id, customGeminiConfig],
+    ]);
+
+    const deps = {
+      isXaiSubscriptionProviderId: () => false,
+      hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '',
+      getCustomProvider: async (id: string) => configs.get(id) ?? null,
+      readCustomProviderKey: (id: string) => (id === 'custom-gemini-gateway' ? 'AIza-gw-live' : 'AIza-real-live'),
+    };
+
+    const presetRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: presetConfig.id, modelId: 'gemini-4-neon', supportedProtocols: ['google-generative-ai'] },
+      deps,
+    );
+    expect(presetRoute).toMatchObject({
+      protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      upstreamModelId: 'gemini-4-neon',
+    });
+    const presetHeaders = await presetRoute.resolveUpstreamHeaders();
+    expect(presetHeaders['x-goog-api-key']).toBe('AIza-real-live');
+    expect(presetHeaders.authorization).toBeUndefined();
+
+    const piOnlyRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: piOnlyConfig.id, modelId: 'gemini-3.6-flash', supportedProtocols: ['google-generative-ai'] },
+      deps,
+    );
+    expect(piOnlyRoute).toMatchObject({
+      protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      upstreamModelId: 'gemini-3.6-flash',
+    });
+    await expect(piOnlyRoute.assertAuthorized?.()).resolves.toBeUndefined();
+    piOnlyConfig.runtimes.pi!.baseUrl = 'https://other.example/v1beta';
+    await expect(piOnlyRoute.assertAuthorized?.()).rejects.toThrow('endpoint changed');
+
+    const gatewayRoute = await resolveHostModelProxyRoute(
+      { hostProviderId: customGeminiConfig.id, modelId: 'gemini-custom', supportedProtocols: ['google-generative-ai'] },
+      deps,
+    );
+    expect(gatewayRoute).toMatchObject({
+      protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://gemini-gw.example/custom/v1beta',
+      upstreamModelId: 'gemini-custom',
+    });
+    const gwHeaders = await gatewayRoute.resolveUpstreamHeaders();
+    expect(gwHeaders['x-goog-api-key']).toBe('AIza-gw-live');
+    expect(gwHeaders['X-Goog-Api-Key']).toBeUndefined();
+    expect(gwHeaders['x-custom-gw']).toBe('1');
+    expect(gwHeaders.authorization).toBeUndefined();
+  });
+
+  it('pins Gemini model in URL, preserves SSE query without key leakage, omits body.model, and enforces x-goog-api-key', async () => {
+    const forwarded: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const proxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'my-gemini-api',
+        protocol: 'google-generative-ai',
+        upstreamBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        upstreamModelId: 'gemini-4-neon',
+        resolveUpstreamHeaders: async () => ({ 'x-goog-api-key': 'AIza-upstream-secret' }),
+      },
+      {
+        outboundFetch: async (input, init) => {
+          const url = String(input);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          forwarded.push({ url, headers, body });
+          return new Response(
+            'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}\n\n',
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        },
+      },
+    );
+
+    try {
+      expect(proxy.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      const noAuth = await fetch(`${proxy.url}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(noAuth.status).toBe(401);
+
+      const mixedBadAuth = await fetch(`${proxy.url}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': proxy.token,
+          authorization: 'Bearer wrong-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(mixedBadAuth.status).toBe(401);
+
+      const wrongPath = await fetch(`${proxy.url}/v1beta/models/gemini-4-neon:countTokens`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': proxy.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(wrongPath.status).toBe(404);
+
+      const traversalPath = await fetch(`${proxy.url}/v1beta/models/foo%2f..%2fbar:generateContent`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': proxy.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      });
+      expect(traversalPath.status).toBe(404);
+
+      const sseRes = await fetch(
+        `${proxy.url}/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse&key=forged&extra=drop`,
+        {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': proxy.token,
+            'x-goog-api-client': 'google-genai-sdk/1.81.0',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'forged-body-model',
+            contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+          }),
+        },
+      );
+      expect(sseRes.status).toBe(200);
+      expect(await sseRes.text()).toContain('"text":"hi"');
+
+      const nonStreamRes = await fetch(`${proxy.url}/v1beta/models/other:generateContent?alt=bogus`, {
+        method: 'POST',
+        headers: { 'x-goog-api-key': proxy.token, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: 'other-model',
+          contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+        }),
+      });
+      expect(nonStreamRes.status).toBe(200);
+
+      expect(forwarded).toHaveLength(2);
+      expect(forwarded[0].url).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse',
+      );
+      expect(forwarded[0].body).not.toHaveProperty('model');
+      expect(forwarded[0].headers['x-goog-api-key']).toBe('AIza-upstream-secret');
+      expect(forwarded[0].headers['x-goog-api-client']).toBe('google-genai-sdk/1.81.0');
+      expect(forwarded[0].headers.authorization).toBeUndefined();
+      expect(forwarded[1].url).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent',
+      );
+      expect(forwarded[1].body).not.toHaveProperty('model');
     } finally {
       await proxy.close();
     }

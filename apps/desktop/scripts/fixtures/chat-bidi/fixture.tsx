@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MarkdownRenderer } from '../../../src/renderer/components/chat/MarkdownRenderer';
 import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
@@ -8,6 +8,28 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
 import { UI_MOCK_BIDI_TASK, UI_MOCK_BIDI_TEXT, UI_MOCK_BIDI_MARKDOWN } from '../../../../../packages/maker-shared/src/uiMockBidi';
+import { copyChatSelection } from '../../../src/renderer/components/chat/chatSelectionClipboard';
+import { getDraft, subscribeDraftContent } from '../../../src/renderer/lib/composerDraftStore';
+import { composerDocumentToPlainText } from '../../../src/renderer/lib/composerListDocument';
+
+const subscribeNumberedDraft = (listener: () => void) => subscribeDraftContent('fixture-bidi', listener);
+const getNumberedDraftText = () => composerDocumentToPlainText(getDraft('fixture-bidi')?.text);
+
+function NumberedPaste({ source }: { source: string }) {
+  const [sent, setSent] = useState('');
+  const draft = useSyncExternalStore(subscribeNumberedDraft, getNumberedDraftText);
+  const attachmentState = useAttachments('fixture-bidi');
+  return <main className="p-4 space-y-4" data-ui-page-subject>
+    <section onCopy={copyChatSelection}><UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      content={source} workingDir="" /></section>
+    <ChatInput sessionId="fixture-bidi" initialWorkingDir="" runtimeAgentKind="codex" vendorKey="codex"
+      attachmentState={attachmentState} hideRuntimeControls showFolderPicker={false}
+      initialModel="fixture-chat" initialProviderId="openai" disableAutofocus
+      onSend={async text => { setSent(text); return true; }} />
+    <output hidden data-testid="draft">{draft}</output>
+    <output hidden data-testid="sent">{sent}</output>
+  </main>;
+}
 
 const ORCA_MARKDOWN = [
   '## 汇报',
@@ -127,7 +149,8 @@ void mountPage({
     deviceLink: { onRemotePush: subscription('remote-push') },
     ghosts: { listSync: () => ({ ghosts: [] }) },
   },
-  render: (ctx) => ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
+  render: (ctx) => ctx.case === 'numbered-paste' ? <NumberedPaste source={String(ctx.data.source)} />
+    : ctx.case === 'context' ? <HookContextFixture /> : ctx.case === 'orca' ? <OrcaMessagesFixture />
     : ctx.case === 'sources' ? <SourceMessagesFixture />
     : ctx.case === 'long-inline-code' ? <LongInlineCodeFixture /> : <Fixture composerOnly={ctx.case === 'lists'} />,
 });

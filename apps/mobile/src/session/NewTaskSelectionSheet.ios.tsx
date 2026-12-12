@@ -153,6 +153,24 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             );
           })}
         </Section> : null}
+        {p.workspaceListIncomplete && p.onRetryWorkspaceList ? <Section>
+          <HStack spacing={8} testID="newSession.projectListIncomplete">
+            <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
+              {t('session.new.projectListIncomplete')}
+            </Text>
+            <Spacer />
+            <Button
+              label={t('session.new.projectListRetry')}
+              onPress={p.onRetryWorkspaceList}
+              modifiers={[
+                buttonStyle('borderless'),
+                disabled(!!p.workspaceListRefreshing),
+                accessibilityLabel(t('session.new.projectListRetryLabel')),
+              ]}
+              testID="newSession.projectListRetry"
+            />
+          </HStack>
+        </Section> : null}
         <Section>
           <ComposerNativeRow title={p.browseLabel ?? t('session.new.chooseOtherFolder')} leading={icon('folder.badge.plus')}
             accessory={icon('chevron.right')} disabled={workspaceUnavailable} onPress={p.onBrowse} testID="newSession.workspaceBrowseOption" />

@@ -26,10 +26,10 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Who replies, project and model:**
 
-- **Who replies** picks **Cindy** or one of your buddies. When a buddy replies, its own model, permissions and memory apply, and the **Project** and **Model** rows are hidden; open **{buddy}’s settings** to change them. Switch once the bot has no queued messages or running task.
-- **Project** puts new tasks into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Group settings**.
+- **Who replies** picks **Cindy** or one of your buddies. When a buddy replies, its own model, permissions and memory apply, and the **Project** and **Model** rows are hidden; open **{buddy}’s settings** to change them. Switch once the bot has no queued messages or running session.
+- **Project** puts new sessions into one of your sidebar projects. They then use that project's model and permissions from **Projects and models** (on the IM bots list). Choose **Chat (no project)** to use the bot's own model instead. Groups can still have their own project under **Group settings**.
 - **Model** (shown when no project is chosen) picks the Agent and model for new Feishu conversations (or **Automatic**, which uses an available recommended model). Existing chats switch on their next message unless their model was changed manually.
-- **Permission mode for new group tasks** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
+- **Permission mode for new group sessions** sets the permission mode for every session created in a group chat (@-ing the bot, `/new`, `/ctr`). It defaults to **Auto-review**. Group messages can come from other members, so choose **Full access** only for groups you trust. Use `/permission` in the group to change an existing one.
 
 **Notifications (shown after the bot is bound):**
 
@@ -57,7 +57,7 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Per-group settings:**
 
-- On the Feishu / Lark page, **Group chats** lists the groups the bot is in. Open one to set its own project, model and permissions, or tick **Members can ask too** so other members who @mention the bot get answers (at Auto review at most; paused after 10 questions in a row while you're away, until you @mention the bot or click **Resume**). Without it, other members get a short polite reply and no task.
+- On the Feishu / Lark page, **Group chats** lists the groups the bot is in. Open one to set its own project, model and permissions, or tick **Members can ask too** so other members who @mention the bot get answers (at Auto review at most; paused after 10 questions in a row while you're away, until you @mention the bot or click **Resume**). Without it, other members get a short polite reply and no session.
 
 **Permissions for group features:**
 

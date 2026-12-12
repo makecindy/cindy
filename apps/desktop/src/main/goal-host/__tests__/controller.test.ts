@@ -389,6 +389,22 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
   let hydratable = true;
   const deps: GoalControllerDeps = {
     storage,
+    commitEdit: async ({ expected, normalized, at }, assertCurrent, noteCommitted) => {
+      assertCurrent();
+      const state = { ...expected, ...normalized };
+      const over = (state.maxTurns !== null && state.turnsUsed >= state.maxTurns)
+        || (state.budgetTokens !== null && state.tokensUsed >= state.budgetTokens);
+      const retireTurn = expected.status === 'active' && over;
+      const updated = await storage.update(expected.sessionId, { ...normalized, updatedAt: at,
+        ...(retireTurn ? { status: 'budgetLimited', lastReason: 'budget limit lowered below current usage' } : {}),
+      });
+      if (!updated) throw new Error('Goal disappeared');
+      const edited = normalized.objective !== undefined && normalized.objective !== expected.objective;
+      if (edited) await deps.persistUserMessage?.(expected.sessionId, updated.objective, { goalObjective: { updated: true } });
+      noteCommitted();
+      return { state: updated, retireTurn, resume: edited && ['paused','blocked','usageLimited'].includes(updated.status)
+        ? 'objective' : updated.status === 'budgetLimited' && !over ? 'budget' : null };
+    },
     getSession: (id) => (id === 's1' ? session : undefined),
     ensureSession: async (id) => (hydratable && id === 's1' ? session : undefined),
     isSessionInTurn: () => false,
@@ -1099,6 +1115,61 @@ describe('GoalController', () => {
       releaseMarker();
       await update;
       await vi.advanceTimersByTimeAsync(0);
+      expect(local.session.sends).toHaveLength(2);
+      expect(local.session.sends.at(-1)?.content).toContain('replacement objective');
+    } finally {
+      local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences a rejection retry awaiting input readiness when the objective changes', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    let releasePreflight!: () => void;
+    const preflightGate = new Promise<boolean>((resolve) => {
+      releasePreflight = () => resolve(true);
+    });
+    let markPreflightStarted!: () => void;
+    const preflightStarted = new Promise<void>((resolve) => {
+      markPreflightStarted = resolve;
+    });
+    let gatePreflight = false;
+    const local = makeController({
+      now: () => Date.now(),
+      ensureInputReady: async () => {
+        if (!gatePreflight) return true;
+        markPreflightStarted();
+        return preflightGate;
+      },
+    });
+    let attempts = 0;
+    vi.spyOn(local.session, 'send').mockImplementation(async (
+      message: Parameters<FakeSession['send']>[0],
+      opts: Parameters<FakeSession['send']>[1],
+    ): Promise<SessionSendResult> => {
+      const content = typeof message === 'string' ? message : message.content;
+      local.session.sends.push({ content, originKind: opts?.origin?.kind });
+      attempts += 1;
+      opts?.onDispatching?.();
+      return attempts === 1
+        ? { accepted: false, reason: 'provider-rejected-before-dispatch' }
+        : { accepted: true };
+    });
+
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+      gatePreflight = true;
+      const retry = (local.controller as unknown as {
+        fireTurn(sessionId: string): Promise<void>;
+      }).fireTurn('s1');
+      await preflightStarted;
+
+      await local.controller.updateGoal('s1', { objective: 'replacement objective' });
+      releasePreflight();
+      await retry;
+      await vi.advanceTimersByTimeAsync(500);
+
       expect(local.session.sends).toHaveLength(2);
       expect(local.session.sends.at(-1)?.content).toContain('replacement objective');
     } finally {
@@ -1944,9 +2015,7 @@ describe('GoalController', () => {
       verdictJson: '```json\n{"goal_status":"continue","reason":"keep going"}\n```',
       tokens: 25,
     });
-    await vi.waitFor(async () => {
-      expect((await local.storage.get('s1'))?.turnsUsed).toBe(1);
-    });
+    expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseMarker();
 
     await expect(updatePromise).resolves.toMatchObject({
@@ -1958,6 +2027,45 @@ describe('GoalController', () => {
       objective: 'updated objective',
       turnsUsed: 1,
     });
+  });
+
+  it('reports a committed goal edit when terminal settlement stalls in the account lookup', async () => {
+    const written = Promise.withResolvers<void>();
+    const deliver = Promise.withResolvers<void>();
+    const lookup = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const local = makeController({
+      persistUserMessage: async (_id, _content, options) => {
+        if (options?.goalObjective?.updated) {
+          written.resolve();
+          await deliver.promise;
+        }
+      },
+      getAccountLimit: async () => {
+        lookup.resolve();
+        await resume.promise;
+        return null;
+      },
+    });
+    await local.controller.setGoal({ sessionId: 's1', objective: 'old' });
+    vi.useFakeTimers();
+    try {
+      const edit = local.controller.updateGoal('s1', { objective: 'new' });
+      await written.promise;
+      local.session.emitGoalTurn({ toolUse: true, tokens: 25 });
+      deliver.resolve();
+      await lookup.promise;
+      const result = vi.fn();
+      void edit.then(result, result);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(result.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+      expect(result.mock.calls[0][0].message).toMatch(/edit committed.*refresh/i);
+      expect((await local.storage.get('s1'))?.objective).toBe('new');
+    } finally {
+      resume.resolve();
+      vi.useRealTimers();
+      await local.controller.dispose();
+    }
   });
 
   it('rejects a committed update when a turn refinement supersedes its objective', async () => {
@@ -1988,13 +2096,11 @@ describe('GoalController', () => {
         '```json\n{"goal_status":"continue","reason":"clarified","refined_objective":"refined by turn"}\n```',
       tokens: 25,
     });
-    await vi.waitFor(async () => {
-      expect((await local.storage.get('s1'))?.objective).toBe('refined by turn');
-      expect(refinedMarkerCalls).toBe(1);
-    });
+    expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseRequestedMarker();
 
     await expect(updatePromise).rejects.toBeInstanceOf(GoalUpdateSupersededError);
+    expect(refinedMarkerCalls).toBe(1);
     expect(await local.storage.get('s1')).toMatchObject({
       objective: 'refined by turn',
       turnsUsed: 1,
@@ -4416,10 +4522,7 @@ describe('GoalController', () => {
       verdictJson: '```json\n{"goal_status":"continue","reason":"finished concurrently"}\n```',
       tokens: 25,
     });
-    await vi.waitFor(async () => {
-      expect((await local.storage.get('s1'))?.turnsUsed).toBe(1);
-    });
-
+    expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseLimitWrite();
     await expect(limitUpdate).resolves.toMatchObject({
       status: 'budgetLimited',
@@ -5178,4 +5281,67 @@ describe('GoalController disposal', () => {
     expect(h.userMessages).toHaveLength(1);
     expect(h.session.sends).toHaveLength(0);
   });
+});
+
+it('settles a reservation acquired after a dispatch-window edit', async () => {
+  const dispatchEntered = Promise.withResolvers<void>();
+  const releaseDispatch = Promise.withResolvers<void>();
+  let reservation: { session: FakeSession; generation: number; settled: Promise<void> } | undefined;
+  let observe: ((event: AgentEvent) => void) | undefined;
+  const local = makeController({
+    beforeDispatchUserTurn: async () => {
+      dispatchEntered.resolve();
+      await releaseDispatch.promise;
+    },
+    withGoalTurn: (_id, signal, dispatch) => dispatch(
+      local.session, signal, () => {}, () => {},
+      (generation, listener) => {
+        reservation = { session: local.session, generation, settled: Promise.resolve() };
+        observe = listener;
+        return reservation;
+      },
+    ),
+  });
+  const send = vi.spyOn(local.session, 'send').mockImplementation(async (message, rawOpts) => {
+    const opts = rawOpts as {
+      origin?: { kind?: string };
+      onDispatching?: () => void;
+      onTurnReserved?: (generation: number) => void;
+    } | undefined;
+    local.session.sends.push({
+      content: typeof message === 'string' ? message : message.content,
+      originKind: opts?.origin?.kind,
+    });
+    opts?.onDispatching?.();
+    opts?.onTurnReserved?.(1);
+    return { accepted: true };
+  });
+  try {
+    await local.storage.set(seededGoal({ turnsUsed: 1 }));
+    const starting = local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+    await dispatchEntered.promise;
+    await local.controller.updateGoal('s1', { objective: 'new objective' });
+    releaseDispatch.resolve();
+    await starting;
+    expect(reservation).toBeDefined();
+    observe?.({
+      type: 'done',
+      data: { usage: { promptTokens: 1, completionTokens: 1 } },
+      turnOrigin: { kind: 'goal', goalSessionId: 's1' },
+      sessionTurnGeneration: 1,
+      sessionInstanceId: undefined,
+      turnScope: 'turn',
+    } as AgentEvent);
+    await tick();
+    await tick();
+    expect(await local.storage.get('s1')).toMatchObject({
+      status: 'active', turnsUsed: 2, objective: 'new objective',
+    });
+    expect(local.session.sends).toHaveLength(2);
+    expect(local.session.sends[1]?.content).toContain('new objective');
+  } finally {
+    releaseDispatch.resolve();
+    send.mockRestore();
+    await local.controller.dispose();
+  }
 });

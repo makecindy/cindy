@@ -81,6 +81,7 @@ async function fixture(context: TestContext) {
     git('-C', dir, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'initial');
   };
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   commit(repo);
   const linked = path.join(repo, '.cindy-worktrees', 'linked');
   git('worktree', 'add', '-b', 'cindy/linked', linked, 'main');
@@ -89,6 +90,7 @@ async function fixture(context: TestContext) {
   const otherRepo = path.join(root, 'other-repo');
   fs.mkdirSync(otherRepo);
   git('-C', otherRepo, 'init', '-b', 'main');
+  git('-C', otherRepo, 'config', 'maintenance.autoDetach', 'false');
   commit(otherRepo);
 
   configureHostOwner({ userDataDir: profile, ownerId: 'synthetic-a' });

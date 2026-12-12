@@ -23,6 +23,7 @@ import {
 import { preparePluginSettingsResources } from "./pluginSettingsResources";
 import { settingsInjection } from "./pluginSettingsHtml";
 import { pluginSettingsMediaType } from "./pluginSettingsAssets";
+import { softFocusRingColor } from "./pluginFocusRing";
 
 export interface PluginSettingsCardProps extends PluginSettingsClientOptions {
   active: boolean;
@@ -42,6 +43,7 @@ export interface PluginSettingsCardProps extends PluginSettingsClientOptions {
 export function PluginSettingsCard(props: PluginSettingsCardProps) {
   const { colors, mode } = useTheme();
   const { height: windowHeight } = useWindowDimensions();
+  const focusRingSoft = softFocusRingColor(colors.inputCaret);
   const theme = {
     dark: mode === "dark",
     colors: {
@@ -61,6 +63,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       "error-border": colors.errorBorder,
       "error-fg": colors.statusError,
       "focus-ring": colors.inputCaret,
+      ...(focusRingSoft ? { "focus-ring-soft": focusRingSoft } : {}),
       "msg-scrollbar": colors.border,
       "msg-scrollbar-hover": colors.borderStrong,
       "motion-fast": motionDuration.fast + "ms",

@@ -7,6 +7,7 @@ import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../
 import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
+import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 
 export interface ScheduledModelSelection {
   agentKind: EngineKind;
@@ -182,6 +183,13 @@ interface ScheduledModelTarget {
   remoteHostId?: string | null;
   orcaRole?: string | null;
   orcaRemoteLead?: string | null;
+}
+
+export function assertScheduledCompanionModelSupported(
+  target: ScheduledModelTarget | null, selection: Parameters<typeof scheduledCompanionModelWarning>[1],
+): void {
+  const warning = scheduledCompanionModelWarning(target, selection);
+  if (warning) throwIpcError('UNSUPPORTED_CAPABILITY', warning);
 }
 
 export function assertScheduledHarnessSupported(

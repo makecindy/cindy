@@ -7,7 +7,7 @@ import type { SupportedLocale } from '../../../shared/locale.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
 import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
 import { inferBotTemplatePresetId, isBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
-import { isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
+import { isLiveBlackCatAvatar, isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { carryCompanionCloudSync } from '../../../shared/companionCloudSync.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
@@ -30,6 +30,7 @@ interface BotProfileWriterPorts<T> {
   readBotCreationDraft?: typeof import('../../maker-ipc/botCreationDraft.js').readBotCreationDraft;
   readBotInvitationLocale?: (value: unknown) => SupportedLocale;
   queueBotInvitation?: (id: string, retry?: boolean) => void;
+  assertCommittedInvitationWritable?: () => void;
   readDefaultTeammatePortrait?: typeof import('./botAvatarSelection.js').readDefaultTeammatePortrait;
   decodeBotAvatarImage?: typeof import('./botAvatarSelection.js').decodeBotAvatarImage;
   storeTeammateAvatarImage?: typeof import('./botAvatarSelection.js').storeTeammateAvatarImage;
@@ -270,7 +271,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       ...(restored?.allowSameName === true ? { allowDuplicateName: true } : {}),
       inactiveCindyIds: inactiveCompanionCopyIds(companionHomes.snapshot()),
       now,
-    });
+    }, undefined, owner.assertCurrent);
     } catch (error) {
       owner.assertCurrent();
       if (templateId === 'cindy' && (error as { code?: string }).code === 'ALREADY_EXISTS') {
@@ -281,17 +282,26 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       if ((error as { code?: string }).code === 'ALREADY_EXISTS') throwIpcError('ALREADY_EXISTS', '已有同名伙伴，请换一个名字');
       throw error;
     }
-    owner.assertCurrent();
-    try {
-      await ports.onNewTeammate(id, owner);
-    } catch (error) {
-      ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
+    const committedInvitation = prepareInvitation && ports.assertCommittedInvitationWritable;
+    if (committedInvitation) {
+      committedInvitation();
+    } else {
+      owner.assertCurrent();
+      try {
+        await ports.onNewTeammate(id, owner);
+      } catch (error) {
+        ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
+      }
+      owner.assertCurrent();
     }
-    owner.assertCurrent();
     if (prepareInvitation) {
       ports.queueBotInvitation?.(id);
+      if (committedInvitation) {
+        ports.onChanged(id, 'created');
+        owner.assertCurrent();
+      }
       const profile = await ports.readProfile(client, id);
-      ports.onChanged(id, 'created');
+      if (!committedInvitation) ports.onChanged(id, 'created');
       return profile;
     }
     await syncBotProfileFolder(
@@ -411,7 +421,8 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     else delete nextConfig.templateId;
     if (previous.invitation && !droppingMeeting) nextConfig.invitation = previous.invitation;
     else delete nextConfig.invitation;
-    if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true)) nextConfig.cloudAvatarFallback = true;
+    const replacesCloudFallback = !restored && previous.cloudAvatarFallback === true && isLiveBlackCatAvatar(patch.avatar);
+    if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true && !replacesCloudFallback)) nextConfig.cloudAvatarFallback = true;
     else delete nextConfig.cloudAvatarFallback;
     carryCompanionCloudSync(nextConfig, previous, restored?.cloudSync);
     if (Object.prototype.hasOwnProperty.call(body, 'userContextSource')) {
@@ -500,6 +511,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
           capabilitiesJson: safeJson(normalizedNextConfig),
           profileContentChanged,
           expectedCurrentVersion: current.currentVersion,
+          ...(replacesCloudFallback ? { expectedAvatar: current.avatar } : {}),
           clearBotAvatarRefs:
             patch.avatar !== undefined &&
             isManagedBotAvatarUrl(current.avatar) &&

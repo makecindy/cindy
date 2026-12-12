@@ -9,6 +9,7 @@ import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import type { WorktreeRecycleRecord } from './recycleJournal';
 import {
   captureWorktreeConflictState,
+  captureWorktreeHeadHistory,
   computeStage0IndexTree,
   hasActiveGitOperation,
   hasActiveGitOperationInDir,
@@ -21,6 +22,7 @@ import {
   WorktreeUnmergedIndexError,
   type CapturedConflictState,
   type UnmergedIndexEntry,
+  type WorktreeHeadHistory,
 } from './conflictSnapshot';
 
 export {
@@ -217,10 +219,34 @@ export async function presentFilesMatchSnapshotTree(
   });
 }
 
-export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: string): Promise<void> {
+export async function checkoutMissingSnapshotFiles(
+  worktreePath: string,
+  tree: string,
+  posixUmask?: number,
+  sparse?: { baselines: readonly string[]; skipLfsSmudge: boolean },
+): Promise<void> {
   await withTemporaryIndex(async (extraEnv) => {
-    await gitExec(['read-tree', tree], worktreePath, { extraEnv });
-    await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv }).catch(() => undefined);
+    await gitExec(['read-tree', ...(sparse ? ['-m', '-i'] : []), tree], worktreePath, { extraEnv });
+    if (sparse) {
+      const changedPaths = new Set<string>();
+      for (const baseline of new Set(sparse.baselines)) {
+        const { stdout } = await gitExec([
+          'diff-tree', '-r', '-z', '--no-commit-id', '--name-only', '--no-renames',
+          '--ignore-submodules=all', '--diff-filter=ACMRT', baseline, tree,
+        ], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
+        for (const file of stdout.split('\0')) if (file) changedPaths.add(file);
+      }
+      if (changedPaths.size > 0) {
+        await gitExec(['update-index', '--no-skip-worktree', '-z', '--stdin'], worktreePath, {
+          extraEnv,
+          input: [...changedPaths].join('\0') + '\0',
+        });
+      }
+    }
+    await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, {
+      extraEnv: sparse?.skipLfsSmudge ? { ...extraEnv, GIT_LFS_SKIP_SMUDGE: '1' } : extraEnv,
+      posixUmask,
+    }).catch(() => undefined);
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);
     const { stdout } = await gitExec(['diff-files', '--name-status', '-z', '--diff-filter=D'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     if (stdout.length > 0) throw new Error('snapshot files could not be restored');
@@ -316,7 +342,8 @@ export async function captureWorktreeContent(
     stagedContentOnly = false,
     includeUntracked = false,
     captureConflictState = false,
-  }: { stagedContentOnly?: boolean; includeUntracked?: boolean; captureConflictState?: boolean } = {},
+    headHistory,
+  }: { stagedContentOnly?: boolean; includeUntracked?: boolean; captureConflictState?: boolean; headHistory?: WorktreeHeadHistory } = {},
 ): Promise<NonNullable<WorktreeRecycleRecord['snapshot']>> {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worktree-index-'));
   const index = path.join(temp, 'index');
@@ -355,6 +382,10 @@ export async function captureWorktreeContent(
         throw error;
       }
     }
+    if (headHistory?.size) {
+      if (conflict) throw new WorktreeUnmergedIndexError('overlapping Git state snapshots');
+      conflict = await captureWorktreeHeadHistory(worktreePath, temp, head, identity, headHistory);
+    }
     await addWorktreeContent(worktreePath, includeUntracked ? '--all' : '--update', options.extraEnv);
     const { stdout: contents } = await gitExec(['write-tree'], worktreePath, options);
     const tree = contents.trim();
@@ -375,7 +406,7 @@ export async function captureWorktreeContent(
     };
     try {
       const unchanged = stagedContentOnly || includeUntracked
-        ? await worktreeStagedContentMatches(worktreePath, snapshot)
+        ? await worktreeStagedContentMatches(worktreePath, headHistory ? { ...snapshot, conflictTree: undefined } : snapshot)
         : await worktreeContentBaselineMatches(worktreePath, snapshot);
       if (!unchanged) throw new WorktreeChangedDuringSnapshotError();
     } catch (error) {

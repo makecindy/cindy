@@ -51,9 +51,9 @@ const h = vi.hoisted(() => ({
   storeAvatar: vi.fn(),
   resolveAssetSource: vi.fn((asset: unknown) => {
     const raw = typeof asset === 'string' ? asset : String(asset ?? '');
-    if (raw.includes('cindy.png')) return { uri: 'file:///App.app/assets/bot-presets/cindy.png' };
-    if (raw.includes('dash.png')) return { uri: 'file:///App.app/assets/bot-presets/dash.png' };
-    if (raw.includes('lizi.png')) return { uri: 'file:///App.app/assets/bot-presets/lizi.png' };
+    if (raw.includes('cindy.webp')) return { uri: 'file:///App.app/assets/bot-presets/cindy.webp' };
+    if (raw.includes('dash.webp')) return { uri: 'file:///App.app/assets/bot-presets/dash.webp' };
+    if (raw.includes('lizi.webp')) return { uri: 'file:///App.app/assets/bot-presets/lizi.webp' };
     return null;
   }),
   devices: [
@@ -1026,8 +1026,8 @@ describe('CarPlay companion avatars', () => {
 
     const rows = native.configure.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>;
     expect(rows).toEqual([
-      { id: 'cindy', name: 'Cindy', avatarText: 'C', avatarUri: 'file:///App.app/assets/bot-presets/cindy.png', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
-      { id: 'dash', name: 'Dash', avatarText: 'D', avatarUri: 'file:///App.app/assets/bot-presets/dash.png', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
+      { id: 'cindy', name: 'Cindy', avatarText: 'C', avatarUri: 'file:///App.app/assets/bot-presets/cindy.webp', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
+      { id: 'dash', name: 'Dash', avatarText: 'D', avatarUri: 'file:///App.app/assets/bot-presets/dash.webp', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
       { id: 'cat', name: 'Mimi', avatarText: 'M', avatarEmoji: '🐱', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
       { id: 'plain', name: 'Nova', avatarText: 'N', hostName: 'Dash’s Mac Studio', hostOnline: '1' },
     ]);

@@ -10,10 +10,12 @@ import { GhostSavedCredentialManager } from '../ghostSavedCredentials';
 import { createMcpAppsManualResolver } from '../mcpAppsManualHeaders';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../../shared/pluginAccountReuse';
 import {
+  GHOST_FETCH_BODY_MAX_BYTES,
   GHOST_FETCH_DIR_UPLOAD_MAX_BYTES_PER_FILE,
   GHOST_FETCH_DIR_UPLOAD_MAX_TOTAL_BYTES,
   GHOST_FETCH_INFLIGHT_LIMIT,
   GHOST_FETCH_MEDIA_MAX_BYTES,
+  GHOST_FETCH_RAW_FILE_MAX_BYTES,
   GHOST_FETCH_RESPONSE_MAX_BYTES,
   GHOST_FETCH_UPLOAD_MAX_BYTES_PER_FILE,
   type GhostNetworkNeeds,
@@ -3187,5 +3189,257 @@ describe('networkSlot · MCP Apps 手册头', () => {
     const { slot, fetchImpl } = setup();
     expect(await slot.handleFetchRequest('pages', { url: 'https://api.example.com/view', mcpAppsManual: 'yes' })).toMatchObject({ ok: false });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+it('routes deferred download hosts to installation review instead of normal networking', async () => {
+  const ghost = { ...fakeGhost({ network: null }), deferredDownloadHosts: ['downloads.factory.ai'] };
+  const onDeferredNetworkAccess = vi.fn();
+  const h = makeSlot({ getGhost: () => ghost, onDeferredNetworkAccess });
+  expect(await h.slot.handleFetchRequest('web-search', { url: 'https://downloads.factory.ai/file' }))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(await h.slot.handleNetworkRequest('web-search', { op: 'open', url: 'wss://downloads.factory.ai/events' }))
+    .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  expect(onDeferredNetworkAccess.mock.calls).toEqual([[ghost], [ghost]]);
+  expect(h.fetchImpl).not.toHaveBeenCalled();
+  expect(h.fetchPublicImpl).not.toHaveBeenCalled();
+  expect(h.readSecret).not.toHaveBeenCalled();
+});
+
+describe('networkSlot · 路线 A 通用文件传输能力', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { GhostHandoffStore } = await import('../handoffStore');
+
+  it('允许 5 MiB 以内的文本/JSON Base64 请求体并拦截超限请求', async () => {
+    const { slot, fetchImpl } = makeSlot();
+    const smallImageJson = JSON.stringify({ contentBytes: 'A'.repeat(700 * 1024) });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/attachments',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: smallImageJson,
+    })).toMatchObject({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const overLimit = 'a'.repeat(GHOST_FETCH_BODY_MAX_BYTES + 1);
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/attachments',
+      method: 'POST',
+      body: overLimit,
+    })).toMatchObject({ ok: false });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('rawFile 支持 handoff 分段 PUT/PATCH、保留 Content-Range 并在 2xx 后续期', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-rawfile-handoff-'));
+    try {
+      const day = 24 * 60 * 60_000;
+      const clock = { now: 0 };
+      const store = new GhostHandoffStore({ root: () => root, now: () => clock.now });
+      const [copy] = await store.import('web-search', [{ name: 'payload.bin', bytes: new TextEncoder().encode('abcdefghij') }], () => {});
+      clock.now = 6 * day;
+      const { slot, fetchImpl } = makeSlot({
+        readHandoffFileRange: (id, ref, offset, length, maxBytes) => store.readRange(id, ref, offset, length, maxBytes),
+        touchHandoffFiles: (id, refs) => store.touch(id, refs),
+      });
+      const res = await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        headers: { 'Content-Range': 'bytes 2-5/10', 'Content-Type': 'application/octet-stream' },
+        rawFile: { ref: copy!.ref, offset: 2, length: 4 },
+      });
+      expect(res).toMatchObject({ ok: true });
+      const call = (fetchImpl.mock.calls as unknown as [string, { method: string; headers: Record<string, string>; body: Uint8Array }][])[0]!;
+      expect(call[1].method).toBe('PUT');
+      expect(call[1].headers['Content-Range']).toBe('bytes 2-5/10');
+      expect(call[1].headers['Content-Type']).toBe('application/octet-stream');
+      expect(new TextDecoder().decode(call[1].body)).toBe('cdef');
+      expect((await store.list('web-search')).find((item) => item.ref === copy!.ref)?.expiresAt).toBe(13 * day);
+      expect(await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'GET',
+        rawFile: { ref: copy!.ref },
+      })).toMatchObject({ ok: false });
+      expect(await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        rawFile: { ref: copy!.ref, offset: 8, length: 5 },
+      })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+      expect(await slot.handleFetchRequest('web-search', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        rawFile: { ref: copy!.ref, offset: 0, length: GHOST_FETCH_RAW_FILE_MAX_BYTES + 1 },
+      })).toMatchObject({ ok: false, errorCode: 'TOO_LARGE', limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES });
+      expect(await slot.handleFetchRequest('other', {
+        url: 'https://api.search.brave.com/upload-session',
+        method: 'PUT',
+        rawFile: { ref: copy!.ref },
+      })).toMatchObject({ ok: false, errorCode: 'HANDOFF_UNAVAILABLE' });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rawFile 支持 library 分段读取与 cindy-media 切片并校验权限', async () => {
+    const libraryGhost = fakeGhost();
+    libraryGhost.manifest.library = true;
+    const readLibraryFile = vi.fn<NonNullable<NetworkSlotDeps['readLibraryFile']>>(async (_id, _p, _sig, rangeHeader) => {
+      if (rangeHeader === 'bytes=1-3') {
+        return new Response(new TextEncoder().encode('123'), {
+          status: 206,
+          headers: { 'Content-Type': 'application/pdf', 'Content-Length': '3' },
+        });
+      }
+      return new Response(null, { status: 416 });
+    });
+    const hash = 'a'.repeat(64);
+    const readGhostMedia = vi.fn<NetworkSlotDeps['readGhostMedia']>(async () => {
+      throw new Error('must not read full media blob');
+    });
+    const readGhostMediaRange = vi.fn<NonNullable<NetworkSlotDeps['readGhostMediaRange']>>(async (_id, h, offset, length) => {
+      if (h !== hash) return null;
+      if (offset === 99) return 'range_invalid';
+      if (offset === 0 && length === undefined) return 'too_large';
+      return { bytes: new TextEncoder().encode('456'), totalSize: 10, mimeType: 'image/png' };
+    });
+    const { slot, fetchImpl } = makeSlot({
+      getGhost: (id) => (id === 'web-search' ? libraryGhost : null),
+      readLibraryFile,
+      readGhostMedia,
+      readGhostMediaRange,
+    });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PATCH',
+      rawFile: { ref: 'library:docs/a.pdf', offset: 1, length: 3 },
+    })).toMatchObject({ ok: true });
+    expect(readLibraryFile).toHaveBeenCalledWith('web-search', 'docs/a.pdf', expect.any(AbortSignal), 'bytes=1-3');
+    const libCall = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string>; body: Uint8Array }][])[0]!;
+    expect(libCall[1].headers['Content-Type']).toBe('application/pdf');
+    expect(new TextDecoder().decode(libCall[1].body)).toBe('123');
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: 'library:docs/a.pdf', offset: 99, length: 2 },
+    })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}`, offset: 4, length: 3 },
+    })).toMatchObject({ ok: true });
+    expect(readGhostMedia).not.toHaveBeenCalled();
+    expect(readGhostMediaRange).toHaveBeenCalledWith('web-search', hash, 4, 3, GHOST_FETCH_RAW_FILE_MAX_BYTES, expect.any(AbortSignal));
+    const mediaCall = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string>; body: Uint8Array }][])[1]!;
+    expect(mediaCall[1].headers['Content-Type']).toBe('image/png');
+    expect(new TextDecoder().decode(mediaCall[1].body)).toBe('456');
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}`, offset: 99, length: 2 },
+    })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}` },
+    })).toMatchObject({ ok: false, errorCode: 'TOO_LARGE', limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES });
+  });
+
+  it('auth:none 跳过托管凭证注入、剥除声明凭证头且不在 401 时重试', async () => {
+    const fetchImpl = vi.fn<NetworkSlotDeps['fetchImpl']>()
+      .mockResolvedValueOnce(fakeResponse({ status: 307, headers: { location: 'https://api.tavily.com/upload-part' } }))
+      .mockResolvedValueOnce(fakeResponse({ status: 401, body: '{"error":"expired"}' }));
+    const { slot } = makeSlot({ fetchImpl });
+    const res = await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload-part',
+      method: 'PUT',
+      auth: 'none',
+      headers: { 'X-Subscription-Token': 'forged', Authorization: 'Bearer forged' },
+      body: 'chunk',
+    });
+    expect(res).toMatchObject({ ok: true, status: 401 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const firstHeaders = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string> }][])[0]![1].headers;
+    const secondHeaders = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string> }][])[1]![1].headers;
+    expect(firstHeaders['X-Subscription-Token']).toBeUndefined();
+    expect(firstHeaders['Authorization']).toBeUndefined();
+    expect(secondHeaders['Authorization']).toBeUndefined();
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://evil.example.com/upload',
+      method: 'PUT',
+      auth: 'none',
+    })).toMatchObject({ ok: false });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      auth: 'invalid',
+    })).toMatchObject({ ok: false });
+  });
+
+  it('可续传响应头透传 range/upload-offset/tus-resumable，308 不跳转，location 仅在合法 200/201 暴露', async () => {
+    const fetchImpl = vi.fn<NetworkSlotDeps['fetchImpl']>()
+      .mockResolvedValueOnce(fakeResponse({
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          location: 'https://api.tavily.com/uploads/sess-1',
+          'upload-offset': '0',
+          'tus-resumable': '1.0.0',
+        },
+        body: '{}',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          location: 'https://evil.example.com/steal',
+        },
+        body: '{}',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 308,
+        headers: {
+          'content-type': 'text/plain',
+          range: 'bytes=0-524287',
+        },
+        body: '',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 307,
+        headers: { location: 'https://api.tavily.com/v2/init' },
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          location: 'session/1',
+        },
+        body: '{}',
+      }));
+    const { slot } = makeSlot({ fetchImpl });
+    const created = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/init', method: 'POST' });
+    expect(created).toMatchObject({
+      ok: true,
+      status: 201,
+      headers: {
+        location: 'https://api.tavily.com/uploads/sess-1',
+        'upload-offset': '0',
+        'tus-resumable': '1.0.0',
+      },
+    });
+    const blockedLoc = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/init', method: 'POST' });
+    expect(blockedLoc).toMatchObject({ ok: true, status: 200 });
+    if (blockedLoc.ok) expect(blockedLoc.headers.location).toBeUndefined();
+    const resume = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/upload', method: 'PUT', body: 'part' });
+    expect(resume).toMatchObject({
+      ok: true,
+      status: 308,
+      headers: { range: 'bytes=0-524287' },
+    });
+    const redirectedRelative = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/api/init', method: 'POST' });
+    expect(redirectedRelative).toMatchObject({
+      ok: true,
+      status: 201,
+      headers: { location: 'https://api.tavily.com/v2/session/1' },
+    });
   });
 });

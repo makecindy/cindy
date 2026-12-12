@@ -9,6 +9,7 @@ import {
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
+import type { RecentWorkdirRow } from '@/features/device-link/remoteRecentWorkdirs';
 import { __testing as sidebarOwnerTesting } from '@/lib/sidebarOwnerStorage';
 import { MANUAL_PINNED_ORDER_KEY, useSidebarFilter, useSidebarFilterGc } from '../useSidebarFilter';
 import { PINNED_SORT_BY_KEY } from '../helpers/sidebarFilterCore';
@@ -135,10 +136,10 @@ it('restores separate sidebar filters across mode switches, resets and remounts'
     view.result.current.setHideAutomations(true);
   });
   const ordinary = { projects: ['local:/ordinary'], creators: ['teammate-a'], vendor: ['pi'], lastActivity: '30d', hideAutomations: true };
-  const unrestricted = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
-  const resetButStillHiding = { ...unrestricted, hideAutomations: true };
+  const defaults = { projects: 'all', creators: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: false };
+  const resetButStillHiding = { ...defaults, hideAutomations: true };
   act(() => mode.result.current.setMode('inbox'));
-  expect(view.result.current).toMatchObject(unrestricted);
+  expect(view.result.current).toMatchObject(defaults);
   act(() => {
     view.result.current.toggleProject('/triage');
     view.result.current.setCreatorsNone();
@@ -212,7 +213,61 @@ it('applies external sidebar changes to the active list and inbox projection', (
   unmount();
 });
 
+it.each(['visible', 'hidden', 'missing'] as const)('reconciles saved settings when the first remote catalog says %s', (status) => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  const remote = 'device:cloud:/projects/test';
+  const local = 'local:/local-project';
+  const missing = 'device:known:/deleted';
+  const seed = renderFilter();
+  act(() => {
+    seed.result.current.toggleProject(remote);
+    seed.result.current.toggleProject(missing);
+    seed.result.current.setManualProjectOrder([remote, missing, local], [remote, missing, local]);
+  });
+  seed.unmount();
+  const view = renderHook(({ keys, catalogs }) => {
+    const filter = useSidebarFilter(new Set(), SNAPSHOT);
+    useSidebarFilterGc('tasks', keys, filter.gc, catalogs);
+    return filter;
+  }, { initialProps: { keys: [local], catalogs: new Map<string, readonly RecentWorkdirRow[]>([['known', []]]) } });
+  expect(view.result.current.projects).toEqual([remote]);
+  expect(view.result.current.manualProjectOrder).toEqual([remote, local]);
+  const row = { path: '/projects/test', lastUsedAt: '2026-12-01T00:00:00.000Z', exists: true };
+  const cloudRows = status === 'missing' ? [] : [{ ...row, hidden: status === 'hidden' }];
+  const catalogs = new Map<string, readonly RecentWorkdirRow[]>([['known', []], ['cloud', cloudRows]]);
+  view.rerender({ keys: status === 'visible' ? [local, remote] : [local], catalogs });
+  expect(view.result.current.projects).toEqual(status === 'missing' ? 'all' : [remote]);
+  expect(view.result.current.manualProjectOrder).toEqual(status === 'missing' ? [local] : [remote, local]);
+  if (status === 'hidden') {
+    view.rerender({ keys: [local, remote], catalogs: new Map([['known', []], ['cloud', [row]]]) });
+    expect(view.result.current.projects).toEqual([remote]);
+    expect(view.result.current.manualProjectOrder).toEqual([remote, local]);
+  }
+});
+
 describe('pinned sidebar persistence', () => {
+  it.each([false, true])('unpins the saved UNC spellings, with duplicates: %s', async (duplicate) => {
+    const empty = 'project:device:windows://server/share/Repo';
+    const withTask = 'project:device:windows://SERVER/SHARE/Repo';
+    const differentDevice = 'project:device:other://server/share/Repo';
+    const kept = ['other-session', differentDevice];
+    durablePinnedOrder = [...kept, empty, ...(duplicate ? [withTask] : [])];
+    pinnedOrderIsAuthoritative = true;
+    const scope = {
+      localPlatform: 'linux',
+      remotePlatforms: new Map([['windows', { platform: 'win32' }]]),
+    };
+    const snapshot = window.electronAPI.sidebarSettings.loadSnapshot();
+    const view = renderHook(() => useSidebarFilter(new Set(), snapshot, [], undefined, scope));
+    await act(() => view.result.current.removePin(withTask));
+    expect(mutatePinnedOrder.mock.calls.map(([mutation]) => mutation)).toEqual(
+      [empty, ...(duplicate ? [withTask] : [])].map(entryId => ({ kind: 'remove', entryId })),
+    );
+    expect(durablePinnedOrder).toEqual(kept);
+    expect(view.result.current.manualPinnedOrder).toEqual(kept);
+  });
+
   it('ignores drag reorders in recency mode and keeps manual dragging available', async () => {
     durablePinnedOrder = ['older', 'newer'];
     pinnedOrderIsAuthoritative = true;

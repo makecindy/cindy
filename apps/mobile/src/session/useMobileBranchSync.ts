@@ -71,7 +71,9 @@ export function useMobileBranchSync(input: {
   enabled: boolean;
   connectionEpoch?: string | number;
 }): MobileBranchSyncState {
-  const { invoke, deviceId, baseRepo, branch, enabled, connectionEpoch } = input;
+  const { invoke, deviceId, baseRepo, branch, connectionEpoch } = input;
+  const unsupportedRemote = branch.startsWith('refs/remotes/') && !branch.startsWith('refs/remotes/origin/');
+  const enabled = input.enabled && !unsupportedRemote;
   const { t } = useTranslation();
   const key = JSON.stringify([deviceId, baseRepo, branch]);
   const unsupportedScope = JSON.stringify([deviceId, connectionEpoch ?? '']);
@@ -298,7 +300,7 @@ export function useMobileBranchSync(input: {
   return {
     status,
     busy: Boolean(state.busy),
-    unsupported: Boolean(state.unsupported),
+    unsupported: unsupportedRemote || Boolean(state.unsupported),
     disabled,
     details,
     hint,

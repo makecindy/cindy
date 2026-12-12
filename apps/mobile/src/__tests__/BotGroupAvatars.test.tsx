@@ -167,7 +167,7 @@ it.each(['https://avatars.example.invalid/bot.png', 'cindy://avatar/preset/cindy
     row: chatRoomRow(snapshot.room, snapshot, 'owner'), online: true, onPress: () => {},
   })));
   if (avatar.startsWith('https:')) expect(host.querySelector('img')?.getAttribute('src')).toBe(avatar);
-  else if (avatar.startsWith('cindy:')) expect(host.querySelector('img')?.getAttribute('data-asset')).toMatch(/[\\/]bot-presets[\\/]cindy\.png$/);
+  else if (avatar.startsWith('cindy:')) expect(host.querySelector('img')?.getAttribute('data-asset')).toMatch(/[\\/]bot-presets[\\/]cindy\.webp$/);
   else { expect(host.querySelector('img')).toBeNull(); expect(host.textContent).toBe(avatar); }
   expect(h.remoteMedia).not.toHaveBeenCalled(); expect(h.invoke).not.toHaveBeenCalled();
   expect(host.querySelectorAll('img').length).toBe(avatar === '🦊' ? 0 : 1);

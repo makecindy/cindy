@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import type { Session } from '@/lib/ccAgent.types';
 
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
@@ -30,7 +31,7 @@ export function sortProjectsForSidebar(
   sortBy: FilterSortBy,
   manualProjectOrder: readonly string[],
   projectOrder: FilterProjectOrder = 'activity',
-  localPlatform: string = '',
+  localPlatform: ProjectKeyComparisonScope = '',
   priorityContext?: MainListPriorityContext,
 ): ProjectNode[] {
   const withSortedSessions = projects.map((project) =>

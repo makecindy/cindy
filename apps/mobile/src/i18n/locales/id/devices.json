@@ -239,9 +239,9 @@
     "emptyCopy": "Komputer ini belum menyediakan item apa pun di sini.",
     "loadFailed": "Tidak bisa memuat konten",
     "noHosts": "Tidak ada komputer kompatibel yang tersedia.",
-    "noConversation": "Item ini belum punya sesi yang bisa dibuka.",
-    "openFailed": "Sesi tidak bisa dibuka",
-    "resolving": "Membuka sesi terbaru…",
+    "noConversation": "Item ini belum punya tugas yang bisa dibuka.",
+    "openFailed": "Tugas tidak bisa dibuka",
+    "resolving": "Membuka tugas terbaru…",
     "retry": "Coba lagi",
     "hostCount": "{{count}} komputer",
     "stale": "Item ini mungkin sudah kedaluwarsa. Belum bisa diperbarui."
@@ -295,7 +295,7 @@
       "filterWithCount": "{{label}} {{count}}",
       "controlsSummary": "{{filter}} · Dikelompokkan menurut {{group}}",
       "automation": "Otomasi",
-      "sessionCount": "{{count}} sesi",
+      "sessionCount": "{{count}} tugas",
       "messageCount": "{{count}} pesan",
       "status": {
         "archived": "Diarsipkan",
@@ -310,32 +310,32 @@
         "running": "Berjalan"
       },
       "context": {
-        "matchingTasks": "{{count}} sesi yang cocok",
-        "tasks": "{{count}} sesi",
-        "noMatchingTasks": "Tidak ada sesi yang cocok",
+        "matchingTasks": "{{count}} tugas yang cocok",
+        "tasks": "{{count}} tugas",
+        "noMatchingTasks": "Tidak ada tugas yang cocok",
         "noResults": "Tidak ada hasil untuk filter ini",
         "rows": " · {{count}} baris",
         "detail": "{{result}}{{rows}} · {{filter}} · Dikelompokkan menurut {{group}}",
         "searchResults": "Hasil pencarian",
         "title": {
-          "active": "Sesi aktif",
-          "waiting": "Sesi tertunda",
-          "automation": "Sesi otomasi",
-          "archived": "Sesi yang diarsipkan",
-          "all": "Semua sesi"
+          "active": "Tugas aktif",
+          "waiting": "Tugas tertunda",
+          "automation": "Tugas otomasi",
+          "archived": "Tugas yang diarsipkan",
+          "all": "Semua tugas"
         },
         "hint": {
           "search": "Pencarian mencakup judul, path proyek, model, nama otomasi, dan pratinjau pesan.",
-          "active": "Buka sesi untuk terus mengendalikannya, atau tahan untuk memilih beberapa sesi.",
+          "active": "Buka tugas untuk terus mengendalikannya, atau tahan untuk memilih beberapa tugas.",
           "waiting": "Izin, tinjauan rencana, dan pertanyaan yang perlu dikonfirmasi di ponsel muncul di sini.",
-          "automation": "Sesi otomasi dikelompokkan per otomasi; bentangkan grup untuk membuka satu eksekusi tertentu.",
-          "archived": "Tahan sesi yang diarsipkan untuk membatalkan arsip atau menghapusnya sekaligus.",
-          "all": "Sesi aktif, diarsipkan, dan otomasi ditampilkan bersama agar mudah dicari."
+          "automation": "Tugas otomasi dikelompokkan per otomasi; bentangkan grup untuk membuka satu eksekusi tertentu.",
+          "archived": "Tahan tugas yang diarsipkan untuk membatalkan arsip atau menghapusnya sekaligus.",
+          "all": "Tugas aktif, diarsipkan, dan otomasi ditampilkan bersama agar mudah dicari."
         }
       },
       "empty": {
         "search": {
-          "title": "Tidak ada sesi yang cocok",
+          "title": "Tidak ada tugas yang cocok",
           "copy": "Coba judul, path proyek, model, atau kata kunci pesan lain."
         },
         "waiting": {
@@ -343,16 +343,16 @@
           "copy": "Permintaan izin, tinjauan rencana, dan pilihan pertanyaan muncul di sini."
         },
         "automation": {
-          "title": "Tidak ada sesi otomasi",
-          "copy": "Setelah otomasi berjalan, sesi terkait akan dikelompokkan di sini."
+          "title": "Tidak ada tugas otomasi",
+          "copy": "Setelah otomasi berjalan, tugas terkait akan dikelompokkan di sini."
         },
         "archived": {
-          "title": "Tidak ada sesi yang diarsipkan",
-          "copy": "Tahan sesi untuk mengarsipkan atau menghapusnya sekaligus."
+          "title": "Tidak ada tugas yang diarsipkan",
+          "copy": "Tahan tugas untuk mengarsipkan atau menghapusnya sekaligus."
         },
         "active": {
-          "title": "Tidak ada sesi aktif di komputer ini",
-          "copy": "Buat atau lanjutkan sesi di komputer dan sesi itu akan muncul di sini."
+          "title": "Tidak ada tugas aktif di komputer ini",
+          "copy": "Buat atau lanjutkan tugas di komputer dan tugas itu akan muncul di sini."
         }
       },
       "time": {
@@ -383,23 +383,23 @@
       "empty": {
         "search": {
           "title": "Tidak ada hasil yang cocok",
-          "copy": "Coba nama proyek, judul sesi, nama komputer, atau kata kunci pesan lain."
+          "copy": "Coba nama proyek, judul tugas, nama komputer, atau kata kunci pesan lain."
         },
         "waiting": {
           "title": "Tidak ada permintaan tertunda",
           "copy": "Permintaan izin, tinjauan rencana, dan pilihan pertanyaan muncul di sini."
         },
         "automation": {
-          "title": "Tidak ada sesi otomasi",
-          "copy": "Setelah otomasi berjalan, sesi terkait akan dikelompokkan per proyek di sini."
+          "title": "Tidak ada tugas otomasi",
+          "copy": "Setelah otomasi berjalan, tugas terkait akan dikelompokkan per proyek di sini."
         },
         "archived": {
-          "title": "Tidak ada sesi yang diarsipkan",
-          "copy": "Beralih ke Semua atau Aktif untuk terus melihat proyek dan sesi saat ini."
+          "title": "Tidak ada tugas yang diarsipkan",
+          "copy": "Beralih ke Semua atau Aktif untuk terus melihat proyek dan tugas saat ini."
         },
         "noSession": {
-          "title": "Belum ada sesi",
-          "copy": "Buat atau lanjutkan sesi di komputer, lalu proyek dan sesi terkait langsung muncul di sini."
+          "title": "Belum ada tugas",
+          "copy": "Buat atau lanjutkan tugas di komputer, lalu proyek dan tugas terkait langsung muncul di sini."
         }
       },
       "noDevice": {
@@ -429,15 +429,15 @@
         "restore": "Batalkan arsip",
         "unpin": "Lepas sematan"
       },
-      "title": "{{action}} {{count}} sesi",
-      "description": "Terapkan {{action}} ke {{count}} sesi yang dipilih.",
-      "descriptionWithSkipped": "Terapkan {{action}} ke {{count}} sesi yang dipilih; {{skippedCount}} sesi yang tidak berlaku akan dilewati."
+      "title": "{{action}} {{count}} tugas",
+      "description": "Terapkan {{action}} ke {{count}} tugas yang dipilih.",
+      "descriptionWithSkipped": "Terapkan {{action}} ke {{count}} tugas yang dipilih; {{skippedCount}} tugas yang tidak berlaku akan dilewati."
     }
   },
   "list": {
     "projectActions": {
-      "newTask": "Sesi baru",
-      "allTasks": "Semua sesi",
+      "newTask": "Tugas baru",
+      "allTasks": "Semua tugas",
       "search": "Cari",
       "archiveAll": "Arsipkan semua tugas",
       "unarchiveAll": "Pulihkan semua tugas terarsip"
@@ -447,11 +447,11 @@
       "title": "Jauh dari komputer?\nTetap bisa memulai.",
       "copy": "Serahkan ke Cindy dari sini agar dikerjakan di komputer. Pantau kemajuannya kapan saja dari ponsel.",
       "footerTitle": "Selanjutnya, biar komputer yang bantu…",
-      "footerCopy": "Mulai sesi baru dan pantau kemajuannya di ponsel.",
-      "newTask": "Sesi baru",
+      "footerCopy": "Mulai tugas baru dan pantau kemajuannya di ponsel.",
+      "newTask": "Tugas baru",
       "tryThese": "Coba tugas baru",
       "shuffle": "Tampilkan ide lain",
-      "syncHint": "Sesi yang dimulai di komputer juga akan muncul di sini.",
+      "syncHint": "Tugas yang dimulai di komputer juga akan muncul di sini.",
       "items": {
         "findFile": {
           "label": "Cari berkas di komputer",
@@ -486,18 +486,18 @@
       }
     },
     "thisComputer": "Perangkat ini",
-    "allConversations": "Semua sesi",
+    "allConversations": "Semua tugas",
     "syncFailed": "Sinkronisasi gagal",
     "requestFailed": "permintaan gagal",
     "loading": "Memuat perangkat yang bisa dikendalikan…",
-    "untitled": "Sesi tanpa judul",
+    "untitled": "Tugas tanpa judul",
     "connection": {
       "connecting": "Menyambungkan",
       "disconnected": "Terputus"
     },
     "error": {
-      "sessionDeviceNotFound": "Perangkat untuk sesi ini tidak ditemukan. Sinkronkan ulang lalu coba lagi.",
-      "taskDeviceNotFound": "Perangkat untuk sesi ini tidak ditemukan. Sinkronkan ulang lalu coba lagi.",
+      "sessionDeviceNotFound": "Perangkat untuk tugas ini tidak ditemukan. Sinkronkan ulang lalu coba lagi.",
+      "taskDeviceNotFound": "Perangkat untuk tugas ini tidak ditemukan. Sinkronkan ulang lalu coba lagi.",
       "noDevice": "Tidak ada perangkat yang tersedia. Aktifkan kontrol jarak jauh di komputer, lalu sinkronkan ulang."
     },
     "alert": {
@@ -505,11 +505,11 @@
       "cacheSaveFailedDetail": "Periksa sisa ruang penyimpanan ponsel. Aplikasi masih bisa dipakai online, tetapi sebagian konten mungkin tidak bisa dilihat offline.",
       "actionFailed": "Operasi gagal",
       "renameFailed": "Gagal mengganti nama",
-      "deleteTitle": "Hapus sesi?",
+      "deleteTitle": "Hapus tugas?",
       "deleteMessage": "“{{title}}” akan dihapus dan tidak dapat dipulihkan."
     },
     "a11y": {
-      "selectScope": "Pilih cakupan sesi",
+      "selectScope": "Pilih cakupan tugas",
       "openMenu": "Buka menu",
       "closeMenu": "Tutup menu",
       "openDisplaySettings": "Buka pengaturan tampilan",
@@ -518,19 +518,19 @@
       "openSettings": "Buka pengaturan",
       "syncing": "Menyinkronkan ulang",
       "sync": "Sinkronkan ulang",
-      "pinnedConversations": "{{count}} sesi disematkan",
-      "newRemoteConversation": "Sesi baru",
+      "pinnedConversations": "{{count}} tugas disematkan",
+      "newRemoteConversation": "Tugas baru",
       "renameDevice": "Ganti nama {{label}}",
       "project": "Proyek {{title}}",
       "dialogue": "Obrolan",
       "automation": "Otomatisasi",
-      "openAutomationLatest": "Buka sesi terbaru otomasi {{title}}",
+      "openAutomationLatest": "Buka tugas terbaru otomasi {{title}}",
       "automationTask": "Otomasi {{title}}",
-      "openConversation": "Buka sesi {{title}}",
+      "openConversation": "Buka tugas {{title}}",
       "followedBy": ", ditindaklanjuti oleh {{names}}",
       "collapse": "Ciutkan {{title}}",
       "expand": "Bentangkan {{title}}",
-      "taskError": "Sesi gagal",
+      "taskError": "Tugas gagal",
       "awaitingYou": "Menunggu tindakanmu",
       "doneUnread": "Selesai, belum dibaca",
       "running": "Berjalan",
@@ -549,7 +549,7 @@
       "add": "Masuk ke akun lain",
       "syncFailed": "Informasi akun belum bisa diperbarui",
       "runningTitle": "Ganti akun?",
-      "runningMessage": "Masih ada sesi yang berjalan. Setelah akun diganti, sesi tetap berjalan di komputer, tetapi ponsel ini berhenti menerima dan mengendalikannya.",
+      "runningMessage": "Masih ada tugas yang berjalan. Setelah akun diganti, tugas tetap berjalan di komputer, tetapi ponsel ini berhenti menerima dan mengendalikannya.",
       "switchConfirm": "Lanjut ganti akun"
     },
     "menu": {
@@ -562,7 +562,7 @@
       "remoteSettings": "Pengaturan koneksi jarak jauh",
       "displaySettings": "Pengaturan tampilan",
       "groupHeading": "Grup",
-      "sortHeading": "Urutan sesi",
+      "sortHeading": "Urutan tugas",
       "projectOrderHeading": "Urutan proyek",
       "projectOrderManualTip": "Sentuh dan tahan baris proyek, lalu seret untuk mengubah urutan. Tugas di dalamnya tetap mengikuti urutan di atas.",
       "pinnedOrderManualTip": "Sentuh dan tahan tugas yang disematkan, lalu seret untuk mengurutkan.",
@@ -618,7 +618,7 @@
         "list": "Daftar",
         "avatars": "Avatar"
       },
-      "taskInfoHeading": "Info sesi",
+      "taskInfoHeading": "Info tugas",
       "taskInfo": {
         "project": "Ikon proyek",
         "projectName": "Nama proyek",
@@ -635,6 +635,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Bisa disesuaikan atau direset di “Filter” pada pengaturan tampilan.",
       "filterTeammatesHeading": "Rekan",
+      "showTeammateTasks": "Tampilkan tugas rekan",
       "filterAnySource": "Semua",
       "filterHideAutomations": "Sembunyikan tugas otomatisasi",
       "filterHideAllTeammates": "Sembunyikan semua",
@@ -701,7 +702,7 @@
       "sortByHeading": "Urutkan berdasarkan",
       "groupHint": {
         "device": "Paling luar",
-        "dialogue": "Sesi tanpa proyek",
+        "dialogue": "Tugas tanpa proyek",
         "automation": "Eksekusi otomatisasi",
         "im": "Tugas dari kanal IM"
       },
@@ -719,11 +720,11 @@
       "hideOptions": {
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
-        "teammates": "Tugas teman",
+        "teammates": "Tugas rekan",
         "im": "Tugas IM"
       },
       "taskInfoSection": {
-        "identity": "Penanda sesi",
+        "identity": "Penanda tugas",
         "meta": "Detail di sisi kanan - ditampilkan sesuai urutan yang kamu pilih"
       },
       "groupIm": "IM",
@@ -781,17 +782,17 @@
     "renameSession": {
       "aiAction": "Ganti nama dengan AI",
       "aiGenerate": "Buat dengan AI",
-      "title": "Ganti nama sesi",
-      "placeholder": "Judul sesi",
-      "savingA11y": "Menyimpan judul sesi",
-      "saveA11y": "Simpan judul sesi"
+      "title": "Ganti nama tugas",
+      "placeholder": "Judul tugas",
+      "savingA11y": "Menyimpan judul tugas",
+      "saveA11y": "Simpan judul tugas"
     },
     "revoked": {
       "title": "Akses dicabut",
       "body": "“{{deviceName}}” mencabut izin akses jarak jauh untuk perangkat ini. Beri izin lagi untuk perangkat ini di pengaturan {{appName}} di komputer tersebut, lalu ketuk “Coba akses lagi”.",
       "retry": "Coba akses lagi"
     },
-    "viewAllConversations": "Lihat semua {{count}} sesi",
+    "viewAllConversations": "Lihat semua {{count}} tugas",
     "viewAllRuns": "Lihat semua {{count}} eksekusi",
     "preview": {
       "needAttention": "{{count}} perlu perhatian",
@@ -839,7 +840,7 @@
       "automation": "Otomasi",
       "archived": "Diarsipkan",
       "all": "Semua",
-      "a11y": "Filter sesi {{label}}"
+      "a11y": "Filter tugas {{label}}"
     },
     "group": {
       "project": "Proyek",
@@ -851,13 +852,13 @@
       "active": "Aktif",
       "waiting": "Menunggu",
       "automation": "Otomasi",
-      "activeA11y": "Filter sesi aktif",
-      "waitingA11y": "Filter sesi menunggu",
-      "automationA11y": "Filter sesi otomasi"
+      "activeA11y": "Filter tugas aktif",
+      "waitingA11y": "Filter tugas menunggu",
+      "automationA11y": "Filter tugas otomasi"
     },
     "search": {
-      "openA11y": "Cari sesi jarak jauh",
-      "closeA11y": "Tutup pencarian sesi jarak jauh",
+      "openA11y": "Cari tugas jarak jauh",
+      "closeA11y": "Tutup pencarian tugas jarak jauh",
       "label": "Cari",
       "placeholder": "Cari judul atau konten…",
       "clearA11y": "Hapus pencarian",
@@ -866,15 +867,15 @@
       "close": "Tutup"
     },
     "filters": {
-      "collapseA11y": "Ciutkan filter sesi",
-      "expandA11y": "Bentangkan filter sesi",
+      "collapseA11y": "Ciutkan filter tugas",
+      "expandA11y": "Bentangkan filter tugas",
       "label": "Filter"
     },
     "selection": {
-      "count": "{{count}} sesi dipilih",
+      "count": "{{count}} tugas dipilih",
       "canAct": "Tindakan tersedia",
       "cannotAct": "Tidak ada tindakan tersedia",
-      "clearA11y": "Batalkan pilihan sesi"
+      "clearA11y": "Batalkan pilihan tugas"
     },
     "bulk": {
       "pinning": "Menyematkan…",
@@ -882,38 +883,38 @@
       "archiving": "Mengarsipkan…",
       "restoring": "Membatalkan pengarsipan…",
       "deleting": "Menghapus…",
-      "pinA11y": "Sematkan sesi terpilih",
-      "unpinA11y": "Lepas sematan sesi terpilih",
-      "archiveA11y": "Arsipkan sesi terpilih",
-      "restoreA11y": "Batalkan pengarsipan sesi terpilih",
-      "deleteA11y": "Hapus sesi terpilih",
+      "pinA11y": "Sematkan tugas terpilih",
+      "unpinA11y": "Lepas sematan tugas terpilih",
+      "archiveA11y": "Arsipkan tugas terpilih",
+      "restoreA11y": "Batalkan pengarsipan tugas terpilih",
+      "deleteA11y": "Hapus tugas terpilih",
       "cancelA11y": "Batalkan tindakan massal",
       "partialFailure": "{{done}} diproses, {{failed}} gagal (dipulihkan, bisa dicoba lagi).",
-      "noArchivable": "Tidak ada sesi aktif yang bisa diarsipkan dalam pilihan ini.",
-      "noPinnable": "Tidak ada sesi aktif yang bisa disematkan dalam pilihan ini.",
-      "noRestorable": "Tidak ada sesi terarsip yang bisa dibatalkan pengarsipannya dalam pilihan ini.",
-      "noUnpinnable": "Tidak ada sesi tersemat dalam pilihan ini.",
-      "noDeletable": "Tidak ada sesi yang bisa dihapus dalam pilihan ini.",
-      "noneModifiable": "Tidak ada sesi terpilih yang bisa diubah."
+      "noArchivable": "Tidak ada tugas aktif yang bisa diarsipkan dalam pilihan ini.",
+      "noPinnable": "Tidak ada tugas aktif yang bisa disematkan dalam pilihan ini.",
+      "noRestorable": "Tidak ada tugas terarsip yang bisa dibatalkan pengarsipannya dalam pilihan ini.",
+      "noUnpinnable": "Tidak ada tugas tersemat dalam pilihan ini.",
+      "noDeletable": "Tidak ada tugas yang bisa dihapus dalam pilihan ini.",
+      "noneModifiable": "Tidak ada tugas terpilih yang bisa diubah."
     },
     "automationScope": {
       "eyebrow": "Otomasi",
       "title": "Otomasi",
-      "emptyCopy": "Setelah otomasi berjalan, sesi dari setiap operasi muncul di sini.",
+      "emptyCopy": "Setelah otomasi berjalan, tugas dari setiap operasi muncul di sini.",
       "emptyTitle": "Otomasi ini belum punya catatan operasi"
     },
     "projectScope": {
       "eyebrow": "Proyek",
-      "emptyCopy": "Mulai sesi baru di proyek ini.",
-      "emptyTitle": "Proyek ini belum punya sesi"
+      "emptyCopy": "Mulai tugas baru di proyek ini.",
+      "emptyTitle": "Proyek ini belum punya tugas"
     },
     "subtitle": {
-      "deviceActive": "{{deviceName}} · {{count}} sesi aktif",
-      "activeAndProjects": "{{count}} sesi aktif · {{projects}} proyek"
+      "deviceActive": "{{deviceName}} · {{count}} tugas aktif",
+      "activeAndProjects": "{{count}} tugas aktif · {{projects}} proyek"
     },
     "row": {
       "a11yAutomationGroup": "Grup otomasi {{title}}",
-      "a11ySession": "Sesi {{title}}",
+      "a11ySession": "Tugas {{title}}",
       "a11yCollapse": "Ciutkan {{title}}",
       "a11yExpand": "Bentangkan {{title}}",
       "collapse": "Ciutkan",
@@ -922,13 +923,13 @@
     "badge": {
       "waiting": "Menunggu {{count}}",
       "automationPrefix": "Otomasi",
-      "sessionCount": "{{count}} sesi",
+      "sessionCount": "{{count}} tugas",
       "aggregate": "Dikelompokkan",
       "running": "Berjalan",
       "unread": "Belum dibaca {{count}}"
     },
     "child": {
-      "openA11y": "Buka sesi otomasi {{title}}"
+      "openA11y": "Buka tugas otomasi {{title}}"
     },
     "viewAllRuns": "Lihat semua {{count}} operasi"
   },
@@ -1244,7 +1245,7 @@
     "switchFailed": "Belum bisa mengganti komputer utama. Coba lagi nanti.",
     "skillTargetOutdated": "Skill di {{name}} punya isi lebih dari 64 KB, yang tidak bisa diterima Cindy versi lama di “{{device}}”. Perbarui Cindy di komputer itu sebelum memindahkan buddy-mu. Buddy-mu tetap di komputer asal",
     "skillTargetOutdated_skill": "Cindy versi lama di “{{device}}” tidak bisa menerima Skill “{{slug}}”. Isinya {{bodyBytes, number}} byte, melewati batas 64 KB. {{name}} masih berjalan di komputer asal. Perbarui Cindy di komputer tujuan lalu coba lagi.",
-    "unknownDevice": "komputer lain",
+    "unknownDevice": "Komputer tanpa nama",
     "runsOn": "Berjalan di “{{device}}”",
     "homeTitle": "Komputer utama",
     "moveTo": "Pindah ke “{{device}}”",
@@ -1273,31 +1274,32 @@
   "sessionImport": {
     "entry": "Impor dari alat lain",
     "title": "Impor dari alat lain",
-    "found_one": "Ditemukan {{count}} sesi di {{device}}",
-    "found_other": "Ditemukan {{count}} sesi di {{device}}",
-    "search": "Cari sesi atau folder",
-    "scanning": "Mencari sesi di komputer…",
-    "loadFailed": "Gagal membaca sesi di komputer. Coba lagi",
+    "found_one": "Ditemukan {{count}} tugas di {{device}}",
+    "found_other": "Ditemukan {{count}} tugas di {{device}}",
+    "search": "Cari tugas atau folder",
+    "scanning": "Mencari tugas di komputer…",
+    "loadFailed": "Gagal membaca tugas di komputer. Coba lagi",
     "retry": "Coba lagi",
     "rescan": "Pindai lagi",
-    "emptyTitle": "Tidak ada sesi yang bisa diimpor di komputer",
-    "emptyDescription": "Cindy bisa mengimpor sesi dari alat berikut. Setelah memakai salah satunya, kembali dan pindai lagi.",
-    "noMatch": "Tidak ada sesi yang cocok",
+    "emptyTitle": "Tidak ada tugas yang bisa diimpor di komputer",
+    "emptyDescription": "Cindy bisa mengimpor tugas dari alat berikut. Setelah memakai salah satunya, kembali dan pindai lagi.",
+    "noMatch": "Tidak ada tugas yang cocok",
     "dialogue": "Obrolan",
+    "folderUnconfirmed": "Status folder belum dikonfirmasi",
     "folderMissing": "Folder asli sudah tidak ada",
-    "groupTasks_one": "{{count}} sesi",
-    "groupTasks_other": "{{count}} sesi",
+    "groupTasks_one": "{{count}} tugas",
+    "groupTasks_other": "{{count}} tugas",
     "archived": "Diarsipkan",
     "unsupported": "Format belum didukung",
     "selected_one": "{{count}} dipilih · {{size}}",
     "selected_other": "{{count}} dipilih · {{size}}",
-    "confirmBody_one": "Akan mengimpor {{count}} sesi dengan ruang disk hingga {{size}}. Impor berjalan di latar belakang di komputer dan bisa dihentikan kapan saja. Ketuk sekali lagi untuk mulai.",
-    "confirmBody_other": "Akan mengimpor {{count}} sesi dengan ruang disk hingga {{size}}. Impor berjalan di latar belakang di komputer dan bisa dihentikan kapan saja. Ketuk sekali lagi untuk mulai.",
-    "importCount_one": "Impor {{count}} sesi",
-    "importCount_other": "Impor {{count}} sesi",
+    "confirmBody_one": "Akan mengimpor {{count}} tugas dengan ruang disk hingga {{size}}. Impor berjalan di latar belakang di komputer dan bisa dihentikan kapan saja. Ketuk sekali lagi untuk mulai.",
+    "confirmBody_other": "Akan mengimpor {{count}} tugas dengan ruang disk hingga {{size}}. Impor berjalan di latar belakang di komputer dan bisa dihentikan kapan saja. Ketuk sekali lagi untuk mulai.",
+    "importCount_one": "Impor {{count}} tugas",
+    "importCount_other": "Impor {{count}} tugas",
     "import": "Impor",
-    "progressTitle_one": "Mengimpor {{count}} sesi",
-    "progressTitle_other": "Mengimpor {{count}} sesi",
+    "progressTitle_one": "Mengimpor {{count}} tugas",
+    "progressTitle_other": "Mengimpor {{count}} tugas",
     "background": "Panel ini bisa ditutup; impor tetap berjalan di komputer.",
     "stop": "Hentikan",
     "done": "Selesai",
@@ -1306,8 +1308,8 @@
     "messages_one": "Menulis {{count}} pesan",
     "messages_other": "Menyimpan {{count}} pesan",
     "verify": "Memeriksa apakah bisa dilanjutkan",
-    "resultTitle_one": "{{count}} sesi diimpor",
-    "resultTitle_other": "{{count}} sesi diimpor",
+    "resultTitle_one": "{{count}} tugas diimpor",
+    "resultTitle_other": "{{count}} tugas diimpor",
     "sumReady_one": "{{count}} siap dilanjutkan",
     "sumReady_other": "{{count}} siap dilanjutkan",
     "sumAction_one": "{{count}} butuh tindakanmu",

@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   mockDb: {
-    queryOne: vi.fn(),
     query: vi.fn(),
   },
   dbReady: true,
@@ -50,7 +49,6 @@ describe('contextBreakdown service & IPC', () => {
     h.boundaryPending = false;
     h.dataOwnerId = 'user-a';
     h.dbSnapshot = { client: h.mockDb, userId: 'user-a' };
-    h.mockDb.queryOne.mockReset();
     h.mockDb.query.mockReset();
     h.trusted.mockReset();
   });
@@ -108,7 +106,7 @@ describe('contextBreakdown service & IPC', () => {
     expect(resNotReady).toBeNull();
 
     h.dbReady = true;
-    h.mockDb.queryOne.mockResolvedValueOnce(undefined);
+    h.mockDb.query.mockResolvedValueOnce([]);
     const resNotFound = await readSessionContextBreakdown('session-missing');
     expect(resNotFound).toBeNull();
   });
@@ -117,7 +115,6 @@ describe('contextBreakdown service & IPC', () => {
     const ipcMain = { handle: (channel: string, listener: (...args: unknown[]) => unknown) => { h.handlers.set(channel, listener); } };
     registerContextBreakdownIpc(ipcMain);
     const invoke = () => h.handlers.get(MAKER_INVOKE.GET_CONTEXT_BREAKDOWN)!({}, 'sess-1');
-    h.mockDb.queryOne.mockResolvedValue({ id: 'sess-1', clearedAt: null, contextTokens: 10, contextWindow: 100 });
     h.mockDb.query.mockImplementation(async () => {
       h.owner = 'owner-b';
       return [{ id: 'msg-1', clientId: 'c-1', role: 'user', content: JSON.stringify({ text: 'private', images: [], files: [] }), toolUseId: null, createdAt: 1 }];
@@ -133,16 +130,10 @@ describe('contextBreakdown service & IPC', () => {
   });
 
   it('queries session and visible messages and computes breakdown', async () => {
-    h.mockDb.queryOne.mockResolvedValueOnce({
-      id: 'sess-1',
-      clearedAt: null,
-      contextTokens: 12_000,
-      contextWindow: 200_000,
-    });
 
     h.mockDb.query.mockResolvedValueOnce([
       {
-        id: 'msg-1',
+        contextTokens: 12_000, contextWindow: 200_000, id: 'msg-1',
         clientId: 'client-1',
         role: 'user',
         content: JSON.stringify({ text: 'Hello', images: [], files: [] }),
@@ -168,36 +159,24 @@ describe('contextBreakdown service & IPC', () => {
     expect(result!.topItems).toHaveLength(2);
 
     const [sql] = h.mockDb.query.mock.calls[0];
-    expect(sql).toContain('WHERE session_id = ? AND (rewind_at IS NULL OR role = \'context_rebuild\')');
+    expect(sql).toContain("m.rewind_at IS NULL OR m.role = 'context_rebuild'");
     expect(sql).not.toContain('created_at > ?');
   });
 
   it('respects clearedAt when querying visible messages', async () => {
-    h.mockDb.queryOne.mockResolvedValueOnce({
-      id: 'sess-2',
-      clearedAt: 5000,
-      contextTokens: 8_000,
-      contextWindow: 200_000,
-    });
 
     h.mockDb.query.mockResolvedValueOnce([]);
 
     await readSessionContextBreakdown('sess-2');
 
     const [sql, params] = h.mockDb.query.mock.calls[0];
-    expect(sql).toContain('AND created_at > ?');
-    expect(params).toEqual(['sess-2', 5000]);
+    expect(sql).toContain('s.cleared_at IS NULL OR m.created_at > s.cleared_at');
+    expect(params).toEqual(['sess-2']);
   });
 
   it('overrides reported tokens and window when opts are provided and > 0', async () => {
-    h.mockDb.queryOne.mockResolvedValueOnce({
-      id: 'sess-3',
-      clearedAt: null,
-      contextTokens: 5_000,
-      contextWindow: 200_000,
-    });
 
-    h.mockDb.query.mockResolvedValueOnce([]);
+    h.mockDb.query.mockResolvedValueOnce([{ id: null, contextTokens: 5000, contextWindow: 200000 }]);
 
     const result = await readSessionContextBreakdown('sess-3', {
       reportedContextTokens: 15_000,

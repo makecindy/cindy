@@ -18,13 +18,14 @@ vi.mock('react-native', () => ({
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: async () => ({ blocks: [] }) }) }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   subscribe: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
+  subscribeHomeStatus: (listener: () => void) => { h.listeners.add(listener); return () => { h.listeners.delete(listener); }; },
   getSessionLiveActivity: (id: string) => h.awaiting.has(id) ? { phase: 'needs-interaction' } : null,
   getPendingInteractions: () => [],
 } }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? el('i', { 'data-testid': 'ring' }) : null }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
-  BotGroupListRow: ({ row, onPress }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, onClick: onPress }, row.item.display.title) }));
+  BotGroupListRow: ({ row, active, onPress, statusOverride }: any) => el('button', { 'data-testid': `group.${row.item.ref.id}`, 'data-group-status': statusOverride, 'data-active': String(!!active), onClick: onPress }, row.item.display.title) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children), TextInput: ({ testID, autoFocus }: any) => el('input', { 'data-testid': testID, 'data-autofocus': String(autoFocus) }) }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title, copy }: any) => el('div', null, title, copy),
   RemoteListSyncingPlaceholder: ({ testID }: any) => el('div', { 'data-testid': testID }),
@@ -49,7 +50,9 @@ vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => 
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
 import { palettes } from '@/theme/tokens';
 import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
+import { groupHomeTeammateTasks } from '../session/teammateWorkspaceTasks';
 import * as markdown from '../session/messageMarkdown';
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
   const entries = useTeammateEntries(props.items, props.groups?.items);
@@ -156,8 +159,8 @@ it('distinguishes unnamed teammate hosts in visible and accessible labels', asyn
   await act(async () => root.render(el(Rows, { items: rows, isOnline: () => true, onSelect })));
   for (const [id, ordinal] of [['host-a', 1], ['host-b', 2]] as const) {
     const row = node.querySelector(`[data-testid="teammates.item.${id}.bot"]`) as HTMLButtonElement;
-    expect(row.textContent).toContain(`another computer (${ordinal})`);
-    expect(row.getAttribute('aria-label')).toContain(`another computer (${ordinal})`);
+    expect(row.textContent).toContain(`Unnamed computer (${ordinal})`);
+    expect(row.getAttribute('aria-label')).toContain(`Unnamed computer (${ordinal})`);
     await act(async () => row.click());
     expect(onSelect).toHaveBeenLastCalledWith(rows.find(item => item.host.deviceId === id));
   }
@@ -186,6 +189,29 @@ it('mixes group chats into the list by latest activity', async () => {
   expect(onGroup).toHaveBeenCalledWith(group);
 });
 
+it.each([
+  [false, false, 'idle'],
+  [true, false, 'unread'],
+  [true, true, 'awaiting'],
+] as const)('keeps group status with a failed assistant task (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
+  const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1',
+    links: [{ rel: 'assistant-session', target: { kind: 'session' as const, sessionId: 'assistant' } }],
+    display: { title: 'Launch', teammateActivity: waiting ? { phase: 'needs-interaction' } : undefined } } };
+  const { byGroupId } = groupHomeTeammateTasks({
+    sessions: [{ id: 'assistant', title: 'Group assistant', status: 'active', agentKind: 'codex', deviceLinkDeviceId: 'host',
+      userId: 'owner', workingDir: null, workspaceKind: 'dialogue', model: 'test', effort: 'medium', permissionMode: 'default',
+      fastMode: false, userSendAt: null, createdAt: '2026-12-10T17:00:00Z', updatedAt: '2026-12-10T17:00:00Z' }],
+    groups: [group], teammates: [], cloudIds: new Set(), cindyIds: new Set(), nowMs: Date.now(),
+    signals: { runningSessionIds: new Set(), getLiveActivity: sessionId => ({ sessionId, phase: 'error', compactDetail: '' }) },
+  });
+  expect(byGroupId.get('g1')?.sidebarTasks.map(task => task.status)).toEqual(['error']);
+  if (unread) h.unread.add('g1');
+
+  await act(async () => root.render(el(Rows, { items: [], isOnline: () => true, onSelect: vi.fn(),
+    groups: { items: [group], isOnline: () => true, onSelect: vi.fn() }, groupTaskSummaries: byGroupId })));
+
+  expect(node.querySelector('[data-testid="group.g1"]')?.getAttribute('data-group-status')).toBe(expected);
+});
 
 it.each([false, null, true])('opens cached teammates while connection evidence is %s and the roster is unverified', async connected => {
   const select = vi.fn();
@@ -263,4 +289,50 @@ it('does not turn an unreachable computer into a request when asked quietly, yet
   expect(state(true)).toBe('idle');
   h.unread.add('bot');
   expect(state(true)).toBe('unread');
+});
+
+it.each(['light', 'dark'] as const)('highlights only the active bot or group row from HomeActiveSelectionContext in %s mode', async mode => {
+  h.mode = mode;
+  h.selected = 'none';
+  const botWithSession = {
+    ...item,
+    item: {
+      ...item.item,
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'bot-s1' } }],
+    },
+  };
+  const group = {
+    ...item,
+    key: 'host:g1',
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, display: { title: 'Team', timestamp: 20 } },
+  };
+  await act(async () => root.render(
+    el(selection.Provider, { value: 'none' },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', sessionId: 'bot-s1' } },
+        el(Rows, {
+          items: [botWithSession],
+          isOnline: () => true,
+          onSelect: vi.fn(),
+          groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+        }),
+      ),
+    ),
+  ));
+  expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBe(palettes[mode].surfaceChip);
+  expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('false');
+
+  await act(async () => root.render(
+    el(selection.Provider, { value: 'none' },
+      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'g1' } },
+        el(Rows, {
+          items: [botWithSession],
+          isOnline: () => true,
+          onSelect: vi.fn(),
+          groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+        }),
+      ),
+    ),
+  ));
+  expect(node.querySelector<HTMLElement>('[data-testid="teammates.item.host.bot"]')!.getAttribute('data-fill')).toBeNull();
+  expect(node.querySelector<HTMLElement>('[data-testid="group.g1"]')!.getAttribute('data-active')).toBe('true');
 });

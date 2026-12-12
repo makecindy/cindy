@@ -19,7 +19,8 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed'].includes(node.name?.text ?? ''));
+    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
+    'notifyRemoteLinkClosed'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -74,6 +75,26 @@ function loadAdapters(overrides: Record<string, unknown>) {
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
 const loadBackgroundInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteBackgroundInvoke;
+
+it.each(['direct', 'daemon'] as const)('forwards handoff write receipts through remoteInvoke (%s)', async transport => {
+  const written = vi.fn();
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, _payload, _timeout, options) => {
+    options?.preSend?.();
+    options?.onRequestWritten?.();
+    throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'lost after write'), { inFlight: true });
+  });
+  const reopen = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    client: { invoke }, invokeOutboundViaRemoteDaemon: invoke,
+    isDelegatedToLiveDaemon: () => transport === 'daemon', daemonOutboundLinks: new Set(['peer']), openRemoteLink: reopen,
+  });
+  await expect(remoteInvoke('peer', 'maker:session:handoff', [{}], {
+    preSend: () => {}, onRequestWritten: written,
+  })).rejects.toMatchObject({ inFlight: true });
+  expect(written).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(reopen).not.toHaveBeenCalled();
+});
 
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
@@ -546,7 +567,7 @@ it.each([
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -666,7 +687,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -852,7 +873,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -994,7 +1015,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),

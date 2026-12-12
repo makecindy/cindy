@@ -42,11 +42,26 @@ export function normalizeProjectKey(raw: string | null | undefined): string | nu
   return workingDir == null ? null : `local:${workingDir}`;
 }
 
+export type ProjectKeyComparisonScope = string | {
+  localPlatform: string;
+  remotePlatforms: ReadonlyMap<string, { platform?: string }>;
+};
+
 export function projectKeyComparisonKey(
   raw: string | null | undefined,
-  localPlatform: string,
+  scope: ProjectKeyComparisonScope,
 ): string | null {
+  const localPlatform = typeof scope === 'string' ? scope : scope.localPlatform;
   const projectKey = normalizeProjectKey(raw);
+  if (projectKey?.startsWith('device:')) {
+    const separator = projectKey.indexOf(':', 'device:'.length);
+    const workingDir = projectKey.slice(separator + 1);
+    const remoteWindowsUnc = workingDir.startsWith('//') && typeof scope !== 'string'
+      && scope.remotePlatforms.get(decodeURIComponent(projectKey.slice('device:'.length, separator)))?.platform === 'win32';
+    return (/^[A-Za-z]:\//.test(workingDir) || remoteWindowsUnc)
+      ? projectKey.slice(0, separator + 1) + workingDir.toLowerCase()
+      : projectKey;
+  }
   if (projectKey == null || !projectKey.startsWith('local:')) return projectKey;
 
   const workingDir = projectKey.slice('local:'.length);

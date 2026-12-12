@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import {
+  getOptimisticallyReadMobileRunIds,
+  hasMobilePendingRemoteReadsForDevice,
+  resetMobileRemoteReadReplayForTests,
+} from '@/session/remoteReadReplay';
 import { markSessionScheduleRunsRead, unreadRunIdFromProjection } from '@/session/scheduleRunRead';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { getScheduleIndexInvalidationVersion, invalidateScheduleIndexForDevice, invalidateScheduleIndexesAfterLinkRecovery, loadSessionScheduleIndex, loadSessionScheduleIndexThrottled, loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } from '@/session/scheduleIndex';
@@ -24,7 +30,10 @@ function transientError(message = 'target timed out'): Error & { code: string } 
 }
 
 describe('markSessionScheduleRunsRead', () => {
-  beforeEach(resetScheduleIndexThrottleForTesting);
+  beforeEach(() => {
+    resetScheduleIndexThrottleForTesting();
+    resetMobileRemoteReadReplayForTests();
+  });
   it('applies the read locally so Home reconciles badges even when the host sends no broadcast', async () => {
     remoteScheduleEventStore.clearDevice('dev-echo');
     const maker = makerWith(
@@ -156,6 +165,34 @@ describe('markSessionScheduleRunsRead', () => {
 
     await expect(markSessionScheduleRunsRead(maker, 'session-1', 'dev-1')).rejects.toBe(error);
     expect(markRunRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('queues DEVICE_UNRESPONSIVE for replay and fast-fails under withTransientRemoteRetry without reverting', async () => {
+    const error = Object.assign(
+      new Error('[DEVICE_UNRESPONSIVE] target device dev-unresp is unresponsive (circuit open)'),
+      { code: 'DEVICE_UNRESPONSIVE' },
+    );
+    const markRunRead = vi.fn(async () => {
+      throw error;
+    });
+    const maker = makerWith([
+      { id: 'run-unresp', scheduleId: 'sched-1', sessionId: 'session-1', status: 'failed', firedAt: 1 },
+    ], markRunRead);
+
+    await expect(
+      withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, 'session-1', 'dev-unresp')),
+    ).rejects.toBe(error);
+    expect(markRunRead).toHaveBeenCalledTimes(1);
+    expect(getOptimisticallyReadMobileRunIds('dev-unresp').has('run-unresp')).toBe(true);
+    expect(hasMobilePendingRemoteReadsForDevice('dev-unresp')).toBe(true);
+
+    resetMobileRemoteReadReplayForTests();
+    markRunRead.mockClear();
+    await expect(
+      markSessionScheduleRunsRead(maker, 'session-1', 'dev-unresp', () => true, { queueTransientReplay: false }),
+    ).rejects.toBe(error);
+    expect(getOptimisticallyReadMobileRunIds('dev-unresp').has('run-unresp')).toBe(false);
+    expect(hasMobilePendingRemoteReadsForDevice('dev-unresp')).toBe(false);
   });
 
   it('returns marked run ids in the original unread order regardless of resolution timing', async () => {

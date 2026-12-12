@@ -12,6 +12,10 @@ export function withScheduleReplyOrigin<T>(origin: ReplyOriginMutation, work: ()
   return mutation.run(origin, work);
 }
 
+export function withoutScheduleReplyOrigin<T>(work: () => T): T {
+  return mutation.exit(work);
+}
+
 export interface ScheduleReplyOriginPersistence {
   prepare(id: string, targetSessionId: string | undefined, targetExplicit?: boolean): Promise<() => Promise<void>>;
 }

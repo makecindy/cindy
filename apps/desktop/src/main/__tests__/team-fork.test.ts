@@ -12,7 +12,7 @@ import { messageToCamel } from '../localDb/mapper';
 import { patchMessageAgentMetaWithResultRow } from '../localDb/messageMutations';
 import * as schema from '../localDb/schema';
 import { createBetterSqliteDatabase } from '../localDb/betterSqliteFactory';
-import { runMigrationReplay } from '../localDb/migrationRunner';
+import { listPendingMigrations, runMigrationReplay } from '../localDb/migrationRunner';
 import { createDbClient, type DbClient } from '../localDb/client/DbClient';
 import { createDbClientForHandle } from '../localDb/client/createDbClientForHandle';
 import { discardInterruptedTeamFork, forkTeamAtCheckpoint } from '../maker-orchestration/team-fork';
@@ -75,7 +75,7 @@ it.each([false, true])(
       runMigrationReplay(db, {
         drizzleDir: path.resolve('drizzle'),
         onMigrationStart(migration) {
-          if (migration.seq !== 177) return;
+          if (migration.seq !== 178) return;
           db.exec(`INSERT INTO sessions(id,created_at,updated_at) VALUES ('baseline-lead',1,1),('baseline-worker',1,1);
         INSERT INTO orca_teams(id,lead_session_id,created_at,updated_at) VALUES ('baseline-team','baseline-lead',1,1);
         INSERT INTO orca_workers(id,session_id,team_id,role,created_at,updated_at) VALUES ('baseline-link','baseline-worker','baseline-team','tester',1,1);
@@ -441,3 +441,29 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([177, 178, 179])('upgrades team fork preview %i without replacing checkpoints', version => {
+  const db = createBetterSqliteDatabase(':memory:');
+  try {
+    db.loadExtension(process.env.CINDY_TEST_VEC_PATH ?? path.resolve('native/sqlite-vec',
+      process.platform + '-' + process.arch, process.platform === 'darwin' ? 'vec0.dylib' : process.platform === 'win32' ? 'vec0.dll' : 'vec0.so'));
+    const drizzleDir = path.resolve('drizzle');
+    const migrations = listPendingMigrations(drizzleDir, -1);
+    runMigrationReplay(db, { drizzleDir, pending: migrations.filter(m => m.seq <= 176) });
+    db.exec("INSERT INTO sessions(id,created_at,updated_at) VALUES ('preview',1,1); INSERT INTO orca_teams(id,lead_session_id,created_at,updated_at) VALUES ('preview-team','preview',1,1)");
+    const preview = migrations.filter(m => m.seq >= 178 && m.seq <= version + 1)
+      .map(m => ({ ...m, seq: m.seq - 1, fileName: String(m.seq - 1).padStart(4, '0') + m.fileName.slice(4) }));
+    runMigrationReplay(db, { drizzleDir, pending: preview });
+    const checkpoints = db.prepare('SELECT * FROM orca_fork_checkpoints');
+    const before = checkpoints.all();
+    expect(before).toHaveLength(1);
+    expect(runMigrationReplay(db, { drizzleDir }).finalVersion).toBe(180);
+    expect(checkpoints.all()).toEqual(before);
+    expect(db.prepare('SELECT file_name FROM migration_history WHERE seq>=177 ORDER BY seq').all())
+      .toEqual(migrations.filter(m => m.seq >= 177).map(m => ({ file_name: m.fileName })));
+    expect(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='trigger' AND name LIKE 'review_start_receipts_%'").get()).toEqual({ n: 2 });
+    expect(runMigrationReplay(db, { drizzleDir }).applied).toEqual([]);
+  } finally {
+    db.close();
+  }
+});

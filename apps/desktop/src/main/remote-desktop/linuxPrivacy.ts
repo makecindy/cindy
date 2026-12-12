@@ -122,7 +122,9 @@ export async function readLinuxPhysicalIdleMs(): Promise<number | null> {
 export class LinuxPrivacyScreen {
   private generation = 0;
   private persistent = false;
+  private lockRequested = false;
   private token: string | null = null;
+  private covering: Promise<void> | null = null;
   private timer?: ReturnType<typeof setTimeout>;
   private resume?: () => Promise<void>;
   private pausing?: Promise<() => Promise<void>>;
@@ -140,26 +142,61 @@ export class LinuxPrivacyScreen {
     private readonly keepAwake: (awake: boolean) => void = () => {},
     private readonly failed: () => void | Promise<void> = stopped,
   ) {}
+  private async requestLock(token: string): Promise<void> {
+    if (this.token !== token || !this.persistent || this.lockRequested) return;
+    this.lockRequested = true;
+    try {
+      await this.native.call({ op: 'lock', token });
+    } catch (error) {
+      if (this.token === token) this.lockRequested = false;
+      throw error;
+    }
+  }
   async coverOnExit(current: () => boolean): Promise<void> {
     if (this.persistent) return;
-    await this.set(true, current);
-    const token = this.token;
-    if (!token || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-    const state = await this.native.call({ op: 'away', token });
-    if (token !== this.token || !['active', 'locking', 'locked'].includes(state))
-      throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-    this.generation++;
-    this.persistent = true;
-    this.keepAwake(true);
-    clearTimeout(this.timer);
-    this.schedule(this.generation, () => true);
+    if (this.covering) return this.covering;
+    const hadToken = this.token !== null;
+    const pending = (async () => {
+      await this.set(true, current);
+      const token = this.token;
+      if (!token || !current()) {
+        if (!hadToken && token && token === this.token && !this.persistent) this.stop();
+        throw new Error('DESKTOP_LEASE_EXPIRED');
+      }
+      const adoptGeneration = ++this.generation;
+      clearTimeout(this.timer);
+      try {
+        const state = await this.native.call({ op: 'away', token });
+        if (
+          token !== this.token ||
+          adoptGeneration !== this.generation ||
+          !['active', 'locking', 'locked'].includes(state)
+        )
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        this.persistent = true;
+        this.keepAwake(true);
+        this.schedule(adoptGeneration, () => true);
+      } catch (error) {
+        if (token === this.token && adoptGeneration === this.generation && !this.persistent) {
+          if (hadToken && current()) this.schedule(adoptGeneration, current);
+          else this.stop();
+        }
+        throw error;
+      }
+    })();
+    this.covering = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.covering === pending) this.covering = null;
+    }
   }
   stopSession(): void {
     if (!this.persistent) this.stop();
   }
   async lockOnExit(): Promise<void> {
-    if (this.persistent && this.token)
-      await this.native.call({ op: 'lock', token: this.token });
+    if (this.covering) await this.covering.catch(() => {});
+    if (this.persistent && this.token) await this.requestLock(this.token);
   }
   async set(enabled: boolean, current: () => boolean): Promise<void> {
     if (this.persistent) return;
@@ -266,6 +303,7 @@ export class LinuxPrivacyScreen {
   }
   stop(): void {
     this.persistent = false;
+    this.lockRequested = false;
     this.keepAwake(false);
     this.generation++;
     clearTimeout(this.timer);

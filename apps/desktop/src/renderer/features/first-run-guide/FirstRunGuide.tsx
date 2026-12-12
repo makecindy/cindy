@@ -30,6 +30,7 @@ import { canAccessBillingSettings } from '@/components/settings/billingVisibilit
 import { estimateMinutes, useFormatSize } from '@/components/settings/SessionImportSection';
 import { useProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import { Badge } from '@/components/ui/badge';
+import { openNewTaskEntry } from '@/features/cc-agent/lib/newTaskEntry';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -58,6 +59,7 @@ import { themeService } from '@/themes/theme-service';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localCliDisplayName } from '../../../shared/localCliDetect';
 import {
+  canQuickImport,
   IMPORT_CONFIRM_BYTES,
   IMPORT_CONFIRM_COUNT,
   type ImportCandidate,
@@ -102,7 +104,7 @@ interface SourceTasks {
 function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
   const groups = new Map<ImportSourceId, SourceTasks>();
   for (const candidate of scan?.candidates ?? []) {
-    if (candidate.hidden || candidate.unsupportedVersion || candidate.missingDir) continue;
+    if (!canQuickImport(candidate)) continue;
     const group = groups.get(candidate.source) ?? { source: candidate.source, keys: [], bytes: 0 };
     group.keys.push(candidate.key);
     group.bytes += candidate.sizeBytes;
@@ -113,7 +115,7 @@ function tasksBySource(scan: ImportScanResult | null): SourceTasks[] {
 
 function recentTasksOf(scan: ImportScanResult | null): ImportCandidate[] {
   return (scan?.candidates ?? [])
-    .filter((candidate) => !candidate.hidden && !candidate.unsupportedVersion && !candidate.missingDir)
+    .filter(canQuickImport)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, RECENT_TASKS_LIMIT);
 }
@@ -375,7 +377,7 @@ function FirstRunGuideBody({
 
   const finish = () => {
     closeFirstRunGuide();
-    navigate('/cc-agent/new');
+    openNewTaskEntry(navigate);
   };
 
   const openImportedSession = (sessionId: string) => {

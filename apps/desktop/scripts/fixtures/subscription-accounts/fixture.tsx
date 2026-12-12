@@ -169,6 +169,15 @@ void mountPage({
         ],
       };
     let retryCount = 0;
+    if (ctx.case === 'plugin-engine-quota-timeout') {
+      view.pluginEngine!.canRefreshUsage = true;
+      view.accounts[0].identity = 'studio@example.test';
+      view.accounts[1] = { ...view.accounts[1], identity: 'work@example.test', status: 'ready', usageRefreshTimedOut: true,
+        usage: { plugin: { updatedAt: now - 23 * 60_000, windows: [
+          { label: 'GLM · 5h', remainingPercent: 92, windowMinutes: 300, resetsAt: now + 9_000_000 },
+          { label: 'GLM · Weekly', remainingPercent: 98, windowMinutes: 10_080, resetsAt: now + 4 * 86_400_000 },
+        ] } } };
+    }
     if (ctx.case === 'plugin-engine-retry' || ctx.case === 'plugin-engine-read-only') {
       view.accounts = [{ ...view.accounts[0], status: 'unavailable', running: 0, usage: undefined }];
       view.pluginEngine!.methods = [];
@@ -228,6 +237,8 @@ void mountPage({
             if (++retryCount === 2) view = { ...view, accounts: [{ ...view.accounts[0], status: 'ready' }] };
           }
           if (ctx.case === 'error') throw new Error('Fixture read failure');
+          if (ctx.case === 'plugin-engine-quota-timeout' && command.action === 'read' && command.refreshUsageAccountId)
+            return new Promise<never>(() => {});
           if (ctx.case === 'loading' && command.action === 'read') return new Promise<never>(() => {});
           if (ctx.case === 'provider-auth-preview' && command.action === 'preview')
             return {

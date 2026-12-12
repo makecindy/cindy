@@ -28,7 +28,7 @@
   "dependencies": {
     "@cindy/maker-core": "workspace:*",
     "@cindy/mcps": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.29.0"
+    "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

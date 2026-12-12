@@ -1,5 +1,6 @@
 import type { Effort } from '@/lib/userPreferences.types';
 import type { ProviderModelChoice } from '@/state/providerModelMemory';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import {
   CATEGORY_ORDER,
   CHAT_VENDOR_CATEGORY_ORDER,
@@ -125,7 +126,14 @@ export function isSelectedSourceDisconnected(args: {
   providersLoading: boolean;
 }): boolean {
   const { providers, agent, modelId, selectedProviderId, providersLoading } = args;
-  if (providersLoading || !agent || !selectedProviderId) return false;
+  if (
+    providersLoading ||
+    !agent ||
+    !selectedProviderId ||
+    pluginEngineKeyFromProviderId(selectedProviderId) !== null
+  ) {
+    return false;
+  }
   const sources = chatEligibleSourcesForModel(providers, modelId, agent, {
     includeDisabled: true,
   });

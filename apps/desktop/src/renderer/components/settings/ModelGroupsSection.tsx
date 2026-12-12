@@ -1,4 +1,4 @@
-import { candidateStatus, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { candidateStatus, sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { quotaProbes, useLiveSourceQuota, visibleProviderRoutes } from '@/features/model-groups/relationGraph';
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Plus, Sparkles, X } from 'lucide-react';
@@ -28,8 +28,8 @@ import {
   useModelGroupCandidateNames,
   useModelGroups,
 } from '@/features/model-groups/modelGroupsClient';
+import { useModelGroupsTarget, useRouteDevices } from '@/features/model-groups/modelGroupsTarget';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
-import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
@@ -55,6 +55,7 @@ import {
   type ModelGroupSource,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
@@ -68,9 +69,10 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
+import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -96,11 +98,14 @@ interface CandidateMergedMeta {
   name: string;
 }
 
+type PickerHome = Pick<NonNullable<ModelSelectorProps['remoteAgent']>, 'homeDeviceId' | 'catalogHostDeviceId'>;
+
 function CandidateSourceEditor({
   merged,
   displayMember,
   displayNames,
   devices,
+  home,
   mergedPickerConfig,
   pickerPluginEngines,
   onSelectBuiltIn,
@@ -111,6 +116,7 @@ function CandidateSourceEditor({
   displayMember: ModelGroupCandidate;
   displayNames: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
   devices: NonNullable<ModelSelectorProps['remoteAgent']>['devices'] | undefined;
+  home: PickerHome | null;
   mergedPickerConfig: ModelGroupsConfig;
   pickerPluginEngines: ReturnType<typeof usePickerPluginEngines>;
   onSelectBuiltIn: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
@@ -148,8 +154,8 @@ function CandidateSourceEditor({
       <ModelSelector
         purpose="route-source"
         data-setting-id={modelGroupsSettings.routes.id}
-        remoteAgent={(devices || agentDeviceId)
-          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId }
+        remoteAgent={(devices || agentDeviceId || home)
+          ? { devices: devices ?? [], selectedDeviceId: agentDeviceId, ...home }
           : undefined}
         resolvedTriggerSource={resolvedTriggerSource}
         unknownModelLabel={() => fallbackModelName}
@@ -197,19 +203,24 @@ export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
   providerOpener?: ProviderOpener | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   return (
     <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute} />
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
+        focusBuddyDevice={props.focusBuddyDevice} taskRouteIndex={props.taskRouteIndex} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -247,10 +258,14 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
   }), [enabledMergedMembers, sourceOptions, localProvidersLoaded, live.traces, t]);
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
-  const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
+  const target = useModelGroupsTarget();
+  const routeDevices = useRouteDevices();
+  const pickerHome: PickerHome | null = target
+    ? { homeDeviceId: target.deviceId, ...(routeDevices.catalogHostDeviceId ? { catalogHostDeviceId: routeDevices.catalogHostDeviceId } : {}) }
+    : null;
   const mergedPickerConfig = useMemo(() => ({ ...config, routes: config.routes.filter((item) => !!item.parent) }), [config]);
 
-  const pickerPluginEngines = usePickerPluginEngines({ enabled: true });
+  const pickerPluginEngines = usePickerPluginEngines({ enabled: true, hostDeviceId: target?.deviceId });
   const [view, setView] = useState<View>({ kind: 'list' });
   const switchingKindRef = useRef(false);
   const [switchingRouteId, setSwitchingRouteId] = useState<string | null>(null);
@@ -345,18 +360,24 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     }
     setView({ kind: 'list' });
   }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
+  const handledBuddyFocus = useRef<typeof focusBuddyDevice>(null);
+  useEffect(() => {
+    if (!focusBuddyDevice || handledBuddyFocus.current === focusBuddyDevice) return;
+    handledBuddyFocus.current = focusBuddyDevice;
+    setView({ kind: 'buddies', id: focusBuddyDevice.deviceId });
+  }, [focusBuddyDevice]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
-  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change);
+      await (target?.save ?? saveModelGroups)(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);
       toast.error(t('modelGroups.settings.saveFailed'));
       return false;
     }
-  }, [t]);
+  }, [target, t]);
   const updateRoute = (id: string, patch: (route: ModelGroupRoute) => ModelGroupRoute) =>
     save((latest) => ({ ...latest, routes: latest.routes.map((route) => (route.id === id ? patch(route) : route)) }));
 
@@ -514,6 +535,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
         config={config}
         options={sourceOptions}
         localProvidersLoaded={localProvidersLoaded}
+        taskRouteIndex={target ? undefined : taskRouteIndex}
         save={save}
         onBack={back}
         switchingKind={switchingKind}
@@ -776,6 +798,8 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                     : undefined;
                   const covered = coveredBy(candidate);
                   const tier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
+                  const credits = !merged ? sourceCreditsStatus(sourceOptions, candidate, candidate.model) : null;
+                  const poolUsesCredits = !merged && sourceUsesPoolCredits(sourceOptions, candidate);
                   const reason = !candidate.off && availability.candidate(route, candidate);
                   const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
@@ -805,6 +829,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                         displayMember={displayMember}
                         displayNames={displayNames}
                         devices={routeDevices.devices}
+                        home={pickerHome}
                         mergedPickerConfig={mergedPickerConfig}
                         pickerPluginEngines={pickerPluginEngines}
                         onSelectBuiltIn={selectCandidate(key)}
@@ -823,8 +848,15 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                           {` · ${t('modelGroups.settings.routeTypeProvider')}`}
                           {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
-                      ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>, hintReason)}
-                      className={sourceRowClassName(candidate.off, !!reason)}
+                      ) : <>
+                        <ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}
+                        {credits && <SourceCreditsControl status={credits} checked={candidate.allowCredits === true}
+                          onChange={(checked) => void patchCandidate(key, (item) => ({
+                            ...item, allowCredits: checked ? true : undefined,
+                          }))} />}
+                        {poolUsesCredits && <SourcePoolCreditsNote />}
+                      </>, hintReason)}
+                      className={sourceRowClassName(candidate.off, !!reason || credits?.blocked === true)}
                       trailing={
                         <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                           {mergedBalance && mergedBalance.left != null && (
@@ -899,7 +931,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
                       <ModelSelector
                         purpose="route-source"
                         data-setting-id={modelGroupsSettings.routes.id}
-                        remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: null }}
+                        remoteAgent={(routeDevices.devices || pickerHome) ? { devices: routeDevices.devices ?? [], selectedDeviceId: null, ...pickerHome } : undefined}
                         pluginEngines={
                           pickerPluginEngines.hasSources
                             ? {
@@ -1011,7 +1043,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
           )}
         </div>
       </SettingsSection>
-      <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />
+      {!target && <ModelSettingsElsewhere onOpenBuddyDevice={(deviceId) => { captureScroll(); setView({ kind: 'buddies', id: deviceId }); }} />}
     </SettingsSection>
   );
   return (

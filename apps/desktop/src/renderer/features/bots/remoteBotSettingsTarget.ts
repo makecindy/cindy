@@ -5,14 +5,14 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import type { BotMemoryDeleteInput, BotMemoryUpdateInput } from '../../../shared/botMemory';
-import { botProfileModelSelectionChanged, type BotModelRoute } from '../../../shared/botModelChain';
+import { botProfileModelSelectionChanged } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 import type { BotSkillSummary } from '../../../shared/botSkill';
 import type { BotSettingsOp } from '../../../shared/botRemoteSettings';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { extractIpcError } from '../../utils/ipcError';
 import { normalizeDbProfile, type BotProfile, type BotProfileUpdatePatch } from './botStore';
-import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
+import type { BotCapabilityEntry, BotCapabilityKind, BotModelDefaults, BotSettingsTarget } from './botSettingsTarget';
 import { invokeBotSettings, splitProfilePatch } from './remoteBotSettingsClient';
 import { useRemoteBots } from './useRemoteBots';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
@@ -31,6 +31,8 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
   let writeGeneration = 0;
   let readGeneration = 0;
   let writing = 0;
+  let deferredRefresh: PromiseWithResolvers<BotProfile | undefined> | undefined;
+  let drainingRefresh = false;
   const emit = () => listeners.forEach((listener) => listener());
   const adopt = (raw: unknown): BotProfile => {
     const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
@@ -40,18 +42,48 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
     emit();
     return next;
   };
+  const isCurrentRead = (read: number, writes: number) =>
+    read === readGeneration && writing === 0 && writes === writeGeneration;
+  const readProfile = async (read: number, writes: number) => {
+    const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
+    if (isCurrentRead(read, writes)) return adopt(raw);
+  };
+  const drainRefresh = async () => {
+    if (drainingRefresh) return;
+    drainingRefresh = true;
+    try {
+      while (deferredRefresh && writing === 0) {
+        const pending = deferredRefresh;
+        const read = readGeneration;
+        const writes = writeGeneration;
+        try {
+          const refreshed = await readProfile(read, writes);
+          if (!isCurrentRead(read, writes)) continue;
+          deferredRefresh = undefined;
+          pending.resolve(refreshed);
+        } catch (error) {
+          if (!isCurrentRead(read, writes)) continue;
+          deferredRefresh = undefined;
+          pending.reject(error);
+        }
+      }
+    } finally {
+      drainingRefresh = false;
+    }
+  };
   return {
     get: () => profile,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async refresh() {
-      const generation = ++readGeneration;
-      const writes = writeGeneration;
-      const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
-      if (generation !== readGeneration || writing > 0 || writes !== writeGeneration) return;
-      adopt(raw);
+    refresh() {
+      const read = ++readGeneration;
+      if (writing > 0 || deferredRefresh) {
+        deferredRefresh ??= Promise.withResolvers<BotProfile | undefined>();
+        return deferredRefresh.promise;
+      }
+      return readProfile(read, writeGeneration);
     },
     async load() {
       const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
@@ -109,6 +141,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         throw error;
       } finally {
         writing -= 1;
+        if (writing === 0 && deferredRefresh) void drainRefresh();
       }
     },
     adopt,
@@ -164,17 +197,20 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
   const profiles = createRemoteProfileStore(deviceId, botId, input.ops.has('profile.acceptModelSelection'));
   const call = <T>(op: BotSettingsOp, args?: Record<string, unknown>) => invokeBotSettings<T>(deviceId, op, botId, args);
 
-  let defaultChain: BotModelRoute[] = [];
-  const chainListeners = new Set<() => void>();
-  let chainKey = '[]';
-  const loadDefaultChain = async () => {
+  let defaults: BotModelDefaults = { modelChain: [] };
+  const defaultsListeners = new Set<() => void>();
+  let defaultsKey = JSON.stringify(defaults);
+  let defaultsRead = 0;
+  const loadModelDefaults = async () => {
     if (!input.ops.has('models.default')) return;
-    const { modelChain } = await invokeBotSettings<{ modelChain: BotModelRoute[] }>(deviceId, 'models.default', null);
-    const key = JSON.stringify(modelChain);
-    if (key === chainKey) return;
-    chainKey = key;
-    defaultChain = modelChain;
-    chainListeners.forEach((listener) => listener());
+    const read = ++defaultsRead;
+    const next = await invokeBotSettings<BotModelDefaults>(deviceId, 'models.default', null);
+    if (read !== defaultsRead) return;
+    const key = JSON.stringify(next);
+    if (key === defaultsKey) return;
+    defaultsKey = key;
+    defaults = next;
+    defaultsListeners.forEach((listener) => listener());
   };
 
   const call2 = <T>(op: BotSettingsOp, args?: Record<string, unknown>) => invokeBotSettings<T>(deviceId, op, botId,
@@ -272,13 +308,13 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
         return result;
       },
     },
-    useDefaultModelChain() {
+    useModelDefaults() {
       useEffect(() => {
-        void loadDefaultChain().catch(() => undefined);
+        void loadModelDefaults().catch(() => undefined);
       }, []);
       return useSyncExternalStore(
-        (listener) => (chainListeners.add(listener), () => void chainListeners.delete(listener)),
-        () => defaultChain,
+        (listener) => (defaultsListeners.add(listener), () => void defaultsListeners.delete(listener)),
+        () => defaults,
       );
     },
     useHiddenVendors() {
@@ -362,7 +398,7 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     profiles,
     changed() {
       void profiles.refresh().catch(() => undefined);
-      if (chainListeners.size) void loadDefaultChain().catch(() => undefined);
+      if (defaultsListeners.size) void loadModelDefaults().catch(() => undefined);
       catalogWatchers.forEach((refresh) => refresh());
     },
   };
