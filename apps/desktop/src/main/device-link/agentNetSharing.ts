@@ -1,13 +1,16 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { getUserDataDir } from '../userDataPath.js';
+import { readSharingVault, publishSharingVault, validSharingRoute, VaultDecryptError } from './agentNetSharingVaultCore.js';
+import { createHash, randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
 import { DeviceLinkClient, parseSharedTaskPeer, parseProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport, buildAgentNetSharingInvitation,
   parseAgentNetSharingInvitation,
-  encodeAgentNetSharingInvitation, syncAgentNetSharingOrigins,
+  syncAgentNetSharingOrigins,
   grantAgentNetSharingExecutor, revokeAgentNetSharingExecutor, checkAgentNetSharingExecutor, type SharingExecutorInput,
   type AgentNetSharingInvitation, type SharingRequestOptions, createProviderShareMembershipReader, type ProviderShareMembershipReader } from '@cindy/agent-net';
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
@@ -196,8 +199,6 @@ setAgentNetScopedSessionRoute(sessionRoute);
 const resourceRoute = (origin: AgentNetSharingRoute, kind: Kind, resourceId: string, hostDeviceId: string): AgentNetSharingRoute =>
   ({ v: origin.v, kind, resourceId, server: origin.server, networkId: origin.networkId, rootPublicKey: origin.rootPublicKey, region: origin.region, hostDeviceId });
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
-const seedValid = (seed: unknown): seed is string => typeof seed === 'string' && /^[A-Za-z0-9_-]{43}$/.test(seed)
-  && Buffer.from(seed, 'base64url').toString('base64url') === seed;
 function publicReceipt(route: AgentNetSharingRoute, invitation: string): AgentNetSharingInvitation {
   return { v: route.v, kind: route.kind, resourceId: route.resourceId, networkId: route.networkId,
     rootPublicKey: route.rootPublicKey, hostDeviceId: route.hostDeviceId, region: route.region, invitation };
@@ -208,24 +209,8 @@ function routeValid(
   allowRemovedPrivateHost = false,
   forgettingRelayId?: string,
 ): boolean {
-  try {
-    const { server, memberId, seed, aliases } = route;
-    encodeAgentNetSharingInvitation(publicReceipt(route, 'A'.repeat(43)));
-    const url = new URL(server);
-    const removablePrivateHost = allowRemovedPrivateHost && !route.memberId && !route.guest
-      && (isRemovedPrivateHostRoute(route, outgoing)
-        || forgettingRelayId !== undefined && route.networkId === 'private:' + forgettingRelayId);
-    const secure = url.protocol === 'https:' || url.protocol === 'http:' &&
-      (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-        || !memberId && (!!hostClient(route, outgoing) || removablePrivateHost));
-    return secure && !url.username && !url.password && !url.hash && !url.search
-      && server === server.replace(/\/+$/, '') && (memberId === undefined || /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(memberId))
-      && (seed === undefined || seedValid(seed)) && (memberId === undefined) === (seed === undefined)
-      && (route.retired === undefined || typeof route.retired === 'boolean')
-      && (route.guest === undefined || route.guest === true)
-      && (aliases === undefined || Object.entries(aliases).every(([name, ids]) => ['members', 'requests', 'invitations'].includes(name)
-        && Array.isArray(ids) && ids.length <= 10_000 && ids.every(id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id))));
-  } catch { return false; }
+  return validSharingRoute(route, () => !!hostClient(route, outgoing) || allowRemovedPrivateHost && !route.memberId && !route.guest
+    && (isRemovedPrivateHostRoute(route, outgoing) || forgettingRelayId !== undefined && route.networkId === 'private:' + forgettingRelayId));
 }
 function retire(state: Session): void {
   for (const client of state.clients.values()) client.close();
@@ -262,23 +247,34 @@ function owner(forgettingRelayId?: string): Session {
     transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
   return session;
 }
-class VaultDecryptError extends Error {
-  constructor() {
-    super('AGENT_NET_SHARING_VAULT_UNREADABLE');
+const desktopVaultCodec = {
+  encrypt(value: string) {
+    if (!secureStorageAvailable()) throw new Error('SECURE_STORAGE_UNAVAILABLE');
+    return safeStorage.encryptString(value).toString('base64');
+  },
+  decrypt(cipher: string) {
+    return safeStorage.decryptString(Buffer.from(cipher, 'base64'));
+  },
+};
+function isInsideDir(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+function vaultTarget(file: string): { root: string; file: string } {
+  const userDataDir = getUserDataDir();
+  if (isInsideDir(userDataDir, file)) return { root: userDataDir, file };
+  const tmpRoot = path.resolve(os.tmpdir());
+  const fallbackDir = path.join(tmpRoot, 'cindy-no-session', String(process.pid));
+  if (isInsideDir(fallbackDir, file)) {
+    const physicalTmp = fs.realpathSync?.native ? fs.realpathSync.native(tmpRoot) : tmpRoot;
+    return { root: physicalTmp, file: path.join(physicalTmp, path.relative(tmpRoot, file)) };
   }
+  return { root: userDataDir, file };
 }
 function decryptVaultFile(file: string, version: RouteVersion): VaultFile {
-  if (!fs.existsSync(file)) return { version, seed: randomBytes(32).toString('base64url'), routes: [] };
-  if (!secureStorageAvailable() || fs.statSync(file).size > 2 * 1024 * 1024) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
-  let saved: VaultFile;
-  try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
-  catch { throw new VaultDecryptError(); }
-  if (saved?.version !== version || !seedValid(saved.seed) || !Array.isArray(saved.routes)
-    || saved.routes.length > 1024
-    || saved.services !== undefined && (!Array.isArray(saved.services) || saved.services.length > 1024)) {
-    throw new VaultDecryptError();
-  }
-  return saved;
+  if (fs.existsSync(file) && !secureStorageAvailable()) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+  const target = vaultTarget(file);
+  return readSharingVault(target.root, target.file, version, desktopVaultCodec);
 }
 function readVaultFile(
   file: string,
@@ -361,12 +357,8 @@ function save(state: Session, vault: Vault, version: RouteVersion): void {
   if (!secureStorageAvailable()) throw new Error('SECURE_STORAGE_UNAVAILABLE');
   const saved: VaultFile = { version, seed: vault.seeds[version], routes: vault.routes.filter(r => r.v === version),
     services: vault.services?.filter(r => r.v === version) };
-  const encrypted = safeStorage.encryptString(JSON.stringify(saved)).toString('base64'); state.guard();
-  const file = state.files[version];
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = file + '.' + randomUUID() + '.tmp';
-  try { fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, file); }
-  catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
+  const target = vaultTarget(state.files[version]);
+  publishSharingVault(target.root, target.file, saved, desktopVaultCodec, state.guard);
   state.vault = vault;
 }
 function clearExecutorNotFoundForShare(state: Session, shareId: string): void {

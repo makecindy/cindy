@@ -159,9 +159,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: sessions.agentKind,
       providerId: sessions.providerId,
       model: sessions.model,
+      effort: sessions.effort,
       fastMode: sessions.fastMode,
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
+      contextTokens: sessions.contextTokens,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -169,8 +171,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentKind: row.agentKind,
       providerId: row.providerId,
       model: row.model,
+      effort: row.effort,
+      fastMode: row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true,
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
+      contextTokens: row.contextTokens,
     };
   }
 
@@ -187,6 +192,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: sessions.sdkSessionId,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
+      contextWindow: sessions.contextWindow,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
@@ -203,6 +209,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      contextWindow: row.contextWindow,
       scheduledModelBaseline: row.scheduledModelBaseline,
       permissionMode: row.permissionMode,
     };
@@ -231,6 +238,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
+    taskAccount: readSessionBoundSubscriptionAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });
@@ -259,6 +267,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const handlers = createModelGroupHandlers({
     runtime: () => runtime,
+    isProfileHeld: () => ports.isProfileHeld?.() === true,
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
@@ -326,6 +335,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         binding,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        includeAlignment: !isDeviceLinkInvoke(),
         readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });

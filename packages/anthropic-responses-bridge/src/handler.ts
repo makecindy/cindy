@@ -330,238 +330,293 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     diagnostics?.recordRequest(parsed, responsesReq);
 
     const abort = new AbortController();
-    res.on('close', () => abort.abort());
+    const abortUpstream = (): void => abort.abort();
+    res.once('close', abortUpstream);
 
-    let upstream: Response;
     try {
-      upstream = await fetchImpl(`${provider.upstreamBase}/responses`, {
-        method: 'POST',
-        headers: {
-          ...providerHeaders,
-          'content-type': 'application/json',
-          accept: 'text/event-stream',
-        },
-        body: JSON.stringify(finalRequest),
-        signal: abort.signal,
-      });
-    } catch (err) {
-      if (abort.signal.aborted) {
-        diagnostics?.finish({ reason: 'client-aborted-before-upstream-response' });
-        return;
-      }
-      if (err instanceof LocalUnsupportedFeatureError) {
-        diagnostics?.finish({ status: 400, reason: 'unsupported-feature' });
-        writeJson(res, 400, { type: 'error', error: {
-          type: 'invalid_request_error', code: 'unsupported_feature', feature: err.feature, message: err.message,
-        } });
-        return;
-      }
-      diagnostics?.finish({ reason: 'upstream-fetch-error' });
-      log.error?.('upstream fetch failed', { reqId, err: err instanceof Error ? err.message : String(err) });
-      writeJson(res, 502, { type: 'error', error: { type: 'api_error', message: `upstream unreachable: ${String(err)}` } });
-      return;
-    }
-
-    if (!upstream.ok || !upstream.body) {
-      const text = upstream.body ? await upstream.text().catch(() => '') : '';
-      const status = upstream.ok ? 502 : upstream.status;
-      diagnostics?.finish({ status, reason: upstream.ok ? 'upstream-2xx-without-body' : 'upstream-http-error' });
-      log.warn?.(upstream.ok ? 'upstream 2xx without response body' : 'upstream non-2xx', {
-        reqId,
-        status: upstream.status,
-        body: text.slice(0, 2000),
-      });
-      if (!upstream.ok && provider.onUpstreamError) {
-        try {
-          await provider.onUpstreamError({
-            status: upstream.status,
-            body: text,
-            requestHeaders: providerHeaders,
-          });
-        } catch (err) {
-          log.warn?.('onUpstreamError failed', {
-            reqId,
-            prefix: provider.prefix,
-            err: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-      writeJson(res, status, {
-        type: 'error',
-        error: {
-          type: anthropicErrorType(status),
-          message: text.slice(0, 2000) || (
-            upstream.ok
-              ? 'provider returned a successful response without a body'
-              : `upstream ${upstream.status}`
-          ),
-        },
-      });
-      return;
-    }
-
-    if (provider.onRateLimit) {
-      const rateLimit = parseRateLimitHeaders(upstream.headers);
-      if (rateLimit) {
-        try {
-          provider.onRateLimit(rateLimit, providerHeaders);
-        } catch {
-        }
-      }
-    }
-
-    const upstreamContentType = upstream.headers.get('content-type') ?? '';
-    const upstreamIsSse = upstreamContentType.toLowerCase().includes('event-stream');
-
-    if (!downstreamStreaming) {
-      const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
-      const collector = new AnthropicMessageCollector();
-      const collect = (event: AnthropicSseEvent): void => {
-        diagnostics?.recordDownstreamEvent(event);
-        collector.push(event);
-      };
+      let upstream: Response;
       try {
-        const body = await readBodyWithLimit(upstream, MAX_NON_STREAM_BODY_BYTES);
-        if (!body.trim()) throw new Error('provider returned an empty response body');
-        if (upstreamIsSse || (!upstreamContentType && looksLikeSse(body))) {
-          for (const event of parseSsePayloads(body)) {
-            diagnostics?.recordUpstreamEvent(event);
-            for (const output of translator.push(event)) collect(output);
-          }
-          for (const output of translator.finish()) collect(output);
-        } else {
-          const responseJson = JSON.parse(body) as unknown;
-          for (const output of translator.pushJson(responseJson)) collect(output);
-        }
+        upstream = await fetchImpl(`${provider.upstreamBase}/responses`, {
+          method: 'POST',
+          headers: {
+            ...providerHeaders,
+            'content-type': 'application/json',
+            accept: 'text/event-stream',
+          },
+          body: JSON.stringify(finalRequest),
+          signal: abort.signal,
+        });
       } catch (err) {
         if (abort.signal.aborted) {
-          diagnostics?.finish({ status: upstream.status, reason: 'client-aborted-while-buffering' });
+          diagnostics?.finish({ reason: 'client-aborted-before-upstream-response' });
           return;
         }
-        const message = err instanceof Error ? err.message : String(err);
-        diagnostics?.finish({ status: upstream.status, reason: 'invalid-upstream-non-stream-response' });
-        log.warn?.('upstream non-stream response invalid', { reqId, error: message });
-        writeJson(res, 502, {
-          type: 'error',
-          error: { type: 'api_error', message: `invalid upstream response: ${message}` },
-        });
+        if (err instanceof LocalUnsupportedFeatureError) {
+          diagnostics?.finish({ status: 400, reason: 'unsupported-feature' });
+          writeJson(res, 400, { type: 'error', error: {
+            type: 'invalid_request_error', code: 'unsupported_feature', feature: err.feature, message: err.message,
+          } });
+          return;
+        }
+        diagnostics?.finish({ reason: 'upstream-fetch-error' });
+        log.error?.('upstream fetch failed', { reqId, err: err instanceof Error ? err.message : String(err) });
+        writeJson(res, 502, { type: 'error', error: { type: 'api_error', message: `upstream unreachable: ${String(err)}` } });
         return;
       }
 
-      const result = collector.finish();
-      diagnostics?.finish({ status: 200, reason: result.ok ? 'completed-non-stream' : 'collector-error' });
-      if (!result.ok) {
-        writeJson(res, 502, { type: 'error', error: result.error });
-        return;
-      }
-      writeJson(res, 200, result.message);
-      return;
-    }
-
-    if (!upstreamIsSse) {
-      log.warn?.('upstream 2xx with non-SSE content-type', {
-        reqId,
-        status: upstream.status,
-        contentType: upstreamContentType || '(missing)',
-      });
-    }
-
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache',
-      connection: 'keep-alive',
-    });
-
-    const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
-    const reader = upstream.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    let eventData: string[] = [];
-    let eventChars = 0;
-    const checkEventSize = (chars: number): void => {
-      if (chars <= MAX_SSE_EVENT_CHARS) return;
-      void reader.cancel().catch((error) => log.warn?.('upstream cancel failed', { reqId, error: String(error) }));
-      throw new Error(`upstream SSE event exceeds ${MAX_SSE_EVENT_CHARS} characters`);
-    };
-    let eventsWritten = 0;
-    let rawPrefix = '';
-    const RAW_PREFIX_LIMIT = 500;
-    const writeOut = (ev: AnthropicSseEvent): void => {
-      eventsWritten += 1;
-      diagnostics?.recordDownstreamEvent(ev);
-      writeSseEvent(res, ev);
-    };
-    const finalizeStream = (): void => {
-      if (eventsWritten === 0) {
-        const bodyPrefix = rawPrefix.trim().slice(0, 300);
-        log.warn?.('upstream stream yielded no translatable events', {
+      if (!upstream.ok || !upstream.body) {
+        const text = upstream.body ? await upstream.text().catch(() => '') : '';
+        const status = upstream.ok ? 502 : upstream.status;
+        diagnostics?.finish({ status, reason: upstream.ok ? 'upstream-2xx-without-body' : 'upstream-http-error' });
+        log.warn?.(upstream.ok ? 'upstream 2xx without response body' : 'upstream non-2xx', {
           reqId,
-          contentType: upstreamContentType || '(missing)',
-          bodyPrefix,
+          status: upstream.status,
+          body: text.slice(0, 2000),
         });
-        writeOut({
-          event: 'error',
-          data: {
-            type: 'error',
-            error: {
-              type: 'api_error',
-              message:
-                `upstream returned HTTP ${upstream.status} but produced no translatable SSE events ` +
-                `(content-type: ${upstreamContentType || 'missing'}${bodyPrefix ? `; body: ${bodyPrefix}` : ''})`,
-            },
+        if (!upstream.ok && provider.onUpstreamError) {
+          try {
+            await provider.onUpstreamError({
+              status: upstream.status,
+              body: text,
+              requestHeaders: providerHeaders,
+            });
+          } catch (err) {
+            log.warn?.('onUpstreamError failed', {
+              reqId,
+              prefix: provider.prefix,
+              err: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        writeJson(res, status, {
+          type: 'error',
+          error: {
+            type: anthropicErrorType(status),
+            message: text.slice(0, 2000) || (
+              upstream.ok
+                ? 'provider returned a successful response without a body'
+                : `upstream ${upstream.status}`
+            ),
           },
         });
         return;
       }
-      for (const outEv of translator.finish()) writeOut(outEv);
-    };
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunkText = decoder.decode(value, { stream: true });
-        if (rawPrefix.length < RAW_PREFIX_LIMIT) {
-          rawPrefix = (rawPrefix + chunkText).slice(0, RAW_PREFIX_LIMIT);
-        }
-        buf += chunkText;
-        let start = 0;
-        let nl: number;
-        while ((nl = buf.indexOf('\n', start)) >= 0) {
-          eventChars += nl - start + 1;
-          checkEventSize(eventChars);
-          const line = buf.slice(start, nl).replace(/\r$/, '');
-          start = nl + 1;
-          if (line.startsWith('data:')) {
-            eventData.push(line.slice(5).trimStart());
-            continue;
-          }
-          if (line !== '') continue;
-          eventChars = 0;
-          const payload = eventData.join('\n').trim();
-          eventData = [];
-          if (!payload || payload === '[DONE]') continue;
-          let ev: unknown;
+
+      if (provider.onRateLimit) {
+        const rateLimit = parseRateLimitHeaders(upstream.headers);
+        if (rateLimit) {
           try {
-            ev = JSON.parse(payload);
+            provider.onRateLimit(rateLimit, providerHeaders);
           } catch {
+          }
+        }
+      }
+
+      const upstreamContentType = upstream.headers.get('content-type') ?? '';
+      const upstreamIsSse = upstreamContentType.toLowerCase().includes('event-stream');
+
+      if (!downstreamStreaming) {
+        const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
+        const collector = new AnthropicMessageCollector();
+        const collect = (event: AnthropicSseEvent): void => {
+          diagnostics?.recordDownstreamEvent(event);
+          collector.push(event);
+        };
+        try {
+          const body = await readBodyWithLimit(upstream, MAX_NON_STREAM_BODY_BYTES);
+          if (!body.trim()) throw new Error('provider returned an empty response body');
+          if (upstreamIsSse || (!upstreamContentType && looksLikeSse(body))) {
+            for (const event of parseSsePayloads(body)) {
+              diagnostics?.recordUpstreamEvent(event);
+              for (const output of translator.push(event)) collect(output);
+            }
+            for (const output of translator.finish()) collect(output);
+          } else {
+            const responseJson = JSON.parse(body) as unknown;
+            for (const output of translator.pushJson(responseJson)) collect(output);
+          }
+        } catch (err) {
+          if (abort.signal.aborted) {
+            diagnostics?.finish({ status: upstream.status, reason: 'client-aborted-while-buffering' });
+            return;
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          diagnostics?.finish({ status: upstream.status, reason: 'invalid-upstream-non-stream-response' });
+          log.warn?.('upstream non-stream response invalid', { reqId, error: message });
+          writeJson(res, 502, {
+            type: 'error',
+            error: { type: 'api_error', message: `invalid upstream response: ${message}` },
+          });
+          return;
+        }
+
+        const result = collector.finish();
+        diagnostics?.finish({ status: 200, reason: result.ok ? 'completed-non-stream' : 'collector-error' });
+        if (!result.ok) {
+          writeJson(res, 502, { type: 'error', error: result.error });
+          return;
+        }
+        writeJson(res, 200, result.message);
+        return;
+      }
+
+      if (!upstreamIsSse) {
+        log.warn?.('upstream 2xx with non-SSE content-type', {
+          reqId,
+          status: upstream.status,
+          contentType: upstreamContentType || '(missing)',
+        });
+      }
+
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+
+      const translator = new SseTranslator(wireModel, priceTier, provider.reasoningNamespace);
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      const pendingLineChunks: string[] = [];
+      let pendingLineChars = 0;
+      let firstData: string | null = null;
+      let extraData: string[] | null = null;
+      let eventChars = 0;
+      let readerDone = false;
+      const checkEventSize = (chars: number): void => {
+        if (chars <= MAX_SSE_EVENT_CHARS) return;
+        void reader.cancel().catch((error) => log.warn?.('upstream cancel failed', { reqId, error: String(error) }));
+        throw new Error(`upstream SSE event exceeds ${MAX_SSE_EVENT_CHARS} characters`);
+      };
+      let eventsWritten = 0;
+      let rawPrefix = '';
+      const RAW_PREFIX_LIMIT = 500;
+      const writeOut = (ev: AnthropicSseEvent): void => {
+        eventsWritten += 1;
+        diagnostics?.recordDownstreamEvent(ev);
+        writeSseEvent(res, ev);
+      };
+      const finalizeStream = (): void => {
+        if (eventsWritten === 0) {
+          const bodyPrefix = rawPrefix.trim().slice(0, 300);
+          log.warn?.('upstream stream yielded no translatable events', {
+            reqId,
+            contentType: upstreamContentType || '(missing)',
+            bodyPrefix,
+          });
+          writeOut({
+            event: 'error',
+            data: {
+              type: 'error',
+              error: {
+                type: 'api_error',
+                message:
+                  `upstream returned HTTP ${upstream.status} but produced no translatable SSE events ` +
+                  `(content-type: ${upstreamContentType || 'missing'}${bodyPrefix ? `; body: ${bodyPrefix}` : ''})`,
+              },
+            },
+          });
+          return;
+        }
+        for (const outEv of translator.finish()) writeOut(outEv);
+      };
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) {
+            readerDone = true;
+            break;
+          }
+          const chunkText = decoder.decode(value, { stream: true });
+          if (rawPrefix.length < RAW_PREFIX_LIMIT) {
+            rawPrefix = (rawPrefix + chunkText).slice(0, RAW_PREFIX_LIMIT);
+          }
+          if (chunkText.length === 0) continue;
+          const firstNl = chunkText.indexOf('\n');
+          if (firstNl < 0) {
+            pendingLineChunks.push(chunkText);
+            pendingLineChars += chunkText.length;
+            checkEventSize(eventChars + pendingLineChars);
             continue;
           }
-          diagnostics?.recordUpstreamEvent(ev);
-          for (const outEv of translator.push(ev)) writeOut(outEv);
+          let buf: string;
+          let nl: number;
+          if (pendingLineChunks.length > 0) {
+            pendingLineChunks.push(chunkText);
+            const prefixLen = pendingLineChars;
+            buf = pendingLineChunks.join('');
+            pendingLineChunks.length = 0;
+            pendingLineChars = 0;
+            nl = prefixLen + firstNl;
+          } else {
+            buf = chunkText;
+            nl = firstNl;
+          }
+          let start = 0;
+          while (nl >= 0) {
+            eventChars += nl - start + 1;
+            checkEventSize(eventChars);
+            const lineEnd = nl > start && buf.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl;
+            const lineStart = start;
+            start = nl + 1;
+            if (lineEnd > lineStart) {
+              if (buf.startsWith('data:', lineStart)) {
+                const valueText = buf.slice(lineStart + 5, lineEnd).trimStart();
+                if (firstData === null) firstData = valueText;
+                else if (extraData === null) extraData = [firstData, valueText];
+                else extraData.push(valueText);
+              }
+            } else {
+              eventChars = 0;
+              if (firstData !== null) {
+                const payload = (extraData ? extraData.join('\n') : firstData).trim();
+                firstData = null;
+                extraData = null;
+                if (payload && payload !== '[DONE]') {
+                  let ev: unknown;
+                  try {
+                    ev = JSON.parse(payload);
+                  } catch {
+                    nl = buf.indexOf('\n', start);
+                    continue;
+                  }
+                  diagnostics?.recordUpstreamEvent(ev);
+                  for (const outEv of translator.push(ev)) writeOut(outEv);
+                }
+              }
+            }
+            nl = buf.indexOf('\n', start);
+          }
+          if (start < buf.length) {
+            const remainder = buf.slice(start);
+            pendingLineChunks.push(remainder);
+            pendingLineChars = remainder.length;
+          }
+          checkEventSize(eventChars + pendingLineChars);
         }
-        if (start > 0) buf = buf.slice(start);
-        checkEventSize(eventChars + buf.length);
-      }
-      finalizeStream();
-    } catch (err) {
-      if (!abort.signal.aborted) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        log.warn?.('upstream stream error', { reqId, err: errMsg });
-        for (const outEv of translator.fail(`upstream stream error: ${errMsg}`)) writeOut(outEv);
+        finalizeStream();
+      } catch (err) {
+        if (!abort.signal.aborted) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          log.warn?.('upstream stream error', { reqId, err: errMsg });
+          for (const outEv of translator.fail(`upstream stream error: ${errMsg}`)) writeOut(outEv);
+        }
+      } finally {
+        if (!readerDone) {
+          try {
+            void reader.cancel().catch(() => undefined);
+          } catch {
+          }
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+        }
+        diagnostics?.finish({ status: upstream.status, reason: 'stream-finished' });
+        res.end();
       }
     } finally {
-      diagnostics?.finish({ status: upstream.status, reason: 'stream-finished' });
-      res.end();
+      res.off('close', abortUpstream);
     }
   }
 

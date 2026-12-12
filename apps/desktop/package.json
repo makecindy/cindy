@@ -55,7 +55,8 @@
   },
   "license": "Apache-2.0",
   "optionalDependencies": {
-    "koffi": "3.5.0"
+    "koffi": "3.5.0",
+    "sherpa-onnx-win-arm64": "1.13.8"
   },
   "dependencies": {
     "@babel/parser": "^7.29.7",

@@ -65,6 +65,7 @@ export function createBranchSyncHandlers<Event>(deps: {
       outcome: Promise<Outcome>;
     }
   >();
+  const statusReads = new Map<string, ReturnType<typeof readBranchSyncStatus>>();
   let activeOperations = 0;
   const completed = new Map<string, ReturnType<typeof setTimeout>>();
   function forgetCompleted(id: string) {
@@ -88,6 +89,15 @@ export function createBranchSyncHandlers<Event>(deps: {
       clearTimeout(timer);
     }
   }
+  async function update(req: BranchSyncRequest) {
+    statusReads.clear();
+    try {
+      return await syncBranch(req);
+    } finally {
+      statusReads.clear();
+    }
+  }
+
   function request(event: Event, input: unknown): BranchSyncRequest {
     if (!deps.isDeviceLinkInvoke()) deps.assertTrustedAppRendererEvent(event);
     return parseBranchSyncRequest(input);
@@ -103,7 +113,16 @@ export function createBranchSyncHandlers<Event>(deps: {
   return {
     status: (event: Event, input: unknown) => {
       const req = request(event, input);
-      return run(() => readBranchSyncStatus(req));
+      const scope = deps.getCallerScope();
+      if (!scope) return run(() => readBranchSyncStatus(req));
+      const key = JSON.stringify([scope, req.baseRepo, req.branch, req.strategy]);
+      const running = statusReads.get(key);
+      if (running) return running;
+      const pending = run(() => readBranchSyncStatus(req)).finally(() => {
+        if (statusReads.get(key) === pending) statusReads.delete(key);
+      });
+      statusReads.set(key, pending);
+      return pending;
     },
     sync: (event: Event, input: unknown) => {
       const req = request(event, input);
@@ -117,7 +136,7 @@ export function createBranchSyncHandlers<Event>(deps: {
           !/^[a-f0-9-]{36}$/.test(body.operationId))
       )
         throwIpcError('INVALID_PARAMS', 'Invalid branch sync operation');
-      if (body.waitForResult !== true) return run(() => syncBranch(req));
+      if (body.waitForResult !== true) return run(() => update(req));
       const scope = deps.getCallerScope();
       if (!scope) throwIpcError('INTERNAL', BRANCH_SYNC_ERROR_PREFIX + 'changed');
       let operationId = body.operationId as string | undefined;
@@ -137,7 +156,7 @@ export function createBranchSyncHandlers<Event>(deps: {
         operationId = randomUUID();
         const id = operationId;
         const outcome: Promise<Outcome> = Promise.resolve()
-          .then(() => run(() => syncBranch(req)))
+          .then(() => run(() => update(req)))
           .then(
             (result) => ({ result }),
             (error: unknown) => ({ error }),
