@@ -2419,3 +2419,79 @@ it('toggles and resets global openingGreeting override in VoiceConversationGloba
   await waitFor(() => expect(setGlobalOpeningGreeting).toHaveBeenCalledWith(false));
   await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
 });
+
+it('keeps unlocked custom BYOK model in draft when switching to qwen-audio-realtime without preset voices and saves after manual voice entry', async () => {
+  const customByok = {
+    id: 'qwen-byok-proxy',
+    name: 'Qwen Proxy Realtime',
+    providerId: 'custom-dashscope',
+    providerName: 'Proxy DashScope',
+    agent: 'codex' as const,
+    protocolLocked: false,
+    pickerVisible: true,
+  };
+  let pref = {
+    mode: 'realtime' as const,
+    modeCustomized: false,
+    realtimeSelection: null as Record<string, unknown> | null,
+    speechSelection: null,
+    sentencePlayback: true,
+    sentencePlaybackCustomized: false,
+    openingGreeting: true,
+    openingGreetingCustomized: false,
+    customized: false,
+  };
+  const setGlobalRealtimePreference = vi.fn(async (selection: Record<string, unknown> | null) => {
+    pref = {
+      ...pref,
+      realtimeSelection: selection,
+      customized: selection !== null,
+    };
+    return pref;
+  });
+  const api = window.electronAPI.voiceConversation;
+  Object.assign(api, {
+    realtimeModels: vi.fn(async () => [customByok]),
+    globalPreference: vi.fn(async () => pref),
+    setGlobalMode: vi.fn(async () => pref),
+    setGlobalRealtimePreference,
+  });
+
+  render(<MemoryRouter><VoiceConversationGlobalSettingsCard /></MemoryRouter>);
+  const modelSelect = await screen.findByRole('combobox', {
+    name: 'settings.voiceInput.conversation.realtimeModel.label',
+  });
+  await waitFor(() => expect((modelSelect as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(modelSelect, {
+    target: { value: JSON.stringify(['custom-dashscope', 'codex', 'qwen-byok-proxy']) },
+  });
+
+  const protocolSelect = await screen.findByRole('combobox', { name: 'bots.voiceMode.protocol' });
+  expect((protocolSelect as HTMLSelectElement).value).toBe('openai-realtime');
+
+  fireEvent.change(protocolSelect, { target: { value: 'qwen-audio-realtime' } });
+  await waitFor(() =>
+    expect((screen.getByRole('combobox', { name: 'bots.voiceMode.protocol' }) as HTMLSelectElement).value).toBe(
+      'qwen-audio-realtime',
+    ),
+  );
+  expect(setGlobalRealtimePreference).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('slider')).toBeNull();
+
+  const manualInput = await screen.findByLabelText('bots.voiceMode.voiceId');
+  fireEvent.change(manualInput, { target: { value: 'Cherry' } });
+  fireEvent.blur(manualInput);
+
+  await waitFor(() =>
+    expect(setGlobalRealtimePreference).toHaveBeenCalledWith({
+      mode: 'realtime',
+      providerId: 'custom-dashscope',
+      agent: 'codex',
+      modelId: 'qwen-byok-proxy',
+      protocol: 'qwen-audio-realtime',
+      voice: 'Cherry',
+    }),
+  );
+});
+

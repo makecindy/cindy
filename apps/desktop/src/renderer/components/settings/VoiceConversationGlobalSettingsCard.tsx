@@ -623,10 +623,15 @@ export function VoiceConversationGlobalSettingsCard() {
   const selectCustomRealtimeModel = useCallback(
     (model: RealtimeVoiceModel) => {
       const next = buildSelectionForRealtimeModel(model);
-      if (model.protocol && (model.providerId === 'xd' || next.voice)) handleRealtimeSave(next);
-      else setRtDraft(next);
+      if (model.protocol && (model.providerId === 'xd' || next.voice)) {
+        handleRealtimeSave(next);
+      } else {
+        void preview.stop();
+        setError(false);
+        setRtDraft(next);
+      }
     },
-    [handleRealtimeSave],
+    [handleRealtimeSave, preview],
   );
 
   const renderRealtimeConfig = () => (
@@ -791,7 +796,7 @@ export function VoiceConversationGlobalSettingsCard() {
                 onValueChange={(protocol) => {
                   const nextProtocol = protocol as RealtimeVoiceSelection['protocol'];
                   const { speed: _dropped, ...rest } = activeRealtimeSelection;
-                  handleRealtimeSave({
+                  const next: RealtimeVoiceSelection = {
                     ...rest,
                     protocol: nextProtocol,
                     ...(realtimeSpeedRange(nextProtocol) && activeRealtimeSelection.speed !== undefined
@@ -799,7 +804,14 @@ export function VoiceConversationGlobalSettingsCard() {
                       : {}),
                     voice:
                       realtimeSystemVoices(nextProtocol, activeRealtimeSelection.modelId)[0]?.id ?? '',
-                  });
+                  };
+                  if (next.voice || next.providerId === 'xd') {
+                    handleRealtimeSave(next);
+                  } else {
+                    void preview.stop();
+                    setError(false);
+                    setRtDraft(next);
+                  }
                 }}
               />
             </div>
