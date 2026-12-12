@@ -630,10 +630,14 @@ it('preserves only navigation-only Cindy task links, never commands or ambiguous
 it('retains the legacy action and validates the optional native task entry', () => {
   expect(ok('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task">Open</button>'))
     .toBe('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task" type="button">Open</button>');
+  expect(ok('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task?device=studio-1">Open</button>'))
+    .toBe('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task?device=studio-1" type="button">Open</button>');
+  expect(ok('<a href="cindy://session/task?device=studio-1">Open</a>'))
+    .toBe('<a data-ghost-link="cindy://session/task?device=studio-1">Open</a>');
   for (const attrs of ['data-ghost-action="open" data-ghost-prompt=""', 'data-ghost-action="open" data-ghost-submit="true"', '', 'data-ghost-action="!bad"']) {
     expect(ok(`<button ${attrs} data-ghost-session-link="cindy://session/task">Open</button>`)).not.toContain('data-ghost-session-link');
   }
-  for (const url of ['cindy://settings', 'cindy://session/task?run=1', 'https://example.test']) {
+  for (const url of ['cindy://settings', 'cindy://session/task?run=1', 'cindy://session/task?device=', 'cindy://session/task?device=local', 'cindy://session/task?device=a&run=1', 'https://example.test']) {
     expect(ok(`<button data-ghost-action="open" data-ghost-session-link="${url}">Open</button>`))
       .toBe('<button data-ghost-action="open" type="button">Open</button>');
   }

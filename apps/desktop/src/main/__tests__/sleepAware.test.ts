@@ -5,7 +5,9 @@ import {
   createSleepAware,
   createSleepSchedulerGate,
   installSleepAware,
+  isSleepWorkHeld,
   resolveSleepAwareMode,
+  type SleepAwareDeps,
   type SleepAwareMode,
   SLEEP_CLOCK_FALLBACK_MS,
   SLEEP_CANCEL_INPUT_GRACE_MS,
@@ -13,18 +15,16 @@ import {
   SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS,
   SLEEP_SAMPLE_INTERVAL_MS,
   SLEEP_SCHEDULER_NETWORK_WAIT_MS,
+  SLEEP_SCHEDULER_RESUME_FALLBACK_MS,
   SLEEP_WAKE_STABLE_MS,
 } from '../sleepAware.js';
 
-function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
-  let now = 0;
+function sleepEvents(now = 0) {
   let idleSeconds = Number.POSITIVE_INFINITY;
   let sample: (() => void) | undefined;
   const events = new EventEmitter();
   const log = vi.fn();
-  const tracker = createSleepAware({
-    platform,
-    mode,
+  const deps: Omit<SleepAwareDeps, 'platform' | 'mode'> = {
     subscribe(event, listener) {
       events.on(event, listener);
       return () => { events.off(event, listener); };
@@ -36,9 +36,9 @@ function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
       return () => { sample = undefined; };
     },
     log,
-  });
+  };
   return {
-    tracker, log, events,
+    deps, log, events,
     emit: (event: string) => events.emit(event),
     setIdle(seconds: number) { idleSeconds = seconds; },
     getNow: () => now,
@@ -52,6 +52,12 @@ function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
       now = end;
     },
   };
+}
+
+function harness(platform: NodeJS.Platform = 'darwin', mode?: SleepAwareMode) {
+  const h = sleepEvents();
+  const tracker = createSleepAware({ ...h.deps, platform, mode });
+  return { ...h, tracker };
 }
 
 describe('sleep-aware shadow state', () => {
@@ -451,39 +457,33 @@ describe('sleep-aware enforcement', () => {
 });
 
 describe('sleep-aware scheduler gate', () => {
-  function schedulerGate(mode: SleepAwareMode, probeConnectivity: () => Promise<boolean>) {
-    let now = 1_000;
-    const events = new EventEmitter();
+  function schedulerGate(mode?: SleepAwareMode, probeConnectivity = vi.fn(async () => true), platform: NodeJS.Platform = 'darwin') {
+    const h = sleepEvents(1_000);
+    const dispose = installSleepAware({ ...h.deps, platform, mode });
     const log = vi.fn();
-    const dispose = installSleepAware({
-      platform: 'darwin', mode,
-      subscribe(event, listener) { events.on(event, listener); return () => { events.off(event, listener); }; },
-      now: () => now, getSystemIdleTime: () => 100, startSampling: () => () => {},
-      log: vi.fn(),
-    });
-    const canTick = createSleepSchedulerGate({ now: () => now, probeConnectivity, log });
+    const canTick = createSleepSchedulerGate({ now: h.getNow, probeConnectivity, log });
     const due = { scheduleId: 'poll-5min', plannedFireAt: 2_000, lateMs: 500 };
     return {
-      canTick, dispose, due, events, log,
+      ...h, canTick, dispose, due, log, probeConnectivity,
       wake() {
-        events.emit('suspend');
-        now += 13 * 60_000;
-        events.emit('resume');
-        now += 11_975;
-        events.emit('unlock-screen');
+        h.emit('suspend');
+        h.jump(13 * 60_000);
+        h.emit('resume');
+        h.advance(11_975);
+        h.emit('unlock-screen');
       },
       async advance(ms: number) {
         await Promise.resolve();
         await Promise.resolve();
-        now += ms;
+        h.advance(ms);
       },
     };
   }
 
-  it('keeps the overdue hook queued until the network recovers about ten seconds after wake', async () => {
+  it.each([undefined, 'enforce'] as const)('keeps an overdue hook queued until the network recovers in mode %s', async mode => {
     let online = false;
     const probe = vi.fn(async () => online);
-    const h = schedulerGate('enforce', probe);
+    const h = schedulerGate(mode, probe);
     const preRun = vi.fn(() => online);
     try {
       h.wake();
@@ -499,9 +499,9 @@ describe('sleep-aware scheduler gate', () => {
     } finally { h.dispose(); }
   });
 
-  it('fails open at the 90-second limit even with an unanswered probe', async () => {
+  it.each([undefined, 'enforce'] as const)('fails open at the 90-second limit in mode %s even with an unanswered probe', async mode => {
     const probe = vi.fn(() => new Promise<boolean>(() => {}));
-    const h = schedulerGate('enforce', probe);
+    const h = schedulerGate(mode, probe);
     try {
       h.wake();
       expect(h.canTick(h.due)).toBe(false);
@@ -514,9 +514,9 @@ describe('sleep-aware scheduler gate', () => {
     } finally { h.dispose(); }
   });
 
-  it('releases on the first online result and keeps the normal three-second stagger', async () => {
+  it.each([undefined, 'enforce'] as const)('keeps the three-second stagger in mode %s after the first online result', async mode => {
     const probe = vi.fn(async () => true);
-    const h = schedulerGate('enforce', probe);
+    const h = schedulerGate(mode, probe);
     try {
       h.wake();
       expect(h.canTick(h.due)).toBe(false);
@@ -529,16 +529,207 @@ describe('sleep-aware scheduler gate', () => {
     } finally { h.dispose(); }
   });
 
-  it('records would-wait without blocking dispatch in shadow', async () => {
-    const probe = vi.fn(async () => false);
-    const h = schedulerGate('shadow', probe);
+  it.each([undefined, 'enforce'] as const)('holds through the 8- and 26-second notification wakes in mode %s', async mode => {
+    const h = schedulerGate(mode);
+    try {
+      h.emit('suspend');
+      expect(h.canTick()).toBe(false);
+      for (const duration of [8_000, 26_000]) {
+        h.jump(5 * 60_000);
+        h.emit('resume');
+        await h.advance(duration);
+        expect(h.canTick(h.due)).toBe(false);
+        h.emit('suspend');
+      }
+      h.jump(5 * 60_000);
+      h.emit('resume');
+      await h.advance(SLEEP_WAKE_STABLE_MS);
+      expect(isSleepWorkHeld()).toBe(false);
+      expect(h.canTick()).toBe(false);
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
+      h.emit('unlock-screen');
+      expect(h.canTick()).toBe(true);
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'unlock' }));
+    } finally { h.dispose(); }
+  });
+
+  it('ignores a single HID idle reset even after shadow has recorded a wake, then requires eight seconds of input', async () => {
+    const h = schedulerGate();
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('resume');
+      await h.advance(2_000);
+      h.setIdle(0);
+      await h.advance(1_000);
+      expect(h.deps.log).toHaveBeenCalledWith('state changed', expect.objectContaining({ to: 'awake', reason: 'user-input' }));
+      h.setIdle(2);
+      await h.advance(SLEEP_INPUT_CONFIRMATION_MS);
+      expect(h.canTick(h.due)).toBe(false);
+      h.setIdle(0);
+      await h.advance(SLEEP_INPUT_CONFIRMATION_MS);
+      expect(h.canTick()).toBe(false);
+      await h.advance(1_000);
+      expect(h.canTick()).toBe(true);
+    } finally { h.dispose(); }
+  });
+
+  it('ignores sustained input while locked and allows immediate unlock even without resume', async () => {
+    const h = schedulerGate();
+    try {
+      h.emit('lock-screen');
+      h.emit('suspend');
+      h.jump(60_000);
+      h.setIdle(0);
+      await h.advance(2 * SLEEP_INPUT_CONFIRMATION_MS);
+      expect(h.canTick()).toBe(false);
+      h.emit('unlock-screen');
+      expect(h.canTick()).toBe(true);
+    } finally { h.dispose(); }
+  });
+
+  it.each(['shadow', 'enforce'] as const)('holds an overdue task after a wake is reverted in mode %s', async mode => {
+    const h = schedulerGate(mode);
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('unlock-screen');
+      expect(h.canTick()).toBe(true);
+      await h.advance(SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS - SLEEP_SAMPLE_INTERVAL_MS);
+      h.jump(220_000);
+
+      expect(h.deps.log).toHaveBeenCalledWith('false wake reverted', { reason: 'unlock', durationMs: 220_000 });
+      expect(h.canTick(h.due)).toBe(false);
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
+
+      h.emit('resume');
+      expect(h.canTick(h.due)).toBe(false);
+      h.emit('unlock-screen');
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.probeConnectivity).toHaveBeenCalledOnce();
+    } finally { h.dispose(); }
+  });
+
+  it('releases a scheduled task after 120 stable seconds following a short gap after unlock', async () => {
+    const h = schedulerGate();
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('unlock-screen');
+      expect(h.canTick()).toBe(true);
+      await h.advance(10_000);
+      h.jump(4_000);
+
+      expect(h.deps.log).toHaveBeenCalledWith('false wake reverted', { reason: 'unlock', durationMs: 4_000 });
+      await h.advance(SLEEP_SCHEDULER_RESUME_FALLBACK_MS - SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick(h.due)).toBe(false);
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
+      await h.advance(SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick()).toBe(true);
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'resume-fallback' }));
+    } finally { h.dispose(); }
+  });
+
+  it.each([5_000, -4_000])('clears partially confirmed input across a %i ms clock discontinuity', async gap => {
+    const h = schedulerGate();
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('resume');
+      h.setIdle(0);
+      await h.advance(SLEEP_INPUT_CONFIRMATION_MS);
+      expect(h.canTick()).toBe(false);
+      h.jump(gap);
+      await h.advance(SLEEP_INPUT_CONFIRMATION_MS + 1_000);
+      expect(h.canTick()).toBe(false);
+      await h.advance(1_000);
+      expect(h.canTick()).toBe(true);
+    } finally { h.dispose(); }
+  });
+
+  it.each([
+    [true, SLEEP_SCHEDULER_RESUME_FALLBACK_MS, 'resume-fallback'],
+    [false, SLEEP_CLOCK_FALLBACK_MS, 'clock-fallback'],
+  ] as const)('releases an unattended locked Mac after stable samples (resume: %s)', async (resumed, duration, reason) => {
+    const h = schedulerGate();
+    try {
+      h.emit('suspend');
+      h.emit('lock-screen');
+      h.jump(10 * 60_000);
+      if (resumed) h.emit('resume');
+      await h.advance(duration - SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick(h.due)).toBe(false);
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
+      await h.advance(SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick()).toBe(true);
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: reason }));
+    } finally { h.dispose(); }
+  });
+
+  it('starts the stable observation again after a gap and discards the resume on a new suspend', async () => {
+    const h = schedulerGate();
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('resume');
+      const almostStable = SLEEP_SCHEDULER_RESUME_FALLBACK_MS - SLEEP_SAMPLE_INTERVAL_MS;
+      await h.advance(almostStable);
+      h.jump(60_000);
+      await h.advance(almostStable);
+      expect(h.canTick()).toBe(false);
+      h.emit('suspend');
+      await h.advance(SLEEP_SCHEDULER_RESUME_FALLBACK_MS);
+      expect(h.canTick()).toBe(false);
+      h.emit('resume');
+      await h.advance(almostStable);
+      expect(h.canTick()).toBe(false);
+      await h.advance(SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick()).toBe(true);
+    } finally { h.dispose(); }
+  });
+
+  it('does not reuse a pending network result across a second sleep even at the same clock time', async () => {
+    let completeFirst!: (online: boolean) => void;
+    const probe = vi.fn(() => new Promise<boolean>(() => {}))
+      .mockImplementationOnce(() => new Promise(resolve => { completeFirst = resolve; }));
+    const h = schedulerGate(undefined, probe);
     try {
       h.wake();
+      expect(h.canTick(h.due)).toBe(false);
+      h.emit('suspend');
+      h.emit('unlock-screen');
+      expect(h.canTick(h.due)).toBe(false);
+      completeFirst(true);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(false);
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally { h.dispose(); }
+  });
+
+  it.each([
+    ['darwin', 'off'],
+    ['linux', 'enforce'],
+  ] as const)('bypasses the scheduler gate on %s in mode %s', (platform, mode) => {
+    const h = schedulerGate(mode, undefined, platform);
+    try {
+      h.emit('suspend');
+      expect(h.canTick()).toBe(true);
+      h.jump(6 * 60 * 60_000);
+      h.emit('resume');
+      h.emit('unlock-screen');
       expect(h.canTick(h.due)).toBe(true);
-      await h.advance(10_000);
-      expect(h.canTick(h.due)).toBe(true);
-      expect(probe).toHaveBeenCalledOnce();
-      expect(h.log).toHaveBeenCalledWith('would-wait', expect.objectContaining({ source: 'scheduler' }));
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
     } finally { h.dispose(); }
   });
 
@@ -547,10 +738,12 @@ describe('sleep-aware scheduler gate', () => {
     const h = schedulerGate('enforce', probe);
     try {
       h.events.emit('lock-screen');
+      h.jump(8 * 60 * 60_000);
+      h.events.emit('resume');
       h.events.emit('unlock-screen');
       expect(h.canTick(h.due)).toBe(true);
       h.wake();
-      expect(h.canTick({ ...h.due, plannedFireAt: 14 * 60_000 })).toBe(true);
+      expect(h.canTick({ ...h.due, plannedFireAt: h.getNow() + 1_000 })).toBe(true);
       expect(probe).not.toHaveBeenCalled();
     } finally { h.dispose(); }
   });

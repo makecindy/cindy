@@ -4300,6 +4300,7 @@ export class PluginMarketService {
                     ...options.consent,
                     ...retainDownloads,
                     trust: inspected.trust.level,
+                    ...(plugin.scope === 'public' || plugin.scope === 'organization' ? { pluginScope: plugin.scope } : {}),
                     ...(allowDeferAfterEngineTurns ? { allowDeferAfterEngineTurns: true as const } : {}),
                     ...(reviewSourceChanged ? { force: true, freshGrant: true, originSourceChanged: true as const } : {}),
                   }

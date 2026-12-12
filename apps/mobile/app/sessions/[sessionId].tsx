@@ -201,6 +201,7 @@ import { sameArrayIdentity } from '@/utils/valueEquality';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { hasSessionEntryPreviewMismatch } from '@/session/sessionEntrySyncIndicator';
 import {
@@ -760,6 +761,7 @@ import {
   isAgentCapabilitiesGenerationCurrent,
   subscribeAgentCapabilities,
 } from '@/session/agentCapabilitiesCache';
+import { useSessionCapabilitiesRefreshNonce } from '@/session/sessionCapabilitiesRecovery';
 import {
   isMobileVoiceMicPermissionError,
   mobileVoiceMicPermissionError,
@@ -1362,8 +1364,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const {
     connectionEpoch,
     connectionIssue,
+    getDevicePresenceEpoch,
     getPresenceAvailability,
     getSubscriptionIdentity,
+    onAgentsChanged,
     readDeviceList,
     holdBackgroundConnection,
     recoverWaitingPeer,
@@ -1994,6 +1998,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId,
     pluginEngineTask || pluginEngineSwitchEligible || pendingCreationModelPickerOpen,
     pluginPushRefreshActive,
+    connectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => [...new Set([
@@ -3711,6 +3716,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     applyComposerDocument(next, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDocument, composerDraftHydrated, quotes, sessionId]);
 
+  const capabilitiesRefreshNonce = useSessionCapabilitiesRefreshNonce({
+    deviceId,
+    secondaryDeviceId: modelCapabilitiesDeviceId !== deviceId ? modelCapabilitiesDeviceId : null,
+    connectionEpoch,
+    devicePresenceEpoch: deviceId ? (getDevicePresenceEpoch?.(deviceId) ?? 0) : 0,
+    online: status === 'online',
+    targetAvailable: getPresenceAvailability(deviceId) !== false,
+    pickerOpen: modelCatalogOpen,
+    hasCapabilities: hostCapabilities !== null,
+    capabilitiesLoading,
+    onAgentsChanged,
+  });
+
   useEffect(() => {
     if (!currentAgentKind || !deviceId) {
       capabilitiesLoadSeqRef.current += 1;
@@ -3769,7 +3787,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
       unsubscribe();
     };
-  }, [currentAgentKind, deviceId, maker, openLink]);
+  }, [capabilitiesRefreshNonce, currentAgentKind, deviceId, maker, openLink]);
 
   useEffect(() => {
     if (
@@ -3858,6 +3876,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
   }, [
     agentSwitchIntent?.targetAgentKind,
+    capabilitiesRefreshNonce,
     deviceId,
     maker,
     modelSheetAgentKind,
@@ -9819,7 +9838,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen);
+    useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen, connectionEpoch);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -12253,6 +12272,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 variant="inline"
               />
             ) : null}
+            <AgentNetRefusalBanner
+              density="compact"
+              suppressed={isSharedTaskAccessRevoked || quietConnection || showConnectionBanner || showCachedHistoryNotice}
+              variant="inline"
+            />
           </View>
         </View>
         </SessionChromeLayer>
@@ -12893,8 +12917,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               warningNotice: composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
               agents: sessionPickerAgents,
               loadCapabilities: async (agent) => {
-                const result = normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(agent));
+                const targetDeviceId = modelCapabilitiesDeviceId;
+                const generation = getAgentCapabilitiesGeneration(targetDeviceId);
+                const raw = await loadComposerAgentCapabilities(agent);
+                const result = normalizeMobileAgentCapabilities(raw);
                 if (!result) throw new Error('Capabilities unavailable');
+                commitAgentCapabilities(targetDeviceId, agent, generation, result, raw);
                 return result;
               },
               onSelect: selectUnifiedComposerModel,

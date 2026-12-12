@@ -32,4 +32,38 @@ describe('NdjsonLineDecoder', () => {
     const out = dec.push('\r\n{"a":1}\r\n\n{"b":2}\n');
     expect(out).toEqual([{ a: 1 }, { b: 2 }]);
   });
+
+  it('joins many tiny fragments before decoding adjacent good, corrupt and partial lines', () => {
+    const corrupt: string[] = [];
+    const dec = new NdjsonLineDecoder({ onCorruptLine: (line) => corrupt.push(line) });
+    const text = '🧭中文'.repeat(512);
+    const bytes = Buffer.from(JSON.stringify({ text }) + '\r');
+    const out: unknown[] = [];
+    for (let i = 0; i < bytes.length; i++) out.push(...dec.push(bytes.subarray(i, i + 1)));
+    expect(out).toEqual([]);
+    expect(dec.push('\n \r\n{"id":2}\nbro')).toEqual([{ text }, { id: 2 }]);
+    expect(dec.push(Buffer.from('ken\r'))).toEqual([]);
+    expect(dec.push('\n3\n"end')).toEqual([3]);
+    expect(corrupt).toEqual(['broken']);
+    expect(dec.push('"\n')).toEqual(['end']);
+  });
+
+  it('accepts exactly the UTF-16 character limit including the newline', () => {
+    const dec = new NdjsonLineDecoder();
+    const limit = 16 * 1024 * 1024;
+    expect(dec.push(' '.repeat(limit - 5))).toEqual([]);
+    expect(dec.push(Buffer.from('"🧭"\n'))).toEqual(['🧭']);
+  });
+
+  it('drops the whole overflowing push, reports its bounded preview and recovers', () => {
+    const corrupt: string[] = [];
+    const dec = new NdjsonLineDecoder({ onCorruptLine: (line) => corrupt.push(line) });
+    const limit = 16 * 1024 * 1024;
+    expect(dec.push('1')).toEqual([]);
+    for (let i = 0; i < 1024; i++) dec.push(' ');
+    expect(dec.push(' '.repeat(limit - 1027))).toEqual([]);
+    expect(dec.push('\n2\n')).toEqual([]);
+    expect(corrupt).toEqual(['1' + ' '.repeat(199) + '…(' + (limit + 1) + ' chars)']);
+    expect(dec.push('3\n')).toEqual([3]);
+  });
 });
