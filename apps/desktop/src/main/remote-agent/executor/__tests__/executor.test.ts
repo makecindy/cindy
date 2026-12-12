@@ -144,6 +144,18 @@ describe('workspace', () => {
     expect(workspace.contains(path.join(project, 'link', 'x.txt'))).toBe(false);
     expect(workspace.contains(path.join(project, '..', 'outside'))).toBe(false);
   });
+
+  it('treats names that begin with two dots as part of the workspace', () => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const dotted = path.join(project, '..notes');
+    fs.mkdirSync(dotted);
+    expect(workspace.contains(dotted)).toBe(true);
+    expect(workspace.contains(path.join(dotted, 'a.txt'))).toBe(true);
+    expect(workspace.contains(path.join(project, '..', 'outside'))).toBe(false);
+    const gate = new ExecutorGate(workspace, 'normal');
+    expect(gate.authorize({ kind: 'write', path: path.join(dotted, 'a.txt') }).ok).toBe(true);
+    expect(gate.authorize({ kind: 'read', path: dotted, scope: 'tree' }).ok).toBe(true);
+  });
 });
 
 describe('permission ceiling', () => {
@@ -255,6 +267,25 @@ describe('Claude Code style file tools', () => {
     expect(text(refused)).toContain('exceeds maximum allowed size');
     const ranged = text(await executor.callTool('Read', { file_path: file, offset: 1, limit: 1 }));
     expect(ranged).toBe(`1\t${'x'.repeat(2000)}`);
+  });
+
+  it('stops at the end of the requested range instead of scanning the rest of a large file', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'long.txt');
+    fs.writeFileSync(file, 'line\n'.repeat(400_000));
+    const createReadStream = fs.createReadStream;
+    let reachedEnd = false;
+    const opened = vi.spyOn(fs, 'createReadStream').mockImplementation((...args) => {
+      const stream = createReadStream(...args);
+      stream.once('end', () => { reachedEnd = true; });
+      return stream;
+    });
+    try {
+      expect(text(await executor.callTool('Read', { file_path: file, offset: 1, limit: 2 }))).toBe('1\tline\n2\tline');
+      expect(reachedEnd).toBe(false);
+    } finally {
+      opened.mockRestore();
+    }
   });
 
   it('returns images as image content', async () => {
@@ -510,6 +541,23 @@ describe('Claude Code style file tools', () => {
     const notebook = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(notebook.cells.map((cell: { source: string }) => cell.source)).toEqual(['print(2)', '# hi']);
     expect(notebook.cells[0].outputs).toEqual([]);
+  });
+
+  it('refuses notebooks whose content is not a notebook object and leaves the file as it is', async () => {
+    const { executor } = makeExecutor();
+    for (const [index, content] of ['null', '5', '["keep"]'].entries()) {
+      const file = path.join(project, `not-a-notebook-${index}.ipynb`);
+      fs.writeFileSync(file, content);
+      const shown = await executor.callTool('Read', { file_path: file });
+      expect(shown.isError).toBeUndefined();
+      expect(text(shown)).toBe(content);
+      const edited = await executor.callTool('NotebookEdit', {
+        notebook_path: file, edit_mode: 'insert', cell_type: 'code', new_source: 'print(2)',
+      });
+      expect(edited.isError).toBe(true);
+      expect(text(edited)).toContain('Notebook is not a valid notebook');
+      expect(fs.readFileSync(file, 'utf8')).toBe(content);
+    }
   });
 
   it('does not reuse a local Write approval for a second call on the same file', async () => {

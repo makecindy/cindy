@@ -383,7 +383,10 @@ async function readLineRange(absPath: string, start: number, limit: number): Pro
   try {
     for await (const line of reader) {
       total += 1;
-      if (total >= start && lines.length < limit) lines.push(line);
+      if (total >= start && lines.length < limit) {
+        lines.push(line);
+        if (lines.length >= limit) break;
+      }
     }
   } finally {
     reader.close();
@@ -477,6 +480,10 @@ function outputText(output: Record<string, unknown>): string {
   return '';
 }
 
+function isNotebookObject(value: unknown): value is Notebook {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function renderNotebook(raw: string): string {
   let notebook: Notebook;
   try {
@@ -484,6 +491,7 @@ function renderNotebook(raw: string): string {
   } catch {
     return raw;
   }
+  if (!isNotebookObject(notebook)) return raw;
   const cells = Array.isArray(notebook.cells) ? notebook.cells : [];
   if (cells.length === 0) return '<system-reminder>Warning: the notebook has no cells.</system-reminder>';
   return cells.map((cell, index) => {
@@ -650,6 +658,7 @@ export async function ccNotebookEdit(
   } catch {
     return textResult('Notebook is not valid JSON.', true);
   }
+  if (!isNotebookObject(notebook)) return textResult('Notebook is not a valid notebook (expected a JSON object).', true);
   const cells = Array.isArray(notebook.cells) ? notebook.cells : [];
   notebook.cells = cells;
   const mode = input.edit_mode ?? 'replace';
