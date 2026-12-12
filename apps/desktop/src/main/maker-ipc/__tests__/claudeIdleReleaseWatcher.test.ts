@@ -77,6 +77,71 @@ describe('ordinary Claude idle runtime release', () => {
     f.watcher.stop();
   });
 
+  it.each(['pending', 'answer_in_flight', 'unavailable'] as const)('does not count %s questions toward the idle limit', async status => {
+    const f = fixture('codex');
+    const { maxIdleResident } = defaultIdleResidentWatermarks();
+    for (let i = 0; i < maxIdleResident; i++) f.deps.listSessions().push({ ...f.session, id: 'idle-' + i });
+    f.session.manageAsyncUserQuestions = () => {
+      if (status === 'unavailable') throw Error('unavailable');
+      return { questions: [{ request_id: 'q', question: 'Continue?', status }] };
+    };
+    await f.watcher.scanNow();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.deps.memoryPressure.mockReturnValue(true);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledTimes(2);
+    expect(f.deps.listSessions()).toContain(f.session);
+    f.watcher.stop();
+  });
+
+  it('ends an active drain when the remaining ACP sessions acquire questions and keeps their original deadlines', async () => {
+    const f = fixture('acp');
+    const { maxIdleResident } = defaultIdleResidentWatermarks();
+    for (let i = 0; i < maxIdleResident; i++) f.deps.listSessions().push({ ...f.session, id: 'idle-' + i });
+    await f.watcher.scanNow();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledTimes(4);
+    for (const session of f.deps.listSessions()) {
+      session.manageAsyncUserQuestions = () => ({ questions: [{ request_id: 'q', question: 'Continue?', status: 'pending' }] });
+    }
+    f.deps.listSessions().push({ ...f.session, id: 'fresh' });
+    await f.watcher.scanNow();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenCalledTimes(4);
+    f.advance(20);
+    await f.watcher.scanNow();
+    expect(f.deps.released).toHaveBeenLastCalledWith('fresh', 30 * 60_000);
+    f.advance(80);
+    await f.watcher.scanNow();
+    expect(f.deps.listSessions()).toHaveLength(0);
+    f.watcher.stop();
+  });
+
+  it('keeps the pressure batch for eligible sessions when one question expires and another arrives during a lookup', async () => {
+    const f = fixture('codex');
+    const pending = () => ({ questions: [{ request_id: 'q', question: 'Continue?', status: 'pending' as const }] });
+    const late = { ...f.session, id: 'late' };
+    f.session.manageAsyncUserQuestions = pending;
+    await f.watcher.scanNow();
+    f.advance(115);
+    f.deps.listSessions().push(late, { ...late, id: 'first' }, { ...late, id: 'second' });
+    await f.watcher.scanNow();
+    f.deps.isOrdinaryTask.mockImplementation(async id => {
+      if (id === late.id) late.manageAsyncUserQuestions = pending;
+      return true;
+    });
+    f.advance(5);
+    f.deps.memoryPressure.mockReturnValue(true);
+    await f.watcher.scanNow();
+    expect(f.deps.released.mock.calls.map(([id]) => id)).toEqual(['task', 'first', 'second']);
+    expect(f.deps.listSessions()).toEqual([late]);
+    f.watcher.stop();
+  });
+
   it('excludes running sessions from the idle limit and releases the oldest idle batch first', async () => {
     const f = fixture('acp');
     let running = true;
