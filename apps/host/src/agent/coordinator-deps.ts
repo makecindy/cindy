@@ -382,6 +382,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
+    scheduledModelFallbackAllowed: undefined,
     onSchedulerQueueHeadRetryClaim: undefined,
     onUserAction: (id) => {
       ctx.turnNotificationRegistry?.onUserAction(id);

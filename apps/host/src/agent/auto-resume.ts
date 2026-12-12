@@ -126,6 +126,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
+    rearmScheduledModelPreparation: undefined,
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
     isLocalSleepExecution: undefined,
