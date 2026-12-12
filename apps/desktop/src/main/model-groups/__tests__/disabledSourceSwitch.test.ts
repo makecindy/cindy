@@ -119,6 +119,78 @@ const targetKey = (decision: ModelGroupTurnDecisionSwitch) => modelGroupCandidat
 });
 
 describe('auto merged route: a source turned off moves its open tasks on the next message', () => {
+  it.each([true, false])('preserves speed preference on disabled source replacement (stateful=%s)', async stateful => {
+    const fast = { ...LOCAL_B, providerId: 'openai-fast' };
+    const { deps } = setup(autoRoute('expiring', [{ ...LOCAL_A, off: true }, LOCAL_B, fast]), {
+      facts: candidate => candidate.providerId === fast.providerId ? { fastMode: 'ultrafast' } : {},
+    });
+    const ports = deps(modelGroupCandidateKey(LOCAL_A));
+    if (!stateful) delete ports.pickWithRouteState;
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(ports, 's1', { ...CURRENT, fastMode: 'ultrafast' }));
+    expect(decision.target).toMatchObject({ providerId: fast.providerId, fastMode: 'ultrafast' });
+  });
+
+  it.each([true, false])('checks retained history before ranking automatic tiers (disabled=%s)', async disabled => {
+    const backup = { ...LOCAL_B, providerId: 'backup', tier: 'secondary' as const };
+    const fallback = { ...LOCAL_B, providerId: 'fallback', tier: 'fallback' as const };
+    const { deps } = setup(autoRoute('expiring', [{ ...LOCAL_A, off: disabled }, fallback, backup, LOCAL_B]), {
+      facts: candidate => ({
+        available: candidate.providerId !== LOCAL_A.providerId,
+        contextWindow: candidate.providerId === LOCAL_B.providerId ? 24_000 : 128_000,
+      }),
+    });
+    const routing = deps(modelGroupCandidateKey(LOCAL_A));
+    const retained = { ...CURRENT, sdkSessionId: 'history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0 };
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'existing', retained)).target.providerId).toBe(backup.providerId);
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'new', CURRENT)).target.providerId).toBe(LOCAL_B.providerId);
+  });
+
+  it.each([0, null, undefined])('does not send retained history to a smaller source with usage %s', async (contextTokens) => {
+    const { deps, recordDecision } = setup(autoRoute('rotate', [{ ...LOCAL_A, off: true }, LOCAL_B]), {
+      facts: candidate => ({ contextWindow: candidate.providerId === LOCAL_A.providerId ? 128_000 : 24_000 }),
+    });
+    const routing = deps(modelGroupCandidateKey(LOCAL_A));
+    await expect(evaluateModelGroupBeforeSend(routing, 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens,
+    })).resolves.toEqual({ action: 'keep', reason: 'no-alternative' });
+    expect(recordDecision).not.toHaveBeenCalled();
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'new', {
+      ...CURRENT, contextTokens,
+    })).target.providerId).toBe(LOCAL_B.providerId);
+    expect(asSwitch(await evaluateModelGroupBeforeSend(routing, 'known', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 75_000,
+    }))).toMatchObject({ target: { providerId: LOCAL_B.providerId }, requiresHandoffForWindow: true });
+  });
+
+  it('can fail over to a verified non-smaller window with missing usage', async () => {
+    const wide = { ...LOCAL_B, providerId: 'wide' };
+    const { deps } = setup(autoRoute('order', [LOCAL_A, LOCAL_B, wide]), {
+      facts: candidate => ({
+        available: candidate.providerId !== LOCAL_A.providerId,
+        contextWindow: candidate.providerId === LOCAL_B.providerId ? 24_000 : 128_000,
+      }),
+    });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0,
+    });
+    expect(decision).toMatchObject({
+      action: 'switch', cause: 'preflight-unavailable', target: { providerId: wide.providerId },
+    });
+  });
+
+  it.each([
+    [0, { action: 'keep', reason: 'no-alternative' }],
+    [128_000, { action: 'switch', cause: 'source-disabled', target: { providerId: LOCAL_B.providerId } }],
+  ])('checks a zero-usage task using its effective window of %s', async (contextWindow, expected) => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B]), {
+      facts: candidate => ({ contextWindow: candidate.providerId === LOCAL_A.providerId ? 1_000_000 : 128_000 }),
+    });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0, contextWindow,
+    });
+    expect(decision).toMatchObject(expected);
+  });
+
   it('switches away even when automatic switching is off', async () => {
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }));
     const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
@@ -214,6 +286,16 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
       crossEngine: false,
       requiresHandoffForWindow: true,
     });
+  });
+
+  it('checks context capacity before automatic tiers when a source is disabled', async () => {
+    const { deps } = setup(autoRoute('expiring', [{ ...LOCAL_A, off: true }, LOCAL_B, { ...OTHER_ENGINE, tier: 'secondary' }]), {
+      facts: (candidate) => ({ contextWindow: candidate.providerId === LOCAL_B.providerId ? 64_000 : 200_000 }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(
+      deps(modelGroupCandidateKey(LOCAL_A)), 's1', { ...CURRENT, contextTokens: 100_000 },
+    ));
+    expect(decision.target.providerId).toBe(OTHER_ENGINE.providerId);
   });
 
   it('still prefers an image-capable source for a message with images', async () => {
@@ -331,9 +413,11 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     it('moves a task off the turned-off source and picks from the route the exception chose', async () => {
       const { deps } = setup(
         autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false, exceptions: allDay }),
-        { routes: [night] },
+        { routes: [night], facts: () => ({ contextWindow: 128_000 }) },
       );
-      const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', warm));
+      const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+        ...warm, contextWindow: 128_000,
+      }));
       expect(decision).toMatchObject({
         cause: 'source-disabled',
         groupName: 'OpenAI Auto',
@@ -507,5 +591,54 @@ describe('applying a disabled-source switch before sending', () => {
     expect(describeModelGroupTurnSwitchCause(translate, 'preflight-unavailable')).toBe('modelGroups.turnSwitch.preflightUnavailable');
     expect(describeModelGroupTurnSwitchCause(translate, 'image-input')).toBe('modelGroups.turnSwitch.imageInput');
     expect(describeModelGroupTurnSwitchCause(translate, 'cache-expired')).toBe('modelGroups.turnSwitch.cacheExpired');
+  });
+});
+
+describe('revisiting a long native conversation', () => {
+  it.each([
+    { signal: 'load', local: { running: 1 }, other: {} },
+    { signal: 'quality', local: { qualityPenalty: 0.2 }, other: {} },
+    { signal: 'speed', local: {}, other: { fastMode: 'ultrafast' as const } },
+  ])('considers $signal after filtering out the tight current source', async ({ local, other }) => {
+    const { deps } = setup(autoRoute('expiring', [LOCAL_A, LOCAL_B, OTHER_ENGINE]), {
+      facts: candidate => ({
+        contextWindow: 100_000,
+        inner: { limited: false, fiveHourTight: candidate === LOCAL_A, headroom: 50, urgency: candidate === OTHER_ENGINE ? 0.74 : 0.8 },
+        ...(candidate === OTHER_ENGINE ? other : local),
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native', fastMode: 'ultrafast',
+      contextTokens: 65_000, lastTurnEndedAt: NOW - 25 * 3_600_000,
+    }));
+    expect(decision.cause).toBe('cache-expired');
+    expect(targetKey(decision)).toBe(modelGroupCandidateKey(OTHER_ENGINE));
+  });
+
+  it.each([
+    { native: true, urgency: 0.78, expected: LOCAL_B },
+    { native: false, urgency: 0.78, expected: OTHER_ENGINE },
+    { native: true, urgency: 0.52, expected: OTHER_ENGINE },
+    { native: true, urgency: 2.99, expected: LOCAL_B },
+    { native: true, urgency: 0.78, tier: 'secondary' as const, expected: OTHER_ENGINE },
+    { native: true, urgency: 0.78, running: 1, expected: OTHER_ENGINE },
+  ])('uses the same Harness only for comparable peers (case $#)', async ({ native, urgency, tier, running, expected }) => {
+    const peer = { ...LOCAL_B, tier };
+    const { deps } = setup(autoRoute('expiring', [LOCAL_A, OTHER_ENGINE, peer]), {
+      facts: candidate => ({
+        contextWindow: 100_000,
+        running: candidate === peer ? running : 0,
+        inner: {
+          limited: false, fiveHourTight: candidate === LOCAL_A, headroom: 50,
+          urgency: candidate === OTHER_ENGINE ? (urgency > 2 ? 3 : 0.8) : urgency,
+        },
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: native ? 'native' : null,
+      contextTokens: 65_000, lastTurnEndedAt: NOW - 25 * 3_600_000,
+    }));
+    expect(decision.cause).toBe('cache-expired');
+    expect(targetKey(decision)).toBe(modelGroupCandidateKey(expected));
   });
 });

@@ -183,6 +183,7 @@ import {
   parsePeerAppUpdateRequest,
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
+import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberNotification: 'unbound',
@@ -284,7 +285,7 @@ export interface HostDeviceLinkPorts {
   };
   discord?(): Pick<ReturnType<typeof createHostDiscord>, 'readStatus' | 'listChannels' | 'setChannelAccess'> | null;
   refreshToken?(): Promise<void>;
-  invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  invoke(path: string, body?: any, context?: { caller?: string; assertCurrent?: () => void }): Promise<ServiceResult>;
   invokeLearn?(channel: string, args: unknown[], assertAuthorized: () => void): Promise<unknown>;
   schedules?: ReturnType<typeof createScheduleOperations>;
   inboxCompletion?: HostInboxCompletionPorts;
@@ -431,11 +432,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const assertCurrent = () => { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); };
   const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
     && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
-  const call = async (path: string, body?: any) => {
+  const call = async (path: string, body?: any, extraContext?: { assertCurrent?: () => void }) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
-    const context = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
-    if (context) appCallers.add(source!.controllerDeviceId);
+    const baseContext = source && !source.sharedTask ? { caller: `device:${source.controllerDeviceId}` } : undefined;
+    if (baseContext) appCallers.add(source!.controllerDeviceId);
+    const context = extraContext ? { ...baseContext, ...extraContext } : baseContext;
     const result = await deps.invoke(path, body, context);
     assertCurrent();
     if (result.status >= 400) throw new Error(result.body?.message ?? result.body?.error ?? 'Host operation failed');
@@ -489,7 +491,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       assertAccess();
       return companionControl.active(assertAccess);
     },
-    mergeSupported: false,
     inactiveFailure: { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' },
   });
   registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {
@@ -2004,6 +2005,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     }
   };
+  dispatch.setCloudPrivateInvokeHandler(
+    createModelGroupsChannel({
+      isInstanceOwner: () => current(),
+      owner: currentHostOwnerStamp,
+      read: async () => (await call('/api/model-groups/settings-read')) ?? null,
+      async save(update, options) {
+        options.assertCurrent();
+        const saved = await call(
+          '/api/model-groups/settings-save',
+          { update, revision: options.expectedRevision },
+          { assertCurrent: options.assertCurrent },
+        );
+        options.assertCurrent();
+        return saved;
+      },
+      changed: () => emitScoped(MAKER_PUSH.PROVIDER_CHANGED, {}),
+    }),
+  );
   const usageAndPlugins = registerHostUsageAndPluginChannels({
     registry,
     current,
@@ -2619,6 +2638,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   sync();
   void sshAccess?.activate();
   return {
+    sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
     settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
     async listCompanionDevices() {
       assertCurrent();

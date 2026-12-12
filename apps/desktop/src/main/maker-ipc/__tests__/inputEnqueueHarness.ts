@@ -1,3 +1,4 @@
+import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
@@ -204,6 +205,7 @@ export function createRemoteCompactHarness(
     assertExpectedRemoteInputClearBoundary: () => {},
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     pluginEngineHostProviderIdFromProviderId,
+    compactInputOptions,
     inputCoordinator,
   };
   new Function(...Object.keys(bindings), compiledCompact)(...Object.values(bindings));

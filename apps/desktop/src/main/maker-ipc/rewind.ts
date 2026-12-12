@@ -100,9 +100,10 @@ export function registerMakerRewindIpc(): void {
             assertRewindOwner(ownerScope);
             await prepareSessionForHistoryAction(sid, 'rewind');
             assertRewindOwner(ownerScope);
-            return await previewRewindAtMessage(sid, cid);
+            return await previewRewindAtMessage(sid, cid, () => assertRewindOwner(ownerScope));
           } finally {
             await releaseSessionAfterHistoryAction(sid);
+            assertRewindOwner(ownerScope);
           }
         });
       } catch (err) {

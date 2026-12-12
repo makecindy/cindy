@@ -83,6 +83,25 @@ describe('WeCom registration landing (T3)', () => {
     expect(f.added).toHaveLength(0);
   });
 
+  it('retires polling cleanly without unhandled rejection if ownership ports throw', async () => {
+    const { f, ports, core } = fixture();
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => { rejections.push(reason); };
+    process.on('unhandledRejection', onRejection);
+    try {
+      await core.begin({ botId: 'bot-1' });
+      ports.isOwnerBoundaryPending = () => { throw new Error('[UNSUPPORTED_CAPABILITY] closed'); };
+      ports.ownerKey = () => { throw new Error('[UNSUPPORTED_CAPABILITY] closed'); };
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.polls).toHaveLength(0);
+      expect(f.added).toHaveLength(0);
+      expect(rejections).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+
   it('keeps a new run cancellable when an old run is cancelled before the new QR arrives', async () => {
     const { f, ports, core } = fixture();
     const first = await core.begin({ botId: 'bot-1' });

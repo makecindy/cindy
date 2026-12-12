@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
+import { bindDelegatedMigrationAttachmentAuth, shouldResetMigrationAttachment } from '../delegatedHostAuth.js';
 import { createHostClient } from '../host-delegation.js';
 import { createHostRosterSync } from '../host-roster-sync.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -146,6 +147,8 @@ it('reconnects the real event callback to the new instance and replays after app
   };
   const callback = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
     confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
+    bindDelegatedMigrationAttachmentAuth, connectedInstance: 'original', migrationAttachment: new AbortController(),
+    shouldResetMigrationAttachment,
     ipcProxy: { invalidate() {} }, delegation: { instanceId: 'original' }, hostClient: f.client,
     createHostClient: () => replacement, rosterSync, projectWindowOwnerStamp: f.ports.owner,
     matchesHostIpcOwnerStamp: () => false, applyHostAuthStateImpl: applyAuth,
@@ -251,6 +254,8 @@ it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply 
     await opened.promise;
     const beforeEvents = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
       confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
+      bindDelegatedMigrationAttachmentAuth, connectedInstance: delegation.instanceId,
+      migrationAttachment: new AbortController(), shouldResetMigrationAttachment,
       ipcProxy: { invalidate() {} }, delegation, hostClient: client, createHostClient: () => eventClient,
       rosterSync: sync, projectWindowOwnerStamp: f.ports.owner, matchesHostIpcOwnerStamp: () => true,
       applyHostAuthStateImpl: () => {}, ghostsSync: null, ghostMirrors: null, hostTerminalLifecycle: { replay() {} },

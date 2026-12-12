@@ -7,6 +7,7 @@ import { getDbClient, isDbClientNotReadyError } from '../localDb/client/current.
 import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
 import {
   readTaskInboxViewFromDb,
+  resolveCallerTaskOwnerFromDb,
   type TaskInboxLiveSessionLike,
   type TaskInboxRow,
 } from '../localDb/taskInboxViewCore.js';
@@ -21,6 +22,7 @@ export interface HistoryTaskInboxCallbacksDeps {
   getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
   isProjectMuted?(row: TaskInboxRow): boolean;
   listQueuedCounts?(sessionIds: string[]): Promise<Record<string, number> | null>;
+  getUserDataDir?(): string | null;
 }
 
 export function createHistoryToolCallbacks(deps: {
@@ -28,7 +30,7 @@ export function createHistoryToolCallbacks(deps: {
   invokeRemote: ChatHistoryReaderDeps['invokeRemote'];
   taskInbox?: HistoryTaskInboxCallbacksDeps;
 }): Pick<NonNullable<XdtHelperMcpDeps['history']>,
-  'resolveSessionScope' | 'listWorkdirs' | 'listSessions' | 'listTasks' | 'getMessages' | 'searchChatHistory'> {
+  'resolveSessionScope' | 'listWorkdirs' | 'listSessions' | 'listTasks' | 'resolveCallerTaskOwner' | 'getMessages' | 'searchChatHistory'> {
   const failure = (error: unknown) => ({ ok: false as const,
     errorCode: isDbClientNotReadyError(error) ? 'HOST_NOT_READY' as const : 'INTERNAL' as const,
     message: error instanceof Error ? error.message : String(error) });
@@ -55,6 +57,14 @@ export function createHistoryToolCallbacks(deps: {
             try {
               const result = await readTaskInboxViewFromDb(getDbClient().drizzle, args, deps.taskInbox!);
               return { ok: true as const, result };
+            } catch (error) {
+              return failure(error);
+            }
+          },
+          async resolveCallerTaskOwner(args: { callerSessionId?: string; teammateId?: string }) {
+            try {
+              const owner = await resolveCallerTaskOwnerFromDb(getDbClient().drizzle, args);
+              return { ok: true as const, ...owner };
             } catch (error) {
               return failure(error);
             }

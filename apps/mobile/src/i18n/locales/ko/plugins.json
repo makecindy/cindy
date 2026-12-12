@@ -293,6 +293,7 @@
       "networkSecretGhCliDetail": "호스트는 필요할 때만 로컬 gh 로그인 토큰을 읽어 GitHub API 요청에만 주입합니다. 플러그인 코드는 토큰을 읽거나 저장할 수 없습니다. gh를 사용할 수 없으면 플러그인 설정에서 예비 Personal Access Token을 구성할 수 있습니다.",
       "networkSecretOrganizationIdentity": "Cindy 조직 사용자 신원을 자격 증명 \"{{name}}\"(으)로 사용합니다",
       "networkSecretOrganizationIdentityDetail": "Cindy가 필요할 때 단기 신원 어설션을 발급하며, 호스트만 명시된 서비스 호스트로 전송합니다. 플러그인 코드는 토큰을 읽거나 저장할 수 없습니다.",
+      "networkSecretPublicIdentity": "Cindy 신원 사용: 플러그인 백엔드에 이 플러그인 전용 고정 ID를 제공합니다(이메일, 전화번호 등 연락처 정보는 포함되지 않음)",
       "networkSecretOauth": "{{host}}에서 OAuth 인증을 진행하도록 안내합니다({{name}})",
       "networkSecretOauthDetail": "인증 흐름과 모든 토큰은 호스트가 관리하며 플러그인 코드는 읽을 수 없습니다. 클라이언트 자격 증명은 이 플러그인의 상세 페이지에서 직접 입력합니다. 아래는 요청되는 권한 범위(scopes) 원문이니 확인 후 허용하세요.",
       "networkConnections": "내가 추가한 {{label}}에 연결 가능",

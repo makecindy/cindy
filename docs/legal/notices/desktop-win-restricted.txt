@@ -1,13 +1,13 @@
 ==============================================================================
 RESTRICTED AND PROPRIETARY THIRD-PARTY COMPONENTS
-Cindy desktop application — Windows x64
+Cindy desktop application — Windows x64/arm64
 ==============================================================================
 
 本文件单列不是开放源代码许可的第三方组件;它们不计入开源包数量。
 This file separately discloses components not distributed under open-source licenses.
 
 ------------------------------------------------------------------------------
-Claude Code CLI@2.1.337
+Claude Code CLI@2.1.341
 Category: proprietary
 License: LicenseRef-Anthropic-Commercial-Terms
 Source: https://www.anthropic.com/legal/commercial-terms
@@ -139,6 +139,13 @@ FunASR 模型开源协议
 Category: proprietary
 License: LicenseRef-Anthropic-Commercial-Terms
 Source: https://github.com/anthropics/claude-agent-sdk-typescript
+------------------------------------------------------------------------------
+© Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance.
+
+------------------------------------------------------------------------------
+@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.321
+Category: proprietary
+License: LicenseRef-Anthropic-Commercial-Terms
 ------------------------------------------------------------------------------
 © Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance.
 
