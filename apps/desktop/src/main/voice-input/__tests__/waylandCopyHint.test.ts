@@ -23,6 +23,12 @@ vi.mock('../../localDesktopNotification.js', () => ({
   showLocalDesktopNotification: mocks.showLocal,
 }));
 
+import {
+  dismissWaylandCopiedToClipboardHint,
+  showWaylandCopiedToClipboardHint,
+  WAYLAND_COPY_HINT_CLOSE_MS,
+} from '../waylandCopyHint.js';
+
 describe('showWaylandCopiedToClipboardHint', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -31,12 +37,11 @@ describe('showWaylandCopiedToClipboardHint', () => {
     mocks.showLocal.mockClear();
   });
   afterEach(() => {
+    dismissWaylandCopiedToClipboardHint();
     vi.useRealTimers();
-    vi.resetModules();
   });
 
-  it('shows a silent Ctrl+V hint and closes it after a short delay', async () => {
-    const { showWaylandCopiedToClipboardHint, WAYLAND_COPY_HINT_CLOSE_MS } = await import('../waylandCopyHint.js');
+  it('shows a silent Ctrl+V hint and closes it after a short delay', () => {
     expect(showWaylandCopiedToClipboardHint()).toBe(true);
     expect(mocks.created).toHaveLength(1);
     expect(mocks.created[0]!.options).toEqual({
@@ -49,8 +54,7 @@ describe('showWaylandCopiedToClipboardHint', () => {
     expect(mocks.created[0]!.close).toHaveBeenCalledOnce();
   });
 
-  it('replaces the previous hint instead of stacking notifications', async () => {
-    const { showWaylandCopiedToClipboardHint } = await import('../waylandCopyHint.js');
+  it('replaces the previous hint instead of stacking notifications', () => {
     showWaylandCopiedToClipboardHint();
     showWaylandCopiedToClipboardHint();
     expect(mocks.created).toHaveLength(2);
@@ -58,8 +62,7 @@ describe('showWaylandCopiedToClipboardHint', () => {
     expect(mocks.created[1]!.close).not.toHaveBeenCalled();
   });
 
-  it('skips the hint when desktop notifications are unsupported or suppressed', async () => {
-    const { showWaylandCopiedToClipboardHint } = await import('../waylandCopyHint.js');
+  it('skips the hint when desktop notifications are unsupported or suppressed', () => {
     mocks.state.supported = false;
     expect(showWaylandCopiedToClipboardHint()).toBe(false);
     expect(mocks.created).toHaveLength(0);

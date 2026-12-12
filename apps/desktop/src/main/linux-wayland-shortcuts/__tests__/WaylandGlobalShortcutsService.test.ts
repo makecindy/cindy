@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
+import { linuxUserDesktopName } from '../../linuxInstallation.js';
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => '/app', getPath: () => '/app/Cindy' },
@@ -157,30 +158,36 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'dev' })).toBe('cindydev');
   });
 
-  // 用户安装识别依赖 Linux 的相对符号链接、readlink 结果和文件 uid；Windows 上 Node 会把
-  // 链接目标写成反斜杠且没有 uid 语义，与 linuxInstallation.test.ts 的真实文件系统用例同样不在 win32 跑。
-  it.skipIf(process.platform === 'win32')('resolves the per-prefix portal app_id for a real Linux user install', () => {
-    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-portal-appid-'));
-    try {
-      const prefix = path.join(tmpHome, '.local', 'opt', 'cindy');
-      const releaseDir = path.join(prefix, 'releases', '0.1.174');
-      fs.mkdirSync(releaseDir, { recursive: true });
-      const exePath = path.join(releaseDir, 'Cindy');
-      fs.writeFileSync(exePath, '');
-      fs.writeFileSync(path.join(prefix, '.cindy-user-install'), 'cindy-user-install-v1:global\n');
-      fs.symlinkSync('releases/0.1.174', path.join(prefix, 'current'));
-      const uid = process.getuid ? process.getuid() : 0;
-      const resolved = resolveLinuxPortalAppId({
+  it('resolves the per-prefix portal app_id for a recognized user install', () => {
+    const prefix = '/home/alice/.local/opt/cindy';
+    const recognizeUserInstallation = vi.fn(() => ({
+      prefix,
+      current: 'releases/0.1.174',
+      region: 'global' as const,
+    }));
+    const resolved = resolveLinuxPortalAppId({
+      isPackaged: true,
+      exePath: `${prefix}/releases/0.1.174/Cindy`,
+      home: '/home/alice',
+      uid: 1000,
+      region: 'global',
+      recognizeUserInstallation,
+    });
+    expect(recognizeUserInstallation).toHaveBeenCalledWith(`${prefix}/releases/0.1.174/Cindy`, '/home/alice', 1000);
+    expect(resolved).toMatch(/^com\.xd\.cindy\.user\.h[0-9a-f]{16}$/);
+    expect(resolved).toBe(linuxUserDesktopName(prefix).replace(/\.desktop$/, ''));
+
+    expect(
+      resolveLinuxPortalAppId({
         isPackaged: true,
-        exePath,
-        home: tmpHome,
-        uid,
+        exePath: '/opt/elsewhere/Cindy',
+        home: '/home/alice',
+        uid: 1000,
         region: 'global',
-      });
-      expect(resolved).toMatch(/^com\.xd\.cindy\.user\.h[0-9a-f]{16}$/);
-    } finally {
-      fs.rmSync(tmpHome, { recursive: true, force: true });
-    }
+        recognizeUserInstallation: () => null,
+        resolveRealpath: (target) => target,
+      }),
+    ).toBe('cindy');
   });
 
   it('detects Hyprland Wayland sessions accurately', () => {
