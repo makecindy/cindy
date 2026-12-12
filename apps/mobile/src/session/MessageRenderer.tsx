@@ -10261,6 +10261,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexShrink: 1,
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   agentSwitchHandoffTitle: {
     color: colors.textTertiary,

@@ -2086,6 +2086,27 @@ describe('agent-switch continuity under pressure', () => {
     }
   });
 
+  it.each(['before', 'after'])('expands the latest tool result %s repeated triggers without undoing the fold', position => {
+    const triggers = Array.from({ length: 5 }, () => scheduled('check'));
+    const output = 'x'.repeat(500) + 'step 42 failed' + 'y'.repeat(60_000);
+    const tool = [use('a'), msg('tool_result', { toolUseId: 'a', output })];
+    const rows = position === 'before' ? [...tool, ...triggers] : [...triggers, ...tool];
+    const built = buildHandoff(rows, opts);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(4);
+    expect(built.handoff).toContain('step 42 failed');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+  });
+
+  it('uses the remaining budget for the latest long reply after folding scheduled triggers', () => {
+    const built = buildHandoff([
+      ...Array.from({ length: 5 }, () => scheduled('check')),
+      msg('assistant', 'x'.repeat(500) + 'waiting for approval' + 'y'.repeat(60_000)),
+    ], opts);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(4);
+    expect(built.handoff).toContain('waiting for approval');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+  });
+
   it('keeps the latest result and its matching call before filling the budget with status messages', () => {
     const built = buildHandoff([
       msg('user', 'Only inspect'), use('a'), use('b'), result,

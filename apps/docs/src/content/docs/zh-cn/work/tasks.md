@@ -26,7 +26,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-12
+verified: 2026-12-11
 verifiedRevision: d88bd4fb49245705cb898ba4dc1045258f974420
 ---
 

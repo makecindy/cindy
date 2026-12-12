@@ -1198,7 +1198,9 @@ function selectReplay(
     return Number(leftGap) + Number(rightGap) - 1;
   };
 
-  const insertionOverhead = (index: number) => {
+  const lineOverhead = (index: number) => {
+    const previous = selected[index];
+    if (previous) return { chars: -previous.line.length, units: -previous.units, bytes: -previous.bytes };
     const delta = gapDelta(index);
     return {
       chars: 1 + delta * REPLAY_GAP_CHARS,
@@ -1208,22 +1210,12 @@ function selectReplay(
   };
 
   const keep = (index: number, line: string): boolean => {
-    const previous = selected[index];
+    const overhead = lineOverhead(index);
     const lUnits = tokenUnits(line);
     const lBytes = utf8Bytes(line);
-    let costChars: number;
-    let costUnits: number;
-    let costBytes: number;
-    if (previous === undefined) {
-      const overhead = insertionOverhead(index);
-      costChars = line.length + overhead.chars;
-      costUnits = lUnits + overhead.units;
-      costBytes = lBytes + overhead.bytes;
-    } else {
-      costChars = line.length - previous.line.length;
-      costUnits = lUnits - previous.units;
-      costBytes = lBytes - previous.bytes;
-    }
+    const costChars = line.length + overhead.chars;
+    const costUnits = lUnits + overhead.units;
+    const costBytes = lBytes + overhead.bytes;
     if (costChars > remChars || costUnits > remUnits || costBytes > remBytes) return false;
     selected[index] = { line, units: lUnits, bytes: lBytes };
     remChars -= costChars;
@@ -1241,10 +1233,10 @@ function selectReplay(
   ): boolean => {
     const record = entries[index]!.record!;
     const previous = selected[index];
-    const overhead = previous === undefined ? insertionOverhead(index) : null;
-    const availChars = remChars - reserveChars + (previous ? previous.line.length : -overhead!.chars);
-    const availUnits = remUnits - reserveUnits + (previous ? previous.units : -overhead!.units);
-    const availBytes = remBytes - reserveBytes + (previous ? previous.bytes : -overhead!.bytes);
+    const overhead = lineOverhead(index);
+    const availChars = remChars - reserveChars - overhead.chars;
+    const availUnits = remUnits - reserveUnits - overhead.units;
+    const availBytes = remBytes - reserveBytes - overhead.bytes;
     if (availChars < record.label.length) return false;
     const sepLen = record.text ? 1 : 0;
     const maxBodyChars = Math.min(textLimit, availChars - record.label.length - sepLen, record.text.length);
@@ -1359,7 +1351,7 @@ function selectReplay(
     const entry = entries[index]!;
     if (entry.role !== 'assistant' || !entry.record) return;
     const line = replayLine(entry.record);
-    const overhead = selected[index] === undefined ? insertionOverhead(index) : { chars: 0, units: 0, bytes: 0 };
+    const overhead = lineOverhead(index);
     if (
       recent &&
       line.length + overhead.chars <= remChars - recentToolReserveChars &&
@@ -1369,18 +1361,14 @@ function selectReplay(
     ) {
       return;
     }
-    if (
-      keepExcerpt(
-        index,
-        HANDOFF_ASSISTANT_EXCERPT_CHARS,
-        recent ? recentToolReserveChars : 0,
-        recent ? recentToolReserveUnits : 0,
-        recent ? recentToolReserveBytes : 0,
-      ) &&
-      recent
-    ) {
-      assistantsToExpand.push(index);
-    }
+    keepExcerpt(
+      index,
+      HANDOFF_ASSISTANT_EXCERPT_CHARS,
+      recent ? recentToolReserveChars : 0,
+      recent ? recentToolReserveUnits : 0,
+      recent ? recentToolReserveBytes : 0,
+    );
+    if (recent && selected[index]) assistantsToExpand.push(index);
   };
   const keepTool = (index: number, recent: boolean) => {
     const entry = entries[index]!;
@@ -1389,22 +1377,20 @@ function selectReplay(
     const limit = entry.role === 'tool_result' ? largeRecordLimit : Infinity;
     const full = replayLine(record);
     if (recent && full.length <= limit && keep(index, full)) return;
-    if (
-      recent &&
-      limit !== Infinity &&
-      keepExcerpt(index, Math.min(HANDOFF_RECENT_TOOL_EXCERPT_CHARS, limit - record.label.length - 1))
-    ) {
-      toolsToExpand.push(index);
-      return;
+    const expandable = recent && limit !== Infinity;
+    if (expandable) {
+      keepExcerpt(index, Math.min(HANDOFF_RECENT_TOOL_EXCERPT_CHARS, limit - record.label.length - 1));
     }
-    if (selected[index]) return;
-    const stub = toolReplayStub(entry, record);
-    if (stub.length <= limit && keep(index, stub) && recent && limit !== Infinity) toolsToExpand.push(index);
+    if (!selected[index]) {
+      const stub = toolReplayStub(entry, record);
+      if (stub.length <= limit) keep(index, stub);
+    }
+    if (expandable && selected[index]) toolsToExpand.push(index);
   };
   for (let index = entries.length - 1; index >= recentStart; index--) keepAssistant(index, true);
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
-  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, false);
-  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, false);
+  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
+  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
   for (const index of assistantsToExpand) keepExcerpt(index, Infinity);
   for (const index of toolsToExpand) {
     keepExcerpt(index, largeRecordLimit - entries[index]!.record!.label.length - 1);
@@ -1453,8 +1439,13 @@ function condenseReplay(
   const { revised, repeats } = abbreviateScheduledRepeats(entries);
   if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
   const candidate = select(revised, priority);
-  if (priority.some(i => !candidate.selected[i] ||
-    (candidate.selected[i]!.line.length < (baseline.selected[i]?.line.length ?? 0)))) return baseline.lines;
+  for (const i of priority) {
+    const line = candidate.selected[i]?.line;
+    if (line === undefined) return baseline.lines;
+    if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
+      return baseline.lines;
+    }
+  }
   for (const [i, entry] of entries.entries()) {
     if (entry.role !== 'user') continue;
     if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline.lines;
