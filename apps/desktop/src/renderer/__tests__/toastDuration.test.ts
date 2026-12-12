@@ -57,4 +57,16 @@ describe('toast default duration', () => {
     vi.advanceTimersByTime(4000);
     expect(item(id)?.exiting).toBe(true);
   });
+
+  it('update 带 duration 作用于退出动画中的条目时不遗留定时器', () => {
+    const id = toast.info('starring', { duration: 0 });
+    toast.dismiss(id);
+    expect(item(id)?.exiting).toBe(true);
+
+    toast.update(id, 'thanks', { duration: 5000 });
+
+    vi.advanceTimersByTime(EXIT_MS);
+    expect(isVisible(id)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
