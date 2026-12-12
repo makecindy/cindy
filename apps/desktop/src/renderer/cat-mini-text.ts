@@ -1,4 +1,5 @@
 import { t } from 'i18next';
+import { extractIpcError } from '../shared/ipcError';
 const ZERO_WIDTH_RE = /[\u200B\u2060\uFEFF]/g;
 const BARE_URL_RE =
   /\b(?:https?|cindy-media|cindy|file|mailto):\/\/[^\s)>\]」》"'`]+|\blibrary:[^\s)>\]」》"'`]+/gi;
@@ -64,11 +65,8 @@ export function formatMiniUnreadSummary(raw: string | null | undefined, maxChars
   return text;
 }
 export function miniSendErrorText(error: unknown, voice = false): string {
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  const inner = raw
-    .replace(/^Error invoking remote method '[^']*':\s*/, '')
-    .replace(/^(?:\w*Error):\s*/, '')
-    .trim();
+  const ipc = extractIpcError(error);
+  const inner = ipc?.message.replace(`[${ipc.code}] `, '').trim();
   const reason =
     inner && inner.length <= 160 ? inner : t('issueTracker.comments.composer.errorSendFailed');
   return t(voice ? 'desktopCat.voiceFail' : 'desktopCat.draft', { reason });

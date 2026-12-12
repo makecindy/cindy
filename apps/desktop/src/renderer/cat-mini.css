@@ -198,15 +198,15 @@ sup {
   position: absolute;
   top: 2px;
   right: 1px;
-  min-width: 14px;
-  height: 14px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 3px;
   border-radius: 8px;
   background: var(--accent-cta-bg);
   color: var(--accent-pure-cta-fg);
   font-weight: 600;
-  font-size: 9px;
-  line-height: 14px;
+  font-size: 10px;
+  line-height: 16px;
   font-family: 'Segoe UI', sans-serif;
   box-shadow: 0 0 0 1.5px var(--surface-elevated);
 }

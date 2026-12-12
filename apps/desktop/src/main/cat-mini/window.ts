@@ -18,7 +18,6 @@ import {
   type MiniView,
 } from '../../shared/catMini';
 import {
-  getActiveAppSession,
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
 } from '../appSessionState';
@@ -34,6 +33,11 @@ import {
 import { ResourceUsageWindowController } from '../resource-usage-window/controller';
 import { createResourceUsageWindow } from '../resource-usage-window/window';
 import { miniTaskActions } from './tasks';
+import { deliverCatMessage, readCatOwner } from './delivery';
+import { delegatedHostAuth } from '../delegatedHostAuth';
+import { isHostClientMode } from '../host-client-mode';
+import { throwIpcError } from '../utils/ipcValidate';
+import { createIpcError, isIpcError } from '../../shared/ipc-errors';
 
 type Point = { x: number; y: number };
 type Preference = { enabled: boolean; position?: Point };
@@ -215,18 +219,18 @@ export function installCatMini(owner: () => BrowserWindow | null) {
   function deliverViaOwner(request: MiniDeliverRequest): Promise<void> {
     const main = owner();
     if (!main || main.isDestroyed() || !isTrustedAppRendererWindow(main))
-      return Promise.reject(Error(t('desktopCat.openFirst')));
+      throwIpcError('PRECONDITION_FAILED', t('desktopCat.openFirst'));
     const seq = ++deliverSeq;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         deliverWaiters.delete(seq);
-        reject(Error(t('sharedTask.requestTimedOut')));
+        reject(createIpcError('DEVICE_LINK_TIMEOUT', t('sharedTask.requestTimedOut')));
       }, 30_000);
       deliverWaiters.set(seq, (result) => {
         clearTimeout(timer);
         deliverWaiters.delete(seq);
         if (result.ok) resolve();
-        else reject(Error(result.error));
+        else reject(createIpcError('DELIVERY_FAILED', result.error));
       });
       main.webContents.send('cat-mini:deliver', seq, request);
     });
@@ -427,7 +431,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
     return enabled;
   }
   function view(): MiniView {
-    const session = getActiveAppSession();
+    const session = readCatOwner();
     const available =
       Boolean(session.dataOwnerId) &&
       !isAppSessionBoundaryPending() &&
@@ -463,7 +467,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
         isAppSessionBoundaryPending()
       )
         return;
-      const session = getActiveAppSession();
+      const session = readCatOwner();
       if (
         !session.dataOwnerId ||
         stamp?.generation !== session.generation ||
@@ -536,7 +540,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
   const stopPrivacy = onLocalPrivacyScreenChange(publish);
   ipcMain.handle(MINI_SWITCH, (event, action) => {
     if (event.sender !== owner()?.webContents || !isTrustedAppRendererEvent(event))
-      throw Error(t('deviceLinkSendScope.invalid'));
+      throwIpcError('PERMISSION_DENIED', t('deviceLinkSendScope.invalid'));
     return typeof action === 'boolean' && action !== settings().enabled
       ? change(action)
       : settings().enabled;
@@ -567,7 +571,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
   });
   ipcMain.handle(MINI_EVENT, async (event, action, a, b, c) => {
     if (!win || event.sender !== win.webContents || !isTrustedAppRendererEvent(event))
-      throw Error(t('deviceLinkSendScope.invalid'));
+      throwIpcError('PERMISSION_DENIED', t('deviceLinkSendScope.invalid'));
     if (action === 'focus') {
       win.focus();
       return;
@@ -616,10 +620,10 @@ export function installCatMini(owner: () => BrowserWindow | null) {
     if (
       isLocalPrivacyScreenActive() ||
       isAppSessionBoundaryPending() ||
-      !getActiveAppSession().dataOwnerId ||
+      !readCatOwner().dataOwnerId ||
       snapshot.owner !== a
     )
-      throw Error(t('deviceLinkSendScope.invalid'));
+      throwIpcError('PERMISSION_DENIED', t('deviceLinkSendScope.invalid'));
     const row = snapshot.tasks.find((item) => item.sessionId === b);
     if (action === 'listening' && (b === null || row?.companion)) {
       relayListening(row?.id ?? null);
@@ -629,9 +633,7 @@ export function installCatMini(owner: () => BrowserWindow | null) {
       openMainWindowSession(row.id, { focus: true, deviceId: row.deviceId });
       return;
     }
-    const tasks = miniTaskActions();
-    if (!tasks) throw Error(t('desktopCat.notReady'));
-    if (sending) throw Error(t('desktopCat.busy'));
+    if (sending) throwIpcError('PRECONDITION_FAILED', t('desktopCat.busy'));
     const text =
       action === 'send' && typeof c === 'string'
         ? c.trim()
@@ -646,34 +648,24 @@ export function installCatMini(owner: () => BrowserWindow | null) {
         ? new Uint8Array(c)
         : undefined;
     if ((action !== 'send' && action !== 'voice') || !row?.companion)
-      throw Error(t('desktopCat.pick'));
+      throwIpcError('INVALID_PARAMS', t('desktopCat.pick'));
     if (
       !text ||
       (action === 'send' && (c as string).length > 16000) ||
       (action === 'voice' && !voice)
     )
-      throw Error(action === 'voice' ? t('desktopCat.micFailed') : t('desktopCat.invalid'));
+      throwIpcError('INVALID_PARAMS', action === 'voice' ? t('desktopCat.micFailed') : t('desktopCat.invalid'));
     const ticket = Symbol();
     sending = ticket;
     try {
-      if (row.local) return await tasks.send(row.id, text, voice);
-      if (!row.deviceId) throw Error(t('desktopCat.unavailable'));
-      const file = voice ? await tasks.storeVoice(voice) : undefined;
-      const current = view();
-      if (
-        !current.available ||
-        current.owner !== snapshot.owner ||
-        !current.tasks.some((task) => task.sessionId === row.sessionId && task.companion)
-      )
-        throw Error(t('desktopCat.pick'));
-      await deliverViaOwner({
-        owner: snapshot.owner,
-        sessionId: row.id,
-        deviceId: row.deviceId ?? null,
-        text,
-        file,
-      });
-      return row.id;
+      return await deliverCatMessage(row, text, voice, snapshot.owner, miniTaskActions(), () => {
+        const current = view();
+        return sending === ticket && current.available && current.owner === snapshot.owner &&
+          current.tasks.some((task) => task.sessionId === row.sessionId && task.companion && task.local === row.local);
+      }, deliverViaOwner);
+    } catch (error) {
+      if (isIpcError(error)) throw error;
+      throwIpcError('INTERNAL', t('issueTracker.comments.composer.errorSendFailed'));
     } finally {
       if (sending === ticket) sending = null;
     }
@@ -691,12 +683,22 @@ export function installCatMini(owner: () => BrowserWindow | null) {
     controller.destroyWindow();
   }
   const stop = onAppSessionInvalidated(destroy);
+  let previous = isHostClientMode() ? readCatOwner() : null;
+  const stopHost = delegatedHostAuth.subscribe(() => {
+    if (!previous) return;
+    const next = readCatOwner();
+    if (previous.generation === next.generation && previous.dataOwnerId === next.dataOwnerId) return;
+    previous = next;
+    destroy();
+    if (next.dataOwnerId) void restore();
+  });
   return {
     restore: () => void restore(false),
     destroy,
     dispose: () => {
       stop();
       stopPrivacy();
+      stopHost();
       clearTimeout(homeTimer);
       destroy();
       for (const remove of removeListeners) remove();
