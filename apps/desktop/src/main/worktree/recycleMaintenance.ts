@@ -46,6 +46,7 @@ export interface WorktreeMaintenanceOptions {
   onReady?(): Promise<void>;
   recycleCurrentSession(sessionId: string, status: string): Promise<void>;
   onAttemptComplete?(): Promise<void>;
+  onWorktreeChanged?(sessionId: string): void;
 }
 
 const unsafeResourceReasons = new Set([
@@ -452,6 +453,7 @@ export class WorktreeRecycleMaintenance {
 
   private async reconcileGitLockPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let changed = false;
+    const changedSessionIds = new Set<string>();
     for (const candidate of records) {
       if (!candidateForGitLockRelabel(candidate)) continue;
       try {
@@ -471,6 +473,7 @@ export class WorktreeRecycleMaintenance {
             resourceId: record.id,
             lockName,
           });
+          changedSessionIds.add(record.meta.sessionId);
           changed = true;
         });
       } catch (error) {
@@ -480,6 +483,7 @@ export class WorktreeRecycleMaintenance {
         });
       }
     }
+    for (const sessionId of changedSessionIds) this.options.onWorktreeChanged?.(sessionId);
     return changed;
   }
 

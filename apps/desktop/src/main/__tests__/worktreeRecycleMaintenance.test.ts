@@ -648,6 +648,8 @@ describe('durable worktree maintenance', () => {
   });
 
   it.each([{ legacyFlagsUsed: true }, { legacyFlagsUsed: false }])('preserves Git-lock pauses before historical retries and ignores spoofed gitdirs (legacy flags used: $legacyFlagsUsed)', async ({ legacyFlagsUsed }) => {
+    const onWorktreeChanged = vi.fn();
+    maintenance.options.onWorktreeChanged = onWorktreeChanged;
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-git-lock-relabel-')));
     try {
       const repoDir = path.join(tmp, 'repo');
@@ -708,6 +710,7 @@ describe('durable worktree maintenance', () => {
         stdout: cwd === lockedPath && args[0] === 'config' && args.includes('core.sparseCheckout') ? 'true\n' : '',
       }), () => maintenance.start());
       expect(closeAndRecycle).not.toHaveBeenCalled();
+      expect(onWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
       expect(state.records[0]).toMatchObject({
         reason: 'git-locked',
         attempts: 3,
