@@ -822,6 +822,7 @@ import {
 import { GhostFormSlot } from './formSlot.js';
 import { getGhostFormDialogBridge, initGhostFormDialogBridge } from './ghostFormDialogBridge.js';
 import {
+  confirmForgeOidcInstall,
   createForgeOidcInstallMainWindowSender,
   forgeOidcInstallConfirmFacts,
   forgeInstallOriginForMembership,
@@ -844,12 +845,19 @@ import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { GhostInstallConsentWindowBridge } from './ghostInstallConsentWindowBridge.js';
 import { GhostNetworkSlot } from './networkSlot.js';
 import {
+  type ConnectionAudienceRejection,
   type ConnectionAudienceResolution,
+  declaredOidcTokenHosts,
   isConnectionSecretReady,
   isReservedConnectionPluginSlug,
   loadConnectionAudienceResolver,
   type ConnectionAudienceResolver,
 } from './connectionAudienceResolver.js';
+import {
+  createDebugIdentityConfirmationStore,
+  debugIdentityConfirmationFor,
+  DEBUG_IDENTITY_CONFIRMATIONS_FILE,
+} from './debugIdentityConfirmations.js';
 import {
   bindPendingMarketRecordToInspectedPackage,
   loadGhostFirstPartyFactsLoader,
@@ -872,7 +880,11 @@ import { hasConnectedDefaultOauthAccounts } from './ghostScriptAccountConnection
 import { classifyGhostLocalUpdateSource, type GhostLocalUpdateSourceDecision } from './ghostLocalUpdateSource.js';
 import { ghostTokenBrokerInstallError } from './ghostTokenBrokerInstallError.js';
 import { ghostBrokerRedirectPortInstallError } from './ghostBrokerRedirectPort.js';
-import { ConnectionTokenProvider, type IssuedConnectionToken } from './connectionTokenProvider.js';
+import {
+  ConnectionTokenProvider,
+  connectionTokenRequestFor,
+  type IssuedConnectionToken,
+} from './connectionTokenProvider.js';
 import { GhostFsSlot } from './fsSlot.js';
 import { HostStorageService } from './storageService.js';
 import { createHostStorageProviders } from './storageProviders.js';
@@ -4578,6 +4590,12 @@ function readInstalledGhostManifestIdentity(
   return result.ok ? installedMarketManifestIdentity(result.snapshot) : null;
 }
 
+function getDebugIdentityConfirmationStore() {
+  return createDebugIdentityConfirmationStore(
+    () => ownerScopedUserDataPath('plugin-identity', DEBUG_IDENTITY_CONFIRMATIONS_FILE),
+  );
+}
+
 function getConnectionAudienceResolver(): ConnectionAudienceResolver {
   if (!connectionAudienceResolverSingleton) {
     connectionAudienceResolverSingleton = loadConnectionAudienceResolver({
@@ -4586,6 +4604,11 @@ function getConnectionAudienceResolver(): ConnectionAudienceResolver {
         getPluginMarketLedger().lookupInstallationForOidc(pluginMarketAuthorizationTargetFor(ghostId)),
       readApprovedPackageSha256: (ghostId) =>
         getGhostManager().approvedInstallEvidence(ghostId)?.packageSha256 ?? null,
+      readInstallApproval: (ghostId) => findGhostForInstanceId(ghostId)?.approval,
+      readDebugIdentityConfirmation: (ghostId) => {
+        const ghost = findGhostForInstanceId(ghostId);
+        return ghost ? getDebugIdentityConfirmationStore().read(installedGhostStoragePart(ghost)) : null;
+      },
       readInstallOrigin: (ghostId) => getGhostManager().readEffectiveInstallOrigin(ghostId),
       readInstallNamespace: (ghostId) => getGhostManager().readDeliveryNamespace(ghostId),
       readNamespaceState: (ghostId) => getGhostManager().readNamespaceState(ghostId),
@@ -4606,6 +4629,18 @@ function resolveConnectionAudienceForGhost(ghostId: string): ConnectionAudienceR
   const user = state.isAuthenticated ? state.user : null;
   if (!user) return null;
   return getConnectionAudienceResolver().resolve(ghostId, {
+    membershipId: user.id,
+    membershipKind: user.membershipKind,
+    orgId: user.orgId,
+    orgSlug: user.orgSlug,
+  });
+}
+
+function explainConnectionAudienceForGhost(ghostId: string): ConnectionAudienceRejection | null {
+  const state = getAuthState();
+  const user = state.isAuthenticated ? state.user : null;
+  if (!user) return getConnectionAudienceResolver().explain(ghostId, null);
+  return getConnectionAudienceResolver().explain(ghostId, {
     membershipId: user.id,
     membershipKind: user.membershipKind,
     orgId: user.orgId,
@@ -4708,14 +4743,17 @@ function isGhostTokenBrokerAuthorized(
 export function getConnectionTokenProvider(): ConnectionTokenProvider {
   if (!connectionTokenProviderSingleton) {
     connectionTokenProviderSingleton = new ConnectionTokenProvider({
-      issue: (audience) =>
-        serverApiFetch<IssuedConnectionToken>('/api/auth/connections/token', {
+      issue: (audience, context) => {
+        const request = connectionTokenRequestFor(audience, context);
+        return serverApiFetch<IssuedConnectionToken>(request.path, {
           method: 'POST',
-          body: { audience },
+          body: request.body,
           baseUrl: () => getClientEndpoint('authApiBaseUrl'),
           timeoutMs: 15_000,
           redactErrorDetails: true,
-        }),
+          allowedRedactedErrorCodes: request.allowedErrorCodes,
+        });
+      },
     });
   }
   return connectionTokenProviderSingleton;
@@ -7574,6 +7612,7 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
       },
       connectionTokens: {
         resolve: resolveConnectionAudienceForGhost,
+        explain: explainConnectionAudienceForGhost,
         getToken: (input) => getConnectionTokenProvider().getToken(input),
         invalidate: (input) => getConnectionTokenProvider().invalidate(input),
       },
@@ -8548,6 +8587,7 @@ async function updateLocalGhostPackageLocked(
   isCurrent?: () => boolean,
   expectedSourceChanged?: boolean,
   manifestSource?: 'stored-release',
+  beforeStart?: (ghost: InstalledGhost) => void,
 ): Promise<InstalledGhost> {
   if (isCurrent?.() === false) {
     throwIpcError(
@@ -8693,6 +8733,7 @@ async function updateLocalGhostPackageLocked(
     } catch {
       log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? instanceId });
     }
+    beforeStart?.(result.ghost);
     resumeAfterUpdate(result.ghost);
     await bindPluginUsage(result.ghost,
       !detachMarketRecord && previousGhost?.approval.state === 'approved' ? previousGhost.approval.revision : undefined);
@@ -8780,6 +8821,29 @@ export async function updatePersonalLocalPlugins() {
   });
 }
 
+function syncForgeDebugIdentityConfirmation(
+  ghost: InstalledGhost,
+  namespace: string | null,
+  confirmed: boolean,
+): void {
+  if (namespace !== LOCAL_PLUGIN_NAMESPACE) return;
+  const instanceKey = installedGhostStoragePart(ghost);
+  try {
+    const store = getDebugIdentityConfirmationStore();
+    const identity = confirmed ? readInstalledGhostManifestIdentity(instanceKey) : null;
+    const confirmation = identity ? debugIdentityConfirmationFor({
+      approval: (getGhostManager().findInstalledInstance(instanceKey) ?? ghost).approval,
+      packageSha256: getGhostManager().approvedInstallEvidence(instanceKey)?.packageSha256,
+      rawManifestSha256: identity.rawManifestSha256,
+      hosts: declaredOidcTokenHosts(identity.manifest),
+    }) : null;
+    if (confirmation) store.record(instanceKey, confirmation);
+    else store.clear(instanceKey);
+  } catch {
+    log.warn('plugin debug identity confirmation unavailable', { ghostId: instanceKey });
+  }
+}
+
 export async function installOrUpdateLocalGhostPackageFromForge(
   cindyFilePath: string,
   expected: {
@@ -8830,23 +8894,26 @@ export async function installOrUpdateLocalGhostPackageFromForge(
   });
   const consent = await obtainGhostInstallConsent(
     { mode: 'prompt', prompt: expected.consentPrompt, initiator: 'agent', origin: 'forge', trust: inspected.trust.level,
+      pluginScope: forgeNamespace === LOCAL_PLUGIN_NAMESPACE && membershipKind === 'personal' ? 'public' : 'organization',
       force: targetContext.sourceChanged,
       target: targetContext },
     existingForForge,
     inspected.manifest,
     inspected.packageSha256,
   );
-  const confirmFacts = forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null || forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'personal' : membershipKind);
-  if (confirmFacts) {
-    let confirmed = false;
-    try {
-      confirmed = await ensureForgeOidcInstallConfirmBridge().request(confirmFacts);
-    } catch {
-      throwIpcError('PRECONDITION_FAILED', '当前无法显示企业身份使用确认，请稍后重试');
-    }
-    if (!confirmed) {
-      throwIpcError('MUTATION_CANCELLED', '用户取消了企业身份插件安装');
-    }
+  const confirmFacts = forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null ? 'personal' : membershipKind, forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'other');
+  const oidcConfirm = await confirmForgeOidcInstall(
+    confirmFacts,
+    (facts) => ensureForgeOidcInstallConfirmBridge().request(facts),
+  );
+  if (oidcConfirm === 'unavailable') {
+    throwIpcError('PRECONDITION_FAILED', '当前无法显示企业身份使用确认，请稍后重试');
+  }
+  if (oidcConfirm === 'cancelled') {
+    throwIpcError('MUTATION_CANCELLED', '用户取消了企业身份插件安装');
+  }
+  if (oidcConfirm === 'debug-declined') {
+    log.info('forge debug identity not confirmed; installing without it', { ghostId: inspected.manifest.id });
   }
   if (expected.isCurrent?.() === false) {
     throwIpcError(
@@ -8872,39 +8939,44 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           (installed && existingForForge && installedGhostStoragePart(installed) !== installedGhostStoragePart(existingForForge))) {
         throwIpcError('PRECONDITION_FAILED', '目标插件在确认后已变化，请重新选择');
       }
+      const debugConfirmed = oidcConfirm === 'debug-confirmed';
+      const recordDebugConfirmation = (ghost: InstalledGhost) =>
+        syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
       if (!installed) {
-        return {
-          ghost: await installAndDock(manager, cindyFilePath, {
-            ghostId: inspected.manifest.id,
-            enable: true,
-            expectedPackageSha256: expected.packageSha256,
-            consent: { decision: consent, manifest: inspected.manifest },
-            ...(installOrigin ? { installOrigin } : {}),
-            namespace: forgeNamespace,
-          }).then((ghost) => {
-            try {
-              markGhostRecommendationInstalled(installedGhostStoragePart(ghost));
-            } catch {
-              log.warn('ghost recommendation install history unavailable');
-            }
-            return ghost;
-          }),
-          action: 'installed',
-        };
+        const ghost = await installAndDock(manager, cindyFilePath, {
+          ghostId: inspected.manifest.id,
+          enable: true,
+          expectedPackageSha256: expected.packageSha256,
+          consent: { decision: consent, manifest: inspected.manifest },
+          ...(installOrigin ? { installOrigin } : {}),
+          namespace: forgeNamespace,
+          beforeStart: recordDebugConfirmation,
+        }).then((installedGhost) => {
+          try {
+            markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
+          } catch {
+            log.warn('ghost recommendation install history unavailable');
+          }
+          return installedGhost;
+        });
+        return { ghost, action: 'installed' };
       }
+      const ghost = await updateLocalGhostPackageLocked(
+        manager,
+        cindyFilePath,
+        inspected,
+        expected.packageSha256,
+        ghostInstallApprovalToken(installed.approval),
+        installedGhostStoragePart(installed),
+        consent,
+        installOrigin,
+        expected.isCurrent,
+        updateSource?.sourceChanged,
+        undefined,
+        recordDebugConfirmation,
+      );
       return {
-        ghost: await updateLocalGhostPackageLocked(
-          manager,
-          cindyFilePath,
-          inspected,
-          expected.packageSha256,
-          ghostInstallApprovalToken(installed.approval),
-          installedGhostStoragePart(installed),
-          consent,
-          installOrigin,
-          expected.isCurrent,
-          updateSource?.sourceChanged,
-        ),
+        ghost,
         action: 'updated',
         sourceChanged: updateSource?.sourceChanged === true,
       };

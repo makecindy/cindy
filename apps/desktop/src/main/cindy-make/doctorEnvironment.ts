@@ -193,12 +193,46 @@ export function makeToolProcessEnvironment(
   return environment;
 }
 
+export interface WindowsNativeToolchainSpec {
+  vsComponent: string;
+  compilerTargets: readonly (readonly [string, string])[];
+  sdkArch: 'arm64' | 'x64';
+  msbuildPaths: readonly (readonly string[])[];
+}
+
+export function windowsNativeToolchainSpec(arch: string): WindowsNativeToolchainSpec | null {
+  if (arch === 'arm64') {
+    return {
+      vsComponent: 'Microsoft.VisualStudio.Component.VC.Tools.ARM64',
+      compilerTargets: [
+        ['Hostarm64', 'arm64'],
+        ['Hostx64', 'arm64'],
+      ],
+      sdkArch: 'arm64',
+      msbuildPaths: [
+        ['MSBuild', 'Current', 'Bin', 'arm64', 'MSBuild.exe'],
+        ['MSBuild', 'Current', 'Bin', 'MSBuild.exe'],
+      ],
+    };
+  }
+  if (arch === 'x64') {
+    return {
+      vsComponent: 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+      compilerTargets: [['Hostx64', 'x64']],
+      sdkArch: 'x64',
+      msbuildPaths: [['MSBuild', 'Current', 'Bin', 'MSBuild.exe']],
+    };
+  }
+  return null;
+}
+
 export function createMakeDoctorEnvironment(
   storageDir: string,
   tools: MakeToolPaths = {},
   options: { ignoreSystemTools?: boolean } = {},
 ): MakeDoctorEnvironment {
   const platform = process.platform;
+  const arch = process.arch;
   const environment = makeToolProcessEnvironment(tools);
   const directories = (environment.PATH ?? '').split(path.delimiter);
   const resolve = async (command: string): Promise<string | null> => {
@@ -264,6 +298,8 @@ export function createMakeDoctorEnvironment(
   const native = async (signal: AbortSignal): Promise<DoctorProbeResult> => {
     if (platform === 'win32') {
       if (options.ignoreSystemTools) return { status: 'missing', stdout: '' };
+      const spec = windowsNativeToolchainSpec(arch);
+      if (!spec) return { status: 'missing', stdout: '' };
       const programFiles = process.env['ProgramFiles(x86)'] ?? process.env.ProgramFiles;
       if (!programFiles) return { status: 'missing', stdout: '' };
       const found = await probe(
@@ -273,7 +309,7 @@ export function createMakeDoctorEnvironment(
           '-products',
           '*',
           '-requires',
-          'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+          spec.vsComponent,
           '-property',
           'installationPath',
         ],
@@ -296,17 +332,27 @@ export function createMakeDoctorEnvironment(
         )
       ).trim();
       if (!/^\d+\.\d+\.\d+$/.test(toolVersion)) return { status: 'failed', stdout: '' };
-      const compiler = path.join(
-        installation,
-        'VC',
-        'Tools',
-        'MSVC',
-        toolVersion,
-        'bin',
-        'Hostx64',
-        'x64',
-        'cl.exe',
-      );
+      let hasCompiler = false;
+      for (const [hostDir, targetDir] of spec.compilerTargets) {
+        if (
+          await accessible(
+            path.join(
+              installation,
+              'VC',
+              'Tools',
+              'MSVC',
+              toolVersion,
+              'bin',
+              hostDir,
+              targetDir,
+              'cl.exe',
+            ),
+          )
+        ) {
+          hasCompiler = true;
+          break;
+        }
+      }
       const sdk = path.join(programFiles, 'Windows Kits', '10');
       const versions = (await readdir(path.join(sdk, 'Include'))).filter((name) =>
         /^10\.0\.\d+\.0$/.test(name),
@@ -316,20 +362,22 @@ export function createMakeDoctorEnvironment(
         if (
           (await accessible(path.join(sdk, 'Include', version, 'um', 'Windows.h'))) &&
           (await accessible(path.join(sdk, 'Include', version, 'ucrt', 'stdio.h'))) &&
-          (await accessible(path.join(sdk, 'Lib', version, 'um', 'x64', 'kernel32.lib'))) &&
-          (await accessible(path.join(sdk, 'Lib', version, 'ucrt', 'x64', 'ucrt.lib')))
+          (await accessible(path.join(sdk, 'Lib', version, 'um', spec.sdkArch, 'kernel32.lib'))) &&
+          (await accessible(path.join(sdk, 'Lib', version, 'ucrt', spec.sdkArch, 'ucrt.lib')))
         ) {
           hasSdk = true;
           break;
         }
       }
+      let hasMsbuild = false;
+      for (const segments of spec.msbuildPaths) {
+        if (await accessible(path.join(installation, ...segments))) {
+          hasMsbuild = true;
+          break;
+        }
+      }
       return {
-        status:
-          hasSdk &&
-          (await accessible(compiler)) &&
-          (await accessible(path.join(installation, 'MSBuild', 'Current', 'Bin', 'MSBuild.exe')))
-            ? 'ok'
-            : 'missing',
+        status: hasSdk && hasCompiler && hasMsbuild ? 'ok' : 'missing',
         stdout: '',
         path: installation,
       };
@@ -356,7 +404,7 @@ export function createMakeDoctorEnvironment(
   };
   return {
     platform,
-    arch: process.arch,
+    arch,
     probe,
     native,
     storage: async () => {
