@@ -1322,6 +1322,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         },
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
+      if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
+        hook.precheckContext.failures = hookOutcome.precheckFailures;
+      }
       if (hook.status === 'aborted' || ctx.signal.aborted) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,

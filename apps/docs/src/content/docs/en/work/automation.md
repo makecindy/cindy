@@ -4,6 +4,8 @@ description: "Set the time, device and instructions, then inspect a run."
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/chat/UnreadFailedScheduleBanner.tsx"
+  - "packages/maker-shared/src/scheduleModel.ts"
   - "apps/desktop/src/renderer/features/scheduler/**"
   - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionLifecycleActions.ts"
   - "apps/desktop/src/renderer/features/cc-agent/workdir-browse/WorkdirBrowseRoute.tsx"
@@ -13,7 +15,7 @@ sources:
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
 verified: 2026-12-12
-verifiedRevision: bf8944741d18460a91d8e2ab13a29efec3e1c14e
+verifiedRevision: 8147ec45357a677c6737aee26c83fc537b1e0571
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
@@ -25,6 +27,12 @@ Open Automation on the computer that should do the work, or ask Cindy “Summari
 Keep Cindy running and the computer online. When traveling, check the time zone saved with the automation.
 
 When binding an ACP companion's main conversation, leave the model override empty to use the companion's current model. Saving an explicit override is rejected. If the companion later switches to ACP, ask Cindy to check its bound automations: `schedule_get` and `schedule_list` return `modelSelectionWarning` for incompatible overrides. To repair one, use `schedule_update` to clear `modelAgentKind`, `model`, `providerId`, `effort` and `modelAgentDeviceId` with `null`, and set `fastMode` to `false`. This restriction applies to companion main conversations; ordinary desktop ACP tasks still support temporary model selection.
+
+## What if a check stops a run before it starts?
+
+Check the automation name and the script that ran. When available, Cindy shows the script filename, error code and number of consecutive failed checks. Normal skips do not count as failures. Records from older computers may only show a short message.
+
+Expand **Error Details** to see the original error. Select **Diagnose** to include the check information in a draft, then review it before sending. The task itself did not run.
 
 ## Will an automation still run after I archive its task?
 
