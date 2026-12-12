@@ -27,6 +27,7 @@ import {
   type PrRemoteState,
 } from '../git-context/prStatusService';
 import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
+import { createRepoAccountResolver } from '../git-context/repoAccountResolver';
 import {
   PR_GRAPHQL_BATCH_MAX,
   fetchPrRemoteBatchWithFallback,
@@ -516,6 +517,77 @@ describe('PrStatusService', () => {
       },
     });
     expect((await svcNet.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+  });
+
+  it('换账号没查成时不把这次 404 缓存成 not-found', async () => {
+    const fetchPr = vi.fn(async () => {
+      throw Object.assign(new Error('nf'), { status: 404 });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: async () => ({ ok: false, reason: 'unknown' }),
+      fetchPr,
+    });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+  });
+
+  it('账号列表先超时后成功时,第二次查询能换到能读的账号', async () => {
+    const listLogins = vi.fn()
+      .mockResolvedValueOnce({ logins: [], complete: false })
+      .mockResolvedValue({ logins: ['work'], complete: true });
+    const resolver = createRepoAccountResolver({
+      readToken: TOKEN_OK,
+      listLogins,
+      readTokenForLogin: async (login: string) => (login === 'work' ? 'work-token' : null),
+      repoAccess: async (token: string) => token === 'work-token',
+    });
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: resolver.tokenFor,
+      recoverToken: resolver.recover,
+      fetchPr,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(listLogins).toHaveBeenCalledTimes(2);
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'ghp_x', 'work-token']);
+  });
+
+  it('活跃账号 404 时换本机另一个账号再读,读不到仍是 not-found', async () => {
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'work-token' }));
+    const svc = new PrStatusService({ readToken: TOKEN_OK, recoverToken, fetchPr });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'work-token']);
+
+    const none = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: async () => null,
+      fetchPr: async () => {
+        throw Object.assign(new Error('nf'), { status: 404 });
+      },
+    });
+    expect((await none.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'not-found' });
+
+    const recover403 = vi.fn(async () => ({ ok: true as const, token: 'work-token' }));
+    const blocked = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: recover403,
+      fetchPr: async () => {
+        throw Object.assign(new Error('rate'), { status: 403 });
+      },
+    });
+    expect((await blocked.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(recover403).not.toHaveBeenCalled();
   });
 
   it('批量查询上限 10 条,超出忽略', async () => {
@@ -2346,6 +2418,131 @@ describe('PR follow watch', () => {
     expect(batchSpy.mock.calls[0]?.[1]).toHaveLength(PR_GRAPHQL_BATCH_MAX);
     expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
     expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('batches per repo account instead of reusing one token across repos', async () => {
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ title: `by-${token}-${q.prNumber}`, head_sha: `h-${q.prNumber}` }) })),
+    );
+    const seen: string[] = [];
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        seen.push(`${q.owner}/${q.repo}`);
+        return { ok: true, token: q.repo === 'cindy' ? 'ghp_cindy' : 'ghp_other' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const urls = [1, 2].map((n) => `https://github.com/makecindy/cindy/pull/${n}`)
+      .concat([3, 4].map((n) => `https://github.com/makecindy/other/pull/${n}`));
+    await refreshGithubPrEvents(
+      svc,
+      { notify: vi.fn(async () => {}), observedSignature: () => undefined },
+      urls,
+      () => true,
+      { reason: 'overflow', notify: urls },
+    );
+    expect(seen).toEqual(expect.arrayContaining(['makecindy/cindy', 'makecindy/other']));
+    expect(batchSpy.mock.calls.map((call) => call[0]).sort()).toEqual(['ghp_cindy', 'ghp_other']);
+    expect(batchSpy.mock.calls.map((call) => call[1].map((q) => q.repo).sort()))
+      .toEqual([['cindy', 'cindy'], ['other', 'other']]);
+  });
+
+  it('aborts a batch that read credentials before an account reset', async () => {
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })));
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        if (q.repo === 'other') await secondGate;
+        return { ok: true, token: `ghp_${q.repo}` };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+
+    const pending = svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 85 },
+      { owner: 'makecindy', repo: 'other', prNumber: 86 },
+    ]);
+    await vi.waitFor(() => expect(batchSpy).not.toHaveBeenCalled());
+    svc.invalidate();
+    releaseSecond();
+
+    expect(await pending).toEqual([
+      expect.objectContaining({ ok: false, reason: 'no-token' }),
+      expect.objectContaining({ ok: false, reason: 'no-token' }),
+    ]);
+    expect(batchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a readable repository when the other repository has no credential', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+      readToken: async (q) => q.repo === 'available'
+        ? { ok: true, token: 'ghp_available' }
+        : { ok: false, reason: 'gh-timeout' },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const queries = [1, 2].map((n) => ({ owner: 'makecindy', repo: 'available', prNumber: n }))
+      .concat([3, 4].map((n) => ({ owner: 'makecindy', repo: 'unreadable', prNumber: n }))) as never;
+    const results = await svc.getStatuses(queries);
+    expect(results.map((r) => r.ok)).toEqual([true, true, false, false]);
+    expect(results[2]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy.mock.calls[0]?.[1].map((q) => q.repo)).toEqual(['available', 'available']);
+  });
+
+  it('recovers a batched 404 through another local account instead of caching not-found', async () => {
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) => qs.map(() => (
+      token === 'ghp_other'
+        ? { ok: true as const, remote: remote({ title: 'read by the other account' }) }
+        : { ok: false as const, error: Object.assign(new Error('Not Found'), { status: 404 }) }
+    )));
+    const singleSpy = vi.fn(async (token: string) => {
+      if (token === 'ghp_active') throw Object.assign(new Error('Not Found'), { status: 404 });
+      return remote({ title: 'read by the other account' });
+    });
+    const svc = new PrStatusService({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      fetchPr: singleSpy,
+      fetchPrBatch: batchSpy,
+      recoverToken: async () => ({ ok: true, token: 'ghp_other' }),
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 7 },
+      { owner: 'makecindy', repo: 'cindy', prNumber: 8 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    expect(results[0].ok && results[0].title).toBe('read by the other account');
+    expect(batchSpy.mock.calls.map((call) => call[0])).toEqual(['ghp_active', 'ghp_other']);
+    expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
+    expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps other repositories when one credential read throws', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        if (q.repo === 'throws') throw new Error('gh blew up');
+        return { ok: true, token: 'ghp_ok' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'readable', prNumber: 1 },
+      { owner: 'makecindy', repo: 'throws', prNumber: 2 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, false]);
+    expect(results[1]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
   });
 
   it('backs off repeated busy deferrals, wakes immediately on session idle, and stops looping on handled or grace-expired merged PRs', async () => {

@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { createLogger } from '../logger.js';
 import { SharedRead } from './sharedRead.js';
 import type { GhCliTokenReadResult } from './ghCliTokenSource.js';
+import type { RepoAccountRecovery } from './repoAccountResolver.js';
 import {
   prStatusQuery,
   prStatusKey,
   type PrIdentity,
+  type PrStatusFailureReason,
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import type { PrChecksSummary } from '@cindy/maker-shared';
@@ -115,9 +117,13 @@ export interface PrRemoteState {
 }
 
 export interface PrStatusServiceDeps {
-  readToken: () => Promise<
-    GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }
-  >;
+  readToken: (
+    q: PrStatusQuery,
+  ) => Promise<GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }>;
+  recoverToken?: (
+    q: PrStatusQuery,
+    failedToken: string,
+  ) => Promise<RepoAccountRecovery>;
   invalidateGithubTokenCache?: () => void;
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
   fetchGitlab?: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>;
@@ -606,47 +612,125 @@ export class PrStatusService {
 
     void (async () => {
       try {
-        let read: Awaited<ReturnType<PrStatusServiceDeps['readToken']>>;
+        const repoKey = (q: PrStatusQuery) =>
+          `${q.host ?? 'github.com'}/${q.owner}/${q.repo}`.toLowerCase();
+        const reads = new Map<string, Awaited<ReturnType<PrStatusServiceDeps['readToken']>>>();
         try {
-          read = await this.deps.readToken();
+          const byRepo = new Map<string, PrStatusQuery>();
+          for (const { q } of items) {
+            const key = repoKey(q);
+            if (!byRepo.has(key)) byRepo.set(key, q);
+          }
+          await Promise.all([...byRepo].map(async ([key, q]) => {
+            try {
+              reads.set(key, await this.deps.readToken(q));
+            } catch {
+              reads.set(key, { ok: false, reason: 'gh-exec-failed' });
+            }
+          }));
         } catch {
           resolveAll(
             items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason: 'no-token' })),
           );
           return;
         }
-        signal.throwIfAborted();
-        if (!read.ok) {
-          if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
-            this.hasGithubAuthFailure = true;
-          }
-          const reason =
-            read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
-              ? 'no-token'
-              : read.reason;
-          resolveAll(items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason })));
+        if (generation !== this.generation) {
+          resolveAll(items.map(({ q }) => ({ ok: false, ...prStatusQuery(q), reason: 'no-token' })));
           return;
         }
-
-        let mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }>;
-        try {
-          const batchResults = await fetchPrBatch(
-            read.token,
-            items.map((item) => item.q),
-            signal,
-          );
-          signal.throwIfAborted();
-          mapped = items.map(({ q }, idx) => {
-            const item = batchResults[idx];
-            if (!item)
-              return { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
-            return item.ok
-              ? { result: this.buildOkResult(q, item.remote) }
-              : this.mapFetchError(q, item.error, read.source);
-          });
-        } catch (err) {
-          signal.throwIfAborted();
-          mapped = items.map(({ q }) => this.mapFetchError(q, err, read.source));
+        const byToken = new Map<string, number[]>();
+        const unreadable = new Map<number, PrStatusFailureReason>();
+        items.forEach(({ q }, idx) => {
+          const read = reads.get(repoKey(q))!;
+          if (!read.ok) {
+            if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
+              this.hasGithubAuthFailure = true;
+            }
+            unreadable.set(idx, read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
+              ? 'no-token'
+              : read.reason);
+            return;
+          }
+          const group = byToken.get(read.token) ?? [];
+          group.push(idx);
+          byToken.set(read.token, group);
+        });
+        if (byToken.size === 0) {
+          resolveAll(items.map(({ q }, idx) => ({
+            ok: false, ...prStatusQuery(q), reason: unreadable.get(idx) ?? 'no-token',
+          })));
+          return;
+        }
+        const readSource = (q: PrStatusQuery) => reads.get(repoKey(q))!.source;
+        const mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }> =
+          new Array(items.length);
+        const recoverable = new Map<string, { token: string; entries: Array<{ idx: number; error: unknown }> }>();
+        const mapOne = (
+          idx: number,
+          item: { ok: true; remote: PrRemoteState } | { ok: false; error: unknown } | undefined,
+        ) => {
+          const { q } = items[idx]!;
+          if (!item) {
+            mapped[idx] = { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
+            return;
+          }
+          if (item.ok) {
+            mapped[idx] = { result: this.buildOkResult(q, item.remote) };
+            return;
+          }
+          mapped[idx] = this.mapFetchError(q, item.error, readSource(q));
+        };
+        await Promise.all([...byToken].map(async ([token, indexes]) => {
+          try {
+            const batchResults = await fetchPrBatch(token, indexes.map((idx) => items[idx]!.q), signal);
+            indexes.forEach((idx, n) => {
+              const { q } = items[idx]!;
+              const item = batchResults[n];
+              if (
+                item && !item.ok
+                && (item.error as { status?: unknown } | undefined)?.status === 404
+                && q.provider !== 'gitlab'
+              ) {
+                const key = repoKey(q);
+                const group = recoverable.get(key) ?? { token, entries: [] };
+                group.entries.push({ idx, error: item.error });
+                recoverable.set(key, group);
+                return;
+              }
+              mapOne(idx, item);
+            });
+          } catch (err) {
+            for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
+          }
+        }));
+        await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
+          const { q } = items[entries[0]!.idx]!;
+          const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
+          if (alt && !alt.ok) {
+            for (const { idx } of entries) {
+              mapped[idx] = {
+                result: { ok: false, ...prStatusQuery(items[idx]!.q), reason: 'fetch-failed' },
+              };
+            }
+            return;
+          }
+          if (!alt) {
+            for (const { idx, error } of entries) {
+              mapped[idx] = this.mapFetchError(items[idx]!.q, error, readSource(items[idx]!.q));
+            }
+            return;
+          }
+          try {
+            const recovered = await fetchPrBatch(alt.token, entries.map(({ idx }) => items[idx]!.q), signal);
+            entries.forEach(({ idx }, n) => mapOne(idx, recovered[n]));
+          } catch (err) {
+            for (const { idx } of entries) {
+              mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
+            }
+          }
+        }));
+        for (const [idx, reason] of unreadable) {
+          mapped[idx] = { result: { ok: false, ...prStatusQuery(items[idx]!.q), reason } };
         }
 
         const hasCacheable = mapped.some(
@@ -762,7 +846,7 @@ export class PrStatusService {
     try {
       read = gitlab
         ? ((await this.deps.readGitlabToken?.(q.host ?? '')) ?? { ok: false, reason: 'no-token' })
-        : await this.deps.readToken();
+        : await this.deps.readToken(q);
     } catch {
       return { result: { ok: false, ...base, reason: 'no-token' } };
     }
@@ -789,12 +873,29 @@ export class PrStatusService {
     try {
       const fetchPr = gitlab ? this.deps.fetchGitlab : this.deps.fetchPr;
       if (!fetchPr) return { result: { ok: false, ...base, reason: 'unsupported' } };
-      const remote = await fetchPr(token, q, signal);
-      signal.throwIfAborted();
+      const remote = await this.fetchRemote(fetchPr, q, token, gitlab, signal);
       return { result: this.buildOkResult(q, remote) };
     } catch (err) {
       signal.throwIfAborted();
       return this.mapFetchError(q, err, credentialSource);
+    }
+  }
+
+  private async fetchRemote(
+    fetchPr: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>,
+    q: PrStatusQuery,
+    token: string,
+    gitlab: boolean,
+    signal: AbortSignal,
+  ): Promise<PrRemoteState> {
+    try {
+      return await fetchPr(token, q, signal);
+    } catch (err) {
+      if (gitlab || (err as { status?: unknown })?.status !== 404) throw err;
+      const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
+      if (alt && !alt.ok) throw new Error('repo account recovery was inconclusive');
+      if (!alt) throw err;
+      return await fetchPr(alt.token, q, signal);
     }
   }
 }
