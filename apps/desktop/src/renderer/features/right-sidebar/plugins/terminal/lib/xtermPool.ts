@@ -20,9 +20,138 @@ export type { XtermEntry } from './xtermEntries';
 
 const log = createLogger('terminal');
 const serializers = new WeakMap<Terminal, SerializeAddon>();
+const writeBatchers = new WeakMap<Terminal, XtermWriteBatcher>();
 const pendingSuspensions = new Map<string, { cancel(): void }>();
 const detachedStreams = new Map<string, () => void>();
 const nativeTransitions = new Map<string, Promise<TerminalCreateResult>>();
+export const XTERM_WRITE_HIGH_WATERMARK_CHARS = 256 * 1024;
+export const XTERM_WRITE_FALLBACK_DELAY_MS = 8;
+
+export interface XtermWriteBatcher {
+  write(chunk: string): void;
+  flush(): void;
+  clear(): void;
+  dispose(): void;
+  readonly pendingChars: number;
+}
+
+export function createXtermWriteBatcher(
+  target: Pick<Terminal, 'write'>,
+  highWatermarkChars = XTERM_WRITE_HIGH_WATERMARK_CHARS,
+): XtermWriteBatcher {
+  let chunks: string[] = [];
+  let bufferedChars = 0;
+  let scheduledKind: 'raf' | 'timeout' | null = null;
+  let scheduledId: ReturnType<typeof setTimeout> | number | null = null;
+  let flushToken = 0;
+  let disposed = false;
+
+  const cancelScheduled = (): void => {
+    flushToken += 1;
+    if (scheduledKind === 'raf' && scheduledId !== null) {
+      if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(scheduledId as number);
+      }
+    } else if (scheduledKind === 'timeout' && scheduledId !== null) {
+      clearTimeout(scheduledId as ReturnType<typeof setTimeout>);
+    }
+    scheduledKind = null;
+    scheduledId = null;
+  };
+
+  const flush = (): void => {
+    cancelScheduled();
+    if (disposed || chunks.length === 0) return;
+    const payload = chunks.length === 1 ? chunks[0]! : chunks.join('');
+    chunks = [];
+    bufferedChars = 0;
+    target.write(payload);
+  };
+
+  const schedule = (): void => {
+    if (scheduledKind !== null) return;
+    const token = ++flushToken;
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      scheduledKind = 'raf';
+      const id = globalThis.requestAnimationFrame(() => {
+        if (flushToken !== token) return;
+        scheduledKind = null;
+        scheduledId = null;
+        flush();
+      });
+      if (flushToken === token && scheduledKind === 'raf') {
+        scheduledId = id;
+      }
+      return;
+    }
+    scheduledKind = 'timeout';
+    const id = setTimeout(() => {
+      if (flushToken !== token) return;
+      scheduledKind = null;
+      scheduledId = null;
+      flush();
+    }, XTERM_WRITE_FALLBACK_DELAY_MS);
+    if (flushToken === token && scheduledKind === 'timeout') {
+      scheduledId = id;
+    }
+  };
+
+  return {
+    get pendingChars(): number {
+      return bufferedChars;
+    },
+    write(chunk: string): void {
+      if (disposed || chunk.length === 0) return;
+      chunks.push(chunk);
+      bufferedChars += chunk.length;
+      if (bufferedChars >= highWatermarkChars) {
+        flush();
+        return;
+      }
+      schedule();
+    },
+    flush,
+    clear(): void {
+      cancelScheduled();
+      chunks = [];
+      bufferedChars = 0;
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      cancelScheduled();
+      chunks = [];
+      bufferedChars = 0;
+    },
+  };
+}
+
+function getWriteBatcher(terminal: Terminal): XtermWriteBatcher {
+  let batcher = writeBatchers.get(terminal);
+  if (!batcher) {
+    batcher = createXtermWriteBatcher(terminal);
+    writeBatchers.set(terminal, batcher);
+  }
+  return batcher;
+}
+
+function writeToXterm(entry: XtermEntry, data: string): void {
+  getWriteBatcher(entry.terminal).write(data);
+}
+
+function flushXtermEntry(entry: XtermEntry): void {
+  writeBatchers.get(entry.terminal)?.flush();
+}
+
+function disposeXtermEntryBatcher(entry: XtermEntry): void {
+  writeBatchers.get(entry.terminal)?.dispose();
+  writeBatchers.delete(entry.terminal);
+}
+
+export function flushXtermWrites(tabId: string): void {
+  const entry = pool.get(tabId);
+  if (entry) flushXtermEntry(entry);
+}
 type TransitionResult = TerminalCreateResult & { replayFailure?: { error: unknown } };
 type ObserveReplay = (replay: Promise<TerminalReplayPage | undefined>) => void;
 interface ReplayState {
@@ -114,6 +243,7 @@ export function setXtermExit(tabId: string, exit: TerminalExitInfo | null, gener
 
 function setOutputGeneration(tabId: string, entry: XtermEntry, generation: string): NonNullable<XtermEntry['output']> {
   if (entry.output?.generation === generation) return entry.output;
+  flushXtermEntry(entry);
   const output = { generation, cursor: 0 };
   entry.output = output;
   pendingSuspensions.get(tabId)?.cancel();
@@ -240,7 +370,7 @@ function writeOutput(entry: XtermEntry, data: string, generation: string, sequen
   const output = entry.output;
   if (output?.generation !== generation || sequence <= output.cursor) return;
   if (sequence > output.cursor + 1) return 'gap';
-  entry.terminal.write(data);
+  writeToXterm(entry, data);
   output.cursor = sequence;
 }
 
@@ -261,7 +391,7 @@ function backfill(tabId: string, entry: XtermEntry, observe?: ObserveReplay) {
 export function receiveXtermData(entry: XtermEntry, event: TerminalDataEvent, observe?: ObserveReplay): void {
   const { generation, sequence } = event;
   if (!generation || sequence === undefined) {
-    entry.terminal.write(event.chunk);
+    writeToXterm(entry, event.chunk);
     return;
   }
   let replay = getCurrentReplay(event.id, entry);
@@ -293,6 +423,7 @@ export function receiveXtermExit(entry: XtermEntry, event: TerminalExitEvent, ob
     }
   }
   if (!isCurrentXtermExit(entry, event)) return false;
+  flushXtermEntry(entry);
   setXtermExit(event.id, event.exit, event.generation || undefined);
   return true;
 }
@@ -354,6 +485,7 @@ async function replayTerminal(tabId: string, state: ReplayState): Promise<Termin
     if (live.length === 0 || previousGapCursor === output.cursor) break;
     previousGapCursor = output.cursor;
   }
+  if (isCurrentReplay()) flushXtermEntry(entry);
   state.draining = false;
   if (state.reattach) {
     const liveExit = state.liveExit;
@@ -370,6 +502,7 @@ export function detachXterm(tabId: string): void {
   detachedStreams.get(tabId)?.();
   const detached = pool.get(tabId);
   if (!detached) return;
+  flushXtermEntry(detached);
   if (detached.output?.generation && typeof window.electronAPI.terminal.read === 'function') {
     detached.needsHostRestore = true;
     detached.ptyAttachmentRevision = (detached.ptyAttachmentRevision ?? 0) + 1;
@@ -400,6 +533,7 @@ export function suspendExitedXterm(tabId: string): Promise<boolean> {
   const entry = pool.get(tabId);
   if (!entry) return Promise.resolve(false);
   pendingSuspensions.get(tabId)?.cancel();
+  flushXtermEntry(entry);
   return new Promise((resolve) => {
     const request = { cancel() { pendingSuspensions.delete(tabId); resolve(false); } };
     pendingSuspensions.set(tabId, request);
@@ -423,6 +557,7 @@ export function suspendExitedXterm(tabId: string): Promise<boolean> {
         return;
       }
       pool.delete(tabId);
+      disposeXtermEntryBatcher(entry);
       try { entry.terminal.dispose(); } catch { }
       resolve(true);
     });
@@ -452,6 +587,7 @@ export function disposeXterm(tabId: string): void {
   const entry = pool.get(tabId);
   if (!entry) return;
   pool.delete(tabId);
+  disposeXtermEntryBatcher(entry);
   try {
     entry.terminal.dispose();
   } catch {

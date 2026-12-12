@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { DeviceTerminalExit, DeviceTerminalSnapshot } from '@/../shared/deviceTerminal';
+import { XTERM_WRITE_HIGH_WATERMARK_CHARS } from '@/features/right-sidebar/plugins/terminal/lib/xtermPool';
+
+const terminalMocks = vi.hoisted(() => ({
+  instances: [] as Array<{
+    cols: number;
+    rows: number;
+    options: Record<string, unknown>;
+    loadAddon: ReturnType<typeof vi.fn>;
+    attachCustomKeyEventHandler: ReturnType<typeof vi.fn>;
+    open: ReturnType<typeof vi.fn>;
+    onData: ReturnType<typeof vi.fn>;
+    onResize: ReturnType<typeof vi.fn>;
+    write: ReturnType<typeof vi.fn>;
+    reset: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+    hasSelection: ReturnType<typeof vi.fn>;
+    getSelection: ReturnType<typeof vi.fn>;
+  }>,
+}));
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class MockTerminal {
+    cols = 80;
+    rows = 24;
+    options: Record<string, unknown> = {};
+    loadAddon = vi.fn();
+    attachCustomKeyEventHandler = vi.fn();
+    open = vi.fn();
+    onData = vi.fn(() => ({ dispose: vi.fn() }));
+    onResize = vi.fn(() => ({ dispose: vi.fn() }));
+    write = vi.fn();
+    reset = vi.fn();
+    focus = vi.fn();
+    dispose = vi.fn();
+    hasSelection = vi.fn(() => false);
+    getSelection = vi.fn(() => '');
+    constructor(opts: Record<string, unknown> = {}) {
+      this.options = { ...opts };
+      terminalMocks.instances.push(this);
+    }
+  },
+}));
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class MockFitAddon {
+    fit = vi.fn();
+  },
+}));
+
+vi.mock('@xterm/addon-web-links', () => ({
+  WebLinksAddon: class MockWebLinksAddon {},
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock('@/hooks/useMacFullscreen', () => ({
+  useMacFullscreen: () => ({ isMac: false, isFullscreen: false }),
+}));
+
+vi.mock('@/features/right-sidebar/plugins/terminal/lib/useTerminalFontSettings', () => ({
+  useTerminalFontSettings: () => ({ terminalFamily: 'monospace', terminalSize: 13 }),
+}));
+
+vi.mock('@/features/right-sidebar/plugins/terminal/lib/terminalFont', () => ({
+  createTerminalFontController: () => ({ update: vi.fn(), flush: vi.fn(() => false), dispose: vi.fn() }),
+}));
+
+vi.mock('@/components/title-bar/WindowControls', () => ({
+  WindowControls: () => null,
+}));
+
+vi.mock('@/components/ui/spinner', () => ({
+  Spinner: () => null,
+}));
+
+vi.mock('@/i18n', () => ({
+  default: { changeLanguage: vi.fn(async () => undefined) },
+}));
+
+import { DeviceTerminalWindow } from '../DeviceTerminalWindow';
+
+function makeSnapshot(generation: number): DeviceTerminalSnapshot {
+  return {
+    generation,
+    target: { deviceId: 'dev-1', name: `host-${generation}`, alias: `host-${generation}` },
+  };
+}
+
+describe('DeviceTerminalWindow frame write batching', () => {
+  let onDataListener: ((event: { generation: number; chunk: string }) => void) | undefined;
+  let onExitListener: ((event: { generation: number; exit: DeviceTerminalExit }) => void) | undefined;
+  let onActiveListener: ((snapshot: DeviceTerminalSnapshot) => void) | undefined;
+  let rafQueue: Array<{ id: number; cb: FrameRequestCallback }>;
+  let cancelRaf: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    terminalMocks.instances.length = 0;
+    onDataListener = undefined;
+    onExitListener = undefined;
+    onActiveListener = undefined;
+    rafQueue = [];
+    let nextRafId = 1;
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    }));
+    cancelRaf = vi.fn((id: number) => {
+      rafQueue = rafQueue.filter((item) => item.id !== id);
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        openExternal: vi.fn(async () => ({ success: true })),
+        windowClose: vi.fn(),
+        deviceTerminal: {
+          state: vi.fn(async () => makeSnapshot(1)),
+          start: vi.fn(async () => undefined),
+          write: vi.fn(),
+          resize: vi.fn(),
+          rendererReady: vi.fn(async () => undefined),
+          presentationReady: vi.fn(async () => undefined),
+          onActive: vi.fn((cb: (snapshot: DeviceTerminalSnapshot) => void) => {
+            onActiveListener = cb;
+            return () => {};
+          }),
+          onLocale: vi.fn(() => () => {}),
+          onData: vi.fn((cb: (event: { generation: number; chunk: string }) => void) => {
+            onDataListener = cb;
+            return () => {};
+          }),
+          onExit: vi.fn((cb: (event: { generation: number; exit: DeviceTerminalExit }) => void) => {
+            onExitListener = cb;
+            return () => {};
+          }),
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('batches 50x4KB single-frame chunks into one terminal.write with byte-exact content', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const term = terminalMocks.instances[0]!;
+    const expected: string[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      const head = `pkt-${String(i).padStart(2, '0')}:`;
+      const chunk = head + 'Z'.repeat(4096 - head.length);
+      expected.push(chunk);
+      onDataListener?.({ generation: 1, chunk });
+    }
+    expect(term.write).not.toHaveBeenCalled();
+    expect(rafQueue).toHaveLength(1);
+    const frame = rafQueue.shift()!;
+    frame.cb(16);
+    expect(term.write).toHaveBeenCalledTimes(1);
+    expect(term.write).toHaveBeenCalledWith(expected.join(''));
+  });
+
+  it('flushes immediately at high-watermark, clears pending bytes before reset, flushes on exit, and cancels on unmount', async () => {
+    const view = render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    const term = terminalMocks.instances[0]!;
+
+    const block = 'H'.repeat(4096);
+    const needed = Math.ceil(XTERM_WRITE_HIGH_WATERMARK_CHARS / block.length);
+    for (let i = 0; i < needed; i += 1) {
+      onDataListener?.({ generation: 1, chunk: block });
+    }
+    expect(term.write).toHaveBeenCalledTimes(1);
+    expect(term.write.mock.calls[0]?.[0]).toHaveLength(needed * block.length);
+    term.write.mockClear();
+
+    onDataListener?.({ generation: 1, chunk: 'stale-gen-1' });
+    expect(rafQueue).toHaveLength(1);
+    await act(async () => {
+      onActiveListener?.(makeSnapshot(2));
+    });
+    expect(term.reset).toHaveBeenCalledTimes(2);
+    expect(cancelRaf).toHaveBeenCalled();
+    expect(rafQueue).toHaveLength(0);
+    expect(term.write).not.toHaveBeenCalled();
+
+    onDataListener?.({ generation: 2, chunk: 'final-tail-bytes' });
+    expect(term.write).not.toHaveBeenCalled();
+    await act(async () => {
+      onExitListener?.({ generation: 2, exit: { code: 0, signal: null } });
+    });
+    expect(term.write).toHaveBeenCalledTimes(1);
+    expect(term.write).toHaveBeenCalledWith('final-tail-bytes');
+    term.write.mockClear();
+
+    onDataListener?.({ generation: 2, chunk: 'before-unmount' });
+    const pendingFrame = rafQueue[0];
+    expect(pendingFrame).toBeDefined();
+    view.unmount();
+    expect(term.dispose).toHaveBeenCalledTimes(1);
+    expect(rafQueue).toHaveLength(0);
+    pendingFrame?.cb(32);
+    expect(term.write).not.toHaveBeenCalled();
+  });
+});

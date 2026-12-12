@@ -7,9 +7,19 @@ import * as path from 'node:path';
 import { Session } from '@cindy/maker-core';
 import { pagePermissionGrants } from '../../mcp-apps/pagePermissions.js';
 
-import { GhostFsSlot, validateFsRelPath, workdirWriteVerdict, type FsSlotDeps, type FsSessionSnapshot } from '../fsSlot.js';
+import {
+  GHOST_FS_WATCH_BUFFER_CAPACITY,
+  GHOST_FS_WATCH_IGNORED_DOT_ENTRIES,
+  GHOST_FS_WATCH_IGNORE_PATTERNS,
+  GhostFsSlot,
+  GhostFsWatchRingBuffer,
+  validateFsRelPath,
+  workdirWriteVerdict,
+  type FsSlotDeps,
+  type FsSessionSnapshot,
+} from '../fsSlot.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot.js';
-import { GHOST_FS_WRITE_MAX_BYTES, type InstalledGhost } from '../../../shared/ghost.js';
+import { GHOST_FS_WRITE_MAX_BYTES, isSafeGhostRelativePath, type InstalledGhost } from '../../../shared/ghost.js';
 
 const GHOST_ID = 'test-ghost';
 
@@ -1158,5 +1168,171 @@ describe('GhostFsSlot', () => {
     expect(denied).toMatchObject({ ok: false });
     expect((denied as { message: string }).message).toContain('仅授权写入');
     expect(fs.existsSync(path.join(workdir, 'src', 'evil.ts'))).toBe(false);
+  });
+
+  it('watcher prefilter list contains only dot-prefixed entries rejected by isSafeGhostRelativePath and excludes legal dirs', () => {
+    expect(GHOST_FS_WATCH_IGNORED_DOT_ENTRIES.length).toBeGreaterThan(0);
+    expect(GHOST_FS_WATCH_IGNORE_PATTERNS).toHaveLength(GHOST_FS_WATCH_IGNORED_DOT_ENTRIES.length);
+    for (const entry of GHOST_FS_WATCH_IGNORED_DOT_ENTRIES) {
+      expect(entry.startsWith('.')).toBe(true);
+      expect(isSafeGhostRelativePath(entry)).toBe(false);
+      expect(isSafeGhostRelativePath(`${entry}/nested.txt`)).toBe(false);
+      expect(isSafeGhostRelativePath(`dir/${entry}/nested.txt`)).toBe(false);
+      expect(validateFsRelPath(entry)).not.toBeNull();
+    }
+    for (const legal of ['node_modules', 'dist', 'build', 'out', 'target', 'src', 'Library']) {
+      expect(isSafeGhostRelativePath(legal)).toBe(true);
+      expect(GHOST_FS_WATCH_IGNORED_DOT_ENTRIES as readonly string[]).not.toContain(legal);
+      for (const pattern of GHOST_FS_WATCH_IGNORE_PATTERNS) {
+        expect(pattern.toLowerCase()).not.toContain(legal.toLowerCase());
+      }
+    }
+  });
+
+  it('ring buffer handles exact capacity, single overflow, and multi-wrap cursors with exact resetRequired semantics', async () => {
+    const ring = new GhostFsWatchRingBuffer(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.size).toBe(0);
+    expect(ring.oldestSequence()).toBeUndefined();
+    expect(ring.since(0)).toEqual([]);
+
+    for (let seq = 1; seq <= GHOST_FS_WATCH_BUFFER_CAPACITY; seq += 1) {
+      ring.push({ sequence: seq, path: `f${seq}.txt`, type: 'update' });
+    }
+    expect(ring.size).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.oldestSequence()).toBe(1);
+    const full = ring.since(0);
+    expect(full).toHaveLength(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(full[0]?.sequence).toBe(1);
+    expect(full[full.length - 1]?.sequence).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+
+    ring.push({ sequence: GHOST_FS_WATCH_BUFFER_CAPACITY + 1, path: 'overflow.txt', type: 'create' });
+    expect(ring.size).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.oldestSequence()).toBe(2);
+    expect(ring.since(1)[0]?.sequence).toBe(2);
+    expect(ring.since(1)).toHaveLength(GHOST_FS_WATCH_BUFFER_CAPACITY);
+
+    for (let seq = GHOST_FS_WATCH_BUFFER_CAPACITY + 2; seq <= 1000; seq += 1) {
+      ring.push({ sequence: seq, path: `f${seq}.txt`, type: 'update' });
+    }
+    expect(ring.size).toBe(GHOST_FS_WATCH_BUFFER_CAPACITY);
+    expect(ring.oldestSequence()).toBe(1000 - GHOST_FS_WATCH_BUFFER_CAPACITY + 1);
+    expect(ring.since(995).map((event) => event.sequence)).toEqual([996, 997, 998, 999, 1000]);
+    expect(ring.since(1000)).toEqual([]);
+
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController();
+    let emit!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
+    deps.getCallSignal = () => lifetime.signal;
+    deps.watchDirectory = async (_root, changed) => {
+      emit = changed;
+      return async () => {};
+    };
+    const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
+    const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    expect(started.ok).toBe(true);
+    if (!started.ok || started.op !== 'watch') return;
+
+    for (let n = 1; n <= GHOST_FS_WATCH_BUFFER_CAPACITY; n += 1) {
+      emit({ path: `item_${n}.txt`, type: 'create' });
+    }
+    const atLimit = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 0 });
+    expect(atLimit).toMatchObject({ ok: true, cursor: GHOST_FS_WATCH_BUFFER_CAPACITY, resetRequired: false });
+    if (atLimit.ok && atLimit.op === 'changes') expect(atLimit.events).toHaveLength(GHOST_FS_WATCH_BUFFER_CAPACITY);
+
+    for (let n = 1; n <= 44; n += 1) {
+      emit({ path: `extra_${n}.txt`, type: 'update' });
+    }
+    const lost = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 43 });
+    expect(lost).toMatchObject({ ok: true, cursor: 300, resetRequired: true });
+    const exactBoundary = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor: 44 });
+    expect(exactBoundary).toMatchObject({ ok: true, cursor: 300, resetRequired: false });
+    if (exactBoundary.ok && exactBoundary.op === 'changes') {
+      expect(exactBoundary.events[0]?.sequence).toBe(45);
+      expect(exactBoundary.events[exactBoundary.events.length - 1]?.sequence).toBe(300);
+    }
+    lifetime.abort();
+  });
+
+  it('real @parcel/watcher filters .git/objects burst while delivering legal node_modules, dist, build, and src events without resetRequired', async () => {
+    const parcelWatcher = await import('@parcel/watcher');
+    const watchRoot = await fs.promises.realpath(workdir);
+    const rawRelativeEvents: string[] = [];
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: watchRoot, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController();
+    deps.getCallSignal = () => lifetime.signal;
+    deps.watchDirectory = async (root, changed, failed) => {
+      const opts = process.platform === 'win32'
+        ? { ignore: [...GHOST_FS_WATCH_IGNORE_PATTERNS], backend: 'windows' as const }
+        : { ignore: [...GHOST_FS_WATCH_IGNORE_PATTERNS] };
+      const subscription = await parcelWatcher.subscribe(root, (err, events) => {
+        if (err) {
+          failed();
+          return;
+        }
+        for (const event of events) {
+          const relative = path.relative(root, event.path).split(path.sep).join('/');
+          rawRelativeEvents.push(relative);
+          changed({ type: event.type, path: relative });
+        }
+      }, opts);
+      return () => subscription.unsubscribe();
+    };
+
+    const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
+    const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    expect(started.ok).toBe(true);
+    if (!started.ok || started.op !== 'watch') return;
+
+    try {
+      const gitObjectsDir = path.join(watchRoot, '.git', 'objects', 'ab');
+      const nestedGitDir = path.join(watchRoot, 'packages', '.git', 'objects');
+      await fs.promises.mkdir(gitObjectsDir, { recursive: true });
+      await fs.promises.mkdir(nestedGitDir, { recursive: true });
+      await fs.promises.mkdir(path.join(watchRoot, '.next', 'cache'), { recursive: true });
+      await fs.promises.mkdir(path.join(watchRoot, 'node_modules', 'pkg'), { recursive: true });
+      await fs.promises.mkdir(path.join(watchRoot, 'dist'), { recursive: true });
+      await fs.promises.mkdir(path.join(watchRoot, 'build'), { recursive: true });
+      await fs.promises.mkdir(path.join(watchRoot, 'src'), { recursive: true });
+
+      const gitWrites: Array<Promise<void>> = [];
+      for (let i = 0; i < 300; i += 1) {
+        gitWrites.push(fs.promises.writeFile(path.join(gitObjectsDir, `obj_${i}`), String(i)));
+      }
+      gitWrites.push(fs.promises.writeFile(path.join(nestedGitDir, 'nested_obj'), 'n'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.next', 'cache', 'chunk.bin'), 'c'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.DS_Store'), 'd'));
+      gitWrites.push(fs.promises.writeFile(path.join(watchRoot, '.xdt-tmp'), 't'));
+      await Promise.all(gitWrites);
+
+      await Promise.all([
+        fs.promises.writeFile(path.join(watchRoot, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;'),
+        fs.promises.writeFile(path.join(watchRoot, 'dist', 'bundle.js'), 'bundle'),
+        fs.promises.writeFile(path.join(watchRoot, 'build', 'out.js'), 'out'),
+        fs.promises.writeFile(path.join(watchRoot, 'src', 'app.ts'), 'export const ok = true;'),
+      ]);
+
+      await vi.waitFor(async () => {
+        const res = await slot.handleFsRequest(GHOST_ID, {
+          ...request, op: 'changes', watchId: started.watchId, cursor: 0,
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok || res.op !== 'changes') return;
+        const paths = new Set(res.events.map((event) => event.path));
+        expect(paths.has('node_modules/pkg/index.js')).toBe(true);
+        expect(paths.has('dist/bundle.js')).toBe(true);
+        expect(paths.has('build/out.js')).toBe(true);
+        expect(paths.has('src/app.ts')).toBe(true);
+        expect(res.resetRequired).toBe(false);
+      }, { timeout: 5_000 });
+
+      expect(rawRelativeEvents.filter((rel) => rel.split('/').some((seg) => seg.startsWith('.')))).toEqual([]);
+    } finally {
+      await slot.handleFsRequest(GHOST_ID, { ...request, op: 'unwatch', watchId: started.watchId });
+      lifetime.abort();
+    }
   });
 });
