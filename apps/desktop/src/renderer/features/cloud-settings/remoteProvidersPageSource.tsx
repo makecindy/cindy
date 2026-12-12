@@ -256,7 +256,7 @@ export function useRemoteModelGroups(enabled = true, options: { includeHidden?: 
   return {
     config: options.includeHidden ? snapshot.config : snapshot.visible,
     loaded: snapshot.status !== 'loading',
-    loadFailed: snapshot.status === 'unavailable',
+    loadFailed: snapshot.status === 'unavailable' || snapshot.status === 'unreadable',
   };
 }
 

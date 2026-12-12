@@ -159,7 +159,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
 
     async saveForSettings(raw: unknown, options: { expectedRevision: string; assertCurrent(): void }) {
       const update = parseModelGroupsUpdate(raw);
-      return commitModelGroupsConfig(update.config, update.keep, update.edits, options);
+      const saved = await commitModelGroupsConfig(update.config, update.keep, update.edits, options);
+      const autoModelPriorities = await ports.runtime().autoModelPriorities();
+      return autoModelPriorities ? { ...saved, config: { ...saved.config, autoModelPriorities } } : saved;
     },
 
     async resolve(raw: unknown, assertLocal?: () => void) {

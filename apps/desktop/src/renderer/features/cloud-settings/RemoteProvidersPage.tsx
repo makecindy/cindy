@@ -92,7 +92,6 @@ function RemoteProvidersContent({
     online: props.online,
     active: props.active,
     refresh: props.refresh,
-    catalogVersion: catalog.providers,
   });
   const modelGroupsTarget = useMemo(() => remoteModelGroupsTarget(props.deviceId, modelGroups), [props.deviceId, modelGroups]);
   const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource({

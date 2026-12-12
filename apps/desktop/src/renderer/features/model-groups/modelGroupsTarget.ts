@@ -106,9 +106,11 @@ export function useRouteDevicesPluginEngines(
 ): ReturnType<typeof useDevicesPluginEngines> {
   const { host, keys } = useTargetCatalogKeys(deviceIds);
   const result = useDevicesPluginEngines(keys, mode);
-  return useMemo(() => (host ? {
-    catalogues: byDeviceId(deviceIds, keys, result.catalogues),
-    settled: byDeviceId(deviceIds, keys, result.settled),
-    read: (deviceId?: string) => result.read(deviceId ? modelCatalogKey(deviceId, host) : undefined),
-  } : result), [host, deviceIds, keys, result]);
+  const { catalogues, settled, read } = result;
+  const onTarget = useMemo(() => (host ? {
+    catalogues: byDeviceId(deviceIds, keys, catalogues),
+    settled: byDeviceId(deviceIds, keys, settled),
+    read: (deviceId?: string) => read(deviceId ? modelCatalogKey(deviceId, host) : undefined),
+  } : null), [host, deviceIds, keys, catalogues, settled, read]);
+  return onTarget ?? result;
 }

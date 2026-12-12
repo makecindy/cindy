@@ -417,6 +417,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.modelGroups.readForSettings() };
     }
     if (url.pathname === '/api/model-groups/settings-save') {
+        if (typeof body?.revision !== 'string' || !body.revision) return { status: 400, body: { error: 'invalid_model_groups_revision' } };
         return { status: 200, body: await deps.modelGroups.saveForSettings(body.update, {
           expectedRevision: body.revision,
           assertCurrent: () => {},

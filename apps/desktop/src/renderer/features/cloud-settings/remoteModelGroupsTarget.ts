@@ -18,17 +18,16 @@ import {
 const NO_ENGINES: readonly PluginEngineView[] = [];
 const PROVIDER_CHANGED = 'maker:provider:changed';
 
-export function useRemoteModelGroupsStore({ deviceId, online, active, refresh, catalogVersion }: {
+export function useRemoteModelGroupsStore({ deviceId, online, active, refresh }: {
   deviceId: string;
   online: boolean;
   active: boolean;
   refresh: unknown;
-  catalogVersion: unknown;
 }): { store: RemoteModelGroupsStore; supported: boolean } {
   const store = useMemo(() => createRemoteModelGroupsStore(deviceModelGroupsInvoke(deviceId)), [deviceId]);
   useEffect(() => {
     if (active && online) void store.load();
-  }, [store, active, online, refresh, catalogVersion]);
+  }, [store, active, online, refresh]);
   useEffect(() => {
     if (!active || !online) return undefined;
     return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
@@ -37,7 +36,7 @@ export function useRemoteModelGroupsStore({ deviceId, online, active, refresh, c
     });
   }, [store, deviceId, active, online]);
   const status = useSyncExternalStore(store.subscribe, () => store.snapshot().status, () => store.snapshot().status);
-  return { store, supported: status === 'ready' || status === 'unreadable' };
+  return { store, supported: status === 'ready' };
 }
 
 function usePluginEnginesOnDevice(enabled = true): readonly PluginEngineView[] {

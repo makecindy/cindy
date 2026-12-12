@@ -43,6 +43,7 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
   let reading: Promise<void> | null = null;
   let readAgain = false;
   let saving: Promise<unknown> = Promise.resolve();
+  let writes = 0;
 
   const publish = (next: RemoteModelGroupsSnapshot) => {
     snapshot = next;
@@ -68,9 +69,16 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
   };
 
   const readOnce = async () => {
+    const startedAfter = writes;
     try {
-      accept(await invoke({ op: 'read' }));
+      const raw = await invoke({ op: 'read' });
+      if (startedAfter === writes) accept(raw);
+      else readAgain = true;
     } catch (error) {
+      if (startedAfter !== writes) {
+        readAgain = true;
+        return;
+      }
       const code = extractIpcError(error)?.code;
       if (code && unsupportedCodes.has(code)) publish({ ...LOADING, status: 'unsupported' });
       else if (snapshot.status === 'loading') publish({ ...LOADING, status: 'unavailable' });
@@ -102,6 +110,7 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
         throw new Error('[UNAVAILABLE] smart routing is not loaded from that computer');
       const next = change(current.config);
       if (next === current.config) return current.config;
+      writes += 1;
       try {
         const saved = accept(await invoke({
           op: 'save',
@@ -111,7 +120,7 @@ export function createRemoteModelGroupsStore(invoke: RemoteModelGroupsInvoke) {
         }));
         return saved.config;
       } catch (error) {
-        if (attempt > 0) throw error;
+        if (attempt > 0 || extractIpcError(error)?.code !== 'REVISION_CONFLICT') throw error;
         await readOnce();
         if (snapshot.revision === current.revision || snapshot.ownerGeneration !== current.ownerGeneration) throw error;
       }

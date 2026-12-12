@@ -138,6 +138,22 @@ test('while held, every other path is refused, typed, before its handler runs; o
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
 });
 
+test('a remote smart routing save without the revision it was read at is refused before it writes', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    modelGroups: { saveForSettings: async (...args) => { calls.push(args); return { revision: 'r2', config: { routes: [] } }; } },
+  });
+  for (const revision of [undefined, '', 7]) {
+    const result = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision });
+    assert.equal(result.status, 400);
+  }
+  assert.deepEqual(calls, []);
+  const saved = await invoke('/api/model-groups/settings-save', { update: { routes: [] }, revision: 'r1' });
+  assert.equal(saved.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].expectedRevision, 'r1');
+});
+
 test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {
   const calls = [];
   const invoke = createHostService({ input: { move: async (...args) => { calls.push(args); return { ok: true }; } } });

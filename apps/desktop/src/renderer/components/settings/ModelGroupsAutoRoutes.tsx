@@ -578,8 +578,8 @@ export function useStandaloneSharedPluginEngines(config: ModelGroupsConfig): Sta
   const { pluginEngineDevices: sharedPluginEngineDevices = [] } = useProviderShareAgentDevices();
   const { received: receivedShares } = useRouteReceivedShares();
   const shareDeviceIds = useMemo(
-    () => sharedPluginEngineDevices.map((device) => device.deviceId),
-    [sharedPluginEngineDevices],
+    () => (target ? [] : sharedPluginEngineDevices.map((device) => device.deviceId)),
+    [target, sharedPluginEngineDevices],
   );
   const { catalogues, read } = useDevicesPluginEngines(shareDeviceIds, true);
   useEffect(() => {

@@ -16,7 +16,7 @@ function instance(initial: ModelGroupsConfig, options: { ownerGeneration?: () =>
   });
   const invoke = vi.fn(async (request: CloudModelGroupsRequest) => {
     if (request.op === 'read') return state();
-    if (request.revision !== `r${revision}`) throw new Error('Error: [REVISION_CONFLICT] smart routing changed; reload before saving');
+    if (request.revision !== `r${revision}`) throw new Error("Error invoking remote method 'device-link:invoke': Error: [REVISION_CONFLICT] smart routing changed; reload before saving");
     config = { routes: request.update.routes as ModelGroupRoute[] };
     revision += 1;
     return state();
@@ -74,6 +74,41 @@ describe('remote smart routing store', () => {
     generation = 5;
     await expect(store.save((latest) => ({ ...latest, routes: [] }))).rejects.toThrow('REVISION_CONFLICT');
     expect(remote.config.routes.map((item) => item.id)).toEqual(['z']);
+  });
+
+  it('does not replay a change whose save landed on the instance but whose reply timed out', async () => {
+    const remote = instance({ routes: [route('a', 'Fast')] });
+    let dropReply = false;
+    const store = createRemoteModelGroupsStore(async (request) => {
+      const reply = await remote.invoke(request);
+      if (dropReply && request.op === 'save') throw new Error('[DEVICE_LINK_TIMEOUT] timeout');
+      return reply;
+    });
+    await store.load();
+    dropReply = true;
+    await expect(store.save((latest) => ({ ...latest, routes: [...latest.routes, route(`n${latest.routes.length}`, 'New')] })))
+      .rejects.toThrow('DEVICE_LINK_TIMEOUT');
+    expect(remote.config.routes.map((item) => item.id)).toEqual(['a', 'n1']);
+  });
+
+  it('drops a read sent before a save that replies after it, then reads the instance again', async () => {
+    const remote = instance({ routes: [route('a', 'Fast')] });
+    let holdRead: ((value: unknown) => void) | null = null;
+    const store = createRemoteModelGroupsStore(async (request) => {
+      if (request.op === 'read' && remote.config.routes[0]?.name === 'Fast' && store.snapshot().status === 'ready') {
+        const stale = await remote.invoke(request);
+        return new Promise((resolve) => { holdRead = () => resolve(stale); });
+      }
+      return remote.invoke(request);
+    });
+    await store.load();
+    const pending = store.load();
+    await vi.waitFor(() => expect(holdRead).not.toBeNull());
+    await store.save((latest) => ({ ...latest, routes: latest.routes.map((item) => ({ ...item, name: 'Quick' })) }));
+    remote.changeOnInstance({ routes: [{ ...remote.config.routes[0]!, name: 'Renamed there' }] });
+    holdRead!(null);
+    await pending;
+    expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [expect.objectContaining({ name: 'Renamed there' })] } });
   });
 
   it('marks an instance without the channel as unsupported and refuses to save', async () => {

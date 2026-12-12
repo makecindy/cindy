@@ -25,6 +25,8 @@ export interface ModelGroupsChannelDeps {
   changed?(): void;
 }
 
+const UPDATE_MAX_BYTES = CLOUD_MODEL_GROUPS_MAX_BYTES - 128 * 1024;
+
 const fail = (code: string, message: string): never => {
   throw new Error(`[${code}] ${message}`);
 };
@@ -71,7 +73,7 @@ export function createModelGroupsChannel(deps: ModelGroupsChannelDeps) {
         assertOwner(owner);
         return project(owner, snapshot);
       }
-      if (Buffer.byteLength(JSON.stringify(request.update), 'utf8') > CLOUD_MODEL_GROUPS_MAX_BYTES)
+      if (Buffer.byteLength(JSON.stringify(request.update), 'utf8') > UPDATE_MAX_BYTES)
         fail('INVALID_PARAMS', 'smart routing change is too large');
       return runReportedRemoteChange(async () => {
         if (request.ownerGeneration !== owner.ownerGeneration) fail('OWNER_CHANGED', 'the instance account changed');
