@@ -17276,6 +17276,21 @@
             },
             {
               "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 16,
+              "outputPerMtok": 60,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.8,
+              "cacheWritePerMtok": 20,
+              "minInputTokens": 272001
+            },
+            {
+              "currency": "USD",
               "variant": "fast",
               "inputPerMtok": 16,
               "outputPerMtok": 80,
@@ -17291,12 +17306,42 @@
             },
             {
               "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 32,
+              "outputPerMtok": 120,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 1.6,
+              "cacheWritePerMtok": 40,
+              "minInputTokens": 272001
+            },
+            {
+              "currency": "USD",
               "variant": "batch",
               "inputPerMtok": 4,
               "outputPerMtok": 20,
               "cacheReadPerMtok": 0.2,
               "cacheWritePerMtok": 5,
               "maxInputTokens": 272001,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 8,
+              "outputPerMtok": 30,
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "minInputTokens": 272001,
               "effectiveFrom": "2026-12-11",
               "source": {
                 "kind": "provider-official",
