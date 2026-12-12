@@ -37,6 +37,7 @@ const state = vi.hoisted(() => ({
   setMuted: vi.fn(),
   markRead: vi.fn(async () => {}),
   markAttention: vi.fn(async () => {}),
+  runningSnapshot: new Map<string, Record<string, boolean | undefined>>(),
   installed: [] as InstalledGhost[],
   listGhosts: vi.fn(),
   ghostsChanged: vi.fn(),
@@ -70,7 +71,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
 vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
+  makerChatStore: { getRunningSnapshot: () => state.runningSnapshot, subscribeAll: () => () => {}, stopSession: vi.fn() },
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
@@ -148,6 +149,7 @@ async function openSharingSubmenu() {
 beforeEach(() => {
   __resetInstalledGhostsStoreForTest();
   vi.clearAllMocks();
+  state.runningSnapshot = new Map();
   projectInfo.local = undefined;
   projectInfo.remote.clear();
   state.installed = [{ manifest: { id: 'runtime', subscribe: { hooks: ['will-start-turn'] } } } as InstalledGhost];
@@ -778,4 +780,21 @@ it('hides markAsUnread for already-unread, busy, archived, empty, plugin-page, a
   render(<Harness target={{ ...session, deviceLinkDeviceId: sharedTaskHostPeer('share', 'device') } as Session} />);
   openMenu();
   expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+});
+
+it('hides markAsUnread when an active local task is waiting for user interaction without an awaiting badge', () => {
+  for (const flags of [
+    { isRunning: false, hasPendingAskUser: true },
+    { isRunning: false, hasPendingPermission: true },
+    { isRunning: false, hasPendingPlanReview: true },
+    { isRunning: false, hasError: true },
+    { isRunning: true },
+  ]) {
+    state.runningSnapshot = new Map([[session.id, flags]]);
+    render(<Harness showActiveTaskShortcuts />);
+    openMenu();
+    expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
+    expect(hasSessionAttention(session.id)).toBe(false);
+    cleanup();
+  }
 });

@@ -266,9 +266,23 @@ function ActiveSessionTaskMenu({
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttention(session.orcaRole === 'lead').get(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const localIslandActivity = useAgentIslandActivity(session.deviceLinkDeviceId ? '' : session.id);
-  const isRunningLocal = useSyncExternalStore(
+  const isRunningOrPendingLocal = useSyncExternalStore(
     makerChatStore.subscribeAll,
-    () => !session.deviceLinkDeviceId && makerChatStore.getRunningSnapshot().get(session.id)?.isRunning === true,
+    () => {
+      if (session.deviceLinkDeviceId) return false;
+      const info = makerChatStore.getRunningSnapshot().get(session.id);
+      return Boolean(
+        info &&
+          (info.isRunning ||
+            info.hasError ||
+            info.hasPendingAskUser ||
+            info.hasPendingPermission ||
+            info.hasPendingPlanReview ||
+            info.hasPendingPluginSetup ||
+            info.hasPendingInputHandoff ||
+            info.hasActionableInputHandoff),
+      );
+    },
     () => false,
   );
   const hasActiveOrUnreadLocalIsland =
@@ -282,7 +296,7 @@ function ActiveSessionTaskMenu({
     ownAttentionKind !== undefined ||
     orcaWorkerAttentionKind !== undefined ||
     remoteActivity !== undefined ||
-    isRunningLocal ||
+    isRunningOrPendingLocal ||
     hasActiveOrUnreadLocalIsland ||
     hasPendingSessionInterruption(session);
   const canMarkUnread = !guest && !archived && !empty && !pluginPage && !alreadyUnreadOrBusy;
