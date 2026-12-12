@@ -159,6 +159,18 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
+    const defaultVisible = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'all' as const,
+      hideAutomations: false,
+      hideTaskCreated: false,
+    };
+    expect(sidebarNarrowFilterCount(defaultVisible)).toBe(0);
+    expect(sidebarHideCount(defaultVisible)).toBe(0);
+    expect(sidebarContentFilterCount(defaultVisible)).toBe(0);
+
     const hideOnly = {
       projects: 'all' as const,
       vendor: 'all' as const,
@@ -551,6 +563,27 @@ describe('isSessionHiddenBySidebarRules', () => {
         'remote-child-done',
       ]);
     }
+  });
+
+  it('keeps a case-variant Windows UNC task visible under the selected project filter with peer platform known', () => {
+    const session = makeSession({
+      id: 'unc-task',
+      deviceLinkDeviceId: 'windows',
+      workingDir: '//SERVER/Share/Repo',
+      projectDir: '//SERVER/Share/Repo',
+    });
+    const scope = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([['windows', { platform: 'win32' }]]),
+    };
+    const ctx = baseContext({
+      localPlatform: scope,
+      rules: {
+        ...baseContext().rules,
+        projects: ['device:windows://server/share/repo'],
+      },
+    });
+    expect(isSessionHiddenBySidebarRules(session, ctx)).toBe(false);
   });
 
 });

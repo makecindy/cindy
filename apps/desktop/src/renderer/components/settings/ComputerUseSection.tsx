@@ -20,7 +20,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.png';
+import accessibilityPermissionIcon from '@/assets/system-settings/accessibility-icon.webp';
 import screenRecordingPermissionIcon from '@/assets/system-settings/screen-recording-icon.png';
 import { toast } from '@/lib/toast';
 import { Switch } from '@/components/ui/switch';
@@ -1627,10 +1627,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           </p>
         ) : null}
         <p className={SETTINGS_HINT}>
-          {t(
-            workingDir
-              ? 'settings.computerUse.browser.toggleHint'
-              : 'settings.computerUse.browser.userDefaultToggleHint',
+          {workingDir ? t('settings.computerUse.browser.toggleHint') : (
+            <>
+              {t('settings.computerUse.browser.userDefaultScopeHint')}{' '}
+              {t('settings.computerUse.browser.userDefaultToggleHint')}
+            </>
           )}
         </p>
       </SettingsSection>

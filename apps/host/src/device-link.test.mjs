@@ -1,4 +1,5 @@
 import { holdError, releaseFailure } from './agent/profile-hold.ts';
+import { createHostSessionUpdate } from './agent/session-update.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -25,6 +26,7 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
@@ -39,6 +41,7 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
+import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
@@ -53,6 +56,7 @@ import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/
 import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.ts';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.ts';
 import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
@@ -70,19 +74,21 @@ import { createHostService } from './service.mjs';
 import { createHostServer } from './server.mjs';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
+import { applySidebarSettingsChange } from './sidebar-settings-change.ts';
+import { loadSidebarSettingsSnapshot } from '../../desktop/src/main/sidebarSettingsStoreCore.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
 import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
-import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
@@ -158,6 +164,84 @@ const discordListOp = 'channels.im.personalDiscord.listChannels';
 const discordEditOp = 'channels.im.personalDiscord.setChannelAccess';
 const discordConnection = 'fixture-discord-connection';
 
+test('forwards cloud project creation and stamped removal to the desktop project list', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-catalog-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-project-catalog-owner' });
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
+  const hub = createEventHub();
+  const listing = [{ path: '/fixture/project', lastUsedAt: '2026-12-01T00:00:00.000Z' }];
+  let projects = listing;
+  const settingsPath = ownerScopedUserDataPath('sidebar-settings.json');
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, '{}\n');
+  const invoke = createHostService({
+    settings: { setSidebar: value => applySidebarSettingsChange(value, hub.publish) },
+    listRecentWorkdirs: async () => {
+      const { hiddenProjectKeys } = loadSidebarSettingsSnapshot();
+      return projects.map(row => hiddenProjectKeys.includes(`local:${row.path}`) ? { ...row, hidden: true } : row);
+    },
+  });
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke, subscribe: hub.subscribe,
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const desktop = new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  t.after(async () => {
+    desktop.stop();
+    await host.stop();
+    await relay.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setEnabled(true);
+  desktop.start();
+  await waitFor(() => host.state().status === 'online' && desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  assert.equal((await desktop.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok, true);
+  const seen = [];
+  t.after(desktop.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) seen.push(frame.payload.payload);
+  }));
+  const read = () => desktop.invoke('host', { channel: 'local-db:recent-workdirs:list', args: [] }, undefined, { noResultCache: true });
+  hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await waitFor(() => seen.length === 1);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const setHidden = hidden => invoke('/api/settings/sidebar/set', {
+    op: 'projectHidden', dataOwnerId: ownerStamp.dataOwnerId, projectKey: listing[0].path, hidden,
+  });
+  hub.publish({ type: 'settings_changed', domain: 'sidebar', projectVisibilityOwner: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'settings_changed', domain: 'layout', projectVisibilityOwner: ownerStamp });
+  assert.equal((await invoke('/api/settings/sidebar/set', {
+    op: 'pinnedOrder', dataOwnerId: ownerStamp.dataOwnerId,
+    mutation: { kind: 'promote', entryId: 'local:/fixture/pinned' },
+  })).status, 200);
+  assert.equal((await setHidden(true)).status, 200);
+  await waitFor(() => seen.length >= 2);
+  assert.deepEqual(await read(), { ok: true, result: [{ ...listing[0], hidden: true }] });
+  await setHidden(true);
+  await setHidden(false);
+  await waitFor(() => seen.length >= 3);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  projects = [];
+  hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
+    payload: { path: '/fixture/project' }, ownerStamp: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
+    payload: { path: '/fixture/project' }, ownerStamp });
+  await waitFor(() => seen.length >= 4);
+  assert.deepEqual(seen, [{}, {}, {}, {}]);
+  assert.deepEqual(await read(), { ok: true, result: [] });
+});
+
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
   const previousDeviceName = process.env.CINDY_HOST_DEVICE_NAME;
   const deviceName = 'Fixture cloud computer';
@@ -170,7 +254,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
     const columns = Object.values(getTableColumns(table)).map(column => {
       const required = table === schedules && column.name === 'prompt' && column.notNull;
       return `"${column.name}" ${column.getSQLType()}${required ? ' NOT NULL' : ''}`;
@@ -224,9 +309,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
   let scheduleAgentDevice;
   const scheduleAgentLocation = createHostScheduleAgentLocation(() => host);
+  const scheduleWorkingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [],
+    listActiveSessions: () => [],
+    isProfileHeld: () => held !== null,
+    restoreManagedWorktree: async () => 'ready',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
   const scheduleRuntime = createHostScheduler({
     get agentLocation() { return scheduleAgentDevice && scheduleAgentLocation; },
     readyWaitMs: 50,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => scheduleWorkingDirectory),
     teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
@@ -238,6 +332,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     touchUserSendInDb: cannotRun, wireSessionToIpc: cannotRun, isSessionInTurn: () => false,
     noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
     agentHandoffPending: { peek: cannotRun, consume: cannotRun },
+    getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;
@@ -566,7 +662,34 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
+  const sessionPreferenceStages = [];
+  let beforeInboxPatch = () => {};
+  let afterInboxAdmission = () => {};
+  let afterInboxPatch = () => {};
+  const updateInboxSession = createHostSessionUpdate({
+    isBusyForArchive: () => false,
+    restoreTaskToActive: cannotRun,
+    persistSessionFields: cannotRun,
+    publish(event) { hub.publish(event); afterInboxPatch(); },
+    onPinned: cannotRun,
+    setModel: cannotRun,
+    move: {
+      lookupSessionWorktreeBinding: cannotRun,
+      closeIdleSessionForMove: cannotRun,
+      broadcastRecentWorkdirsChanged: cannotRun,
+    },
+  });
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    inboxCompletion: {
+      waitForError: async () => {},
+      patch(id, patch, assertCommit, onWriteDispatched) {
+        beforeInboxPatch();
+        return updateInboxSession(id, patch, undefined, () => {
+          assertCommit();
+          afterInboxAdmission();
+        }, onWriteDispatched);
+      },
+    },
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
     sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
     hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
@@ -635,6 +758,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
+    applySessionModelPreference: createSessionPreferenceWriter(() => () => {}, async op => {
+      sessionPreferenceStages.push(op.method);
+      return op.ticket ?? 'window-ticket';
+    }, (pref, ownerStamp) => hub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }), () => {}),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
     publish: event => hub.publish(event),
     isBusyForProjectArchive: () => {
@@ -715,7 +842,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           ('status-hidden','desktop','active','dialogue',1), ('status-error','desktop','active','dialogue',NULL),
           ('status-done','scheduler','active','dialogue',NULL), ('status-live','desktop','active','dialogue',NULL),
           ('status-file-cold','desktop','active','dialogue',NULL), ('status-setup-cold','desktop','active','dialogue',NULL);
-        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',10);
+        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',${Date.now()});
         INSERT INTO schedules(id,source,prompt) VALUES ('user-schedule','user','Test only');
         -- The latest mapped success recovers the older failure. Its legacy zero timestamp counts as unread.
         INSERT INTO schedule_runs(id,schedule_id,session_id,fired_at,status,read_at) VALUES
@@ -1113,6 +1240,24 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  });
+  await t.test('a paired controller receives redacted buddy delegation history only while the session is visible', async t => {
+    const id = 'remote-delegation-parent';
+    await db.drizzle.insert(sessions).values({ id, title: 'Delegation parent', source: 'bot', status: 'active', createdAt: 1, updatedAt: 1 }).run();
+    await db.drizzle.insert(botSessionLinks).values({ id, sessionId: id, botId: 'home-bot', role: 'canonical', createdAt: 1 }).run();
+    await db.drizzle.insert(botDelegations).values({ id, requestingBotId: 'home-bot', parentSessionId: id,
+      objective: 'Read the report', permissionSnapshotJson: '{"detail":"private-canary"}',
+      outputArtifactsJson: '[{"path":"report.md","absolutePath":"/private-canary/report.md","status":"added"}]', createdAt: 1, updatedAt: 1 }).run();
+    t.after(() => {
+      for (const table of [botDelegations, botSessionLinks, sessions]) sqlite.prepare('DELETE FROM ' + getTableName(table) + ' WHERE id=?').run(id);
+    });
+    const list = () => clients[2].invoke('host', { channel: 'maker:bot-delegations:list', args: [id] });
+    const visible = await list();
+    assert.equal(visible.ok, true, JSON.stringify(visible));
+    assert.deepEqual(visible.result.delegations[0].artifacts, [{ path: 'report.md', status: 'added' }]);
+    assert.ok(!JSON.stringify(visible).includes('private-canary'));
+    await db.drizzle.update(sessions).set({ hiddenAt: 1 }).where(eq(sessions.id, id)).run();
+    assert.equal((await list()).ok, false);
   });
   await t.test('Host Pi kernel resource exposes status and explicit install through Device Link', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale: 'en' };
@@ -1561,6 +1706,37 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(stat.result, { kind: 'dir', resolvedPath: createdDir });
   const refused = await clients[2].invoke('host', { channel: 'maker:set-model', args: ['task', 'release-refusal'] });
   assert.deepEqual(refused, { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] ' + releaseFailure().message } });
+  await t.test('offers fetched branches to a phone without adding them to the local branch list', async () => {
+    const seed = path.join(profile, 'branch-origin');
+    const repo = path.join(profile, 'branch-picker');
+    const git = (cwd, ...args) => execFileSync('git', [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args,
+    ], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : os.devNull, GIT_CONFIG_NOSYSTEM: '1' },
+    }).trim();
+    git(profile, 'init', '-b', 'main', seed);
+    git(seed, 'commit', '--allow-empty', '-m', 'base');
+    git(profile, 'clone', seed, repo);
+    git(seed, 'switch', '-c', 'feature/example');
+    git(seed, 'commit', '--allow-empty', '-m', 'feature');
+    git(repo, 'fetch', 'origin');
+    git(repo, 'remote', 'add', 'upstream', seed);
+    git(repo, 'fetch', 'upstream');
+    git(repo, 'symbolic-ref', 'refs/remotes/upstream/alias', 'refs/remotes/upstream/feature/example');
+    const ref = 'refs/remotes/origin/feature/example';
+    assert.notEqual(git(repo, 'rev-parse', ref), git(repo, 'rev-parse', 'HEAD'));
+    const request = { channel: 'worktree:list-branches', args: [{ baseRepo: repo }] };
+    const phone = await clients[0].invoke('host', request);
+    assert.equal(phone.ok, true, JSON.stringify(phone));
+    assert.deepEqual(phone.result.branches, ['main']);
+    assert.equal(phone.result.current, 'main');
+    assert.deepEqual(phone.result.remoteBranches, [
+      ref, 'refs/remotes/origin/main', 'refs/remotes/upstream/feature/example', 'refs/remotes/upstream/main',
+    ]);
+    const desktop = await clients[2].invoke('host', request);
+    assert.deepEqual(desktop.result, { branches: ['main'], current: 'main', remoteDefaultBranch: 'refs/remotes/origin/main' });
+  });
   const createdWorktree = await clients[0].invoke('host', { channel: 'worktree:create', args: [{
     sessionId: 'remote-worktree', baseRepo: profile, name: 'remote', sourceBranch: 'main' }] });
   assert.equal(createdWorktree.ok, true, JSON.stringify(createdWorktree));
@@ -1654,6 +1830,66 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(metaPatches.at(-1), { id: 'task', patch: { status: 'deleted' }, options: { deleteTarget: 'task' } });
   const badField = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { workingDir: '/tmp' }] });
   assert.equal(badField.ok, false);
+  await t.test('routes inbox completion to the owning Node Host and dismisses persisted alerts', async t => {
+    const sessionId = 'inbox-completion-fixture';
+    sqlite.prepare("INSERT INTO sessions (id, title, status, source, pinned_at, last_activity_at, inbox_handled_at, created_at, updated_at) VALUES (?, ?, 'active', 'desktop', 1, 20, 10, 1, 1)")
+      .run(sessionId, 'Inbox task');
+    sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'error', ?, ?)")
+      .run('inbox-error', 'inbox-error-client', sessionId, JSON.stringify({ message: 'Fixture failure' }), Date.now());
+    t.after(() => {
+      sqlite.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+      sqlite.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    });
+    const invoke = patch => clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: [sessionId, patch] });
+    const handledAt = () => sqlite.prepare('SELECT inbox_handled_at FROM sessions WHERE id = ?').get(sessionId).inbox_handled_at;
+    const dismissed = () => sqlite.prepare("SELECT json_extract(content, '$.dismissed') AS dismissed FROM messages WHERE id = 'inbox-error'").get().dismissed;
+    const complete = () => invoke({ completeInbox: true });
+    assert.equal((await invoke({ completeInbox: true, status: 'archived' })).ok, false);
+    held = projectHold;
+    try {
+      const reply = await complete();
+      assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+      assert.equal(handledAt(), 10);
+    } finally {
+      held = null;
+    }
+    await t.test('keeps new activity and the alert pending when the snapshot is stale', async () => {
+      beforeInboxPatch = () => sqlite.prepare('UPDATE sessions SET last_activity_at = 30 WHERE id = ?').run(sessionId);
+      try {
+        const reply = await complete();
+        assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+        assert.match(reply.result.message, /Inbox activity changed/);
+        assert.equal(handledAt(), 10);
+        assert.equal(dismissed(), null);
+      } finally { beforeInboxPatch = () => {}; }
+    });
+    await t.test('refuses an account database swap after admission but before the write', async () => {
+      afterInboxAdmission = () => { setCurrentDbClient(db, 'test-headless-owner'); };
+      try {
+        const reply = await complete();
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } });
+        assert.equal(handledAt(), 10);
+        assert.equal(dismissed(), null);
+      } finally { afterInboxAdmission = () => {}; }
+    });
+
+    await t.test('returns no task data when the account boundary opens after the write', async () => {
+      let endBoundary;
+      afterInboxPatch = () => { endBoundary = beginAppSessionBoundary(); };
+      try {
+        const reply = await complete();
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_RESULT_UNKNOWN] Inbox completion result cannot be confirmed' } });
+        assert.ok(handledAt() > 30);
+        assert.equal(dismissed(), null);
+      } finally { endBoundary?.(); afterInboxPatch = () => {}; }
+    });
+    const reply = await complete();
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.equal(reply.result.ok, true, JSON.stringify(reply));
+    assert.equal(reply.result.changed[0].mode, 'handled');
+    assert.equal(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId).status, 'active');
+    assert.equal(dismissed(), 1);
+  });
   const badDiscard = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', discardWorktreeChanges: true }] });
   assert.equal(badDiscard.ok, false);
   const genTitle = await clients[0].invoke('host', { channel: 'maker:generate-title', args: [{ message: 'hello', agentKind: 'claude-code', sessionId: 'task' }] });
@@ -1661,6 +1897,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const regenTitle = await clients[0].invoke('host', { channel: 'maker:regenerate-title', args: [{ sessionId: 'task' }] });
   assert.deepEqual(regenTitle, { ok: true, result: { title: 'Regen title' } });
   assert.deepEqual(titleCalls, [['generate', { message: 'hello', agentKind: 'claude-code', sessionId: 'task' }], ['regenerate', { sessionId: 'task' }]]);
+  const preference = { sessionId: 'task', agent: 'pi', providerId: 'local', model: 'other', fast: 'ultrafast' };
+  const savedPreference = await clients[0].invoke('host', { channel: 'maker:set-session-model-pref', args: [preference] });
+  assert.equal(savedPreference.ok, true, JSON.stringify(savedPreference));
+  assert.deepEqual(sessionPreferenceStages, ['preference.prepareSessionModel', 'preference.applySessionModel']);
   const chosen = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-draft-pref', args: [{
     agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
     markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,
@@ -2680,6 +2920,37 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
     } finally { off(); }
   });
+  await t.test('serves message windows and buddy threads over an authorized device link', async () => {
+    const mobile = clients[0];
+    const windowChannel = 'local-db:messages:around';
+    const threadChannel = 'maker:bot-direct-message-thread:get';
+    const invoke = (channel, ...args) => mobile.invoke('host', { channel, args });
+    sqlite.prepare('INSERT INTO sessions(id, source, status, created_at, updated_at, cleared_at) VALUES (?,?,?,?,?,?)')
+      .run('window-task', 'desktop', 'active', 1, 1, 20);
+    insertMessage.run('window-cleared', 'window-task', 'window-c0', 'user', 'old', 10);
+    insertMessage.run('window-anchor', 'window-task', 'window-c1', 'user', 'first', 30);
+    insertMessage.run('window-after', 'window-task', 'window-c2', 'assistant', 'second', 40);
+    const window = await invoke(windowChannel, 'window-task', 'window-anchor', { radius: 1 });
+    assert.equal(window.ok, true, JSON.stringify(window));
+    assert.deepEqual(window.result.map(message => message.id), ['window-anchor', 'window-after']);
+    const cleared = await invoke(windowChannel, 'window-task', 'window-cleared');
+    assert.equal(cleared.ok, false);
+    assert.match(cleared.error.message, /^\[NOT_FOUND\]/);
+
+    const now = Date.now();
+    await db.drizzle.insert(botDirectMessageThreads).values({ id: 'device-thread', botAId: 'home-bot', botBId: 'away-bot',
+      status: 'active', messageCount: 1, maxMessages: 20, expiresAt: now + 60_000, createdAt: now, updatedAt: now });
+    await db.drizzle.insert(botDirectMessages).values({ id: 'device-message', threadId: 'device-thread', sequence: 1,
+      senderBotId: 'home-bot', recipientBotId: 'away-bot', senderName: 'Local label', recipientName: 'Away copy',
+      deliveryStatus: 'delivered', content: 'hello', createdAt: now });
+    const buddy = await invoke(threadChannel, 'device-thread', 'home-bot');
+    assert.equal(buddy.ok, true, JSON.stringify(buddy));
+    assert.equal(buddy.result.ok, true, JSON.stringify(buddy.result));
+    assert.deepEqual(buddy.result.thread.messages.map(message => message.content), ['hello']);
+    const nonParticipant = await invoke(threadChannel, 'device-thread', 'unclaimed-bot');
+    assert.equal(nonParticipant.ok, true, JSON.stringify(nonParticipant));
+    assert.equal(nonParticipant.result.errorCode, 'NOT_FOUND');
+  });
   await t.test('confirms an already committed mobile input and sends the next exactly once', async t => {
     const { createDurableOutbox, createDurableOutboxDelivery, readLegacyOutboxHistory,
       invokeWithHistoryViewCapability } = loadMobileOutbox();
@@ -2987,7 +3258,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(neighbor.result.turnElapsedMs, 252731);
   const forbidden = await clients[2].invoke('host', { channel: 'host:execute-arbitrary', args: [] }).catch(error => ({ denied: error }));
   assert.ok(forbidden.denied || forbidden.ok === false);
+  const disconnected = once(sockets.get('host'), 'close');
   await host.setEnabled(false);
+  await disconnected;
   assert.equal(host.state().status, 'stopped');
   assert.equal(host.state().controllers.length, 0);
   await host.setEnabled(true);
@@ -3157,7 +3430,8 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.match(remoteDesktop.error.message, /^\[NOT_SUPPORTED\] requestRemoteDesktop /);
 
   for (const channel of [REMOTE_AGENT_CHANNEL, MACHINE_STATUS_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL,
-    'local-db:messages:around-client-id', 'local-db:sessions:list', 'maker:schedule:list',
+    'local-db:messages:around', 'local-db:messages:around-client-id', 'maker:bot-direct-message-thread:get',
+    'local-db:sessions:list', 'maker:schedule:list',
     'model-groups:get', 'model-groups:resolve', SESSION_DELETE_STATUS_CHANNEL, 'host:execute-arbitrary']) {
     const reply = await guest.invoke(hostKey, { channel, args: [] });
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);
@@ -3352,9 +3626,9 @@ const PINNED_DISPATCH_PORTS = {
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
-  'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
+  'service-gate': ['captureMemberAccess', 'executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
   'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'setTelegramRemoteOnline'],
-  unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
+  unbound: ['captureMemberNotification', 'readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
@@ -3375,6 +3649,7 @@ test('keeps compatibility app callers alive when only the Agent-Net connection d
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-app-routes' });
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
@@ -3786,6 +4061,7 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   configureHostOwner({ userDataDir: profile, ownerId: 'test-status-history-owner' });
   commitVolatileAppSession('cloud', 'test-status-history-owner', true);
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
@@ -3970,6 +4246,18 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   hub.publish({ type: 'interaction_dismissed', sessionId: 'task-1', requestId: 'perm-1', reason: 'resolved' });
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
+
+  const ownerStamp = broadcastTap.captureDataOwnerBroadcastScope().ownerStamp;
+  assert.ok(ownerStamp?.dataOwnerId);
+  const staleStamp = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration - 1 };
+  const beforeSessionAction = c1Pushes.length;
+  for (const [stamp, sentAt] of [[staleStamp, 300], [ownerStamp, 400]]) {
+    hub.publish({ type: 'session_changed', sessionAction: true, ownerStamp: stamp,
+      sessionId: 'task-1', patch: { userSendAt: new Date(sentAt).toISOString() } });
+  }
+  await waitFor(() => c1Pushes.slice(beforeSessionAction).some(p => p.payload?.patch?.userSendAt === new Date(400).toISOString()));
+  assert.deepEqual(c1Pushes.slice(beforeSessionAction).filter(p => p.ch === 'local-db:sessions:patched' && p.payload?.patch?.userSendAt)
+    .map(p => p.payload), [{ sessionId: 'task-1', patch: { userSendAt: new Date(400).toISOString() } }]);
 
   markSessionTurnEnded('task-1', 2000);
   await drainSessionActiveTurnWrites('task-1');

@@ -7,13 +7,15 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.ts';
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.ts';
+import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './companion-entry.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 
-function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed } = {}) {
+function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed, readProfiles,
+  verifyLocalHome, request } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 });
   t.mock.method(Math, 'random', () => randomness);
   const sockets = [];
@@ -37,10 +39,11 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
       },
       invalidate() { onInvalidate?.(); },
       setIdentityBlocked() {},
+      verifyLocalHome,
     },
     endpoint: 'https://chat.invalid', selfDeviceId: 'fixture', token: () => 'fixture-token',
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
-    request: async () => { throw new Error('Unexpected room request'); }, readProfiles: async () => [],
+    request: request ?? (async () => { throw new Error('Unexpected room request'); }), readProfiles: readProfiles ?? (async () => []),
     current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
     accountChangesResumed(missed) { resumed.push(missed); onResumed?.(missed); },
     deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
@@ -287,6 +290,191 @@ test('unblocks in-flight captureHome immediately on dispose even when readRegist
   assert.equal(await pending, null);
 });
 
+test('invitation authority requires a fresh read without WebSocket events, including on recovery', async t => {
+  let actor;
+  let cached;
+  let patches = 0;
+  let failRead = false;
+  const s = stream(t, 0.5, undefined, {
+    readRegistryImpl(_count, startedAt, maxAgeMs) {
+      if (failRead) throw new Error('Fixture registry read failed');
+      const registered = actor && { ...actor };
+      if (!cached || maxAgeMs === 0) {
+        cached = { enabled: true, humanActorId: 'human', registeredActors: registered ? [registered] : [],
+          actors: new Map(registered?.homeDeviceId === 'fixture' ? [[registered.externalId, registered]] : []),
+          assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+      }
+      return Promise.resolve(cached);
+    },
+    onInvalidate() { cached = undefined; },
+    readProfiles: async () => [{ id: 'new-bot', status: 'active' }],
+    verifyLocalHome: async () => actor?.homeDeviceId === 'fixture' ? {
+      actorId: actor.id, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true,
+    } : null,
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(route, '/actors/new-actor');
+      assert.equal(method, 'PATCH');
+      assert.deepEqual(body, { expectedHomeDeviceId: null, homeDeviceId: 'fixture' });
+      assertCurrent();
+      patches++;
+      actor.homeDeviceId = body.homeDeviceId;
+    },
+  });
+  await s.runtime.refresh();
+  assert.deepEqual(cached.registeredActors, []);
+  actor = { id: 'new-actor', kind: 'bot', externalId: 'new-bot', name: 'Fixture', homeDeviceId: null };
+  const proof = await s.runtime.captureInvitationHome('new-bot', () => {});
+  assert.equal(proof?.actorId, actor.id);
+  proof.assertCurrent();
+  assert.equal(patches, 1);
+
+  const recovered = await s.runtime.captureInvitationHome('new-bot', () => {});
+  assert.equal(recovered?.actorId, actor.id);
+  assert.equal(patches, 1);
+
+  failRead = true;
+  await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => {}), /COMPANION_AUTHORITY_UNAVAILABLE/);
+  failRead = false;
+
+  actor.homeDeviceId = 'another-device';
+  assert.equal(await s.runtime.captureInvitationHome('new-bot', () => {}), null);
+  assert.equal(patches, 1, 'A retry does not claim another device’s actor');
+  await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => { throw new Error('profile held'); }), /profile held/);
+});
+
+test('overlapping invitations preserve each other’s unassigned-home check and local home proof', { timeout: 5_000 }, async t => {
+  const actors = ['first', 'second'].map(id => ({ id, externalId: id, kind: 'bot', name: id, homeDeviceId: null }));
+  const firstPatch = Promise.withResolvers();
+  const allowFirstPatch = Promise.withResolvers();
+  const secondProof = Promise.withResolvers();
+  const allowSecondProof = Promise.withResolvers();
+  let invalidations = 0;
+  const s = stream(t, 0.5, undefined, {
+    readRegistryImpl(_count, startedAt) {
+      const registeredActors = actors.map(actor => ({ ...actor }));
+      return { enabled: true, humanActorId: 'human', registeredActors,
+        actors: new Map(registeredActors.filter(actor => actor.homeDeviceId === 'fixture').map(actor => [actor.externalId, actor])),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+    },
+    onInvalidate() { invalidations++; },
+    readProfiles: async () => actors.map(actor => ({ id: actor.externalId, status: 'active' })),
+    async verifyLocalHome(botId) {
+      if (botId === 'second') {
+        secondProof.resolve();
+        await allowSecondProof.promise;
+      }
+      return { actorId: botId, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true };
+    },
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(method, 'PATCH');
+      const actor = actors.find(candidate => route === '/actors/' + candidate.id);
+      assert.ok(actor);
+      if (actor.id === 'first') {
+        firstPatch.resolve();
+        await allowFirstPatch.promise;
+      }
+      assertCurrent();
+      assert.equal(actor.homeDeviceId, body.expectedHomeDeviceId);
+      actor.homeDeviceId = body.homeDeviceId;
+    },
+  });
+  const first = s.runtime.captureInvitationHome('first', () => {});
+  await firstPatch.promise;
+  const second = s.runtime.captureInvitationHome('second', () => {});
+  const proofs = Promise.all([first, second]);
+  void proofs.catch(() => {});
+  await secondProof.promise;
+  allowFirstPatch.resolve();
+  try {
+    assert.equal((await first)?.actorId, 'first');
+  } finally {
+    allowSecondProof.resolve();
+  }
+  const [firstHome, secondHome] = await proofs;
+  assert.equal(secondHome?.actorId, 'second');
+  firstHome.assertCurrent();
+  secondHome.assertCurrent();
+  assert.equal(invalidations, 0);
+});
+
+for (const outcome of ['same home', 'moved home', 'profile held']) test(
+  'an invitation follows notification replacement reads: ' + outcome, { timeout: 5_000 }, async t => {
+  const actor = { id: 'invited-actor', externalId: 'invited-bot', kind: 'bot', name: 'Fixture', homeDeviceId: null };
+  const firstRead = Promise.withResolvers();
+  const replacement = Promise.withResolvers();
+  const verifyStarted = Promise.withResolvers();
+  const verify = Promise.withResolvers();
+  let nextRead;
+  let verifications = 0;
+  let patches = 0;
+  let held = false;
+  const s = stream(t, 0.5, undefined, {
+    async readRegistryImpl(_count, startedAt) {
+      const barrier = nextRead;
+      nextRead = undefined;
+      await barrier?.();
+      const record = { ...actor };
+      return { enabled: true, humanActorId: 'human', registeredActors: [record],
+        actors: new Map(record.homeDeviceId === 'fixture' ? [[record.externalId, record]] : []),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+    },
+    readProfiles: async () => [{ id: actor.externalId, status: 'active' }],
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(route, '/actors/' + actor.id);
+      assert.equal(method, 'PATCH');
+      assertCurrent();
+      patches++;
+      actor.homeDeviceId = body.homeDeviceId;
+      nextRead = () => {
+        firstRead.resolve();
+        return new Promise(() => {});
+      };
+    },
+    async verifyLocalHome() {
+      if (++verifications === 1) {
+        verifyStarted.resolve();
+        await verify.promise;
+        throw new Error('Fixture read invalidated');
+      }
+      return { actorId: actor.id, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true };
+    },
+  });
+  await s.runtime.refresh();
+  const ws = await s.ackReady();
+  const notify = cursor => ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor,
+    changes: [{ type: 'actor.changed', entityId: actor.id }] }));
+  const invitation = s.runtime.captureInvitationHome(actor.externalId, () => {
+    if (held) throw new Error('Fixture profile held');
+  });
+  let settled = false;
+  void invitation.then(() => { settled = true; }, () => { settled = true; });
+  await firstRead.promise;
+  nextRead = () => replacement.promise;
+  notify('1');
+  await setImmediate();
+  const settledBeforeReplacement = settled;
+  replacement.resolve();
+  assert.equal(settledBeforeReplacement, false, 'an aborted read is not the completion of the invitation');
+  await verifyStarted.promise;
+
+  if (outcome === 'moved home') actor.homeDeviceId = 'another-device';
+  if (outcome === 'profile held') held = true;
+  notify('2');
+  verify.resolve();
+  if (outcome === 'profile held') {
+    await assert.rejects(invitation, /Fixture profile held/);
+  } else {
+    const proof = await invitation;
+    if (outcome === 'moved home') assert.equal(proof, null);
+    else {
+      assert.equal(proof?.actorId, actor.id);
+      proof.assertCurrent();
+    }
+  }
+  assert.equal(patches, 1, 'observing a replacement never replays the home write');
+  assert.equal(verifications, outcome === 'same home' ? 2 : 1);
+});
+
 test('actor.changed detaches a stalled refresh and restores readiness', async t => {
   let hangNext = false;
   const s = stream(t, 0.5, undefined, {
@@ -328,13 +516,14 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
     rmSync(profile, { recursive: true, force: true });
   });
   let calls = 0;
+  let respond = () => new Promise(() => {});
   const entry = createHostCompanionEntry({
     selfDeviceId: () => 'host-1',
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
-    request() {
+    request(route) {
       calls++;
-      return new Promise(() => {});
+      return respond(route);
     },
   });
   t.after(() => entry.dispose());
@@ -351,4 +540,128 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
   assert.equal(calls, 2, 'second readRegistry entered ports.request');
   caller.abort(reason);
   await assert.rejects(pending2, err => err === reason);
+
+  entry.invalidate();
+  const previous = Promise.withResolvers();
+  const actor = { id: 'new-actor', externalId: 'new-bot', kind: 'bot', name: 'New', homeDeviceId: 'host-1' };
+  let actorReads = 0;
+  respond = route => route === '/me'
+    ? Promise.resolve({ actor: { id: 'human' }, deviceId: 'host-1', capabilities: { companionHome: true } })
+    : ++actorReads === 1 ? previous.promise : Promise.resolve([actor]);
+  const stale = entry.readRegistry();
+  await setImmediate();
+  const fresh = entry.readRegistry(0);
+  previous.resolve([]);
+  const staleSnapshot = await stale;
+  assert.equal(staleSnapshot.actors.size, 0);
+  assert.equal((await fresh).actors.get('new-bot')?.id, actor.id);
+  staleSnapshot.assertCurrent();
+});
+
+test('companion-entry lists from the last roster while one refresh runs, and waits once the roster is too old or rejected', async t => {
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-entry-'));
+  const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  configureHostOwner({ userDataDir: profile, ownerId: 'companion-entry-stale-list-fixture' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  const rows = {
+    profiles: [{ id: 'home-bot', description: 'Fixture buddy', avatar: '🙂', avatarColor: 'blue', status: 'active',
+      hiddenAt: null, pinnedAt: null, updatedAt: 1, currentVersion: 1 }],
+    links: [{ botId: 'home-bot', sessionId: 'home-session' }],
+  };
+  let profilesRead;
+  const query = result => {
+    const chain = { from: () => chain, innerJoin: () => chain, async where() {
+      if (result === rows.profiles && profilesRead) await profilesRead;
+      return result;
+    } };
+    return chain;
+  };
+  setCurrentDbClient({ drizzle: { select: fields => query(fields ? rows.links : rows.profiles) } },
+    'companion-entry-stale-list-fixture');
+  t.after(() => {
+    clearCurrentDbClient();
+    if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile;
+    rmSync(profile, { recursive: true, force: true });
+  });
+  let clock = 0;
+  const routes = [];
+  const identity = deviceId => ({ actor: { id: 'human' }, deviceId, capabilities: { companionHome: true } });
+  let me = () => Promise.resolve(identity('host-1'));
+  const entry = createHostCompanionEntry({
+    selfDeviceId: () => 'host-1',
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    now: () => clock,
+    request(route) {
+      routes.push(route);
+      return route === '/me' ? me()
+        : Promise.resolve([{ id: 'actor-home', kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: 'host-1' }]);
+    },
+  });
+  t.after(() => entry.dispose());
+  const list = () => {
+    const read = entry.list({}, {});
+    const state = { settled: false, read };
+    read.then(() => { state.settled = true; }, () => { state.settled = true; });
+    return state;
+  };
+  const listedNow = async read => {
+    await setImmediate();
+    return read.settled;
+  };
+  const roster = async read => (await read.read).items.map(item => item.ref.id);
+
+  assert.deepEqual(await roster(list()), ['home-bot']);
+  assert.deepEqual(routes, ['/me', '/actors']);
+
+  clock = 60_001;
+  const hung = Promise.withResolvers();
+  me = () => hung.promise;
+  const first = list();
+  const second = list();
+  assert.equal(await listedNow(first), true, 'an expired roster is listed without waiting for the identity read');
+  assert.equal(await listedNow(second), true);
+  assert.deepEqual(await roster(first), ['home-bot']);
+  assert.deepEqual(await roster(second), ['home-bot']);
+  assert.deepEqual(routes, ['/me', '/actors', '/me'], 'concurrent stale lists share one background refresh');
+  hung.reject(new Error('network unavailable'));
+  await setImmediate();
+
+  me = () => Promise.reject(new Error('network unavailable'));
+  const afterFailure = list();
+  assert.equal(await listedNow(afterFailure), true);
+  assert.deepEqual(await roster(afterFailure), ['home-bot'], 'a failed background refresh keeps the last good roster');
+  await setImmediate();
+
+  clock = 5 * 60_000;
+  const late = Promise.withResolvers();
+  me = () => late.promise;
+  const tooOld = list();
+  assert.equal(await listedNow(tooOld), false, 'a roster past the stale limit waits for a fresh read');
+  late.resolve(identity('host-1'));
+  assert.deepEqual(await roster(tooOld), ['home-bot']);
+
+  for (const [denied, error] of [
+    [() => Promise.resolve(identity('other-device')), CompanionDeviceIdentityMismatch],
+    [() => Promise.reject(new ChatResponseError('IDENTITY_MISMATCH', 403)), { message: 'IDENTITY_MISMATCH' }],
+  ]) {
+    me = () => Promise.resolve(identity('host-1'));
+    assert.deepEqual(await roster(list()), ['home-bot']);
+    clock += 60_001;
+    const refresh = Promise.withResolvers();
+    me = () => refresh.promise;
+    assert.deepEqual(await roster(list()), ['home-bot']);
+    const pendingProfiles = Promise.withResolvers();
+    profilesRead = pendingProfiles.promise;
+    const pendingList = list();
+    assert.equal(await listedNow(pendingList), false);
+    me = denied;
+    refresh.resolve(denied());
+    await setImmediate();
+    profilesRead = undefined;
+    pendingProfiles.resolve();
+    await assert.rejects(pendingList.read, { message: 'Companion identity changed' });
+    await assert.rejects(list().read, error, 'an identity rejection from the refresh stops serving the previous roster');
+  }
 });

@@ -68,7 +68,7 @@ export interface OrcaRemoteWorkersDeps {
   getOwnerToken?(): unknown;
   runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean; accountDirectory?: boolean }>;
   getTeamService(): OrcaTeamService | null;
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
@@ -268,23 +268,28 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceId: string;
     remoteSessionId: string;
     remoteStopConfirmedAt?: number | null;
-  }): Promise<void> {
+  }, check?: () => void): Promise<void> {
     const existing = releases.get(row.workerId);
     if (existing) return existing;
     const owner = ownerToken();
+    const allowed = () => {
+      if (owner !== ownerToken()) return false;
+      check?.();
+      return true;
+    };
     const operation = (async () => {
-      if (!ownerCurrent()) return;
+      if (!ownerCurrent() || !allowed()) return;
       const phase = await getWorkerRemoteReleaseState(row.workerId);
-      if (!phase || phase.remoteReleasedAt || owner !== ownerToken()) return;
+      if (!phase || phase.remoteReleasedAt || !allowed()) return;
       if (!phase.remoteStopConfirmedAt) {
-        if (!(await runtime.abortRemote(row)) || owner !== ownerToken()) return;
+        if (!(await runtime.abortRemote(row)) || !allowed()) return;
         await markWorkerRemoteStopConfirmed(row.workerId);
       }
-      if (owner !== ownerToken()) return;
+      if (!allowed()) return;
       if (await runtime.release(row)) {
-        if (owner === ownerToken()) {
+        if (allowed()) {
           await markWorkerRemoteReleased(row.workerId);
-          if (phase.removeAfterRelease && owner === ownerToken()) await removeWorker(row.workerId);
+          if (phase.removeAfterRelease && allowed()) await removeWorker(row.workerId);
         }
       }
     })();
@@ -294,12 +299,19 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     });
   }
 
-  async function retryPendingReleases(): Promise<void> {
+  async function retryPendingReleases(
+    directoryRead?: Promise<Awaited<ReturnType<OrcaRemoteWorkersDeps['listDevices']>> | null>,
+  ): Promise<void> {
     const owner = ownerToken();
     const rows = await listUnreleasedEndedRemoteWorkers().catch(() => []);
-    if (owner !== ownerToken()) return;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const directory = rows.length > 0
+      ? await (directoryRead ?? deps.listDevices().catch(() => null)) : null;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const listedDeviceIds = directory?.accountDirectory === true && !directory.stale && !directory.partial
+      ? new Set(directory.devices.map(device => device.deviceId)) : null;
     await Promise.all(
-      rows.map((row) =>
+      rows.filter(row => !listedDeviceIds || listedDeviceIds.has(row.deviceId)).map((row) =>
         releaseAndMark(row).catch((err) =>
           deps.log.warn('orca remote worker: release retry failed', {
             workerId: row.workerId,
@@ -351,8 +363,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         deps.getTeamService()?.restoreWorkerPendingReport(row.proxySessionId, row);
       runtime.track(row);
     }
-    void refreshDeviceNames().catch(() => undefined);
-    void retryPendingReleases();
+    const directoryRead = refreshDirectory().catch(() => null);
+    void retryPendingReleases(directoryRead);
     releaseRetryTimer = setInterval(() => void retryPendingReleases(), RELEASE_RETRY_MS);
     releaseRetryTimer.unref?.();
   }
@@ -419,6 +431,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       try {
         const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;
         assertOwner(owner);
+        const requestedSource = request.agentDeviceId === 'local' || request.agentDeviceId === deviceId ? null : request.agentDeviceId;
+        if (!result || typeof result !== 'object' || Array.isArray(result)
+          || (result.agentDeviceId ?? null) !== (requestedSource ?? null)) {
+          throw new Error('[UNSUPPORTED_CAPABILITY] The execution computer did not confirm the requested model source');
+        }
         return result;
       } catch (error) {
         if (codeOf(error) === 'CHANNEL_NOT_ALLOWED') throw new Error('[UNSUPPORTED_CAPABILITY] Update the Worker execution computer to select its remote providers');
@@ -501,6 +518,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,
+            ...(input.hidden === true ? { hidden: true } : {}),
             lead: {
               leadSessionId: input.leadSessionId,
               leadTitle: await deps.readLeadTitle(input.leadSessionId).catch(() => ''),
@@ -686,16 +704,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
 
     archive,
     wrapTeamDeps,
-    async rollbackCreatedWorker(proxySessionId: string): Promise<boolean> {
+    async rollbackCreatedWorker(proxySessionId: string, check?: () => void): Promise<boolean> {
       const owner = ownerToken();
       assertOwner(owner);
       const row = await getRemoteWorkerByProxySession(proxySessionId);
       assertOwner(owner);
       if (!row) return false;
-      await removeWorker(row.workerId);
+      check?.();
+      await removeWorker(row.workerId, check);
       assertOwner(owner);
+      check?.();
       runtime.untrack(proxySessionId);
-      await releaseAndMark(row);
+      await releaseAndMark(row, check);
       return true;
     },
 

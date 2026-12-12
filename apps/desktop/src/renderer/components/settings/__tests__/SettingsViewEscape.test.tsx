@@ -139,6 +139,7 @@ vi.mock('../usage/UsageHistorySection', () => ({ UsageHistorySection: Stub }));
 vi.mock('../ImBotSection', () => ({
   ImBotSection: Stub,
   isImBotSettingsGroup: (value: unknown) => value === 'cindy' || value === 'personal',
+  isImBotSettingsApp: (value: unknown) => typeof value === 'string' && ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'x'].includes(value),
 }));
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,

@@ -16,6 +16,7 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { createGhostKvStore } from '../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import { installedGhostStoragePart } from '../../desktop/src/shared/pluginIdentity.ts';
+import { handoffDirectory } from '../../desktop/src/main/cindy-brain/handoffFolder.ts';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { createSnapshotProcess } from './snapshot-process.mjs';
@@ -112,7 +113,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     log: log(), isProfileHeld: () => held,
     credentials: { read: key => secrets.get(key) ?? null, write: (key, value) => secrets.set(key, value),
       remove: key => secrets.delete(key) },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     onPluginStopped: () => {},
@@ -151,6 +152,8 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     getProvisionIdentity: () => null,
     getBuiltinGhostsDir: () => path.join(profile, 'builtin-ghosts'),
     getAuxiliaryModelLabel: () => null,
+    isOwnerBoundaryPending: () => false,
+    isOwnerCurrent: owner => owner.dataOwnerId === ownerId && owner.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration,
   });
 
   const registryFile = path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json');
@@ -158,9 +161,27 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     instanceId: 'held-ghosts',
     entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
   });
+  const channel = 'ghosts:handoff-folder';
+  const folder = path.join(runtime.handoff.currentRoot(), instanceKey);
+  await fs.mkdir(folder, { recursive: true });
+  const folderIdentity = handoffDirectory(runtime.handoff.currentRoot(), instanceKey).identity;
+  const locate = (identity, trustedNativeClient = true, document = 'detail') => ipcRoute.handle({
+    caller: 'local-api:window', trustedNativeClient, channel,
+    headers: { 'x-cindy-host-instance': 'held-ghosts', 'x-cindy-ipc-contract': hostIpcFingerprint(findHostIpcEntry(channel)),
+      ...(document ? { 'x-cindy-ipc-document': document } : {}) },
+    body: { args: [instanceKey, instanceKey, identity], owner: getActiveDataOwnerPushStamp() },
+  });
+  const beforeFolder = await tree(profile);
+  assert.deepEqual((await locate(folderIdentity)).body, { ok: true, result: folder });
+  assert.deepEqual((await locate('foreign-root')).body, { ok: true, result: null });
+  assert.deepEqual((await locate(folderIdentity, true, '')).body, { ok: true, result: null });
+  assert.equal((await locate(folderIdentity, false)).status, 403);
+  assert.deepEqual(await tree(profile), beforeFolder);
+
   const server = createHostServer({ token: 'test-local', instanceId: 'held-ghosts',
     probe: () => ({}), ipcRoute, isOwnerReady: () => true, profileHold: () => holdMessage });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -390,7 +411,7 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
     log: log(), isProfileHeld: () => held,
     credentials: { read: key => secrets.get(key) ?? null, write: (key, value) => secrets.set(key, value),
       remove: key => secrets.delete(key) },
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     onPluginStopped: () => {},
@@ -411,6 +432,7 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-setup', entries: HOST_IPC_FAMILIES.ghosts,
     bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable: () => assert.fail('read crossed the write gate'),
   });

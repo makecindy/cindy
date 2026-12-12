@@ -15,6 +15,10 @@ import zhTWCommon from "@/i18n/locales/zh-TW";
 import lzhHantCommon from "@/i18n/locales/zh-Hant-x-lzh";
 import lzhHansCommon from "@/i18n/locales/zh-Hans-x-lzh";
 import { SUPPORTED_LOCALES } from "@/i18n/locale";
+import {
+  KNOWN_BOT_GROUP_ALL_BOTS_LABELS,
+  KNOWN_BOT_GROUP_ALL_LABELS,
+} from "@/session/botGroupMentions";
 
 const CATALOGS: Record<string, unknown> = {
   en: enCommon,
@@ -122,6 +126,16 @@ describe("mobile i18n catalog parity", () => {
       expect(placeholdersOf(value), `${locale}:${key} 占位符不一致`).toEqual(
         placeholdersOf(en.get(key) ?? en.get(`${canonicalKey(key)}_other`)!),
       );
+    }
+  });
+
+  it("keeps static broadcast mention label tables in sync with every locale catalog", () => {
+    const allLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_LABELS);
+    const allBotsLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_BOTS_LABELS);
+    for (const locale of locales) {
+      const catalog = flat.get(locale)!;
+      expect(allLabels.has(catalog.get("groupChat.mention.all")!), locale).toBe(true);
+      expect(allBotsLabels.has(catalog.get("groupChat.mention.allBots")!), locale).toBe(true);
     }
   });
 });

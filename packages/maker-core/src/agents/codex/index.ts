@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
   deviceHostedEnvironmentNote,
@@ -21,11 +22,17 @@ import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
+import {
+  canonicalMcpFingerprint,
+  diffMcpFingerprints,
+  extractCodexSessionMcpFingerprints,
+} from '../../mcp-hot-mount.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
   BaseAgent,
   LOCAL_AGENT_CLIENT,
+  REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -4259,6 +4266,7 @@ assertRouteCurrent();
         data: {
           type: 'codex/usage_receipt',
           ...(isSubagent ? { isSubagent: true } : {}),
+          ...(isSubagent && turnId ? { rootTurnId: turnId } : {}),
           usage,
         },
       });
@@ -4343,6 +4351,9 @@ assertRouteCurrent();
     }>();
     let turnStartSeq = 0;
     let sendGeneration = 0;
+    let reviewGeneration: number | undefined;
+    let threadProcess: object | undefined;
+    let reviewEvent: ((thread: string, turn: string, kind: 'end' | 'input' | 'steer', input?: unknown) => void) | undefined;
 
     const beginTurnStart = (
       ownerSendGen: number,
@@ -4372,6 +4383,7 @@ assertRouteCurrent();
     const turnOriginByTurnId = new Map<string, {
       usageRoute: UsageRoute;
       startSeq: number | null;
+      liveReview: boolean;
       sendGen: number;
       startedAtMs: number;
       model?: string;
@@ -4381,6 +4393,16 @@ assertRouteCurrent();
     const observedUpstreamServerError = (errorThread: string, turnId: string): boolean =>
       !opts.remoteHostId && errorThread === threadId
       && this.deps.hasCodexUpstreamServerError?.(sid, errorThread, turnId) === true;
+
+    const observedRequestBudgetExceeded = (
+      errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
+    ): boolean => {
+      const info = error?.codexErrorInfo;
+      if (opts.remoteHostId || errorThread !== threadId || !turnId || !info || typeof info !== 'object'
+        || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
+      const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
+      return !!requestId && this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === requestId;
+    };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
       if (opts.remoteHostId || errorThread !== threadId || !turnId) return;
@@ -5245,7 +5267,7 @@ assertRouteCurrent();
       }
       return out;
     };
-    const readSessionMcpConfig = (): Record<string, unknown> => {
+    const readSessionMcpConfig = (vendorOptionsOverride?: Record<string, unknown>): Record<string, unknown> => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client) return {
         [`mcp_servers.${client.mcpName ?? 'client'}.url`]: client.url,
@@ -5255,7 +5277,7 @@ assertRouteCurrent();
       };
       if (hosted) return readHostedMcpConfig();
       const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
-        vendorOptions: vo,
+        vendorOptions: vendorOptionsOverride ?? vo,
         workingDir: opts.workingDir,
       });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
@@ -5581,6 +5603,7 @@ assertRouteCurrent();
     const registerCodexMcpContext = (
       threadId: string,
       mcpCallerKind: 'root' | 'descendant',
+      contextOpts?: { refreshDisabledPolicy?: boolean },
     ): void => {
       if (!textOnlyPolicyCleanups.has(threadId) && !opts.remoteHostId && host.isCodexProxyActive()
         && this.deps.registerCodexTextOnlyPolicy) {
@@ -5600,6 +5623,7 @@ assertRouteCurrent();
           ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
           ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
           vendorOptions: vo,
+          ...(contextOpts?.refreshDisabledPolicy ? { refreshDisabledPolicy: true } : {}),
         });
         log.debug('codex MCP thread context registered', {
           threadId: prefixId(threadId),
@@ -5639,9 +5663,9 @@ assertRouteCurrent();
       }
     };
     const descendantMcpThreadIds = new Set<string>();
-    const registerRootCodexMcpContext = (): void => {
+    const registerRootCodexMcpContext = (contextOpts?: { refreshDisabledPolicy?: boolean }): void => {
       descendantMcpThreadIds.delete(threadId);
-      registerCodexMcpContext(threadId, 'root');
+      registerCodexMcpContext(threadId, 'root', contextOpts);
       registeredRootCodexThreadId = threadId;
     };
     const registerDescendantCodexMcpContext = (descendantThreadId: string): void => {
@@ -6637,6 +6661,11 @@ assertRouteCurrent();
         model: mutableModel,
         native: approvalsReviewerRouteSupported,
       });
+      this.deps.registerCodexReviewerRouteContext?.({
+        sessionId: sid,
+        threadId: targetThreadId,
+        model: mutableCatalogModel ?? mutableModel,
+      });
     };
 
     if (opts.resumeSessionId && !isLikelyValidThreadId(opts.resumeSessionId)) {
@@ -6681,7 +6710,46 @@ assertRouteCurrent();
       userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
     };
     const developerInstructions = buildCodexDeveloperInstructions(developerInstructionParts);
+    const computeCodexHostProvidersFingerprint = (): string => {
+      const providers = this.deps.mcpProviders ?? [];
+      const ctx = {
+        agentKind: 'codex' as const,
+        workingDir: opts.workingDir,
+        vendorOptions: vo,
+        sessionId: opts.sessionId,
+      };
+      return canonicalMcpFingerprint(
+        providers.map((provider) => ({
+          name: provider.name,
+          fingerprint: provider.getConfigFingerprint?.(ctx) ?? null,
+          codexConfig: provider.toCodexMcpConfig?.(ctx) ?? null,
+        })),
+      );
+    };
+    const startupHostMcpProvidersFingerprint = computeCodexHostProvidersFingerprint();
+    const normalizeDisabledPluginIds = (value: unknown): string[] | null => (
+      Array.isArray(value)
+        ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))].sort()
+        : null
+    );
+    const resolveLiveDisabledBuiltinPluginIds = (): string[] | null => {
+      if (
+        isolatedBotProfile(opts.botRuntimeProfile)
+        || Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
+        || typeof this.deps.resolveDisabledBuiltinPluginIds !== 'function'
+      ) {
+        return null;
+      }
+      const isOrcaSession = vo.orcaRole === 'lead' || vo.orcaRole === 'worker';
+      return (normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds(opts.workingDir)) ?? []).filter(
+        (id) => !isOrcaSession || id !== 'collab',
+      );
+    };
+    let appliedDisabledBuiltinPluginIds: string[] | null =
+      normalizeDisabledPluginIds(vo.__cindyDisabledBuiltinPluginIds) ?? resolveLiveDisabledBuiltinPluginIds();
+    let appliedSessionMcpFingerprints = new Map<string, string>();
     const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
+      appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(config ?? {});
       const mcpServerNames = Object.keys(config ?? {}).flatMap((key) => {
         const match = /^mcp_servers\.([A-Za-z0-9_-]+)\.(?:url|command)$/.exec(key);
         if (!match || config?.[`mcp_servers.${match[1]}.enabled`] === false) return [];
@@ -6862,8 +6930,9 @@ assertRouteCurrent();
         assertCurrentHost('thread/start dispatch');
         const response = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
           ...criticalThreadRpcOptions(), threadOwner,
-          beforeDispatch: () => {
+          beforeDispatch: (process: object) => {
             assertCurrentHost('thread/start write');
+            threadProcess = process;
             startup.threadDispatched = true;
           },
         });
@@ -7041,8 +7110,9 @@ assertRouteCurrent();
           const requestOptions = {
             ...criticalThreadRpcOptions(),
             threadOwner,
-            beforeDispatch: () => {
+            beforeDispatch: (process: object) => {
               assertCurrentHost('thread/resume write');
+              threadProcess = process;
               startup.threadDispatched = true;
             },
           };
@@ -7543,6 +7613,7 @@ assertRouteCurrent();
             if (closed || signal?.aborted || resp.thread.id !== threadId) {
               throw new Error('Codex context settings resume was not confirmed');
             }
+            appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(workspaceConfig.config ?? {});
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
             registerRootCodexMcpContext();
             resetAcceptedUsageCursors('context settings refresh');
@@ -8083,7 +8154,10 @@ assertRouteCurrent();
           try {
             await withCodexGenerationPaused(requestThreadId, turnId, `${timingPauseId}:feedback`, () =>
               sendCodexApprovalFeedback(
-                (method, params, options) => host.request(method, params, options),
+                (method, params, options) => {
+                  reviewEvent?.(requestThreadId, turnId, 'steer', params.input);
+                  return host.request(method, params, options);
+                },
                 { threadId: requestThreadId, turnId, itemId: opts.itemId!, reason: denialReason },
               ),
             );
@@ -8306,6 +8380,9 @@ assertRouteCurrent();
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
     let upstreamIdleLastEventAt = 0;
+    const reconnectSleepGate = this.deps.codexReconnectSleepGate?.(opts);
+    const reconnectWatchdogNow = reconnectSleepGate?.now ?? Date.now;
+    let unsubscribeReconnectAwake: (() => void) | undefined;
     let reconnectStallTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectStallTurnId: string | null = null;
     let reconnectStallTurnGeneration = 0;
@@ -8327,11 +8404,12 @@ assertRouteCurrent();
       timer: ReturnType<typeof setTimeout> | null,
       remainingMs: number,
       sliceStartedAt: number,
+      now = Date.now,
     ): number | null {
       if (!timer && remainingMs <= 0) return null;
       if (!timer || sliceStartedAt <= 0 || remainingMs <= 0) return Math.max(0, remainingMs);
       const slice = Math.min(remainingMs, CODEX_UPSTREAM_IDLE_SLICE_MS);
-      const elapsed = Math.max(0, Date.now() - sliceStartedAt);
+      const elapsed = Math.max(0, now() - sliceStartedAt);
       if (elapsed > slice + CODEX_UPSTREAM_IDLE_SUSPEND_GAP_MS) return remainingMs;
       return Math.max(0, remainingMs - elapsed);
     }
@@ -8344,6 +8422,8 @@ assertRouteCurrent();
       upstreamIdleSliceStartedAt = 0;
     }
     function clearReconnectStall(): void {
+      unsubscribeReconnectAwake?.();
+      unsubscribeReconnectAwake = undefined;
       if (reconnectStallTimer) {
         clearTimeout(reconnectStallTimer);
         reconnectStallTimer = null;
@@ -8499,16 +8579,28 @@ assertRouteCurrent();
       );
     }
 
+    function deferReconnectStallUntilAwake(): boolean {
+      if (unsubscribeReconnectAwake) return true;
+      if (!reconnectSleepGate?.hold()) return false;
+      unsubscribeReconnectAwake = reconnectSleepGate.subscribeAwake(() => {
+        unsubscribeReconnectAwake?.();
+        unsubscribeReconnectAwake = undefined;
+        armReconnectStallSlice();
+      });
+      return true;
+    }
+
     function armReconnectStallSlice(): void {
       if (!isReconnectStallCurrent() || reconnectStallRemainingMs <= 0) {
         clearReconnectStall();
         return;
       }
+      if (deferReconnectStallUntilAwake()) return;
       const slice = Math.min(reconnectStallRemainingMs, CODEX_UPSTREAM_IDLE_SLICE_MS);
-      reconnectStallSliceStartedAt = Date.now();
+      reconnectStallSliceStartedAt = reconnectWatchdogNow();
       reconnectStallTimer = setTimeout(() => {
         reconnectStallTimer = null;
-        const elapsed = Date.now() - reconnectStallSliceStartedAt;
+        const elapsed = reconnectWatchdogNow() - reconnectStallSliceStartedAt;
         if (elapsed > slice + CODEX_UPSTREAM_IDLE_SUSPEND_GAP_MS) {
           log.info('codex reconnect watchdog skipped a suspended slice', {
             threadId,
@@ -8525,6 +8617,10 @@ assertRouteCurrent();
         }
         if (!isReconnectStallCurrent()) {
           clearReconnectStall();
+          return;
+        }
+        if (deferReconnectStallUntilAwake()) {
+          reconnectStallRemainingMs = 1;
           return;
         }
         const stalledThreadId = threadId;
@@ -8604,6 +8700,7 @@ assertRouteCurrent();
             reconnectStallTimer,
             reconnectStallRemainingMs,
             reconnectStallSliceStartedAt,
+            reconnectWatchdogNow,
           ) ?? reconnectStallRemainingMs;
         if (reconnectStallTimer) {
           clearTimeout(reconnectStallTimer);
@@ -10928,7 +11025,9 @@ assertRouteCurrent();
         planCycleActive = false;
         currentTurnPlanModeActive = false;
         if (turn.error?.message) {
-          const classified = classifyCodexError(turn.error, downshiftRejection, turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id));
+          const classified = classifyCodexError(turn.error, downshiftRejection,
+            turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
+            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error));
           eventQueue.push({
             type: 'error',
             data: {
@@ -11014,7 +11113,7 @@ assertRouteCurrent();
           yieldClaim.deferredPlanCapabilitySelectionText =
             existingYieldClaim.deferredPlanCapabilitySelectionText;
         }
-      } else if (yieldedCells.length > 0) {
+      } else if (yieldedCells.length > 0 && !(turnOriginByTurnId.get(turn.id)?.liveReview ?? (sendGeneration === reviewGeneration))) {
         yieldClaim = mintYieldContinuationClaim(yieldedCells, turn.id, 0);
         yieldClaim.capabilitySelectionText = completedCapabilitySelectionText;
         yieldClaim.autoReviewIntent = currentAutoReviewIntent;
@@ -11698,6 +11797,7 @@ assertRouteCurrent();
         turnOriginByTurnId.set(params.turn.id, {
           usageRoute: startedOwner?.[1].usageRoute ?? existingTurnOrigin?.usageRoute ?? activeUsageRoute(),
           startSeq: startedOwner?.[0] ?? null,
+          liveReview: existingTurnOrigin?.liveReview ?? ((startedOwner?.[1].sendGen ?? sendGeneration) === reviewGeneration),
           sendGen: startedOwner?.[1].sendGen ?? sendGeneration,
           startedAtMs:
             startedOwner?.[1].startedAtMs
@@ -11922,6 +12022,7 @@ assertRouteCurrent();
           return;
         }
         if (enqueueIfBufferedTurn(params.turn.id, () => handlers.turnCompleted?.(params))) return;
+        reviewEvent?.(params.threadId, params.turn.id, 'end');
         if (isIdleOrphanTurnId(params.turn.id)) {
           terminalErroredTurnIds.add(params.turn.id);
           return;
@@ -12053,6 +12154,7 @@ assertRouteCurrent();
           return;
         }
         if (collabTerminalKey) handledCollabTerminalItemIds.add(collabTerminalKey);
+        if (params.item.type === 'userMessage') reviewEvent?.(params.threadId, params.turnId, 'input', params.item.content);
         if (params.item.type === 'userMessage' && params.turnId === currentTurnId && overloadRetry
           && turnOriginByTurnId.get(params.turnId)?.sendGen === overloadRetry.sendGen) {
           overloadRetry.inputAcceptedInNativeHistory = true;
@@ -12269,6 +12371,7 @@ assertRouteCurrent();
           return;
         }
         if (enqueueIfBufferedTurn(params.turnId, () => handlers.error?.(params))) return;
+        if (!params.willRetry) reviewEvent?.(params.threadId, params.turnId, 'end');
         let effectiveParams = params;
         let isTerminalError = params.willRetry !== true;
         const isTransportError = params.scope === 'transport';
@@ -12489,6 +12592,8 @@ assertRouteCurrent();
           rt: translatorRt,
           log,
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
+          observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
+            && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
           onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {
@@ -12715,6 +12820,11 @@ assertRouteCurrent();
         if (rejectClosedOrCancelledSend(sendOpts, 'before start')) {
           return;
         }
+        const review = sendOpts?.[REVIEW_LIVE_DELIVERY];
+        const originalProcess = threadProcess;
+        let written = false;
+        if (review && (!originalProcess || subscriptionInvalidatedByTransport || threadId !== review.threadId ||
+            opts.remoteHostId || hostedGuest || reviewMode)) throw new Error('Live review target unavailable');
         const internalOpts = sendOpts as CodexInternalSendOptions | undefined;
         const yieldAttempt = internalOpts?.[CODEX_YIELD_CONTINUATION];
         const isContinuation = internalOpts?.[CODEX_INTERNAL_CONTINUATION] === true
@@ -12778,6 +12888,10 @@ assertRouteCurrent();
         let turnThreadWorkspaceConfig: ReturnType<typeof currentThreadWorkspaceConfig>;
         let turnThreadProfileFingerprint: string | null;
         try {
+          if (review && (currentContextLimit() !== appliedContextLimit ||
+              workspacePermissionProfileFingerprint !== currentWorkspacePermissionProfileFingerprint() ||
+              mcpRecoveryPending || expectedMcpNeedsRecheck && threadMayHaveRollout && expectedRuntimeMcpConfig()))
+            throw new Error('Review source requires thread refresh');
           const contextRefresh = ensureContextLimitForNextTurn(sendOpts?.signal);
           if (contextRefresh) await contextRefresh;
           const profileRefresh = ensureWorkspacePermissionProfileForNextTurn(sendOpts?.signal);
@@ -12906,6 +13020,7 @@ assertRouteCurrent();
             ) {
               turnOriginByTurnId.set(resp.turn.id, {
                 usageRoute: startEntry.usageRoute,
+                liveReview: review !== undefined,
                 startSeq: ownerSeq,
                 sendGen: startEntry.sendGen,
                 startedAtMs: startEntry.startedAtMs,
@@ -12977,6 +13092,7 @@ assertRouteCurrent();
                 : turnOriginByTurnId.get(resp.turn.id)?.serviceTier;
               turnOriginByTurnId.set(resp.turn.id, {
                 usageRoute: startEntry?.usageRoute ?? turnOriginByTurnId.get(resp.turn.id)?.usageRoute ?? activeUsageRoute(),
+                liveReview: review !== undefined,
                 startSeq: ownerSeq,
                 sendGen: mySendGen,
                 startedAtMs:
@@ -13013,7 +13129,7 @@ assertRouteCurrent();
           }
         };
         let continueNativeHistory = false;
-        overloadRetry = {
+        overloadRetry = review ? null : {
           attempt: 0,
           inputAcceptedInNativeHistory: false,
           automaticRecoveryAttempted: false,
@@ -13115,12 +13231,44 @@ assertRouteCurrent();
           capabilitySelectionText,
           turnParams.serviceTier,
         );
+        let receiptTurn: string | undefined;
+        const nativeReceipt = review ? Promise.withResolvers<boolean>() : undefined;
+        const earlyReceipts = new Map<string, boolean>();
+        const matchesReviewInput = (input: unknown) => Array.isArray(input) && isDeepStrictEqual(turnParams.input, input.map(part => {
+          if (part?.type !== 'text') return part;
+          const { text_elements, ...rest } = part;
+          return Array.isArray(text_elements) && text_elements.length === 0 ? rest : part;
+        }));
+        const observeReview: NonNullable<typeof reviewEvent> = (thread, turn, kind, input) => {
+          if (thread !== review?.threadId || !written || !turn) return;
+          if (kind !== 'end' && !matchesReviewInput(input)) return;
+          const recorded = kind === 'input';
+          if (turn === receiptTurn) nativeReceipt?.resolve(recorded);
+          else if (!receiptTurn && !earlyReceipts.has(turn)) earlyReceipts.set(turn, recorded);
+        };
+        if (review) {
+          reviewEvent = observeReview;
+          reviewGeneration = mySendGen;
+        }
         let initialStartSettledOk = false;
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
             ...criticalThreadRpcOptions(Method.TurnStart),
+            ...(review && { existingProcess: originalProcess, beforeDispatch: (process: object) => {
+              assertCurrentHost('review turn/start write');
+              if (written || mySendGen !== sendGeneration || threadId !== review.threadId ||
+                  process !== originalProcess || sendOpts?.signal?.aborted)
+                throw new Error('Live review dispatch expired');
+              review.check();
+              written = true;
+            } }),
           });
+          if (review && written && threadId === review.threadId) {
+            receiptTurn = resp.turn?.id;
+            if (typeof receiptTurn !== 'string' || !receiptTurn.trim()) throw new Error('Live review start returned no turn ID');
+            if (receiptTurn && earlyReceipts.has(receiptTurn)) nativeReceipt?.resolve(earlyReceipts.get(receiptTurn)!);
+          }
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
           isolateCancelledTurnStart(resp, sendOpts, 'after turn/start');
@@ -13133,7 +13281,7 @@ assertRouteCurrent();
           if (isLocalAcceptBoundaryError(e)) {
             throw e;
           }
-          if (/thread not found/i.test(String(e))) {
+          if (!review && /thread not found/i.test(String(e))) {
             log.info('turn/start hit "thread not found" — daemon likely restarted, attempting thread/resume + retry', {
               threadId,
             });
@@ -13235,6 +13383,8 @@ assertRouteCurrent();
           ) {
             overloadRetry.pendingAutomaticRecovery = null;
           }
+          if (reviewGeneration === mySendGen) reviewGeneration = undefined;
+          if ((!initialStartSettledOk || !receiptTurn) && reviewEvent === observeReview) reviewEvent = undefined;
           endTurnStart(initialStartSeq);
           pendingTurnStartPlanMode = null;
           flushDeferredTerminalTurnCompletionsIfIdle();
@@ -13276,6 +13426,15 @@ assertRouteCurrent();
             throw new Error(`Codex turn/start failed: ${String(finalErr)}`);
           }
         }
+        if (review && receiptTurn && nativeReceipt) {
+          try {
+            const deadline = AbortSignal.timeout(30_000);
+            const signal = sendOpts?.signal ? AbortSignal.any([sendOpts.signal, deadline]) : deadline;
+            if (await awaitCodexRouteSelection(nativeReceipt.promise, signal)) review.received(receiptTurn);
+          } finally {
+            if (reviewEvent === observeReview) reviewEvent = undefined;
+          }
+        }
         if (rejectClosedOrCancelledSend(sendOpts, 'before resolving send')) {
           return;
         }
@@ -13314,6 +13473,7 @@ assertRouteCurrent();
         );
         let steerRpc: Promise<unknown>;
         try {
+          reviewEvent?.(threadId, steeredTurnId, 'steer', input);
           steerRpc = host.request(Method.TurnSteer, {
             threadId,
             input,
@@ -13425,6 +13585,7 @@ assertRouteCurrent();
               reconnectStallTimer,
               reconnectStallRemainingMs,
               reconnectStallSliceStartedAt,
+              reconnectWatchdogNow,
             )
           : null;
         const reconnectGenerationAtStop = reconnectStallTurnGeneration;
@@ -13598,6 +13759,84 @@ assertRouteCurrent();
         threadId,
         serverName,
       ),
+
+      syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
+        if (closed || hardReadOnly || reviewMode || hosted || opts.remoteHostId || opts[LOCAL_AGENT_CLIENT]) {
+          return { status: 'unsupported' };
+        }
+        if (!isCurrentHost()) {
+          return { status: 'requires-recycle' };
+        }
+        if (computeCodexHostProvidersFingerprint() !== startupHostMcpProvidersFingerprint) {
+          return { status: 'requires-recycle' };
+        }
+        const nextDisabledBuiltinPluginIds = resolveLiveDisabledBuiltinPluginIds();
+        const prevDisabledSet = new Set(appliedDisabledBuiltinPluginIds ?? []);
+        const nextDisabledSet = new Set(nextDisabledBuiltinPluginIds ?? []);
+        const newlyEnabledPluginIds = nextDisabledBuiltinPluginIds !== null
+          ? [...prevDisabledSet].filter((id) => !nextDisabledSet.has(id)).sort()
+          : [];
+        const newlyDisabledPluginIds = nextDisabledBuiltinPluginIds !== null
+          ? [...nextDisabledSet].filter((id) => !prevDisabledSet.has(id)).sort()
+          : [];
+        const disabledPolicyChanged = nextDisabledBuiltinPluginIds !== null
+          && (newlyEnabledPluginIds.length > 0 || newlyDisabledPluginIds.length > 0);
+        const probeVendorOptions = disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null
+          ? { ...vo, __cindyDisabledBuiltinPluginIds: nextDisabledBuiltinPluginIds }
+          : vo;
+        const nextConfig = {
+          ...(hardReadOnly ? {} : readSessionMcpConfig(probeVendorOptions)),
+          ...capabilityRoutingConfig,
+          ...customProviderThreadConfig,
+        };
+        const nextFingerprints = extractCodexSessionMcpFingerprints(nextConfig);
+        const diff = diffMcpFingerprints(appliedSessionMcpFingerprints, nextFingerprints);
+        if (!diff.changed && !disabledPolicyChanged) {
+          return { status: 'unchanged' };
+        }
+        const applyBridgeDisabledPolicy = (): void => {
+          if (!disabledPolicyChanged || nextDisabledBuiltinPluginIds === null) return;
+          vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+          appliedDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+          registerRootCodexMcpContext({ refreshDisabledPolicy: true });
+          for (const descendantThreadId of descendantMcpThreadIds) {
+            registerCodexMcpContext(descendantThreadId, 'descendant', { refreshDisabledPolicy: true });
+          }
+        };
+        if (!diff.changed) {
+          applyBridgeDisabledPolicy();
+          return {
+            status: 'synced',
+            added: newlyEnabledPluginIds,
+            removed: newlyDisabledPluginIds,
+            updated: [],
+          };
+        }
+        if (manualCompact || !threadMayHaveRollout) {
+          return { status: 'requires-recycle' };
+        }
+        const hadPrevDisabledPolicy = Object.prototype.hasOwnProperty.call(vo, '__cindyDisabledBuiltinPluginIds');
+        const prevDisabledPolicy = vo.__cindyDisabledBuiltinPluginIds;
+        if (disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null) {
+          vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+        }
+        try {
+          const refresh = ensureContextLimitForNextTurn(syncOpts?.signal, true, false);
+          if (refresh) await refresh;
+        } catch {
+          if (hadPrevDisabledPolicy) vo.__cindyDisabledBuiltinPluginIds = prevDisabledPolicy;
+          else delete vo.__cindyDisabledBuiltinPluginIds;
+          return { status: 'requires-recycle' };
+        }
+        appliedSessionMcpFingerprints = nextFingerprints;
+        applyBridgeDisabledPolicy();
+        return {
+          status: 'synced',
+          added: [...new Set([...diff.added, ...newlyEnabledPluginIds])],
+          removed: [...new Set([...diff.removed, ...newlyDisabledPluginIds])],
+          updated: diff.updated,
+        };
+      },
 
       getUsageSnapshot(): UsageSnapshot {
         return liveUsageSnapshot();
@@ -14834,11 +15073,12 @@ assertRouteCurrent();
     }
   }
 
-  async resetMemory(): Promise<MemoryResetResult> {
+  async resetMemory(assertCurrent?: () => void): Promise<MemoryResetResult> {
     const log = this.deps.logger.child('codex/resetMemory');
     log.info('resetMemory ▶');
     return this.withHostOperation(() => this.getUtilityHost(), async (host) => {
-      await host.request(Method.MemoryReset, {});
+      assertCurrent?.();
+      await host.request(Method.MemoryReset, {}, { beforeDispatch: assertCurrent });
       log.info('resetMemory ◀ ok');
       return {};
     });

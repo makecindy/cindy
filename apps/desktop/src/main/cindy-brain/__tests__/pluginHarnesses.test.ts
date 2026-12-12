@@ -3,11 +3,13 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
+import { isByokRelayOnlyPluginEngine, supportsPluginEngineHostProvider } from '../../../shared/pluginEngines.js';
 import type { NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import {
   configurePluginHarnessRegistry,
   createPluginHarnessRegistry,
   PLUGIN_HARNESS_REFRESH_COOLDOWN_MS,
+  PLUGIN_USAGE_TIMEOUT,
   PLUGIN_USAGE_WORKER_FAILURE,
   requestPluginHarnessRefresh,
   resetPluginHarnessRefreshForTests,
@@ -79,7 +81,7 @@ describe('plugin harness registry', () => {
     publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
     expect(await registry.readUsage('dsh-plugin:other')).toBeNull();
     expect(await registry.readUsage(key)).toEqual({ updatedAt: 1234, balances: [row] });
-    expect(read).toHaveBeenCalledExactlyOnceWith('dsh-plugin', 'dsh');
+    expect(read).toHaveBeenCalledExactlyOnceWith('dsh-plugin', 'dsh', undefined, expect.objectContaining({ retryTimedOutUsage: false }));
     deps.readUsage = async () => ({ updatedAt: 1234, windows: [{ label: 'Week', remainingPercent: -1 }] });
     expect(await registry.readUsage(key)).toBeNull();
     deps.readUsage = async () => {
@@ -104,6 +106,85 @@ describe('plugin harness registry', () => {
       return PLUGIN_USAGE_WORKER_FAILURE;
     };
     expect(await registry.readUsage(key, undefined, remote)).toBeNull();
+  });
+
+  it('shares the first quota reading with a settings reader that joins another probe', async () => {
+    const { registry, deps, publish } = setup([ghost()]);
+    publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
+    const key = 'dsh-plugin:dsh';
+    const initial = { updatedAt: 1234, windows: [{ label: 'Weekly', remainingPercent: 75 }] };
+    const result = Promise.withResolvers<typeof initial>();
+    let sendPreview!: (raw: unknown) => void;
+    deps.readUsage = async (_id, _harness, _dir, feedback) => {
+      sendPreview = feedback!.onPreview;
+      return result.promise;
+    };
+    const background = registry.readUsage(key);
+    const onPreview = vi.fn();
+    const settings = registry.readUsage(key, undefined, { force: true, onPreview });
+    sendPreview(initial);
+    await Promise.resolve();
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(initial);
+    result.resolve(initial);
+    await Promise.all([background, settings]);
+  });
+
+  it.each([
+    { failure: PLUGIN_USAGE_TIMEOUT, hasPrevious: true },
+    { failure: PLUGIN_USAGE_WORKER_FAILURE, hasPrevious: true },
+    { failure: PLUGIN_USAGE_TIMEOUT, hasPrevious: false },
+    { failure: PLUGIN_USAGE_WORKER_FAILURE, hasPrevious: false },
+  ])('keeps a preview display-only after $failure when hasPrevious=$hasPrevious', async ({ failure, hasPrevious }) => {
+    const { registry, deps, publish } = setup([ghost()]);
+    publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
+    const key = 'dsh-plugin:dsh';
+    let now = 1_000_000;
+    deps.now = () => now;
+    const previous = hasPrevious
+      ? { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 0, models: ['gemini'] }] }
+      : null;
+    if (previous) {
+      deps.readUsage = async () => previous;
+      await registry.readUsage(key);
+      now += 60_000;
+    }
+    const window = { label: 'Weekly', remainingPercent: 0 };
+    const preview = { updatedAt: now, windows: [failure === PLUGIN_USAGE_TIMEOUT ? { ...window, models: [] } : window] };
+    const result = Promise.withResolvers<typeof failure>();
+    deps.readUsage = vi.fn<NonNullable<PluginHarnessRegistryDeps['readUsage']>>(async (_id, _harness, _dir, feedback) => {
+      feedback!.onPreview(preview);
+      return result.promise;
+    });
+    const onPreview = vi.fn();
+    const onTimeout = vi.fn();
+    const settings = registry.readUsage(key, undefined, { force: true, onPreview, onTimeout });
+    const scheduling = registry.readUsage(key);
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(preview);
+    result.resolve(failure);
+    expect(await Promise.all([settings, scheduling])).toEqual([previous, previous]);
+    expect(onTimeout).toHaveBeenCalledTimes(failure === PLUGIN_USAGE_TIMEOUT ? 1 : 0);
+    expect(await registry.readUsage(key)).toEqual(previous);
+    expect(deps.readUsage).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the last reading and allows a manual retry immediately after a timeout', async () => {
+    const { registry, deps, publish } = setup([ghost()]);
+    publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
+    const key = 'dsh-plugin:dsh';
+    const previous = { updatedAt: 1000, windows: [{ label: 'Weekly', remainingPercent: 80 }] };
+    let now = Date.now();
+    deps.now = () => now;
+    const next = { ...previous, updatedAt: 2000 };
+    const read = vi.fn().mockResolvedValueOnce(previous).mockResolvedValueOnce(PLUGIN_USAGE_TIMEOUT).mockResolvedValueOnce(next);
+    deps.readUsage = read;
+    expect(await registry.readUsage(key)).toEqual(previous);
+    now += 60_000;
+    const onTimeout = vi.fn();
+    expect(await registry.readUsage(key, undefined, { force: true, onTimeout })).toEqual(previous);
+    expect(onTimeout).toHaveBeenCalledOnce();
+    expect(await registry.readUsage(key, undefined, { force: true, onTimeout })).toEqual(next);
+    expect(read.mock.lastCall?.[3]).toMatchObject({ retryTimedOutUsage: true });
+    expect(onTimeout).toHaveBeenCalledOnce();
   });
 
   it('caches and adaptively throttles plugin usage across idle, active, reset, force, and login transitions', async () => {
@@ -291,9 +372,12 @@ describe('plugin harness registry', () => {
     now += 30 * 60_000;
     const onProbeResult = vi.fn();
     const options = { reportWorkerFailure: true, onProbeResult };
-    const probes = await Promise.all([registry.readUsage(key, undefined, options), registry.readUsage(key, undefined, options)]);
+    const firstProbe = registry.readUsage(key, undefined, options);
+    const startedAtMs = now;
+    now += 1000;
+    const probes = await Promise.all([firstProbe, registry.readUsage(key, undefined, options)]);
     expect(probes).toEqual([good, good]);
-    expect(onProbeResult.mock.calls).toEqual([[null], [null]]);
+    expect(onProbeResult.mock.calls).toEqual([[null, startedAtMs], [null, startedAtMs]]);
     expect(read).toHaveBeenCalledTimes(3);
     now += 4 * 60_000;
     expect(await registry.readUsage(key, undefined, options)).toEqual(good);
@@ -301,7 +385,7 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(3);
     now += 60_000;
     expect(await registry.readUsage(key, undefined, options)).toEqual(recovered);
-    expect(onProbeResult).toHaveBeenLastCalledWith(recovered);
+    expect(onProbeResult).toHaveBeenLastCalledWith(recovered, now);
     expect(read).toHaveBeenCalledTimes(4);
   });
 
@@ -610,6 +694,25 @@ describe('plugin harness registry', () => {
       hostModelRouting: { protocols: ['openai-responses'] },
       hostModelRoutingDeclared: true,
     });
+  });
+
+  it.each(['static', 'runtime', 'bound', 'approved relay'] as const)(
+    'keeps approved ordinary host routing without silently approving BYOK (%s)', scenario => {
+    const hostModelRouting = { protocols: ['anthropic-messages'], providers: ['xd', 'byok'] };
+    const approved = scenario === 'approved relay';
+    const installed = ghost(approved ? { approvedByokModelRelay: ['dsh'] } : {}, [{
+      ...harness, byokModelRelay: { protocol: 'anthropic-messages' },
+      ...(scenario === 'runtime' ? {} : { hostModelRouting }),
+    }]);
+    const r = setup([installed], { harnesses: [{ id: 'dsh', available: true,
+      ...(scenario === 'runtime' ? { hostModelRouting } : {}) }] },
+      'en', { canRelayByokModels: () => true, boundByokModels: () => scenario === 'bound' ? { 'byok-a': ['sonnet'] } : undefined });
+    const [engine] = r.registry.list();
+    expect(engine).toMatchObject({ availability: { state: 'available' }, hostModelRouting });
+    expect(engine).not.toHaveProperty('boundByokModels');
+    expect(isByokRelayOnlyPluginEngine({ ...engine!, models: [] })).toBe(false);
+    expect(supportsPluginEngineHostProvider(engine!, 'xd')).toBe(true);
+    expect(supportsPluginEngineHostProvider(engine!, 'byok-a')).toBe(approved);
   });
 
   it('uses static Messages for BYOK unless a runtime route replaces it', async () => {

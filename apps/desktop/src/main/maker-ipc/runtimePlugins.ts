@@ -26,6 +26,7 @@ export function createTaskRuntimePlugins(deps: {
   routeAvailable(route: GhostModelRoute): Promise<boolean>;
   applyRoute(sessionId: string, route: GhostModelRoute, assertCurrent: () => void): Promise<void>;
   requestSupported?(sessionId: string, route: GhostModelRoute): boolean | Promise<boolean>;
+  managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
   skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
 }) {
@@ -64,19 +65,32 @@ export function createTaskRuntimePlugins(deps: {
         const readCompanionTargets = checkCompanion && deps.readCompanionPayloadTargets;
         const companionTargets = readCompanionTargets ? await readCompanionTargets(sessionId, signal) : undefined;
         if (!ordinaryTargets?.length && !companionTargets?.length) return {};
-        const selected = ordinaryTargets?.length
-          ? await deps.readRoute(sessionId)
-          : await deps.readRoute(sessionId).catch(() => undefined);
-        const skipUnsupportedRequest = () => {
-          for (const target of ordinaryTargets ?? []) {
-            if (target.onFailure !== 'allow' && target.onFailure !== 'skip-optimization') {
-              throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, 'unsupported-engine');
+        if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
+        const requiredControlFailure = () => {
+          for (const { onFailure, pluginId } of deps.readSettings(sessionId)?.['will-model-request'] ?? []) {
+            if (onFailure === 'skip' || onFailure === 'block') {
+              return new RuntimePluginControlError(onFailure, pluginId, true, 'unsupported-engine');
             }
-            deps.skipped?.(sessionId, target.pluginId, 'unsupported-engine');
+          }
+        };
+        const noticeSkippedRequestControl = () => {
+          for (const { pluginId } of ordinaryTargets ?? []) deps.skipped?.(sessionId, pluginId, 'unsupported-engine');
+        };
+        let routeLookupFailed = false;
+        const selected = await deps.readRoute(sessionId).catch(async () => {
+          routeLookupFailed = true;
+          const failure = requiredControlFailure();
+          if (failure && !await deps.managedAcpRequestSupported?.(sessionId)) throw failure;
+          return undefined;
+        });
+        if (!selected) {
+          if (!routeLookupFailed) {
+            const failure = requiredControlFailure();
+            if (failure && !await deps.managedAcpRequestSupported?.(sessionId)) throw failure;
+            noticeSkippedRequestControl();
           }
           return {};
-        };
-        if (!selected) return skipUnsupportedRequest();
+        }
         if (!ordinaryTargets?.length && selected.agentKind !== 'pi') return {};
         const supportsPayloadHarness = selected.agentKind === 'pi' || selected.agentKind === 'cc' || selected.agentKind === 'codex';
         const directClaudeSubscription = selected.agentKind === 'cc'
@@ -89,13 +103,15 @@ export function createTaskRuntimePlugins(deps: {
         if (supportsPayloadHarness && !selected.agentDeviceId && !directClaudeSubscription) {
           try {
             requestSupported = await deps.requestSupported?.(sessionId, selected) !== false;
-          } catch (error) {
-            if (ordinaryTargets?.length) throw error;
-          }
+          } catch { }
         }
-        if (!requestSupported) return skipUnsupportedRequest();
+        if (!requestSupported) {
+          const failure = requiredControlFailure();
+          if (failure) throw failure;
+          noticeSkippedRequestControl();
+          return {};
+        }
         if (selected.agentKind !== 'pi') return {};
-        if (!ordinaryPreparation) deps.control.beginTurn(sessionId);
         const payloadRunner = createModelRequestPayloadRunner({
           control: () => deps.control,
           readSettings: deps.readSettings,

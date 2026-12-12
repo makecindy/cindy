@@ -161,6 +161,25 @@ export interface OrcaRemoteWorkerModelsResult {
   }>;
 }
 
+export function workerCatalogShareId(location: unknown): string | undefined {
+  if (!isRecord(location) || typeof location.agentDeviceId !== 'string') return;
+  const id = location.agentDeviceId.trim();
+  return id.startsWith('share:') ? id.slice('share:'.length) : undefined;
+}
+
+export function workerCatalogReferencesShare(result: unknown): boolean {
+  return !!workerCatalogShareId(result) || (isRecord(result) && Array.isArray(result.locations)
+    && result.locations.some(location => !!workerCatalogShareId(location)));
+}
+
+export function projectDaemonWorkerCatalog(request: unknown, result?: unknown): unknown {
+  if (workerCatalogShareId(request) || workerCatalogShareId(result)) {
+    throw new Error('[UNSUPPORTED_CAPABILITY] Shared Worker model discovery requires a direct connection');
+  }
+  if (!isRecord(result) || !Array.isArray(result.locations)) return result;
+  return { ...result, locations: result.locations.filter(location => !workerCatalogShareId(location)) };
+}
+
 export interface OrcaRemoteWorkerModel {
   id: string;
   label: string;
@@ -182,6 +201,7 @@ export interface OrcaRemoteWorkerOpenRequest {
   permissionMode: OrcaRemoteWorkerPermissionMode;
   workingDir?: string;
   title: string;
+  hidden?: boolean;
   lead: {
     leadSessionId: string;
     leadTitle: string;
@@ -292,6 +312,9 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
   if (raw.useCompanionModelDefaults !== undefined && typeof raw.useCompanionModelDefaults !== 'boolean') {
     throw new Error('[INVALID_PARAMS] useCompanionModelDefaults must be boolean');
   }
+  if (raw.hidden !== undefined && typeof raw.hidden !== 'boolean') {
+    throw new Error('[INVALID_PARAMS] hidden must be boolean');
+  }
   return {
     sessionId: raw.sessionId,
     agentKind: agentKind as OrcaRemoteWorkerAgentKind,
@@ -306,6 +329,7 @@ export function parseOrcaRemoteWorkerOpenRequest(raw: unknown): OrcaRemoteWorker
     permissionMode: permissionMode as OrcaRemoteWorkerPermissionMode,
     ...(workingDir ? { workingDir } : {}),
     title: requiredString(raw.title, 'title'),
+    ...(raw.hidden === true ? { hidden: true } : {}),
     lead: {
       leadSessionId,
       leadTitle: optString(raw.lead.leadTitle) ?? '',

@@ -48,6 +48,7 @@ async function fixture(
     alwaysTimeout?: boolean;
     portal?: boolean;
     heartbeat?: () => Promise<{ controlling: boolean }>;
+    offer?: () => Promise<{ sdp: string }>;
   } = {},
 ) {
   const start = deferred();
@@ -98,6 +99,7 @@ async function fixture(
         if (hostLease === request.lease) hostLease = null;
         return {};
       }
+      if (request.op === 'offer' && options.offer) return options.offer();
       if (request.op === 'heartbeat' && options.heartbeat) return options.heartbeat();
       if (request.op === 'control' || request.op === 'heartbeat') return { controlling: true };
       return { jpeg: null };
@@ -116,7 +118,10 @@ async function fixture(
     },
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => ({ kind: 'stun' as const }),
+    ice: async (generation, attempt) => {
+      if (attempt) connection.beginMedia(generation, attempt);
+      return { kind: 'stun' as const };
+    },
     clipboard: async () => {},
     close: async () => {},
     fullscreen: async () => {},
@@ -165,7 +170,7 @@ it('refreshes a renamed target without restarting an in-flight or live connectio
   expect(snapshot).toMatchObject({ target: { name: 'Studio Pro' }, status: 'live', ready: true });
   expect(current.hostLease()).toBe('lease-one');
   expect(current.requests.filter(({ op }) => op === 'start' || op === 'stop')).toEqual([
-    { op: 'start', displayId: 'one', lockOnExit: true },
+    { op: 'start', displayId: 'one', lockOnExit: false },
   ]);
 });
 
@@ -242,7 +247,7 @@ it('retries an initial capabilities timeout on a legacy host without inventing a
   runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
   expect(snapshot).toMatchObject({ ready: true, controlling: true, error: null });
   expect(current.requests.filter((request) => request.op === 'start')).toEqual([
-    { op: 'start', displayId: 'one', lockOnExit: true },
+    { op: 'start', displayId: 'one', lockOnExit: false },
   ]);
 });
 
@@ -419,8 +424,8 @@ it.each([['two'], ['two', 'three']])(
     });
     expect(current.hostLease()).toBe('lease-' + latest);
     expect(current.requests.filter((request) => request.op === 'start')).toEqual([
-      { op: 'start', displayId: 'one', lockOnExit: true },
-      { op: 'start', displayId: latest, lockOnExit: true },
+      { op: 'start', displayId: 'one', lockOnExit: false },
+      { op: 'start', displayId: latest, lockOnExit: false },
     ]);
   },
 );
@@ -436,7 +441,7 @@ it('still requires explicit confirmation to take over another viewer', async () 
     op: 'start',
     displayId: 'one',
     takeover: true,
-    lockOnExit: true,
+    lockOnExit: false,
   });
 });
 
@@ -499,4 +504,45 @@ it('retains the protected host lease while retrying a transient connection failu
   expect(current.requests.filter((r) => r.op === 'stop')).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(3000);
   expect(current.requests.filter((r) => r.op === 'start').at(-1)).toMatchObject({ resume: true, idleTimeoutMinutes: 5 });
+});
+
+it('fails immediately with lockScreenServiceRequired instead of polling frames or auto-reconnecting', async () => {
+  const current = await fixture({
+    offer: async () => {
+      throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+    },
+  });
+  runtime.receive.mockImplementation((message: Record<string, unknown>) => {
+    if (message.type === 'fallback')
+      runtime.post?.({
+        type: 'fallback',
+        epoch: message.epoch,
+        attemptId: message.attemptId,
+        reason: 'host',
+      });
+  });
+  runtime.post?.({ type: 'iceConfig', epoch: 'lease-one', attemptId: 'attempt-1' });
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'offer', epoch: 'lease-one', attemptId: 'attempt-1', sdp: 'sdp' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.error).toBe('lockScreenServiceRequired');
+  expect(snapshot.transport).toBe('');
+  expect(current.requests.filter((r) => r.op === 'stop')).toEqual([
+    { op: 'stop', lease: 'lease-one' },
+  ]);
+  expect(diagnosticLog).toHaveBeenCalledWith(
+    'viewer failure',
+    expect.objectContaining({
+      source: 'media',
+      code: 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
+      lastRequestFailure: expect.objectContaining({
+        operation: 'offer',
+        code: 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED',
+      }),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(snapshot.error).toBe('lockScreenServiceRequired');
+  expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(1);
+  expect(current.requests.filter((r) => r.op === 'frame')).toHaveLength(0);
 });

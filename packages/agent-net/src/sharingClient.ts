@@ -21,7 +21,27 @@ export class AgentNetSharingError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAt?: number) { super(code); }
 }
 
-function cardLifetimeMs(card: string): number | undefined {
+export async function readBoundedSharingText(response: Response, afterChunk: () => void = () => {}): Promise<string> {
+  const length = response.headers.get('content-length');
+  if (length && /^\d+$/.test(length) && Number(length) > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+  let text: string;
+  if (response.body?.getReader) {
+    const reader = response.body.getReader(), parts: Uint8Array[] = []; let size = 0;
+    try {
+      for (;;) {
+        const next = await reader.read(); afterChunk();
+        if (next.done) break;
+        size += next.value.length;
+        if (size > MAX_CONTROL_BYTES) { await reader.cancel(); throw new Error('SHARING_RESPONSE_TOO_LARGE'); }
+        parts.push(next.value);
+      }
+      text = decodeUtf8(concatBytes(parts));
+    } finally { reader.releaseLock(); }
+  } else text = await response.text();
+  if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+  return text;
+}
+export function sharingCardLifetimeMs(card: string): number | undefined {
   const parts = card.split('.');
   if (parts.length !== 3) return;
   let claims: { iat?: unknown; exp?: unknown } | null;
@@ -31,7 +51,7 @@ function cardLifetimeMs(card: string): number | undefined {
     || exp <= iat || exp - iat > 300) return;
   return (exp - iat) * 1000;
 }
-function retryDeadline(headers: Headers): number | undefined {
+export function sharingRetryDeadline(headers: Headers): number | undefined {
   const value = headers.get('retry-after')?.trim();
   if (!value) return;
   const now = Date.now();
@@ -67,7 +87,7 @@ export class AgentNetSharingClient {
     const requestedAt = Date.now();
     this.cardRequest = this.options.getIdentityCard(nonce).then(value => {
       this.current();
-      const lifetime = typeof value.card === 'string' && value.card.length <= 8192 ? cardLifetimeMs(value.card) : undefined;
+      const lifetime = typeof value.card === 'string' && value.card.length <= 8192 ? sharingCardLifetimeMs(value.card) : undefined;
       if (lifetime === undefined) throw new Error('INVALID_AGENT_NET_IDENTITY_CARD');
       this.cached = { card: value.card, expiresAt: requestedAt + lifetime }; return value.card;
     }).finally(() => { this.cardRequest = null; });
@@ -116,23 +136,7 @@ export class AgentNetSharingClient {
           ...(applicant ? { 'x-agent-net-applicant': applicant } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal });
       if (!options.observeResponse) this.current(options.isCurrent);
-      const length = response.headers.get('content-length');
-      if (length && /^\d+$/.test(length) && Number(length) > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
-      let text: string;
-      if (response.body?.getReader) {
-        const reader = response.body.getReader(), parts: Uint8Array[] = []; let size = 0;
-        try {
-          for (;;) {
-            const next = await reader.read(); if (!options.observeResponse) this.current(options.isCurrent);
-            if (next.done) break;
-            size += next.value.length;
-            if (size > MAX_CONTROL_BYTES) { await reader.cancel(); throw new Error('SHARING_RESPONSE_TOO_LARGE'); }
-            parts.push(next.value);
-          }
-          text = decodeUtf8(concatBytes(parts));
-        } finally { reader.releaseLock(); }
-      } else text = await response.text();
-      if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
+      const text = await readBoundedSharingText(response, () => { if (!options.observeResponse) this.current(options.isCurrent); });
       let value: any;
       try {
         value = JSON.parse(text);
@@ -143,7 +147,7 @@ export class AgentNetSharingClient {
         this.current(options.isCurrent);
         if (response.status === 401) this.cached = null;
         throw new AgentNetSharingError(response.status, typeof value?.error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(value.error.code)
-          ? value.error.code : 'AGENT_NET_SHARING_FAILED', response.status === 429 ? retryDeadline(response.headers) : undefined);
+          ? value.error.code : 'AGENT_NET_SHARING_FAILED', response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
       }
       options.observeResponse?.(value);
       this.current(options.isCurrent);

@@ -400,7 +400,8 @@ describe('MakerScheduleRunner model selection', () => {
         },
       });
       await fireToCompletion(harness, h, baseSchedule({
-        agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-fallback', modelGroup: 'daily', targetSessionId: h.session.id,
+        agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-fallback', modelGroup: 'daily',
+        ...(exists ? { fastMode: 'ultrafast' as const, modelAgentDeviceId: 'fallback-device' } : {}), targetSessionId: h.session.id,
       }));
       return { modelGroupStart, selections };
     }
@@ -517,6 +518,21 @@ describe('MakerScheduleRunner model selection', () => {
       ).rejects.toThrow('ACP fallback unavailable');
       expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
       expect(admitPluginEngine).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates a bound grouped schedule without resolving its inactive fallback, including when the group is temporarily unavailable', async () => {
+      const h = createSessionHarness();
+      const exists = vi.fn(async () => true);
+      const resolveModelSelection = vi.fn(async () => { throw new Error('Inactive fallback unavailable'); });
+      const harness = createRunnerHarness(h, { agentKind: 'acp', model: 'current', workDir: '/work' }, {
+        sessionAlive: true, modelGroupStart: { ...picked(), canRoute: async () => false, exists }, resolveModelSelection,
+      });
+      const schedule = baseSchedule({ targetSessionId: h.session.id, modelGroup: 'daily',
+        modelAgentKind: 'codex', model: 'fallback' });
+      await expect(harness.runner.validateModelSelection(schedule)).resolves.toBeUndefined();
+      expect(resolveModelSelection).not.toHaveBeenCalled();
+      exists.mockResolvedValue(false);
+      await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('Inactive fallback unavailable');
     });
   });
 
@@ -1077,6 +1093,21 @@ describe('MakerScheduleRunner model selection', () => {
     await harness.runner.validateModelSelection(baseSchedule({ targetSessionId: 'bound',
       modelAgentKind: 'codex', model: 'ssh-only-model' }));
     expect(resolveModelSelection).not.toHaveBeenCalled();
+  });
+
+  it('opts a new ordinary scheduled task into desktop personalization at startup', async () => {
+    const h = createSessionHarness();
+    const bootstrapSession = vi.fn(async (_options: Parameters<Maker['createSession']>[0],
+      _signal?: AbortSignal, _assertOwner?: () => void, inheritDesktopPrompt?: boolean) => {
+      expect(inheritDesktopPrompt).toBe(true);
+      return h.session;
+    });
+    const harness = createRunnerHarness(h, null, { bootstrapSession, resolveModelSelection: async choice => choice });
+    const fire = harness.runner.fire(baseSchedule({ model: h.session.model, providerId: 'provider-a' }), createFireContext());
+    await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(1));
+    h.emit({ type: 'done', data: {} });
+    await fire;
+    expect(bootstrapSession).toHaveBeenCalledOnce();
   });
 
   it('lets the ordinary startup funnel allocate a remote group and persists the selected member provider', async () => {

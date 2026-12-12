@@ -191,7 +191,7 @@
     "checking": "Verificando",
     "checkingAccessibility": "Verificando atualizações",
     "testFlightCheckingAccessibility": "Verificando atualizações de conteúdo",
-    "testFlightUpdateManaged": "Instale novas versões de teste pelo TestFlight.",
+    "testFlightUpdateManaged": "Instale novas versões de teste pelo TestFlight. Ative as Atualizações Automáticas no TestFlight para atualizar em segundo plano.",
     "testFlightNoContentUpdate": "Nenhuma atualização de conteúdo disponível.",
     "testFlightContentUpdateUnavailable": "Esta versão não pode verificar atualizações de conteúdo.",
     "googlePlayUpdateManaged": "Atualize para novas versões pelo Google Play.",
@@ -243,7 +243,10 @@
     "liveActivityHint": "Mostra tarefas em andamento na Tela Bloqueada e na Dynamic Island. É separado das notificações; desativar um não afeta o outro.",
     "liveActivitySystemOff": "As Atividades ao Vivo do {{appName}} estão desativadas nos Ajustes do iOS. Ative-as lá para ver as tarefas.",
     "liveActivityOpenSystem": "Abrir Ajustes",
-    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la."
+    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la.",
+    "liveUpdates": "Atualizações ao Vivo",
+    "liveUpdatesHint": "Mostra tarefas em andamento na Tela Bloqueada e na barra de status. É separado das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações ao Vivo do {{appName}} estão desativadas nas Configurações do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Sobre este celular",
@@ -257,8 +260,8 @@
     "connecting": "Conectando ao Relay",
     "stopped": "Relay desconectado",
     "lastSynced": "Última sincronização: {{time}}",
-    "canSync": "As sessões remotas podem ser sincronizadas.",
-    "reconnectHint": "As sessões remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
+    "canSync": "As tarefas remotas podem ser sincronizadas.",
+    "reconnectHint": "As tarefas remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
     "resumeHint": "A conexão é retomada quando você volta ao app ou entra novamente."
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Sair?",
-    "logoutConfirmRunning": "Algumas sessões ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
-    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As sessões no computador não são afetadas.",
+    "logoutConfirmRunning": "Algumas tarefas ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
+    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As tarefas no computador não são afetadas.",
     "logout": "Sair",
     "loggingOut": "Saindo",
     "loggingOutAccessibility": "Saindo"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + direcional cima/baixo",
       "triggerScroll": "Rolar conteúdo visível",
       "sendText": "Enviar texto digitado",
-      "taskHint": "Estes atalhos funcionam nas páginas de sessão. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
+      "taskHint": "Estes atalhos funcionam nas páginas de tarefa. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
     }
   },
   "projectInfo": {
@@ -695,5 +698,40 @@
     "sectionTitle": "Comunidade",
     "officialGroupLabel": "Comunidade Cindy",
     "officialGroupHint": "Entre no grupo oficial no Cindy para compartilhar feedback e dicas com a equipe e outros usuários."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnóstico e feedback",
+    "toggle": "Enviar diagnósticos de falhas e erros",
+    "footer": "Desativado por padrão nas versões da loja e ativado por padrão nos builds TestFlight, Beta e Canary. Você pode desativar a qualquer momento. Só são enviados tipos de erro, códigos de erro e contagens anonimizados — nunca suas conversas, anexos ou os logs de depuração detalhados deste celular.",
+    "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+    "status": {
+      "idle": "Nenhum diagnóstico pendente",
+      "uploading": "Enviando…",
+      "pending": "{{n}} pendentes",
+      "lastUpload": "Último envio {{time}}",
+      "lastUploadCode": "Último envio {{time}} · #{{code}}",
+      "waitingNetwork": "Será reenviado quando voltar a ficar online"
+    },
+    "snapshot": "Enviar snapshot do status",
+    "upload": "Enviar diagnósticos",
+    "sending": "Enviando…",
+    "enabledFeedback": "Ativado. Falhas e erros enviarão diagnósticos automaticamente.",
+    "disabledFeedback": "Desativado. Os diagnósticos pendentes neste celular foram apagados.",
+    "saveFailed": "Não foi possível salvar a configuração. Ela pode voltar ao valor anterior após reiniciar.",
+    "result": {
+      "uploaded": "Enviado. Referência #{{code}}",
+      "uploadedCopied": "Enviado. Referência #{{code}} copiada",
+      "uploadedNoCode": "Enviado",
+      "queuedOffline": "Sem conexão. Será enviado quando você ficar online.",
+      "queuedRetry": "Ainda não enviado. Nova tentativa automática.",
+      "offline": "Sem conexão. Tente novamente quando estiver online.",
+      "unconfigured": "O envio de diagnósticos não está disponível nesta versão.",
+      "consentRequired": "Aceite a Política de Privacidade antes de enviar diagnósticos.",
+      "consentUnknown": "Não foi possível confirmar seu consentimento de privacidade. Tente novamente em instantes.",
+      "authPending": "Ainda confirmando seu login. Tente novamente em instantes.",
+      "busy": "Já está enviando. Aguarde.",
+      "disabled": "Ative primeiro os diagnósticos de falhas e erros.",
+      "failed": "Falha no envio. Tente novamente mais tarde."
+    }
   }
 }

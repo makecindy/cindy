@@ -23,12 +23,12 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "ipaddr.js": "^2.4.0",
     "playwright-core": "1.64.0",
     "sharp": "^0.35.0",
     "typebox": "1.1.39",
-    "undici": "^8.3.0",
+    "undici": "^8.14.1",
     "ws": "^8.18.3",
     "zod": "^4.0.0"
   },

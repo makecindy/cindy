@@ -7,25 +7,25 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 **Navigation & Command Palette:**
 
-- **Command palette** — Mod+K (search tasks and commands; type `>` for commands only)
+- **Command palette** — Mod+K (search sessions and commands; type `>` for commands only)
 - **Run command** — Mod+Shift+P (open the command palette in command mode)
 - **New session** — Mod+N
-- **Search tasks** — Mod+Shift+K (expand and focus sidebar search)
-- **Toggle Task Inbox** — Mod+I
-- **Previous / Next task in list** — Alt+↑ / Alt+↓ (Option on macOS; yields inside code editors)
-- **Next task needing attention** — Mod+U
-- **Previous / Next task (history)** — macOS: ⌘[ / ⌘]; Windows / Linux: Alt+← / Alt+→
-- **Quick switch to visible tasks 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
+- **Search sessions** — Mod+Shift+K (expand and focus sidebar search)
+- **Toggle Session Inbox** — Mod+I
+- **Previous / Next session in list** — Alt+↑ / Alt+↓ (Option on macOS; yields inside code editors)
+- **Next session needing attention** — Mod+U
+- **Previous / Next session (history)** — macOS: ⌘[ / ⌘]; Windows / Linux: Alt+← / Alt+→
+- **Quick switch to visible sessions 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
 - **Open settings** — ⌘, (macOS)
 
-**Task Actions:**
+**Session Actions:**
 
-- **Archive or complete task** — Mod+E (marks the current task complete in Task Inbox mode, or archives it in the regular task list; both support Undo)
-- **Snooze task** — Mod+Shift+H (opens a keyboard-navigable snooze picker)
-- **Edit task tags** — Mod+T
-- **Delete task** — Mod+Shift+Backspace (always confirms before deleting)
-- Optional (unset by default, bindable in Settings or callable from the Command Palette): **Pin or unpin task**, **Rename task**, **Mute or unmute notifications**, **Continue in new task**, **Copy session link**, **Copy conversation as Markdown**, **Open task in new window**
+- **Archive or complete session** — Mod+E (marks the current session complete in Session Inbox mode, or archives it in the regular session list; both support Undo)
+- **Snooze session** — Mod+Shift+H (opens a keyboard-navigable snooze picker)
+- **Edit session tags** — Mod+T
+- **Delete session** — Mod+Shift+Backspace (always confirms before deleting)
+- Optional (unset by default, bindable in Settings or callable from the Command Palette): **Pin or unpin session**, **Rename session**, **Mute or unmute notifications**, **Continue in new session**, **Copy session link**, **Copy conversation as Markdown**, **Open session in new window**
 
 **Composer & Model:**
 
@@ -43,7 +43,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
-- **Open privacy screen (Global)** — macOS 14+: ⌃⇧L (see below)
+- **Open privacy screen (Global)** — macOS 14+: ⌃⌘L (see below)
 - **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)
 - **Zoom in / Zoom out / Reset zoom** — Windows / Linux: Ctrl+= / Ctrl+- / Ctrl+0
 - Optional (unset by default): **Switch split pane**, **Open browser tab**
@@ -64,20 +64,22 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 **Accessories (keyboards and controllers):**
 
 - Open **Accessories** at the top of the page. A device also gets its own entry on the main page once it's connected or turned on.
-- **Work Louder Codex Micro** and **Work Louder Creator Micro 2** — open tasks from the keys and show their status with key lighting.
+- **Work Louder Codex Micro** and **Work Louder Creator Micro 2** — open sessions from the keys and show their status with key lighting.
   - Connect with a data-capable USB cable and turn on **Enable**. Cindy uses the official Work Louder software that comes with a supported ChatGPT or Codex app, so keep one installed; close ChatGPT if it's holding the device. On macOS, allow Cindy under **Input Monitoring**.
   - **Lighting**: **Brightness** and **Auto-dim**.
-  - **Agent keys**: **Task order** (**Sidebar order**, **Recent tasks**, **Priority**, or **Custom**), **Focus Cindy with a single tap**, and each key's role — a **Task key** switches tasks and shows status (only the first 6 task keys can light independently), an **Action key** runs a shortcut.
-  - Also **Microphone** (separate mic keys), **Joystick** directions, **Encoder** mode (switch tasks, navigate the composer, reasoning effort, scroll, or custom), the keycap **Layout** editor, and **Reset layout**.
+  - **Agent keys**: **Session order** (**Sidebar order**, **Recent sessions**, **Priority**, or **Custom**), **Focus Cindy with a single tap**, and each key's role — a **Session key** switches sessions and shows status (only the first 6 session keys can light independently), an **Action key** runs a shortcut.
+  - Also **Microphone** (separate mic keys), **Joystick** directions, **Encoder** mode (switch sessions, navigate the composer, reasoning effort, scroll, or custom), the keycap **Layout** editor, and **Reset layout**.
   - **Codex compatibility** (macOS only): **Prevent Codex from occupying the device** while Cindy runs; quit and reopen Codex to apply.
-- **Xbox controller**, **PlayStation controller** (DualSense / DualShock), **Switch controller** (Switch Pro / Joy-Con), and **Generic controller** — scroll, talk, send, and switch tasks with a gamepad over USB or Bluetooth.
+- **Xbox controller**, **PlayStation controller** (DualSense / DualShock), **Switch controller** (Switch Pro / Joy-Con), and **Generic controller** — scroll, talk, send, and switch sessions with a gamepad over USB or Bluetooth.
   - Turn on **Enable**; Cindy only listens while it's in the foreground.
   - Click a control to assign an action (a command, a skill, or **Voice input** — hold to talk, release to stop). A stick can **Scroll conversation** or use **Custom directions**. **Reset mapping** restores the defaults.
 
 **Open privacy screen (macOS 14+):**
 
-- **Open privacy screen** (default **Control+Shift+L**) works even when Cindy is in the background. About 3 seconds after you press it, the privacy screen covers every display so AI can keep working while you're away.
-- It stays up until someone at the computer presses a key or clicks. That locks the Mac right away; unlock with Touch ID or your password. Pressing the shortcut again counts as input too.
-- It doesn't turn on **Use privacy screen instead of locking** or change its wait time, and it has no two-minute limit like **Try it now**.
-- It needs the same Accessibility permission as the automatic privacy screen. Without it, nothing is covered and Cindy tells you why.
+- **Open privacy screen** (default **Control+Command+L**: the same modifier keys as the macOS lock shortcut, with L for "lock") works even when Cindy is in the background. The privacy screen covers every display as soon as you press it, so AI can keep working while you're away.
+- It only works while **Use privacy screen instead of locking** is selected in **Settings > General > When You're Away**. While another option is selected, Cindy doesn't hold the key combination, and this page says so with a link to that section.
+- It stays up until someone at the computer presses a key or clicks. That locks the Mac right away; unlock with Touch ID or your password. Pressing the shortcut again counts as input too. Keys you're still holding when you press it don't count. The display stays awake while it covers, with no two-minute limit like **Try it now**.
+- It needs the same Accessibility permission as the automatic privacy screen. Without it, nothing is covered and a notification explains why; clicking it opens **When You're Away** at the permission notice. On this page the shortcut also shows **Grant access**, which goes to the same place.
+- **When You're Away** shows the current shortcut under **Privacy screen shortcut**, or **Not set**, once the option is on. **Change** or **Set shortcut** opens this page and starts recording right away: press the new keys, or Esc to cancel.
 - Change or clear it in **Settings > Keyboard Shortcuts**. If you've already given the default combination to another shortcut or to voice input, it gives way and stays unassigned until you choose a combination.
+- With the option on, the macOS lock keys also open the privacy screen first: a single tap on the **Touch ID** button, or **Control+Command+Q**. Press either again while the privacy screen is up to lock the Mac. If the privacy screen can't appear, the Mac locks as usual. Quitting Cindy or choosing another option gives both keys back to macOS.

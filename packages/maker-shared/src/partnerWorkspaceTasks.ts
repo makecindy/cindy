@@ -6,7 +6,7 @@ import {
   type TaskInboxState,
 } from './liveTaskPriority';
 
-export type PartnerTaskStatus = 'awaiting' | 'error' | 'running' | 'pending' | 'snoozed' | 'done';
+export type PartnerTaskStatus = 'awaiting' | 'error' | 'running' | 'pending' | 'snoozed' | 'done' | null;
 export type PartnerTaskBucket = TaskInboxSection;
 
 export interface PartnerTaskSessionLike extends TaskInboxState {
@@ -48,7 +48,7 @@ export interface PartnerTaskInput<T extends PartnerTaskSessionLike> {
 export interface ClassifiedPartnerTask<T extends PartnerTaskSessionLike> {
   session: T;
   status: PartnerTaskStatus;
-  bucket: PartnerTaskBucket;
+  bucket: PartnerTaskBucket | null;
   inboxSection: TaskInboxSection | null;
   unreadDone: boolean;
   isRunning: boolean;
@@ -76,6 +76,24 @@ export function partnerSessionIdentityKey(
   session: Pick<PartnerTaskSessionLike, 'id' | 'deviceLinkDeviceId'>,
 ): string {
   return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
+}
+
+function partnerActiveTaskRank(
+  item: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone'>,
+): number {
+  if (item.status === 'awaiting' || item.status === 'error') return 0;
+  if (item.status === 'running') return 1;
+  if (item.unreadDone) return 2;
+  return 3;
+}
+
+export function comparePartnerActiveTasks(
+  a: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone' | 'activityAtMs'>,
+  b: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone' | 'activityAtMs'>,
+): number {
+  const rankDiff = partnerActiveTaskRank(a) - partnerActiveTaskRank(b);
+  if (rankDiff !== 0) return rankDiff;
+  return b.activityAtMs - a.activityAtMs;
 }
 
 function archivedSortMs<T extends PartnerTaskSessionLike>(item: ClassifiedPartnerTask<T>): number {
@@ -114,6 +132,18 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
     },
     nowMs,
   );
+  if (inboxSection === null) {
+    return {
+      session,
+      status: null,
+      bucket: null,
+      inboxSection,
+      unreadDone: false,
+      isRunning: false,
+      isSidebarTask: false,
+      activityAtMs: safeActivityAtMs,
+    };
+  }
 
   if (inboxSection === 'snoozed') {
     return {
@@ -128,7 +158,7 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
     };
   }
 
-  if (session.status === 'archived' || inboxSection === 'archived' || inboxSection === null) {
+  if (inboxSection === 'archived') {
     return {
       session,
       status: 'done',
@@ -183,6 +213,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
   const working: ClassifiedPartnerTask<T>[] = [];
   const snoozed: ClassifiedPartnerTask<T>[] = [];
   const archived: ClassifiedPartnerTask<T>[] = [];
+  const unsectioned: ClassifiedPartnerTask<T>[] = [];
 
   for (const entry of entries) {
     if (entry.session.status === 'deleted' || entry.session.orcaRole === 'worker') continue;
@@ -190,19 +221,23 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     if (item.bucket === 'inbox') inbox.push(item);
     else if (item.bucket === 'working') working.push(item);
     else if (item.bucket === 'snoozed') snoozed.push(item);
-    else archived.push(item);
+    else if (item.bucket === 'archived') archived.push(item);
+    else unsectioned.push(item);
   }
 
   inbox.sort((a, b) => b.activityAtMs - a.activityAtMs);
   working.sort((a, b) => b.activityAtMs - a.activityAtMs);
   snoozed.sort((a, b) => taskSnoozeUntil(a.session) - taskSnoozeUntil(b.session));
   archived.sort((a, b) => archivedSortMs(b) - archivedSortMs(a));
+  unsectioned.sort((a, b) => b.activityAtMs - a.activityAtMs);
 
   const recentArchived = Number.isFinite(historyLimit)
     ? archived.slice(0, historyLimit)
     : archived;
-  const allTasks = [...inbox, ...working, ...snoozed, ...recentArchived];
-  const sidebarTasks = [...inbox, ...working].filter((item) => item.isSidebarTask);
+  const allTasks = [...inbox, ...working, ...snoozed, ...recentArchived, ...unsectioned];
+  const sidebarTasks = [...inbox, ...working]
+    .filter((item) => item.isSidebarTask)
+    .sort(comparePartnerActiveTasks);
 
   let awaitingCount = 0;
   let errorCount = 0;

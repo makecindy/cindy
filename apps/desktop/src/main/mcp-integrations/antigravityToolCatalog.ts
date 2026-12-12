@@ -48,6 +48,31 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
+  cindy_im: [
+    ['list_targets', 'List IM chats, capabilities, and formatting guides.'],
+    ['send_message', 'Send a message to an IM target_id.'],
+    ['send_file', 'Send an authorized local file to an IM target_id.'],
+    ['edit_message', 'Edit a bot-sent IM message in place.'],
+    ['delete_message', 'Retract/delete one or more bot-sent IM messages.'],
+    ['set_reaction', 'Add or remove an emoji reaction on an IM message.'],
+    ['pin_message', 'Pin or unpin an IM message.'],
+    ['read_messages', 'Read recent messages from an IM target_id.'],
+    ['send_poll', 'Send a native poll to a supported IM chat.'],
+  ],
+};
+const GATEWAY_GUIDES: Record<string, Record<string, string[]>> = {
+  cindy_browser: {
+    call_tool: [
+      'Browser: call_tool({name:"browser",args:{action,...}}). Read text: {action:"read",url} or pages:[urls]. '
+        + 'Interact: {action:"open",url,afterSnapshot:{}} then {action:"act",targetId,request:{kind:"click"|"type"|"press"|"select"|"scroll",ref}} with refs from the latest snapshot. '
+        + 'Known steps: {action:"batch",targetId,steps:[...]}. Wait: act kind "wait". Login, recipes, upload, proxy: list_tools.',
+      'Browser: args.action read{url} | open{url,afterSnapshot:{}} | act{targetId,request:{kind,ref}} | batch{steps}. More: list_tools.',
+    ],
+    list_tools: [
+      'Browser rules: no args returns core rules and topics; {topic} returns one topic (login, recipes, upload, proxy...).',
+      'Browser rules; {topic} for details.',
+    ],
+  },
 };
 const GATEWAY_NAME = /(^|_)(list_tools|call_tool)$/;
 
@@ -112,8 +137,12 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   const sum = (list: Tool[]) => list.reduce((total, tool) => total + declarationBytes(tool), 0);
 
   if (own.every(tool => GATEWAY_NAME.test(tool.name))) {
-    const gateways = own.map(tool => compact(tool, summaries.get(tool.name), ''));
-    if (sum(gateways) <= budgetBytes) return { tools: gateways, hidden: [] };
+    const guides = GATEWAY_GUIDES[serverName] ?? {};
+    const tiers = Math.max(0, ...Object.values(guides).map(list => list.length));
+    for (let tier = 0; tier <= tiers; tier += 1) {
+      const gateways = own.map(tool => compact(tool, guides[tool.name]?.[tier] ?? summaries.get(tool.name), ''));
+      if (sum(gateways) <= budgetBytes) return { tools: gateways, hidden: [] };
+    }
   }
   const compacted = own.map(tool => compact(tool, summaries.get(tool.name)));
   if (sum(compacted) + declarationBytes(describeDeclaration) <= budgetBytes) {
@@ -317,7 +346,21 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
         return;
       }
-      const forwarded = args.arguments && typeof args.arguments === 'object' ? args.arguments : {};
+      let forwarded: unknown = args.arguments === undefined ? {} : args.arguments;
+      if (typeof forwarded === 'string') {
+        try {
+          forwarded = JSON.parse(forwarded);
+        } catch {
+          forwarded = undefined;
+        }
+      }
+      if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
+        void this.send({
+          jsonrpc: '2.0', id: message.id,
+          result: textResult('Invalid run_tool.arguments: expected an object or a JSON string encoding an object.', true),
+        }).catch(error => this.onerror?.(error as Error));
+        return;
+      }
       return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
     });
   }

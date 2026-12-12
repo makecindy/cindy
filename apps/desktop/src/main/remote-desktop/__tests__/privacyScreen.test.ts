@@ -23,12 +23,22 @@ const away = vi.hoisted(() => ({
   quit: () => {},
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
+  shortcut: async () => {},
+  shortcutEnabled: (() => false) as () => boolean,
 }));
-vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+vi.mock('../awayGuardShortcut', () => ({
+  installAwayGuardShortcut: (enabled: () => boolean, activate: () => Promise<void>) => {
+    away.shortcutEnabled = enabled;
+    away.shortcut = activate;
+    return { sync: () => {}, stop: () => {} };
+  },
+}));
+vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
+const logWarn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), warn: logWarn, info: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../lifecycle', () => ({
   onQuit: (_key: string, quit: () => void) => { away.quit = quit; },
@@ -55,8 +65,9 @@ vi.mock('../privacyInput', () => ({
 }));
 vi.mock('electron', () => ({
   app: { focus: vi.fn() },
+  nativeTheme: { shouldUseDarkColors: false },
   powerMonitor: new EventEmitter(),
-  powerSaveBlocker: { start: () => 1, stop: vi.fn() },
+  powerSaveBlocker: { start: () => 1, stop: vi.fn(), isStarted: () => true },
   ipcMain: { handle: vi.fn() },
   dialog: { showMessageBox: state.confirm },
   BrowserWindow: class extends EventEmitter {
@@ -136,8 +147,18 @@ import {
   onLocalPrivacyScreenChange,
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
-import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
-import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
+import {
+  AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_ENABLED_CHANNEL,
+} from '../../../shared/awayGuard';
+import {
+  coverRemoteDesktopExit,
+  registerAwayGuardIpc,
+  setLinuxPrivacyAvailable,
+  startAwayGuard,
+} from '../awayGuardService';
+import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
@@ -725,7 +746,7 @@ it('retries from a held mask click when the native watcher cannot re-arm', async
   expect(retry).toHaveBeenCalledOnce();
 });
 
-it('recovers away-guard failure masks after OS unlock, including late lock failures', async () => {
+it('ties the shortcut to the toggle, reports refused access, and recovers failure masks after OS unlock, including late lock failures', async () => {
   vi.useFakeTimers();
   vi.stubGlobal(
     'process',
@@ -736,12 +757,13 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     }),
   );
   let enabled = true;
+  const notifyFailure = vi.fn();
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
   try {
     startAwayGuard({
       excludedWindows: () => {},
-      notifyFailure: vi.fn(),
+      notifyFailure,
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
@@ -750,12 +772,28 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       msSinceOwnerInput: () => Infinity,
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
+      read: () => ({ enabled, delaySeconds: 30 }),
+      writeEnabled: (next) => { enabled = next; },
+      writeDelay: vi.fn(),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
+    const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;
-    away.permission.mockResolvedValue('unknown');
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
+    expect(away.shortcutEnabled()).toBe(true);
+    enabled = false;
+    expect(away.shortcutEnabled()).toBe(false);
+    await expect(coverRemoteDesktopExit()).rejects.toThrow('DESKTOP_PRIVACY_DISABLED');
+    const lockBeforeDisable = away.lock.mock.calls.length;
+    await setEnabled(event, false);
+    await settle();
+    expect(away.lock).toHaveBeenCalledTimes(lockBeforeDisable);
+    enabled = true;
+    away.permission.mockResolvedValue('missing');
+    await away.shortcut();
+    expect(notifyFailure.mock.calls).toEqual([['permission']]);
+    expect(state.windows.filter((window) => !window.destroyed)).toHaveLength(0);
+    away.permission.mockResolvedValue('unknown');
     await expect(readState(event)).resolves.toMatchObject({
       permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',
     });
@@ -766,7 +804,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     const displays = state.displays;
     state.displays = [];
     const result = preview(event);
-    await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
     expect(await result).toEqual({ ok: false, reason: 'unavailable' });
     state.displays = displays;
     await vi.advanceTimersByTimeAsync(30_000);
@@ -844,6 +881,20 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await settle();
     expect(slow.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
+
+    enabled = true;
+    await coverRemoteDesktopExit();
+    const covered = state.windows.at(-1);
+    expect(covered.destroyed).toBe(false);
+    away.helperLock.mockResolvedValueOnce(true);
+    await setEnabled(event, false);
+    await settle();
+    expect(enabled).toBe(false);
+    expect(away.helperLock).toHaveBeenCalled();
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await settle();
+    expect(covered.destroyed).toBe(true);
   } finally {
     away.quit();
     powerMonitor.removeAllListeners();
@@ -882,5 +933,62 @@ it('configures macOS stationary shielding behavior and publishes local privacy p
     first.masks.stop();
     second.masks.stop();
     unsub();
+  }
+});
+
+it('logs and keeps the Linux cover up without unhandled rejections when disabling privacy screen fails to lock', async () => {
+  const realProcess = process;
+  vi.useFakeTimers();
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+  const lockError = new Error('HYPRCTL_LOCK_FAILED');
+  const native = {
+    prepare: vi.fn(async () => {}),
+    call: vi.fn(async (request: Record<string, unknown>) => {
+      if (request.op === 'lock') throw lockError;
+      return 'active';
+    }),
+    labels: () => ['status'],
+  };
+  const linuxPrivacy = new LinuxPrivacyScreen(
+    vi.fn(),
+    async () => async () => {},
+    native,
+  );
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  realProcess.on('unhandledRejection', onUnhandled);
+  let enabled = true;
+  try {
+    await linuxPrivacy.coverOnExit(() => true);
+    expect(linuxPrivacy.inputShielded).toBe(true);
+    setLinuxPrivacyAvailable(true, () => linuxPrivacy.lockOnExit());
+    vi.mocked(ipcMain.handle).mockClear();
+    logWarn.mockClear();
+    registerAwayGuardIpc({
+      read: () => ({ enabled, delaySeconds: 30 }),
+      writeEnabled: (next) => {
+        enabled = next;
+      },
+      writeDelay: vi.fn(),
+    });
+    const setEnabled = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
+    await setEnabled({} as Electron.IpcMainInvokeEvent, false);
+    await settle();
+    expect(enabled).toBe(false);
+    expect(unhandled).toEqual([]);
+    expect(logWarn).toHaveBeenCalledWith('privacy disable lock failed', lockError);
+    expect(linuxPrivacy.inputShielded).toBe(true);
+    expect(native.call).toHaveBeenCalledWith(expect.objectContaining({ op: 'lock' }));
+    expect(native.call).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'stop' }));
+  } finally {
+    realProcess.off('unhandledRejection', onUnhandled);
+    setLinuxPrivacyAvailable(false);
+    linuxPrivacy.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   }
 });
