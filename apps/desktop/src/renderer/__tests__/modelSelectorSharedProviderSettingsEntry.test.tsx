@@ -210,6 +210,34 @@ describe('模型面板底部「配置模型」', () => {
       providerId: 's-shared', modelId: 's-model', agentDevice: share,
     }));
   });
+  it('keeps an active share after a successful empty catalog read and lets it recover on retry', async () => {
+    const previousCatalog = catalogs.byDevice[share.deviceId];
+    catalogs.byDevice[share.deviceId] = [];
+    shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',
+      hostDeviceId: 'host', deviceName: 'Cindy', owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true }];
+    const command = vi.fn(async (_request: { action: string }) => ({ ok: true }));
+    const retries = () => command.mock.calls.filter(([request]) => request.action === 'retry-model-catalog');
+    vi.stubGlobal('electronAPI', {
+      ...window.electronAPI,
+      providerShare: { command, onReceivedChanged: vi.fn(() => () => {}) },
+    });
+    try {
+      const panel = renderPanel();
+      await browse(SHARE_CELL);
+      expect(screen.getByRole('alert').textContent).toContain('newChat.modelSelector.remoteCatalogEmpty');
+      expect(retries()).toEqual([]);
+      await browse('newChat.modelSelector.retryRemoteModels');
+      expect(retries()).toEqual([[{ action: 'retry-model-catalog', agentDeviceId: share.deviceId }]]);
+      catalogs.byDevice[share.deviceId] = previousCatalog;
+      panel.refresh();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('option', { name: 's-model high' })).toBeTruthy();
+    } finally {
+      catalogs.byDevice[share.deviceId] = previousCatalog;
+    }
+  });
+
   it('keeps a share whose owner computer is offline in the rail and explains it instead of an empty list', async () => {
     catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false }];
     shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',
