@@ -32,6 +32,10 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "resolve fresh Linux Xvfb display/XAUTHORITY env at pre-check and spawn time without caching stale endpoints"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "read the selected managed Chrome profile for silent macOS startup"
     },
     {
@@ -48,7 +52,23 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "handle Chromium Linux SetProcessTitleFromCommandLine collapsed /proc/<pid>/cmdline"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "require independent launch-time (pid, startTime) ownership proof in unresponsive recovery when Linux /proc/<pid>/cmdline is collapsed"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "share strict managedCommandHasExactArg matching with unresponsive-recovery processCommandHasArg so flat/collapsed cmdlines never substring-match sibling profiles"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "expose managed-profile PID lookup so the host can confirm process exit from the OS, not from CDP endpoint silence (a stalled Chrome stops answering while still alive)"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "clean up managed Chrome owner marker alongside Chromium singleton lock artifacts"
     },
     {
       "file": "extension/src/browser/chrome.ts",
@@ -156,7 +176,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "24e0d1f880a50dfa756b4e43ebcf688af28e16aa8cb1d7d58c0d888a9464b8d0",
+  "contentHash": "b79af0962d5568b21ad26ddc1ac513909b63a54386953aa6aaf74ddb29cd267f",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

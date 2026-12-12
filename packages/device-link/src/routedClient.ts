@@ -603,6 +603,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     else if (usePrimary) this.primaryReplies.delete(replyKey);
   }
 
+  override retireInboundPendingFrames(dst: string): number {
+    let total = super.retireInboundPendingFrames(dst);
+    const connection = this.routed(dst);
+    if (connection && connection !== this) total += connection.retireInboundPendingFrames(dst);
+    if (this.legacy && this.legacy !== connection) total += this.legacy.retireInboundPendingFrames(dst);
+    return total;
+  }
+
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
     const replyKey = dst + '\0' + requestId;
     const useLegacy = this.legacyReplies.has(replyKey);
