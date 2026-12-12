@@ -65,11 +65,14 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   let preparing: Promise<void> | null = null;
   let startWanted = false;
   let closed = false;
-  const assertAdmitted = () => {
+  const assertConnectionCurrent = () => {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Official IM connection is closed');
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
-    ports.assertWritable();
     admission?.assertCurrent();
+  };
+  const assertAdmitted = () => {
+    assertConnectionCurrent();
+    ports.assertWritable();
   };
   const assertCurrent = () => {
     assertAdmitted();
@@ -376,8 +379,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
 
   return {
     inboxScope() {
-      if (!activated || !runtimeReady || path.dirname(settingsFile) !== ports.ownerRoot) return null;
-      try { assertCurrent(); } catch { return null; }
+      if (!activated || !runtimeReady || !settingsReady || path.dirname(settingsFile) !== ports.ownerRoot) return null;
+      try { assertConnectionCurrent(); } catch { return null; }
       return { root: ports.ownerRoot, settingsFile: path.basename(settingsFile), fingerprint: ports.accountFingerprint };
     },
     async control(action: string, bindingId?: unknown) {

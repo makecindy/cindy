@@ -2457,6 +2457,7 @@ const inputQueue = createInputQueue({
     return promoteProjectQuery(id, signal, {
       requestedDir, maker: agentGraph.maker, pending: pendingHandoff, routeHeld: true,
       assertCurrent() {
+        assertHostIpcWritable();
         if (generation !== inputQueue.profileHoldGeneration()) throw new Error('Host profile changed');
       },
       worktree: assertWriteAllowed => ({
