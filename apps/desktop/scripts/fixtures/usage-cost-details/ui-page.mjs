@@ -8,6 +8,7 @@ export default {
   notCovered: 'Scenario billing data; no paid model request or remote device connection.',
   cases: {
     default: { about: 'One model in subscription and Cindy AI channels; two additional models' },
+    'video-settlement': { about: 'Video generation with pending, final charge and a confirmed zero', data: { videoSettlement: true }, viewport: { width: 720, height: 480 } },
     narrow: { about: 'Two native currencies and media at 320 px', data: { mixed: true }, viewport: { width: 320, height: 760 } },
     legacy: { about: 'Older host has no breakdown; do not show zero', data: { legacy: true } },
     trace: { about: 'A three-request turn: its speed and reasoning per request above the details', data: { traceRequests: 3 } },
@@ -19,6 +20,13 @@ export default {
     'trace-no-price': { about: 'No price for the model: the token count opens the same chart, without a cost section', data: { traceRequests: 12, noPrice: true } },
   },
   async check(page, ui) {
+    if (ui.data.videoSettlement) {
+      await page.getByText(await ui.t('chat.messageActionBar.videoSettlementPending'), { exact: true }).waitFor();
+      await page.getByText(/¥0\.123456789/).waitFor();
+      await page.getByText(/¥0$/, { exact: false }).waitFor();
+      await ui.capture('video-settlement');
+      return;
+    }
     if (ui.data.noPrice) {
       const tokens = page.getByRole('button').filter({ hasText: /5\.7k/ });
       await tokens.click();

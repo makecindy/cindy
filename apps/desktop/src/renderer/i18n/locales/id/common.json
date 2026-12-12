@@ -18597,6 +18597,9 @@
       "turnCost": "Biaya giliran ini",
       "turnCostEstimated": "Nilai token giliran ini (setara harga API)",
       "turnCostEstimatedValue": "Senilai {{cost}}",
+      "videoSettlementPending": "Penyelesaian biaya video tertunda",
+      "videoSettlementCharged": "Biaya video {{cost}}",
+      "videoSettlementComplete": "Biaya video diselesaikan",
       "turnTokens": "{{tokens}} token",
       "userTurnCostDetailsTitle": "Detail giliran ini",
       "relative": {

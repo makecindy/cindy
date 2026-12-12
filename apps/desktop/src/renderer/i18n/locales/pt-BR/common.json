@@ -18761,6 +18761,9 @@
       "turnCost": "Custo deste turno",
       "turnCostEstimated": "Valor dos tokens neste turno (equivalente ao preço da API)",
       "turnCostEstimatedValue": "Equivalente a {{cost}}",
+      "videoSettlementPending": "Liquidação do vídeo pendente",
+      "videoSettlementCharged": "Cobrança do vídeo {{cost}}",
+      "videoSettlementComplete": "Vídeo liquidado",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "Detalhes da solicitação",
       "relative": {

@@ -19,6 +19,8 @@ import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
+import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow } from '../worker/opHandlers/videoSettlementTx.js';
+import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
 import { writeModelUsage } from '../worker/opHandlers/modelUsageTx.js';
 import { recordPiUsage } from '../worker/opHandlers/piUsageTx.js';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
@@ -103,6 +105,10 @@ const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
 const recordMediaSpend = ${recordMediaSpend.toString()};
+const planGatewayVideoSettlementWrite = ${planGatewayVideoSettlementWrite.toString()};
+const videoSettlementFromRow = ${videoSettlementFromRow.toString()};
+const updateVideoSettlementTurn = ${updateVideoSettlementTurn.toString()};
+const writeVideoSettlement = ${writeVideoSettlement.toString()};
 const writeModelUsage = ${writeModelUsage.toString()};
 const recordPiUsage = ${recordPiUsage.toString()};
 const fastModeToStorage = ${fastModeToStorage.toString()};
@@ -529,6 +535,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
   const request = asRecord(payload, 'tx args');
   const name = expectString(request.name, 'name');
   switch (name) {
+    case 'usage.writeVideoSettlement':
+      return writeVideoSettlement(readyDb, request.args, { plan: planGatewayVideoSettlementWrite, fromRow: videoSettlementFromRow, updateTurn: updateVideoSettlementTurn, recordSpend: recordMediaSpend });
     case 'usage.recordMediaSpend':
       return recordMediaSpend(readyDb, request.args);
     case 'usage.recordModelUsage':

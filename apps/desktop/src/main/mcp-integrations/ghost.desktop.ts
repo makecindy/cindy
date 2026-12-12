@@ -15,6 +15,7 @@ import { currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrch
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
+import { getVideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 import { resolveGhostAttachmentUrl } from './ghostAttachmentResolve.js';
 import { forkForgeIconConversionHost } from './forgeIconConversionHost.js';
 import { t } from '../i18n.desktop.js';
@@ -64,7 +65,7 @@ const gateway = createGhostGateway({
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,
   commitMessageMediaRefs: (...args) => commitMessageMediaRefs(...args),
-  callCindyMedia: (...args) => callCindyMedia(...args),
+  callCindyMedia: (request, context, sessionId, observeResponse) => callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver()),
   resolveGhostAttachmentUrl: (...args) => resolveGhostAttachmentUrl(...args),
   forkForgeIconConversionHost: (...args) => forkForgeIconConversionHost(...args),
   t: (...args) => t(...args),

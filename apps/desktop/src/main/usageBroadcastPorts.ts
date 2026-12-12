@@ -1,3 +1,4 @@
+import type { VideoSettlementDisplay } from '../shared/videoSettlementDisplay.js';
 import type { MessageAgentMetaPatchResult } from './localDb/messageMutations.js';
 import type { ModelPricingMap } from './usage/modelPricingCore.js';
 import type { RegionalMoney } from '../shared/regionalMoney.js';
@@ -22,6 +23,7 @@ export interface UsageBroadcastPorts {
   readPriorUserRoundCost(sessionId: string, assistantClientId: string): Promise<{
     amounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
+    videoSettlements?: VideoSettlementDisplay[];
     money: RegionalMoney | null;
     costUsd: number;
     hasEstimatedValue: boolean;

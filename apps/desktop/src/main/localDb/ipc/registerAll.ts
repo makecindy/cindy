@@ -86,6 +86,7 @@ function startMediaRefCompensationReconcile(
 }
 
 export interface RegisterLocalDbIpcOpts {
+  reopenVideoSettlementForSession?: (sessionId: string) => Promise<void>;
   isSessionTurnPendingCompletion?: (sessionId: string) => boolean;
   readHistoryLiveMessages?: (sessionId: string) => import('../../../renderer/lib/ccAgent.types').Message[];
   resolveContextWindow?: RegisterSessionIpcOpts['resolveContextWindow'];
@@ -203,7 +204,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     applyContextWindowBudget: opts.applyContextWindowBudget,
     localPluginWorktrees: opts.localPluginWorktrees,
   });
-  registerMessageIpc(opts.isSessionTurnPendingCompletion, opts.readHistoryLiveMessages);
+  registerMessageIpc(opts.isSessionTurnPendingCompletion, opts.readHistoryLiveMessages, opts.reopenVideoSettlementForSession);
   registerRemoteHistoryIpc();
   registerHistoryQueryIpc();
   registerBotIpc((id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });

@@ -274,6 +274,7 @@ export const readMessagesList = createReadMessagesList({
 export function registerMessageIpc(
   readRunning: (sessionId: string) => boolean = () => false,
   readLive: (sessionId: string) => Message[] = () => [],
+  reopenVideoSettlementForSession?: (sessionId: string) => Promise<void>,
 ): void {
   ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown) =>
     readMessagesList(sessionId, opts));
@@ -302,6 +303,7 @@ export function registerMessageIpc(
       throw error;
     });
     if (before == null) {
+      if (!context && reopenVideoSettlementForSession) void reopenVideoSettlementForSession(sid).catch(() => undefined);
       const liveKeys = historyViewLeaves(page.items)
         .filter((item) => item.type === 'work' && item.summary.isStreaming).map((item) => item.key);
       context?.historyView?.update(liveKeys, { workLines, shape });

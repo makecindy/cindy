@@ -231,7 +231,7 @@ const callCindyMedia: typeof invokeMedia = (request, context = {
   assertActive: () => undefined,
   confirm: mocks.confirm,
   approvals: new Set<string>(),
-}, sessionId, observeResponse) => invokeMedia(request, context, sessionId, observeResponse);
+}, sessionId, observeResponse, settlementObserver) => invokeMedia(request, context, sessionId, observeResponse, settlementObserver);
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const MP4 = Buffer.from([
@@ -3320,6 +3320,123 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(mocks.outboundFetch.mock.calls[1][0]).toBe(
       'https://gateway.example.com/video/tasks/task-1',
     );
+  });
+
+  it.each([
+    { type: 'budget_exceeded', errorCode: 'VIDEO_BUDGET_EXCEEDED', message: '正在生成的视频结算后会释放占用的额度' },
+    { type: 'rate_limit_error', errorCode: 'UPSTREAM_REJECTED', message: 'provider supplied reason' },
+  ])('classifies a gateway video POST 429 with $type without retrying', async ({ type, errorCode, message }) => {
+    mocks.models.mockResolvedValue([{ id: 'image-model', name: 'Video Model', providerId: 'xd', mode: 'video_generation' }]);
+    mocks.guide.mockResolvedValue(resolvedGuide({ ...operation({ mode: 'sync', media: [] }, '/video/tasks'), capability: 'video.generate' }));
+    const invocationId = await prepare('video.generate');
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({
+      error: { message: 'provider supplied reason', type, param: null, code: '429' },
+    }, { status: 429, headers: { 'Retry-After': '1' } }));
+
+    await expect(callCindyMedia({ action: 'request', invocationId, body: { prompt: 'cat' } }))
+      .resolves.toMatchObject({ ok: false, errorCode, http_status: 429, retryable: false, outcomeKnown: true, message: expect.stringContaining(message) });
+    expect(mocks.outboundFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { status: 302, billing: 'legacy' },
+    { status: 403, billing: 'legacy' },
+    { status: 302, billing: 'registered' },
+    { status: 403, billing: 'registered' },
+    { status: 302, billing: 'rejected' },
+  ])('downloads video after HTTP $status on the Guide content URL ($billing)', async ({ status, billing }) => {
+    const pollUrl = 'https://gateway.example.com/video/tasks/task-1';
+    const contentUrl = `${pollUrl}/content`;
+    const cdnUrl = 'https://cdn.example.com/video.mp4';
+    const registered = billing === 'registered';
+    const observer = { register: vi.fn(async () => registered), observe: vi.fn(async () => undefined) };
+    if (billing !== 'legacy') {
+      mocks.prepareBilling.mockImplementationOnce(async input => Object.assign(async () => {
+        await input.onVideoFinal({ mode: 'final', settlement: { ref: 'test-ref', currency: 'CNY', state: 'pending' } },
+          { db: mocks.db, dbOwnerId: mocks.dbOwnerId, model: 'image-model', createdAt: 123 });
+      }, { finish: mocks.finishBilling }));
+    }
+    const asyncOperation = {
+      ...operation({ mode: 'async', taskIdPath: ['task_id'], poll: {
+        method: 'GET', path: '/video/tasks/{taskId}', contentPath: '/video/tasks/{taskId}/content', statusPath: ['status'],
+        successValues: ['succeeded'], failureValues: ['failed'], recommendedIntervalMs: 1000,
+        timeoutMs: 5000, maxResponseBytes: 1_048_576,
+        media: [{ path: ['video'], encoding: 'url', kind: 'video', allowedUrlHosts: ['gateway.example.com', 'cdn.example.com'] }],
+      } }, '/video/tasks'),
+      capability: 'video.generate',
+    };
+    mocks.models.mockResolvedValue([{ id: 'image-model', name: 'Video Model', providerId: 'xd', mode: 'video_generation' }]);
+    mocks.guide.mockResolvedValue(resolvedGuide(asyncOperation));
+    mocks.outboundFetch
+      .mockResolvedValueOnce(Response.json({ task_id: 'task-1' }))
+      .mockResolvedValueOnce(Response.json({ status: 'succeeded', video: contentUrl }))
+      .mockResolvedValueOnce(new Response(null, { status, headers: status === 302 ? { location: cdnUrl } : undefined }));
+    if (status === 403) {
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json({ status: 'succeeded', video: cdnUrl }));
+    }
+    mocks.outboundFetch.mockResolvedValueOnce(new Response(MP4, { headers: { 'content-type': 'video/mp4' } }));
+    mocks.ingestMedia.mockResolvedValue({ url: `cindy-media://blobs/${'b'.repeat(64)}.mp4` });
+
+    const invocationId = await prepare('video.generate');
+    await expect(callCindyMedia({ action: 'request', invocationId, body: {} }, undefined, undefined, undefined, observer))
+      .resolves.toMatchObject({ ok: true, status: 'pending' });
+    await expect(callCindyMedia({ action: 'poll', invocationId }, undefined, undefined, undefined, observer))
+      .resolves.toMatchObject({ ok: true, status: 'complete' });
+    expect(mocks.guardedOutboundFetch.mock.calls.map(([url]) => url)).toEqual(registered ? [cdnUrl] : [contentUrl, cdnUrl]);
+    expect(mocks.outboundFetch.mock.calls[2][1].headers).toEqual(registered
+      ? expect.objectContaining({ Authorization: 'Bearer test-api-key' }) : undefined);
+    const [, cdnRequest] = mocks.outboundFetch.mock.calls.find(([url]) => url === cdnUrl)!;
+    expect(cdnRequest.headers).toBeUndefined();
+    expect(mocks.outboundFetch.mock.calls.filter(([url]) => url === pollUrl)).toHaveLength(status === 403 ? 2 : 1);
+    expect(mocks.outboundFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+    expect(observer.register).toHaveBeenCalledTimes(billing === 'legacy' ? 0 : 1);
+    expect(observer.observe).toHaveBeenCalledTimes(registered ? (status === 403 ? 3 : 2) : 0);
+  });
+
+  it.each(['poll', 'content'] as const)('observes final video settlement separately from the media result on HTTP 410 (%s)', async operationType => {
+    const asyncOperation = {
+      ...operation({ mode: 'async', taskIdPath: ['task_id'], poll: {
+        method: 'GET', path: '/video/tasks/{taskId}', statusPath: ['status'],
+        successValues: ['succeeded'], failureValues: ['failed'], recommendedIntervalMs: 1000,
+        timeoutMs: 5000, maxResponseBytes: 1_048_576, media: [{ path: ['video'], encoding: operationType === 'content' ? 'url' : 'base64', kind: 'video' }],
+        ...(operationType === 'content' ? { contentPath: '/video/tasks/{taskId}/content' } : {}),
+      } }, '/video/tasks'), capability: 'video.generate',
+    };
+    mocks.models.mockResolvedValue([{ id: 'image-model', name: 'Video Model', providerId: 'xd', mode: 'video_generation' }]);
+    mocks.guide.mockResolvedValue(resolvedGuide(asyncOperation));
+    const observer = { register: vi.fn(async () => true), observe: vi.fn(async () => undefined) };
+    const pending = { mode: 'final', settlement: { ref: 'test-ref', currency: 'CNY', state: 'pending' } } as const;
+    mocks.prepareBilling.mockImplementationOnce(async input => Object.assign(async () => {
+      await input.onVideoFinal(pending, { db: mocks.db, dbOwnerId: mocks.dbOwnerId, model: 'image-model',
+        sessionId: 'original-session', userClientId: 'original-turn', createdAt: 123 });
+    }, { finish: mocks.finishBilling }));
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({ task_id: 'task-1' }));
+    const prepared = await callCindyMedia({ action: 'prepare', modelId: 'image-model', capability: 'video.generate' });
+    const invocationId = String(prepared.invocation_id);
+    await expect(callCindyMedia({ action: 'request', invocationId, body: { content: [] } }, undefined, 'original-session', undefined, observer))
+      .resolves.toMatchObject({ ok: true, status: 'pending' });
+    expect(mocks.prepareBilling).toHaveBeenCalledWith(expect.objectContaining({ onVideoFinal: expect.any(Function) }));
+    const task = { owner: mocks.dbOwnerId, taskId: 'task-1', gatewayOrigin: 'https://gateway.example.com', pollPath: '/video/tasks/task-1' };
+    expect(observer.register).toHaveBeenCalledExactlyOnceWith({ ...task, model: 'image-model', providerName: undefined,
+      sessionId: 'original-session', userClientId: 'original-turn', scheduleId: undefined, createdAt: 123 }, pending);
+    if (operationType === 'content') {
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json({ status: 'succeeded', video: '/video/tasks/task-1/content' }));
+    }
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({ error: 'expired' }, { status: 410, headers: {
+      'X-Xindong-Billing-Mode': 'final', 'X-Xindong-Settlement-Ref': 'test-ref', 'X-Xindong-Settlement-State': 'complete',
+      'X-Xindong-Currency': 'CNY', 'X-Xindong-Charged-Amount': '0', 'X-Xindong-Settlement-Id': 'test-id', 'X-Xindong-Settlement-Outcome': 'expired',
+    } }));
+    const result = await callCindyMedia({ action: 'poll', invocationId }, undefined, undefined, undefined, observer);
+    expect(result.ok).toBe(false);
+    expect(observer.observe).toHaveBeenLastCalledWith(task, { mode: 'final', settlement: {
+      ref: 'test-ref', currency: 'CNY', state: 'complete', chargedAmount: '0', settlementId: 'test-id', outcome: 'expired',
+    } });
+    expect(result).not.toHaveProperty('settlement');
+    expect(observer.observe).toHaveBeenCalledTimes(operationType === 'content' ? 2 : 1);
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(operationType === 'content' ? 3 : 2);
+    if (operationType === 'content') expect(mocks.outboundFetch.mock.calls[2]).toEqual([
+      'https://gateway.example.com/video/tasks/task-1/content', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-api-key' }) }),
+    ]);
   });
 
   it('异步成功响应先持久化，临时下载失败后不再查询上游任务并可重放完成结果', async () => {

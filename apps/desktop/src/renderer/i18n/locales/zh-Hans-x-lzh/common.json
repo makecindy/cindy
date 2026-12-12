@@ -18508,6 +18508,9 @@
       "turnCost": "本轮所耗",
       "turnCostEstimated": "本轮 token 之值(依 API 单价折算)",
       "turnCostEstimatedValue": "值 {{cost}}",
+      "videoSettlementPending": "视频结算中",
+      "videoSettlementCharged": "视频实扣 {{cost}}",
+      "videoSettlementComplete": "视频已结算",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "本轮细目",
       "relative": {

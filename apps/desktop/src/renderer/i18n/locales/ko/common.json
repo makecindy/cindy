@@ -18517,6 +18517,9 @@
       "turnCost": "이번 턴 비용",
       "turnCostEstimated": "이번 턴 토큰 가치(API 단가 환산)",
       "turnCostEstimatedValue": "가치 {{cost}}",
+      "videoSettlementPending": "동영상 정산 중",
+      "videoSettlementCharged": "동영상 실제 청구액 {{cost}}",
+      "videoSettlementComplete": "동영상 정산 완료",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "이번 요청 상세",
       "relative": {

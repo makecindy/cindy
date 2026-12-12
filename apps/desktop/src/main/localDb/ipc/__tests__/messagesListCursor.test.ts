@@ -2211,6 +2211,26 @@ describe('media user-round costs', () => {
     expect(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'final'").pluck().get()).toBeNull();
   });
 
+  it('shows a pending or zero video settlement on its owning round without rewriting the historical assistant', async () => {
+    const { sqlite, db } = fixture();
+    const pending = { model: 'video', state: 'pending', currency: 'CNY' };
+    const complete = { ...pending, state: 'complete', chargedAmount: '0' };
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { videoSettlements: [pending] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2 });
+    insertCostMessage(sqlite, { id: 'next-user', role: 'user', createdAt: 3 });
+    insertCostMessage(sqlite, { id: 'next-answer', role: 'assistant', createdAt: 4 });
+    registerMessageIpc();
+    const read = () => h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as Promise<Array<{ id: string; agentMeta: unknown }>>;
+    const initial = await read();
+    expect(initial.find(row => row.id === 'answer')?.agentMeta).toMatchObject({ turnUsageDetails: { videoSettlements: [pending] } });
+    expect(initial.find(row => row.id === 'next-answer')?.agentMeta).toBeNull();
+    expect(sqlite.prepare("SELECT agent_meta FROM messages WHERE id = 'answer'").pluck().get()).toBeNull();
+    sqlite.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'user'").run(JSON.stringify({ videoSettlements: [complete] }));
+    expect(await refreshMediaUserTurnCost(db, 's1', 'user')).toMatchObject({ clientId: 'answer', turnUsageDetails: { videoSettlements: [complete] } });
+    expect(await readPriorUserRoundCost('s1', 'answer')).toMatchObject({ money: null, videoSettlements: [complete] });
+    expect((await read()).find(row => row.id === 'answer')?.agentMeta).toMatchObject({ turnUsageDetails: { videoSettlements: [complete] } });
+  });
+
   it('adds media to the visible round, keeps raw subscription valuation, and does not carry it to the next user', async () => {
     const { sqlite, db } = fixture();
     insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaCosts: [actual(0.75)] } });

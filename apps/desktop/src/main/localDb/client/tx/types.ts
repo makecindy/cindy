@@ -12,6 +12,7 @@ export type DbTxName =
   | 'usage.recordPiUsage'
   | 'chatCache.execute'
   | 'usage.recordMediaSpend'
+  | 'usage.writeVideoSettlement'
   | 'authorization.readProjection'
   | 'pluginUsage.execute'
   | 'sessionImport.execute'
@@ -1260,6 +1261,7 @@ export type DbTxArgsByName = {
   'pluginTasks.updatePage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageUpdate;
   'mcpApps.viewState.save': { binding: import('../../worker/opHandlers/mcpAppViewState.js').ViewStateBinding; json: string | null; bytes: number };
   'usage.recordMediaSpend': MediaSpendArgs;
+  'usage.writeVideoSettlement': import('../../worker/opHandlers/videoSettlementTx.js').VideoSettlementWriteArgs;
   'usage.recordModelUsage': import('../../worker/opHandlers/modelUsageTx.js').ModelUsageWrite;
   'usage.recordPiUsage': import('../../worker/opHandlers/piUsageTx.js').PiUsageWrite[];
   'authorization.readProjection': { sessionId: string; leadId: string };
@@ -1370,6 +1372,7 @@ export type BotsDeleteProfileResult = {
 };
 
 export type DbTxResultByName = {
+  'usage.writeVideoSettlement': import('../../worker/opHandlers/videoSettlementTx.js').VideoSettlementWriteResult;
   'pluginTasks.createPage': void;
   'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
   'mcpApps.viewState.save': void;

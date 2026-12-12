@@ -18517,6 +18517,9 @@
       "turnCost": "このターンの消費",
       "turnCostEstimated": "このターンの token 価値(API 単価換算)",
       "turnCostEstimatedValue": "価値 {{cost}}",
+      "videoSettlementPending": "動画の精算中",
+      "videoSettlementCharged": "動画の確定料金 {{cost}}",
+      "videoSettlementComplete": "動画の精算済み",
       "turnTokens": "{{tokens}} tokens",
       "userTurnCostDetailsTitle": "リクエストの明細",
       "relative": {

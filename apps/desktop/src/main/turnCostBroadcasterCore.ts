@@ -1,3 +1,4 @@
+import type { VideoSettlementDisplay } from '../shared/videoSettlementDisplay.js';
 import { mayRecordTurnUsage, turnUsageBroadcastScope } from './usage/turnUsageAdmission.js';
 
 import { BrowserWindow } from './usageBroadcastPorts.js';
@@ -48,6 +49,7 @@ export interface TurnCostDeps {
   readPriorUserRoundCost(sessionId: string, clientId: string): Promise<{
     amounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
+    videoSettlements?: VideoSettlementDisplay[];
     money: RegionalMoney | null;
     costUsd: number;
     hasEstimatedValue: boolean;
@@ -166,9 +168,9 @@ export async function recordTurnCostOnMessage(
       const round = userRoundCostProjection(prior, normalized, turnUsageDetails);
       const roundDetails = round?.userTurnAmounts
         ? buildTurnUsageDetails({ ...turnUsageDetails, userTurnAmounts: round.userTurnAmounts }) : turnUsageDetails;
-      const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length
+      const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length || prior.videoSettlements?.length
         ? { ...(roundDetails ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-            cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts }
+            cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts, videoSettlements: prior.videoSettlements }
         : roundDetails, prior.isFirstUserRound);
       userTurnMoney = round?.money ?? normalized;
       userTurnCostIsEstimate = round?.isEstimate ?? (normalized.kind === 'value-estimate');
@@ -263,6 +265,7 @@ export async function recordTurnUsageOnMessage(
       const detailsWithAdditional = withFirstUserRound({
         ...turnUsageDetails,
         ...(prior.additionalCosts?.length && { additionalCosts: prior.additionalCosts }),
+        ...(prior.videoSettlements?.length && { videoSettlements: prior.videoSettlements }),
         ...(prior.amounts && { userTurnAmounts: prior.amounts }),
       },
       prior.isFirstUserRound) ?? turnUsageDetails;

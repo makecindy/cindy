@@ -1111,6 +1111,7 @@ import { ghostSetupNavigationForAction } from './ghostSetupNavigation.js';
 import { assessPluginSetup, pluginSetupProbes, pluginOauthReauthSuggestion } from './pluginSetupService.js';
 import { resolveGatewayConnection } from '../model-access/gatewayConnection.js';
 import { createPluginMediaRequester } from '../model-access/pluginMediaRequest.js';
+import { getVideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 import { isModelAccessReady, isModelAccessTransientlyUnavailable } from '../model-access/readiness.js';
 import {
   fetchMediaInvocationGuide,
@@ -6664,6 +6665,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       getOwnerScopeKey: () => activeOwnerScopeKey(),
       isOwnerBoundaryPending: () => isGhostBoundaryPending(),
       dispatchMediaRequest: createPluginMediaRequester({
+        getSettlementObserver: getVideoSettlementObserver,
         getConnection: () => resolveGatewayConnection('xd'),
         allowsModel: (model, operation) => {
           const models = getXdGatewayModels();
@@ -6708,7 +6710,7 @@ export function getGhostCindySlot(): GhostCindySlot {
         const downloadContext = session ? createMediaDownloadContext(session, () =>
           maker?.getSession(session.id) === session && session.getTurnGeneration() === turnGeneration) : undefined;
         const result = await invokeLegacyMedia(input, {
-          callCore: (operation, context) => callCindyMedia(operation, context, sessionId, value => { response = value; }),
+          callCore: (operation, context) => callCindyMedia(operation, context, sessionId, value => { response = value; }, getVideoSettlementObserver()),
           downloadContext,
           assertCurrent, timeoutMs: (source ? source.expectedSeconds * 3 : 600) * 1000,
         }).catch(humanizeImageChannelError).finally(() => downloadContext?.dispose?.());

@@ -107,6 +107,29 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it('settles a final video exactly once through the inline database worker', async () => {
+    const transport = new WorkerThreadTransport({ useInlineWorker: true });
+    try {
+      const migration = fs.readFileSync(new URL('../../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8');
+      for (const sql of migration.split('--> statement-breakpoint')) {
+        await transport.send('exec', { sql });
+      }
+      await transport.send('exec', { sql: `CREATE TABLE daily_spend (day TEXT, cost_amount REAL, cost_currency TEXT, updated_at INTEGER, cost_is_approximate INTEGER, PRIMARY KEY(day, cost_currency))` });
+      await transport.send('exec', { sql: `CREATE TABLE daily_model_usage (day TEXT, agent_kind TEXT, model TEXT, cost_amount REAL, cost_currency TEXT, updated_at INTEGER, cost_is_approximate INTEGER, PRIMARY KEY(day, agent_kind, model, cost_currency))` });
+      const binding = { owner: 'owner', taskId: 'task', gatewayOrigin: 'https://gateway.example', pollPath: '/video/task', model: 'video', createdAt: 1 };
+      const write = (settlement: unknown, allowRegistration: boolean) => transport.send('tx', { name: 'usage.writeVideoSettlement', args: {
+        binding, incoming: { mode: 'final', settlement }, allowRegistration, observedAt: 2, nextCheckAt: 30002, day: '2026-12-09',
+      } });
+      const pending = { ref: 'ref', currency: 'CNY', state: 'pending' };
+      const complete = { ...pending, state: 'complete', chargedAmount: '0.1234567890123456789', settlementId: 'id', outcome: 'succeeded' };
+      await expect(write(pending, true)).resolves.toMatchObject({ kind: 'pending' });
+      await expect(write(complete, false)).resolves.toMatchObject({ kind: 'settled' });
+      await expect(write(complete, false)).resolves.toMatchObject({ kind: 'ignore' });
+      await expect(transport.send('query', { sql: 'SELECT charged_amount FROM video_settlements' })).resolves.toEqual([{ charged_amount: complete.chargedAmount }]);
+      await expect(transport.send('query', { sql: 'SELECT cost_amount FROM daily_spend' })).resolves.toEqual([{ cost_amount: Number(complete.chargedAmount) }]);
+    } finally { await transport.close(); }
+  });
+
   it('rejects all pending RPCs when the worker terminates', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true });
     const pending = transport.send('sleep', { ms: 1_000 });
