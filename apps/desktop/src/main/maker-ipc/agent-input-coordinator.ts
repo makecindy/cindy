@@ -100,10 +100,12 @@ import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
   canRecoverDirectSessionOrigin,
   isIndependentSchedulerOrigin,
+  queuedDeviceInputOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
 } from './queuedInputOrigin.js';
+import { DEVICE_INPUT_ORIGIN, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import type {
   DesktopSessionDispatchFailure,
   HostSendFailureCode,
@@ -312,6 +314,7 @@ export interface AgentInputSendOpts {
   turnAttemptToken?: number;
   origin?: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string };
   fromMobileClient?: boolean;
+  [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
@@ -2942,8 +2945,9 @@ export class AgentInputCoordinator {
         referenceContexts,
       );
       const deliveryGuard = taskActionInputGuard(sessionId, item);
+      const appSourceGuard = queuedAppMessageGuard(item);
       const appMessageGuard = combineInputGuards(
-        queuedAppMessageGuard(item),
+        appSourceGuard,
         steersStoredQueueItem && deliveryGuard ? async () => {
           try {
             await deliveryGuard();
@@ -3013,6 +3017,7 @@ export class AgentInputCoordinator {
           ? { expectedTurnGeneration: opts.expectedTurnGeneration }
           : {}),
         ...(item.fromMobileClient ? { fromMobileClient: true } : {}),
+        [DEVICE_INPUT_ORIGIN]: appSourceGuard || deliveryGuard ? 'unknown' : queuedDeviceInputOrigin(item),
         ...(item.uiLanguage ? { uiLanguage: item.uiLanguage } : {}),
         ...(item.classicalStyle ? { classicalStyle: item.classicalStyle } : {}),
         ...(item.voiceDictation === true ? {
@@ -5768,6 +5773,7 @@ export class AgentInputCoordinator {
     delete projected.quietArchiveOnSilentComplete;
     delete projected.contextFiles;
     delete projected.fromDeviceLinkClient;
+    delete projected.localRendererInput;
     delete projected.agentOmitsTriggerPrefix;
     delete projected.trustedSessionReferenceContexts;
     delete projected.sessionReferencesRequireTrustedSnapshot;
@@ -6780,6 +6786,7 @@ export class AgentInputCoordinator {
         expectedInputGeneration: active.generation,
         ...(head.origin?.kind === 'scheduler' ? { origin: head.origin } : {}),
         ...(head.fromMobileClient ? { fromMobileClient: true } : {}),
+        [DEVICE_INPUT_ORIGIN]: queuedDeviceInputOrigin(head),
         ...(head.uiLanguage ? { uiLanguage: head.uiLanguage } : {}),
         ...(head.classicalStyle ? { classicalStyle: head.classicalStyle } : {}),
         ...(head.fromDeviceLinkClient ? { fromDeviceLinkClient: true } : {}),

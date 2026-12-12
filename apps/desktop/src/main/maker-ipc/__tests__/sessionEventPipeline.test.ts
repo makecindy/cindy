@@ -370,7 +370,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferUnsuccessfulProductTurn: (owner: Parameters<typeof failureGate.defer>[0]) => failureGate.defer(owner),
     log,
     botCompactRuntimeRefreshCoordinator: { noteBoundary: vi.fn() },
-    wireNoteMemory: { reset: vi.fn() },
+    wireNoteMemory: { compact: vi.fn() },
     attemptBotCompactRuntimeRefresh: vi.fn(),
     isFencedStaleSessionTerminal: vi.fn(() => false),
     redactEventForRenderer: vi.fn((value: AgentEvent): AgentEvent => ({ ...value, data: { redacted: true } })),
@@ -2310,7 +2310,7 @@ describe('plugin engine automatic compaction through the production event pipeli
       const boundary = forwarded().find(value => value.type === 'compact_boundary')!;
       expect(boundary.data).toEqual({ trigger: 'auto', preTokens: 486_723, postTokens: 45_177 });
       expect(boundary.turnScope).toBeUndefined();
-      expect(h.deps.wireNoteMemory.reset).toHaveBeenCalledWith('task');
+      expect(h.deps.wireNoteMemory.compact).toHaveBeenCalledWith('task');
       expect(h.activity.isSessionInTurn('task')).toBe(true);
       expect(h.deps.onSuccessfulProductTurn).not.toHaveBeenCalled();
       expect(forwarded().some(value => value.type === 'done')).toBe(false);
@@ -5254,7 +5254,7 @@ describe('Bot adapters in the shared event pipeline', () => {
     h.deps.attemptBotCompactRuntimeRefresh.mockImplementation(() => { void coordinator.attempt(h.session); });
     h.emit(event('compact_boundary'));
     expect(h.deps.botCompactRuntimeRefreshCoordinator.noteBoundary).not.toHaveBeenCalled();
-    expect(h.deps.wireNoteMemory.reset).toHaveBeenCalledWith('task');
+    expect(h.deps.wireNoteMemory.compact).toHaveBeenCalledWith('task');
     expect(h.deps.attemptBotCompactRuntimeRefresh).not.toHaveBeenCalled();
     h.deps.agentInputCoordinatorHolder.getQueueControlSnapshot.mockReturnValue({ pendingQueue: [{}] });
     h.emit(event('done', { result: 'first result' }));

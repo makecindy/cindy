@@ -1636,6 +1636,49 @@ test('a remote device note is deduplicated until the native context is compacted
   }
 });
 
+test('closing a runtime detaches its in-flight device steer and waiter from the replacement engine', async () => {
+  ensureUnitOwner();
+  const id = 'rebuilt-device-input';
+  const maker = createFakeMaker();
+  const runtime = { id, agentKind: 'claude-code', status: 'active', model: 'stored-model' };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  let deviceReads = 0;
+  const executor = createTurnExecutor({ getMaker: () => maker, assertCurrent() {}, isCurrent: () => true,
+    readSession: async () => runtime, readHostDeviceIdentity: () => {
+      if (++deviceReads === 2) waiting.resolve();
+      return { deviceId: 'host', name: 'Host' };
+    } });
+  const steer = (message, deviceId) => executor.steer(id, message, { sourceDevice: { deviceId, platform: 'mobile' } });
+  const old = await maker.createSession(runtime);
+  old.running = true;
+  const deliver = old.steer.bind(old);
+  old.steer = async (...args) => { await deliver(...args); entered.resolve(); await release.promise; };
+  const first = steer('old first', 'old-phone');
+  await entered.promise;
+  const rejected = assert.rejects(steer('old waiter', 'old-phone'), /STALE_TURN.*retired session/);
+  try {
+    await waiting.promise;
+    await executor.closeRuntime(id);
+    const replacement = await maker.createSession(runtime);
+    replacement.running = true;
+    const fresh = steer('new first', 'new-phone');
+    await waitFor(() => replacement.steerMessages.length === 1);
+    await fresh;
+    assert.match(replacement.steerMessages[0], /device_id: new-phone/);
+    release.resolve();
+    await Promise.all([first, rejected]);
+    await steer('new next', 'new-phone');
+    assert.equal(old.steerMessages.length, 1);
+    assert.deepEqual(replacement.steerMessages.slice(1), ['new next']);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, rejected]);
+    await executor.closeRuntime(id);
+  }
+});
+
 test('Pi native entry is linked after persistence and reused by explicit retry', async t => {
   t = lifoCleanup(t);
   let linked;
@@ -1716,6 +1759,10 @@ test('steer shares note memory and preserves question classification and persist
   assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], undefined);
   assert.notEqual(session.sent.at(-1), 'steer:change direction', 'compaction requires the environment note again');
   assert.equal(h.persisted.find(row => row.clientId === 'follow-up').content, 'change direction');
+  await h.queue.steer('steer-notes', { clientId: 'unknown', text: 'internal', localRendererInput: true });
+  assert.equal(session.sent.at(-1), 'steer:internal');
+  await remote(() => h.queue.steer('steer-notes', { clientId: 'same-phone', text: 'still here' }));
+  assert.equal(session.sent.at(-1), 'steer:still here');
 });
 
 for (const invalidation of ['owner', 'turn', 'app-context']) {
