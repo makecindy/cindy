@@ -51,6 +51,18 @@ describe('provider tasks in use', () => {
     expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, { ...intent, model: session.model })).toBeUndefined();
   });
 
+  it('projects a planned alignment into the existing next-turn switch, without changing the current source', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const session = task('alignment', { modelGroupBinding: {
+      selection: { type: 'route', id: 'route' }, routeName: 'Route', autoSwitch: true,
+      alignmentTarget: { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5' },
+    } });
+    expect(attributeProviderTask(session, index)?.key).toBe(providerTaskKey(null, 'openai'));
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, null)).toEqual({
+      kind: 'pendingSwitch', modelName: 'gpt-5.5', source: providers[2],
+    });
+  });
+
   it.each(['codex', 'pi'] as const)('uses the same host-backed ACP model name for manual intent, hours exception and settled rows via the %s catalogue', (agent) => {
     const model = 'custom-model-8c2a';
     const modelName = 'Custom model display name';
