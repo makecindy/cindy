@@ -96,7 +96,8 @@ export interface BotGroupComposerHandle {
   replyToAuthor(authorId: string | null): void;
 }
 
-function focusFromTimeline(input: TextInputInstance | null) {
+function focusFromTimeline(input: TextInputInstance | null, onDraftEditing?: () => void) {
+  onDraftEditing?.();
   if (!input) return;
   if (Platform.OS === 'android' && input.isFocused() && !Keyboard.isVisible()) input.blur();
   input.focus();
@@ -311,7 +312,7 @@ export function BotGroupComposer({
           setTracked(next.tracked);
         }
       }
-      focusFromTimeline(inputRef.current);
+      focusFromTimeline(inputRef.current, onDraftEditing);
     },
     mentionMember(botId) {
       if (!online) return;
@@ -322,7 +323,7 @@ export function BotGroupComposer({
       const current = textRef.current;
       const draft = current && !/\s$/.test(current) ? `${current} ` : current;
       insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
-      focusFromTimeline(inputRef.current);
+      focusFromTimeline(inputRef.current, onDraftEditing);
     },
   }));
 

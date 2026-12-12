@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, ChevronLeft, ChevronRight, Minus } from "lucide-react-native";
 import { Text } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import {
@@ -89,6 +90,7 @@ export function AnchoredPullDownMenu({
   style,
   testID,
   open: controlledOpen,
+  trackPresentation = false,
   onOpenChange,
 }: {
   accessibilityLabel?: string;
@@ -101,6 +103,7 @@ export function AnchoredPullDownMenu({
   style?: StyleProp<ViewStyle>;
   testID?: string;
   open?: boolean;
+  trackPresentation?: boolean;
   onOpenChange?(open: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -108,6 +111,7 @@ export function AnchoredPullDownMenu({
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const open = anchor !== null;
+  useNativeSheetPresentation({ kind: "action-menu", name: "anchored-pull-down", visible: trackPresentation && open });
   const controlled = controlledOpen !== undefined;
 
   const show = useCallback(() => {

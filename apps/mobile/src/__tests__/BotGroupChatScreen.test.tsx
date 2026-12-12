@@ -2710,6 +2710,44 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
 
+  it.each(['ios', 'android'])('keeps an unread mention when long-press inserts into an already focused %s composer', async platform => {
+    vi.useFakeTimers();
+    h.platform.OS = platform;
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'personal-mention-avatar-draft-' + platform;
+    const item = message('avatar-draft-mention', 1, { authorName: '咪咪', authorBotId: 'mimi', content: '@我 请确认' });
+    const readIds: string[] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) readIds.push(...input.readIds);
+      return { result: { mentions: readIds.length ? [] : [{ messageId: item.id, sequence: '1', authorName: '咪咪', text: item.content }], hasMore: false } };
+    });
+    const data = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [item], hasMoreBefore: false, openPlan: null, plans: [] });
+    await render(data, 'ready', undefined, 'mac', room);
+    await act(async () => {
+      h.inputFocused = true; h.keyboardVisible = true;
+      h.row.onFocus(); h.row.onChangeText('原草稿');
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 100 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
+      h.scroll.onTouchStart();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); holdAvatar('mimi'); });
+    expect(h.row.value).toBe('原草稿 @咪咪 ');
+    expect(h.inputFocus).toHaveBeenCalledTimes(1);
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(readIds).toEqual([]);
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+
+    await act(async () => { h.scroll.onTouchStart(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
+    expect(readIds).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(readIds).toEqual([item.id]);
+    expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+  });
+
   it('dismisses a mention sheet when its group loses focus or changes without marking the mention read', async () => {
     h.chat.server = true; h.chat.verified = true;
     const item = message('qa-focus-mention', 1, { authorKind: 'user', isSelf: false, content: '@我 请核对' });

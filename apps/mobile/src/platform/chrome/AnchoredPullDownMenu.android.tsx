@@ -37,6 +37,7 @@ import {
 } from "@/theme";
 import { Text as AppText } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import type { NativePullDownAction } from "./NativePullDownMenu";
 
 function CheckedMenuItem({
@@ -146,12 +147,14 @@ export function AnchoredPullDownMenu({
   testID,
   accessibilityLabel,
   open: controlledOpen,
+  trackPresentation = false,
   onOpenChange,
 }: ComponentProps<typeof CompatibleMenu>) {
   const { colors, mode } = useTheme();
   const controlled = controlledOpen !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlled ? controlledOpen : uncontrolledOpen;
+  useNativeSheetPresentation({ kind: "action-menu", name: "anchored-pull-down", visible: trackPresentation && open });
   const setOpen = (next: boolean) => {
     if (controlled) onOpenChange?.(next);
     else setUncontrolledOpen(next);
