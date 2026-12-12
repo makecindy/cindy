@@ -144,7 +144,9 @@ export type WorktreeMode = 'main' | 'on-demand' | 'immediate';
 export function remoteWorktreeProjectKey(deviceId: string, path?: string | null): string | null {
   if (!deviceId.trim() || !path?.trim()) return null;
   const normalized = path.trim().replace(/\\/g, '/');
-  const root = normalized.replace(/\/+$/, '') || normalized;
+  let end = normalized.length;
+  while (end > 0 && normalized.charCodeAt(end - 1) === 47) end -= 1;
+  const root = normalized.slice(0, end) || normalized;
   const canonical = /^[A-Za-z]:/.test(root) ? root.toLowerCase() : root;
   return `remote-worktree:${encodeURIComponent(deviceId)}/${encodeURIComponent(canonical)}`;
 }
