@@ -1505,7 +1505,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
 
 export const PI_PROTECTED_RUNTIME_PROMPT = [
   '<cindy-protected-runtime-directory>',
-  'Cindy keeps a per-session runtime directory that holds read-only copies of the instructions and skills shown you, including the AGENTS.md rendered as project instructions. Do not create or modify files there; write working files in the task working directory or a system temporary directory.',
+  'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task needs them, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
   '</cindy-protected-runtime-directory>',
 ].join('\n');
 

@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { PI_PROTECTED_RUNTIME_PROMPT } from '../index.js';
 
 describe('PI protected runtime prompt', () => {
-  it('declares the runtime copies read-only and names a writable alternative', () => {
+  it('limits the read-only rule to the runtime copies and keeps project originals editable', () => {
     expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('<cindy-protected-runtime-directory>');
     expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('read-only copies');
-    expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('Do not create or modify files there');
+    expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('only those copies are read-only');
+    expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('including AGENTS.md and skills, stay editable');
     expect(PI_PROTECTED_RUNTIME_PROMPT).toContain(
       'task working directory or a system temporary directory',
     );

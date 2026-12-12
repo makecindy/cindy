@@ -205,7 +205,7 @@ function permissionDenialReason(decision: string | undefined): string {
   }
   return detail ? label + ': ' + detail : label + '.';
 }
-const PROTECTED_RUNTIME_WRITE_GUIDANCE = ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; write working files in the task working directory or a system temporary directory instead.';
+const PROTECTED_RUNTIME_WRITE_GUIDANCE = ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.';
 function withProtectedRuntimeGuidance(reason: string, protectedRuntimeWrite: boolean): string {
   return protectedRuntimeWrite ? reason + PROTECTED_RUNTIME_WRITE_GUIDANCE : reason;
 }
