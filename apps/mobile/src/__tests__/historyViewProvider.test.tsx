@@ -543,10 +543,9 @@ if (!effectStatement || !ts.isCallExpression(effectStatement.expression)) throw 
 const callback = effectStatement.expression.arguments[0].getText(screen.source);
 
 const wirePage = new Function(
-  'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
-  'resolveSessionLinkDeviceId', 'useMobileMakerTransport', 'isScopedPeer',
+  'resolvedDeviceId', 'sessionId', 'remoteSessionStore', 'useMobileMakerTransport', 'isScopedPeer',
   productionBindings(pagePath, 'SessionScreenContent', [
-    'linkedDeviceId', 'listedSession', 'deviceId', 'maker', 'credentialNoticeAlias',
+    'listedSession', 'deviceId', 'maker', 'credentialNoticeAlias',
   ]) + '\nreturn { deviceId, maker, credentialNoticeAlias };',
 );
 const wireLayout = new Function(
@@ -593,9 +592,9 @@ it.each(scenarios)('$name', async info => {
   const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
 
   const readRouteParam = (value: string) => value;
-  const routed = wirePage(params, taskId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId, doSelect, isScopedPeer);
   const layout = wireLayout(params, taskId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId,
     () => row, (device: string, id: string) => [device, id]);
+  const routed = wirePage(layout.deviceId, taskId, fixtureStore, doSelect, isScopedPeer);
   expect(layout).toEqual({ deviceId: info.expected, session: [info.expected, taskId] });
   expect(routed.deviceId).toBe(info.expected);
   const client = transport.clients[0];
@@ -660,7 +659,7 @@ it.each([
   const read = (value: string | undefined) => value ?? null;
   const layout = wireLayout(route, row.id, store, read, resolveSessionLinkDeviceId,
     () => row, (device: string, id: string) => [device, id]);
-  const page = wirePage(route, row.id, store, read, resolveSessionLinkDeviceId,
+  const page = wirePage(layout.deviceId, row.id, store,
     (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke }), isScopedPeer);
   expect(layout).toEqual({ deviceId: expected, session: [expected, row.id] });
   expect(page.deviceId).toBe(expected);
@@ -689,7 +688,6 @@ it.each([
   };
   const doSelect = (deviceId: string) => createMobileMakerTransport({ deviceId, invoke: context.invoke });
   const readRouteParam = (value: string | undefined) => value ?? null;
-  const routed = wirePage(params, topicId, fixtureStore, readRouteParam, resolveSessionLinkDeviceId, doSelect, isScopedPeer);
   const layout = wireLayout(
     params,
     topicId,
@@ -699,6 +697,7 @@ it.each([
     () => fixtureStore.getSessions()[0],
     (device: string, id: string) => [device, id],
   );
+  const routed = wirePage(layout.deviceId, topicId, fixtureStore, doSelect, isScopedPeer);
   expect(layout).toEqual({ deviceId: 'old-mac', session: ['old-mac', topicId] });
   expect(routed.deviceId).toBe('old-mac');
   expect(getCompanionHomeDeviceId).not.toHaveBeenCalled();

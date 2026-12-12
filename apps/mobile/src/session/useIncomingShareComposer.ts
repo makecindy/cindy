@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useIsFocused } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -31,6 +31,7 @@ export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
   shareRouteHandoff?: ReturnType<typeof useIncomingShareRouteHandoff>;
+  sessionTarget?: { deviceId: string; sessionId: string; hasUnsentWork(): boolean; resumeHomeMove?: () => void };
   canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
@@ -53,6 +54,23 @@ export function useIncomingShareComposer(options: {
   const selectDevice = options.deviceSelection?.select;
   const pendingBatch = useRef<PendingShare | null>(null);
   const handoff = options.shareRouteHandoff;
+
+  const targetDeviceId = options.sessionTarget?.deviceId;
+  const targetSessionId = options.sessionTarget?.sessionId;
+  useLayoutEffect(() => {
+    if (!handoff || !targetDeviceId || !targetSessionId) return;
+    handoff.composer = {
+      deviceId: targetDeviceId,
+      sessionId: targetSessionId,
+      hasUnsentWork: () => latest.current.getPendingUploadCount() > 0 || !!latest.current.sessionTarget?.hasUnsentWork(),
+    };
+    return () => { handoff.composer = null; };
+  }, [handoff, targetDeviceId, targetSessionId]);
+  const resumeHomeMove = options.sessionTarget?.resumeHomeMove;
+  const busy = pendingCount > 0 || !!options.sessionTarget?.hasUnsentWork();
+  useLayoutEffect(() => {
+    if (!busy) resumeHomeMove?.();
+  }, [busy, resumeHomeMove]);
 
   useEffect(() => {
     const previous = pendingBatch.current;

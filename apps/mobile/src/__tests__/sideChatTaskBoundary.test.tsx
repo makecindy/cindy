@@ -889,6 +889,82 @@ describe('side chat task lifecycle', () => {
   });
 
 
+  it.each(['known', 'lookup', 'switch'])('keeps a consumed upload on its composer until safe to move: %s', outcome => {
+    setMobileAuthOwner('share-owner');
+    try {
+      const resource = { collectionId: 'teammates', kind: 'bot', id: 'bot-1' };
+      const ack = vi.fn();
+      const disposed = vi.fn();
+      let pending = 0;
+      let attached = 0;
+      let sending = false;
+      const enqueueUploads = vi.fn(() => { pending = 1; });
+      const batch = stageIncomingShareBatch([
+        { value: 'file:///share/file.pdf', contentUri: 'file:///share/file.pdf', shareType: 'file', contentType: 'file',
+          contentMimeType: 'application/pdf', originalName: 'file.pdf', contentSize: 5 },
+      ], ack, 'in-flight-file', { hasNativeId: true })!;
+      expect(selectIncomingShareDestination(batch.id, incomingShareDestination('a', 'old', resource))).toBe(true);
+      state.source = 'bot';
+      state.route = { sessionId: 'old', deviceId: 'a', resourceKind: 'bot', resourceId: 'bot-1', resourceCollectionId: 'teammates' };
+      let updateComposer!: () => void;
+      function Receiver({ chrome }: { chrome: SessionTaskChrome }) {
+        const [, refresh] = React.useReducer(n => n + 1, 0);
+        updateComposer = refresh;
+        const deviceId = chrome.resolvedDeviceId;
+        const sessionId = chrome.resolvedSessionId ?? state.route.sessionId;
+        React.useEffect(() => () => disposed(deviceId, sessionId), [deviceId, sessionId]);
+        useIncomingShareComposer({
+          destination: incomingShareDestination(deviceId, sessionId, resource),
+          shareRouteHandoff: chrome.shareRouteHandoff,
+          sessionTarget: { deviceId, sessionId, resumeHomeMove: chrome.resumeHomeMove, hasUnsentWork: () => attached > 0 || sending },
+          ready: true, attachmentCount: attached, getPendingUploadCount: () => pending,
+          onError: vi.fn(), appendText: vi.fn(), enqueueUploads,
+        });
+        return null;
+      }
+      const open = (deviceId: string, sessionId?: string) => {
+        state.companionHomeTarget = { deviceId, sessionId, botId: 'bot-1' };
+        act(() => root.render(<SessionTaskLayout>{chrome => <Receiver chrome={chrome} />}</SessionTaskLayout>));
+      };
+      open('a', 'old');
+      expect(ack).toHaveBeenCalledOnce();
+      expect(currentIncomingShareBatch()).toBeNull();
+      state.setParams.mockClear();
+      state.focused = false;
+      open('b', outcome === 'lookup' ? undefined : 'new');
+      state.focused = true;
+      open('b', outcome === 'lookup' ? undefined : 'new');
+      expect(disposed).not.toHaveBeenCalled();
+      expect(state.resolverCalls).toEqual([]);
+      expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'a', sessionId: 'old' });
+      expect(state.setParams).not.toHaveBeenCalled();
+      if (outcome === 'switch') {
+        state.route = { deviceId: 'c', sessionId: 'other' };
+        open('c', 'other');
+        expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'other' });
+      } else {
+        pending = 0;
+        attached = 1;
+        open('c', outcome === 'lookup' ? undefined : 'final');
+        expect(disposed).not.toHaveBeenCalled();
+        attached = 0;
+        sending = true;
+        act(() => updateComposer());
+        expect(state.setParams).not.toHaveBeenCalled();
+        sending = false;
+        act(() => updateComposer());
+        if (outcome === 'lookup') act(() => state.resolverCalls[0]!.onResolved('final'));
+        expect(state.gateCalls.at(-1)).toEqual({ deviceId: 'c', sessionId: 'final' });
+        expect(state.setParams).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'c', sessionId: 'final' }));
+      }
+      expect(disposed).toHaveBeenCalledExactlyOnceWith('a', 'old');
+      expect(enqueueUploads).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.render(null));
+      setMobileAuthOwner(null);
+    }
+  });
+
   it.each([
     'resource', 'task', 'corrected', 'exit', 'switch',
     'background-resource', 'background-task', 'background-exit', 'background-switch',

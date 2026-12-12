@@ -388,6 +388,7 @@ export function selectIncomingShareDestination(id: string, destination: string, 
 export function useIncomingShareRouteHandoff(routeKey: string) {
   const handoff = useMemo(() => ({
     routeKey,
+    composer: null as { deviceId: string; sessionId: string; hasUnsentWork(): boolean } | null,
     mounted: false,
     pending: null as IncomingShareBatch | null,
   }), [routeKey]);
