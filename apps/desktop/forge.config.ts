@@ -1831,6 +1831,10 @@ const config: ForgeConfig = {
       buildWindowsGamepadHelper(platform, arch);
       buildLinuxXboxGamepadHelper(platform, arch);
       buildWindowsAtomicRenameHelper(platform, arch);
+      if (platform === 'win32') {
+        const { buildWindowsDirectoryPin } = _require('./native/windows-directory-pin/build.cjs');
+        buildWindowsDirectoryPin(path.join(__dirname, 'resources/tools/windows-directory-pin/directory_pin.node'), arch);
+      }
       buildWindowsTaskbarAddon(platform, arch);
       stageAgentNetNative(platform, arch);
       if (platform === 'darwin') {
