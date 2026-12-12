@@ -42,6 +42,7 @@ export interface ModelGroupHandlersPorts {
   isDeviceLink(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
+  readTaskAccount(sessionId: string, providerId: string): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
@@ -280,6 +281,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
         pending,
       });
     },
@@ -287,8 +289,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
-        value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
+      const hint = {
+        ...(value.providerGroupExhausted === true ? { providerGroupExhausted: true } : {}),
+        ...(value.excludeCurrentModel === true ? { excludeCurrentModel: true } : {}),
+      };
+      return ports.runtime().readModelGroupRecoveryOffer(
+        sessionIdOf(value),
+        undefined,
+        Object.keys(hint).length > 0 ? hint : undefined,
+      );
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {

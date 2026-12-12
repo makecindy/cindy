@@ -7,6 +7,17 @@ export const LEGACY_BOT_GROUP_ALL_BOTS_LABELS = [
   'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚',
 ] as const;
 
+export const KNOWN_BOT_GROUP_ALL_LABELS = [
+  '所有人', 'Everyone', '全員', '모두', 'Todos', 'Tout le monde',
+  'Alle', 'Semua orang', '眾人', '众人',
+] as const;
+
+export const KNOWN_BOT_GROUP_ALL_BOTS_LABELS = [
+  '所有伙伴', '所有夥伴', 'All buddies', 'すべての仲間', '모든 동반자',
+  'Todos los amigos', 'Tous les amis', 'Alle Freunde', 'Todos os amigos',
+  'Semua Rekan', '諸同伴', '诸同伴',
+] as const;
+
 export function botGroupMentionDisplayName(member: BotGroupMemberView): string {
   if (member.actorKind === 'human') return chatGroupHumanDisplayName(member);
   const name = member.name.trim();

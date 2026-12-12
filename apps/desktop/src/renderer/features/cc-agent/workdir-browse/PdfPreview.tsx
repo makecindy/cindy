@@ -411,7 +411,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
   useEffect(() => {
     let cancelled = false;
     let loadingTask: ReturnType<typeof pdfjs.getDocument> | null = null;
-    let loadedPdf: pdfjs.PDFDocumentProxy | null = null;
     const nextDocumentVersion = documentVersionRef.current + 1;
     documentVersionRef.current = nextDocumentVersion;
     setDocumentVersion(nextDocumentVersion);
@@ -452,11 +451,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
           }
         };
         const pdf = await loadingTask.promise;
-        loadedPdf = pdf;
-        if (cancelled) {
-          await pdf.destroy();
-          return;
-        }
+        if (cancelled) return;
         const first = await pdf.getPage(1);
         if (cancelled) return;
         const viewport = first.getViewport({ scale: 1 });
@@ -478,7 +473,6 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       searchGeneration.current++;
       passwordReply.current = null;
       void loadingTask?.destroy();
-      void loadedPdf?.destroy();
     };
   }, [workdir, relPath, size, mtimeMs, retry]);
 
@@ -535,7 +529,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
     setPdfDoc(null);
     setPageCount(0);
     setVisiblePages(new Set());
-    void pdfDoc.destroy();
+    void pdfDoc.loadingTask.destroy();
   }, [pdfDoc, state.kind]);
 
   if (state.kind === 'error') {

@@ -46,36 +46,50 @@ export async function installReviewedMarketPlugin(runtime: Runtime, owner: Activ
   function rejectReserved(ghostId: string) {
     if (isReservedConnectionPluginSlug(ghostId)) throwIpcError('GHOST_ID_RESERVED', 'Reserved Plugin ID');
   }
-  async function publish(file: string, inspected: Inspection, next: PluginMarketInstallationRecord,
+  async function publish(file: string, inspected: Inspection, replacement: PluginMarketInstallationRecord,
     checkSource: () => void, originSource?: PluginMarketSourceIdentity, communityMarket = false) {
     const assertCurrent = () => { check(); checkSource(); };
     assertCurrent();
-    rejectReserved(next.ghostId);
+    rejectReserved(replacement.ghostId);
     const invalid = ghostBrokerRedirectPortInstallError(inspected.canonicalManifest);
     if (invalid) throwIpcError(invalid.code, invalid.reason);
     if (owner.mode === 'local' && ghostRequiresCindyAccount(inspected.manifest)) throwIpcError('PERMISSION_DENIED', 'Plugin requires an account');
-    const target = { ghostId: next.ghostId, namespace: next.namespace ?? null };
-    const current = () => installedGhostMatchingMarketPlugin(next, runtime.manager.listReadOnly());
+    const target = { ghostId: replacement.ghostId, namespace: replacement.namespace ?? null };
+    const current = () => installedGhostMatchingMarketPlugin(replacement, runtime.manager.listReadOnly());
     const existing = current();
-    if (existing && existing.manifest.id !== next.ghostId) changed();
+    if (existing && existing.manifest.id !== replacement.ghostId) changed();
     const prior = ledger.installationForPlugin(target);
     const previous = prior ? marketRouteDigest(prior) : null;
     const snapshot = existing && readInstalledGhostManifestSnapshot(existing.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
     const proof = custom && existing && prior ? installedSourceProofOf(prior, customSourceIdsOf(sources), existing) : null;
     const sameRoute = prior?.installed && snapshot?.ok && verifyInstalledMarketManifest(prior, installedMarketManifestIdentity(snapshot.snapshot)) &&
-      prior.pluginId === next.pluginId && prior.scope === next.scope && prior.organizationId === next.organizationId &&
-      (custom ? prior.sourceKey === next.sourceKey && proof && proof.kind !== 'receipt-mismatch' &&
+      prior.pluginId === replacement.pluginId && prior.scope === replacement.scope && prior.organizationId === replacement.organizationId &&
+      (custom ? prior.sourceKey === replacement.sourceKey && proof && proof.kind !== 'receipt-mismatch' &&
         installedSourceIdFromProof(proof) === originSource?.sourceId : prior.source === 'market' || prior.source === 'legacy-adopted');
+    const managed = prior?.installed && prior.byokManaged;
+    if (managed && !sameRoute) {
+      throwIpcError('PERMISSION_DENIED', 'This Plugin is managed by an enterprise BYOK supplier');
+    }
+    const next = managed ? { ...replacement, byokManaged: prior.byokManaged,
+      byokBindingId: prior.byokBindingId, byokBindingProviderIds: prior.byokBindingProviderIds } : replacement;
     const sourceChanged = Boolean(existing && !sameRoute);
     if (sourceChanged && !options.allowSourceReplacement) throwIpcError('ALREADY_EXISTS', 'Replacing this Plugin requires confirmation');
     if (existing && ((!sourceChanged && compareCindyVersions(next.version, existing.manifest.version) === -1) ||
         options.expectedInstalledApproval !== ghostInstallApprovalToken(existing.approval))) changed();
-    if (inspected.canonicalManifest.network?.secrets?.some(secret => secret.oauth?.tokenBroker !== undefined) &&
-        !authorizeGhostTokenBroker(next.ghostId, runtime.identity.loadFirstPartyFacts(next.ghostId, 'install', {
-          namespace: target.namespace, legacyFirstPartyEligible: false,
-          marketRecord: { ...next, approvedPackageSha256: inspected.packageSha256 }, trustedSource: null,
-        }))) throwIpcError('PERMISSION_DENIED', 'Plugin is not authorized to use the token broker');
+    const brokerSlugs = (inspected.canonicalManifest.network?.secrets ?? [])
+      .map(secret => secret.oauth?.tokenBroker)
+      .filter((slug): slug is string => slug !== undefined);
+    if (brokerSlugs.length > 0) {
+      const facts = runtime.identity.loadFirstPartyFacts(next.ghostId, 'install', {
+        namespace: target.namespace, legacyFirstPartyEligible: false,
+        marketRecord: { ...next, approvedPackageSha256: inspected.packageSha256 }, trustedSource: null,
+      });
+      if (brokerSlugs.some(slug => !authorizeGhostTokenBroker(next.ghostId, facts, slug))) {
+        throwIpcError('PERMISSION_DENIED', 'Plugin is not authorized to use the token broker');
+      }
+    }
     const decision = await obtainGhostInstallConsent({ mode: 'prompt', initiator: 'user', prompt, origin: custom ? 'custom-market' : 'market',
+      ...(managed ? { retainByokDownloadConfirmation: true as const } : {}),
       originSource, originLabel: custom?.marketName, communityMarket: communityMarket || undefined, trust: inspected.trust.level,
       ...(sourceChanged ? { originSourceChanged: true, force: true, freshGrant: true } : {}),
     }, existing, inspected.manifest, inspected.packageSha256);

@@ -12,7 +12,7 @@ import {
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
 import { isUserProviderSession } from '../maker-host/provider-route.js';
-import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
+import { contextSnapshotForEvent } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
 
@@ -251,7 +251,8 @@ export function prepareSessionEvent(
     }
     return;
   }
-  let pendingContextSnapshot: { contextTokens: number; contextWindow: number } | null = null;
+  const pendingContextSnapshot = event.type === 'done' && session.agentKind === 'acp' && admitUsage?.() === false
+    ? null : contextSnapshotForEvent(session, event);
   let pendingCodexAccountUsageSnapshot: unknown | null = null;
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
@@ -295,7 +296,6 @@ export function prepareSessionEvent(
       contextSnapshotAuthoritative?: boolean;
       manualCompact?: boolean;
     };
-    const isCompactionSnapshot = isContextCompactionSnapshot(session, event, data);
     const isManualCompact = event.source === 'codex' && data.manualCompact === true;
     if (!isManualCompact && isForegroundRunningStatus(data, event)) {
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
@@ -361,8 +361,6 @@ export function prepareSessionEvent(
       shouldMarkTurnStatusIdleAfterBroadcast = true;
       settleLocalCapacityTurn(session.id, capacityGeneration);
     }
-    const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
-    if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
   }
   if (event.type === 'done') {
     settleAutoResumeAttemptOnDone(deps, session, event, isContinuationBoundary);

@@ -4168,6 +4168,10 @@
     "providers": {
       "imagesOnly": "唯生图",
       "tasksInUse": {
+        "modelFilter": "依模型筛之",
+        "modelFilterAll": "诸模型",
+        "modelFilterTotal": "{{shown}} / {{total}} 项",
+        "nextTurnTarget": "次轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -7458,6 +7462,7 @@
         "description": "将 Slack、Telegram、飞书 / Lark 诸渠道接入同一 Cindy：讯皆派至此台设备，共用此间案之清单与差事；每案之模型与权限，诸渠道共用一份，名籍绑定依渠道各自隔离。",
         "slackDescription": "绑定 Slack workspace，于 Slack 中 @Cindy 派差事。",
         "slackDisabledHint": "开此开关即发起 Slack 授权，绑定毕即可于 Slack 中派活。",
+        "slackPluginHint": "若但欲于多机查阅、检索或传书 Slack 而不代掌 Bot 言谈，可于「法器」装独立 Slack 法器。",
         "slackBoundHint": "绑定已毕。关此开关将解除绑定，重开须再授权。",
         "lifecycleAnnouncement": {
           "label": "上下线之告",
@@ -10299,6 +10304,8 @@
         "libraryPersist": "可用持久作品库(大量文件与数据库)",
         "libraryPersistDetail": "其将得一 Cindy 所管之独立保存区，用以存君之作品数据(如画布、图、数据库)，不受一般法器数据配额所限。文件与数据库之操作全由主机代行，法器仅能用库内相对路径，不能触君之他文件。其亦可请 Cindy 于系统文件夹中显示库内文件，或弹系统另存为窗口由君择拷贝之处；罢之则不拷出任何文件。其亦可将 PNG 位图写入系统剪贴板；无确认框，将覆盖当前剪贴板内容。卸除法器不删此等数据；删除须于 Cindy 规制中另行确认。",
         "networkHost": "访问网络地址 {{host}}",
+        "downloadHost": "自 {{host}} 下载",
+        "downloadHostApproval": "下载之前将询问",
         "networkHosts": "访问网络地址",
         "networkSecret": "须君提供凭证「{{name}}」",
         "networkSecretGhostInputDetail": "凭证由此法器自身之设置界面收集，录入时经法器页面；随即一次交主机加密保管，存入后法器不能读回，主机仅于请求其所声明之网域时注入。",
@@ -10786,6 +10793,16 @@
         "incomplete": "尚有必填之项未填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "法器「{{name}}」请君填写"
+      },
+      "downloadConsent": {
+        "unavailable": "未能启下载确认。请启 Cindy 之窗而后重试。",
+        "title": "允此次下载乎？",
+        "host": "来处域名：{{host}}",
+        "filename": "文件名：{{filename}}",
+        "size": "文件大小：{{size}}",
+        "unknown": "未详",
+        "pluginNote": "法器说明：{{note}}",
+        "download": "下载"
       },
       "confirm": {
         "dialogTitle": "法器「{{name}}」请君确认"
@@ -13198,6 +13215,7 @@
       "hintWork": "毕则 {{appName}} 自续此差事",
       "hintService": "常役长行，不自止",
       "hintEnded": "{{appName}} 已得此果",
+      "outputMissingRecord": "此令无可据以读所出之录。",
       "outputUnavailableTitle": "暂不可见所出"
     },
     "resourceUsage": {
@@ -14761,7 +14779,14 @@
           "topicPostPermissionManagers": "唯群长与管事",
           "topicPostPermissionAllHint": "合群皆可启新题。",
           "topicPostPermissionManagersHint": "唯群长与管事可启新题，余者仍可于既成之题内答议。",
-          "replyModeTopicAllNote": "话题之制下，无 @ 自动应答唯施于新题首帖；题内续议仍须点名或引语。"
+          "replyModeTopicAllNote": "话题之制下，无 @ 自动应答唯施于新题首帖；题内续议仍须点名或引语。",
+          "leaveAndDissolveHint": "群中别无他人，退出即解散并自录移出",
+          "transferLeaveTitle": "让渡群主并退出",
+          "transferLeaveDescription": "择一新群主执掌群议，定夺后即完成让渡并退出，君之同伴亦随之离席。",
+          "transferLeaveLabel": "将群主让渡予",
+          "transferLeaveConfirm": "让渡并退出",
+          "transferLeaveRowHint": "择新群主一步让渡并退出",
+          "hideQuiet": "仅自吾录隐去"
         },
         "edit": {
           "bannerTitle": "改订此言",
@@ -14786,7 +14811,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群议",
-        "dissolveNote": "解散之后不可复原。全体成员将不能遣讯，进行中之役将止，邀请皆失效。成员仍可览原有权访问之旧讯。",
+        "dissolveNote": "解散之后不可复原。众人皆不得再发讯，方兴之事俱止，邀约尽废，此群亦自君录中移出。若欲阅旧录，可于已隐群聊或寻索中觅之。",
         "hide": "自我列表移除",
         "hiddenGroups": "已隐群聊",
         "hiddenGroupsEmpty": "并无已隐群聊",
@@ -14799,7 +14824,9 @@
         "unavailable": "当前服务器或电脑尚不支此操作。",
         "dissolved": "群议已散，仍可览有权访问之旧讯。",
         "failed": "操作未竟，请再试。",
-        "lastOwner": "请先转让群主或解散群议，再退出。"
+        "lastOwner": "请先转让群主或解散群议，再退出。",
+        "leaveAndDissolve": "退出并解散群议",
+        "leaveAndDissolveNote": "群中别无他人，退出即解散此群议并自君录移出。若欲阅旧录，可于已隐群聊或寻索中觅之。"
       },
       "externalBadge": "外部",
       "links": {
@@ -17913,6 +17940,18 @@
       "switchToQueue": "默改排队"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokManagedInstallation": "随企业配置安装",
+      "byokPermissionsBlocked": "此法器另求权限，未可用。",
+      "byokEnterpriseManaged": "企业所管",
+      "byokBindingRequired": "此账号暂无可用之 BYOK 绑定。可请企业管理员查验供应商绑定及模型使用权限。",
+      "byokInstalling": "安装中",
+      "byokInstallFailed": "安装未成",
+      "byokUnsupported": "此机不支持",
+      "byokBindingUnconfirmed": "暂不能确认绑定，稍后再试。",
+      "byokConfirmationRequired": "须确认安装",
+      "byokReviewInstall": "审阅并安装",
+      "byokRetryInstall": "再试安装",
       "group": "法器引擎",
       "genericName": "法器引擎",
       "defaultModel": "预设模型",
@@ -18525,6 +18564,8 @@
       "sharedTurnStopped": "此信未发：行 Agent 之机于发前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本轮中断。重启后，可于原任务续行。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
+      "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
+      "chooseAnotherModel": "另择模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前讯未遣。点「再试」可依原样遣发。若遣新讯，则取代前讯。",
       "retryTitle": "再遣末一讯",
@@ -18602,7 +18643,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点「再试」。若仍未成，请辞出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若此后仍未成，请辞出后重新登录",
       "modelAccessDenied": "今所用模型供方账号无权用此型。请更他型，或向供方核权",
-      "providerSafetyRefusal": "供方安全规制拦阻此番回复。若欲再请，请改易所求之辞后再发",
+      "providerSafetyRefusal": "模型供方之安策阻此覆。可修所请，或易他模型复试",
+      "switchModelAndRetry": "易模型复试",
+      "switchModelAndRetryTitle": "择他模型复试此轮",
       "silentStopContinue": "续",
       "silentStopContinueTitle": "续此差事",
       "piTransportClosed": "远程 Pi 连接已断（SSH 通道已阖）。远程差事仍在行，重连后可续。",
@@ -18612,7 +18655,7 @@
       "contextOverflow": "此请已逾模型上下文之限。可另立任务，述其所求，附所需之要。若输入或附件过大，可分次发送。",
       "attachmentAccessDeniedTitle": "Cindy 不能读来源附件，讯未遣出。",
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
-      "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲续，请修所请再发",
+      "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。可修所请，或易他模型复试",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetryingNoCountWithProvider": "{{provider}} 暂繁，方自重试…",
       "overloadRetryingNoCount": "模型服务繁忙，方自动再试…",
@@ -19506,6 +19549,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "此机不能复差事旧态。请选择他机或供方之模型，交接上下文以续行；旧讯皆存。",
       "REMOTE_AGENT_INVALID": "与行 Agent 之机通信有谬。请再试；若屡现，请将两机之 Cindy 皆更新至最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "法器引擎未能复前话。消息犹存。可择他引擎续之，或新建任务。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "法器引擎久未应。请察网络或 Proxy 之设，于此差事再试。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "此法器引擎不能用差事所在之机之工具，暂不可自他机行此差事。请易他引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "此法器引擎唯行本机之差事，尚不可为他机所用。",
       "REMOTE_AGENT_RESUME_REJECTED": "运行模型之电脑无法续此差事。请由差事列表新建差事，复制所需内容以续。原差事及待发之讯皆保留。",
@@ -19818,8 +19862,8 @@
         "summaryWithProvider": "Cindy 已如实发君之请，然 {{provider}} 内置之安策阻此答。非 Cindy 所审，亦非本机外器所截。",
         "cause1": "所问之辞、附件或前文触及供方安全审查之规。",
         "cause2": "模型方撰答之际，触输出安滤而中辍。",
-        "action1": "原辞再试多复见阻，宜先易辞或去触规之段再发。",
-        "action2": "若前文已触禁，可另起新事以续，或更用他型。"
+        "action1": "点「易模型复试」换他模型续行（原模型多复见阻），或改辞再发。",
+        "action2": "若用自动切换之智能路由，遇安策相阻将自易他模型复试，并存前文正录。"
       },
       "overload": {
         "title": "何以示供方繁忙",
@@ -24044,6 +24088,7 @@
         "name": "所藏之名",
         "limit": "至多藏 50 项。先撤一项，乃可新藏。",
         "invalid": "有规制须正。",
+        "conflict": "此常用团队已于他处更新。",
         "writeFailed": "未能存所改。",
         "fix": {
           "executionDevice": "请察此成员所用之机。",

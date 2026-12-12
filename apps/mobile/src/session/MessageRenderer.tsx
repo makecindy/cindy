@@ -566,7 +566,9 @@ const ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS: MobileMarkdownTextRunGroupin
   maxTextRunUtf16Length: SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
   maxTextRunInlineFragments: ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS,
 };
-const MOBILE_MESSAGE_DRAW_DISTANCE = 800;
+const MOBILE_MESSAGE_DRAW_DISTANCE = Platform.OS === 'android' ? 400 : 800;
+const ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH = 16_000;
+const ANDROID_TABLE_DOCUMENT_MAX_HEIGHT = 2_800;
 const FOLDABLE_HEADER_HIT_SLOP = { bottom: 10, left: 4, right: 4, top: 10 };
 
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
@@ -870,6 +872,9 @@ export function MessageRenderer({
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useEffect(() => () => richContent?.clear(), [richContent]);
+  useEffect(() => {
+    if (!historyActive) richContent?.clearPending();
+  }, [historyActive, richContent]);
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
@@ -3774,8 +3779,9 @@ const RenderListItemView = memo(function RenderListItemView({
   focused: boolean;
   companionTurnContinuation: boolean;
 }) {
+  const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
-  const heavyContentVisible = focused || isViewable;
+  const heavyContentVisible = historyActive && (focused || isViewable);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -6890,17 +6896,19 @@ function MarkdownBodyBase({
   );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
+    && text.length <= ANDROID_TABLE_DOCUMENT_MAX_UTF16_LENGTH
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
   const linkActivation = useMarkdownLinkActivation(tableCandidate, documentRevision);
   const tableFailed = tableFailedRevision === documentRevision;
-  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0 && nativeBodySize.height > 0;
+  const mountTableDocument = tableCandidate && !tableFailed && nativeBodySize.width > 0
+    && nativeBodySize.height > 0 && nativeBodySize.height <= ANDROID_TABLE_DOCUMENT_MAX_HEIGHT;
   const showTableDocument = mountTableDocument && tableReadyRevision === documentRevision;
   const tableDocumentStyle: ViewStyle | undefined = !showTableDocument
     ? { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' }
     : pinContentWidth ? undefined : {
       width: Math.max(nativeBodySize.width, layout.markdownTableAvailableWidth), maxWidth: '100%',
     };
-  const selectable = selectionAllowed && !(tableCandidate && !tableFailed);
+  const selectable = selectionAllowed;
   useLayoutEffect(() => {
     if (!mountTableDocument && tableReadyRevision !== null) setTableReadyRevision(null);
   }, [mountTableDocument, tableReadyRevision]);
@@ -7068,6 +7076,41 @@ function MarkdownBodyBase({
       </MarkdownSelectableText>
     );
   };
+  const renderCodeBlock = useCallback((block: { key?: string; language?: string; text: string }): ReactNode => {
+    const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
+    const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
+    return (
+      <View key={block.key} style={styles.markdownCodeFrame}>
+        <View
+          style={[
+            styles.markdownCodeContent,
+            {
+              paddingHorizontal: layout.codePaddingHorizontal,
+              paddingBottom: layout.codePaddingVertical,
+              paddingTop: layout.codePaddingVertical,
+            },
+            showCodeCopyButton && styles.markdownCodeContentWithCopy,
+          ]}
+        >
+          <HighlightedCodeText
+            SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
+            allowIosUITextView={singleBlockAllowsIosUITextView}
+            language={block.language}
+            selectable={selectable === true}
+            styles={styles}
+            text={block.text}
+          />
+        </View>
+        {showCodeCopyButton ? (
+            <MarkdownBlockCopyButton text={block.text} />
+          ) : null}
+      </View>
+    );
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, layout, selectable, spanFor, styles]);
+  const renderSvgSource = useCallback(
+    (svgText: string): ReactNode => renderCodeBlock({ language: 'svg', text: svgText }),
+    [renderCodeBlock],
+  );
   const renderSingleBlock = useCallback((block: MobileMarkdownBlock): ReactNode => {
     const singleBlockAllowsIosUITextView = allowIosUITextView && !boundTextRuns;
     const singleBlockSpanFor = (blockSelectable: boolean) => blockSelectable && singleBlockAllowsIosUITextView
@@ -7094,7 +7137,7 @@ function MarkdownBodyBase({
         <SvgFenceBlock
           key={block.key}
           text={block.text}
-          source={renderSingleBlock({ type: 'code', key: `${block.key}:source`, language: 'svg', text: block.text })}
+          renderSource={renderSvgSource}
         />
       );
     }
@@ -7108,34 +7151,7 @@ function MarkdownBodyBase({
       );
     }
     if (block.type === 'code') {
-      const showCodeCopyButton = codeCopyEnabled && block.text.trim().length > 0;
-      return (
-        <View key={block.key} style={styles.markdownCodeFrame}>
-          <View
-            style={[
-              styles.markdownCodeContent,
-              {
-                paddingHorizontal: layout.codePaddingHorizontal,
-                paddingBottom: layout.codePaddingVertical,
-                paddingTop: layout.codePaddingVertical,
-              },
-              showCodeCopyButton && styles.markdownCodeContentWithCopy,
-            ]}
-          >
-            <HighlightedCodeText
-              SpanComponent={spanFor(selectable === true && singleBlockAllowsIosUITextView) ?? Text}
-              allowIosUITextView={singleBlockAllowsIosUITextView}
-              language={block.language}
-              selectable={selectable === true}
-              styles={styles}
-              text={block.text}
-            />
-          </View>
-          {showCodeCopyButton ? (
-              <MarkdownBlockCopyButton text={block.text} />
-            ) : null}
-        </View>
-      );
+      return renderCodeBlock(block);
     }
     if (block.type === 'carousel') {
       return (
@@ -7279,7 +7295,7 @@ function MarkdownBodyBase({
         {renderInlines(block.inlines, singleBlockSpanFor(inlinesSelectable(block.inlines)))}
       </MarkdownSelectableText>
     );
-  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderInlines, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
+  }, [allowIosUITextView, boundTextRuns, codeCopyEnabled, contentWidth, inlinesSelectable, layout, onOpenPayload, pinSettledWidth, renderCodeBlock, renderInlines, renderSvgSource, selectable, settledTextStyle, spanFor, streaming, styles, t, tableSurface]);
   return <MarkdownLinkActivationContext.Provider value={linkActivation}>
     <View
       collapsable={false}

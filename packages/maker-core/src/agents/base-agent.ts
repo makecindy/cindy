@@ -99,6 +99,7 @@ export interface CodexMcpThreadContextArgs {
   memoryEnabled?: boolean;
   remoteHostId?: string;
   vendorOptions: Record<string, unknown>;
+  refreshDisabledPolicy?: boolean;
 }
 
 export interface McpToolApprovalContext {
@@ -271,6 +272,7 @@ export interface PiExtraSpawnConfigContext {
   mcpCallerAttested?: boolean;
   recordMcpToolResults?: boolean;
   remoteHostId?: string | null;
+  previewOnly?: boolean;
 }
 
 export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-default' | 'smart';
@@ -836,6 +838,7 @@ export interface AgentDeps {
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
   registerCodexDescendantMcpProbe?: (args: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }) => void;
+  resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
   ) => () => void;
@@ -1488,6 +1491,12 @@ export interface AgentMcpServerToolsReport {
   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
+export type AgentMcpSyncResult =
+  | { status: 'unchanged' }
+  | { status: 'synced'; added: readonly string[]; removed: readonly string[]; updated?: readonly string[] }
+  | { status: 'requires-recycle' }
+  | { status: 'unsupported' };
+
 export interface AgentSessionHandle {
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1499,6 +1508,7 @@ export interface AgentSessionHandle {
   getCodexContextWindowInfo?(): Promise<CodexContextWindowInfo | null>;
   readMcpServerTools?(serverName: string): Promise<AgentMcpServerToolsReport | null>;
   callNativeToolCatalog?(method: string, args: unknown[]): Promise<unknown>;
+  syncMcpServers?(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult>;
   readonly id: string;
   readonly requestSessionId?: string;
   readonly agentKind: EngineKind;
