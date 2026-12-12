@@ -27386,6 +27386,15 @@
     "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
+    "magpie": {
+      "busy": "Eine Codex-Aufgabe läuft. Versuche den Import nach ihrem Abschluss erneut.",
+      "use": "Vorhandene Magpie-Gruppen verwenden",
+      "apply": "Ausgewählte Gruppen verwenden",
+      "managed": "Routing durch Magpie",
+      "empty": "Keine Routinggruppen in Magpie verfügbar.",
+      "failed": "Gruppen konnten nicht geladen oder gespeichert werden. Prüfe, ob Magpie läuft, und versuche es erneut.",
+      "remove": "Aus Cindy entfernen"
+    },
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",

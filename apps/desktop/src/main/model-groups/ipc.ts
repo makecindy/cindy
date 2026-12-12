@@ -16,6 +16,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
+import { importMagpieRoutes, scanMagpieRoutes } from './magpieImport.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
 let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'> = {};
@@ -89,6 +90,16 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
 });
 
 export function registerModelGroupsIpc(): void {
+  ipcMain.handle('model-groups:magpie-scan', (event, draftId) => {
+    assertTrustedAppRendererEvent(event);
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local settings only');
+    return scanMagpieRoutes(draftId);
+  });
+  ipcMain.handle('model-groups:magpie-import', (event, token, ids, draftId) => {
+    assertTrustedAppRendererEvent(event);
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local settings only');
+    return importMagpieRoutes(token, ids, draftId);
+  });
   void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   setTimeout(() => warmDesktopAutoUsageProfile(), 1_500).unref();
   ipcMain.handle(MODEL_GROUPS_IPC.GET, (event, rawOptions?: unknown) =>

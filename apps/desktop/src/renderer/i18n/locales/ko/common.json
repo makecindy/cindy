@@ -27230,6 +27230,15 @@
     "packageReadyHint": "Cindy 플러그인 또는 테마 패키지입니다. 바로 설치할 수 있습니다"
   },
   "modelGroups": {
+    "magpie": {
+      "busy": "Codex 작업이 실행 중입니다. 작업이 끝난 후 다시 가져오세요.",
+      "use": "기존 Magpie 그룹 사용",
+      "apply": "선택한 그룹 사용",
+      "managed": "Magpie에서 라우팅",
+      "empty": "Magpie에 사용 가능한 라우팅 그룹이 없습니다.",
+      "failed": "그룹을 불러오거나 저장할 수 없습니다. Magpie가 실행 중인지 확인하고 다시 시도하세요.",
+      "remove": "Cindy에서 제거"
+    },
     "title": "스마트 라우팅",
     "description": "모델 제공자에 이미 있는 소스 몇 개를 하나의 선택지로 묶습니다. 모델 선택의 '스마트 라우팅'에서 고르면 어떤 소스를 쓸지는 Cindy가 정합니다.",
     "routes": "라우트",

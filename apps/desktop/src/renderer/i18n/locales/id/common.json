@@ -27347,6 +27347,15 @@
     "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
+    "magpie": {
+      "busy": "Tugas Codex sedang berjalan. Coba impor lagi setelah tugas selesai.",
+      "use": "Gunakan grup Magpie yang ada",
+      "apply": "Gunakan grup terpilih",
+      "managed": "Perutean oleh Magpie",
+      "empty": "Tidak ada grup perutean yang tersedia di Magpie.",
+      "failed": "Grup tidak dapat dimuat atau disimpan. Pastikan Magpie berjalan lalu coba lagi.",
+      "remove": "Hapus dari Cindy"
+    },
     "title": "Grup model",
     "description": "Gabungkan beberapa sumber di Penyedia model menjadi satu pilihan. Pilih di “Grup model” saat memilih model, dan Cindy menentukan sumber mana yang dipakai.",
     "routes": "Mode",

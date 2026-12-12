@@ -27707,6 +27707,15 @@
     "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto a instalar."
   },
   "modelGroups": {
+    "magpie": {
+      "busy": "Está a decorrer uma tarefa do Codex. Tente importar novamente quando terminar.",
+      "use": "Usar grupos existentes do Magpie",
+      "apply": "Usar os grupos selecionados",
+      "managed": "Encaminhamento pelo Magpie",
+      "empty": "Não há grupos de encaminhamento disponíveis no Magpie.",
+      "failed": "Não foi possível carregar ou guardar os grupos. Confirme que o Magpie está em execução e tente novamente.",
+      "remove": "Remover do Cindy"
+    },
     "title": "Roteamento inteligente",
     "description": "Combine fontes que já tem em Fornecedores numa única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide que fonte usar.",
     "routes": "Rotas",

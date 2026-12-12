@@ -244,6 +244,7 @@ export type ModelGroupException =
   | { when: { type: 'hours'; from: number; to: number; days?: number[] }; use: { type: 'route'; routeId: string } };
 
 export interface ModelGroupRoute {
+  magpie?: true;
   id: string;
   name: string;
   note?: string;
@@ -575,8 +576,9 @@ export function sanitizeModelGroupRouteEffort(value: string | null | undefined):
 }
 
 export function modelGroupRouteEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent' | 'candidates'>,
 ): string | null {
+  if (route.magpie) return null;
   if (route.parent) return route.effort || null;
   const direct = sanitizeModelGroupRouteEffort(route.effort);
   if (direct) return direct;
@@ -593,9 +595,10 @@ export function modelGroupRouteEffort(
 }
 
 export function modelGroupCandidateEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
   candidate: Pick<ModelGroupCandidate, 'effort'>,
 ): string | null {
+  if (route.magpie) return null;
   if (route.parent) return candidate.effort || route.effort || null;
   const direct = sanitizeModelGroupRouteEffort(candidate.effort);
   if (direct) return direct;
@@ -606,8 +609,9 @@ export function modelGroupCandidateEffort(
 }
 
 export function modelGroupUniformEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent' | 'candidates'>,
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent' | 'candidates'>,
 ): string | null {
+  if (route.magpie) return null;
   if (route.parent) return route.effort || null;
   const enabled = route.candidates.filter((item) => !item.off);
   if (enabled.length === 0) return modelGroupRouteEffort(route);
@@ -618,10 +622,11 @@ export function modelGroupUniformEffort(
 }
 
 export function modelGroupEffortChain(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent'>,
   candidate: Pick<ModelGroupCandidate, 'effort'>,
   context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
 ): string[] {
+  if (route.magpie) return context?.taskEffort && context.effort ? [context.effort] : [];
   const candidateTarget = !route.parent ? sanitizeModelGroupRouteEffort(candidate.effort) : null;
   const routeTarget = route.parent
     ? route.effort
@@ -644,7 +649,7 @@ function clampEffortForTarget(target: string, supportedEfforts: readonly string[
 }
 
 export function resolveModelGroupCandidateEffort(
-  route: Pick<ModelGroupRoute, 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
+  route: Pick<ModelGroupRoute, 'magpie' | 'effort' | 'parent'> & { candidates?: readonly Pick<ModelGroupCandidate, 'effort' | 'off'>[] },
   candidate: Pick<ModelGroupCandidate, 'effort'>,
   supportedEfforts: readonly string[],
   context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
@@ -654,6 +659,7 @@ export function resolveModelGroupCandidateEffort(
     const clamped = clampEffortForTarget(context.effort, supportedEfforts);
     if (clamped) return clamped;
   }
+  if (route.magpie) return undefined;
   if (!route.parent) {
     const target = modelGroupCandidateEffort(route, candidate) ?? DEFAULT_MODEL_GROUP_EFFORT;
     return clampEffortForTarget(target, supportedEfforts);
@@ -749,7 +755,10 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
     && legacyEnabledEfforts.every((item): item is ModelGroupEffort => item !== null && item === legacyEnabledEfforts[0])
     ? legacyEnabledEfforts[0]
     : null;
-  const resolvedEffort = isExpanded ? effort : (sanitizedRouteEffort ?? legacyUniformEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
+  const magpie = !isExpanded && value.magpie === true && candidates.length > 0
+    && candidates.every(item => item.providerId === candidates[0].providerId && item.model === candidates[0].model
+      && !item.merged && /^(group|auto)\/.+/.test(item.model));
+  const resolvedEffort = magpie ? null : isExpanded ? effort : (sanitizedRouteEffort ?? legacyUniformEffort ?? DEFAULT_MODEL_GROUP_EFFORT);
   const normalizedCandidates = isExpanded
     ? candidates
     : candidates.map((item) => {
@@ -765,6 +774,7 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
   const note = !isExpanded ? sanitizeModelGroupNote(value.note) : undefined;
   return {
     id, name, ...(note ? { note } : {}), strategy, candidates: normalizedCandidates,
+    ...(magpie ? { magpie: true as const, autoSwitch: false as const } : {}),
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
