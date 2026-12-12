@@ -116,7 +116,7 @@ export interface CloseBehaviorPromptFallbackDependencies<TBehavior> {
   readBehavior(): TBehavior | null;
   showRendererPrompt(): void;
   showNativePrompt(): TBehavior;
-  persistBehavior(behavior: TBehavior): void;
+  persistBehavior(behavior: TBehavior): void | Promise<void>;
   onPersistFailure?(error: unknown): void;
   applyBehavior(behavior: TBehavior): void;
   schedule(callback: () => void, delayMs: number): unknown;
@@ -134,6 +134,7 @@ export function createCloseBehaviorPromptFallbackController<TBehavior>(
   fallbackDelayMs: number,
 ): CloseBehaviorPromptFallbackController {
   let fallbackHandle: unknown;
+  let fallbackInFlight = false;
 
   const cancelFallback = (): void => {
     if (fallbackHandle === undefined) return;
@@ -141,26 +142,32 @@ export function createCloseBehaviorPromptFallbackController<TBehavior>(
     fallbackHandle = undefined;
   };
 
-  const runFallback = (): void => {
+  const runFallback = async (): Promise<void> => {
     fallbackHandle = undefined;
     if (deps.readBehavior()) return;
 
-    const behavior = deps.showNativePrompt();
-    if (deps.readBehavior()) return;
+    fallbackInFlight = true;
     try {
-      deps.persistBehavior(behavior);
-    } catch (error) {
-      deps.onPersistFailure?.(error);
+      const behavior = deps.showNativePrompt();
+      if (deps.readBehavior()) return;
+      try {
+        await deps.persistBehavior(behavior);
+      } catch (error) {
+        deps.onPersistFailure?.(error);
+      }
+      deps.applyBehavior(behavior);
+    } finally {
+      fallbackInFlight = false;
     }
-    deps.applyBehavior(behavior);
   };
 
   return {
     request() {
       if (deps.readBehavior()) return;
+      if (fallbackInFlight) return;
       deps.showRendererPrompt();
       if (fallbackHandle !== undefined) return;
-      fallbackHandle = deps.schedule(runFallback, fallbackDelayMs);
+      fallbackHandle = deps.schedule(() => void runFallback(), fallbackDelayMs);
     },
     acknowledge() {
       cancelFallback();

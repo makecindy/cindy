@@ -2923,6 +2923,21 @@
           "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad",
           "grant": "Dar acceso",
           "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado"
+        },
+        "image": {
+          "label": "Imagen de la pantalla de privacidad",
+          "hint": "Usa un fondo predeterminado de Cindy o tu propia imagen como cobertura. Si alguien toca el equipo, se bloquea al instante.",
+          "choose": "Elegir imagen",
+          "defaultOption": "Ilustración de Cindy",
+          "customOption": "Tu imagen",
+          "pickFile": "Elegir archivo…",
+          "replaceFile": "Cambiar imagen…",
+          "preparing": "Preparando la imagen…",
+          "failed": "No se pudo usar esa imagen. Inténtalo de nuevo.",
+          "done": "Listo",
+          "pickerHeading": "Imagen de la pantalla de privacidad",
+          "pickerBody": "Elige un fondo de Cindy o tu propia imagen. El texto de estado se mantiene encima.",
+          "invalidImage": "Elige una imagen PNG, JPEG o WebP de hasta 20 MB y 40 megapíxeles."
         }
       }
     },

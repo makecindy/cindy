@@ -2837,6 +2837,21 @@
           "permissionMissing": "隱私畫面須輔助使用之權",
           "grant": "往授之",
           "inactive": "啟「以隱私畫面代鎖屏」後方生效"
+        },
+        "image": {
+          "label": "隱私畫面之圖",
+          "hint": "以 Cindy 桌布預設或己圖覆之；有人觸機仍即鎖屏。",
+          "choose": "擇圖",
+          "defaultOption": "Cindy 插畫",
+          "customOption": "己圖",
+          "pickFile": "擇檔…",
+          "replaceFile": "易圖…",
+          "preparing": "方備其圖…",
+          "failed": "此圖不可用，請再試。",
+          "done": "畢",
+          "pickerHeading": "隱私畫面之圖",
+          "pickerBody": "擇 Cindy 桌布預設，或用己圖。畫面說明文字仍存。",
+          "invalidImage": "請擇不大於 20 MB、四千萬像素之 PNG、JPEG 或 WebP 圖。"
         }
       }
     },

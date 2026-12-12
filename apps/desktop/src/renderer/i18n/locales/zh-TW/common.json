@@ -2837,6 +2837,21 @@
           "permissionMissing": "隱私畫面需要輔助使用權限",
           "grant": "前往授權",
           "inactive": "開啟「用隱私畫面取代鎖定」後生效"
+        },
+        "image": {
+          "label": "隱私畫面圖片",
+          "hint": "用 Cindy 桌布預設或自己的圖片作為遮罩。有人碰電腦時仍會立即鎖定。",
+          "choose": "選擇圖片",
+          "defaultOption": "Cindy 插畫",
+          "customOption": "自己的圖片",
+          "pickFile": "從檔案選擇…",
+          "replaceFile": "更換圖片…",
+          "preparing": "正在準備圖片…",
+          "failed": "未能使用這張圖片，請重試。",
+          "done": "完成",
+          "pickerHeading": "隱私畫面圖片",
+          "pickerBody": "選一張 Cindy 桌布預設，或用你自己的圖片。畫面上的說明文字會保留。",
+          "invalidImage": "請選擇不超過 20 MB、4000 萬像素的 PNG、JPEG 或 WebP 圖片。"
         }
       }
     },
