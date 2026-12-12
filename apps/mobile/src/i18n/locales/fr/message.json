@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} jetons"
   },
   "lightbox": {
+    "compareAnother": "Comparer avec une autre image",
+    "comparisonTitle": "Comparaison d’images",
+    "comparisonBefore": "Avant",
+    "comparisonAfter": "Après",
+    "exitComparison": "Quitter la comparaison",
+    "noComparisonImages": "Aucune autre image n’est disponible dans les messages chargés.",
     "saveImage": "Enregistrer",
     "imageSaved": "Image enregistrée",
     "saveFailed": "Impossible d’enregistrer l’image. Réessayez.",

@@ -13,8 +13,11 @@ sources:
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/mobile/src/session/MessageImageComparison.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/MessageRenderer.tsx"
+verified: 2026-12-05
+verifiedRevision: 87e7c48f5bd4fdab327c06e86e0eab4080fc3c4e
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -25,3 +28,9 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 对照任务里的两张图片
+
+在普通任务里点开一张图片，再点 **更多操作** → **对照另一张**。从这个任务已加载的消息里选图，然后点 **改前** 或 **改后** 原位切换。先打开的图片是 **改前**；关闭对照会回到这张图的预览。
+
+如果选图列表里找不到较早的图片，先回到任务向上翻，加载那条消息后再打开对照。如果两条消息指向同一个文件，请把两个版本分别作为图片附件发送，再做对照。

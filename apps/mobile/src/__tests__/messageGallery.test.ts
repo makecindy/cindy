@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   collectMobileMessageGalleryImages,
   collectMobileMessageAttachmentPayloads,
+  collectMessageImageComparisonCandidates,
   galleryImageIndexForPayload,
   lightboxImagesForPayload,
+  messageImageComparisonAlternatives,
 } from '@/session/messageGallery';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
@@ -47,7 +49,80 @@ function pendingItem(key: string, thumbs: MobileOutboxThumb[]): Extract<MobileMe
   };
 }
 
+function persistedComparisonMessage(id: string, role: RemoteMessage['role'], content: RemoteMessage['content']): RemoteMessage {
+  return { id, clientId: id, sessionId: 'image-task', role, content, toolUseId: null, agentMeta: null,
+    createdAt: '2026-01-01T00:00:00.000Z' };
+}
+
 describe('message gallery', () => {
+  it('admits scoped image files without treating cache keys as saved versions of the same file', () => {
+    const rows = buildMobileMessageRenderItems([
+      persistedComparisonMessage('first-version', 'user', '![Old](/project/ui.png)'),
+      persistedComparisonMessage('second-version', 'user', '![New](/project/./ui.png)'),
+      persistedComparisonMessage('files', 'user', { text: '', files: [
+        { name: 'other.png', path: '/project/other.png' },
+        { name: 'unscoped.png', path: '/private/unscoped.png' },
+        { name: 'not-an-image.pdf', path: '/project/not-an-image.pdf' },
+      ] }),
+    ]);
+    const options = { sessionId: 'image-task', workdir: '/project', remoteHostId: 'qa-ssh' };
+    const candidates = collectMessageImageComparisonCandidates(rows, options);
+    const origin = candidates.find(image => image.title === 'Old')!;
+    expect(candidates.map(image => image.title)).toEqual(['other.png', 'New', 'Old']);
+    expect(messageImageComparisonAlternatives(origin, candidates, true).map(image => image.title))
+      .toEqual(['other.png']);
+    expect(messageImageComparisonAlternatives(origin, candidates, true,
+      'xdt-file://open?path=%2Fproject%2Fui.png').map(image => image.title)).toEqual(['other.png']);
+    expect(Object.fromEntries(new URL(candidates[0].url).searchParams)).toEqual({
+      path: '/project/other.png', sessionId: 'image-task', remoteHostId: 'qa-ssh', workdir: '/project', baseDir: '/project',
+    });
+    expect(messageImageComparisonAlternatives(origin, candidates, true, candidates[0].url).map(image => image.title))
+      .toEqual(['New']);
+  });
+
+  it('projects only visible rich answer images and resolves repeated image URLs from their own item', () => {
+    const nodes = [
+      { id: 'tabs', kind: 'tabs' },
+      { id: 'old', kind: 'stack', parent: 'tabs' },
+      { id: 'old_image', kind: 'image', parent: 'old', props: { src: 'xdt-image://old.png' } },
+      { id: 'new', kind: 'stack', parent: 'tabs' },
+      { id: 'repeat', kind: 'repeat', parent: 'new', props: { items: ['xdt-image://a.png', 'xdt-image://b.png'] } },
+      { id: 'visible', kind: 'image', parent: 'repeat', props: { src: { ref: 'item' }, alt: 'Capture' } },
+      { id: 'hidden', kind: 'image', parent: 'new', props: { src: 'xdt-image://hidden.png', hidden: true } },
+      { id: 'details', kind: 'details', parent: 'new', props: { label: 'Details' } },
+      { id: 'collapsed', kind: 'image', parent: 'details', props: { src: 'xdt-image://collapsed.png' } },
+    ];
+    const answer = '\x60\x60\x60cindy-ui\n' + nodes.map((node, index) =>
+      JSON.stringify({ ...(index === 0 ? { version: 1 } : {}), seq: index + 1, op: 'create', ...node }),
+    ).join('\n') + '\n\x60\x60\x60';
+    const rows = buildMobileMessageRenderItems([persistedComparisonMessage('rich', 'assistant', answer)]);
+    const candidates = collectMessageImageComparisonCandidates(rows, {
+      sessionId: 'image-task', readRichValues: () => ({ 0: { tabs: 'new' } }),
+    });
+    expect(candidates.map(image => image.url)).toEqual(['xdt-image://b.png', 'xdt-image://a.png']);
+    expect(new Set(candidates.map(image => image.key)).size).toBe(2);
+    expect(collectMessageImageComparisonCandidates(rows, { sessionId: 'image-task' }).map(image => image.url))
+      .toEqual(['xdt-image://old.png']);
+  });
+
+  it('keeps file-backed image attachments in the task workdir and replaces stale host context', () => {
+    const rows = buildMobileMessageRenderItems([persistedComparisonMessage('attachment', 'user', {
+      text: '', images: [
+        { name: 'unavailable.png', url: 'xdt-file://open?path=%2Fother-task%2Fimage.png' },
+        { name: 'scoped.png', url: 'xdt-file://open?path=%2Fproject%2Fimage.png&sessionId=old&remoteHostId=old&baseDir=%2F&v=source-version' },
+      ],
+    })]);
+    const candidates = collectMessageImageComparisonCandidates(rows, {
+      sessionId: 'image-task', workdir: '/project', remoteHostId: 'qa-ssh',
+    });
+    expect(candidates.map(image => image.title)).toEqual(['scoped.png']);
+    expect(candidates[0].payload.media.url).toBe(candidates[0].url);
+    expect(Object.fromEntries(new URL(candidates[0].url).searchParams)).toEqual({
+      path: '/project/image.png', sessionId: 'image-task', remoteHostId: 'qa-ssh',
+      workdir: '/project', baseDir: '/project', v: 'source-version',
+    });
+  });
+
   it.each([
     ['file:///photo.jpg', null, 'file:///photo.jpg', true],
     ['ph://photo', null, 'ph://photo', true],

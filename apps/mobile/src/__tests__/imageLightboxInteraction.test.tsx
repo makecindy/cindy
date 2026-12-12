@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAttachmentPayload } from '@/session/messagePayload';
 import { svgAttachmentForDisplay } from '@/session/messageAttachments';
-import { collectMobileMessageGalleryImages, galleryImageIndexForPayload, lightboxImagesForPayload } from '@/session/messageGallery';
+import { collectMessageImageComparisonCandidates, collectMobileMessageGalleryImages, galleryImageIndexForPayload, lightboxImagesForPayload } from '@/session/messageGallery';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { buildOutboxItem, outboxDisplayItem, outboxItemAttachments, outboxItemWithUpload,
   type MobileOutboxThumb } from '@/session/sessionOutbox';
@@ -12,7 +12,7 @@ import { buildPendingSendItems, pendingSendItemKey } from '@/session/pendingSend
 import { computeVanishedQueueItems } from '@/session/queueSettling';
 import { getSentMessageImagePreview, rememberOutboxImagePreviews, rememberSentMessageImagePreviews, type GetSentMessageImagePreview, type SentMessageImagePreviews } from '@/session/sentMessageImagePreviews';
 import { createDurableOutbox, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
-import type { QueuedRemoteMessage, RemoteSerializedAttachment } from '@/session/types';
+import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from '@/session/types';
 import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
 import type { MobileResolvedRemoteMedia } from '@/session/remoteMedia';
 import { openNativeByteStream } from '../../../../packages/agent-net/src/nativeMediaStream';
@@ -55,8 +55,17 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: any) => children }));
 vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: () => false }));
 vi.mock('@/platform/chrome', () => ({
-  NativePullDownMenu: ({ children }: any) => children,
+  NativePullDownMenu: (props: any) => {
+    runtime.nodes.set(props.testID, props);
+    return props.children;
+  },
   usesNativePullDownMenu: () => false,
+}));
+vi.mock('@/session/FileBrowserSegmentedControl', () => ({
+  FileBrowserSegmentedControl: (props: any) => {
+    runtime.nodes.set(props.testID, props);
+    return null;
+  },
 }));
 vi.mock('@/session/savePreviewImage', () => ({ savePreviewImage: runtime.savePreviewImage }));
 vi.mock("@/session/SheetModal", () => ({
@@ -90,6 +99,7 @@ vi.mock("lucide-react-native", () => ({
   Minus: () => null,
   Plus: () => null,
   Maximize: () => null,
+  ImageIcon: () => null,
   Redo2: () => null,
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
@@ -122,14 +132,14 @@ vi.mock("react-native", async () => {
     },
     useWindowDimensions: () => runtime.dimensions,
     FlatList: (props: any) => {
-      runtime.nodes.set("FlatList", props);
+      runtime.nodes.set(props.testID ?? "FlatList", props);
       useImperativeHandle(
         props.ref,
         () => ({ scrollToOffset: runtime.scrollToOffset }),
         [],
       );
       const index = runtime.renderPageIndex;
-      return props.data.length ? props.renderItem({ item: props.data[index], index }) : null;
+      return props.data.length ? props.renderItem({ item: props.data[index], index }) : props.ListEmptyComponent ?? null;
     },
   };
 });
@@ -299,6 +309,110 @@ function mount(overrides: Partial<ImageLightboxProps> = {}) {
   render();
   return { props, render };
 }
+
+function comparisonRow(id: string, url: string, sessionId = 'task'): RemoteMessage {
+  return {
+    id, clientId: id, sessionId, role: 'user',
+    content: { text: '', images: [{ url, name: 'capture.png' }] },
+    toolUseId: null, agentMeta: null, createdAt: '2026-01-01T12:00:00Z',
+  };
+}
+
+describe('task image comparison', () => {
+  it('collects eligible images across loaded messages and keeps the slot identity when render keys change', () => {
+    const items = buildMobileMessageRenderItems([
+      comparisonRow('first', 'xdt-image://before.png'),
+      comparisonRow('second', 'xdt-image://after.png'),
+      comparisonRow('foreign', 'xdt-image://foreign.png', 'different-task'),
+      comparisonRow('unavailable', 'unsupported://broken.png'),
+    ]);
+    const collect = (rows: typeof items) => collectMessageImageComparisonCandidates(rows, { sessionId: 'task' });
+    const candidates = collect(items);
+    expect(candidates.map(candidate => candidate.url)).toEqual(['xdt-image://after.png', 'xdt-image://before.png']);
+    expect(candidates.map(candidate => candidate.title)).toEqual(['capture.png', 'capture.png']);
+    expect(new Set(candidates.map(candidate => candidate.key)).size).toBe(2);
+    expect(collect(items.map(item => ({ ...item, key: `moved:${item.key}` })))).toEqual(candidates);
+  });
+
+  it('opens a cross-message comparison without preloading candidates and restores the same preview when closed', async () => {
+    const before = 'https://example.invalid/before.png';
+    const after = 'xdt-image://after.png';
+    const items = buildMobileMessageRenderItems([comparisonRow('first', before), comparisonRow('second', after)]);
+    const request = Promise.withResolvers<MobileResolvedRemoteMedia>();
+    const resolve = vi.fn<NonNullable<ImageLightboxProps['onResolveRemoteMedia']>>()
+      .mockImplementation((_media, options) => options?.cachedOnly
+        ? Promise.reject(new Error('No thumbnail')) : request.promise);
+    const candidates = vi.fn(() => collectMessageImageComparisonCandidates(items, { sessionId: 'task' }));
+    const { props } = mount({
+      images: collectMobileMessageGalleryImages(items.slice(0, 1)), initialUrl: before,
+      imageComparison: { scope: 'device:task', candidates }, onResolveRemoteMedia: resolve,
+    });
+    const originalImage = container.querySelector('[data-native-name="Image"]');
+    expect(originalImage).not.toBeNull();
+    expect(candidates).not.toHaveBeenCalled();
+    await act(async () => runtime.nodes.get('preview.moreMenu').onAction('compare'));
+    expect(candidates).toHaveBeenCalledOnce();
+    expect(resolve.mock.calls.every(([, options]) => options?.cachedOnly)).toBe(true);
+    await act(async () => runtime.nodes.get('message.imageComparison.candidate').onPress());
+    const stage = container.querySelector('[data-testid="message.imageComparison.stage"]');
+    expect(stage).not.toBeNull();
+    expect(resolve).toHaveBeenCalledWith(
+      { kind: 'image', url: after, previewable: false },
+      expect.objectContaining({ front: true, signal: expect.any(AbortSignal) }),
+    );
+    expect(isMounted('message.imageComparison.image.after')).toBe(false);
+    const select = (side: 'before' | 'after') =>
+      act(() => runtime.nodes.get('message.imageComparison.tabs').onChange(side));
+    select('before');
+    await act(async () => request.resolve({
+      url: 'file:///fixture/after.png', previewable: true, mimeType: 'image/png',
+      expiresAt: '', size: 1024, ossKey: '',
+    }));
+    expect(runtime.nodes.get('message.imageComparison.stage.after').accessibilityElementsHidden).toBe(true);
+    expect(runtime.nodes.get('message.imageComparison.stage.before').accessibilityElementsHidden).toBe(false);
+    select('after');
+    expect(runtime.nodes.get('message.imageComparison.image.after').source.uri).toBe('file:///fixture/after.png');
+    expect(runtime.nodes.get('message.imageComparison.image.after').contentFit).toBe('contain');
+    expect(container.querySelector('[data-testid="message.imageComparison.stage"]')).toBe(stage);
+    act(() => runtime.nodes.get('message.imageComparison.close').onPress());
+    expect(isMounted('message.imageComparison')).toBe(false);
+    expect(container.querySelector('[data-native-name="Image"]')).toBe(originalImage);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not show the before image for a failed after image and aborts the retry on a scope change', async () => {
+    const after = 'xdt-image://expired.png';
+    const retry = Promise.withResolvers<MobileResolvedRemoteMedia>();
+    const resolve = vi.fn<NonNullable<ImageLightboxProps['onResolveRemoteMedia']>>()
+      .mockImplementation((_media, options) => options?.forceRefresh
+        ? retry.promise : Promise.reject({ code: 'MEDIA_SOURCE_MISSING' }));
+    const { props, render } = mount({
+      imageComparison: {
+        scope: 'device:task',
+        candidates: () => collectMessageImageComparisonCandidates(
+          buildMobileMessageRenderItems([comparisonRow('second', after)]), { sessionId: 'task' }),
+      },
+      onResolveRemoteMedia: resolve,
+    });
+    await act(async () => runtime.nodes.get('preview.moreMenu').onAction('compare'));
+    await act(async () => runtime.nodes.get('message.imageComparison.candidate').onPress());
+    expect(isMounted('message.imageComparison.error')).toBe(true);
+    expect(container.textContent).toContain('message.lightbox.sourceMissing');
+    expect(isMounted('message.imageComparison.image.after')).toBe(false);
+    expect(runtime.nodes.get('message.imageComparison.stage.before').accessibilityElementsHidden).toBe(true);
+    await act(async () => runtime.nodes.get('message.imageComparison.retry').onPress());
+    const signal = resolve.mock.calls.at(-1)?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    props.imageComparison = { ...props.imageComparison!, scope: 'another-device:task' };
+    render();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => retry.resolve({
+      url: 'file:///fixture/late.png', previewable: true, mimeType: 'image/png', expiresAt: '', size: 1, ossKey: '',
+    }));
+    expect(isMounted('message.imageComparison')).toBe(false);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+});
 
 describe('pending image gallery updates', () => {
   const collect = (thumbs: MobileOutboxThumb[]) => collectMobileMessageGalleryImages([{

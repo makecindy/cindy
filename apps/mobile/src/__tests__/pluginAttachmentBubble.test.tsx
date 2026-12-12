@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act, createElement, useImperativeHandle, useState } from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
+const lightboxHarness = vi.hoisted(() => ({
+  props: null as Pick<import('@/session/ImageLightbox').ImageLightboxProps, 'imageComparison' | 'initialUrl'> | null,
+}));
+const answerLayouts = vi.hoisted(() => new WeakMap<Element, (event: LayoutChangeEvent) => void>());
 
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
@@ -31,7 +36,11 @@ vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null
 vi.mock('react-native', async () => {
   const React = await import('react');
   const window = { width: 402, height: 874, scale: 3, fontScale: 1 };
-  const view = ({ children, testID, accessibilityLabel, accessibilityState, accessibilityRole, 'aria-expanded': ariaExpanded, onPress }: any) => React.createElement('div', { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': ariaExpanded ?? accessibilityState?.expanded, role: accessibilityRole, onClick: onPress }, children);
+  const view = ({ children, testID, accessibilityLabel, accessibilityState, accessibilityRole, 'aria-expanded': ariaExpanded, onPress, onLayout }: any) => React.createElement('div', {
+    'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': ariaExpanded ?? accessibilityState?.expanded,
+    role: accessibilityRole, onClick: onPress,
+    ref: testID === 'message.richAnswer' ? (element: Element | null) => { if (element) answerLayouts.set(element, onLayout); } : undefined,
+  }, children);
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
     View: view, Text: view, Pressable: view, ScrollView: view, Modal: () => null,
@@ -85,7 +94,12 @@ vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: vi.fn(() => [viewportHarness.expanded, vi.fn()]) }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/ImageLightbox', () => ({
+  ImageLightbox: (props: NonNullable<typeof lightboxHarness.props>) => {
+    lightboxHarness.props = props;
+    return null;
+  },
+}));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -109,7 +123,134 @@ import {
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
+import {
+  beginPluginResourceRead, buildPluginResourceCacheKey, clearPluginResultCardCache,
+  invalidatePluginResourceCache, peekPluginResourceCache,
+} from '@/session/pluginResultCardCache';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
+
+it('supplies the clicked preview with the current task images and does not carry the comparison into another task', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const row = (id: string, sessionId: string) => msg(id, 'user', { text: '',
+    images: [{ url: `https://example.invalid/${id}.png`, name: `${id}.png` }],
+  }, { sessionId });
+  const items = buildMobileMessageRenderItems([row('opening', 's'), row('other', 's'), row('foreign', 'different')]);
+  const render = (sessionId: string) => act(() => root.render(<MessageRenderer
+    items={items} sessionId={sessionId} remoteDeviceId="test-host" allowImageComparison />));
+  try {
+    render('s');
+    const thumb = host.querySelector('[data-testid="message.mediaPreviewButton"]') as HTMLElement;
+    expect(thumb).not.toBeNull();
+    act(() => thumb.click());
+    expect(lightboxHarness.props?.initialUrl).toBe('https://example.invalid/opening.png');
+    expect(lightboxHarness.props?.imageComparison?.candidates().map(image => image.title)).toEqual(['other.png', 'opening.png']);
+    render('different');
+    expect(lightboxHarness.props?.imageComparison).toBeUndefined();
+  } finally {
+    act(() => root.unmount());
+    lightboxHarness.props = null;
+  }
+});
+
+it('selects responsive rich images using the measured answer, not the screen or another answer (unit)', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const originUrl = 'https://example.invalid/opening.png';
+  const richBody = (suffix: string) => {
+    const nodes = [
+      { id: 'narrow', kind: 'stack', props: { hidden: { op: 'gt', args: [{ ref: '$width' }, 350] } } },
+      { id: 'narrow_image', kind: 'image', parent: 'narrow', props: { src: `https://example.invalid/narrow-${suffix}.png` } },
+      { id: 'wide', kind: 'image', props: { src: `https://example.invalid/wide-${suffix}.png`, hidden: { op: 'lt', args: [{ ref: '$width' }, 351] } } },
+    ];
+    return '\x60\x60\x60cindy-ui\n' + nodes.map((node, index) =>
+      JSON.stringify({ version: 1, seq: index + 1, op: 'create', ...node })).join('\n') + '\n\x60\x60\x60';
+  };
+  const items = buildMobileMessageRenderItems([
+    msg('opening', 'user', { images: [{ url: originUrl, name: 'opening.png' }] }),
+    msg('responsive', 'assistant', richBody('measured') + '\n\n' + richBody('second-block')),
+    msg('unmeasured', 'assistant', richBody('other-message')),
+  ]);
+  const urls = () => lightboxHarness.props?.imageComparison?.candidates().map(image => image.url).filter(url => url !== originUrl);
+  try {
+    act(() => root.render(<MessageRenderer items={items} sessionId="s" remoteDeviceId="test-host" allowImageComparison />));
+    act(() => (host.querySelector('[data-testid="message.mediaPreviewButton"]') as HTMLElement).click());
+    expect(urls()).toEqual([]);
+    const answer = host.querySelector('[data-testid="message.richAnswer"]')!;
+    const resize = (width: number) => act(() => answerLayouts.get(answer)!({ nativeEvent: { layout: { width, height: 300, x: 0, y: 0 } } } as LayoutChangeEvent));
+    resize(343);
+    expect(urls()).toEqual(['https://example.invalid/narrow-measured.png']);
+    resize(370);
+    expect(urls()).toEqual(['https://example.invalid/wide-measured.png']);
+  } finally {
+    act(() => root.unmount());
+    lightboxHarness.props = null;
+  }
+});
+
+it('offers rendered and still-cached sibling card images without new card reads (unit)', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const rootCard = 'compare-root';
+  const device = 'test-host';
+  const task = 's';
+  const key = (callId: string, sessionId = task) => buildPluginResourceCacheKey(
+    viewportHarness.accountGeneration, device, sessionId, callId, 'plugin-results', 'card', false);
+  const image = (name: string) => `xdt-image://${name}.png`;
+  const imageBlock = (name: string) => ({ id: 'capture', primitive: 'image', fallbackMarkdown: name, data: { url: image(name) } });
+  const seed = (callId: string, blocks: ReturnType<typeof imageBlock>[], sessionId = task, superseded = false) => beginPluginResourceRead({
+    binding: key(callId, sessionId), accountGeneration: viewportHarness.accountGeneration, deviceId: device,
+    sessionId, initialCallId: callId, collectionId: 'plugin-results', kind: 'card', followMailReplacement: false,
+  }, { force: false, connectionEpoch: 1, loader: async () => ({ callId, blocks, title: 'Capture', error: false, pollsPrStatus: false, superseded }) }).promise;
+  const child = (name: string) => `${rootCard}::sp-${name}`;
+  const discovered = ['before', 'after', 'hidden', 'uncached', 'other-task'].map(child);
+  await Promise.all([
+    seed(rootCard, [imageBlock('root')]), seed(child('before'), [imageBlock('before')]), seed(child('after'), [imageBlock('after')]),
+    seed(child('hidden'), [imageBlock('hidden')], task, true), seed(child('other-task'), [imageBlock('other-task')], 'foreign'),
+    seed(child('not-rendered'), [imageBlock('not-rendered')]),
+  ]);
+  cardHarness.read.mockImplementation((...args: unknown[]) => {
+    const callId = String(args[2]);
+    const cached = peekPluginResourceCache(key(callId, String(args[1])));
+    return { blocks: callId === child('uncached') ? [imageBlock('uncached')] : cached?.blocks,
+      hidden: cached?.superseded, spawnCallIds: callId === rootCard ? discovered : [] };
+  });
+  const items = buildMobileMessageRenderItems([
+    msg('call', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call' }),
+    msg('result', 'tool_result', JSON.stringify({ xdt_card_id: rootCard }), { toolUseId: 'call' }),
+  ]);
+  const candidates = () => lightboxHarness.props?.imageComparison?.candidates() ?? [];
+  const urls = () => candidates().map(candidate => candidate.url);
+  try {
+    act(() => root.render(<MessageRenderer items={items} sessionId={task} remoteDeviceId={device} allowImageComparison />));
+    const thumbnails = host.querySelectorAll<HTMLElement>('[data-testid="message.mediaPreviewButton"]');
+    expect(thumbnails).toHaveLength(4);
+    act(() => thumbnails[1].click());
+    expect(lightboxHarness.props?.initialUrl).toBe(image('before'));
+    const cardReads = cardHarness.read.mock.calls.length;
+    expect(urls()).toEqual([image('after'), image('before'), image('root')]);
+    expect(cardHarness.read).toHaveBeenCalledTimes(cardReads);
+    const beforeKey = candidates()[1].key;
+    invalidatePluginResourceCache(device, { collectionId: 'plugin-results', resourceRefs: [
+      { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify([task, child('after')]) },
+    ] });
+    expect(urls()).toEqual([image('before'), image('root')]);
+    expect(candidates()[0].key).toBe(beforeKey);
+    await seed(child('after'), [imageBlock('refreshed')]);
+    expect(urls()).toEqual([image('before'), image('root')]);
+  } finally {
+    act(() => root.unmount());
+    cardHarness.read.mockReset();
+    lightboxHarness.props = null;
+    await clearPluginResultCardCache();
+  }
+});
 
 it('keeps dispatch request text separate from a compact, interactive Worker sentence', async () => {
   const { createRoot } = await import('react-dom/client');

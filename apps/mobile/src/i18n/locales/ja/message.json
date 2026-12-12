@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} tokens"
   },
   "lightbox": {
+    "compareAnother": "別の画像と比較",
+    "comparisonTitle": "画像の比較",
+    "comparisonBefore": "変更前",
+    "comparisonAfter": "変更後",
+    "exitComparison": "比較を終了",
+    "noComparisonImages": "読み込んだメッセージに比較できる別の画像はありません。",
     "saveImage": "画像を保存",
     "imageSaved": "画像を保存しました",
     "saveFailed": "画像を保存できませんでした。もう一度お試しください。",

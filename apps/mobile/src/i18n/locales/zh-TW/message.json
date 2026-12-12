@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} tokens"
   },
   "lightbox": {
+    "compareAnother": "對照另一張",
+    "comparisonTitle": "圖片對照",
+    "comparisonBefore": "改前",
+    "comparisonAfter": "改後",
+    "exitComparison": "退出對照",
+    "noComparisonImages": "已載入的訊息沒有其他可對照的圖片。",
     "saveImage": "儲存原圖",
     "imageSaved": "圖片已儲存",
     "saveFailed": "圖片儲存失敗，請再試一次",

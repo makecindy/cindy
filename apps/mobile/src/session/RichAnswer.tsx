@@ -23,9 +23,12 @@ import {
   Suspense,
   lazy,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
   type ReactElement,
+  useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -160,6 +163,13 @@ const memory = new RichInteractionMemory({
     await AsyncStorage.setItem("cindy.richAnswer.viewState.v1", value);
   },
 });
+
+export const RichAnswerComparisonLayouts = createContext<Map<string, { source: string; width: number }> | null>(null);
+
+export function richAnswerComparisonLayoutKey(message: { sessionId: string; id: string }, partKey: number): string {
+  return JSON.stringify([message.sessionId, message.id, partKey]);
+}
+
 export function snapshotRichAnswerValues(
   source: string,
   scope: {
@@ -167,12 +177,13 @@ export function snapshotRichAnswerValues(
     origin: Pick<ChatFilePathContextValue, 'deviceId' | 'sessionId'> | null;
     messageKey: string;
   },
+  readWidth?: (partKey: number, source: string) => number | undefined,
 ): Readonly<Record<number, RichValues>> {
   const stateKey = `${scope.userId ?? 'signed-out'}:${scope.origin?.deviceId ?? ''}:${scope.origin?.sessionId ?? ''}:${scope.messageKey}`;
   return Object.fromEntries(
     splitRichAnswer(source)
       .filter((part) => part.kind === "rich")
-      .map((part) => [part.key, { ...memory.get(`${stateKey}:${part.key}`) }]),
+      .map((part) => [part.key, richWithWidth({ ...memory.get(`${stateKey}:${part.key}`) }, readWidth?.(part.key, part.source))]),
   );
 }
 
@@ -258,6 +269,7 @@ type Props = {
   source: string;
   complete: boolean;
   stateKey: string;
+  comparisonLayoutKey?: string;
   renderMedia?: (node: RichNode, visible: boolean) => ReactNode;
   resolveImageUrl?: (raw: string) => string | null;
   loadImage?: (url: string, signal: AbortSignal) => Promise<string>;
@@ -272,6 +284,7 @@ function RichDocumentView({
   source,
   complete,
   stateKey,
+  comparisonLayoutKey,
   renderMarkdown,
   renderMedia,
   resolveImageUrl,
@@ -281,6 +294,15 @@ function RichDocumentView({
   const { colors } = useTheme();
   const palette = richPalette(colors);
   const [rootWidth, setRootWidth] = useState(0);
+  const comparisonLayouts = useContext(RichAnswerComparisonLayouts);
+  useLayoutEffect(() => {
+    if (!comparisonLayouts || !comparisonLayoutKey || rootWidth <= 0) return;
+    const layout = { source, width: rootWidth };
+    comparisonLayouts.set(comparisonLayoutKey, layout);
+    return () => {
+      if (comparisonLayouts.get(comparisonLayoutKey) === layout) comparisonLayouts.delete(comparisonLayoutKey);
+    };
+  }, [comparisonLayouts, comparisonLayoutKey, rootWidth, source]);
   const baseStyles = useThemedStyles(makeStyles);
   const styles = baseStyles;
   const parser = useRef(new RichAnswerStream());

@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} tokens"
   },
   "lightbox": {
+    "compareAnother": "另擇一圖相較",
+    "comparisonTitle": "圖像對照",
+    "comparisonBefore": "改前",
+    "comparisonAfter": "改後",
+    "exitComparison": "罷對照",
+    "noComparisonImages": "已載諸訊別無可較之圖。",
     "saveImage": "存原圖",
     "imageSaved": "圖已存",
     "saveFailed": "圖未存，請再試。",

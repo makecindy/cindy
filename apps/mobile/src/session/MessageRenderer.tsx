@@ -18,7 +18,7 @@ import { VideoSitePreview } from './VideoSitePreview';
 import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
-import { RichAnswer } from './RichAnswer';
+import { RichAnswer, RichAnswerComparisonLayouts, richAnswerComparisonLayoutKey, snapshotRichAnswerValues } from './RichAnswer';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
@@ -70,6 +70,7 @@ import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
+import { PluginCardComparisonViews, pluginCardComparisonViewKey, readRenderedPluginCardImages, type RenderedPluginCardImage, type RenderedPluginCards } from './comparisonPluginCardImages';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
@@ -241,6 +242,7 @@ import {
   summarizeMessagePayloadBody,
   summarizeMessagePayloadPreview,
   summarizeMessagePayload,
+  toRemoteAttachmentUrl,
   type FormattedDiffPayloadLine,
   type MessagePayload,
   type MessagePayloadPreview,
@@ -255,6 +257,7 @@ import {
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
 import {
+  collectMessageImageComparisonCandidates,
   collectMobileMessageGalleryImages,
   galleryImageIndexForPayload,
   isLightboxMediaKind,
@@ -488,7 +491,7 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
-import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
+import { ImageLightbox, type ImageLightboxAnnotationConfig, type ImageLightboxComparison } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
   writeMermaidExportPngTemp,
@@ -779,6 +782,7 @@ export function MessageRenderer({
   onReleaseRemoteMedia,
   onResolveRemoteMedia,
   onFollowUpAskUser,
+  allowImageComparison = false,
   askUserFollowUpIndex,
   askUserContextMessages,
   onJumpToMessage,
@@ -812,6 +816,7 @@ export function MessageRenderer({
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
+  allowImageComparison?: boolean;
   companionQuote?: CompanionQuoteOptions;
   companionThreads?: CompanionThreads;
   conversationHeader?: ReactNode;
@@ -865,7 +870,7 @@ export function MessageRenderer({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const historyActive = useMessageHistoryActive();
-  const { accountGeneration } = useAuth();
+  const { accountGeneration, user } = useAuth();
   const bookmarkDeviceId = scrollResetKey ? remoteDeviceId : undefined;
   const historyViewportKey = useMemo(() => JSON.stringify([accountGeneration, bookmarkDeviceId, scrollResetKey]),
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
@@ -1141,6 +1146,16 @@ export function MessageRenderer({
   >([]);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
+  const [payloadComparisonScope, setPayloadComparisonScope] = useState<string>();
+  const comparisonScope = allowImageComparison && sessionId
+    ? JSON.stringify([accountGeneration, remoteDeviceId, sessionId, chatFilePathContext?.workdir, chatFilePathContext?.remoteHostId])
+    : undefined;
+  const comparisonViews = useMemo<{ richLayouts: Map<string, { source: string; width: number }>; pluginCards: RenderedPluginCards } | null>(() => comparisonScope ? {
+    richLayouts: new Map(),
+    pluginCards: new WeakMap(),
+  } : null, [comparisonScope]);
+  const comparisonScopeRef = useRef(comparisonScope);
+  comparisonScopeRef.current = comparisonScope;
   const [subagentDetailTarget, setSubagentDetailTarget] = useState<SubagentDetailTarget | null>(null);
   const [subagentDetailVisible, setSubagentDetailVisible] = useState(false);
   const openSubagent = useCallback((provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => {
@@ -1156,6 +1171,7 @@ export function MessageRenderer({
   const openPayload = useCallback((next: MessagePayload) => {
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
+    setPayloadComparisonScope(comparisonScopeRef.current);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
@@ -1189,6 +1205,7 @@ export function MessageRenderer({
           : [],
       );
       setAttachmentIndex(Math.max(0, at));
+      setPayloadComparisonScope(comparisonScopeRef.current);
       setPayload(next);
   }, [chatFilePathContext]);
   useEffect(() => {
@@ -1708,6 +1725,33 @@ export function MessageRenderer({
     markMobileMvcpSettle();
   }, [itemKeysSignature, markMobileMvcpSettle]);
   const sentThumbsVersion = useSentAttachmentThumbsVersion();
+  const richComparisonUserId = user?.id;
+  const comparisonWorkdir = chatFilePathContext?.workdir;
+  const comparisonRemoteHostId = chatFilePathContext?.remoteHostId;
+  const comparisonDeviceId = chatFilePathContext?.deviceId;
+  const comparisonOriginSessionId = chatFilePathContext?.sessionId;
+  const comparisonCandidates = useCallback(() => sessionId
+    ? collectMessageImageComparisonCandidates(listDataRef.current, {
+      sessionId,
+      workdir: comparisonWorkdir,
+      remoteHostId: comparisonRemoteHostId,
+      getSentImagePreview,
+      readRichValues: (message) => snapshotRichAnswerValues(message.body, {
+        userId: richComparisonUserId,
+        origin: comparisonDeviceId && comparisonOriginSessionId
+          ? { deviceId: comparisonDeviceId, sessionId: comparisonOriginSessionId } : null,
+        messageKey: message.source.clientId ?? message.key,
+      }, (partKey, source) => {
+        const layout = comparisonViews?.richLayouts.get(richAnswerComparisonLayoutKey(message.source, partKey));
+        return layout?.source === source ? layout.width : undefined;
+      }),
+      readCardImages: (message, callId) => comparisonViews && remoteDeviceId
+        ? readRenderedPluginCardImages(comparisonViews.pluginCards, accountGeneration, remoteDeviceId, message.source, callId)
+        : [],
+    }) : [], [sessionId, comparisonWorkdir, comparisonRemoteHostId, getSentImagePreview, comparisonDeviceId, comparisonOriginSessionId, richComparisonUserId, accountGeneration, remoteDeviceId, comparisonViews]);
+  const imageComparison = useMemo<ImageLightboxComparison | undefined>(() => comparisonScope && payloadComparisonScope === comparisonScope
+    ? { scope: comparisonScope, candidates: comparisonCandidates }
+    : undefined, [comparisonScope, payloadComparisonScope, comparisonCandidates]);
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
   const galleryImages = useMemo(
     () =>
@@ -3394,6 +3438,8 @@ export function MessageRenderer({
     <SelectionQuoteContext.Provider value={selectionQuoteContextValue}>
     <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
     <RichContentContext.Provider value={richContent}>
+    <RichAnswerComparisonLayouts.Provider value={comparisonViews?.richLayouts ?? null}>
+    <PluginCardComparisonViews.Provider value={comparisonViews?.pluginCards ?? null}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
@@ -3523,11 +3569,13 @@ export function MessageRenderer({
           onClose={closePayload}
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
+          imageComparison={imageComparison}
           onShareImage={onShareImage}
         />
       ) : (
         <MessagePayloadModal
           imageAnnotation={imageAnnotation}
+          imageComparison={historyActive ? imageComparison : undefined}
           onClose={closePayload}
           onReadTextFilePreview={onReadTextFilePreview}
           onReleaseRemoteMedia={onReleaseRemoteMedia}
@@ -3545,6 +3593,8 @@ export function MessageRenderer({
     </MarkdownRemoteMediaContext.Provider>
     </TableDocumentListContext.Provider>
     </MessageListVisibilityContext.Provider>
+    </PluginCardComparisonViews.Provider>
+    </RichAnswerComparisonLayouts.Provider>
     </RichContentContext.Provider>
     </ProcessDisclosureViewport.Provider>
     </SelectionQuoteContext.Provider>
@@ -4596,6 +4646,7 @@ function MessageBubble({
             codeCopyEnabled={!shareSelectionActive}
             renderRichAnswers={item.message.kind === 'assistant'}
             richStateKey={item.message.source.clientId ?? item.message.key}
+            richComparisonMessage={item.message.source}
             allowIosUITextView={!shouldCollapseLongMessage || actions.companion === true}
             boundTextRuns={shouldCollapseLongMessage && actions.companion === true}
             markdownImageCacheKey={item.message.key}
@@ -6812,6 +6863,7 @@ function MarkdownBodyBase({
   androidTableSelection?: boolean;
   tableFallbackBackground?: ViewStyle['backgroundColor'];
   renderRichAnswers?: boolean;
+  richComparisonMessage?: { sessionId: string; id: string };
   publicMediaOnly?: boolean;
   groupExternalLinks?: 'interactive' | 'static';
   richStateKey?: string;
@@ -7846,7 +7898,7 @@ function ToolMediaBlock({
   const openPayload = actions.onOpenPayload;
   const insetAudio = !!(actions.companion && actions.companionAvatar);
   const files = [...new Map(item.tools.flatMap((tool) => tool.files ?? []).map((file) => [file.url, file])).values()];
-  const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId }))).map((card) => [card.callId, card])).values()];
+  const cards = [...new Map(item.tools.flatMap((tool) => (tool.cardIds ?? []).map((callId) => ({ callId, sessionId: tool.source.sessionId, messageId: tool.source.id }))).map((card) => [card.callId, card])).values()];
   if (media.length === 0 && files.length === 0 && cards.length === 0) return null;
   return (
     <View
@@ -7880,22 +7932,21 @@ function ToolMediaBlock({
   );
 }
 
-function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCallIds = [] }: {
-  callId: string; sessionId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
+function PluginResultCard({ callId, rootCallId = callId, sessionId, messageId, excludedUrls, actions, anchoredCallIds = [] }: {
+  callId: string; rootCallId?: string; sessionId: string; messageId: string; excludedUrls: string[]; actions: MessageActions; anchoredCallIds?: readonly string[];
 }) {
   const { blocks, error, retry, hidden, spawnCallIds = [] } = usePluginResultCard(actions.remoteDeviceId, sessionId, callId, false, true);
   const layout = buildMessageContentLayout({ screenWidth: actions.screenWidth });
   const styles = useMessageReadingStyles();
   const { t } = useTranslation();
-  if (hidden) return null;
+  const comparisonViews = useContext(PluginCardComparisonViews);
+  const renderedChildren = blocks && !hidden ? spawnCallIds.filter(child => !anchoredCallIds.includes(child)) : [];
   const mailCard = blocks?.some((block) => block.primitive === 'plugin-card-actions'
     && !!((block.data as { mail?: unknown; legacyMail?: unknown } | undefined)?.mail || (block.data as { legacyMail?: unknown } | undefined)?.legacyMail));
   const controlsText = !mailCard && actions.remoteDeviceId && blocks?.some((block) => block.primitive === 'plugin-card-actions')
     ? blocks.find((block) => block.id === 'text' && block.primitive === 'markdown') : undefined;
-  return (
-    <>
-    <View style={mailCard ? styles.toolMediaBlock : styles.pluginResultCard} testID="message.pluginResultCard">
-    {blocks?.map((block) => {
+  const images: RenderedPluginCardImage[] = [];
+  const renderedBlocks = !hidden && blocks?.map((block) => {
       if (block === controlsText) return null;
       if (block.primitive === 'plugin-card-actions') return (
             <PluginCardActions key={block.id} data={block.data} deviceId={actions.remoteDeviceId} sessionId={sessionId} callId={callId}
@@ -7907,6 +7958,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
       const kind = managedToolMediaKind(url);
       if (typeof url === 'string' && excludedUrls.includes(url)) return null;
       if (kind && typeof url === 'string') {
+        if (comparisonViews && kind === 'image') images.push({ id: block.id, url });
         const media = { kind, url, previewable: false };
         return (
             <MediaPreview key={block.id} label={mediaLabel(media)} layout={layout} media={media}
@@ -7925,7 +7977,23 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
         return (
           <Text key={block.id} selectable style={mailCard ? styles.messageText : styles.pluginResultCardText}>{pluginCardPlainText(block.fallbackMarkdown)}</Text>
         );
-    })}
+  });
+  useLayoutEffect(() => {
+    if (!comparisonViews || !blocks) return;
+    const key = pluginCardComparisonViewKey({ sessionId, id: messageId }, rootCallId, callId);
+    if (hidden) {
+      comparisonViews.get(blocks)?.delete(key);
+      return;
+    }
+    const views = comparisonViews.get(blocks) ?? new Map();
+    views.set(key, { images, childCallIds: renderedChildren });
+    comparisonViews.set(blocks, views);
+  });
+  if (hidden) return null;
+  return (
+    <>
+    <View style={mailCard ? styles.toolMediaBlock : styles.pluginResultCard} testID="message.pluginResultCard">
+    {renderedBlocks}
     {!blocks && !error ? (
         <Text style={styles.detailText}>{t('message.renderer.loading')}</Text>
       ) : null}
@@ -7935,7 +8003,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
     </MessageContentOpenButton>
       ) : null}
   </View>
-    {blocks && spawnCallIds.filter(child => !anchoredCallIds.includes(child)).map(child => <PluginResultCard key={child} callId={child} sessionId={sessionId}
+    {renderedChildren.map(child => <PluginResultCard key={child} callId={child} sessionId={sessionId} messageId={messageId} rootCallId={rootCallId}
       excludedUrls={excludedUrls} actions={actions} />)}
     </>
   );
@@ -8442,6 +8510,7 @@ function ToolResultPreview({
 export function MessagePayloadModal({
   payload,
   imageAnnotation,
+  imageComparison,
   onClose,
   onReadTextFilePreview,
   onReleaseRemoteMedia,
@@ -8450,6 +8519,7 @@ export function MessagePayloadModal({
 }: {
   payload: MessagePayload | null;
   imageAnnotation?: ImageLightboxAnnotationConfig;
+  imageComparison?: ImageLightboxComparison;
   onClose(): void;
   onReadTextFilePreview?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<RemoteTextFilePreviewResult>;
   onReleaseRemoteMedia?: (sourceUrl: string, media: MobileResolvedRemoteMedia) => void;
@@ -8590,6 +8660,9 @@ export function MessagePayloadModal({
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
         name={payload.title}
+        imageComparison={imageComparison && payload.kind === 'file' && payload.sourcePath
+          ? { ...imageComparison, originReference: toRemoteAttachmentUrl(payload.sourcePath), resolveCandidate: onResolveRemoteMedia }
+          : undefined}
         mediaKind={audio ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
@@ -10985,6 +11058,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     <View style={{ gap: spacing.lg }}>{parts.map((part) => part.kind === 'rich'
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
+        comparisonLayoutKey={props.richComparisonMessage ? richAnswerComparisonLayoutKey(props.richComparisonMessage, part.key) : undefined}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (

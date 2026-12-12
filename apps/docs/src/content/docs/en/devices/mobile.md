@@ -13,8 +13,11 @@ sources:
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+  - "apps/mobile/src/session/MessageImageComparison.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/MessageRenderer.tsx"
+verified: 2026-12-05
+verifiedRevision: 87e7c48f5bd4fdab327c06e86e0eab4080fc3c4e
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -25,3 +28,9 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 If the computer is missing, check the account and edition on both devices and make sure the computer is awake. To see or operate the screen, [enable remote desktop](/docs/en/devices/remote-desktop/).
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Compare two images in a task
+
+Open an image in a regular task and tap **More actions** → **Compare with another image**. Choose an image from the messages already loaded in that task, then tap **Before** or **After** to switch without scrolling. The image you opened first is **Before**. Close the comparison to return to its preview.
+
+If an older image is missing from the list, scroll up in the task to load its message, then open the comparison again. If both messages point to the same file, attach each version as a separate image so that both are available.

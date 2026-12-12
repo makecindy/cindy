@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} tokens"
   },
   "lightbox": {
+    "compareAnother": "对照另一张",
+    "comparisonTitle": "图片对照",
+    "comparisonBefore": "改前",
+    "comparisonAfter": "改后",
+    "exitComparison": "退出对照",
+    "noComparisonImages": "已加载的消息里没有其他可对照的图片。",
     "saveImage": "保存原图",
     "imageSaved": "图片已保存",
     "saveFailed": "图片保存失败，请重试",

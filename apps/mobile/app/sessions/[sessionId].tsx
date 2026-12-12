@@ -13191,6 +13191,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onReadTextFilePreview={maker.fs.readTextFilePreview}
                     onReleaseRemoteMedia={releaseRemoteMedia}
                     onResolveRemoteMedia={resolveRemoteMedia}
+                    allowImageComparison={!!currentSession && !companionChat && !isScopedPeer(deviceId) && !isDeviceAccessRevoked
+                      && currentSession.source !== 'review' && currentSession.source !== 'plugin-page'}
                     onFollowUpAskUser={canUseComposer ? handleFollowUpAskUser : undefined}
                     askUserFollowUpIndex={askUserFollowUpIndex}
                     askUserContextMessages={askUserContextMessages}

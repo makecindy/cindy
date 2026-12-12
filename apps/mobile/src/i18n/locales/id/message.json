@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} token"
   },
   "lightbox": {
+    "compareAnother": "Bandingkan dengan gambar lain",
+    "comparisonTitle": "Perbandingan gambar",
+    "comparisonBefore": "Sebelum",
+    "comparisonAfter": "Sesudah",
+    "exitComparison": "Keluar dari perbandingan",
+    "noComparisonImages": "Tidak ada gambar lain yang tersedia dalam pesan yang dimuat.",
     "saveImage": "Simpan gambar",
     "imageSaved": "Gambar tersimpan",
     "saveFailed": "Gambar tidak dapat disimpan. Coba lagi.",

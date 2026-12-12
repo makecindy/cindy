@@ -365,6 +365,12 @@
     "turnTokens": "{{tokens}} Token"
   },
   "lightbox": {
+    "compareAnother": "Mit einem anderen Bild vergleichen",
+    "comparisonTitle": "Bildvergleich",
+    "comparisonBefore": "Vorher",
+    "comparisonAfter": "Nachher",
+    "exitComparison": "Vergleich beenden",
+    "noComparisonImages": "In den geladenen Nachrichten sind keine weiteren Bilder verfügbar.",
     "saveImage": "Bild speichern",
     "imageSaved": "Bild gespeichert",
     "saveFailed": "Das Bild konnte nicht gespeichert werden. Bitte erneut versuchen.",
