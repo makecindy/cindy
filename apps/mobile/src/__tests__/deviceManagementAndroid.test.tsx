@@ -113,6 +113,7 @@ vi.mock("lucide-react-native", () => {
     Terminal: icon("Terminal"),
     Trash2: icon("Trash2"),
     Wrench: icon("Wrench"),
+    X: icon("X"),
   };
 });
 vi.mock("react-native-svg", () => ({
@@ -272,6 +273,12 @@ vi.mock("@/device-link/useDeviceManagement", () => ({
   useDeviceManagement: () => ({ devices: captured.devices }),
 }));
 vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => captured.revoked }));
+vi.mock("@/device-link/agentNetRuntime", () => ({
+  isMobileAgentNetActive: () => false,
+  isMobileAgentNetDirectoryPending: () => false,
+  mobileAgentNetShouldUseLegacyPeer: () => false,
+  subscribeMobileAgentNetDirectory: () => () => {},
+}));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {
     captured.readDeviceSettings(...args);
