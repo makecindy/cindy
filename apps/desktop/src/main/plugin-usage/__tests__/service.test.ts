@@ -46,7 +46,10 @@ beforeEach(() => {
   db.exec(migration);
   db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY,title TEXT,status TEXT)');
   client = {
-    tx: async (_name: string, args: unknown) => runPluginUsageTransaction(db, args),
+    tx: async (_name: string, args: unknown, _transfer?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      return runPluginUsageTransaction(db, args);
+    },
     query: async (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params),
     queryOne: async (sql: string, params: unknown[] = []) => db.prepare(sql).get(...params),
   } as DbClient;
@@ -80,13 +83,41 @@ it('records invocation kinds without counting a tool and its child delivery twic
   ]);
 });
 
-it('binds once for concurrent first readers and reuses the handle', async () => {
-  const bind = vi.spyOn(service, 'bind');
-  const [first, second] = await Promise.all([service.ensure(identity), service.ensure(identity)]);
-  expect(bind).toHaveBeenCalledTimes(1);
-  expect(first?.subjectId).toBe(second?.subjectId);
-  await service.ensure(identity);
-  expect(bind).toHaveBeenCalledTimes(1);
+it.each([false, true])('binds once for concurrent first readers (checked: %s)', async (checked) => {
+  const tx = vi.spyOn(client, 'tx');
+  const check = checked ? () => {} : undefined;
+  const [first, second] = await Promise.all([service.ensure(identity, check), service.ensure(identity, check)]);
+  expect(tx).toHaveBeenCalledTimes(1);
+  expect(first).not.toBeNull();
+  expect(first).toEqual(second);
+  await service.ensure(identity, check);
+  expect(tx).toHaveBeenCalledTimes(1);
+});
+
+it.each(['bind', 'accept'] as const)('skips %s when its lease expires in the database queue', async (action) => {
+  if (action === 'accept') await service.bind(identity);
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let current = true;
+  const check = () => { if (!current) throw new Error('lease expired'); };
+  const send = vi.fn(client.tx);
+  vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+    queued.resolve();
+    await release.promise;
+    args[3]?.();
+    return send(...args);
+  });
+  const operation = action === 'bind' ? service.ensure(identity, check) : Promise.resolve(
+    service.accept(capture(), 'stale', 'tool', null, now, 'tool', null, 'unspecified', false, check),
+  );
+  await queued.promise;
+  current = false;
+  release.resolve();
+  await operation;
+  await service.history();
+  expect(send).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT count(*) AS count FROM plugin_usage_events').get()).toEqual({ count: 0 });
+  expect(db.prepare('SELECT count(*) AS count FROM plugin_usage_subjects').get()).toEqual({ count: action === 'bind' ? 0 : 1 });
 });
 
 it('keeps one SQLite subject when a detail request overlaps the committed local upgrade', async () => {

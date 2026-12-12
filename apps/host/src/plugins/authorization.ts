@@ -122,7 +122,7 @@ export function createHostPluginAuthorization(options: {
       fetchImpl: refused as unknown as typeof fetch,
       openExternal: refused,
       resolveBrokerPublicUrl: brokerPublicUrl,
-      isTokenBrokerAuthorized: id => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup)),
+      isTokenBrokerAuthorized: (id, brokerSlug) => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup, brokerSlug)),
       logger: log,
     });
     return {

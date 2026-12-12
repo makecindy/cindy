@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Full chat history carried over",
     "handoffCoverageCondensed": "Earlier messages were condensed. The full chat history is still available.",
     "handoffContentTitle": "Handoff content",
+    "resumedComplete": "Session resumed with intervening history",
+    "resumedCondensed": "Session resumed with condensed updates",
+    "workLogSize": "Work log · {{total}}",
     "sessionResumedPill": "Resumed original session",
     "handoffContentDesc": "Handoff — context summary sent to the new engine when switching (not part of the chat transcript; shown only here)",
     "handoffContentDescEnglishSource": "Handoff — context summary sent to the new engine when switching (not part of the chat transcript; shown only here)",
@@ -756,8 +759,8 @@
       "summaryWithProvider": "Cindy sent your request as-is, and {{provider}}'s built-in safety or content policy blocked the response. This is not Cindy moderation or a local plugin block.",
       "cause1": "The prompt, an attachment, or earlier conversation context triggered the provider’s safety classifier.",
       "cause2": "An output safety filter stopped the model mid-generation.",
-      "action1": "Retrying the exact same prompt usually hits the same block; rephrase or remove the triggering section before sending again.",
-      "action2": "If earlier context caused the block, start a new session or switch to another model."
+      "action1": "Use Switch model & retry to continue with another model (the same model usually hits the same block), or rephrase before sending again.",
+      "action2": "With Smart routing auto-switch enabled, safety refusals automatically switch to another model while keeping earlier conversation history."
     },
     "overload": {
       "title": "Why the provider is busy",

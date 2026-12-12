@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, type Display } from 'electron';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -32,6 +32,25 @@ export function isLinuxX11SnapshotSupported(
   if (platform !== 'linux') return false;
   if (isWaylandDesktop(platform, env)) return false;
   return LOCAL_X11_DISPLAY_RE.test(env.DISPLAY ?? '');
+}
+
+export interface X11CoordinateMapping {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+export function x11CoordinateMapping(
+  displays: readonly Pick<Display, 'scaleFactor' | 'bounds'>[],
+): X11CoordinateMapping | null {
+  const scale = displays[0]?.scaleFactor;
+  if (scale === undefined || !Number.isFinite(scale) || scale <= 0) return null;
+  if (displays.some((display) => display.scaleFactor !== scale)) return null;
+  return {
+    scale,
+    x: Math.min(...displays.map(({ bounds }) => bounds.x)),
+    y: Math.min(...displays.map(({ bounds }) => bounds.y)),
+  };
 }
 
 function snapshotBinaryName(platform: string = process.platform): string {
@@ -426,9 +445,21 @@ export class SnapshotHelper {
     return insets;
   }
 
-  async capture(rect: RegionRect, edge: number, displayProfile: boolean | 'verify-sdr' = false): Promise<(RegionScreenshotBitmap & { icc?: Uint8Array<ArrayBuffer>; sdrFromHdr?: boolean }) | null> {
-    const response = await this.request({ op: 'frame', ...rect, edge, encoding: 'bgra',
-      ...(displayProfile && { displayProfile: true }), ...(displayProfile === 'verify-sdr' && { verifySdr: true }) }, 1500);
+  async capture(
+    rect: RegionRect,
+    edge: number,
+    displayProfile: boolean | 'verify-sdr' = false,
+    options?: { even?: boolean },
+  ): Promise<(RegionScreenshotBitmap & { icc?: Uint8Array<ArrayBuffer>; sdrFromHdr?: boolean }) | null> {
+    const response = await this.request({
+      op: 'frame',
+      ...rect,
+      edge,
+      encoding: 'bgra',
+      ...(options?.even && { even: true }),
+      ...(displayProfile && { displayProfile: true }),
+      ...(displayProfile === 'verify-sdr' && { verifySdr: true }),
+    }, 1500);
     if (!response) return null;
     if (displayProfile === 'verify-sdr' && response.sdrVerified !== true && response.sdrFromHdr !== true) return null;
     const { width, height } = response;
@@ -445,7 +476,7 @@ export class SnapshotHelper {
       ...(displayProfile && response.sdrFromHdr === true && { sdrFromHdr: true }),
       ...(displayProfile && response.sdrFromHdr !== true && typeof response.icc === 'string' && response.icc.length <= 5592408
         && { icc: new Uint8Array(Buffer.from(response.icc, 'base64')) }),
-      data: bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength
+      data: bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? new Uint8Array(bytes.buffer) : new Uint8Array(bytes),
     };
   }
