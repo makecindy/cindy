@@ -109,7 +109,7 @@ async function hookRelay(t, options = {}) {
   await listening;
   const inboxFiles = [];
   const host = createHostOfficialTelegramConnection({
-    onOfficialSettingsFile: (ownerRoot, file) => inboxFiles.push([ownerRoot, file]),
+    onOfficialSettingsFile: (ownerRoot, file, fp, admitted) => inboxFiles.push({ ownerRoot, file, fp, admitted }),
     accountFingerprint,
     ownerRoot: root,
     isCurrent: () => currentOwner,
@@ -130,7 +130,10 @@ async function hookRelay(t, options = {}) {
     await rm(root, { force: true, recursive: true });
   });
   const expectedFile = path.join(root, lease ? 'slack-hook.json' : 'official-hook-settings.json');
-  assert.deepEqual(inboxFiles, options.explicitSettings && !lease ? [] : [[root, expectedFile]]);
+  assert.equal(inboxFiles[0].ownerRoot, root);
+  assert.equal(inboxFiles[0].file, options.explicitSettings ? settingsFile : expectedFile);
+  assert.equal(inboxFiles[0].fp, accountFingerprint);
+  assert.equal(inboxFiles[0].admitted(), !lease && !options.explicitSettings);
   host.start();
   if (options.closeOnStart) host.close();
   await host.preparation?.();
@@ -251,7 +254,7 @@ test('a reconnect welcomed after the writer admission was lost stays disconnecte
   });
   const first = await initialState;
   await flushRelayFrames(first);
-  assert.equal(connectedSends.length, 1);
+  assert.deepEqual(connectedSends, ['slack:host-fixture-account:telegram']);
   assert.equal(host.status().status, 'connected');
   const reconnected = once(relay, 'fixture-welcomed');
   first.close(1012, 'fixture restart');

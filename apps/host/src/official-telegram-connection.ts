@@ -33,7 +33,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
   settingsFile?: string;
-  onOfficialSettingsFile?: (root: string, file: string) => void;
+  onOfficialSettingsFile?: (root: string, file: string, fingerprint: string, admitted: () => boolean) => void;
   admission?: ImWriterAdmission;
   getFeishuUrl?(): string;
   getDiscordUrl?(): string;
@@ -78,7 +78,15 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   };
   const settingsFile = ports.settingsFile ?? path.join(ports.ownerRoot,
     sharedSettings ? OFFICIAL_SETTINGS_FILE : HOST_PREVIEW_OFFICIAL_SETTINGS_FILE);
-  if (!unadmittedExplicitFile) ports.onOfficialSettingsFile?.(ports.ownerRoot, settingsFile);
+  const publishInboxScope = () => {
+    if (!ports.isCurrent()) return;
+    ports.onOfficialSettingsFile?.(ports.ownerRoot, settingsFile, ports.accountFingerprint, () => {
+      if (!settingsReady) return false;
+      try { admission?.assertCurrent(); } catch { return false; }
+      return true;
+    });
+  };
+  publishInboxScope();
   let store!: SlackHookStore;
   let manager!: ReturnType<typeof createHookControlManager>;
   let listening = false;
@@ -120,6 +128,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     manager = createHookControlManager({
       ...ports,
       ...ports.assemble?.(store),
+      getAccountFingerprint: () => ports.accountFingerprint,
       store,
       log,
       getXUrl: unavailable,
@@ -358,6 +367,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     try {
       assertAdmitted();
     } catch { return; }
+    publishInboxScope();
     listening = true;
     try {
       const config = store.get();

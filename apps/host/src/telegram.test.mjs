@@ -21,6 +21,7 @@ import {
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
+import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostToolService } from './agent/host-tools.ts';
@@ -609,6 +610,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       pendingHandoff: { peek: () => undefined, consume() {} }, createMessage,
       publish: hub.publish, sessionCreated() {},
       official: {
+        accountFingerprint: 'fixture-official-account',
         isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
         deviceInfo: () => ({ deviceId: 'fixture-host', deviceName: 'Fixture Host' }),
         getAuthToken: async () => 'synthetic-hook-account',
@@ -789,6 +791,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.ok(ack);
     const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, ack.payload.sessionId));
     assert.equal(row.source, 'telegram');
+    const bindings = createHookBindingStore({ filePath: path.join(ownerRoot, 'hook-bindings.json'), log: { warn: assert.fail } });
+    assert.equal(bindings.get('slack:fixture-official-account:telegram', dispatch.externalKey), row.id);
     assert.equal((await client.drizzle.select().from(messages).where(eq(messages.sessionId, row.id)))
       .filter(message => message.role === 'user').length, 1);
     sendFailure = 'reject';

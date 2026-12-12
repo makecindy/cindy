@@ -21,8 +21,19 @@ async function privateObjects(directory: string, snapshot: Snapshot): Promise<Re
   const objects = lfsRecoveryDirectory(snapshot);
   const original = (await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'objects'], directory)).stdout.trimEnd();
   if (!path.isAbsolute(original) || !(await fs.lstat(objects)).isDirectory()) throw new Error('Invalid LFS recovery directory');
+  const database = path.join(objects, 'recovery.git');
+  const stat = await fs.lstat(database).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!stat) {
+    const format = snapshot.tree.length === 64 ? 'sha256' : 'sha1';
+    await gitExec(['init', '--bare', '--quiet', '--template=', '--object-format=' + format, database], directory);
+  } else if (!stat.isDirectory()) {
+    throw new Error('Invalid LFS recovery Git directory');
+  }
   return {
-    GIT_OBJECT_DIRECTORY: objects,
+    GIT_DIR: database, GIT_OBJECT_DIRECTORY: objects,
     GIT_ALTERNATE_OBJECT_DIRECTORIES: original.includes(path.delimiter) ? JSON.stringify(original) : original,
     GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
   };
@@ -66,15 +77,13 @@ export async function pinLfsRecovery(
   if (!(await fs.lstat(recycleJournalRoot())).isDirectory()) throw new Error('Invalid LFS recovery root');
   await fs.mkdir(objects, { mode: 0o700 });
   try {
-    const database = path.join(objects, 'recovery.git');
-    const format = snapshot.tree.length === 64 ? 'sha256' : 'sha1';
-    await gitExec(['init', '--bare', '--quiet', '--template=', '--object-format=' + format, database], directory);
-    const env = { ...await privateObjects(directory, snapshot), GIT_DIR: database };
+    const env = await privateObjects(directory, snapshot);
     return await withRawIndex(directory, snapshot.tree, env, async (extraEnv) => {
       const space = await fs.statfs(objects, { bigint: true });
       const unique = new Map(files.map(file => [file.oid, file]));
       const bytes = [...unique.values()].reduce((sum, file) => sum + BigInt(file.size) + 4096n, 0n);
       if (space.bavail * space.bsize < bytes + bytes / 100n + 64n * 1024n ** 2n) throw new Error('Not enough space to preserve LFS content');
+      const privateEnv = { ...extraEnv, GIT_ALTERNATE_OBJECT_DIRECTORIES: '' };
       const entries = [...unique.values()];
       for (let at = 0; at < entries.length;) {
         const batch: LfsRecoveryFile[] = [];
@@ -86,19 +95,22 @@ export async function pinLfsRecovery(
         } while (at < entries.length && size < 12_000 && batch.length < 128);
         const result = await gitExec(
           ['-c', 'core.bigFileThreshold=8m', 'hash-object', '-w', '--no-filters', '--', ...batch.map(file => file.relPath)],
-          directory, { extraEnv: { ...extraEnv, GIT_ALTERNATE_OBJECT_DIRECTORIES: '' } },
+          directory, { extraEnv: privateEnv },
         );
         const hashes = result.stdout.trim().split(/\r?\n/);
         if (hashes.length !== batch.length || batch.some((file, i) => hashes[i] !== file.oid)) {
           throw new Error('LFS content changed while backing up the worktree');
         }
       }
+      await gitExec(['fsck', '--full', '--no-reflogs', '--no-progress', '--no-dangling', entries[0].oid], directory, {
+        extraEnv: privateEnv,
+      });
       await gitExec(['update-index', '-z', '--index-info'], directory, {
         extraEnv,
         input: files.map(file => file.mode + ' ' + file.oid + '\t' + file.relPath + '\0').join(''),
       });
       const tree = (await gitExec(['write-tree'], directory, { extraEnv })).stdout.trim();
-      await gitExec(['fsck', '--no-full', '--no-reflogs', '--no-progress', '--no-dangling', tree], directory, { extraEnv });
+      await gitExec(['rev-list', '--objects', '--quiet', '--missing=error', tree], directory, { extraEnv });
       await fs.writeFile(path.join(objects, 'receipt'), snapshot.commit + '\n' + tree, { flag: 'wx', mode: 0o600, flush: true });
       return tree;
     });
@@ -113,7 +125,7 @@ export async function restoreLfsFiles(
 ): Promise<void> {
   await withRawIndex(directory, tree, objects, async (extraEnv) => {
     await gitExec([...noFilters, 'checkout-index', '--all', '--quiet'], directory, {
-      extraEnv, posixUmask,
+      extraEnv: { ...extraEnv, GIT_WORK_TREE: directory }, posixUmask,
       assertBeforeSpawn: () => {
         if (!guardHeld()) throw new Error('Worktree recovery lost write admission');
       },

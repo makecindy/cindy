@@ -33,7 +33,9 @@ import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const imWorktreeToken =');
-  const end = source.indexOf('if (!currentPermissionState().reviewOnly) registerCindyQuestionTool', start);
+  const end = source.indexOf("pi.on('before_provider_request'", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
   const compiled = ts.transpileModule(source.slice(start, end), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -42,6 +44,7 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
   const setActiveTools = vi.fn();
   const env = { CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_PROJECT_QUERY: '', CINDY_PI_IM_QUERY_TOOLS: '' };
   const context = {
+    registerCindyPlanTool: vi.fn(), registerCindyQuestionTool: vi.fn(), localHostToolsOnly: false,
     process: { env }, guestToolGate: null, toolsDisabledForTurn: () => false,
     currentPermissionState: () => ({ reviewOnly: true }),
     pi: { on, registerTool, setActiveTools, getActiveTools: () => ['read'] },
@@ -70,6 +73,13 @@ it('only exposes a signal to request an isolated worktree in the IM project quer
     content: [{ type: 'text', text: 'history' }],
   });
   expect(input).toHaveBeenCalledWith('cindy:project-query:instance', JSON.stringify(args));
+  expect(context.registerCindyPlanTool).not.toHaveBeenCalled();
+  expect(context.registerCindyQuestionTool).not.toHaveBeenCalled();
+  registerTool.mockClear();
+  runInNewContext(compiled, { ...context, currentPermissionState: () => ({ reviewOnly: false }) });
+  expect(registerTool).not.toHaveBeenCalled();
+  expect(context.registerCindyPlanTool).toHaveBeenCalledWith(context.pi);
+  expect(context.registerCindyQuestionTool).toHaveBeenCalledWith(context.pi);
 });
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
