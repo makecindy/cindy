@@ -10,11 +10,18 @@ import { LocalAsrModelStore } from './localAsrModelStore.js';
 
 const log = createLogger('voice-local-asr');
 
-const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
+const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64']);
 const MODEL_DIR = path.join('voice-models', 'asr');
 
+export function isLocalAsrPlatformSupported(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): boolean {
+  return SUPPORTED_PLATFORMS.has(`${platform}-${arch}`);
+}
+
 class LocalAsrService {
-  readonly supported = SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`);
+  readonly supported = isLocalAsrPlatformSupported();
   private readonly store = new LocalAsrModelStore({
     dir: () => path.join(app.getPath('userData'), MODEL_DIR),
     cdnBaseUrl: () => {
