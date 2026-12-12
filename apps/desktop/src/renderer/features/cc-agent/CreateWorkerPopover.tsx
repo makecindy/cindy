@@ -375,7 +375,7 @@ function CreateWorkerPopoverForm({
   const teamDraftScope = useMemo(() => {
     if (!teamAvailable) return null;
     if (!isNewTaskTeam) return workerTeamDraftScope(owner, leadSessionId);
-    return leadDeviceId ? null : newTaskWorkerTeamDraftScope(owner, newTaskDraftKey);
+    return newTaskWorkerTeamDraftScope(owner, newTaskDraftKey, leadDeviceId);
   }, [teamAvailable, isNewTaskTeam, newTaskDraftKey, owner, leadSessionId, leadDeviceId]);
   const [teamMemory, updateTeamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
   const teamDraft = teamMemory.draft ?? EMPTY_TEAM;

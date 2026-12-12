@@ -706,7 +706,7 @@ describe('CreateWorkerPopover', () => {
     const submit = vi.fn(() => true);
     const values = createWorkerDraft(false);
     render(<CreateWorkerPopover open deviceId="remote-host" onClose={vi.fn()} onCreate={vi.fn()}
-      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit, editDraft: {
+      teamEnable={{ leadName: 'Lead', newTask: { draftKey: NEW_MAKER_DRAFT_KEY }, onSubmit: submit, editDraft: {
         members: [{ id: 'reviewer', values: {
           ...values, selectedRole: 'reviewer', project: { ...values.project, target: { dialogue: true } },
         } }],

@@ -23,11 +23,12 @@ import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData'
 import { CCAgentSessionView } from '../CCAgentSessionView';
 import { getRecoverableDeferredUiAssignment, setDeferredUiAssignmentOwner } from '../deferredUiAssignment';
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
-import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '../newMakerDraftKeys';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory } from '../workerTeamDraftMemory';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 
 const deviceId = 'fixture-team-host';
+const secondDeviceId = 'fixture-second-team-host';
 const projectDir = '/fixture/team-project';
 const modelId = 'codex/gpt-5.5';
 const ownerId = 'fixture-team-owner';
@@ -45,7 +46,10 @@ const hostCatalogue = vi.hoisted(() => {
       availableModels: models.map(model => ({ ...model, displayName: model.name })), effortLevels: [],
       permissionModes: [{ id: 'auto', displayName: 'Auto' }], hasFastMode: false,
     },
-    devices: [{ deviceId: 'fixture-team-host', name: 'Team Host', online: true, remoteControlEnabled: true, controlEnabled: true, platform: 'linux' }],
+    devices: [
+      { deviceId: 'fixture-team-host', name: 'Team Host', online: true, remoteControlEnabled: true, controlEnabled: true, platform: 'linux' },
+      { deviceId: 'fixture-second-team-host', name: 'Second Team Host', online: true, remoteControlEnabled: true, controlEnabled: true, platform: 'linux' },
+    ],
   };
 });
 
@@ -115,11 +119,14 @@ const newTaskRoutes: Array<{
   desktopCommand?: boolean;
   legacyHost?: boolean;
   sendWithoutConfirmingTeam?: boolean;
+  recoveryRemoteDraft?: boolean;
 }> = [
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
   { route: 'remote', retry: true, workerSnapshotDelay: 276 },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0 },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true },
+  { route: 'remote', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true },
+  { route: 'remote', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true, recoveryRemoteDraft: true },
   { route: 'goal', retry: false, workerSnapshotDelay: 0 },
   { route: 'ordinary', retry: true, workerSnapshotDelay: 0 },
   { route: 'goal', retry: true, workerSnapshotDelay: 300 },
@@ -144,7 +151,7 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, legacyHost: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam, recovery draft: $recoveryRemoteDraft)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam, recoveryRemoteDraft }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   const localSlash = route === 'local-slash';
@@ -399,11 +406,14 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   switchVendor('codex');
   patchDraft({ workingDir: projectDir, deviceLinkDeviceId: remote ? deviceId : undefined, deviceLinkDeviceName: remote ? 'Team Host' : undefined });
   await i18n.changeLanguage('zh-CN');
+  const recoveryId = 'f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
   const mountAt = (path: string) => {
     const router = createMemoryRouter([
       { path: '/cc-agent/new', element: <NewMakerDraftRoute /> },
       { path: '/cc-agent/:sessionId', element: <CCAgentSessionView navigationMode="route-owner" /> },
-    ], { initialEntries: [path] });
+    ], { initialEntries: [recoveryRemoteDraft && path === '/cc-agent/new'
+      ? { pathname: path, state: { remoteCreationRecoveryId: recoveryId } }
+      : path] });
     const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
       <FeatureSidebarSlotProvider isCollapsed={false}>
         <RouterProvider router={router} />
@@ -453,30 +463,72 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     }
   }
   if (sendWithoutConfirmingTeam) {
-    await setInitialTask('An instruction for the unsent team');
-    await user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    const unsentTask = 'An instruction for the unsent team';
+    const closePlanner = () => user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    const reopenPlanner = async () => {
+      await user.click(await screen.findByRole('button', { name: i18n.t('extraDirs.menuAria') }));
+      await user.click(await screen.findByRole('menuitemcheckbox', { name: i18n.t('newChat.collaboration.modeLabel') }));
+    };
+    const teamMember = (role: 'developer' | 'reviewer') => within(screen.getByTestId('worker-team-canvas'))
+      .queryByRole('button', { name: i18n.t(`orca.createWorker.templates.${role}.name`) });
+    const expectRestoredTeam = async () => {
+      await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
+      expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamView.addMember') })).toBeNull();
+      expect(teamMember('reviewer')).toBeTruthy();
+      await user.click(teamMember('developer')!);
+      expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') })).value)
+        .toBe(unsentTask);
+    };
+    await setInitialTask(unsentTask);
+    await closePlanner();
     expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) })).toBeNull();
     expect(editor.textContent).toBe(leadText);
-    await user.click(await screen.findByRole('button', { name: i18n.t('extraDirs.menuAria') }));
-    await user.click(await screen.findByRole('menuitemcheckbox', { name: i18n.t('newChat.collaboration.modeLabel') }));
-    const teamMode = await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
-    expect(teamMode).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamView.addMember') })).toBeNull();
-    await user.click(within(screen.getByTestId('worker-team-canvas')).getByRole('button', {
-      name: i18n.t('orca.createWorker.templates.developer.name'),
-    }));
-    expect((await screen.findByRole('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') }) as HTMLTextAreaElement).value)
-      .toBe('An instruction for the unsent team');
-    await user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    await reopenPlanner();
+    await expectRestoredTeam();
+    await closePlanner();
+
+    if (recoveryRemoteDraft) {
+      act(() => patchDraft({ deviceLinkDeviceId: secondDeviceId, deviceLinkDeviceName: 'Second Team Host' }));
+      await reopenPlanner();
+      await screen.findByRole('radio', { name: i18n.t('orca.teamMode.single'), checked: true });
+      await user.click(await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team') }));
+      expect(teamMember('developer')).toBeNull();
+      expect(teamMember('reviewer')).toBeNull();
+      const secondTemplate = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.teamView.developmentReview') });
+      await waitFor(() => expect(secondTemplate.disabled).toBe(false));
+      await user.click(secondTemplate);
+      await user.click(teamMember('developer')!);
+      const instruction = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') });
+      expect(instruction.value).toBe('');
+      await setInitialTask('A separate instruction for the second computer');
+      await closePlanner();
+
+      act(() => patchDraft({ deviceLinkDeviceId: deviceId, deviceLinkDeviceName: 'Team Host' }));
+      await reopenPlanner();
+      await expectRestoredTeam();
+      await closePlanner();
+    }
     expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) })).toBeNull();
-    const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), NEW_MAKER_DRAFT_KEY)!;
+    const draftKey = recoveryRemoteDraft ? `remote-create-draft-${recoveryId}`
+      : remote ? remoteNewMakerDraftKey(deviceId) : NEW_MAKER_DRAFT_KEY;
+    const owner = getDataOwnerGeneration();
+    const scope = newTaskWorkerTeamDraftScope(owner, draftKey, remote ? deviceId : undefined)!;
+    const secondScope = recoveryRemoteDraft && newTaskWorkerTeamDraftScope(owner, draftKey, secondDeviceId)!;
     expect(readWorkerTeamDraftMemory(scope).draft?.members).toHaveLength(total);
+    if (secondScope) expect(readWorkerTeamDraftMemory(secondScope).draft?.members).toHaveLength(total);
     await user.click(screen.getByRole('button', { name: i18n.t('newChat.sendButton.send') }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`));
-    expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:session:enable-orca')).toBe(false);
     await act(async () => inputReply.resolve());
-    await waitFor(() => expect(leadWrites).toEqual([leadText]));
+    if (remote) {
+      await waitFor(() => expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toEqual([
+        [deviceId, 'maker:input:enqueue', [session.id, expect.objectContaining({ text: leadText }), expect.anything()]],
+      ]));
+    } else {
+      await waitFor(() => expect(leadWrites).toEqual([leadText]));
+    }
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:session:enable-orca')).toBe(false);
     await waitFor(() => expect(readWorkerTeamDraftMemory(scope)).toEqual({}));
+    if (secondScope) expect(readWorkerTeamDraftMemory(secondScope)).toEqual({});
     return;
   }
   const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });

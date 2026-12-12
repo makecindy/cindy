@@ -54,13 +54,30 @@ export function workerTeamDraftScope(owner: DataOwnerGeneration, leadId: string 
   return { key: JSON.stringify([owner.dataOwnerId, owner.generation, leadId]), owner };
 }
 
-export function newTaskWorkerTeamDraftScope(owner: DataOwnerGeneration, draftKey: string | undefined): WorkerTeamDraftScope | null {
+function newTaskDraftKeyPrefix(owner: DataOwnerGeneration, draftKey: string): string {
+  return JSON.stringify([owner.dataOwnerId, owner.generation, 'new-task', draftKey]) + ':';
+}
+
+export function newTaskWorkerTeamDraftScope(
+  owner: DataOwnerGeneration,
+  draftKey: string | undefined,
+  hostDeviceId?: string | null,
+): WorkerTeamDraftScope | null {
   if (!draftKey || owner.dataOwnerId === null) return null;
-  return { key: JSON.stringify([owner.dataOwnerId, owner.generation, 'new-task', draftKey]), owner };
+  return { key: newTaskDraftKeyPrefix(owner, draftKey) + JSON.stringify(hostDeviceId ?? null), owner };
 }
 
 export function clearNewTaskWorkerTeamDraftMemory(draftKey: string): void {
-  clearWorkerTeamDraftMemory(newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), draftKey));
+  const owner = getDataOwnerGeneration();
+  if (!draftKey || owner.dataOwnerId === null || !entries.size) return;
+  const prefix = newTaskDraftKeyPrefix(owner, draftKey);
+  let changed = false;
+  for (const key of entries.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    entries.delete(key);
+    changed = true;
+  }
+  if (changed) notify();
 }
 
 export function readWorkerTeamDraftMemory(scope: WorkerTeamDraftScope): WorkerTeamDraftMemory {
