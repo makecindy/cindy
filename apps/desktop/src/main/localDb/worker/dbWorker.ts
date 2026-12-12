@@ -33,6 +33,8 @@ let initError: { code: string; message: string; stack?: string } | null = null;
 
 setDatabase(startupOptions);
 
+const admittedWorkerTransaction = () => {};
+
 activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
   const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
@@ -43,7 +45,7 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
       if (corruptionError) throw createCorruptDbUnavailableError(corruptionError);
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id }));
       if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence);
-      const result = tx(requireReadyDb(), req.args);
+      const result = tx(requireReadyDb(), req.args, admittedWorkerTransaction);
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id, committing: true }));
       return result;
     }).immediate() : await dispatchRequest(req);

@@ -1057,7 +1057,7 @@ async function commitRewindAtMessage(
       ...(nativeForkAnchorSessionMap ? { nativeForkAnchorSessionMap } : {}),
       ...(nativeContextReset ? { nativeContextReset } : {}),
     });
-    if (ctx.assistantUuid || nativeContextReset) {
+    if ((ctx.assistantUuid || nativeContextReset) && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
       ports.setLastAssistantTranscriptUuid(sessionId, ctx.assistantUuid);
     }
   } catch (err) {
@@ -1105,7 +1105,7 @@ async function commitRewindAtMessage(
     throw new Error('Rewind session 更新后查询失败');
   }
   const session = sessionToCamel({ ...row, messageCount: 0 });
-  void recomputePrRefsForSession(sessionId).catch(() => undefined);
+  if (isDataOwnerBroadcastScopeCurrent(ownerScope)) void recomputePrRefsForSession(sessionId).catch(() => undefined);
   return session;
 }
 
