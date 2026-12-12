@@ -208,6 +208,45 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(pickModelGroupCandidate(backup, facts, { now: NOW, context: custom }).index).toBe(0);
   });
 
+  it.each([
+    { fastMode: true },
+    { fastMode: 'ultrafast' },
+    { taskEffort: true, effort: 'xhigh' },
+    { taskEffort: true, effort: 'xhigh', fastMode: true },
+  ] as const)('rotates only among equally good task matches for %j', context => {
+    const route = autoRoute([...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }]);
+    const match = fact(null, { effort: 'xhigh', fastMode: 'fastMode' in context ? context.fastMode : undefined });
+    const manual = buildAutoUsageProfile([{ ...candidates[1], origin: 'manual', atMs: NOW - HOUR, tokens: 80_000 }], NOW);
+    for (const { used, usageProfile } of [{ used: 58, usageProfile: null }, { used: 54, usageProfile: manual }]) {
+      const partial = fact([week(used, 84)], { effort: 'fastMode' in context ? 'xhigh' : 'high' });
+      const facts = [match, partial, match];
+      let lastPickedKey: string | undefined;
+      const picks = Array.from({ length: 4 }, () => {
+        const picked = pickModelGroupCandidate(route, facts, { now: NOW, context, lastPickedKey, usageProfile });
+        lastPickedKey = modelGroupCandidateKey(route.candidates[picked.index!]);
+        return picked.index;
+      });
+      expect(picks).toEqual([0, 2, 0, 2]);
+    }
+  });
+
+  it('uses task fit and quality when deciding whether to keep an eligible source', () => {
+    const route = autoRoute(candidates.slice(0, 2));
+    const options = { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) };
+    const facts = [fact(null), fact(null, { fastMode: true })];
+    expect(pickModelGroupCandidate(route, facts, options).index).toBe(0);
+    expect(pickModelGroupCandidate(route, facts, { ...options, context: { fastMode: true } }).index).toBe(1);
+    expect(pickModelGroupCandidate(route, [fact(null, { qualityPenalty: 0.35 }), facts[1]], options).index).toBe(1);
+  });
+
+  it('does not transfer continuity to a new representative of the same group', () => {
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    const route = autoRoute([{ ...candidates[0], via }, { ...candidates[1], via }, { ...candidates[0], providerId: 'third' }]);
+    const facts = [fact(null, { available: false }), fact(null, { running: 1 }), fact(null)];
+    const picked = pickModelGroupCandidate(route, facts, { now: NOW, keepKey: modelGroupCandidateKey(candidates[0]) });
+    expect(picked.index).toBe(2);
+  });
+
   it('routes toward unused quota predicted from slower recent demand for otherwise equal peers', () => {
     const profile = buildAutoUsageProfile(candidates.slice(0, 2).flatMap((candidate, index) =>
       Array.from({ length: 14 }, (_, day) => ({

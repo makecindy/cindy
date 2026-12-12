@@ -111,7 +111,7 @@ const AUTO_UNKNOWN_QUOTA_SCORE = 0.78;
 const AUTO_USAGE_FULL_CONFIDENCE = 2.5;
 const AUTO_RUNNING_PENALTY = 0.30;
 const AUTO_SOFT_ROTATE_GAP = 0.06;
-const AUTO_KEEP_QUOTA_GAP = 0.25;
+const AUTO_KEEP_SCORE_GAP = 0.25;
 const KEEP_HEADROOM_GAP = 20;
 
 interface AutoRowInput {
@@ -143,10 +143,10 @@ function pickWithinTier<T extends AutoRowInput>(
     lastPickedKey?: string | null;
     usageProfile?: AutoUsageProfileSnapshot | null;
     keepKey?: string | null;
-    keep?: T;
   },
 ): { picked: T; why: ModelGroupTraceWhy } {
-  const { now, lastPickedKey, usageProfile, keep } = options;
+  const { now, lastPickedKey, usageProfile, keepKey } = options;
+  const current = keepKey ? pool.find(row => row.key === keepKey) : undefined;
   const enriched = pool.map((row) => {
     const timeFactor = row.urgency !== null
       ? effectiveRemainingTimeFactor(usageProfile, now, row.quota?.resetAtMs ?? null)
@@ -164,33 +164,28 @@ function pickWithinTier<T extends AutoRowInput>(
         ? Math.min(0.24, Math.max(0, effectiveUrgency - 1) * 0.12)
         : Math.min(0.24, waste * 0.006));
     const baseScore = quotaScore - row.qualityPenalty + row.taskFit;
-    const totalScore = baseScore - row.running * AUTO_RUNNING_PENALTY;
+    const totalScore = current ? baseScore : baseScore - row.running * AUTO_RUNNING_PENALTY;
     const preference = totalUsageWeight > 0 ? confidence * usageWeight / totalUsageWeight : 0;
-    return { row, quotaScore, baseScore, totalScore, preference };
+    return { row, baseScore, totalScore, preference };
   });
-
-  if (options.keepKey) {
-    const best = scored.reduce((top, item) => item.quotaScore > top.quotaScore ? item : top);
-    const kept = scored.find((item) => item.row === keep);
-    const nearby = scored.filter(item => item.row.preservesContext && item.row.running <= best.row.running
-      && best.quotaScore - item.quotaScore <= AUTO_SOFT_ROTATE_GAP)
-      .sort((a, b) => b.quotaScore - a.quotaScore)[0];
-    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : nearby ?? best;
-    return { picked: winner.row, why: winner.row.urgency === null ? 'autoBalance' : 'expiring' };
-  }
 
   const sorted = [...scored].sort((a, b) => b.totalScore - a.totalScore || a.row.index - b.row.index);
   const leader = sorted[0];
-  const band = sorted.filter(item => leader.totalScore - item.totalScore <= AUTO_SOFT_ROTATE_GAP
+  const close = sorted.filter(item => leader.totalScore - item.totalScore <= AUTO_SOFT_ROTATE_GAP
     && item.row.running <= leader.row.running);
+  const bestFit = Math.max(...close.map(item => item.row.taskFit));
+  const band = close.filter(item => item.row.taskFit === bestFit);
+  const kept = current ? scored.find(item => item.row === current && item.row.taskFit >= bestFit
+    && leader.totalScore - item.totalScore <= AUTO_KEEP_SCORE_GAP) : undefined;
+  const nearby = keepKey ? band.find(item => item.row.preservesContext) : undefined;
   const strongest = Math.max(...band.map(item => item.preference));
   const preferred = band.filter(item => strongest - item.preference <= 0.1);
-  const winner = nextAutoCandidate(preferred, lastPickedKey);
+  const winner = kept ?? nearby ?? nextAutoCandidate(preferred, lastPickedKey);
   const bestWithoutBusy = scored.reduce((top, item) => item.baseScore > top.baseScore ? item : top);
   let why: ModelGroupTraceWhy;
-  if (preferred.length < band.length) {
+  if (!kept && !nearby && preferred.length < band.length) {
     why = 'usageHabit';
-  } else if (bestWithoutBusy.row.running > winner.row.running) {
+  } else if (!current && bestWithoutBusy.row.running > winner.row.running) {
     why = 'lessBusy';
   } else if (winner !== leader || scored.some(item => item.row.taskFit || item.row.qualityPenalty)) {
     why = 'autoBalance';
@@ -223,15 +218,13 @@ function pickAutoCandidate<T extends AutoRowInput>(
     recoveryPriority?: (candidate: AutoRowInput['candidate']) => number;
   },
 ): { picked: T; why: ModelGroupTraceWhy } {
-  const { now, lastPickedKey, usageProfile, recoveryPriority } = options;
   const tier = ready.some(row => row.tier === 'primary') ? 'primary'
     : ready.some(row => row.tier === 'secondary') ? 'secondary' : 'fallback';
   const peers = ready.filter(row => row.tier === tier);
-  const eligible = preferRecoveryPeers(peers, recoveryPriority);
+  const eligible = preferRecoveryPeers(peers, options.recoveryPriority);
   const roomy = eligible.filter(row => !row.tight);
   const pool = roomy.length ? roomy : eligible;
-  const keep = options.keepKey ? pool.find(row => row.key === options.keepKey) : undefined;
-  const result = pickWithinTier(pool, { now, lastPickedKey, usageProfile, keepKey: options.keepKey, keep });
+  const result = pickWithinTier(pool, options);
   if (tier === 'secondary' && enabled.some(row => row.tier === 'primary')) {
     return { picked: result.picked, why: 'secondaryFallback' };
   }
@@ -364,17 +357,17 @@ export function pickModelGroupCandidate(
   type Row = (typeof rows)[number];
   const pickAmong = (available: readonly Row[]): { picked: Row; why: ModelGroupTraceWhy; weightStep?: RouteWeightStep } => {
     const pool = route.strategy === 'expiring' ? available : preferRecoveryPeers(available, options.recoveryPriority);
-    const keep = current ? pool.find((row) => entryKey(row) === entryKey(current)) : undefined;
     if (route.strategy === 'expiring') {
       const auto = pickAutoCandidate(pool, enabledOuter, {
         now,
         lastPickedKey: pool.find((row) => entryKey(row) === outerLast)?.key,
         usageProfile: options.usageProfile,
-        keepKey: keep?.key ?? options.keepKey,
+        keepKey: options.keepKey,
         recoveryPriority: options.recoveryPriority,
       });
       return { picked: auto.picked, why: usable.length === 1 ? 'only' : auto.why };
     }
+    const keep = current ? pool.find((row) => entryKey(row) === entryKey(current)) : undefined;
     const entries = rows.filter((row) => !benched.has(row.index)
       && (!row.group || innerWhy.has(row.group)
         || row === (pool.find((member) => member.group === row.group) ?? groups.get(row.group)![0])));

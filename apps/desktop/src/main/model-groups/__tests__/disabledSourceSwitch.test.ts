@@ -533,6 +533,26 @@ describe('applying a disabled-source switch before sending', () => {
 
 describe('revisiting a long native conversation', () => {
   it.each([
+    { signal: 'load', local: { running: 1 }, other: {} },
+    { signal: 'quality', local: { qualityPenalty: 0.2 }, other: {} },
+    { signal: 'speed', local: {}, other: { fastMode: 'ultrafast' as const } },
+  ])('considers $signal after filtering out the tight current source', async ({ local, other }) => {
+    const { deps } = setup(autoRoute('expiring', [LOCAL_A, LOCAL_B, OTHER_ENGINE]), {
+      facts: candidate => ({
+        contextWindow: 100_000,
+        inner: { limited: false, fiveHourTight: candidate === LOCAL_A, headroom: 50, urgency: candidate === OTHER_ENGINE ? 0.74 : 0.8 },
+        ...(candidate === OTHER_ENGINE ? other : local),
+      }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native', fastMode: 'ultrafast',
+      contextTokens: 65_000, lastTurnEndedAt: NOW - 25 * 3_600_000,
+    }));
+    expect(decision.cause).toBe('cache-expired');
+    expect(targetKey(decision)).toBe(modelGroupCandidateKey(OTHER_ENGINE));
+  });
+
+  it.each([
     { native: true, urgency: 0.78, expected: LOCAL_B },
     { native: false, urgency: 0.78, expected: OTHER_ENGINE },
     { native: true, urgency: 0.52, expected: OTHER_ENGINE },
