@@ -257,7 +257,7 @@ if (process.env.CINDY_MODEL_RESTART_FIXTURE) {
   const originalFiles = await inventory();
   for (let restart = 0; restart < 2; restart++) {
     const { stdout } = await promisify(execFile)(process.execPath, [
-      ...process.execArgv.filter(arg => !arg.startsWith('--test')), '--test', '--test-name-pattern=cold picker child', import.meta.filename,
+      ...process.execArgv.filter(arg => !arg.startsWith('--test')), '--test', '--test-reporter=tap', '--test-name-pattern=cold picker child', import.meta.filename,
     ], { env: { ...process.env, CINDY_MODEL_RESTART_FIXTURE: profile, NODE_TEST_CONTEXT: undefined } });
     assert.match(stdout, /# pass 1/);
   }
