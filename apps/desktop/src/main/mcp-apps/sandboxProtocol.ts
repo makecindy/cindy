@@ -16,7 +16,7 @@ import {
   MCP_APP_RESOURCE_PRESENTED_SCRIPT,
   type McpAppDocument,
 } from '../../shared/mcpApps.js';
-import { mcpAppDirectSandboxDocument } from './sandboxBridge.js';
+import { MCP_APP_RETENTION_INTERACTION_SCRIPT, mcpAppDirectSandboxDocument } from './sandboxBridge.js';
 import { OwnerScopedAppResourceCache } from './appResourceCache.js';
 
 export const mcpAppSchemePrivilege = {
@@ -95,8 +95,9 @@ const themeScript = (context: McpAppThemeContext): string => {
   return `<script data-cindy-theme>\n(()=>{\nconst initial=${encoded};\nconst root=document.documentElement;\nconst both=()=>{\n const scheme=getComputedStyle(root).colorScheme.toLowerCase().split(/\\s+/);\n if(scheme.includes('light')&&scheme.includes('dark'))return true;\n return [...document.querySelectorAll('meta[name="color-scheme"]')].some(meta=>\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('light')&&\n  meta.getAttribute('content')?.toLowerCase().split(/\\s+/).includes('dark'));\n};\nconst supportsBoth=both();\nconst colorName=/^--color-[a-zA-Z0-9_-]+$/;\nconst written=new Set();\nconst apply=context=>{\n if(!supportsBoth||(context?.theme!=='light'&&context?.theme!=='dark'))return;\n root.style.colorScheme=context.theme;\n for(const [name,value] of Object.entries(context.variables||{})){\n  if(!name.startsWith('--color-')||!colorName.test(name)||typeof value!=='string')continue;\n  if(!written.has(name)&&getComputedStyle(root).getPropertyValue(name).trim()!=='')continue;\n  root.style.setProperty(name,value);\n  written.add(name);\n }\n};\nconst context={theme:initial.theme,variables:initial.variables};\napply(context);\naddEventListener('message',event=>{\n if(event.source!==parent)return;\n const message=event.data;\n if(message?.jsonrpc==='2.0'&&message.method==='ui/notifications/host-context-changed'&&message.params){\n  if(message.params.theme!==undefined)context.theme=message.params.theme;\n  if(message.params.styles?.variables)Object.assign(context.variables,message.params.styles.variables);\n  apply(context);\n }\n});\n})();\n</script>`;
 };
 
-export function withMcpAppTheme(html: string, context: McpAppThemeContext, reportDocumentLoad = false): string {
-  const resourceScript = reportDocumentLoad ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : '';
+export function withMcpAppTheme(html: string, context: McpAppThemeContext, reportDocumentLoad = false, reportInteraction = false): string {
+  const resourceScript = (reportDocumentLoad ? MCP_APP_RESOURCE_PRESENTED_SCRIPT : '') +
+    (reportInteraction ? MCP_APP_RETENTION_INTERACTION_SCRIPT : '');
   if (context.theme !== 'light' && context.theme !== 'dark') return html.replace(headEndMarker, resourceScript);
   const declared = new Set<string>();
   for (const match of html.matchAll(/color-scheme\s*:\s*([^;}"']+)/gi)) {
@@ -141,10 +142,10 @@ async function readBridgeBody(request: Request): Promise<string> {
 }
 export function supplyMcpAppDocument(
   document: McpAppDocument, caller?: string, invoke?: (input: unknown) => Promise<unknown>,
-  dispose?: () => void, hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>, remotePackage?: true,
+  dispose?: () => void, hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>, reportInteraction = false, remotePackage?: true,
 ): void {
   documents.set(document.viewId, {
-    html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}, document.readyWhen === 'document-load'),
+    html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}, document.readyWhen === 'document-load', reportInteraction),
     assets, remotePackage, fileKey: randomUUID(), document, owner: getCurrentDbClientSnapshot(), caller, local: caller?.startsWith('renderer:'), dispose,
     bridge: invoke ? { key: randomUUID(), invoke } : undefined,
   });
@@ -180,7 +181,7 @@ export function mountRemoteAppDocument(
   const policy = appCsp({ csp: document.policy });
   const id = randomUUID();
   const csp = assets ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
-  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, assets ? true : undefined);
+  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, false, assets ? true : undefined);
   return id;
 }
 export function unmountRemoteAppDocument(id: string, caller: string): void {

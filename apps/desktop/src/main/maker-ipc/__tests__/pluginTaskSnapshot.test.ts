@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
-import { PluginTaskError, readPluginTaskPlanReceipt } from '../pluginTaskService.js';
+import { PluginTaskError } from '../pluginTaskService.js';
+import { getPluginTaskTeam, openPluginTask } from '../pluginTaskCore.js';
+import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
@@ -666,17 +668,17 @@ it('forwards the explicit route when revalidating creation', async () => {
 it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before reporting team state: %s', async state => {
   let restored = false;
   let pending: string[] = [];
-  const query = { from: () => query, where: () => query, limit: async () => [{ totalTokenUsage: 0 }] };
-  const epoch = { client: { drizzle: { select: () => query } } };
-  const workspace = vi.fn(async () => ({ ok: true, workers: [] }));
-  const run = handler('getTeam', 'create', {
-    PluginTaskError, readPluginTaskPlanReceipt, getCurrentDbClientSnapshot: () => epoch, service: { get: async () => ({}) },
-    getOrcaWorkspaceInfoReadOnly: workspace, createOrcaDiagnosticsDeps: () => ({}),
-    maker: { getSession: () => undefined }, sessions: {}, eq: vi.fn(),
-    createPluginTaskStore: () => ({ get: async () => ({ payload: '{}' }) }),
-    readCollaborationSettings: () => ({ workerHardLimit: 4 }),
-    workerCapacitySnapshot: (limit: { workerHardLimit: number }) => ({ ...limit, occupiedSlots: 0, remainingSlots: limit.workerHardLimit }),
-    inputCoordinator: {
+  const query = { from: () => query, where: () => query, limit: async () => [], groupBy: async () => [] };
+  const epoch = { client: { drizzle: { select: () => query } } } as unknown as CurrentDbClientSnapshot;
+  const workspace = vi.fn(async () => ({ ok: true as const, workers: [] }));
+  const result = getPluginTaskTeam('plugin', 'task', {
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: workspace,
+    readWorkerCompletion: async () => { throw Error('No workers'); },
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 4, occupiedSlots, remainingSlots: 4 - occupiedSlots }),
+    inputQueue: {
       ensureQueueRestored: async () => {
         if (state === 'error') throw Error('queue unavailable');
         restored = state !== 'incomplete'; pending = state === 'pending' ? ['old input'] : [];
@@ -685,7 +687,141 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
       getQueueControlSnapshot: () => ({ pendingQueue: pending }),
     },
   });
-  const result = run('plugin', { kind: 'getTeam', taskId: 'task' });
   if (state === 'incomplete' || state === 'error') await expect(result).rejects.toThrow();
   else expect((await result).leadWorking).toBe(state === 'pending');
+});
+
+it('getTeam batches daily_session_usage and message costs for lifetime totals after clearing context', async () => {
+  const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: 1000 }] };
+  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false, clearedAt: 1600 }] };
+  const groupBy = vi.fn(async () => [
+    { sessionId: 'lead-task', tokens: 2653171 },
+    { sessionId: 'worker-acp-sess', tokens: 11126624 },
+  ]);
+  const dailyQuery = { from: () => dailyQuery, where: () => dailyQuery, groupBy };
+  const usageMsgRows = vi.fn(async () => [
+    {
+      sessionId: 'lead-task',
+      role: 'assistant',
+      createdAt: 1500,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.042, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: { inputTokens: 2000, outputTokens: 1000, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 3000, model: 'gpt-6-luna' },
+      }),
+    },
+    {
+      sessionId: 'worker-acp-sess',
+      role: 'assistant',
+      createdAt: Date.parse('2026-11-21T00:00:00Z'),
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 1_000_000,
+          cacheCreateTokens: 0,
+          totalTokens: 1_150_000,
+          model: 'gemini-4-neon',
+        },
+      }),
+    },
+  ]);
+  const usageMsgQuery = { from: () => usageMsgQuery, where: usageMsgRows };
+  const select = vi.fn()
+    .mockReturnValueOnce(dailyQuery)
+    .mockReturnValueOnce(usageMsgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(leadQuery);
+  const epoch = { client: { drizzle: { select } } } as unknown as CurrentDbClientSnapshot;
+  const result = await getPluginTaskTeam('plugin', 'lead-task', {
+    readWorkerCompletion: async () => ({
+      row: {
+        createdAt: 900,
+        activeTurnStartedAt: 1000,
+        lastTurnEndedAt: 2000,
+        totalTokenUsage: 0,
+        totalCostCurrency: null,
+        totalCostAmount: 0,
+        totalCostIsApproximate: false,
+        clearedAt: Date.parse('2026-11-22T00:00:00Z'),
+        permissionMode: 'bypassPermissions',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        fastMode: false,
+      },
+      completedAt: 2000,
+      status: 'done',
+    }),
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: async () => ({
+      ok: true,
+      workers: [{ worker_id: 'w1', session_id: 'worker-acp-sess', status: 'done', label: 'eval-1' }],
+    }),
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 8, occupiedSlots, remainingSlots: 8 - occupiedSlots }),
+    inputQueue: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  expect(groupBy).toHaveBeenCalledOnce();
+  expect(usageMsgRows).toHaveBeenCalledOnce();
+  expect(result.coordinatorUsage.tokens).toBe(2653171);
+  expect(result.coordinatorUsage.costUSD).toBeCloseTo(0.042, 6);
+  expect(result.coordinatorUsage.costBasis).toBe('reference');
+  expect(result.workers[0].usage.tokens).toBe(11126624);
+  expect(result.workers[0].usage.costUSD).toBeCloseTo(1.2, 6);
+  expect(result.workers[0].usage.approximate).toBe(true);
+  expect(result.workers[0].usage.costBasis).toBe('reference');
+  expect(result.workers[0].usage.reason).toBeNull();
+});
+
+function createPluginTaskOpenFixture() {
+  return {
+    getCurrentDbClientSnapshot: vi.fn<() => CurrentDbClientSnapshot | null>().mockReturnValue(null),
+    getTask: vi.fn(async () => ({ taskId: 'owned-task' })),
+    assertCallerCurrent: vi.fn(),
+    presentMobileTask: vi.fn(() => true),
+    hasDesktopWindow: vi.fn(() => true),
+    openDesktopTask: vi.fn(),
+  };
+}
+
+it.each([undefined, 'mobile-page'])('opens an owned task only on its requested surface: %s', async mobilePageId => {
+  const deps = createPluginTaskOpenFixture();
+  const pending = openPluginTask('plugin', { taskId: 'requested-task', mobilePageId }, deps);
+  expect(deps.getTask).toHaveBeenCalledWith('plugin', 'requested-task');
+  expect(deps.assertCallerCurrent).not.toHaveBeenCalled();
+  await expect(pending).resolves.toEqual({ opened: true, taskId: 'owned-task' });
+  expect(deps.assertCallerCurrent).toHaveBeenCalledOnce();
+  if (mobilePageId) {
+    expect(deps.presentMobileTask).toHaveBeenCalledWith('plugin', mobilePageId, 'owned-task');
+    expect(deps.openDesktopTask).not.toHaveBeenCalled();
+  } else {
+    expect(deps.presentMobileTask).not.toHaveBeenCalled();
+    expect(deps.openDesktopTask).toHaveBeenCalledWith('owned-task');
+  }
+});
+
+it.each(['task ownership', 'caller authorization', 'account epoch'])('does not navigate after losing %s', async reason => {
+  const deps = createPluginTaskOpenFixture();
+  const denied = new PluginTaskError('PERMISSION_DENIED', reason);
+  if (reason === 'task ownership') deps.getTask.mockRejectedValueOnce(denied);
+  if (reason === 'caller authorization') deps.assertCallerCurrent.mockImplementationOnce(() => { throw denied; });
+  if (reason === 'account epoch') deps.getCurrentDbClientSnapshot.mockReturnValueOnce({ clientEpoch: 1 } as CurrentDbClientSnapshot);
+  await expect(openPluginTask('plugin', { taskId: 'task', mobilePageId: 'mobile-page' }, deps))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(deps.presentMobileTask).not.toHaveBeenCalled();
+  expect(deps.openDesktopTask).not.toHaveBeenCalled();
+});
+
+it.each([undefined, 'mobile-page'])('does not fall back to a different surface when %s is unavailable', async mobilePageId => {
+  const deps = createPluginTaskOpenFixture();
+  if (mobilePageId) deps.presentMobileTask.mockReturnValue(false);
+  else deps.hasDesktopWindow.mockReturnValue(false);
+  await expect(openPluginTask('plugin', { taskId: 'task', mobilePageId }, deps))
+    .rejects.toMatchObject({ code: 'HOST_NOT_READY', retryable: true });
+  expect(deps.openDesktopTask).not.toHaveBeenCalled();
+  if (!mobilePageId) expect(deps.presentMobileTask).not.toHaveBeenCalled();
 });

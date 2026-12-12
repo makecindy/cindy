@@ -34,6 +34,9 @@ const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 
 export const PLUGIN_MARKET_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'plugin-market:author-usage', params: [pluginId],
     result: nullable(authorUsage) },
+  { ...read, access: 'write', nativeOnly: true, channel: 'plugin-market:cached-server-icon',
+    params: [object({ sha256: bounded(64), variant: enumText('thumb', 'full'), url: { ...bounded(2048), optional: true, nullable: true },
+      fetch: { ...boolean, optional: true } })], result: nullable({ ...text, maxLength: 1_398_150 }) },
   { ...read, contractVersion: 2, nativeOnly: true, channel: 'plugin-market:cancel-official-model-plugins', params: [], result: { type: 'void' } },
   { ...read, channel: 'plugin-market:git-preflight', params: [],
     result: object({ ok: boolean, version: nullable(text) }) },

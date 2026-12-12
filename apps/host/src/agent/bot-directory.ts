@@ -76,6 +76,25 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
     return work;
   }
 
+  function profileReader(owner: BotDirectoryOwner) {
+    let providerViews: Promise<ProviderView[]> | undefined;
+    const readProviders = () => providerViews ??= (ports.readProviderViews?.() ?? Promise.resolve([])).then((views) => {
+      owner.assertCurrent();
+      return views;
+    });
+    return async (row: typeof botProfiles.$inferSelect, lastReadAt: number | null) => {
+      owner.assertCurrent();
+      const canonical = await resolveBotCanonicalSession(row.id, owner.client);
+      owner.assertCurrent();
+      const result = await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt, {
+        isTurnRunning: ports.isTurnRunning,
+        readModelChain: config => ports.modelProjection(config, { readProviders }),
+      });
+      owner.assertCurrent();
+      return result;
+    };
+  }
+
   return {
     prepareDefault,
     async list(raw: unknown, ctx: HostIpcHandlerContext) {
@@ -94,41 +113,24 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       if (rows.length === 0) return [];
       const { positions, acknowledgedPositions } = readBotReadStateSnapshotAt(owner.userDataDir);
       const lastReadAt = mergeBotReadPositions(readLastReadAtMap(raw), positions, acknowledgedPositions);
-      let providerViews: Promise<ProviderView[]> | undefined;
-      const readProviders = () => providerViews ??= (ports.readProviderViews?.() ?? Promise.resolve([])).then((views) => {
-        owner.assertCurrent();
-        return views;
-      });
-      const readModelChain = (config: Record<string, unknown>) => ports.modelProjection(config, { readProviders });
+      const readProfile = profileReader(owner);
       const profiles = [];
       for (const row of rows) {
-        owner.assertCurrent();
-        const canonical = await resolveBotCanonicalSession(row.id, owner.client);
-        profiles.push(await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt.get(row.id) ?? null, {
-          isTurnRunning: ports.isTurnRunning,
-          readModelChain,
-        }));
+        profiles.push(await readProfile(row, lastReadAt.get(row.id) ?? null));
       }
       owner.assertCurrent();
       return profiles;
     },
     async get(raw: unknown, ctx: HostIpcHandlerContext) {
       const owner = captureOwner(ctx.signal);
+      const snapshot = getCurrentDbClientSnapshot();
+      ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
       const botId = requireString(raw, 'botId');
       const [row] = await owner.client.drizzle.select().from(botProfiles)
         .where(eq(botProfiles.id, botId)).limit(1);
       owner.assertCurrent();
       if (!row) throwIpcError('NOT_FOUND', 'Bot 不存在');
-      const canonical = await resolveBotCanonicalSession(row.id, owner.client);
-      let providerViews: Promise<ProviderView[]> | undefined;
-      const readProviders = () => providerViews ??= (ports.readProviderViews?.() ?? Promise.resolve([])).then((views) => {
-        owner.assertCurrent();
-        return views;
-      });
-      return readBotProfileProjection(owner, row, canonical.sessionId, null, {
-        isTurnRunning: ports.isTurnRunning,
-        readModelChain: (config: Record<string, unknown>) => ports.modelProjection(config, { readProviders }),
-      });
+      return profileReader(owner)(row, null);
     },
     followScopes(ctx: HostIpcHandlerContext) {
       return listBotFollowScopes(captureOwner(ctx.signal));

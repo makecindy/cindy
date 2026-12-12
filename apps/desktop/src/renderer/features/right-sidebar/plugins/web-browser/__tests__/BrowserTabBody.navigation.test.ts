@@ -98,6 +98,8 @@ vi.mock('../useLocalHtmlAutoReload', () => ({
 vi.mock('../../../lib/browserWebviewPool', () => ({
   browserWebviewPool: {
     release: vi.fn(),
+    park: vi.fn(),
+    projectToSlot: vi.fn(),
     peek: vi.fn(() => poolMocks.currentWrapper
       ? { wrapper: poolMocks.currentWrapper, webview: null }
       : null),
@@ -269,7 +271,7 @@ describe('BrowserTabBody navigation', () => {
     );
   });
 
-  it('keeps a hidden wrapper in its tab slot without navigating or reparenting on activation', () => {
+  it('keeps a hidden wrapper parked in the pool without navigating or reparenting on activation', () => {
     const parking = document.createElement('div');
     parking.id = 'browser-webview-pool';
     document.body.appendChild(parking);
@@ -279,18 +281,29 @@ describe('BrowserTabBody navigation', () => {
 
     const view = render(renderBrowserTab('https://example.com/persisted', vi.fn(), false));
 
-    const hiddenSlot = sharedWrapper.parentElement;
-    expect(hiddenSlot).not.toBe(parking);
+    expect(sharedWrapper.parentElement).toBe(parking);
+    expect(browserWebviewPool.park).toHaveBeenCalledWith('tab-browser', expect.any(HTMLElement));
     expect(browserNavigate).not.toHaveBeenCalled();
+
+    const slot = view.container.querySelector<HTMLElement>('[data-browser-tab-slot="tab-browser"]')!;
+    vi.spyOn(slot, 'getBoundingClientRect').mockReturnValue({
+      x: 400, y: 80, left: 400, top: 80, right: 1000, bottom: 720, width: 600, height: 640,
+      toJSON: () => ({}),
+    } as DOMRect);
 
     view.rerender(renderBrowserTab('https://example.com/persisted', vi.fn(), true));
 
-    expect(sharedWrapper.parentElement).toBe(hiddenSlot);
+    expect(sharedWrapper.parentElement).toBe(parking);
+    expect(browserWebviewPool.projectToSlot).toHaveBeenCalledWith(
+      'tab-browser',
+      slot,
+      expect.objectContaining({ left: 400, top: 80, width: 600, height: 640 }),
+    );
     expect(browserNavigate).toHaveBeenCalledOnce();
     expect(browserNavigate).toHaveBeenCalledWith('https://example.com/persisted');
   });
 
-  it('parks an opener webview without releasing it when the shell unmounts', () => {
+  it('parks an opener webview in place without releasing or reparenting when the shell unmounts', () => {
     const parking = document.createElement('div');
     parking.id = 'browser-webview-pool';
     document.body.appendChild(parking);
@@ -299,9 +312,11 @@ describe('BrowserTabBody navigation', () => {
     browserState = makeBrowserState({ wrapper: sharedWrapper });
     const view = render(renderBrowserTab('https://www.taptap.cn/'));
 
+    vi.mocked(browserWebviewPool.park).mockClear();
     view.unmount();
 
     expect(sharedWrapper.parentElement).toBe(parking);
+    expect(browserWebviewPool.park).toHaveBeenCalledWith('tab-browser', expect.any(HTMLElement));
     expect(browserWebviewPool.release).not.toHaveBeenCalled();
   });
 
@@ -329,7 +344,49 @@ describe('BrowserTabBody navigation', () => {
 
     expect(sharedWrapper.isConnected).toBe(false);
     expect(replacement.isConnected).toBe(true);
-    expect(replacement.parentElement).not.toBe(parking);
+    expect(replacement.parentElement).toBe(parking);
+  });
+
+  it('preserves a live background guest URL instead of overwriting it with stale tab state', () => {
+    const parking = document.createElement('div');
+    parking.id = 'browser-webview-pool';
+    document.body.appendChild(parking);
+    parking.appendChild(sharedWrapper);
+    poolMocks.currentWrapper = sharedWrapper;
+    browserState = makeBrowserState({
+      wrapper: sharedWrapper,
+      url: 'http://127.0.0.1:8721/level-2',
+    });
+
+    render(renderBrowserTab('http://127.0.0.1:8721/start', vi.fn(), true));
+
+    expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('handles guest shortcuts when the tab webview inside the pool wrapper has focus', () => {
+    const parking = document.createElement('div');
+    parking.id = 'browser-webview-pool';
+    document.body.appendChild(parking);
+    const ownWebview = document.createElement('webview') as HTMLElement;
+    ownWebview.tabIndex = 0;
+    sharedWrapper.appendChild(ownWebview);
+    parking.appendChild(sharedWrapper);
+    poolMocks.currentWrapper = sharedWrapper;
+    browserState = makeBrowserState({ wrapper: sharedWrapper, canGoBack: true });
+    const close = vi.spyOn(sidebarTabs, 'closeTab').mockResolvedValue(undefined);
+    try {
+      render(renderBrowserTab('https://example.com/'));
+      const command = vi.mocked(window.electronAPI.onRsbBrowserCommand).mock.lastCall![0];
+      ownWebview.focus();
+      expect(document.activeElement).toBe(ownWebview);
+      act(() => command({ command: 'go-back' }));
+      act(() => command({ command: 'close-tab' }));
+      expect(browserState.goBack).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+    } finally {
+      ownWebview.remove();
+      close.mockRestore();
+    }
   });
 
   it('only exposes page comments while a WebView generation exists', () => {

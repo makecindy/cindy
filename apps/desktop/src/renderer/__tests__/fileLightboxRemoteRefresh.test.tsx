@@ -38,6 +38,9 @@ const CACHE_PATH = '/tmp/cindy-cache/notes.txt';
 const chatFetch = vi.fn();
 const readFile = vi.fn();
 const openPath = vi.fn();
+const openCindyFile = vi.fn();
+const inspectGhost = vi.fn();
+const installGhost = vi.fn();
 const stat = vi.fn(({ relPath }: { relPath: string }) => ({
   relPath,
   type: 'file',
@@ -125,6 +128,9 @@ beforeEach(() => {
   chatFetch.mockReset();
   chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: false });
   openPath.mockReset();
+  openCindyFile.mockReset();
+  inspectGhost.mockReset();
+  installGhost.mockReset();
   readFile.mockReset();
   readFile.mockImplementation(async ({ relPath }: { relPath: string }) => ({
     ok: true,
@@ -141,6 +147,12 @@ beforeEach(() => {
     value: {
       platform: 'darwin',
       openPath,
+      cindyFiles: { open: openCindyFile },
+      ghosts: {
+        inspect: inspectGhost,
+        install: installGhost,
+        listSync: () => ({ ghosts: [] }),
+      },
       fileBrowser: {
         chatFetch,
         readFile,
@@ -164,6 +176,30 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it('closes the chat preview before installing a .cindy package in Cindy', async () => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  const deferred = Promise.withResolvers<{ type: 'plugin' }>();
+  openCindyFile.mockReturnValue(deferred.promise);
+  inspectGhost.mockResolvedValue({
+    manifest: { id: 'eval-lab', name: 'Eval Lab' },
+    packageSha256: 'c'.repeat(64),
+  });
+  installGhost.mockResolvedValue({ ghost: { manifest: { name: 'Eval Lab' } } });
+  render(<LocalPreview filePath="/workdir/eval-lab-1.0.0.cindy" />);
+  expect(await screen.findByText(i18n.t('cindyFiles.packageReadyHint'))).toBeTruthy();
+  const installButton = screen.getByRole('button', {
+    name: i18n.t('cindyFiles.installInCindy'),
+  });
+
+  await act(async () => fireEvent.click(installButton));
+
+  expect(screen.queryByRole('dialog', { name: 'eval-lab-1.0.0.cindy' })).toBeNull();
+  expect(openCindyFile).toHaveBeenCalledExactlyOnceWith('/workdir/eval-lab-1.0.0.cindy');
+  expect(openPath).not.toHaveBeenCalled();
+  await act(async () => deferred.resolve({ type: 'plugin' }));
+  await waitFor(() => expect(installGhost).toHaveBeenCalledOnce());
 });
 
 it('closes the chat preview after the file opens successfully', async () => {

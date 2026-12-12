@@ -117,6 +117,31 @@ describe('shared catalog fresh window', () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['available', 'removed', 'offline', 'revoked', 'invalidated'] as const)(
+    'waits for the pending catalog during admission when the slow refresh is %s', async outcome => {
+      const channel = 'maker:provider:list';
+      await read('B', channel, [], catalog);
+      let finish!: (value: InvokeResultPayload) => void;
+      const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish = resolve; }));
+      const admission = read('B', channel, [], request, undefined, { waitForRefresh: true });
+      const display = read('B', channel, [], request, undefined, { ownFreshness: true });
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(await display).toMatchObject({ ok: true, result: { providerContinuity: { stale: true } } });
+      expect(request).toHaveBeenCalledTimes(1);
+      if (outcome === 'invalidated') invalidate('B');
+      if (outcome === 'revoked' || outcome === 'offline') {
+        finish({ ok: false, error: { code: outcome === 'revoked' ? 'ACCESS_REVOKED' : 'NOT_CONNECTED', message: outcome } });
+      } else {
+        finish(await (outcome === 'removed' ? emptyCatalog() : catalog()));
+      }
+      if (outcome === 'invalidated') await expect(admission).rejects.toThrow('Metadata scope changed');
+      else if (outcome === 'revoked') await expect(admission).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      else await expect(admission).resolves.toMatchObject({ ok: true, result: {
+        providers: outcome === 'removed' ? [] : [{ id: 'a' }], providerContinuity: { stale: outcome === 'offline' },
+      } });
+    },
+  );
+
   it('keeps Agent run status live inside the window', async () => {
     const request = vi.fn(async () => ({ ok: true as const, result: { running: true,
       providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } }));

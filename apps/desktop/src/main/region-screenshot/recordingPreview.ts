@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller';
 import { markPlaybackFullscreenWindow } from '../remote-desktop/capturePermissions';
 import { getResolvedMainLocale, t } from '../i18n.desktop';
-import { RECORDING_PREVIEW_CHANNEL as C, validRecordingBytes, type RecordingPreviewDocument } from '../../shared/regionCapture';
+import { RECORDING_PREVIEW_CHANNEL as C, validRecordingBytes, type RecordingPreviewDocument, type RegionRecordingFormat } from '../../shared/regionCapture';
 import { createScreenshotPageWindow } from './pageWindow';
 import { saveRegionRecording } from './save';
 import { copyRegionRecording } from './recordingClipboard';
@@ -58,7 +58,7 @@ export class RecordingPreview {
   prewarm(): void { this.controller.prewarm(); }
   dispose(): void { this.unsubscribeOwner(); this.document = null; this.ownerScope = null; this.controller.dispose(); }
 
-  open(bytes: Uint8Array<ArrayBuffer>, format: 'webm' | 'gif', display: Display, ownerScope = activeOwnerScopeKey()): boolean {
+  open(bytes: Uint8Array<ArrayBuffer>, format: RegionRecordingFormat, display: Display, ownerScope = activeOwnerScopeKey()): boolean {
     if (this.document || this.saving || isAppSessionBoundaryPending()
       || ownerScope !== activeOwnerScopeKey() || !validRecordingBytes(bytes, format)) return false;
     this.controller.prewarm();

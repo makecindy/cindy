@@ -2871,16 +2871,17 @@ it('passes the decision model source and the own-model provider to plugins in ca
   expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription' }), expect.anything());
 });
 
-it('forwards includeRemote and agentDeviceId for remote decision models', async () => {
+it('forwards includeRemote, execution capabilities and agentDeviceId for remote decision models', async () => {
   const ghost = fakeGhost({ model: { models: ['decisions'] } });
   ghost.approvedCindyModelActions = ['decisions'];
   const getGhost = () => ghost;
+  const native = { execution_mode: 'native', capabilities: { images: true, box: false, max_questions: 400 } };
   const listEvaluate = vi.fn(async () => ({ ok: true, models: [
-    { id: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', device_name: 'XDMacS', name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false },
+    { id: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', device_name: 'XDMacS', name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false, ...native },
   ] }));
   const listed = makeSlot({ getGhost, readEvaluationImage: async () => Buffer.alloc(0), evaluate: listEvaluate });
   expect(await listed.slot.handleModelRequest('art', { kind: 'list_models', api: 'decisions', includeRemote: true })).toEqual({ ok: true, models: [
-    { model: 'remote-chat', providerId: 'openai', agentDeviceId: 'dev-mac', deviceName: 'XDMacS', name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false },
+    { model: 'remote-chat', providerId: 'openai', agentDeviceId: 'dev-mac', deviceName: 'XDMacS', name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false, ...native },
   ] });
   expect(listEvaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'list_models', api: 'decisions', include_remote: true }), expect.anything());
   const runEvaluate = vi.fn(async () => ({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { q: { type: 'noul', noul: 0.7 } }, usage: null, estimated_cost: null }));

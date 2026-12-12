@@ -920,6 +920,22 @@ describe('model-disable:set handler', () => {
     },
   );
 
+  it('writes a disable override for a BYOK model that has no built-in engine', async () => {
+    const harness = new IpcHarness();
+    const provider = {
+      ...catalogView('byok-fixture', {}),
+      byokPluginModels: [{ id: 'droid-only', name: 'Droid model', contextWindow: 0, efforts: [], defaultEffort: null }],
+    };
+    const deps = makeDeps({ listProviders: async () => [provider] });
+    registerProviderHandlers(harness, deps);
+
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'model', providerId: provider.id, modelIds: ['droid-only'], disabled: true,
+    })).resolves.toEqual({ ok: true });
+    expect(deps.setModelsDisabled).toHaveBeenCalledExactlyOnceWith(provider.id, ['droid-only'], true);
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
+
   it('停用按目录成员校验:未知 providerId / 未知 modelId → INVALID_PARAMS,不写', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listProviders: async () => xdCatalog() });
@@ -5361,6 +5377,32 @@ describe('provider:oauth mutation ordering', () => {
     expect(saved.name).toBe(interleaving === 'settings-edit' ? 'Edited while logging in' : config.name);
   });
 
+  it.each([true, false])('rolls back a stale login after a successful capability commit (restored=%s)', async (restored) => {
+    const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
+    let finishCapabilityCommit!: (committed: boolean) => void;
+    const commitAccountCapabilities = vi.fn(() => new Promise<boolean>((resolve) => { finishCapabilityCommit = resolve; }));
+    const rollbackCredentials = vi.fn(() => restored);
+    const afterCommit = vi.fn(async () => {});
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: async () => ({ ok: true, rollbackCredentials, commitAccountCapabilities, afterCommit }),
+    }));
+
+    const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
+    await vi.waitFor(() => expect(commitAccountCapabilities).toHaveBeenCalledOnce());
+    ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
+    finishCapabilityCommit(true);
+
+    if (restored) await expect(login).resolves.toEqual({ ok: false, reason: 'login_cancelled' });
+    else await expect(login).rejects.toMatchObject({ code: 'INTERNAL' });
+    expect(rollbackCredentials).toHaveBeenCalledOnce();
+    expect(commitRoute).toHaveBeenCalledTimes(restored ? 0 : 1);
+    expect(afterCommit).not.toHaveBeenCalled();
+  });
+
   it('does not restore an old account grant when a stale settings dialog saves after login acceptance', async () => {
     mountDb();
     const initial: CustomProviderConfig = { ...validConfig,
@@ -5448,17 +5490,25 @@ describe('provider:oauth mutation ordering', () => {
     expect(rollbackCredentials).toHaveBeenCalledTimes(cancelled ? 1 : 0);
   });
 
-  it('keeps accepted credentials when cancelled during presentation refresh', async () => {
+  it.each(['cancel', 'owner-switch'] as const)('keeps accepted credentials after %s during presentation refresh', async (action) => {
     const harness = new IpcHarness();
+    let ownerSession = { dataOwnerId: 'owner-a', generation: 1 };
     let finishRefresh!: () => void;
     const afterCommit = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve; }));
     const rollbackCredentials = vi.fn(() => true);
-    registerProviderHandlers(harness, makeDeps({ oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })) }));
+    const commitRoute = vi.fn();
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => ownerSession,
+      beginRouteMutation: () => Object.assign(vi.fn(), { commit: commitRoute }),
+      oauthLogin: vi.fn(async () => ({ ok: true, afterCommit, rollbackCredentials })),
+    }));
     const login = harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_LOGIN, 'openrouter');
     await vi.waitFor(() => expect(afterCommit).toHaveBeenCalledOnce());
-    await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    if (action === 'cancel') await harness.invoke(MAKER_INVOKE.PROVIDER_OAUTH_CANCEL, 'openrouter');
+    else ownerSession = { dataOwnerId: 'owner-b', generation: 2 };
     finishRefresh();
-    await expect(login).resolves.toEqual({ ok: true });
+    await expect(login).resolves.toEqual(action === 'cancel' ? { ok: true } : { ok: false, reason: 'login_cancelled' });
+    expect(commitRoute).toHaveBeenCalledOnce();
     expect(rollbackCredentials).not.toHaveBeenCalled();
   });
 

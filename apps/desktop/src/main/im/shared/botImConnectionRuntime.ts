@@ -4,7 +4,7 @@ import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
 import type { TeammateGroupBinding, TeammateGroupRequest } from '@cindy/mcps';
 import { BrowserWindow, ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
-import type { BlueBubblesIM, DingTalkIM, DiscordIM, FeishuIM, IMStatus, TelegramIM, WecomIM } from '@cindy/im';
+import type { FeishuIM, IMStatus } from '@cindy/im';
 
 import { createLogger } from '../../logger';
 import { getDbClient } from '../../localDb/client/current';
@@ -25,7 +25,6 @@ import {
   type BotImConnectionAddInput,
   type BotImConnectionAddResult,
   type BotImConnectionGroupsPayload,
-  BOT_IM_DISCORD_ACCESS_VERSION,
   type BotImDiscordChannelsPayload,
   type BotImConnectionListPayload,
   type BotImConnectionRecord,
@@ -49,20 +48,22 @@ import {
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from './botImConnectionStore';
-import { companionConnectionRouteKeyPrefix } from './imBotBindingRoute';
+import {
+  connectionViewOf,
+  discordChannelsViewOf,
+  removeConnection,
+  routingIdentityOf,
+  type BotImTransportInstance,
+  type ConnectionRemovalDeps,
+} from './botImConnectionCore';
+import { createBotImConnectionRuntimeCore, type LiveInstance } from './botImConnectionRuntimeCore';
 import { archiveBotImConnectionLane, listBotImConnectionLanes, resetBotImConnectionLane } from './botImLaneRuntime';
 import type { ImOrchestrator } from './orchestrator';
 import { readPersonalChannelChoice } from './personalChannelStore';
 
 const log = createLogger('im:bot-connections');
 
-export type BotImTransportInstance =
-  | { kind: 'imessage'; im: BlueBubblesIM; orchestrator: ImOrchestrator }
-  | { kind: 'telegram'; im: TelegramIM; orchestrator: ImOrchestrator }
-  | { kind: 'feishu'; im: FeishuIM; orchestrator: ImOrchestrator }
-  | { kind: 'wecom'; im: WecomIM; orchestrator: ImOrchestrator }
-  | { kind: 'dingtalk'; im: DingTalkIM; orchestrator: ImOrchestrator }
-  | { kind: 'discord'; im: DiscordIM; orchestrator: ImOrchestrator };
+export type { BotImTransportInstance };
 
 export interface BotImSettingsIdentity {
   telegramToken: string | null;
@@ -78,12 +79,6 @@ export interface BotImConnectionRuntimeDeps {
   settingsIdentity(): BotImSettingsIdentity;
   listKnownGroups(record: BotImConnectionRecord): Promise<Array<{ chatId: string; chatName: string | null }>>;
   personalFeishuIm?: () => FeishuIM | null;
-}
-
-interface LiveInstance {
-  record: BotImConnectionRecord;
-  transport: BotImTransportInstance;
-  offStatus: () => void;
 }
 
 const TELEGRAM_SECRET_KEYS = [
@@ -141,7 +136,7 @@ const IDENTITY_IN_USE_CODE: Record<BotImChannel, string> = {
 const ASYNC_CONNECT_SETTLE_MS = 15_000;
 
 let deps: BotImConnectionRuntimeDeps | null = null;
-const instances = new Map<string, LiveInstance>();
+const { instances, releaseInstance, stopBotImConnections } = createBotImConnectionRuntimeCore(message => log.warn(message));
 let ipcRegistered = false;
 
 export function configureBotImConnectionRuntime(next: BotImConnectionRuntimeDeps): void {
@@ -158,43 +153,8 @@ function purgeSecrets(record: Pick<BotImConnectionRecord, 'id' | 'channel'>): vo
   for (const key of SECRET_KEYS_BY_CHANNEL[record.channel]) ownerScopedImSecrets.remove(`${prefix}${key}`);
 }
 
-function statusOf(transport: BotImTransportInstance | undefined): IMStatus {
-  return transport?.im.getStatus() ?? { kind: 'idle' };
-}
-
-function routingIdentityOf(transport: BotImTransportInstance, status: IMStatus): string | null {
-  if (status.kind !== 'connected') return null;
-  if (transport.kind === 'discord') return transport.im.botContextId || null;
-  return status.appId || null;
-}
-
-function identityOf(transport: BotImTransportInstance | undefined): BotImConnectionView['identity'] {
-  if (!transport) return { username: null, ownerUserId: null };
-  switch (transport.kind) {
-    case 'telegram': {
-      const state = transport.im.getConfigState();
-      return { username: state.botUsername ?? null, ownerUserId: state.ownerUserId ?? null };
-    }
-    case 'feishu':
-      return { username: null, ownerUserId: transport.im.getOwnerOpenId() };
-    case 'imessage':
-    case 'wecom':
-    case 'dingtalk':
-      return { username: null, ownerUserId: transport.im.getOwnerUserId() || null };
-    case 'discord': {
-      const status = transport.im.getStatus();
-      return {
-        username: status.kind === 'connected' ? status.appId || null : null,
-        ownerUserId: transport.im.getOwnerUserId() || null,
-      };
-    }
-  }
-}
-
 function toView(record: BotImConnectionRecord): BotImConnectionView {
-  const transport = instances.get(record.id)?.transport;
-  return { ...record, status: statusOf(transport), identity: identityOf(transport),
-    ...(transport?.kind === 'imessage' ? { health: transport.im.health() } : {}) };
+  return connectionViewOf(record, instances.get(record.id)?.transport);
 }
 
 export function buildBotImConnectionListPayload(botId?: string): BotImConnectionListPayload {
@@ -233,17 +193,6 @@ function instantiate(record: BotImConnectionRecord): LiveInstance {
   return live;
 }
 
-async function releaseInstance(live: LiveInstance): Promise<void> {
-  live.offStatus();
-  try {
-    await live.transport.im.dispose();
-  } catch (err) {
-    log.warn(`bot im connection ${live.record.id}: dispose failed: ${String(err)}`);
-  }
-  live.transport.orchestrator.unregister();
-  instances.delete(live.record.id);
-}
-
 export async function startBotImConnections(): Promise<void> {
   if (!deps) return;
   await Promise.all(listBotImConnections().map(async (record) => {
@@ -257,9 +206,7 @@ export async function startBotImConnections(): Promise<void> {
   }));
 }
 
-export async function stopBotImConnections(): Promise<void> {
-  for (const live of [...instances.values()]) await releaseInstance(live);
-}
+export { stopBotImConnections };
 
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {
   const target = resolveBotIMessageTarget(botId, routeKey);
@@ -727,17 +674,7 @@ export async function setBotImConnectionGroupMode(
 }
 
 export function listBotImDiscordChannels(id: string): BotImDiscordChannelsPayload {
-  const record = readBotImConnection(id);
-  if (!record || record.channel !== 'discord') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  const transport = instances.get(id)?.transport;
-  const live = transport?.kind === 'discord' ? transport.im : null;
-  return {
-    connectionId: id,
-    accessVersion: BOT_IM_DISCORD_ACCESS_VERSION,
-    online: live?.getStatus().kind === 'connected',
-    guilds: live ? live.listGuilds() : [],
-    access: record.discordChannelAccess ?? { channels: [] },
-  };
+  return discordChannelsViewOf(id, readBotImConnection(id), instances.get(id)?.transport);
 }
 
 export async function setBotImDiscordChannelAccess(
@@ -753,50 +690,25 @@ export async function setBotImDiscordChannelAccess(
   return listBotImDiscordChannels(id);
 }
 
-export async function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
-  const record = readBotImConnection(id);
-  if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  assertDesktopImWritable(record.channel);
-  const live = instances.get(id);
-  const deliveryDirectory = record.channel === 'imessage' ? directDeliveryDirectory(id) : undefined;
-  let archivedSessionIds: string[] = [];
-  if (record.botContextId) {
-    try {
-      archivedSessionIds = await archiveBotChannelLanes({
-        routeKeyPrefix: companionConnectionRouteKeyPrefix(record.channel, record.botContextId),
-      });
-    } catch (err) {
-      log.warn(`bot im connection ${id}: archive lanes failed: ${String(err)}`);
-    }
-  }
-  if (live) {
-    for (const sessionId of archivedSessionIds) {
-      try {
-        await live.transport.orchestrator.turnRunner.disposeOneSession(sessionId);
-      } catch (err) {
-        log.warn(`bot im connection ${id}: dispose lane ${sessionId} failed: ${String(err)}`);
-      }
-    }
-    try {
-      await live.transport.orchestrator.disposeAllSessions();
-    } catch (err) {
-      log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
-    }
-    try {
-      const transport = live.transport;
-      if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
-      else await transport.im.clearCredentials();
-    } catch (err) {
-      log.warn(`bot im connection ${id}: disconnect failed: ${String(err)}`);
-    }
-    await releaseInstance(live);
-  }
-  if (deliveryDirectory) clearDirectDeliveries(deliveryDirectory);
-  purgeSecrets(record);
-  await removeBotImConnectionRecord(id);
-  log.info(`bot im connection ${id} (${record.channel}) removed archivedLanes=${archivedSessionIds.length}`);
-  broadcastChanged();
-  return { ...buildBotImConnectionListPayload(), archivedSessionIds };
+const removalDeps: ConnectionRemovalDeps = {
+  read: (id) => readBotImConnection(id),
+  assertWritable: (channel) => assertDesktopImWritable(channel),
+  live: (id) => {
+    const live = instances.get(id);
+    return live ? { transport: live.transport, release: () => releaseInstance(live) } : undefined;
+  },
+  archiveLanes: (routeKeyPrefix) => archiveBotChannelLanes({ routeKeyPrefix }),
+  directDeliveryDirectory: (id) => directDeliveryDirectory(id),
+  clearDirectDeliveries: (directory) => clearDirectDeliveries(directory),
+  purgeSecrets: (record) => purgeSecrets(record),
+  removeRecord: (id) => removeBotImConnectionRecord(id),
+  broadcastChanged: () => broadcastChanged(),
+  listPayload: () => buildBotImConnectionListPayload(),
+  log,
+};
+
+export function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
+  return removeConnection(removalDeps, id);
 }
 
 export async function setWechatCompanionBinding(

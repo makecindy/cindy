@@ -448,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群議",
-    "dissolveNote": "解散之後不可復原。眾成員皆不能遣訊，方行之事將止，邀請亦失效。成員仍可觀其原有權存取之舊訊。",
+    "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
     "hide": "自吾錄中移除",
     "hideNote": "自君諸器之錄中移除此群議。不改成員關係，不刪舊訊，不止方行之事，亦不涉他成員。",
     "leave": "退出群議",
@@ -456,7 +456,9 @@
     "unavailable": "今之伺服器或機尚不支援此舉。",
     "dissolved": "群議已散，仍可觀有權存取之舊訊。",
     "failed": "所為未竟，請再試。",
-    "lastOwner": "請先讓渡群主或解散群議，然後退出。"
+    "lastOwner": "請先讓渡群主或解散群議，然後退出。",
+    "leaveAndDissolve": "退出並解散群議",
+    "leaveAndDissolveNote": "群中別無他人，退出即解散此群議並自君錄移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。"
   },
   "thread": {
     "openFailed": "話題不能開啟，請再試。",
@@ -736,7 +738,14 @@
     "saveFailed": "未能存之，請再試。",
     "authorizeTitle": "授此群使用 {{name}} 之工具與資料乎？",
     "toolsHint": "此群成員可用同伴現有之工具與私人資料，結果全群可見。原有操作核准仍有效；撤回將止方行之請求，已行之操作不可撤銷。",
-    "yourTeammate": "君之同伴"
+    "yourTeammate": "君之同伴",
+    "leaveAndDissolveHint": "群中別無他人，退出即解散並自錄移出",
+    "transferLeaveTitle": "讓渡群主並退出",
+    "transferLeaveDescription": "擇一新群主執掌群議，定奪後即完成讓渡並退出，君之同伴亦隨之離席。",
+    "transferLeaveLabel": "將群主讓渡予",
+    "transferLeaveConfirm": "讓渡並退出",
+    "transferLeaveRowHint": "擇新群主一步讓渡並退出",
+    "hideQuiet": "僅自吾錄隱去"
   },
   "invitation": {
     "join": "入群議",
@@ -803,10 +812,7 @@
     "title": "復語未遂",
     "one": "{{name}} 未克作復",
     "oneAnonymous": "一語未復",
-    "many_one": "{{count}} 語未復",
-    "many_other": "{{count}} 語未復",
-    "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
-    "dismissAll": "盡釋"
+    "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
   },
   "topicCard": {
     "replyTopic": "續議此題",

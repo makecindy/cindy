@@ -26,6 +26,7 @@ export const botResourcesFamily = {
   resultFields: BOT_RESOURCES_RESULT_FIELDS,
   bind: ctx => resources(ctx).bindings,
   replyChannels: [
+    'maker:bot-delegations:list', 'local-db:bots:projects:list',
     'local-db:bots:skills:core', 'local-db:bots:skills:list', 'local-db:bots:skills:read',
     'local-db:bots:skills:save', 'local-db:bots:skills:set-enabled', 'local-db:bots:skills:delete',
   ],

@@ -61,9 +61,17 @@ export interface WorkerDraftValues {
   restoredModelSelection: boolean;
 }
 
+export interface WorkerFavoriteProjectIssue {
+  field: 'project' | 'directoryUnchecked' | 'worktree';
+  value: string;
+  source?: 'save';
+}
+
 export interface WorkerMemberDraft {
   readonly id: string;
   values: WorkerDraftValues;
+  favoriteProject?: { directory: string; projectPath: string };
+  favoriteProjectIssues?: readonly WorkerFavoriteProjectIssue[];
 }
 
 export interface CreateWorkerForm {
@@ -226,10 +234,11 @@ export interface WorkerDraftSeed {
   stored: WorkerCreationPrefs;
   roles: WorkerRolePrefs;
   prefsFromHost: boolean;
+  role?: string;
 }
 
 export function restoreWorkerDraft(
-  { stored, roles, prefsFromHost }: WorkerDraftSeed,
+  { stored, roles, prefsFromHost, role: selectedRole }: WorkerDraftSeed,
   context: WorkerLeadModelContext & {
     sshRemote?: boolean;
     leadDeviceId?: string;
@@ -244,7 +253,7 @@ export function restoreWorkerDraft(
   values: Partial<WorkerDraftValues> & Pick<WorkerDraftValues, 'modelSelectionChosen' | 'restoredModelSelection'>;
   appliedLeadModel: boolean;
 } {
-  const role = listedWorkerRoles(roles)[0] ?? null;
+  const role = selectedRole ?? listedWorkerRoles(roles)[0] ?? null;
   const roleMemory = role === null ? undefined : workerRoleMemory(roles, role);
   const savedModel = context.sshRemote
     ? undefined

@@ -78,6 +78,15 @@ const childProcess = vi.hoisted(() => ({
 }));
 vi.mock('node:child_process', () => childProcess);
 
+const windowsProbe = vi.hoisted(() => ({
+  readWindowsProcessStartTimeSec: vi.fn<(_pid: number) => number | null | undefined>(() => undefined),
+  readWindowsProcessCommandLine: vi.fn<
+    (_pid: number) => { status: 'unreadable' } | { status: 'text'; text: string } | undefined
+  >(() => undefined),
+  readWindowsRecoveryProcessInventory: vi.fn<(_deadline: number) => string[] | null | undefined>(() => undefined),
+}));
+vi.mock('../windows-process-probe.js', () => windowsProbe);
+
 const fsKnobs = vi.hoisted(() => ({
   failWriteFileOnce: false,
   holdRmOnce: null as null | Promise<void>,
@@ -182,6 +191,12 @@ async function readControls(root: string, runId: string): Promise<Array<Record<s
 
 afterEach(async () => {
   childProcess.asyncProbe = undefined;
+  windowsProbe.readWindowsProcessStartTimeSec.mockReset();
+  windowsProbe.readWindowsProcessStartTimeSec.mockReturnValue(undefined);
+  windowsProbe.readWindowsProcessCommandLine.mockReset();
+  windowsProbe.readWindowsProcessCommandLine.mockReturnValue(undefined);
+  windowsProbe.readWindowsRecoveryProcessInventory.mockReset();
+  windowsProbe.readWindowsRecoveryProcessInventory.mockReturnValue(undefined);
   fsKnobs.failWriteFileOnce = false;
   fsKnobs.holdRmOnce = null;
   fsKnobs.onRmHeld = null;
@@ -2619,6 +2634,22 @@ describe('PI durable subagent run store', () => {
     await expect(readFile(path.join(root, terminalId, 'permission.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('rechecks the directory writer before publishing a subagent permission file', async () => {
+    const root = await makeRoot();
+    const run = '123e4567-e89b-42d3-a456-426614174014';
+    await writeStatus(root, status(run, { runtimeOwnerId: 'owner' }));
+    const directory = path.join(root, run);
+    const file = path.join(directory, 'permission.json');
+    await writeFile(file, 'original');
+    const assertCurrent = () => {
+      if (readdirSync(directory).some(name => name.startsWith('permission.json.tmp-'))) throw Error('writer retired');
+    };
+    await expect(syncPiSubagentPermissions(root, { readOnlyRoots: ['/retired'] }, 'owner', assertCurrent))
+      .rejects.toThrow('writer retired');
+    expect(await readFile(file, 'utf8')).toBe('original');
+    expect((await readdir(directory)).filter(name => name.startsWith('permission.json.tmp-'))).toEqual([]);
+  });
+
   it('hot-syncs permissions only into active runs owned by the current runtime', async () => {
     const root = await makeRoot();
     const ownedId = '123e4567-e89b-42d3-a456-426614174014';
@@ -3475,5 +3506,96 @@ describe('PI durable subagent run store', () => {
     } finally {
       killSpy.mockRestore();
     }
+  });
+
+  describe('native Win32 process probe fast path', () => {
+    const restores: Array<() => void> = [];
+
+    function useWin32(): void {
+      const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...original, value: 'win32' });
+      restores.push(() => Object.defineProperty(process, 'platform', original));
+    }
+
+    function stubAlivePid(targetPid: number): void {
+      const real = process.kill.bind(process);
+      const spy = vi.spyOn(process, 'kill').mockImplementation(
+        ((pid: number, signal?: NodeJS.Signals | number) => (
+          signal === 0 && pid === targetPid ? true : real(pid, signal)
+        )) as typeof process.kill,
+      );
+      restores.push(() => spy.mockRestore());
+    }
+
+    afterEach(() => {
+      restores.splice(0).forEach((restore) => restore());
+      childProcess.spawnSync.mockReset();
+      childProcess.spawnSync.mockImplementation(() => ({ status: 0, stdout: '' }));
+    });
+
+    it('verifies runner identity, owner start time, approval scope, and recovery inventory without spawning powershell.exe', async () => {
+      useWin32();
+      const runnerPid = 880_101;
+      const foreignOwnerPid = 880_202;
+      const runnerScript = 'C:\\runs\\win32-fast\\runner.cjs';
+      const nowSec = Math.round(Date.now() / 1_000);
+      const ownerStartSec = nowSec - 600;
+      stubAlivePid(runnerPid);
+      stubAlivePid(foreignOwnerPid);
+
+      windowsProbe.readWindowsProcessCommandLine.mockImplementation((pid: number) => (
+        pid === runnerPid ? { status: 'text', text: `node.exe ${runnerScript} config.json` } : { status: 'unreadable' }
+      ));
+      windowsProbe.readWindowsProcessStartTimeSec.mockImplementation((pid: number) => (
+        pid === foreignOwnerPid ? ownerStartSec : null
+      ));
+      windowsProbe.readWindowsRecoveryProcessInventory.mockReturnValue(['node.exe other.js']);
+
+      const asyncProbeSpy = vi.fn(async () => ({ stdout: '', stderr: '' }));
+      childProcess.asyncProbe = asyncProbeSpy;
+      childProcess.spawnSync.mockClear();
+
+      const runnerStatus = status('123e4567-e89b-42d3-a456-4266141740f1', {
+        runnerPid,
+        runnerScript,
+        runtimeOwnerId: `${foreignOwnerPid}.${ownerStartSec}:scope-win32`,
+      });
+      expect(verifyPiSubagentRunnerIdentity(runnerStatus)).toBe(true);
+      expect(piSubagentControlOwnership(runnerStatus, process.pid)).toBe('foreign-live');
+      await expect(piSubagentApprovalScope(runnerStatus, 'current-owner', process.pid, 'session-1'))
+        .resolves.toBe('refused');
+
+      windowsProbe.readWindowsProcessStartTimeSec.mockReturnValue(nowSec - 5);
+      expect(piSubagentControlOwnership(runnerStatus, process.pid)).toBe('orphaned');
+      await expect(piSubagentApprovalScope(runnerStatus, 'current-owner', process.pid, 'session-1'))
+        .resolves.toBe('adopted');
+
+      const agentHome = await makeRoot();
+      const runDir = path.join(piSubagentRunRoot(agentHome, 'session-1'), '123e4567-e89b-42d3-a456-4266141740f2');
+      await mkdir(runDir, { recursive: true });
+      await writeFile(path.join(runDir, 'config.json'), JSON.stringify({
+        version: 1,
+        runId: '123e4567-e89b-42d3-a456-4266141740f2',
+        runDir,
+        taskId: 'tool-win32',
+        parentSessionId: 'session-1',
+        runtimeOwnerId: `${process.pid}:scope`,
+        cwd: runDir,
+        binary: 'pi',
+        title: 'win32 recovery fixture',
+        description: 'win32 recovery fixture',
+        tasks: [{ childId: 'child-1', sessionId: 'sess-win32-1', agent: 'scout' }],
+      }));
+      await writeFile(path.join(runDir, 'status.json'), Buffer.alloc(64));
+
+      await expect(stopAllPiSubagentRunsForExit(agentHome, 0, {
+        hostPid: process.pid,
+        killUnresponsiveRunners: true,
+      })).resolves.toBe(true);
+
+      const powershellCalls = childProcess.spawnSync.mock.calls.filter((call) => call[0] === 'powershell.exe');
+      expect(powershellCalls).toEqual([]);
+      expect(asyncProbeSpy).not.toHaveBeenCalled();
+    });
   });
 });

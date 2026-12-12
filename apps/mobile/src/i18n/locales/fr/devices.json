@@ -222,6 +222,19 @@
         "handheld": "Console portable"
       },
       "defaultDetectedHint": "Par défaut · {{label}} détecté"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Activer Agent-Net sur cet ordinateur",
+      "enableDescription": "« {{name}} » utilise encore l’ancien Device Link. Activez Agent-Net pour des connexions chiffrées plus rapides.",
+      "enableManualDescription": "« {{name}} » utilise encore l’ancien Device Link. Ouvrez Paramètres → Contrôle à distance sur cet ordinateur pour activer Agent-Net.",
+      "updateTitle": "Mettre à jour Cindy pour Agent-Net",
+      "updateDescription": "« {{name}} » exécute une ancienne version avec Device Link. Mettez à jour Cindy sur cet ordinateur pour activer Agent-Net.",
+      "openSettings": "Ouvrir les paramètres Agent-Net sur l’ordinateur",
+      "openSettingsShort": "Ouvrir",
+      "opening": "Ouverture…",
+      "openedOnComputer": "Paramètres de contrôle à distance ouverts sur « {{name}} ».",
+      "openFailed": "Impossible d’ouvrir les paramètres. Ouvrez Paramètres → Contrôle à distance sur l’ordinateur.",
+      "dismiss": "Masquer"
     }
   },
   "common": {
@@ -638,6 +651,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Ajustez ou réinitialisez les filtres dans les paramètres d'affichage.",
       "filterTeammatesHeading": "Amis",
+      "showTeammateTasks": "Afficher les tâches des amis",
       "filterAnySource": "Toutes les sources",
       "filterHideAutomations": "Masquer les tâches automatisées",
       "filterHideAllTeammates": "Tout masquer",
@@ -1254,7 +1268,7 @@
     "switchFailed": "Impossible de changer l'ordinateur principal pour le moment. Réessayez plus tard.",
     "skillTargetOutdated": "« {{device}} » ne peut pas recevoir de skills dont le contenu dépasse 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Choisissez un autre ordinateur.",
     "skillTargetOutdated_skill": "« {{device}} » ne peut pas recevoir le skill « {{slug}} ». Son contenu fait {{bodyBytes, number}} octets et dépasse la limite de 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Choisissez un autre ordinateur.",
-    "unknownDevice": "un autre ordinateur",
+    "unknownDevice": "Ordinateur sans nom",
     "runsOn": "S'exécute sur « {{device}} »",
     "homeTitle": "Ordinateur principal",
     "moveTo": "Déplacer vers « {{device}} »",
@@ -1297,6 +1311,7 @@
       "disk-full": "Importation impossible : espace disque insuffisant",
       "native-unloadable": "Importation impossible : chargement de l’historique original impossible"
     },
+    "folderUnconfirmed": "État du dossier à confirmer",
     "folderMissing": "Dossier introuvable",
     "retry": "Réessayer",
     "done": "Terminé",

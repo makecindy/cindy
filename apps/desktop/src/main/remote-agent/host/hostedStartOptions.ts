@@ -1,4 +1,4 @@
-import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
+import { LOCAL_AGENT_CLIENT, type AgentSessionHandle, type StartSessionOptions } from '@cindy/maker-core';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import type { HostedStartInput } from './runHost.js';
@@ -20,6 +20,16 @@ export function hostedContextWindowBudget(
   if (requested === null) return {};
   const settled = normalizeContextWindowBudget(resolve(kind, providerId, options.model, requested));
   return settled === null ? {} : { contextWindowBudget: settled };
+}
+
+export async function startHostedAfterFastPolicy(
+  input: HostedStartInput,
+  bindFastPolicy: (providerId: string, sessionId: string) => Promise<void>,
+  start: () => Promise<AgentSessionHandle>,
+): Promise<AgentSessionHandle> {
+  if (input.groupProviderId) await bindFastPolicy(input.groupProviderId, input.hostSessionId);
+  input.assertStartupCurrent?.();
+  return start();
 }
 
 export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): StartSessionOptions {

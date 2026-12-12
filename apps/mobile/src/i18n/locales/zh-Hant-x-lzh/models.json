@@ -183,6 +183,8 @@
       "only": "今唯彼可用",
       "soonest": "諸源限額皆盡，彼最先復",
       "soonestUntil": "諸源限額皆盡，彼最先復（{{reset}}）",
+      "creditsFallback": "訂閱之額皆盡，改以 credits 續之",
+      "creditsFallbackSource": "訂閱之額皆盡，以 {{source}} 之 credits 續之",
       "cheapest": "標價最低",
       "cheapestFree": "訂閱尚有限額，不另費錢",
       "drain": "續用之，待其限額盡",

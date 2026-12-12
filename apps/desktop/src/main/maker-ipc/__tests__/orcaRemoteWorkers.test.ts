@@ -178,6 +178,15 @@ describe('execution devices', () => {
     } finally { workers.stop(); }
   });
 
+  it('refuses a legacy catalog that ignores a requested shared model source', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:models' ? ok({ codex: [] }) : undefined });
+    try {
+      await expect(workers.readModels('mac-mini', { agentDeviceId: 'share:original' })).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    } finally { workers.stop(); }
+  });
+
   it('only offers other online desktops that allow remote control', () => {
     expect(isExecutionDeviceCandidate(device({}))).toBe(true);
     expect(isExecutionDeviceCandidate(device({ online: false }))).toBe(false);
@@ -621,6 +630,29 @@ describe('wrapTeamDeps', () => {
         .toEqual(['maker:abort-session', 'maker:orca:remote-worker:release']);
     } finally { second.workers.stop(); }
   });
+
+  it.each(['maker:abort-session', 'maker:orca:remote-worker:release'] as const)(
+    'stops a rollback release once the operation lease is lost while waiting on %s', async waitingOn => {
+      let revoked = false;
+      const check = () => { if (revoked) throw new Error('rollback lease revoked'); };
+      store.getRemoteWorkerByProxySession.mockResolvedValueOnce(restoredRow as never);
+      store.getWorkerRemoteReleaseState.mockResolvedValueOnce({ remoteStopConfirmedAt: null, remoteReleasedAt: null,
+        removeAfterRelease: true } as never);
+      const { workers, remoteInvoke } = setup({ handle: (_device, channel) => {
+        if (channel === waitingOn) revoked = true;
+        return undefined;
+      } });
+      try {
+        await expect(workers.rollbackCreatedWorker('proxy-1', check)).rejects.toThrow('rollback lease revoked');
+        const channels = remoteInvoke.mock.calls.map(([, channel]) => channel);
+        expect(channels).toEqual(waitingOn === 'maker:abort-session'
+          ? ['maker:abort-session'] : ['maker:abort-session', 'maker:orca:remote-worker:release']);
+        expect(store.markWorkerRemoteStopConfirmed).toHaveBeenCalledTimes(waitingOn === 'maker:abort-session' ? 0 : 1);
+        expect(store.markWorkerRemoteReleased).not.toHaveBeenCalled();
+        expect(store.removeWorker).toHaveBeenCalledOnce();
+      } finally { workers.stop(); }
+    },
+  );
 
   async function trackedWorker(setupOpts?: Parameters<typeof setup>[0]) {
     const ctx = setup(setupOpts);

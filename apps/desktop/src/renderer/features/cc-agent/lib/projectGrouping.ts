@@ -5,7 +5,7 @@ export { extractDisplayName } from '../../../../shared/projectDisplayName';
 
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
 import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
-import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isArchivedOrcaWorkerSession, isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { normalizeWorkingDirForGrouping } from '../../../../shared/workingDir';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import {
@@ -40,6 +40,7 @@ export interface ProjectNode {
   displayName: string;
   segments: number;
   sessions: Session[];
+  searchableExtraSessionIds?: readonly string[];
   latestActivityAt: string;
   isPersistentLocal?: boolean;
   isPersistentRemote?: boolean;
@@ -51,6 +52,49 @@ export function withProjectSessions(project: ProjectNode, sessions: Session[]): 
     sessions.every((session, index) => session === project.sessions[index])
     ? project
     : { ...project, sessions };
+}
+
+export function attachArchivedWorkerSearchSessionIds(
+  projects: readonly ProjectNode[],
+  sessions: readonly Session[],
+  localPlatform = '',
+): ProjectNode[] {
+  if (projects.length === 0 || sessions.length === 0) return projects as ProjectNode[];
+  const extraIdsByComparisonKey = new Map<string, string[]>();
+  for (const session of sessions) {
+    if (
+      !isArchivedOrcaWorkerSession(session) ||
+      session.deviceLinkDeviceId != null ||
+      (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir)
+    ) {
+      continue;
+    }
+    const projectKey = projectIdentityKeyForSession(session);
+    const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
+    if (!comparisonKey) continue;
+    let list = extraIdsByComparisonKey.get(comparisonKey);
+    if (!list) {
+      list = [];
+      extraIdsByComparisonKey.set(comparisonKey, list);
+    }
+    list.push(session.id);
+  }
+  if (extraIdsByComparisonKey.size === 0) return projects as ProjectNode[];
+  return projects.map((project) => {
+    if (project.deviceLinkDeviceId != null) return project;
+    const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+    const extraIds = comparisonKey ? extraIdsByComparisonKey.get(comparisonKey) : undefined;
+    if (!extraIds || extraIds.length === 0) return project;
+    return { ...project, searchableExtraSessionIds: extraIds };
+  });
+}
+
+export function projectSearchSessionIds(
+  project: Pick<ProjectNode, 'sessions' | 'searchableExtraSessionIds'>,
+): string[] {
+  const baseIds = project.sessions.map((session) => session.id);
+  if (!project.searchableExtraSessionIds?.length) return baseIds;
+  return [...new Set([...baseIds, ...project.searchableExtraSessionIds])];
 }
 
 export interface ProjectGroupsResult {
@@ -372,7 +416,7 @@ export function groupSessions(
 
   const aliasMembersByProject = new Map<string, Session[]>();
   for (const member of aliasMembers) {
-    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || member.orcaRole === 'worker'
+    if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || isOrcaWorkerSession(member)
       || !member.deviceLinkDeviceId) continue;
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!dir) continue;
@@ -384,7 +428,7 @@ export function groupSessions(
   }
 
   const pinned = sessions
-    .filter((s) => s.pinnedAt != null)
+    .filter((s) => s.pinnedAt != null && !isOrcaWorkerSession(s))
     .slice()
     .sort(comparePinnedByStatusThenPinnedDesc);
 
@@ -411,6 +455,7 @@ export function groupSessions(
   const groups = new Map<string, Session[]>();
   const identityByKey = new Map<string, ProjectIdentity>();
   for (const s of remaining) {
+    if (isOrcaWorkerSession(s)) continue;
     if (s.workspaceKind === 'dialogue' && !s.companion?.taskProjectDir) {
       dialogues.push(s);
       continue;

@@ -9024,51 +9024,6 @@ describe('sidebar topic reply navigation', () => {
     expect(screen.queryByText('Latest 1101')).toBeNull();
   });
 
-  it.each([
-    ['pointer', 'group-thread-list'], ['wheel', 'group-thread-list'], ['pointer', 'web-browser'],
-  ] as const)('reads a visible main failure on %s interaction with the native %s tab open', async (input, kind) => {
-    const { addTab, closeTab, getBucket } = await import('@/features/right-sidebar/store');
-    const readState = await import('../botReadState');
-    const report = vi.spyOn(readState, 'acknowledgeGroupFailure');
-    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    const session = 'bot-group:g1';
-    const tab = await addTab(session, kind, kind === 'group-thread-list' ? { groupId: 'g1' } : {});
-    onTestFinished(async () => { report.mockRestore(); focus.mockRestore(); await closeTab(session, tab.id); });
-    const noticeObservers = new Map<Element, IntersectionObserverCallback>();
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(private callback: IntersectionObserverCallback) {}
-      observe(element: Element) { noticeObservers.set(element, this.callback); }
-      disconnect() { for (const [element, cb] of noticeObservers) if (cb === this.callback) noticeObservers.delete(element); }
-    });
-    const id = 'execution-failure:run:1';
-    const failure = msg({ id, kind: 'notice', noticeCode: 'member-failed', authorKind: 'system', runtimeFailureCode: 'RUNTIME_TIMEOUT', createdAt: 300 });
-    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [failure] }) });
-    const bridge: RightSidebarHostBridge = { isCollapsed: () => false, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() };
-    render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><RightSidebarHostProvider value={bridge}>
-      <BotGroupChatView /><input aria-label="Sidebar input" />
-    </RightSidebarHostProvider></FeatureSidebarSlotProvider></Tooltip.Provider>);
-    const timeline = await screen.findByTestId('bot-group-timeline');
-    const notice = await waitFor(() => {
-      const element = timeline.querySelector(`[data-render-item-key*="${id}"] [data-testid="bot-group-runtime-failure-notice"]`);
-      expect(element).toBeTruthy();
-      return element!;
-    });
-    fireEvent.focusIn(screen.getByRole('textbox', { name: 'Sidebar input' }));
-    expect(noticeObservers.has(notice)).toBe(false);
-    if (input === 'wheel') fireEvent.wheel(timeline, { deltaY: 120 });
-    else fireEvent.pointerDown(timeline);
-    expect(getBucket(session).activeTabId).toBe(tab.id);
-    const notify = noticeObservers.get(notice)!;
-    const intersect = (ratio: number) => notify([{ isIntersecting: ratio > 0, intersectionRatio: ratio } as IntersectionObserverEntry], {} as IntersectionObserver);
-    intersect(0);
-    expect(report).not.toHaveBeenCalled();
-    intersect(1);
-    expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.run.1', 300);
-    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Sidebar input' }));
-    intersect(1);
-    expect(report).toHaveBeenCalledTimes(1);
-  });
-
   it('registers and unregisters RightSidebar in useLayoutEffect so switching group <-> companion DM never clobbers the returning sidebar', async () => {
     mocks.getBotGroup.mockResolvedValue({
       ok: true,

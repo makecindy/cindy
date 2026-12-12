@@ -240,4 +240,97 @@ describe('Scheduler workingDir fence and immutable inflight attribution', () => 
     await runPromise;
     expect(scheduler.getInflightRunAttributions()).toHaveLength(0);
   });
+
+  it('tracks in-flight runs per session with excludeRunId, bound per-round sessions, and unattributed loading checks', async () => {
+    const mem = createMemoryStorage();
+    let releaseRunner!: () => void;
+    let runnerEntered!: () => void;
+    let capturedRunId = '';
+    const resetGate = () => {
+      const entered = new Promise<void>((resolve) => {
+        runnerEntered = resolve;
+      });
+      return entered;
+    };
+    let enteredPromise = resetGate();
+    const fire = vi.fn(async (schedule: Schedule, ctx: { runId: string; onSessionBound?: (sessionId: string) => Promise<void> | void }) => {
+      capturedRunId = ctx.runId;
+      if (!schedule.targetSessionId) {
+        await ctx.onSessionBound?.('ephemeral-session');
+      }
+      runnerEntered();
+      await new Promise<void>((resolve) => {
+        releaseRunner = resolve;
+      });
+      return { sessionId: schedule.targetSessionId ?? 'ephemeral-session', resultText: 'ok' };
+    });
+    const scheduler = new Scheduler({
+      storage: mem.storage,
+      runner: { fire },
+      clock: { now: () => 1_700_000_000_000 },
+    });
+
+    const bound = await scheduler.create(makeBaseInput({
+      name: 'BoundTarget',
+      targetSessionId: 'target-a',
+    }));
+    const boundRun = scheduler.runNow(bound.id);
+    await enteredPromise;
+    expect(scheduler.hasInflightRunForSession('target-a')).toBe(true);
+    expect(scheduler.hasInflightRunForSession('target-other')).toBe(false);
+    expect(scheduler.hasInflightRunForSession('target-a', capturedRunId)).toBe(false);
+    expect(scheduler.hasInflightRunForSession('target-a', 'other-run')).toBe(true);
+    releaseRunner();
+    await boundRun;
+    expect(scheduler.hasInflightRunForSession('target-a')).toBe(false);
+
+    const perRound = await scheduler.create(makeBaseInput({
+      name: 'PerRoundTarget',
+    }));
+    enteredPromise = resetGate();
+    const perRoundRun = scheduler.runNow(perRound.id);
+    await enteredPromise;
+    expect(scheduler.hasInflightRunForSession('ephemeral-session')).toBe(true);
+    expect(scheduler.hasInflightRunForSession('ephemeral-session', capturedRunId)).toBe(false);
+    releaseRunner();
+    await perRoundRun;
+    expect(scheduler.hasInflightRunForSession('ephemeral-session')).toBe(false);
+
+    const originalGet = mem.storage.get.bind(mem.storage);
+    const holdNextGet = () => {
+      let release!: () => void;
+      let entered!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mem.storage.get = async (id) => {
+        mem.storage.get = originalGet;
+        entered();
+        await gate;
+        return originalGet(id);
+      };
+      return { enteredPromise, release };
+    };
+    const knownGet = holdNextGet();
+    enteredPromise = resetGate();
+    const loadingKnown = scheduler.runNow(bound.id);
+    await knownGet.enteredPromise;
+    expect(scheduler.hasInflightRunForSession('target-a')).toBe(true);
+    expect(scheduler.hasInflightRunForSession('target-other')).toBe(false);
+    knownGet.release();
+    await enteredPromise;
+    releaseRunner();
+    await loadingKnown;
+
+    const unknownGet = holdNextGet();
+    const loadingUnknown = scheduler.runNow('unknown-schedule').catch(() => undefined);
+    await unknownGet.enteredPromise;
+    expect(scheduler.hasInflightRunForSession('any-session')).toBe(true);
+    unknownGet.release();
+    await loadingUnknown;
+    expect(scheduler.hasInflightRunForSession('any-session')).toBe(false);
+  });
 });

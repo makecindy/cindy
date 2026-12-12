@@ -5,7 +5,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { unpackVerifiedHostPackages } from '../scripts/host-package-ci.ts';
+import { sqliteVecLipoArgs, unpackVerifiedHostPackages } from '../scripts/host-package-ci.ts';
+import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const target = `${process.platform}-${process.arch}`;
@@ -35,7 +36,7 @@ async function fixture(t: TestContext, strayRegion = false) {
       await writeFile(path.join(build, name('cn'), 'release.json'), 'unaudited CN file from Global archive');
       members.push(name('cn'));
     }
-    execFileSync('tar', ['-czf', archive, ...members], { cwd: build });
+    execFileSync(tarExecutable(), ['-czf', archive, ...members], { cwd: build });
     archives.push({ region, version, file, sha256: digest(await readFile(archive)), inventorySha256: digest(inventory) });
   }
   const sums = archives.map(archive => `${archive.sha256}  ${archive.file}\n`).join('');
@@ -44,6 +45,11 @@ async function fixture(t: TestContext, strayRegion = false) {
   await writeFile(sumFile, sums);
   return { temporary, sumFile, sums, unpack: () => unpackVerifiedHostPackages(output, temporary, commit) };
 }
+
+test('macOS sqlite-vec architecture verification passes the input file before the lipo action', () => {
+  const file = '/host fixture/darwin-arm64/vec0.dylib';
+  assert.deepEqual(sqliteVecLipoArgs(file), [file, '-verify_arch', 'arm64']);
+});
 
 test('the CI consumer returns separate archive roots for CN and Global', async t => {
   const { unpack } = await fixture(t);

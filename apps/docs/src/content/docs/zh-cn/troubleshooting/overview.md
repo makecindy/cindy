@@ -4,6 +4,7 @@ description: "复制错误代码，检查模型或设备，再收集诊断信息
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
@@ -12,12 +13,13 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-09
-verifiedRevision: 1c165b00a1a7c8f4525a829f858439c140755fc4
+verified: 2026-12-10
+verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
 
+- 当 Codex 显示“本次请求超出可用预算。”时，可以缩短请求或选择预算更充足的模型后重试。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)

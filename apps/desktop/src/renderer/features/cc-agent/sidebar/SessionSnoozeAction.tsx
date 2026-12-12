@@ -36,14 +36,20 @@ import {
   toLocalDateTimeValue,
 } from './taskSnoozeOptions';
 
-export function useSessionSnooze(session: Session) {
+export function useSessionSnooze(
+  session: Session,
+  opts?: { onSuccess?: (until: string | null) => void },
+) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const onSuccessRef = useRef(opts?.onSuccess);
+  onSuccessRef.current = opts?.onSuccess;
   const snooze = async (until: string | null) => {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
+    const onSuccess = onSuccessRef.current;
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
       if (
@@ -56,6 +62,7 @@ export function useSessionSnooze(session: Session) {
             .getDeviceSessions(remoteDeviceId)
             .find((row) => row.id === session.id) ?? session;
         await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
+        onSuccess?.(until);
         return;
       }
       const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
@@ -63,6 +70,7 @@ export function useSessionSnooze(session: Session) {
         : { kind: 'local' };
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
+      onSuccess?.(until);
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
@@ -407,11 +415,19 @@ export function SessionSnoozeAction({
   action,
   isActive,
   onOpenChange,
+  variant = 'icon',
+  buttonTestId,
+  buttonClassName,
+  labelClassName,
 }: {
   session: TaskInboxState;
   action: SnoozeAction;
   isActive: boolean;
   onOpenChange: (open: boolean) => void;
+  variant?: 'icon' | 'button';
+  buttonTestId?: string;
+  buttonClassName?: string;
+  labelClassName?: string;
 }) {
   const { t } = useTranslation();
   const { snooze, saving } = action;
@@ -419,6 +435,33 @@ export function SessionSnoozeAction({
   const [customOpen, setCustomOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => onOpenChange(menuOpen || customOpen), [menuOpen, customOpen, onOpenChange]);
+  const triggerButton = (
+    <button
+      ref={triggerRef}
+      type="button"
+      data-testid={buttonTestId}
+      aria-label={t('ccAgent.sidebar.inbox.snooze')}
+      disabled={saving}
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className={cn(
+        variant === 'button'
+          ? 'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
+          : 'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
+        variant === 'icon' &&
+          (isActive
+            ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
+            : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground'),
+        buttonClassName,
+      )}
+    >
+      <Clock size={variant === 'button' ? 13 : 14} strokeWidth={2} aria-hidden />
+      {variant === 'button' ? (
+        <span className={cn('whitespace-nowrap', labelClassName)}>{t('ccAgent.sidebar.inbox.snooze')}</span>
+      ) : null}
+    </button>
+  );
   return (
     <span
       className="contents"
@@ -428,23 +471,7 @@ export function SessionSnoozeAction({
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Tip text={t('ccAgent.sidebar.inbox.snooze')}>
-            <button
-              ref={triggerRef}
-              type="button"
-              aria-label={t('ccAgent.sidebar.inbox.snooze')}
-              disabled={saving}
-              onClick={(event) => event.stopPropagation()}
-              onPointerDown={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              className={cn(
-                'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
-                isActive
-                  ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
-                  : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground',
-              )}
-            >
-              <Clock size={14} strokeWidth={2} />
-            </button>
+            {triggerButton}
           </Tip>
         </DropdownMenuTrigger>
         <DropdownMenuContent

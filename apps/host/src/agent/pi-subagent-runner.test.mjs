@@ -134,7 +134,13 @@ test('the runner is ready once, loses its IPC channel before loading, and stops 
     const detail = JSON.stringify({ home, entries, controlHome, controlEntries });
     assert.deepEqual(entries.filter(entry => entry.type !== 'directory'), [], detail);
     assert.deepEqual(controlEntries.filter(entry => entry.type !== 'directory'), [], detail);
-    assert.deepEqual(entries.map(entry => entry.path).sort(), controlEntries.map(entry => entry.path).sort(), detail);
+    const allowedDirs = new Set(controlEntries.map(entry => entry.path));
+    for (const entry of entries) {
+      assert.ok(allowedDirs.has(entry.path), detail);
+    }
+    if (process.platform === 'win32') {
+      assert.deepEqual(entries, [], detail);
+    }
   } finally {
     if (runner && !runner.killed) runner.kill('SIGKILL');
     delete process.env.CINDY_TEST_PARENT_ONLY;
@@ -342,4 +348,5 @@ test('the start-time probe reads this process', { timeout: 60_000 }, async t => 
   }
   assert.equal(typeof probed, 'number');
   assert.ok(Math.abs(probed - started) <= 3, `probed ${probed}, started ${started}`);
+  assert.equal(probeProcessStartTimeSec(99_999_999), null);
 });

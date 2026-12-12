@@ -1,66 +1,21 @@
-export const TEXT_DECISION_MAX_QUESTIONS = 40;
+import { isRecord, readDecisionQuestions, type DecisionQuestion } from './decisionQuestions.js';
+import { SIMULATED_DECISION_EXECUTION } from './decisionModelExecution.js';
+
+export const TEXT_DECISION_MAX_QUESTIONS = SIMULATED_DECISION_EXECUTION.capabilities.max_questions;
 export const TEXT_DECISION_MAX_STATE_CHARS = 48_000;
 const MAX_OPTIONS = 20;
-const MAX_LEVELS = 10;
 const MAX_REPLY_TOKENS = 8192;
 
-type TextQuestion =
-  | { type: 'noul'; instructions: string; criteria?: { true?: string; false?: string } }
-  | { type: 'choice'; instructions: string; options: [string, string][] }
-  | { type: 'score'; instructions: string; levels: string[] };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function hasImage(state: unknown): boolean {
-  return Array.isArray(state) && state.some(item => isRecord(item) && item.type === 'image_url');
-}
-
-function readQuestion(raw: unknown): TextQuestion | string {
-  if (!isRecord(raw)) return '问题格式无效';
-  const instructions = raw.instructions;
-  if (typeof instructions !== 'string') return '问题必须提供 instructions';
-  if (raw.type === 'box') return '所选模型不支持 box 题，请换用 Cindy AI 的决策模型';
-  if (raw.type === 'noul') {
-    if (raw.criteria === undefined) return { type: 'noul', instructions };
-    if (!isRecord(raw.criteria)) return 'noul 的 criteria 只能写 true、false 两项说明';
-    const { true: yes, false: no } = raw.criteria;
-    if ((yes !== undefined && typeof yes !== 'string') || (no !== undefined && typeof no !== 'string')) return 'noul 的 criteria 只能写 true、false 两项说明';
-    return { type: 'noul', instructions, criteria: { true: yes as string | undefined, false: no as string | undefined } };
-  }
-  if (raw.type === 'choice') {
-    if (!isRecord(raw.criteria)) return 'choice 必须提供 criteria 选项';
-    const options = Object.entries(raw.criteria);
-    if (!options.length || options.length > MAX_OPTIONS || options.some(([, label]) => typeof label !== 'string')) {
-      return `choice 需要 1–${MAX_OPTIONS} 个文字选项`;
-    }
-    return { type: 'choice', instructions, options: options as [string, string][] };
-  }
-  if (raw.type === 'score') {
-    const levels = raw.criteria;
-    if (!Array.isArray(levels) || levels.length < 2 || levels.length > MAX_LEVELS || levels.some(level => typeof level !== 'string')) {
-      return `score 需要 2–${MAX_LEVELS} 个从低到高的等级说明`;
-    }
-    return { type: 'score', instructions, levels: levels as string[] };
-  }
-  return '问题必须提供合法 type';
-}
-
-export type TextDecisionPlan = { prompt: string; maxTokens: number; questions: Map<string, TextQuestion> };
+export type TextDecisionPlan = { prompt: string; maxTokens: number; questions: Map<string, DecisionQuestion> };
 
 export function planTextDecisions(questions: Record<string, unknown>, state: unknown): TextDecisionPlan | string {
-  const entries = Object.entries(questions);
-  if (entries.length > TEXT_DECISION_MAX_QUESTIONS) return `所选模型单次最多 ${TEXT_DECISION_MAX_QUESTIONS} 道题`;
-  if (hasImage(state)) return '所选模型不支持图片材料，请换用 Cindy AI 的决策模型';
+  const parsed = readDecisionQuestions(questions, { maxQuestions: TEXT_DECISION_MAX_QUESTIONS, minOptions: 1, maxOptions: MAX_OPTIONS });
+  if (typeof parsed === 'string') return parsed;
+  if (Array.isArray(state) && state.some(item => isRecord(item) && item.type === 'image_url')) {
+    return '所选模型不支持图片材料，请换用支持图片的原生决策模型';
+  }
   const material = typeof state === 'string' ? state : JSON.stringify(state);
   if (material.length > TEXT_DECISION_MAX_STATE_CHARS) return `所选模型的判断材料不能超过 ${TEXT_DECISION_MAX_STATE_CHARS} 个字符`;
-  const parsed = new Map<string, TextQuestion>();
-  for (const [id, raw] of entries) {
-    const question = readQuestion(raw);
-    if (typeof question === 'string') return question;
-    parsed.set(id, question);
-  }
   const lines: string[] = [];
   const example: [string, unknown][] = [];
   let slots = 0;

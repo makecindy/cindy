@@ -322,7 +322,7 @@ export async function installRemoteAgent(
 }
 
 export async function uninstallRemoteAgent(
-  host: RemoteHost,
+  host: Pick<RemoteHost, 'exec'>,
   agentKind: RemoteAgentKind,
 ): Promise<void> {
   const kind: RemoteAgentKind = agentKind === 'codex' ? 'codex' : agentKind === 'pi' ? 'pi' : 'claude-code';

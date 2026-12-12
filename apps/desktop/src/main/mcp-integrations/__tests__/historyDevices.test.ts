@@ -107,6 +107,14 @@ describe('desktop history discovery/transport', () => {
     expect(await s.remote.query('mac', 'list_sessions', {})).toMatchObject({
       errorCode: 'REMOTE_INVALID_RESPONSE',
     });
+    s.invoke.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Unsupported history query' },
+    } as any);
+    expect(await s.remote.query('mac', 'list_tasks', { view: 'inbox' })).toMatchObject({
+      ok: false,
+      errorCode: 'REMOTE_UNSUPPORTED',
+    });
   });
   it('rejects discovery and late query replies across account changes', async () => {
     const s = setup();

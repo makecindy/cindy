@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sessionCreateToRow } from './mapper.js';
 import { getDbClient, getCurrentDbClientSnapshot } from './client/current.js';
 import { sessions } from './schema.js';
+import { noteSessionHidden } from './sessionFlagRegistry.js';
 import { ensureDialogueWorkspaceDir } from './dialogueWorkspace.js';
 import { ensureProjectGitInitialized } from '../git-snapshot/projectGitBootstrap.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
@@ -63,6 +64,7 @@ export async function openSession<T = void>(input: {
     if (commit) value = await commit(row, assertCurrent);
     else { await db.insert(sessions).values(row).run(); value = undefined as T; }
     assertCurrent();
+    if (row.hiddenAt != null) noteSessionHidden(row.id, true, owner!.client);
     return { row, value };
   };
   if (input.source === 'plugin-page') {

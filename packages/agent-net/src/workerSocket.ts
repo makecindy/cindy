@@ -25,6 +25,7 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     useSessions?(config: SessionConfig): void;
     lastKnownCertificateFor?(id: string): DeviceCertificate | undefined;
     networkChanged?(): void;
+    refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
     relayRttMs?(): number | null;
@@ -227,6 +228,9 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     this.client.resetMediaRoutes?.();
     for (const ws of this.network.values()) this.probeRelayConnection(ws, 'a network change');
     this.worker.postMessage({ type: 'network-changed' });
+  }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.worker.postMessage({ type: 'refresh-local-candidates' });
   }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;

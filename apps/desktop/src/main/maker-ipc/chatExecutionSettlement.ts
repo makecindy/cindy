@@ -509,9 +509,13 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           const s = await snapshot(run.execution.conversation_id);
           const step = run.plan.steps[run.execution.plan_step!];
           const latest = (await api<ServerPlan[]>(`/conversations/${s.room.id}/plans?ids=${run.plan.id}`)).find(p => p.id === run.plan!.id);
-          if (latest?.status !== 'running' && !s.reads?.some(read => read.thread_key === 'main' && read.muted)) ports.onStepSettled?.({ groupId: s.room.id, groupName: s.room.name,
-            memberBotIds: s.members.flatMap(m => localBot(m.id)?.id ?? []), planId: run.plan.id, position: step.position,
-            botName: step.botName, task: step.task, outcome: pending.terminal.outcome === 'error' ? 'failed' : 'done', planDone: latest?.status === 'done' });
+          if (latest?.status !== 'running' && !s.reads?.some(read => read.thread_key === 'main' && read.muted)) {
+            const settledBotId = localBot(run.execution.bot_id)?.id;
+            ports.onStepSettled?.({ groupId: s.room.id, groupName: s.room.name,
+              memberBotIds: s.members.flatMap(m => localBot(m.id)?.id ?? []), planId: run.plan.id, position: step.position,
+              ...(settledBotId ? { botId: settledBotId } : {}),
+              botName: step.botName, task: step.task, outcome: pending.terminal.outcome === 'error' ? 'failed' : 'done', planDone: latest?.status === 'done' });
+          }
         }
       } catch (error) {
         if (error instanceof ChatResponseError && error.message === 'STOP_REQUESTED' && !pending.cancelled) {

@@ -30,6 +30,7 @@ export interface TaskDigestActivity {
   phase: string;
   queueBlock?: TaskDigestWire['queue_block'];
   currentTurnActive?: boolean;
+  currentActionSummary?: string | null;
   source?: string;
   interactionKind?: string | null;
   startedAtMs?: number | null;
@@ -322,12 +323,16 @@ function assemble(input: {
     : (activity && 'lastRouteChange' in activity
       ? activity.lastRouteChange ?? null
       : input.facts.lastRouteChange ?? null);
+  const currentActionSummary = !input.facts.shared && typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+    ? activity.currentActionSummary.trim()
+    : undefined;
   return {
     session_id: input.key,
     device: input.device,
     ...(input.facts.pinned !== undefined && { pinned: input.facts.pinned }),
     title: watched?.title || input.facts.title,
     phase,
+    ...(currentActionSummary ? { current_action_summary: currentActionSummary } : {}),
     elapsed_minutes: minutesSince(input.now, since),
     idle_minutes: minutesSince(input.now, watched?.lastActivityAt ?? activity?.lastActivityAtMs),
     last_user_ask: input.facts.shared ? null : input.exchange.lastUserAsk,

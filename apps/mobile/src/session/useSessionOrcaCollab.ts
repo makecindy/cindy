@@ -45,7 +45,8 @@ import {
   readOrcaTeamLeadSessionId,
   type OrcaCollaborationSettings,
 } from '@cindy/maker-shared/orca-team';
-import { subscribeRemoteOrcaWorkerChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { subscribeRemoteOrcaWorkerChanged } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { canSubmitOrcaWorkerForm } from '@/session/ContextSheetCollabView';
 import {
   BUILTIN_ORCA_ROLE_ENTRIES,
@@ -1290,7 +1291,7 @@ export function useOrcaWorkerForm(params: {
     pluginEnginesAllowed && (active || modelPickerOpen),
     params.screenFocused !== false,
   );
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const remoteAllowed = pluginEnginesAllowed && workerAgentLocationSelectable;
   const selectedDeviceId = form.agent === 'acp' ? form.agentDeviceId : null;
   const remotePluginEngines = useControlledRemotePluginEngines({

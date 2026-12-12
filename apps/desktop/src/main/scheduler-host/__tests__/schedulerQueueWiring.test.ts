@@ -167,7 +167,7 @@ describe('scheduler queue wiring', () => {
 
     expect(readPrMergedAt).toHaveBeenCalledExactlyOnceWith(url);
     if (ends) {
-      expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url) });
+      expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url), preRunCheckSucceeded: true });
       expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith('follow', { expireAt: expect.any(Number) }, schedule, 'pr-follow-expiry');
       expect(mocks.runnerFire).not.toHaveBeenCalled();
     } else {
@@ -188,7 +188,7 @@ describe('scheduler queue wiring', () => {
     });
     expect(await mocks.schedulerOptions!.runner.fire(schedule as never,
       { runId: 'tick', firedAt: 0, signal: new AbortController().signal, timed: true }))
-      .toEqual({ skipped: true, sessionId: '', resultText: 'PR merged; follow-up ended: ' + schedule.prTrigger.url });
+      .toEqual({ skipped: true, sessionId: '', resultText: 'PR merged; follow-up ended: ' + schedule.prTrigger.url, preRunCheckSucceeded: true });
     expect(mocks.runnerFire).not.toHaveBeenCalled();
   });
   it('keeps a follow-up active when its PR changes during the merge lookup', async () => {
@@ -238,7 +238,7 @@ describe('scheduler queue wiring', () => {
 
     expect(readCachedPrMergedAt).toHaveBeenCalledExactlyOnceWith(url);
     expect(readPrMergedAt).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url) });
+    expect(result).toMatchObject({ skipped: true, resultText: expect.stringContaining(url), preRunCheckSucceeded: true });
     expect(mocks.storageUpdate).toHaveBeenCalledExactlyOnceWith(
       'follow-550',
       { expireAt: expect.any(Number) },

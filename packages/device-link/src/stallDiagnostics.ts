@@ -1,6 +1,5 @@
 import { REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
 import type { InvokePayload } from './protocol.js';
-import type { RemoteActionInvokeRequest } from './remoteResources.js';
 import { parseSharedTaskPeer } from './sharedTaskPeer.js';
 import { parseProviderSharePeer } from './providerSharePeer.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
@@ -27,6 +26,11 @@ export function diagnosticRef(id: string | undefined): string {
   return id && /^[a-z\d-]{8,128}$/i.test(id) ? shortDeviceRef(id) : 'unknown';
 }
 
+const RESOURCE_COLLECTIONS = new Set([
+  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'mail', 'cindy-make',
+  'companion-import', 'pi-kernel', 'maker-memory', 'skills',
+]);
+
 export function diagnosticOperation(payload: InvokePayload): string {
   if (payload.channel === REMOTE_AGENT_CHANNEL) {
     const input = payload.args?.[0];
@@ -45,12 +49,15 @@ export function diagnosticOperation(payload: InvokePayload): string {
       default: return 'other-remote-agent';
     }
   }
-  if (payload.channel !== 'maker:remote-resources:invoke') return diagnosticChannel(payload.channel);
-  const input = payload.args?.[0];
-  if (!input || typeof input !== 'object') return 'unknown';
-  const action = (input as Partial<RemoteActionInvokeRequest>).actionId;
-  return action === 'management:snapshot' || action === 'management:ui-consent'
-    ? action : 'other-resource-action';
+  const { channel } = payload;
+  if (channel !== 'maker:remote-resources:list' && channel !== 'maker:remote-resources:get'
+    && channel !== 'maker:remote-resources:invoke') return diagnosticChannel(channel);
+  const request = payload.args?.[0] as { ref?: { collectionId?: unknown }; collectionId?: unknown; actionId?: unknown } | undefined;
+  const id = channel === 'maker:remote-resources:get' ? request?.ref?.collectionId : request?.collectionId;
+  const collection = typeof id === 'string' && RESOURCE_COLLECTIONS.has(id) ? id : 'other';
+  if (channel !== 'maker:remote-resources:invoke') return `${channel}:${collection}`;
+  const action = request?.actionId;
+  return `${channel}:${collection}:${action === 'management:snapshot' || action === 'management:ui-consent' ? action : 'other'}`;
 }
 
 type RelayTrafficCounts = { firstFrames: number; replayFrames: number; beforeWriteTimeouts: number };

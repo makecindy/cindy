@@ -15,8 +15,9 @@ import {
   providerGroupMemberKey,
 } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { usageModelSelection } from '../../shared/usageModelLabel.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
 export interface ExhaustedProviderGroupScope {
@@ -78,6 +79,7 @@ export interface ModelGroupRecoveryRequest {
   manual?: true;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
+  excludeCurrentModel?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -93,6 +95,23 @@ export interface ModelGroupRecoveryRequest {
 
 export interface ModelGroupSwitchOfferHint {
   providerGroupExhausted?: boolean;
+  excludeCurrentModel?: boolean;
+}
+
+function canonicalSwitchOfferModel(model: string): string {
+  return usageModelSelection(model).servingUsageId || model.trim().toLowerCase();
+}
+
+function visitedModelFromKey(key: string): string | null {
+  const base = modelGroupCandidateBaseKey(key);
+  if (base.startsWith('\u0000\u0000merged:')) {
+    const parts = base.slice('\u0000\u0000merged:'.length).split('\u0000');
+    const model = parts[1]?.trim();
+    return model ? canonicalSwitchOfferModel(model) : null;
+  }
+  const parts = base.split('\u0000');
+  const model = parts[2]?.trim();
+  return model ? canonicalSwitchOfferModel(model) : null;
 }
 
 function isCandidateInExhaustedProviderGroup(
@@ -180,19 +199,33 @@ export async function computeModelGroupSwitchOffer(
   const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
-  const accountUnavailable = recovery?.accountUnavailable ?? true;
+  const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
+  const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   const blockedDelegatedOrigin = recovery?.providerGroupMemberBlocked === true && groupOriginBase !== null;
   const exhaustedGroup = groupExhausted && deps.readExhaustedProviderGroup
     ? await deps.readExhaustedProviderGroup(sessionId, current)
     : undefined;
   const unavailableDeviceId = recovery?.unavailableDeviceId;
+  const excludedModels = excludeCurrentModel
+    ? new Set<string>([
+        canonicalSwitchOfferModel(current.model),
+        ...Array.from(recovery?.visited ?? [])
+          .map(visitedModelFromKey)
+          .filter((model): model is string => Boolean(model)),
+      ])
+    : null;
+  const isSameEngine = (
+    a: { agentKind: ModelGroupAgentKind; providerId: string },
+    b: { agentKind: ModelGroupAgentKind; providerId: string },
+  ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
   const eligible: ModelGroupRoute = {
     ...route,
     candidates: route.candidates.map((candidate) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
+      const sameModel = excludedModels !== null && excludedModels.has(canonicalSwitchOfferModel(candidate.model));
       const sameGroup = groupExhausted
         ? (exhaustedGroup === undefined
           ? candidate.providerId === current.providerId
@@ -206,10 +239,11 @@ export async function computeModelGroupSwitchOffer(
         key === currentKey
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
       );
-      const failed = failedCurrent || failedOrigin || sameGroup
+      const failed = failedCurrent || failedOrigin || sameGroup || sameModel
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
       if (failed) recovery?.recordUnavailable(candidate);
       const locationBlocked = ((!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId)
+        || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
       return locationBlocked || failed || recovery?.visited.has(key)
         ? { ...candidate, off: true }
@@ -245,10 +279,6 @@ export async function computeModelGroupSwitchOffer(
   });
   const usablePick = (pick: ReturnType<typeof pickFrom>) =>
     pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
-  const isSameEngine = (
-    a: { agentKind: ModelGroupAgentKind; providerId: string },
-    b: { agentKind: ModelGroupAgentKind; providerId: string },
-  ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 
   const filterRoute = (
     source: ModelGroupRoute,

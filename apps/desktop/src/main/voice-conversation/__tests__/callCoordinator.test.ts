@@ -114,13 +114,24 @@ it('accepts status only from the main window and shows it only to windows that a
   coordinator.publish(OTHER, { status: status() });
   expect(coordinator.subscribe(OTHER)).toBeNull();
   coordinator.subscribe(HOST);
+  expect(send.mock.calls).toEqual([
+    [OTHER, 'voice-conversation:call-status-changed', { status: null }],
+  ]);
+  send.mockClear();
   coordinator.publish(HOST, { status: status() });
   expect(send.mock.calls.map(([target]) => target)).toEqual([OTHER]);
   coordinator.publish(HOST, { level: 0.5 });
-  const lateWindow = coordinator.subscribe(3);
-  expect(lateWindow?.state.level).toBe(0.5);
   expect(send).toHaveBeenLastCalledWith(OTHER, 'voice-conversation:call-status-changed', {
     level: 0.5,
+  });
+  const lateWindow = coordinator.subscribe(3);
+  expect(lateWindow?.state.level).toBe(0.5);
+  expect(send).toHaveBeenLastCalledWith(3, 'voice-conversation:call-status-changed', {
+    status: lateWindow,
+  });
+  coordinator.subscribe(OTHER);
+  expect(send).toHaveBeenLastCalledWith(OTHER, 'voice-conversation:call-status-changed', {
+    status: lateWindow,
   });
 });
 

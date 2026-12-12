@@ -825,6 +825,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
+      editMessage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:editMessage', input),
       shareToMain: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:shareToMain', input),
       react: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:react', input),
       readers: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:readers', input),

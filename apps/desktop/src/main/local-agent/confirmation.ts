@@ -1,3 +1,4 @@
+import { answerLocalAgentConfirmation } from './settingsCore.js';
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron';
 import type { LocalAgentConfirmation } from '../../shared/localAgent.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -13,10 +14,8 @@ export function registerLocalAgentConfirmationIpc(window: () => BrowserWindow | 
   getWindow = window;
   ipcMain.handle('local-agent:confirmation:answer', (event, requestId: unknown, confirmed: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (typeof requestId !== 'string' || requestId.length > 128 || typeof confirmed !== 'boolean')
-      return false;
-    if (isAppSessionBoundaryPending()) return false;
-    return bridge.resolve(event.sender.id, requestId, confirmed);
+    return answerLocalAgentConfirmation(requestId, confirmed, isAppSessionBoundaryPending,
+      (id, answer) => bridge.resolve(event.sender.id, id, answer));
   });
 }
 

@@ -76,7 +76,24 @@ describe('MemoryEntryInspectorDialog', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  it('opens read receipts in place on a remote device, shows full body, and saves edits via Remote Resource', async () => {
+  it.each([
+    {
+      kind: 'user',
+      scopeKey: 'user:account',
+      summary: { kind: 'user', scopeKey: 'user:account', count: 3 },
+      task: undefined,
+      subtitle: 'settings.memory.entries.remoteScopeNote',
+    },
+    {
+      kind: 'project',
+      scopeKey: '/repo/cindy',
+      summary: { kind: 'project', scopeKey: '/repo/cindy', count: 3, name: 'cindy', path: '/repo/cindy' },
+      task: { workingDir: '/repo/cindy/apps/desktop' },
+      subtitle: 'settings.memory.entries.remoteScopeNote · /repo/cindy',
+    },
+  ] as const)('shows the remote $kind memory source and saves edits to the same device', async ({
+    kind, scopeKey, summary, task, subtitle,
+  }) => {
     const deviceInvoke = vi.fn(async (_deviceId: string, channel: string, [payload]: [{ actionId: string; input: Record<string, unknown> }]) => {
       expect(channel).toBe(REMOTE_RESOURCE_INVOKE_CHANNEL);
       if (payload.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
@@ -85,8 +102,8 @@ describe('MemoryEntryInspectorDialog', () => {
           result: {
             ok: true,
             value: {
-              scopeKey: 'user:account',
-              scope: { scopeKey: 'user:account', kind: 'user', count: 3 },
+              scopeKey,
+              scope: summary,
               detail: {
                 filename: 'feedback_pr-pref.md',
                 type: 'feedback',
@@ -125,8 +142,9 @@ describe('MemoryEntryInspectorDialog', () => {
         <MemoryRouter initialEntries={['/session/s1']}>
           <MemoryEntryInspectorProvider>
             <MemoryReadsFooter
-              reads={[{ key: 'feedback_pr-pref.md', title: 'PR Follow-up Preference', scope: 'user' }]}
+              reads={[{ key: 'feedback_pr-pref.md', title: 'PR Follow-up Preference', scope: kind }]}
               surface="task"
+              task={task}
               remoteDeviceId="mac-studio"
             />
           </MemoryEntryInspectorProvider>
@@ -148,6 +166,7 @@ describe('MemoryEntryInspectorDialog', () => {
 
     const dialog = document.querySelector('[data-memory-entry-inspector]')!;
     expect(dialog).not.toBeNull();
+    const renderedSubtitle = dialog.querySelector('header p')?.textContent;
     expect(dialog.textContent).toContain('PR Follow-up Preference');
     expect(dialog.querySelector('[data-testid="memory-markdown"]')!.textContent).toBe(
       'Original remote memory body.',
@@ -160,7 +179,7 @@ describe('MemoryEntryInspectorDialog', () => {
         expect.objectContaining({
           collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
           actionId: MAKER_MEMORY_REMOTE_ACTION.READ,
-          input: { filename: 'feedback_pr-pref.md', scope: 'user' },
+          input: { filename: 'feedback_pr-pref.md', scope: kind, ...(task ? { task } : {}) },
         }),
       ],
     );
@@ -195,7 +214,7 @@ describe('MemoryEntryInspectorDialog', () => {
           collectionId: MAKER_MEMORY_REMOTE_COLLECTION_ID,
           actionId: MAKER_MEMORY_REMOTE_ACTION.UPDATE,
           input: expect.objectContaining({
-            scopeKey: 'user:account',
+            scopeKey,
             filename: 'feedback_pr-pref.md',
             body: 'Edited remotely from laptop.',
             expectedUpdatedAt: '2026-12-09T10:00:00.000Z',
@@ -208,6 +227,7 @@ describe('MemoryEntryInspectorDialog', () => {
     );
 
     await act(async () => root.unmount());
+    expect(renderedSubtitle).toBe(subtitle);
   });
 
   it('opens local write receipts in place and supports jumping to Saved Memories or deleting', async () => {
@@ -267,6 +287,7 @@ describe('MemoryEntryInspectorDialog', () => {
 
     const dialog = document.querySelector('[data-memory-entry-inspector]')!;
     expect(dialog.textContent).toContain('cindy');
+    expect(dialog.querySelector('header p')?.textContent).toBe('/repo/cindy');
     expect(dialog.querySelector('[data-testid="memory-markdown"]')!.textContent).toBe('Use pnpm for builds.');
 
     const deleteButton = [...dialog.querySelectorAll('button')].find((button) =>
@@ -325,6 +346,7 @@ describe('MemoryEntryInspectorDialog', () => {
     await flush();
     expect(read).toHaveBeenLastCalledWith(kind === 'project' ? projectScope.scopeKey : userScope.scopeKey, filename);
     const dialog = document.querySelector('[data-memory-entry-inspector]')!;
+    expect(dialog.textContent).not.toContain('settings.memory.entries.remoteScopeNote');
     const openSettings = [...dialog.querySelectorAll('button')].find((button) =>
       button.textContent?.includes('settings.memory.entries.openInSettings'),
     )!;
@@ -374,6 +396,7 @@ describe('MemoryEntryInspectorDialog', () => {
     await flush();
 
     const dialog = document.querySelector('[data-memory-entry-inspector]')!;
+    expect(dialog.querySelector('header p')?.textContent).toBe('settings.memory.entries.remoteScopeNote');
     expect(dialog.textContent).toContain('settings.memory.entries.remoteUnsupported');
 
     await act(async () => root.unmount());

@@ -64,6 +64,7 @@ import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileA
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { AGENT_NET_MEDIA_DIRECTORY_WAIT_MS, DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 beforeEach(() => {
   for (const key of Object.keys(fake.presentation)) delete fake.presentation[key];
   fake.routeGeneration = 0; fake.preferencesGeneration = 0; fake.preferencesReady = true;
@@ -156,7 +157,9 @@ it.each(['ready', 'abort', 'account', 'route', 'disabled', 'refused', 'offline',
     } else if (mode === 'timeout') {
       const upload = uploadMobileAttachment(candidate, Uint8Array.of(1).buffer,
         { token: 'unit', deviceId: 'fresh', deps: { apiFetch: legacy, fetch: legacy } }).catch(error => error);
-      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(AGENT_NET_MEDIA_DIRECTORY_WAIT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       expect(await waiting).toBe(false);
       expect(await upload).toMatchObject({ message: 'AGENT_NET_ENCRYPTED_MEDIA_REQUIRED' });
       expect(legacy).not.toHaveBeenCalled();
@@ -382,7 +385,7 @@ it('applies the raw official Device Link list before opening the Agent-Net socke
   try {
     await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
     expect(fake.rawFetch).toHaveBeenCalledExactlyOnceWith('/api/device-link/devices',
-      expect.objectContaining({ baseUrl: 'https://relay.example.test' }));
+      expect.objectContaining({ baseUrl: 'https://relay.example.test', timeoutMs: DEVICE_LINK_DEVICE_LIST_TIMEOUT_MS }));
     expect(fake.open).toHaveBeenCalledWith(expect.objectContaining({ peerRule: { allowed: ['phone'], refused: [] } }));
   } finally { socket.close(); }
 });

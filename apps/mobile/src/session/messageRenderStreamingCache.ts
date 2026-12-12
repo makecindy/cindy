@@ -19,6 +19,7 @@ import { countMobileRenderItemDiffs } from '@/session/messagePresentation';
 import type { RemoteMessage } from '@/session/types';
 import { contentToPreview } from '@/utils/contentPreview';
 import { remoteMessageCompletesTurn, remoteUserMessageIsSynthetic } from '@/session/messageNormalize';
+import { readOrcaPersistedSource } from '@/session/orcaCollab';
 
 interface PrefixAsyncQuestionMetadata {
   answeredAskRequestIds: ReadonlySet<string>;
@@ -156,6 +157,11 @@ export function buildMobileStreamingRenderWindow(
         && trustedPreviousBoundary.messages.length === stableAssistantBoundary + 1
         && trustedPreviousBoundary.boundaryMessage === messages[stableAssistantBoundary]
         ? trustedPreviousBoundary.asyncQuestionMeta
+        : undefined,
+      trustedPreviousBoundary?.mode === 'truncated-turn'
+        && trustedPreviousBoundary.messages.length === stableAssistantBoundary + 1
+        && trustedPreviousBoundary.boundaryMessage === messages[stableAssistantBoundary]
+        ? false
         : undefined,
     )
   ) {
@@ -538,9 +544,18 @@ function stableAssistantBoundaryCanSplit(
   cachedPrefixToolUseIds?: ReadonlySet<string>,
   cachedPrefixMarkdownImageUrls?: ReadonlySet<string>,
   cachedPrefixAsyncQuestionMeta?: PrefixAsyncQuestionMetadata,
+  cachedPrefixHasEarlierTurnSeal?: boolean,
 ): boolean {
-  const boundaryText = contentToPreview(messages[boundaryIndex]?.content);
+  const boundaryMessage = messages[boundaryIndex];
+  const boundaryText = contentToPreview(boundaryMessage?.content);
   if (!isDeliveryProseText(boundaryText)) return false;
+  if (
+    boundaryMessage
+    && !remoteMessageCompletesTurn(boundaryMessage)
+    && (cachedPrefixHasEarlierTurnSeal ?? hasEarlierSealedAssistantInTurn(messages, boundaryIndex))
+  ) {
+    return false;
+  }
   if (
     collectMobileMarkdownImages(boundaryText).length > 0
     || prefixHasRelocatedAsyncQuestion(messages, boundaryIndex + 1, cachedPrefixAsyncQuestionMeta)
@@ -583,6 +598,31 @@ function stableAssistantBoundaryCanSplit(
     }
   }
   return true;
+}
+
+function hasSubagentParentUuid(message: RemoteMessage): boolean {
+  const parentUuid = message.agentMeta?.parentUuid;
+  return typeof parentUuid === 'string' && parentUuid.length > 0;
+}
+
+function hasEarlierSealedAssistantInTurn(
+  messages: readonly RemoteMessage[],
+  boundaryIndex: number,
+): boolean {
+  for (let index = boundaryIndex - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (hasSubagentParentUuid(message)) continue;
+    if (
+      message.role === 'user'
+      && message.agentMeta?.delivery !== 'steer'
+      && (isPlanUserBoundary(message) || message.agentMeta?.autoResume === true)
+      && readOrcaPersistedSource(message.content) !== 'worker'
+    ) {
+      return false;
+    }
+    if (remoteMessageCompletesTurn(message)) return true;
+  }
+  return false;
 }
 
 function isPlanToolName(toolName: string): boolean {
@@ -751,9 +791,11 @@ function findLastRootUserMessageIndex(messages: readonly RemoteMessage[], includ
     const message = messages[index];
     if (
       message.role === 'user'
+      && !hasSubagentParentUuid(message)
       && (includeSteering || message.agentMeta?.delivery !== 'steer')
       && isPlanUserBoundary(message)
       && !remoteUserMessageIsSynthetic(message.content)
+      && readOrcaPersistedSource(message.content) !== 'worker'
       && !isAnsweredAsyncQuestionClientId(message.clientId)
     ) {
       return index;

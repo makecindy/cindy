@@ -434,6 +434,9 @@ it("a live screen names a listed screen, keeps only what applies to it and refus
 });
 
 it("says a device screen is off instead of retrying until it times out", () => {
+  expect(remoteDesktopFailureKey("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED")).toBe(
+    "lockScreenServiceRequired",
+  );
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_NOT_RUNNING")).toBe(
     "screenNotRunning",
   );

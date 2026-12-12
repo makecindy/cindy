@@ -21,11 +21,20 @@ export function createHostReviewEvidence(deps: GitReviewReadDeps) {
   const images = createImageCacheStore(getUserDataDir);
   const git = createGitReviewReadOperation(deps, 'local-only');
   const admit = createGitReadAdmission(deps);
-  function withEvidence<T>(ctx: HostIpcHandlerContext, sessionId: string, task: (evidence: ReviewEvidence) => Promise<T>) {
+  function withEvidence<T>(ctx: HostIpcHandlerContext, sessionId: string,
+    task: (evidence: ReviewEvidence, authorizeWorkspace: (dir: string) => void) => Promise<T>) {
     return admit(ctx, async admission => {
       const owned = await readOwnerWorktreeScope(admission.client, ctx.signal);
       admission.assertCurrent();
       if (owned.sessions.get(sessionId)?.status !== 'active') throwIpcError('NOT_FOUND', 'Active local source required');
+      let selectedRoot: string | null = null;
+      const authorizeWorkspace = (dir: string) => {
+        admission.assertCurrent();
+        if (!path.isAbsolute(dir)) throwIpcError('INVALID_PARAMS', 'Selected review workspace must be an absolute path');
+        selectedRoot = path.resolve(dir);
+      };
+      const extraRoots = () => (selectedRoot ? [selectedRoot] : undefined);
+      const scopeFor = () => (selectedRoot ? { ...owned, roots: [...new Set([...owned.roots, selectedRoot])] } : owned);
       const readDb = () => { admission.assertCurrent(); return admission.client.client; };
       const checkSession = (id: string) => {
         admission.assertCurrent();
@@ -39,13 +48,13 @@ export function createHostReviewEvidence(deps: GitReviewReadDeps) {
       };
       const authorizeRepository = async (root: string) => {
         admission.assertCurrent();
-        await assertRepositoryInsideScope(owned, root, async dir => (await runGit(GIT_LOCATION_ARGS, { cwd: dir })).stdout);
+        await assertRepositoryInsideScope(scopeFor(), root, async dir => (await runGit(GIT_LOCATION_ARGS, { cwd: dir })).stdout);
         admission.assertCurrent();
       };
       const identity = <R>(root: string, read: () => Promise<R>) => git(ctx, 'git', () => ({ sessionId }), async () => {
         await authorizeRepository(root);
         return read();
-      });
+      }, undefined, extraRoots());
       return task(createReviewEvidence({
         readDb(id) { checkSession(id); return readDb().drizzle; },
         collectSessionImageUrls: content => images.collectSessionImageUrls(content),
@@ -67,11 +76,11 @@ export function createHostReviewEvidence(deps: GitReviewReadDeps) {
         },
         readReviewData(id) {
           checkSession(id);
-          return git(ctx, 'git', () => ({ sessionId: id }), (_source, ports) => readReviewData(id, {}, ports));
+          return git(ctx, 'git', () => ({ sessionId: id }), (_source, ports) => readReviewData(id, {}, ports), undefined, extraRoots());
         },
         readReviewBranchDiff(id, baseRef) {
           checkSession(id);
-          return git(ctx, 'git', () => ({ sessionId: id }), (_source, ports) => readReviewBranchDiff(id, baseRef, {}, ports));
+          return git(ctx, 'git', () => ({ sessionId: id }), (_source, ports) => readReviewBranchDiff(id, baseRef, {}, ports), undefined, extraRoots());
         },
         readStagedIndexIdentity: (root, paths, limits) => identity(root, () => readStagedIndexIdentity(root, paths, limits)),
         readSubmoduleIdentity: (root, paths, limits) => identity(root, () => readReviewSubmoduleIdentity(root, paths, limits, authorizeRepository)),
@@ -83,7 +92,7 @@ export function createHostReviewEvidence(deps: GitReviewReadDeps) {
           admission.assertCurrent();
           return snapshot;
         }, maxChars, options),
-      }));
+      }), authorizeWorkspace);
     });
   }
   return { withEvidence };

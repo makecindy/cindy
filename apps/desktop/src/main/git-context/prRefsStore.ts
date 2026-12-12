@@ -118,7 +118,22 @@ export function trackCardPrRefs(card: { sessionId: string | null; html: string }
   if (card.sessionId && cardHtmlMayDeclarePr(card.html)) void recordPrRefsForCards(card.sessionId);
 }
 
-export async function recordPrRefsForImportedMessages(sessionId: string): Promise<void> {
+export async function recordPrRefsForImportedMessages(sessionId: string, request?: {
+  dbClient: DbClient;
+  preSend(): void;
+}): Promise<void> {
+  if (request) {
+    const { dbClient, preSend } = request;
+    preSend();
+    await reconcilePrRefsForSession(sessionId, {
+      dbClient, isCurrent: () => { preSend(); return true; },
+      commit: query => {
+        const { sql, params } = query.toSQL();
+        return dbClient.exec(sql, params, preSend);
+      },
+    }, false);
+    return;
+  }
   try {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(sessionId,
@@ -133,6 +148,7 @@ export async function recordPrRefsForImportedMessages(sessionId: string): Promis
 interface PrRefsRecomputeScope {
   dbClient: DbClient;
   isCurrent: () => boolean;
+  commit?: (query: { toSQL(): { sql: string; params: unknown[] } }) => Promise<unknown>;
 }
 
 const pendingPrWrites = new WeakMap<DbClient, Map<string, Promise<void>>>();
@@ -170,7 +186,7 @@ async function upsertPrRefsWithinWrite(
   const origin = opts?.origin ?? 'message';
   for (const ref of refs) {
     if (opts?.scope && !opts.scope.isCurrent()) return;
-    await db
+    const query = db
       .insert(sessionPrRefs)
       .values({
         id: createId(),
@@ -203,6 +219,8 @@ async function upsertPrRefsWithinWrite(
           associationOrigin: sql`coalesce(${sessionPrRefs.associationOrigin}, ${origin})`,
         },
       });
+    if (opts?.scope?.commit) await opts.scope.commit(query);
+    else await query;
   }
 }
 
@@ -432,6 +450,30 @@ export async function listAllPrRefs(dbClient: DbClient = getDbClient()): Promise
   return rows.map(rowToSessionPrRef);
 }
 
+export async function listRemoteListablePrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
+  const drafts = listProvisionalSessionIds();
+  const rows = await dbClient.drizzle
+    .select(prRefColumns())
+    .from(sessionPrRefs)
+    .innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId))
+    .where(and(
+      isNull(sessionPrRefs.removedAt),
+      eq(sessionPrRefs.associationSource, 'explicit'),
+      ordinaryTaskListFilter(),
+      ne(sessions.status, 'deleted'),
+      sql.raw(remoteVisibleSessionSql('sessions')),
+      drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
+    ))
+    .orderBy(
+      desc(sql<number>`case when ${sessions.status} = 'active' then 1 else 0 end`),
+      desc(sessionPrRefs.pinned),
+      desc(manualPrPriority()),
+      desc(sessionPrRefs.lastSeenAt),
+    )
+    .limit(2000);
+  return rows.map(rowToSessionPrRef);
+}
+
 export async function listGithubPrSessions(input: unknown, sourceDevice: string, remote: boolean) {
   const args = parseGithubReadArgs(input);
   const pr = parseGithubPr(args.pr);
@@ -472,8 +514,15 @@ export async function listGithubPrSessions(input: unknown, sourceDevice: string,
 }
 
 export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
-  const db = dbClient.drizzle;
-  const rows = await db
+  return (await taskPrRefsQuery(sessionId, dbClient)).map(rowToSessionPrRef);
+}
+
+export function readTaskPrRefSnapshot(sessionId: string, dbClient: DbClient): SessionPrRef[] {
+  return taskPrRefsQuery(sessionId, dbClient).all().map(rowToSessionPrRef);
+}
+
+function taskPrRefsQuery(sessionId: string, dbClient: DbClient) {
+  return dbClient.drizzle
     .select(prRefColumns())
     .from(sessionPrRefs)
     .where(
@@ -488,7 +537,6 @@ export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbCl
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
-  return rows.map(rowToSessionPrRef);
 }
 
 function rowToSessionPrRef(r: typeof sessionPrRefs.$inferSelect): SessionPrRef {

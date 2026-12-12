@@ -85,6 +85,7 @@
   "connecting": "Menyambungkan…",
   "reconnecting": "Menyambung ulang…",
   "connectionTimeout": "Koneksi timeout. Periksa jaringan dan pastikan komputer online, lalu sambungkan lagi.",
+  "lockScreenServiceRequired": "Komputer Windows sedang terkunci dan “Kontrol layar kunci” belum aktif (perlu diotorisasi ulang setelah Cindy diperbarui atau dimulai ulang). Buka kunci komputer terlebih dahulu, lalu otorisasi ulang “Kontrol layar kunci” di Cindy melalui “Pengaturan → Koneksi jarak jauh → Desktop jarak jauh” sebelum menyambung lagi.",
   "screenNotRunning": "Perangkat mati. Jalankan di komputer, lalu sambungkan lagi.",
   "liveScreenTitle": "Layar perangkat",
   "liveScreenConnecting": "Menyambungkan ke layar perangkat…",

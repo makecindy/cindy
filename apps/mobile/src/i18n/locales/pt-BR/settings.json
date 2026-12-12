@@ -191,7 +191,7 @@
     "checking": "Verificando",
     "checkingAccessibility": "Verificando atualizações",
     "testFlightCheckingAccessibility": "Verificando atualizações de conteúdo",
-    "testFlightUpdateManaged": "Instale novas versões de teste pelo TestFlight.",
+    "testFlightUpdateManaged": "Instale novas versões de teste pelo TestFlight. Ative as Atualizações Automáticas no TestFlight para atualizar em segundo plano.",
     "testFlightNoContentUpdate": "Nenhuma atualização de conteúdo disponível.",
     "testFlightContentUpdateUnavailable": "Esta versão não pode verificar atualizações de conteúdo.",
     "googlePlayUpdateManaged": "Atualize para novas versões pelo Google Play.",

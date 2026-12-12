@@ -34,6 +34,11 @@ function createPortableAccelerateFixture(options: {
   directReadBodyTimeoutMs?: number;
   directUploadTimeoutMs?: number;
   directUploadPrimaryCutoffMs?: (bytes: number) => number;
+  directUpload?: (
+    target: { method: string; url: string; headers: Record<string, string> },
+    body: Uint8Array,
+    options: { timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<{ status: number }>;
 } = {}) {
   const identity = generateIdentity('mobile');
   const { bootstrap } = createPrivateNetwork('MobileNet', identity);
@@ -145,6 +150,7 @@ function createPortableAccelerateFixture(options: {
       directReadBodyTimeoutMs: options.directReadBodyTimeoutMs,
       directUploadTimeoutMs: options.directUploadTimeoutMs,
       directUploadPrimaryCutoffMs: options.directUploadPrimaryCutoffMs,
+      directUpload: options.directUpload,
     },
   );
   return { api, stored, calls, relayedReads: () => relayedReads };
@@ -605,5 +611,28 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     const created5 = await f.api.createMedia('peer', 5);
     await expect(f.api.putMediaChunk(created5.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
     expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage-acc.example.test/obj-1']);
+  });
+
+  it('delegates direct uploads to options.directUpload and preserves accelerate fallback on retryable status', async () => {
+    const seenUrls: string[] = [];
+    const f = createPortableAccelerateFixture({
+      directUpload: async (target, body) => {
+        seenUrls.push(target.url);
+        if (target.url.includes('storage.example.test')) {
+          return { status: 503 };
+        }
+        const id = new URL(target.url).pathname.slice(1);
+        const existing = f.stored.get(id) ?? Buffer.alloc(0);
+        f.stored.set(id, Buffer.concat([existing, Buffer.from(body)]));
+        return { status: 200 };
+      },
+    });
+    const created = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(seenUrls).toEqual([
+      'https://storage.example.test/obj-1?position=0',
+      'https://storage-acc.example.test/obj-1?position=0',
+    ]);
+    expect(f.stored.get('obj-1')?.toString('utf8')).toBe('hello');
   });
 });

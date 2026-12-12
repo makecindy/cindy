@@ -359,6 +359,7 @@ function sessionActivitySnapshotsEqual(
     && left.recordStatus === right.recordStatus
     && left.startedAtMs === right.startedAtMs
     && left.lastActivityAtMs === right.lastActivityAtMs
+    && left.errorOccurredAtMs === right.errorOccurredAtMs
     && left.currentActionSummary === right.currentActionSummary
     && left.interactionKind === right.interactionKind
     && left.attention === right.attention
@@ -2051,7 +2052,7 @@ export class AgentIslandService {
   }
 
   private buildSessionActivityPayload(): AgentIslandSessionActivity[] {
-    return buildAllSessionActivitySnapshots(this.state).map(toSessionActivity);
+    return buildAllSessionActivitySnapshots(this.state, Date.now()).map(toSessionActivity);
   }
 
   private buildProcessLocalActivityPayload(
@@ -2065,11 +2066,18 @@ export class AgentIslandService {
   }
 
   getSessionActivitySnapshots(): SessionActivitySnapshot[] {
-    return this.buildSessionActivityPayload().map(canonicalSessionActivity);
+    return this.buildSessionActivityPayload().map((activity) => this.inboxActivitySnapshot(activity));
+  }
+
+  private inboxActivitySnapshot(activity: AgentIslandSessionActivity): SessionActivitySnapshot {
+    const runId = this.silencedSessionRunIds.get(activity.sessionId);
+    const inflightSilenced = this.silencedRelayHolds.has(activity.sessionId)
+      || (runId !== undefined && !this.silencedRunClearTimers.has(runId));
+    return { ...canonicalSessionActivity(activity), ...(inflightSilenced && { inflightSilenced }) };
   }
 
   getSessionActivityFlags(ids: Iterable<string>) {
-    return readSessionActivityFlags(this.state, ids);
+    return readSessionActivityFlags(this.state, ids, Date.now());
   }
 
   getNotificationRequestIds(sessionId: string): string[] {
@@ -2098,7 +2106,7 @@ export class AgentIslandService {
   }
 
   getLocalTaskActivitySnapshots(): AgentIslandSessionSnapshot[] {
-    return buildAllSessionActivitySnapshots(this.state);
+    return buildAllSessionActivitySnapshots(this.state, Date.now());
   }
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
@@ -2158,7 +2166,7 @@ export class AgentIslandService {
   getSessionActivitySnapshot(sessionId: string): SessionActivitySnapshot | null {
     const activity = this.buildSessionActivityPayload()
       .find((item) => item.sessionId === sessionId);
-    return activity ? canonicalSessionActivity(activity) : null;
+    return activity ? this.inboxActivitySnapshot(activity) : null;
   }
 
   isToolCallInFlight(sessionId: string): boolean {
@@ -2312,7 +2320,7 @@ export class AgentIslandService {
     if (!visibility) return false;
     const activity = activityOverride !== undefined
       ? activityOverride
-      : (readSessionActivityFlags(this.state, [sessionId]).get(sessionId) ?? null);
+      : (readSessionActivityFlags(this.state, [sessionId], Date.now()).get(sessionId) ?? null);
     if (visibility.hiddenSessionIds.has(sessionId)) {
       if (
         visibility.taskCreatedOnlyHiddenSessionIds.has(sessionId)

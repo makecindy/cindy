@@ -292,6 +292,7 @@ const ProjectHeader = memo(function ProjectHeader({
     <>
       <div
         data-project-header="true"
+        data-scroll-key={`g:${project.projectKey}`}
         role="button"
         tabIndex={0}
         aria-expanded={!isCollapsed}

@@ -222,6 +222,19 @@
         "handheld": "ハンドヘルド"
       },
       "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "このコンピューターで Agent-Net を有効化",
+      "enableDescription": "「{{name}}」は旧 Device Link を使用中です。Agent-Net を有効にすると高速で暗号化された接続になります。",
+      "enableManualDescription": "「{{name}}」は旧 Device Link を使用中です。コンピューターで「設定 → リモート操作」から Agent-Net を有効にしてください。",
+      "updateTitle": "Agent-Net のため Cindy を更新",
+      "updateDescription": "「{{name}}」は古いバージョンで旧 Device Link を使用中です。Cindy を更新して Agent-Net を有効にしてください。",
+      "openSettings": "コンピューターで Agent-Net 設定を開く",
+      "openSettingsShort": "開く",
+      "opening": "開いています…",
+      "openedOnComputer": "「{{name}}」でリモート操作設定を開きました。",
+      "openFailed": "設定を開けませんでした。コンピューターで「設定 → リモート操作」を開いてください。",
+      "dismiss": "閉じる"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "表示設定の「フィルター」で調整またはリセットできます。",
       "filterTeammatesHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterAnySource": "すべて",
       "filterHideAutomations": "自動化タスクを非表示",
       "filterHideAllTeammates": "すべて非表示",
@@ -1244,7 +1258,7 @@
     "switchFailed": "メインのパソコンを変更できません。しばらくしてからもう一度お試しください。",
     "skillTargetOutdated": "「{{device}}」は本文が 64 KB を超えるスキルを受け取れません。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
     "skillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。別のパソコンを選んでください。",
-    "unknownDevice": "別のパソコン",
+    "unknownDevice": "名称未設定のパソコン",
     "runsOn": "「{{device}}」で実行中",
     "homeTitle": "メインのパソコン",
     "moveTo": "「{{device}}」に移す",
@@ -1284,6 +1298,7 @@
     "emptyDescription": "Cindy は以下のツールのタスクをインポートできます。ツールを使ったあとで、もう一度スキャンしてください。",
     "noMatch": "条件に合うタスクはありません",
     "dialogue": "会話",
+    "folderUnconfirmed": "フォルダーの状態は未確認です",
     "folderMissing": "元のフォルダなし",
     "groupTasks_one": "{{count}} 件",
     "groupTasks_other": "{{count}} 件",

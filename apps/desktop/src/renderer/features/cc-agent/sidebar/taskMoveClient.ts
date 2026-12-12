@@ -6,6 +6,7 @@ import type {
   TaskMoveBinding,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { isDeviceLinkDirectoryStopped } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
 const AUTO_CONTINUE_KEY = 'cindy.taskMove.autoContinue';
@@ -88,6 +89,7 @@ export async function openMovedTask(
   deviceId: string,
   sessionId: string,
 ): Promise<void> {
+  if (await isDeviceLinkDirectoryStopped()) throw new Error('MIGRATION_TARGET_NOT_READY');
   const { devices } = await window.electronAPI.deviceLink.listDevices();
   const device = devices.find((entry) => entry.deviceId === deviceId);
   if (!device?.isSelf) {

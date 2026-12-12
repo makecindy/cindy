@@ -3282,6 +3282,26 @@ describe('makerChatStore text delta batching', () => {
     );
   });
 
+  it('restores a plugin engine reading of zero over the cached usage when reopening a task', async () => {
+    emitStatus({ status: 'Done', isRunning: false, contextTokens: 400, contextWindow: 800 });
+    vi.mocked(sessionService.get).mockResolvedValue({
+      agentKind: 'acp', contextTokens: 0, contextWindow: 500,
+    } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 0, contextWindow: 500 });
+  });
+
+  it('keeps the newer live plugin reading when the reopen request finishes late', async () => {
+    let resolve!: (row: Awaited<ReturnType<typeof sessionService.get>>) => void;
+    vi.mocked(sessionService.get).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    emitStatus({ status: 'running', isRunning: true, contextTokens: 123, contextWindow: 800 });
+    resolve({ agentKind: 'acp', contextTokens: 0, contextWindow: 500 } as unknown as Awaited<ReturnType<typeof sessionService.get>>);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({ contextTokens: 123, contextWindow: 800 });
+  });
+
   it('accepts valid lower context snapshots on Done status', () => {
     emitStatus({
       status: 'Done',
@@ -5832,6 +5852,54 @@ describe('makerChatStore text delta batching', () => {
       expect(legacyRead).toHaveBeenCalledTimes(legacyReadsBeforeRecheck);
     },
   );
+
+  it('keeps an attached window composer pending until a definitive maintenance refusal', async () => {
+    const reply = Promise.withResolvers<AgentInputProjection>();
+    input.enqueue.mockReturnValueOnce(reply.promise);
+    const send = makerChatStore.sendMessage(SESSION_ID, 'draft', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await flushPromises();
+    expect(input.enqueue).toHaveBeenCalledTimes(1);
+    reply.reject(new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later'));
+    await expect(send).resolves.toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(i18n.t('newChat.remoteOutbox.maintenanceRetry'));
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toHaveLength(0);
+  });
+
+  it('restores a maintenance-refused composer beside later typing and only retries on another click', async () => {
+    const drafts = await vi.importActual<typeof import('@/lib/composerDraftStore')>('@/lib/composerDraftStore');
+    const result = Promise.withResolvers<void>();
+    const refusal = new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later');
+    const sent: string[] = [];
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel !== 'maker:input:enqueue') throw new Error('unexpected channel ' + channel);
+      const item = args[1] as AgentInputQueuedMessage;
+      sent.push(item.text);
+      if (sent.length === 1) { await result.promise; throw refusal; }
+      return projection(SESSION_ID, { pendingQueue: [item] });
+    });
+    const file: AttachedFile = { id: 'kept', name: 'draft.txt', category: 'text', path: '', ext: '.txt', size: 5, mimeType: 'text/plain' };
+    let later = '';
+    const restored = vi.fn((clientId: string) => drafts.restoreRemoteOptimisticDraft(SESSION_ID,
+      { clientId, text: drafts.plainTextToTiptapDoc('first'), attachments: [file], browserComments: [] },
+      { text: drafts.plainTextToTiptapDoc(later), attachments: [], browserComments: [] }));
+    await makerChatStore.sendMessage(SESSION_ID, 'first', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR,
+      [file], undefined, { onRemoteOptimisticFailure: restored });
+    later = 'still typing';
+    result.resolve();
+    await flushPromises();
+    expect(restored).toHaveBeenCalledTimes(1);
+    const draft = restored.mock.results[0]!.value;
+    expect(JSON.stringify(draft.text)).toContain('first');
+    expect(JSON.stringify(draft.text)).toContain('still typing');
+    expect(draft.attachments).toEqual([file]);
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(i18n.t('newChat.remoteOutbox.maintenanceRetry'));
+    expect(sent).toEqual(['first']);
+    await makerChatStore.sendMessage(SESSION_ID, 'manual retry', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await flushPromises();
+    expect(sent).toEqual(['first', 'manual retry']);
+  });
 
   it('keeps a definitive rejection with its reason ahead of the next remote message', async () => {
     const sent: string[] = [];

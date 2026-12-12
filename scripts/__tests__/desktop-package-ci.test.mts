@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { serveRetainedMacUpdate, verifyRetainedCandidate } from '../packaged-attach/upgrade/candidate.ts';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from '../../apps/desktop/scripts/ci/forge-ci-vite.ts';
 import {
@@ -13,6 +15,7 @@ import {
 import {
   archiveDesktopPackage, DESKTOP_PACKAGE_INDEX, desktopPackageName, expectedPayloads, runWithPackageWatchdog, sha256, verifyDesktopPackage,
 } from '../../apps/desktop/scripts/desktop-package-ci.mts';
+import { tarExecutable } from '../shared/packaged-env.mts';
 
 test('CI Vite packaging serializes the actual Forge prePackage groups and preserves other modes', async () => {
   const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop vite groups '));
@@ -67,8 +70,8 @@ const signing: Record<string, object> = {
 type Change = { info?: (info: any) => void; sourceCommit?: string; executableMode?: number | null };
 type Fixture = { work: string; output: string; options: Parameters<typeof archiveDesktopPackage>[0] };
 
-async function fixture(platform: string, change: Change = {}): Promise<Fixture> {
-  const arch = platform === 'darwin' ? 'arm64' : 'x64';
+async function fixture(platform: string, change: Change = {}, archOverride?: string): Promise<Fixture> {
+  const arch = archOverride ?? (platform === 'darwin' ? 'arm64' : 'x64');
   const work = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop package ci '));
   const packagedDir = path.join(work, 'out', `Cindy-${platform}-${arch}`);
   const layout = packagedDesktopLayout(platform, 'Cindy');
@@ -113,8 +116,8 @@ async function rewriteIndex(f: Fixture, edit: (index: any) => unknown) {
   return index;
 }
 
-async function withFixture(platform: string, change: Change, body: (f: Fixture) => Promise<void>) {
-  const f = await fixture(platform, change);
+async function withFixture(platform: string, change: Change, body: (f: Fixture) => Promise<void>, archOverride?: string) {
+  const f = await fixture(platform, change, archOverride);
   try {
     await body(f);
   } finally {
@@ -123,7 +126,7 @@ async function withFixture(platform: string, change: Change, body: (f: Fixture) 
 }
 
 test('each CI Desktop target archives its runnable layout with the same-build update payloads', async () => {
-  for (const platform of ['darwin', 'linux', 'win32']) {
+  for (const [platform, arch] of [['darwin', 'arm64'], ['linux', 'x64'], ['win32', 'x64'], ['win32', 'arm64']] as const) {
     await withFixture(platform, {}, async f => {
       const index = await archiveDesktopPackage(f.options);
       const target = `${platform}-${f.options.arch}`;
@@ -134,8 +137,33 @@ test('each CI Desktop target archives its runnable layout with the same-build up
       assert.deepEqual(Object.fromEntries(index.payloads.map(p => [p.role, p.name])), expectedPayloads({ platform, arch: f.options.arch, version }));
       const sums = (await readFile(path.join(f.output, 'SHA256SUMS'), 'utf8')).trim().split('\n');
       assert.deepEqual(sums.map(line => line.slice(66)), [index.archive.file, index.buildInfo.file, ...index.payloads.map(p => p.name)]);
-    });
+    }, arch);
   }
+});
+
+test('a retained upgrade candidate matches its pinned acquisition, index and runnable archive', async () => {
+  await withFixture('darwin', {}, async f => {
+    const index = await archiveDesktopPackage(f.options);
+    const acquired = { repository: 'test/repo', workflow: 'desktop-package', runId: '2', artifactId: '8', channel: 'release' };
+    const pin = { ...acquired, version, commit, target: index.target, region: index.region,
+      archiveSha256: index.archive.sha256, indexSha256: await sha256(path.join(f.output, DESKTOP_PACKAGE_INDEX)) };
+    const verify = (change: Partial<typeof pin>) => verifyRetainedCandidate(f.output, f.work, { ...pin, ...change }, acquired);
+    assert.deepEqual((await verify({})).index.payloads, index.payloads);
+    await assert.rejects(verify({ artifactId: '7' }), /artifact source/);
+    await assert.rejects(verify({ indexSha256: '0'.repeat(64) }), /package index/);
+    await assert.rejects(verify({ archiveSha256: '0'.repeat(64) }), /package archive/);
+    const pinned = { ...pin, get indexSha256() {
+      writeFileSync(path.join(f.output, DESKTOP_PACKAGE_INDEX), JSON.stringify({ ...index, version: '0.0.0' }));
+      return pin.indexSha256;
+    } };
+    const delivery = await serveRetainedMacUpdate(f.output, f.work, pinned, acquired);
+    try {
+      const manifest = await (await fetch(delivery.baseUrl + '/manifest-darwin-arm64.json')).json();
+      const { size, sha256 } = index.payloads.find(p => p.role === 'installer')!;
+      assert.deepEqual(manifest.app.hotfix, { file: 'payload.zip', size, sha256 });
+      assert.equal(await (await fetch(delivery.baseUrl + '/payload.zip')).text(), 'installer payload for darwin');
+    } finally { await delivery.close(); }
+  });
 });
 
 test('archiving refuses build-info or layouts that are not this unsigned CI build', async () => {
@@ -167,9 +195,9 @@ test('verification rejects tampered, mislabelled or non-runnable Desktop package
       const index = await rewriteIndex(f, () => undefined);
       const extracted = path.join(f.work, 'extra root');
       await mkdir(extracted);
-      run('tar', ['-xzf', path.join(f.output, index.archive.file)], extracted);
+      run(tarExecutable(), ['-xzf', path.join(f.output, index.archive.file)], extracted);
       await writeFile(path.join(extracted, 'second-root.txt'), 'extra');
-      run('tar', ['-czf', path.join(f.output, index.archive.file), index.entry.root, 'second-root.txt'], extracted);
+      run(tarExecutable(), ['-czf', path.join(f.output, index.archive.file), index.entry.root, 'second-root.txt'], extracted);
       await rewriteIndex(f, async next => { next.archive.sha256 = await sha256(path.join(f.output, next.archive.file)); });
     }, /Archive must contain only cindy-desktop-1\.2\.3-linux-x64-global\//],
   ];
@@ -199,6 +227,9 @@ test('CI artifact packaging requires an explicit release identity and the unsign
     assert.throws(() => parsePackageArgs(argv, host), /--ci-artifact 需要/, argv.join(' '));
   }
   assert.equal(parsePackageArgs(swap('--version', '0.0.1'), host).versionSpec, '0.0.1');
+  const winArmCi = ['--platform', 'win32', '--arch', 'arm64', '--region', 'global', '--version', '1.2.3', '--vendors', 'pinned', '--skip-smoke', '--no-sign', '--ci-artifact'];
+  assert.deepEqual(parsePackageArgs(winArmCi, { platform: 'win32', arch: 'arm64' }).archs, ['arm64']);
+  assert.equal(desktopPackageName({ version: '1.2.3', platform: 'win32', arch: 'arm64', region: 'global' }), 'cindy-desktop-1.2.3-win32-arm64-global');
   for (const zero of ['0.0.0', '00.0.0', '0.00.0']) {
     assert.throws(() => desktopPackageName({ version: zero, platform: 'linux', arch: 'x64', region: 'global' }), /explicit nonzero version/);
   }
@@ -266,4 +297,27 @@ test('packaged smoke resolves the same executable entry and fails before launchi
   } finally {
     await rm(empty, { recursive: true, force: true });
   }
+});
+
+test('Windows tar resolution prefers System32 tar.exe and falls back when absent', () => {
+  const seen: string[] = [];
+  assert.equal(tarExecutable('win32', { SystemRoot: 'D:\\WINNT' }, file => { seen.push(file); return true; }), 'D:\\WINNT\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SYSTEMROOT: 'E:\\Windows' }, file => { seen.push(file); return true; }), 'E:\\Windows\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: '   ', SYSTEMROOT: 'D:\\WINNT' }, file => { seen.push(file); return file === 'D:\\WINNT\\System32\\tar.exe'; }), 'D:\\WINNT\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: '   ', SYSTEMROOT: '\t', systemroot: '  F:\\Win  ' }, file => { seen.push(file); return file === 'F:\\Win\\System32\\tar.exe'; }), 'F:\\Win\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { systemroot: 'G:\\Win' }, file => { seen.push(file); return file === 'G:\\Win\\System32\\tar.exe'; }), 'G:\\Win\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', {}, file => { seen.push(file); return true; }), 'C:\\Windows\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: '  ' }, file => { seen.push(file); return true; }), 'C:\\Windows\\System32\\tar.exe');
+  assert.equal(tarExecutable('win32', { SystemRoot: 'C:\\Windows' }, () => false), 'tar');
+  assert.equal(tarExecutable('linux', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+  assert.equal(tarExecutable('darwin', { SystemRoot: 'C:\\Windows' }, () => true), 'tar');
+  assert.deepEqual(seen, [
+    'D:\\WINNT\\System32\\tar.exe',
+    'E:\\Windows\\System32\\tar.exe',
+    'D:\\WINNT\\System32\\tar.exe',
+    'F:\\Win\\System32\\tar.exe',
+    'G:\\Win\\System32\\tar.exe',
+    'C:\\Windows\\System32\\tar.exe',
+    'C:\\Windows\\System32\\tar.exe',
+  ]);
 });

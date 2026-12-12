@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Full chat history carried over",
     "handoffCoverageCondensed": "Earlier messages were condensed. The full chat history is still available.",
     "handoffContentTitle": "Handoff content",
+    "resumedComplete": "Session resumed with intervening history",
+    "resumedCondensed": "Session resumed with condensed updates",
+    "workLogSize": "Work log · {{total}}",
     "sessionResumedPill": "Resumed original session",
     "handoffContentDesc": "Handoff — context summary sent to the new engine when switching (not part of the chat transcript; shown only here)",
     "handoffContentDescEnglishSource": "Handoff — context summary sent to the new engine when switching (not part of the chat transcript; shown only here)",
@@ -338,6 +341,24 @@
     "you": "You",
     "recentActivity": "Recent activity"
   },
+  "svg": {
+    "viewSource": "View source",
+    "viewImage": "View image",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Couldn't copy",
+    "viewOriginal": "View original",
+    "lossyHint": "Some effects aren't shown. View the original.",
+    "unsupported": "Can't show as an image",
+    "background": "Background",
+    "backgroundLight": "Light",
+    "backgroundDark": "Dark",
+    "backgroundChecker": "Checkerboard",
+    "fit": "Fit to window",
+    "actualSize": "1:1",
+    "download": "Download",
+    "downloadFailed": "Couldn't download"
+  },
   "actions": {
     "attachmentsPrefix": "Attachments: {{names}}",
     "justNow": "Just now",
@@ -389,6 +410,7 @@
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
     "piRestoreTimeoutQueued": "Pi timed out while resuming this session. Your message hasn’t been sent and is still queued.",
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
+    "modelImageInputUnsupported": "Image input is not enabled for the current model. Switch to a model that supports images, or enable “Supports image input” in model settings and retry.",
     "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
     "credentialSwitchWait": "Waiting for another Codex session to finish; it will send automatically once done",
     "aborting": "Stopping; queued messages will stay here",
@@ -737,8 +759,8 @@
       "summaryWithProvider": "Cindy sent your request as-is, and {{provider}}'s built-in safety or content policy blocked the response. This is not Cindy moderation or a local plugin block.",
       "cause1": "The prompt, an attachment, or earlier conversation context triggered the provider’s safety classifier.",
       "cause2": "An output safety filter stopped the model mid-generation.",
-      "action1": "Retrying the exact same prompt usually hits the same block; rephrase or remove the triggering section before sending again.",
-      "action2": "If earlier context caused the block, start a new session or switch to another model."
+      "action1": "Use Switch model & retry to continue with another model (the same model usually hits the same block), or rephrase before sending again.",
+      "action2": "With Smart routing auto-switch enabled, safety refusals automatically switch to another model while keeping earlier conversation history."
     },
     "overload": {
       "title": "Why the provider is busy",

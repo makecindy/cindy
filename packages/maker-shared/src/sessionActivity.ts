@@ -1,5 +1,66 @@
 import type { WorkingPhase } from './workingStatus.js';
 
+export const SESSION_ERROR_ATTENTION_TTL_MS = 4 * 60 * 60 * 1_000;
+
+export interface SessionErrorAttentionDeadline {
+  occurredAtMs?: number;
+  turnStartedAtMs?: number;
+  lastLegacyReceiptAtMs?: number;
+  expiresAtMs: number;
+}
+
+function positiveTimeMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export function resolveSessionErrorAttentionDeadline(
+  evidence: { occurredAtMs?: unknown; turnStartedAtMs?: unknown },
+  previous?: SessionErrorAttentionDeadline,
+  nowMs = Date.now(),
+): SessionErrorAttentionDeadline {
+  const occurredAtMs = positiveTimeMs(evidence.occurredAtMs);
+  const turnStartedAtMs = positiveTimeMs(evidence.turnStartedAtMs);
+  const newTurn = turnStartedAtMs !== undefined && previous !== undefined
+    && turnStartedAtMs > (previous.turnStartedAtMs ?? previous.expiresAtMs - SESSION_ERROR_ATTENTION_TTL_MS);
+  if (previous && (occurredAtMs === undefined ? !newTurn : occurredAtMs === previous.occurredAtMs)) {
+    const knownTurn = previous.turnStartedAtMs ?? turnStartedAtMs;
+    const lastLegacyReceiptAtMs = previous.occurredAtMs === undefined ? nowMs : undefined;
+    if (knownTurn === previous.turnStartedAtMs && lastLegacyReceiptAtMs === previous.lastLegacyReceiptAtMs) return previous;
+    return { ...previous, turnStartedAtMs: knownTurn, lastLegacyReceiptAtMs };
+  }
+  return {
+    occurredAtMs,
+    turnStartedAtMs,
+    lastLegacyReceiptAtMs: occurredAtMs === undefined ? nowMs : undefined,
+    expiresAtMs: Math.min(occurredAtMs ?? nowMs, nowMs) + SESSION_ERROR_ATTENTION_TTL_MS,
+  };
+}
+
+export function reconcileLegacySessionErrorDeadline(
+  previous: SessionErrorAttentionDeadline | undefined,
+  session: SessionInterruptionState,
+): SessionErrorAttentionDeadline | undefined {
+  const latestReceipt = previous?.lastLegacyReceiptAtMs;
+  const startedAt = positiveTimeMs(session.activeTurnStartedAt);
+  const endedAt = positiveTimeMs(session.lastTurnEndedAt);
+  if (!previous || latestReceipt === undefined || startedAt === undefined || endedAt === undefined
+    || endedAt < startedAt || endedAt > latestReceipt
+    || startedAt <= (previous.turnStartedAtMs ?? previous.expiresAtMs - SESSION_ERROR_ATTENTION_TTL_MS)) return previous;
+  return resolveSessionErrorAttentionDeadline({ turnStartedAtMs: startedAt }, previous, latestReceipt);
+}
+
+export function sessionErrorAttentionCutoffMs(nowMs: number = Date.now()): number {
+  return nowMs - SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
+export function isSessionErrorAttentionExpired(
+  occurredAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (typeof occurredAtMs !== 'number' || !Number.isFinite(occurredAtMs)) return false;
+  return nowMs - occurredAtMs >= SESSION_ERROR_ATTENTION_TTL_MS;
+}
+
 export function getSessionListActivityAt<Value>(session: {
   lastActivityAt?: Value | null;
   userSendAt?: Value | null;
@@ -60,6 +121,8 @@ export interface SessionActivitySnapshot {
   sessionId: string;
   phase: SessionActivityPhase;
   currentTurnActive?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  inflightSilenced?: boolean;
   workingPhase?: WorkingPhase;
   recordStatus?: SessionRecordStatus;
   startedAtMs: number | null;

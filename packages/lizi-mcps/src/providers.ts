@@ -106,6 +106,7 @@ export function createLiziMcpProviders(
       const baseDeps = opts.browser!;
       return {
         ...baseDeps,
+        getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         recipeFiles: baseDeps.recipeFiles
           ? () => baseDeps.recipeFiles!(resolveLiziMcpSessionContext(ctx).sessionId)
           : undefined,
@@ -230,6 +231,7 @@ export function createLiziMcpProviders(
       name: 'cindy_slack',
       isEnabled: (ctx) => {
         if ((ctx.agentKind === 'codex' || ctx.agentKind === 'pi') && !ctx.workingDir) return true;
+        if (opts.slackHook!.isSupersededByPlugin?.(ctx.workingDir)) return false;
         const bridge = opts.slackHook!.getBridge();
         if (bridge === null) return false;
         const a = bridge.availability();

@@ -32,6 +32,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
   const overrides = {
     authorizeCall: undefined,
     logger: undefined,
+    withInputAttempt: run => run(),
     sessionControl: {
       updateQueuedMessage: reject, cancelQueuedMessage: reject, steerQueuedMessage: reject,
       moveQueuedMessage: reject, holdQueuedMessage: reject, releaseQueueHold: reject,

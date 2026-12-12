@@ -35,6 +35,7 @@ import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
+import { GHOST_COMPOSER_STATE_TOPIC, GHOST_COMPOSER_STATE_EVENT, type GhostComposerState } from '@cindy/plugin-protocol';
 import type { Message } from '../../../renderer/lib/ccAgent.types.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -316,6 +317,50 @@ describe('indexed task content and state events', () => {
       files: [{ path: '/private/file.txt', name: 'file.txt' }], reasoning: 'private thinking' } } as Message;
   const subscriber = (): InstalledGhost => ({ ...ghost('reader', { topics: ['message', 'task-state'] }),
     approval: { state: 'approved', revision: 'r1' } });
+
+  it('requires both approved capabilities and sends only current composer snapshots after waking', async () => {
+    const rosterEntry = (capabilities: string[]): InstalledGhost => {
+      const g = ghost('composer', { topics: [GHOST_COMPOSER_STATE_TOPIC] });
+      return { ...g, manifest: { ...g.manifest, schemaVersion: 3, mcpApps: { host: { capabilities } } } };
+    };
+    const data: GhostComposerState = { sessionId: 'first', draftText: 'first task', draftRevision: 1,
+      attachments: [], runtimeConfig: { agentKind: 'codex', model: 'model-a', effort: null, fastMode: false, permissionMode: 'default' },
+      contextTokens: 25 };
+    let live = rosterEntry(['draft', 'context']);
+    let finishWake!: () => void;
+    const { gw, running, sent } = makeGateway({ findGhostForDelivery: () => live,
+      wake: () => new Promise<void>(resolve => { finishWake = resolve; }) });
+    const index = new GhostTaskEventIndex(), gateway = vi.fn(() => gw);
+    for (const entry of [rosterEntry(['draft']), rosterEntry(['context']), { ...live, enabled: false }]) {
+      index.replace([entry], owner);
+      expect(index.wantsComposerSnapshot(owner)).toBe(false);
+      index.publishComposerSnapshot(data, owner, () => true, gateway);
+    }
+    expect(gateway).not.toHaveBeenCalled();
+
+    index.replace([live], owner);
+    let current = true;
+    index.publishComposerSnapshot(data, owner, () => current, gateway);
+    current = false;
+    const latest = { ...data, sessionId: 'second', draftText: 'second task', draftRevision: 2 };
+    index.publishComposerSnapshot(latest, owner, () => true, gateway);
+    running.add('composer');
+    finishWake();
+    await Promise.resolve();
+    expect(sent.map(event => event.payload)).toEqual([expect.objectContaining({
+      name: GHOST_COMPOSER_STATE_EVENT, topic: GHOST_COMPOSER_STATE_TOPIC, data: latest,
+    })]);
+
+    running.delete('composer');
+    await Promise.resolve();
+    await Promise.resolve();
+    index.publishComposerSnapshot(latest, owner, () => true, gateway);
+    live = rosterEntry(['draft']);
+    running.add('composer');
+    finishWake();
+    await Promise.resolve();
+    expect(sent).toHaveLength(1);
+  });
 
   it.each([
     ['message', 'did-message-created', false, 1], ['task-state', 'did-task-state-changed', false, 1],

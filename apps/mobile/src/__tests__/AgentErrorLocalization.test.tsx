@@ -69,6 +69,34 @@ it('keeps a legacy snapshot deadline in cold history generic', async () => {
   expect(historical.rawError).toBe(message);
 });
 
+it.each(['openai', 'xd'])('shows confirmed request budget guidance in history and the live queue for %s', async providerId => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'This request exceeds the available budget.';
+  const reason = 'request_budget_exceeded';
+  const summary = '本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。';
+  const [historical, ordinary] = normalizeRemoteMessages([
+    { ...row(message), content: JSON.stringify({ message, reason, providerId }) },
+    { ...row('HTTP 429 Too Many Requests'), id: 'ordinary', clientId: 'ordinary' },
+  ]);
+  expect(historical.body).toBe(summary);
+  expect(ordinary.body).not.toBe(summary);
+
+  await act(async () => root.render(<InlineQueueSection providerId={providerId}
+    projection={{ error: message, errorReason: reason } as InputProjection}
+    onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain(summary);
+  const explain = host.querySelector<HTMLButtonElement>('[data-testid="agentError.explain"]');
+  if (providerId === 'openai') {
+    expect(explain).toBeTruthy();
+    await act(async () => explain!.click());
+    const details = host.querySelector('[data-testid="notice-explain-details"]');
+    expect(details?.textContent).toContain(i18n.t('message.errorExplain.providerQuotaExceeded.title'));
+    expect(details?.textContent).toContain(summary);
+  } else {
+    expect(explain).toBeNull();
+  }
+});
+
 it.each([
   { surface: 'live', startup: false }, { surface: 'tail', startup: false },
   { surface: 'live', startup: true }, { surface: 'tail', startup: true },
@@ -694,4 +722,83 @@ it('shows an unsent Pi restore timeout only for the recovered queue head', async
   expect(host.textContent).toContain('回复未完成');
   await render(timeout.replace('switch_session', 'get_state'), recovery);
   expect(host.textContent).toContain('回复未完成');
+});
+
+it.each(['live', 'tail'] as const)('offers switch-model-and-retry on mobile %s safety refusal and unlocks plain Retry after switching model', async surface => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'This content was flagged for possible cybersecurity risk.';
+  const retry = vi.fn();
+  const switchModelAndRetry = vi.fn();
+  const modelGroupSwitch = vi.fn();
+  const state = resolveSessionTailBanner({
+    messages: [{ ...row(error), content: { message: error, reason: 'provider-safety-refusal' } }],
+    session: null,
+    projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false,
+    continuationInFlight: false,
+    sessionMetadataSyncedForConnection: true,
+    interruptAcked: false,
+    hiddenErrorClientIds: new Set(),
+  });
+  expect(state?.kind === 'error-tail' && state.retryable).toBe(false);
+
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection
+        projection={{ error, errorReason: 'provider-safety-refusal', errorRetryText: 'blocked-prompt' } as InputProjection}
+        onRetryError={retry}
+        onClearError={vi.fn()}
+        onResume={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelGroupSwitchOffer={{ label: '换到 Claude Opus 4.6 继续', onPress: modelGroupSwitch }}
+      />
+    : <SessionTailBanner
+        state={state!}
+        onContinue={retry}
+        onDismiss={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelGroupSwitchOffer={{ label: '换到 Claude Opus 4.6 继续', onPress: modelGroupSwitch }}
+      />));
+
+  expect(host.textContent).toContain(i18n.t('session.tail.providerSafetyRefusal'));
+  expect(host.querySelector(surface === 'live' ? '[data-testid="queue.inline.retryButton"]' : '[data-testid="session.tailBanner.continue"]')).toBeNull();
+  const switchBtn = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.switchModelAndRetryButton"]'
+    : '[data-testid="session.tailBanner.switchModelAndRetry"]');
+  expect(switchBtn).not.toBeNull();
+  await act(async () => { (switchBtn as HTMLButtonElement).click(); });
+  expect(switchModelAndRetry).toHaveBeenCalledOnce();
+
+  const groupBtn = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.modelGroupSwitchButton"]'
+    : '[data-testid="session.tailBanner.modelGroupSwitch"]');
+  expect(groupBtn).not.toBeNull();
+  await act(async () => { (groupBtn as HTMLButtonElement).click(); });
+  expect(modelGroupSwitch).toHaveBeenCalledOnce();
+
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection
+        projection={{ error, errorReason: 'provider-safety-refusal', errorRetryText: 'blocked-prompt' } as InputProjection}
+        onRetryError={retry}
+        onClearError={vi.fn()}
+        onResume={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelSwitchedSinceRefusal
+      />
+    : <SessionTailBanner
+        state={state!}
+        onContinue={retry}
+        onDismiss={vi.fn()}
+        onSwitchModelAndRetry={switchModelAndRetry}
+        modelSwitchedSinceRefusal
+      />));
+
+  expect(host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.switchModelAndRetryButton"]'
+    : '[data-testid="session.tailBanner.switchModelAndRetry"]')).toBeNull();
+  const unlockedRetry = host.querySelector(surface === 'live'
+    ? '[data-testid="queue.inline.retryButton"]'
+    : '[data-testid="session.tailBanner.continue"]');
+  expect(unlockedRetry).not.toBeNull();
+  await act(async () => { (unlockedRetry as HTMLButtonElement).click(); });
+  expect(retry).toHaveBeenCalledOnce();
 });

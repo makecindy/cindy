@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
   parseByokCredentialsResponse,
   parseByokProvidersResponse,
 } from "../byok.js";
@@ -44,6 +45,38 @@ const credentials = {
 };
 
 describe("BYOK wire contract", () => {
+  it("accepts a plugin-only chat model only when negotiated and drops malformed bindings without losing built-in models", () => {
+    const provider = directory.providers[0]!;
+    const binding = { market: "organization", pluginId: "c" + "a".repeat(24), ghostId: "droid", name: "Droid" };
+    const model = { ...provider.models[0], id: "plugin-only", nativeApi: "anthropic-messages", agents: [], perAgent: {}, pluginEngine: { wireProtocol: "anthropic-messages" } };
+    const response = { ...directory, schemaVersion: 3, providers: [{ ...provider, pluginEngine: binding, models: [...provider.models, model] }] };
+    const capabilities = [BYOK_PLUGIN_ENGINES_CAPABILITY];
+    expect(parseByokProvidersResponse(response, capabilities)).toMatchObject({
+      ok: true, value: { providers: [{ pluginEngine: binding, models: [{ id: provider.models[0]!.id }, { id: "plugin-only", agents: [], pluginEngine: model.pluginEngine }] }] },
+    });
+    expect(parseByokProvidersResponse(response).ok).toBe(false);
+    const malformed = { ...response, providers: [{ ...response.providers[0], pluginEngine: { ...binding, market: "public" } }] };
+    const result = parseByokProvidersResponse(malformed, capabilities);
+    expect(result).toMatchObject({ ok: true, value: { providers: [{ models: [{ id: provider.models[0]!.id }, { id: "plugin-only", invalidPluginEngineModel: true }] }] } });
+    if (result.ok) {
+      expect(result.value.providers[0]).not.toHaveProperty("pluginEngine");
+      expect(result.value.providers[0]?.invalidPluginEngine).toMatchObject({ ghostId: "droid" });
+    }
+    expect(parseByokProvidersResponse({ ...response, providers: [{ ...provider, pluginEngine: binding, models: [{ ...provider.models[0], pluginEngine: model.pluginEngine }] }] }).ok).toBe(false);
+  });
+
+  it.each([
+    { nativeApi: "openai-responses", mode: "chat" },
+    { nativeApi: "openai-images", mode: "image_generation", agents: [], perAgent: {} },
+  ])("pauses a binding for incompatible plugin model metadata (%#)", patch => {
+    const provider = directory.providers[0]!;
+    const binding = { market: "organization", pluginId: "c" + "a".repeat(24), ghostId: "droid", name: "Droid" };
+    const model = { ...provider.models[0], id: "other", ...patch, pluginEngine: { wireProtocol: "anthropic-messages" } };
+    const result = parseByokProvidersResponse({ ...directory, schemaVersion: 3, providers: [{ ...provider, pluginEngine: binding, models: [...provider.models, model] }] }, [BYOK_PLUGIN_ENGINES_CAPABILITY]);
+    expect(result).toMatchObject({ ok: true, value: { providers: [{ pluginEngine: binding, invalidPluginEngine: { ghostId: "droid" }, models: [{ id: provider.models[0]!.id }, { id: "other" }] }] } });
+    if (result.ok) expect(result.value.providers[0]!.models[1]).not.toHaveProperty("pluginEngine");
+  });
+
   it("reads v2 artwork and drops unknown directory, provider and image-binding fields", () => {
     const icon = '<svg>' + 'a'.repeat(6133) + '</svg>';
     const imageBinding = {

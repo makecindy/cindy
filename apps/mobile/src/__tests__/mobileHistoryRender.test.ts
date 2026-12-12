@@ -909,3 +909,37 @@ it('relocates an async ask_user when streaming prefix cache spans its reply', ()
     .map((item) => item.type === 'message' ? `${item.message.kind}:${item.message.source.clientId}` : '');
   expect(afterIds).toEqual(['user:u0', 'assistant:a0', 'user:u1', 'ask_user:ask1', 'assistant:stream']);
 });
+
+
+it('does not close a running root turn when expanding subagent user details', async () => {
+  const report = { ...row(1, 'assistant', '## Summary\n\n- First result\n- Second result'), agentMeta: { turnCompleted: true } };
+  const agent = { ...call(2, 'Agent', 'agent-1'), content: { toolName: 'Agent', toolUseId: 'agent-1', input: { description: 'Inspect' } } };
+  const rows = [
+    row(0, 'user', 'Investigate'),
+    report,
+    agent,
+    { ...row(3, 'user', 'Child request'), agentMeta: { parentUuid: 'agent-1' } },
+    { ...row(4, 'assistant', 'Child progress'), agentMeta: { parentUuid: 'agent-1', isStreaming: true } },
+  ];
+  const { view, details, render } = harness(rows, true, true);
+  const finalKeys = (items: readonly MobileMessageRenderItem[]): string[] => items.flatMap(item => {
+    if (item.type === 'message') return item.message.isTurnFinalAssistant ? [item.message.key] : [];
+    if (item.type === 'work_group') return finalKeys(item.children);
+    if (item.type === 'subagent_group') return finalKeys(item.childItems);
+    return [];
+  });
+  try {
+    await view.refresh();
+    const collapsed = render();
+    expect(finalKeys(collapsed)).toEqual([]);
+    expect(details).not.toHaveBeenCalled();
+    const card = collapsed.find(item => item.type === 'subagent_group');
+    if (card?.type !== 'subagent_group' || !card.deferred) throw new Error('Missing deferred subagent');
+    card.deferred.toggle();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(card.deferred!.key!)?.complete).toBe(true));
+    expect(finalKeys(buildMobileMessageRenderItems(rows, { isSessionStreaming: true }))).toEqual([]);
+    expect(finalKeys(render())).toEqual([]);
+  } finally {
+    view.setActive(false);
+  }
+});

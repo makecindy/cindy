@@ -3,7 +3,8 @@ import { Alert } from 'react-native';
 import type { useRouter } from 'expo-router';
 import type { TFunction } from 'i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { editedMaintenanceDraft } from './maintenanceOutboxDraft';
+import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { getCurrentMobileOutboxRecords, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
 import { retryCreationPatch } from './cancelledCreationDraft';
@@ -164,6 +165,7 @@ export function usePendingOutboxActions({
 }
 
 export function usePendingSendActions(options: {
+  deviceId?: string;
   waitingComputerName?: string;
   reconnectComputer?: () => void;
   beginQueueEdit(item: QueuedRemoteMessage): void;
@@ -207,6 +209,17 @@ export function usePendingSendActions(options: {
         latest.current.steerQueueItem(target);
       },
       onMove: (clientId, direction) => latest.current.moveQueueItem(clientId, direction),
+      async onSaveMaintenanceDraft(record, text) {
+        if (record.deviceId !== latest.current.deviceId || record.item.sessionId !== latest.current.sessionId
+          || !getCurrentMobileOutboxRecords().includes(record)) return false;
+        try {
+          await mobileDurableOutbox.update(record, editedMaintenanceDraft(record, text, remoteSessionStore.getSessionDeviceId));
+          return true;
+        } catch (error) {
+          if (getCurrentMobileOutboxRecords().includes(record)) Alert.alert(humanizeRemoteError(error));
+          return false;
+        }
+      },
       onRetryOutbox: (clientId) => latest.current.retryOutboxItem(clientId),
       onRemoveOutbox: (clientId) => latest.current.removeOutboxItem(clientId),
       onMutateUnsent: canMutateUnsent ? (mutation) => latest.current.mutateUnsent?.(mutation) : undefined,

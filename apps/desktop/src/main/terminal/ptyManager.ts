@@ -9,7 +9,7 @@ import {
   type ShellId,
   type ResolvedShell,
 } from './shellResolver.js';
-import { defaultPtySpawn, type PtySpawnFn } from './ptyFactory.js';
+import { defaultPtySpawn, releaseWindowsPtyOnExit, type PtySpawnFn } from './ptyFactory.js';
 
 const log = createLogger('terminal/pty-manager');
 
@@ -398,6 +398,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     };
 
     const pty = this.spawnFn(resolved.command, resolved.args, spawnOpts);
+    if (this.platform === 'win32') releaseWindowsPtyOnExit(pty);
     const session: PtySession<Owner> = {
       id: opts.id,
       pty,

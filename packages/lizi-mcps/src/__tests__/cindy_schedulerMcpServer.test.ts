@@ -3009,7 +3009,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
   });
 
   it('defaults companion schedule_create groupDelivery to caller bot, authorizes owner plan, and clears on update', async () => {
-    const grant = vi.fn(async () => undefined);
+    const grant = vi.fn(async (): Promise<'confirm'> => 'confirm');
     const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
     const groupUuid = '20000000-0000-4000-8000-000000000100';
     const h = await makeHarness({
@@ -3038,6 +3038,8 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       expect(created.envelope).toMatchObject({
         ok: true,
         data: {
+          groupNeedsConfirmation: true,
+          groupDeliveryNotice: expect.stringContaining('自动化'),
           groupDelivery: {
             groupId: groupUuid,
             sender: 'bot',

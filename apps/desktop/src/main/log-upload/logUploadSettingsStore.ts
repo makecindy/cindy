@@ -8,15 +8,34 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
 import { inspectSettingsFile } from '../maker-host/settings-inspection.js';
+import {
+  readAutoDiagnosticsDefault,
+  resolveEffectiveAutoDiagnostics,
+  type AutoDiagnosticsDefault,
+} from './autoDiagnosticsDefault';
 
 const log = desktopMakerLogger.child('log-upload-settings');
 
 export function inspectLogUploadSettings() {
-  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
+  const result = inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
     validate: (raw) => {
       if (classifyProbe(JSON.stringify(raw)) !== 'valid') throw new Error('Invalid setting');
     },
   });
+  if (result.status !== 'ready') return result;
+  const customized = result.sources.crashAutoUploadEnabled === 'override';
+  let channelDefault: AutoDiagnosticsDefault;
+  try {
+    channelDefault = customized ? { enabled: false, source: 'stable' } : readAutoDiagnosticsDefault();
+  } catch {
+    return { status: 'unreadable' as const };
+  }
+  const crashAutoUploadEnabled = resolveEffectiveAutoDiagnostics({
+    customized,
+    storedEnabled: result.value.crashAutoUploadEnabled,
+    channelDefault,
+  });
+  return { ...result, value: { ...result.value, crashAutoUploadEnabled } };
 }
 
 export interface LogUploadSettings {
@@ -105,9 +124,18 @@ export function readLogUploadSettings(): LogUploadSettings {
   return store.read();
 }
 
-export function isCrashAutoUploadEnabled(): boolean {
+export function isCrashAutoUploadEnabled(
+  channelDefault: AutoDiagnosticsDefault | (() => AutoDiagnosticsDefault) = readAutoDiagnosticsDefault,
+): boolean {
   probeRecordOnce();
-  return store.read().crashAutoUploadEnabled;
+  const state = store.readState();
+  const customized = state.customizedKeys.includes('crashAutoUploadEnabled');
+  if (customized) return state.value.crashAutoUploadEnabled;
+  return resolveEffectiveAutoDiagnostics({
+    customized,
+    storedEnabled: state.value.crashAutoUploadEnabled,
+    channelDefault: typeof channelDefault === 'function' ? channelDefault() : channelDefault,
+  });
 }
 
 export function isCrashAutoUploadCustomized(): boolean {

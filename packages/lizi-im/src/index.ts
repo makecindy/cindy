@@ -56,7 +56,11 @@ export type {
   InteractiveCardButton,
   InteractiveCardSpec,
   StreamingTextHandle,
+  StreamingReplaceOptions,
   StreamingFinalizeOptions,
+  StreamingPlanItem,
+  StreamingPlanItemStatus,
+  StreamingPlanSnapshot,
   StreamingProcessRecord,
   SendFileResult,
 } from './types.js';

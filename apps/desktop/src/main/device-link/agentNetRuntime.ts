@@ -142,6 +142,10 @@ export function agentNetNetworkChanged(): void {
   current?.networkChanged?.();
   for (const socket of scopedSockets) socket.networkChanged?.();
 }
+export function refreshAgentNetLocalCandidates(): void {
+  current?.refreshLocalCandidates?.();
+  for (const socket of scopedSockets) socket.refreshLocalCandidates?.();
+}
 export function agentNetRelayStalled(peer: string): void { sessionSocket(peer)?.relayStalled?.(peer); }
 export function agentNetNoteDeviceRemoved(deviceId: string): void { currentMembership()?.noteRemoved(deviceId); }
 export function agentNetDeviceAccepted(deviceId: string): boolean {

@@ -1,14 +1,25 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useMinuteClock } from '@/hooks/useMinuteClock';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useLocalSessionDisplayActivity } from '@/features/cc-agent/hooks/useLocalSessionDisplayActivity';
 import { useSessionAttentionKindsWithOrcaLeads } from '@/features/cc-agent/lib/orcaLeadWorkerAttention';
 import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
-import { makerChatStore } from '@/lib/makerChatStore';
+import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
-import { selectProviderTasks, rankProviderTasks, providerTaskSummary, attributeProviderTask, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, providerTaskPendingLocalRouteSelection, providerTaskModels, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+
+interface ProviderTaskLocalDetails {
+  pendingIssueConfirm: boolean;
+  worktreeStatus?: 'creating' | 'failed';
+  switchIntent: AgentSwitchIntentRecord | null;
+}
+
+const unsubscribeNothing = () => () => undefined;
 
 function subscribeExtraStatus(notify: () => void) {
   const offChat = makerChatStore.subscribeAll(notify);
@@ -17,47 +28,92 @@ function subscribeExtraStatus(notify: () => void) {
 }
 
 export function useProviderTasksInUse(providerId: string, providers: readonly ProviderView[], index?: ProviderTaskRouteIndex) {
+  const key = index ? providerId : providerTaskKey(null, providerId);
+  const { usages, truncated } = useProviderTaskUsages(index, key, providers, providerId);
+  return useMemo(() => usages.get(key) ?? { rows: [], summary: providerTaskSummary([], truncated) }, [usages, key, truncated]);
+}
+
+export function useRouteProviderTasks(routeId: string, index: ProviderTaskRouteIndex) {
+  return useProviderTaskUsages(index, null, index.local, routeId).usages;
+}
+
+function useProviderTaskUsages(
+  index: ProviderTaskRouteIndex | undefined,
+  providerKey: string | null,
+  providers: readonly ProviderView[],
+  providerOrRouteId: string,
+) {
   const { sessions } = useCCSessions({ includeArchived: 'active' });
   const selfDeviceId = useCurrentAuthDeviceId();
   const { displayRunningSessionIds, localActivities } = useLocalSessionDisplayActivity(sessions);
   const attention = useSessionAttentionKindsWithOrcaLeads();
   const schedules = usePublishedAutomationScheduleSessionIndex();
-  const matches = useMemo(() => {
-    if (!index) return { candidates: selectProviderTasks(sessions, providers, providerId, selfDeviceId), names: new Map<string, string>() };
+  const shown = useWindowShown();
+  const currentIndex = useMemo(() => index ? { ...index, selfDeviceId }
+    : localProviderTaskIndex(providers, providerKey ?? '', selfDeviceId), [index, providers, providerKey, selfDeviceId]);
+  const { candidates, attributions } = useMemo(() => {
+    const attributions = new Map<string, ProviderTaskAttribution>();
     const candidates: typeof sessions = [];
-    const names = new Map<string, string>();
-    const currentIndex = { ...index, selfDeviceId };
+    if (providerKey === '') return { candidates, attributions };
     for (const session of sessions) {
-      const attribution = attributeProviderTask(session, currentIndex);
-      if (attribution?.key !== providerId) continue;
-      candidates.push(session);
-      if (attribution.modelName) names.set(session.id, attribution.modelName);
-    }
-    return { candidates, names };
-  }, [sessions, providers, providerId, selfDeviceId, index]);
-  const { candidates, names } = matches;
-  const getExtraStatus = useMemo(() => {
-    let previous = '';
-    let result = new Map<string, { pendingIssueConfirm: boolean; worktreeStatus?: 'creating' | 'failed' }>();
-    return () => {
-      const values = candidates.map(session => {
-        const issue = !session.remoteHostId && makerChatStore.hasPendingIssueConfirm(session.id);
-        const worktree = worktreeCreationStore.get(session.id)?.status;
-        return (issue ? 1 : 0) + (worktree === 'creating' ? 2 : worktree === 'failed' ? 4 : 0);
-      });
-      const fingerprint = values.join('');
-      if (fingerprint !== previous) {
-        previous = fingerprint;
-        result = new Map(candidates.flatMap((session, index) => {
-          const value = values[index];
-          return value ? [[session.id, { pendingIssueConfirm: Boolean(value & 1), worktreeStatus: value & 2 ? 'creating' : value & 4 ? 'failed' : undefined }]] : [];
-        }));
+      if (providerKey === null) {
+        const binding = session.modelGroupBinding;
+        if (!binding || (binding.selection.deviceId && binding.selection.deviceId !== selfDeviceId)) continue;
+        if ((binding.parentId ?? binding.selection.id) !== providerOrRouteId) continue;
       }
-      return result;
+      const attribution = attributeProviderTask(session, currentIndex);
+      if (!attribution || (providerKey !== null && attribution.key !== providerKey)) continue;
+      candidates.push(session);
+      attributions.set(session.id, attribution);
+    }
+    return { candidates, attributions };
+  }, [sessions, providerKey, providerOrRouteId, selfDeviceId, currentIndex]);
+  const watchRoutes = shown && candidates.some(session => providerTaskAutoRouteSelection(session, selfDeviceId)
+    || providerTaskPendingLocalRouteSelection(session, selfDeviceId));
+  const { config } = useModelGroups(watchRoutes, { includeHidden: true });
+  const routeTime = useMinuteClock(watchRoutes && config.routes.some(route => route.exceptions?.some(exception => exception.when.type === 'hours')));
+  const getLocalDetails = useMemo(() => {
+    let previous = new Map<string, ProviderTaskLocalDetails>();
+    return () => {
+      const details = candidates.map(session => {
+        const worktree = worktreeCreationStore.get(session.id)?.status;
+        return {
+          pendingIssueConfirm: !session.remoteHostId && makerChatStore.hasPendingIssueConfirm(session.id),
+          worktreeStatus: worktree === 'creating' || worktree === 'failed' ? worktree : undefined,
+          switchIntent: makerChatStore.getAgentSwitchIntent(session.id),
+        };
+      });
+      const changed = candidates.length !== previous.size || candidates.some((session, position) => {
+        const before = previous.get(session.id);
+        const after = details[position];
+        return !before || before.pendingIssueConfirm !== after.pendingIssueConfirm
+          || before.worktreeStatus !== after.worktreeStatus || before.switchIntent !== after.switchIntent;
+      });
+      if (changed) previous = new Map(candidates.map((session, position) => [session.id, details[position]]));
+      return previous;
     };
   }, [candidates]);
-  const localStatus = useSyncExternalStore(subscribeExtraStatus, getExtraStatus, getExtraStatus);
-  const rows = useMemo(() => rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus).map(row => ({ ...row, modelName: names.get(row.session.id) })), [candidates, displayRunningSessionIds, localActivities, attention, schedules, localStatus, names]);
+  const localDetails = useSyncExternalStore(shown && candidates.length > 0 ? subscribeExtraStatus : unsubscribeNothing, getLocalDetails, getLocalDetails);
+  const rowsByProvider = useMemo(() => {
+    const rowsByProvider = new Map<string, ProviderTaskRow[]>();
+    const rows = rankProviderTasks(candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails);
+    for (const row of rows) {
+      const attribution = attributions.get(row.session.id);
+      if (!attribution) continue;
+      const nextTurn = resolveProviderTaskNextTurn(row.session, currentIndex, config, localDetails.get(row.session.id)?.switchIntent ?? null, routeTime || undefined);
+      const entry: ProviderTaskRow = {
+        ...row, pluginEngine: attribution.pluginEngine,
+        ...providerTaskModels(row.session, attribution.modelName, nextTurn),
+      };
+      const providerRows = rowsByProvider.get(attribution.key);
+      if (providerRows) providerRows.push(entry);
+      else rowsByProvider.set(attribution.key, [entry]);
+    }
+    return rowsByProvider;
+  }, [candidates, displayRunningSessionIds, localActivities, attention, schedules, localDetails, attributions, currentIndex, config, routeTime]);
   const truncated = sessionsStore.isAtLimit('active');
-  return useMemo(() => ({ rows, summary: providerTaskSummary(rows, truncated) }), [rows, truncated]);
+  const usages = useMemo(() => new Map<string, ProviderTaskUsage>(
+    Array.from(rowsByProvider, ([key, rows]) => [key, { rows, summary: providerTaskSummary(rows, truncated) }]),
+  ), [rowsByProvider, truncated]);
+  return { usages, truncated };
 }

@@ -6,7 +6,7 @@ import {
   SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY,
   type Envelope, type HelloPayload, type PresenceSnapshot,
 } from '@cindy/device-link-protocol';
-import { computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, type WsLike, type WsWireGuard } from '@cindy/device-link';
+import { byteLength, computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, type WsLike, type WsWireGuard } from '@cindy/device-link';
 import { CERT_LIFETIME_MS, delegationEndpointCertificate, delegationVisibleTo, type Delegation, type DeviceView } from '@cindy/agent-net-protocol';
 import { frameMatchesDelegation, scopedFrame, delegatedPeerKey, delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { AGENT_NET_SESSION_V2, DRAIN_LOW_WATER_BYTES, MAX_CHANNEL_PENDING_BYTES, type PathPreference, type PeerChannel, type PeerChannelSendGuard, type RelayRoute, type RosterEntry, type SessionWire, type Transport } from './types.js';
@@ -123,7 +123,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private lastRelayConnectMs: number | null = null;
   private pending = new Map<string, { frame: Envelope; bytes: number; resend?: boolean; wireGuard?: WsWireGuard; handoffOnClose?: boolean }[]>();
   private pendingBytes = 0;
-  private sentRequests = new Map<string, { peer: string; at: number; frame: Envelope }>();
+  private sentRequests = new Map<string, { peer: string; at: number; dst?: string; sharedTask?: Envelope['sharedTask']; providerShare?: Envelope['providerShare'] }>();
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
   private closed = false;
@@ -764,6 +764,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!this.uplink) this.reconnectRelayNow(false);
     else this.uplink.probeRelay?.();
   }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.transport?.refreshLocalCandidates?.();
+  }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
     this.transport?.setStunServers?.(servers);
@@ -972,7 +975,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       wireGuard = undefined;
       handoffOnClose = true;
     }
-    if (utf8(text).length > MAX_FRAME_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
+    if (byteLength(text) > MAX_FRAME_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
     const frame = JSON.parse(text) as Envelope;
     if (frame.v !== PROTOCOL_VERSION) throw new Error('VERSION_MISMATCH');
     if (!this.ready) {
@@ -1062,17 +1065,28 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!id || !this.authorized(id)) { this.reject(frame, 'DEVICE_OFFLINE'); return; }
     const resend = frame.kind === 'link-open' && !!frame.id && this.sentRequests.has(frame.id);
     if (frame.id && ['invoke', 'link-open'].includes(frame.kind)) {
-      for (const [request, item] of this.sentRequests) if (performance.now() - item.at > 15 * 60_000) this.sentRequests.delete(request);
+      const now = performance.now();
+      for (const [request, item] of this.sentRequests) {
+        if (now - item.at <= 15 * 60_000) break;
+        this.sentRequests.delete(request);
+      }
       for (const [peer, last] of this.lastLinkOpens) if (!this.sentRequests.has(last.id)) this.lastLinkOpens.delete(peer);
       if (!resend) {
-        if (this.sentRequests.size >= 10_000) { this.reject(frame, 'BACKPRESSURE'); return; }
-        this.sentRequests.set(frame.id, { peer: id, at: performance.now(), frame });
+        const existed = this.sentRequests.delete(frame.id);
+        if (!existed && this.sentRequests.size >= 10_000) { this.reject(frame, 'BACKPRESSURE'); return; }
+        this.sentRequests.set(frame.id, {
+          peer: id,
+          at: now,
+          ...(frame.dst !== undefined ? { dst: frame.dst } : {}),
+          ...(frame.sharedTask !== undefined ? { sharedTask: frame.sharedTask } : {}),
+          ...(frame.providerShare !== undefined ? { providerShare: frame.providerShare } : {}),
+        });
       }
       if (frame.kind === 'link-open' && unscoped) this.lastLinkOpens.set(id, { id: frame.id });
     }
     const peer = this.peers.get(id);
     if (peer) { this.noteLinkOpenWrite(frame, peer); this.write(peer, frame, resend, wireGuard, handoffOnClose); return; }
-    const bytes = utf8(JSON.stringify(frame)).length;
+    const bytes = byteLength(JSON.stringify(frame));
     const queue = this.pending.get(id) ?? [];
     if (queue.length >= 64 || this.bufferedAmount + bytes > MAX_CHANNEL_PENDING_BYTES) { if (!resend) this.reject(frame, 'BACKPRESSURE'); return; }
     queue.push({ frame, bytes, resend, ...(wireGuard ? { wireGuard } : {}), ...(handoffOnClose ? { handoffOnClose: true } : {}) }); this.pending.set(id, queue); this.pendingBytes += bytes;
@@ -1405,10 +1419,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       return;
     }
     if (frame.kind === 'relay-error') {
-      const request = frame.id && this.sentRequests.get(frame.id);
-      if (!request || request.peer !== peer.deviceId) return;
-      this.deliver({ ...frame, sharedTask: request.frame.sharedTask, providerShare: request.frame.providerShare,
-        src: peer.deviceId, payload: { ...(frame.payload as object), dst: request.frame.dst } }); return;
+      const request = frame.id ? this.sentRequests.get(frame.id) : undefined;
+      if (!frame.id || !request || request.peer !== peer.deviceId) return;
+      this.sentRequests.delete(frame.id);
+      this.deliver({ ...frame, sharedTask: request.sharedTask, providerShare: request.providerShare,
+        src: peer.deviceId, payload: { ...(frame.payload as object), dst: request.dst } }); return;
     }
     if (d) {
       const projected = scopedFrame(d, frame, this.options.client.delegation ? 'host' : 'guest', this.options.client.delegation ? peer.deviceId : this.deviceId);

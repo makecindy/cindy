@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { acknowledgeGroupFailure } from '../botReadState';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotGroupCapabilityNotice } from '../BotGroupCapabilityNotice';
 import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from '../BotGroupRuntimeFailureNotice';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 
-vi.mock('../botReadState', () => ({ acknowledgeGroupFailure: vi.fn(async () => true) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: { name?: string }) => {
   const code = key.split('.').at(-1)!;
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
@@ -20,48 +18,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, para
 afterEach(cleanup);
 
 describe('group failure notice', () => {
-  it('acknowledges only a visible failure in the active pane and drops queued callbacks after leaving it', async () => {
-    const report = vi.mocked(acknowledgeGroupFailure);
-    report.mockClear();
-    let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
-    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: typeof observe) { observe = callback; }
-      observe() {}
-      disconnect() {}
-    });
-    onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
-    const renderNotice = (groupId?: string) => <BotGroupRuntimeFailureNotice name="Nova" code="RUNTIME_TIMEOUT"
-      groupId={groupId} noticeId="execution-failure:e1:2" updatedAt={300} />;
-    const view = render(renderNotice('g1'));
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    expect(report).not.toHaveBeenCalled();
-    focus.mockReturnValue(true);
-    observe([{ isIntersecting: false, intersectionRatio: 0 }]);
-    fireEvent.focus(window);
-    expect(report).not.toHaveBeenCalled();
-    view.container.setAttribute('aria-hidden', 'true');
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    expect(report).not.toHaveBeenCalled();
-    view.container.removeAttribute('aria-hidden');
-    await Promise.resolve();
-    expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.e1.2', 300);
-    view.rerender(renderNotice());
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    expect(report).toHaveBeenCalledTimes(1);
-  });
-
-  it('acknowledges visible inline failure notes for sidebar red-dot clearing', async () => {
-    const report = vi.mocked(acknowledgeGroupFailure).mockReset().mockResolvedValue(true);
-    let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
-    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: typeof observe) { observe = callback; }
-      observe() {}
-      disconnect() {}
-    });
-    onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
-    render(<BotGroupInlineFailureNote members={[]} groupId="g1" failures={[{
+  it('renders inline failure note and reveals failure details in popover on click', () => {
+    render(<BotGroupInlineFailureNote members={[]} failures={[{
       executionId: 'e9',
       epoch: 3,
       sourceMessageId: 'm1',
@@ -71,9 +29,10 @@ describe('group failure notice', () => {
       planId: null,
       updatedAt: 450,
     }]} />);
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    await Promise.resolve();
-    expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.e9.3', 450);
+    const trigger = screen.getByTestId('bot-group-inline-failure');
+    expect(trigger.textContent).toContain('Nova');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('bot-group-inline-failure-popover').textContent).toContain('回复超时');
   });
 
   it('explains an unclaimed attempt in an error notice card without claiming offline or suggesting another model', () => {
@@ -85,35 +44,6 @@ describe('group failure notice', () => {
     expect(card.textContent).toContain('伙伴的所属成员');
     expect(card.textContent).toContain('网络是否连接');
     expect(card.textContent).not.toMatch(/已离线|已关机|其他可用模型/);
-  });
-  it('retries a failed read on the next viewing and coalesces pending and completed writes', async () => {
-    const report = vi.mocked(acknowledgeGroupFailure).mockReset().mockResolvedValue(true).mockResolvedValueOnce(false);
-    let observe!: (entries: Partial<IntersectionObserverEntry>[]) => void;
-    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: typeof observe) { observe = callback; }
-      observe() {}
-      disconnect() {}
-    });
-    onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
-    const view = render(<BotGroupRuntimeFailureNotice name="Nova" code="RUNTIME_TIMEOUT"
-      groupId="g1" noticeId="execution-failure:e1:2" updatedAt={300} />);
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    fireEvent.focus(window);
-    expect(report).toHaveBeenCalledTimes(1);
-    await Promise.resolve();
-    observe([{ isIntersecting: false, intersectionRatio: 0 }]);
-    fireEvent.focus(window);
-    expect(report).toHaveBeenCalledTimes(1);
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    expect(report).toHaveBeenCalledTimes(2);
-    expect(report).toHaveBeenLastCalledWith('thread:failure.g1.e1.2', 300);
-    await Promise.resolve();
-    fireEvent.focus(window);
-    expect(report).toHaveBeenCalledTimes(2);
-    view.unmount();
-    observe([{ isIntersecting: true, intersectionRatio: 1 }]);
-    expect(report).toHaveBeenCalledTimes(2);
   });
   it.each([undefined, 'future-reason'])('keeps the generic timeout for older or unknown reasons: %s', reason => {
     const { container } = render(<BotGroupRuntimeFailureNotice name="A" code="RUNTIME_TIMEOUT" reason={reason} />);

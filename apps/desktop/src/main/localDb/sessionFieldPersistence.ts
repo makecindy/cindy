@@ -34,6 +34,7 @@ export const REMOTE_PERSIST_FIELDS = new Set([
 
 export interface PersistSessionFieldsOptions {
   allowEmptyEffort?: boolean;
+  beforeDirectoryCommit?: () => void;
   modelChoiceCommit?: SessionModelChoiceCommit;
 }
 
@@ -43,6 +44,10 @@ export async function persistSessionFieldsWith(
   patch: Record<string, unknown>,
   options?: PersistSessionFieldsOptions,
 ): Promise<void> {
+  if (options?.beforeDirectoryCommit && (options.modelChoiceCommit ||
+      Object.keys(patch).some(key => key !== 'extraDirs' && key !== 'writableDirs'))) {
+    throw new Error('Expected only a directory grant update');
+  }
   const { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched } = ports;
   const registeredSessionIpcOpts = { get applyContextWindowBudget() { return ports.applyContextWindowBudget(); } };
   const ownerScope = captureOwnerScope();
@@ -70,7 +75,8 @@ export async function persistSessionFieldsWith(
     }
   }
   if (Object.keys(clean).length === 0) return;
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = client.drizzle;
   const hasBudgetChange = clean.contextWindowBudget !== undefined;
   const previousContextWindowBudget: number | null = hasBudgetChange
     ? readSessionContextWindowBudget(sessionId)
@@ -86,7 +92,10 @@ export async function persistSessionFieldsWith(
   if (Object.keys(setObj).length > 0) {
     const update = db.update(sessions).set(setObj)
       .where(commit ? sessionChoiceCommitPredicate(sessionId, commit) : eq(sessions.id, sessionId));
-    if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
+    if (options?.beforeDirectoryCommit) {
+      const { sql, params } = update.toSQL();
+      await client.exec(sql, params, options.beforeDirectoryCommit);
+    } else if (commit) assertModelChoiceCurrent((await update.run()).changes === 1);
     else await update;
   } else if (!hasBudgetChange) {
     return;

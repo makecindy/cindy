@@ -18,7 +18,7 @@ import type { MakeDoctorReport } from '../../shared/cindyMakeDoctor.js';
 import type { GoalController } from '../goal-host/controller.js';
 import type { LearnController } from '../learn-host/controller.js';
 import type { DesktopCommandContext, DesktopCommandRegistry } from './registry.js';
-import { helpCommand, jumpSessionCommand } from './windowBuiltins.js';
+import { helpCommand, jumpSessionCommand, reviewCommand } from './windowBuiltins.js';
 
 const log = createLogger('desktop-commands');
 
@@ -498,14 +498,7 @@ export function registerBuiltinDesktopCommands(
     },
   });
 
-  registry.register({
-    name: 'review',
-    description:
-      'Review the current task in a fresh, memory-free, read-only reviewer task. Supports code changes, files, documents, and images. Usage: /review [focus or path]',
-    execute: () => {
-      throw new Error('/review must be started from a task composer');
-    },
-  });
+  registry.register(reviewCommand);
 
   registry.register({
     name: 'goal',

@@ -222,6 +222,19 @@
         "handheld": "掌機"
       },
       "defaultDetectedHint": "預設 · 自動辨識為 {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "在這台電腦上啟用 Agent-Net",
+      "enableDescription": "「{{name}}」仍在使用舊版 Device Link，啟用 Agent-Net 可獲得更快更穩的加密連線。",
+      "enableManualDescription": "「{{name}}」仍在使用舊版 Device Link，請在電腦端前往「設定 → 遠端控制」啟用 Agent-Net。",
+      "updateTitle": "更新電腦端以啟用 Agent-Net",
+      "updateDescription": "「{{name}}」版本較舊且仍走舊版 Device Link，請先在該電腦更新 Cindy 後再啟用 Agent-Net。",
+      "openSettings": "在電腦上開啟 Agent-Net 設定",
+      "openSettingsShort": "去開啟",
+      "opening": "正在開啟…",
+      "openedOnComputer": "已在「{{name}}」上開啟遠端控制設定。",
+      "openFailed": "無法自動開啟設定，請在電腦端手動前往「設定 → 遠端控制」。",
+      "dismiss": "關閉提示"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可在顯示設定的「篩選」中調整或重設。",
       "filterTeammatesHeading": "夥伴",
+      "showTeammateTasks": "顯示夥伴任務",
       "filterAnySource": "全部",
       "filterHideAutomations": "隱藏自動化任務",
       "filterHideAllTeammates": "都不顯示",
@@ -1244,7 +1258,7 @@
     "switchFailed": "暫時無法更換主力電腦，請稍後再試。",
     "skillTargetOutdated": "「{{device}}」無法接收正文超過 64 KB 的技能。「{{name}}」仍在原電腦上執行。請選擇另一台電腦。",
     "skillTargetOutdated_skill": "「{{device}}」無法接收技能「{{slug}}」，正文為 {{bodyBytes, number}} 位元組，超過 64 KB。「{{name}}」仍在原電腦上執行。請選擇另一台電腦。",
-    "unknownDevice": "另一台電腦",
+    "unknownDevice": "未命名電腦",
     "runsOn": "在「{{device}}」上執行",
     "homeTitle": "主力電腦",
     "moveTo": "換到「{{device}}」",
@@ -1284,6 +1298,7 @@
     "emptyDescription": "Cindy 可以匯入以下工具裡的任務。用過這些工具後，回來重新掃描即可。",
     "noMatch": "沒有符合條件的任務",
     "dialogue": "對話",
+    "folderUnconfirmed": "資料夾狀態尚未確認",
     "folderMissing": "原資料夾已不存在",
     "groupTasks_one": "{{count}} 個任務",
     "groupTasks_other": "{{count}} 個任務",

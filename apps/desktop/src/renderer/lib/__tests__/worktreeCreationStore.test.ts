@@ -1,12 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import { formatWorktreeCreationProgress, worktreeCreationStore } from '../worktreeCreationStore';
 
 afterEach(() => {
+  setDataOwnerGeneration(null);
   worktreeCreationStore.reset();
 });
 
 describe('worktreeCreationStore host provisioning sync', () => {
+  it('releases a first-input handoff on account change without clearing a newer handoff', () => {
+    setDataOwnerGeneration('first-owner');
+    const releaseOld = worktreeCreationStore.holdFirstInputHandoff('task');
+
+    setDataOwnerGeneration('next-owner');
+    expect(worktreeCreationStore.get('task')).toBeUndefined();
+
+    const releaseNew = worktreeCreationStore.holdFirstInputHandoff('task');
+    releaseOld();
+    expect(worktreeCreationStore.get('task')).toEqual({ status: 'handing-off-first-input' });
+    releaseNew();
+    expect(worktreeCreationStore.get('task')).toBeUndefined();
+  });
   it('syncs provisioning and failed snapshots while preserving renderer-owned draft entries', () => {
     const listener = vi.fn();
     const unsub = worktreeCreationStore.subscribe(listener);

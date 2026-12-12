@@ -90,6 +90,7 @@ export interface MetadataContinuityScope {
   remainingTrustMs?(value: unknown): number;
   joinPending?: boolean;
   freshForMs?: number;
+  waitForRefresh?: true;
 }
 
 export interface MetadataContinuityResult<T> {
@@ -221,7 +222,7 @@ export class MetadataContinuityReader {
       catch (error) { rejectRequest(error); }
     }
     const flight = currentEntry.flight as Promise<MetadataContinuityResult<T>>;
-    if (!snapshot) return flight;
+    if (!snapshot || scope.waitForRefresh) return flight;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fallback = new Promise<MetadataContinuityResult<T>>((resolve, reject) => {
       timer = setTimeout(() => {

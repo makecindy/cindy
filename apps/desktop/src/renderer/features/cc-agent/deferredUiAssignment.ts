@@ -1,4 +1,6 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { makerApiForDevice } from '@/lib/makerTransport';
+import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
 
 type EnableOrcaOptions = Parameters<typeof window.electronAPI.maker.enableOrca>[1];
 
@@ -6,6 +8,7 @@ export interface DeferredUiAssignment {
   workerSessionId: string;
   initialTask: string;
   snapshotBeforeMs: number;
+  leadMessageClientId?: string;
   deviceId?: string;
 }
 
@@ -14,6 +17,8 @@ const STORAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 let activeDataOwnerId: string | null = null;
 const dispatchesInFlight = new Map<string, Promise<void>>();
 const consumedAssignments = new Set<string>();
+const assignmentListeners = new Set<() => void>();
+let assignmentRevision = 0;
 
 interface StoredAssignment {
   assignment: DeferredUiAssignment;
@@ -29,6 +34,10 @@ function storageKey(): string {
 
 function assignmentKey(leadSessionId: string, workerSessionId: string): string {
   return `${activeDataOwnerId ?? ''}\u0000${leadSessionId}\u0000${workerSessionId}`;
+}
+
+function appendedAssignmentKey(leadSessionId: string, workerSessionId: string): string {
+  return `${leadSessionId}\u0000${workerSessionId}`;
 }
 
 function readTable(): Record<string, StoredAssignment> {
@@ -64,21 +73,54 @@ export function setDeferredUiAssignmentOwner(ownerId: string | null): void {
   activeDataOwnerId = ownerId;
 }
 
+export function subscribeDeferredUiAssignments(listener: () => void): () => void {
+  assignmentListeners.add(listener);
+  return () => { assignmentListeners.delete(listener); };
+}
+
+export function getDeferredUiAssignmentRevision(): number {
+  return assignmentRevision;
+}
+
+function notifyPendingAssignmentsChanged() {
+  assignmentRevision++;
+  for (const listener of assignmentListeners) listener();
+}
+
 export function rememberDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
+  { appended = false }: { appended?: boolean } = {},
 ): void {
   if (!assignment) return;
   consumedAssignments.delete(assignmentKey(leadSessionId, assignment.workerSessionId));
   const table = readTable();
-  table[leadSessionId] = { assignment, state: 'pending', createdAt: Date.now() };
+  const entryKey = appended ? appendedAssignmentKey(leadSessionId, assignment.workerSessionId) : leadSessionId;
+  table[entryKey] = { assignment, state: 'pending', createdAt: Date.now() };
   writeTable(table);
+  notifyPendingAssignmentsChanged();
+}
+
+export function releaseRejectedLeadInputRequirement(leadSessionId: string, clientId: string): void {
+  const table = readTable();
+  let changed = false;
+  for (const [key, entry] of Object.entries(table)) {
+    const { leadMessageClientId, ...assignment } = entry.assignment;
+    if (entry.state !== 'pending' || leadMessageClientId !== clientId) continue;
+    if (key !== leadSessionId && key !== appendedAssignmentKey(leadSessionId, assignment.workerSessionId)) continue;
+    table[key] = { ...entry, assignment };
+    changed = true;
+  }
+  if (!changed) return;
+  writeTable(table);
+  notifyPendingAssignmentsChanged();
 }
 
 export function createDeferredUiAssignment(params: {
   options: EnableOrcaOptions;
   workerSessionId: string;
   snapshotBeforeMs: number;
+  leadMessageClientId?: string;
   deviceId?: string;
 }): DeferredUiAssignment | undefined {
   if (params.options.deferDelegateTask !== true) return undefined;
@@ -88,21 +130,24 @@ export function createDeferredUiAssignment(params: {
     workerSessionId: params.workerSessionId,
     initialTask,
     snapshotBeforeMs: params.snapshotBeforeMs,
+    ...(params.leadMessageClientId ? { leadMessageClientId: params.leadMessageClientId } : {}),
     ...(params.deviceId ? { deviceId: params.deviceId } : {}),
   };
 }
 
-export function getRecoverableDeferredUiAssignment(params: {
+interface RecoveryInput {
   leadSessionId: string;
   messages: ReadonlyArray<{
+    clientId?: string;
     role: string;
     createdAt?: string;
     isPendingPersist?: boolean;
   }>;
   deviceId?: string;
   remoteRouteUnavailable: boolean;
-}): DeferredUiAssignment | undefined {
-  const stored = readTable()[params.leadSessionId];
+}
+
+function recoverAssignment(stored: StoredAssignment | undefined, params: RecoveryInput): DeferredUiAssignment | undefined {
   if (stored?.state !== 'pending') return undefined;
   if (
     stored.assignment.deviceId
@@ -115,6 +160,7 @@ export function getRecoverableDeferredUiAssignment(params: {
   }
   const hasDurableUserAfterSnapshot = params.messages.some((message) => {
     if (message.role !== 'user' || message.isPendingPersist === true) return false;
+    if (stored.assignment.leadMessageClientId && message.clientId !== stored.assignment.leadMessageClientId) return false;
     const createdAtMs = typeof message.createdAt === 'string'
       ? Date.parse(message.createdAt)
       : Number.NaN;
@@ -124,17 +170,36 @@ export function getRecoverableDeferredUiAssignment(params: {
   return hasDurableUserAfterSnapshot ? stored.assignment : undefined;
 }
 
+export function getRecoverableDeferredUiAssignment(params: RecoveryInput): DeferredUiAssignment | undefined {
+  return recoverAssignment(readTable()[params.leadSessionId], params);
+}
+
+export function getRecoverableAppendedUiAssignments(params: RecoveryInput): DeferredUiAssignment[] {
+  return Object.entries(readTable()).flatMap(([key, stored]) => {
+    if (key !== appendedAssignmentKey(params.leadSessionId, stored.assignment.workerSessionId)) return [];
+    const recovered = recoverAssignment(stored, params);
+    return recovered ? [recovered] : [];
+  });
+}
+
 export function dispatchDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
-  options: { waitForLeadHistory?: boolean } = {},
+  options: { waitForLeadHistory?: boolean; appended?: boolean } = {},
 ): Promise<void> {
-  const existing = dispatchesInFlight.get(leadSessionId);
+  if (options.appended && !assignment) return Promise.resolve();
+  const entryKey = options.appended && assignment
+    ? appendedAssignmentKey(leadSessionId, assignment.workerSessionId)
+    : leadSessionId;
+  const dispatchKey = options.appended && assignment
+    ? assignmentKey(leadSessionId, assignment.workerSessionId)
+    : leadSessionId;
+  const existing = dispatchesInFlight.get(dispatchKey);
   if (existing) return existing;
 
   const operation = (async () => {
     const table = readTable();
-    const stored = table[leadSessionId];
+    const stored = table[entryKey];
     if (stored?.state === 'uncertain') return;
     if (
       !stored
@@ -143,7 +208,7 @@ export function dispatchDeferredUiAssignment(
     ) return;
     const target = stored?.state === 'pending' ? stored.assignment : assignment;
     if (!target) return;
-    table[leadSessionId] = {
+    table[entryKey] = {
       assignment: target,
       state: 'uncertain',
       createdAt: stored?.createdAt ?? Date.now(),
@@ -153,23 +218,33 @@ export function dispatchDeferredUiAssignment(
     const maker = target.deviceId
       ? makerApiForDevice(target.deviceId)
       : window.electronAPI.maker;
-    await maker.dispatchOrcaUiAssignment(
+    const owner = getDataOwnerGeneration();
+    const receipt = await maker.dispatchOrcaUiAssignment(
       leadSessionId,
       target.workerSessionId,
       target.initialTask,
       target.snapshotBeforeMs,
       options.waitForLeadHistory !== false,
     );
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (receipt && typeof receipt === 'object' && 'ok' in receipt && receipt.ok === true) {
+      const queued = 'wakeKind' in receipt && receipt.wakeKind === 'queued';
+      if (options.appended) {
+        orcaTeamEnableRuns.confirmAppendedAssignment(leadSessionId, target.workerSessionId, queued);
+      } else {
+        orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, target.workerSessionId, queued);
+      }
+    }
     const latest = readTable();
-    if (latest[leadSessionId]?.assignment.workerSessionId === target.workerSessionId) {
-      delete latest[leadSessionId];
+    if (latest[entryKey]?.assignment.workerSessionId === target.workerSessionId) {
+      delete latest[entryKey];
       writeTable(latest);
     }
   })();
-  dispatchesInFlight.set(leadSessionId, operation);
+  dispatchesInFlight.set(dispatchKey, operation);
   void operation.finally(() => {
-    if (dispatchesInFlight.get(leadSessionId) === operation) {
-      dispatchesInFlight.delete(leadSessionId);
+    if (dispatchesInFlight.get(dispatchKey) === operation) {
+      dispatchesInFlight.delete(dispatchKey);
     }
   }).catch(() => undefined);
   return operation;

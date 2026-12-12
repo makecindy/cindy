@@ -7,6 +7,7 @@ import { parseProviderShareAgentDeviceId } from '../../device-link/providerShare
 import { RemoteAgentRunClient, remoteAgentInvoker } from './runClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
+import { createLogger } from '../../logger.js';
 import {
   findReceivedShare,
   findReceivedShareForExecution,
@@ -26,10 +27,39 @@ import { readAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './a
 
 type SharedTaskAuthorization = { availability?: boolean; standby?: boolean; directStatusBatch?: boolean; target: string; direct: boolean; reused?: boolean; generation?: string; leaseDeadline?: number; wallDeadline?: number; authorizedUntil?: number; renewAt?: number };
 const GRANT_ID = /^[0-9a-f-]{36}$/;
+const SHARED_TASK_LOCATION_RETRY_BUDGET_MS = 120_000;
 type RetainedTask = SharedTaskAuthorization & { agentKind: RemoteAgentKind; model: string; current(): boolean };
 const retainedTasks = new Map<string, RetainedTask>();
 const taskKey = (ownerRoute: string, sessionId: string) => JSON.stringify([ownerRoute, sessionId]);
 const isShareStateError = (error: unknown) => error instanceof Error && /^\[REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)\]/.test(error.message);
+
+const log = createLogger('remote-agent:shared-task-location');
+
+function sharedTaskLocationCode(error: unknown): string | undefined {
+  const explicit = (error as { code?: unknown } | null)?.code;
+  if (typeof explicit === 'string' && explicit !== 'IPC_ERROR') return explicit;
+  if (!(error instanceof Error)) return undefined;
+  return /^(?:\[REMOTE_AGENT_(?:UNAVAILABLE|OFFLINE|ACCESS_DENIED|TIMEOUT|UNRESPONSIVE)\]\s+)?\[([A-Z_]+)\]/.exec(error.message)?.[1];
+}
+
+function locateRelayFailure(code: string | undefined) {
+  switch (code) {
+    case 'DEVICE_LINK_NOT_CONNECTED': return 'NOT_CONNECTED';
+    case 'DEVICE_LINK_DEVICE_OFFLINE': case 'REMOTE_AGENT_OFFLINE': return 'DEVICE_OFFLINE';
+    case 'NOT_CONNECTED': case 'LINK_NOT_OPEN': case 'LINK_CLOSED': case 'PEER_RESET': case 'DEVICE_OFFLINE': return code;
+    default: return undefined;
+  }
+}
+
+function locateFailureLogCode(code: string | undefined): string {
+  switch (code) {
+    case 'ACCESS_REVOKED': case 'PERMISSION_DENIED': case 'REMOTE_DISABLED': case 'UNAUTHORIZED':
+    case 'DEVICE_LINK_ACCESS_REVOKED': case 'DEVICE_LINK_REMOTE_DISABLED':
+    case 'REMOTE_AGENT_SHARE_PAUSED': case 'REMOTE_AGENT_SHARE_REMOVED': case 'REMOTE_AGENT_SHARE_LEGACY_DISABLED':
+    case 'TIMEOUT': case 'INVOKE_TIMEOUT': case 'DEVICE_UNRESPONSIVE': return code;
+    default: return locateRelayFailure(code) ?? 'UNKNOWN';
+  }
+}
 
 function transportProvedNotInFlight(error: unknown): boolean {
   let current: unknown = error;
@@ -355,52 +385,67 @@ export async function authorizeSharedTaskHistory(
     return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal, undefined, deadlineAt, preSend);
   }
   let location: unknown;
+  let locateFailure: unknown;
+  let waitedAfterDisconnect = false;
   try {
     const saved = await lookupShareAvailability(shareId, sessionId);
     assertHistoryCurrent();
-    const locateOnce = () => {
+    const locateDeadlineAt = Math.min(deadlineAt ?? Infinity, performance.now() + SHARED_TASK_LOCATION_RETRY_BUDGET_MS);
+    const locateOnce = async () => {
       assertHistoryCurrent();
-      return remoteAgentInvoker(agentDeviceId, remoteBackgroundInvoke)([{ op: 'direct-locate', sessionId }]);
+      try {
+        return await remoteAgentInvoker(agentDeviceId, remoteBackgroundInvoke)([{ op: 'direct-locate', sessionId }]);
+      } catch (error) {
+        locateFailure = error;
+        const code = sharedTaskLocationCode(error);
+        if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD' || code === 'PEER_TOO_OLD') {
+          return null;
+        }
+        const relayFailure = locateRelayFailure(code);
+        if (relayFailure) throw Object.assign(new Error(), { code: relayFailure });
+        throw error;
+      }
     };
+    const waitForLocation = (retryOfflineWithoutRestart: boolean) => probeSharedTask(
+      'owner',
+      locateOnce,
+      assertHistoryCurrent,
+      signal,
+      {
+        isRestarting: () => isPeerRestarting(agentDeviceId),
+        onRecovered: (wake) => onPeerRestartRecovered(agentDeviceId, wake),
+        retryOfflineWithoutRestart,
+        deadlineAt: retryOfflineWithoutRestart ? locateDeadlineAt : deadlineAt,
+        shouldRetryError: (error) => retryOfflineWithoutRestart
+          ? locateRelayFailure(sharedTaskLocationCode(error)) !== undefined
+          : !isShareStateError(error),
+      },
+    );
     location = saved
       ? { deviceId: saved.executorDeviceId }
       : isPeerRestarting(agentDeviceId)
-        ? await probeSharedTask(
-            'owner',
-            async () => {
-              try {
-                return await locateOnce();
-              } catch (err) {
-                const transportCode = (err as { code?: unknown })?.code;
-                const code = transportCode === undefined || transportCode === 'IPC_ERROR'
-                  ? (err instanceof Error ? /^\[([A-Z_]+)\]/.exec(err.message)?.[1] : undefined)
-                  : transportCode;
-                if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD' || code === 'PEER_TOO_OLD') {
-                  return null;
-                }
-                throw err;
-              }
-            },
-            assertHistoryCurrent,
-            signal,
-            {
-              isRestarting: () => isPeerRestarting(agentDeviceId),
-              onRecovered: (wake) => onPeerRestartRecovered(agentDeviceId, wake),
-              ...(deadlineAt !== undefined ? { deadlineAt } : {}),
-              shouldRetryError: (err) => !isShareStateError(err),
-            },
-          )
-        : await locateOnce();
+        ? await waitForLocation(false)
+        : await locateOnce().catch((error: unknown) => {
+            if (!locateRelayFailure(sharedTaskLocationCode(error))) throw error;
+            waitedAfterDisconnect = true;
+            return waitForLocation(true);
+          });
     assertHistoryCurrent();
   } catch (error) {
     signal?.throwIfAborted();
+    if (locateFailure !== undefined) {
+      log.warn('Shared task location failed', { stage: 'owner', code: locateFailureLogCode(sharedTaskLocationCode(locateFailure)) });
+    }
     if (isShareStateError(error)) throw error;
-    if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
+    if (isShareStateError(locateFailure)) throw locateFailure;
+    const reason = error instanceof Error ? sharedTaskRecoveryReason(error.message) : undefined;
+    if (waitedAfterDisconnect && reason) {
+      const code = locateRelayFailure(sharedTaskLocationCode(locateFailure));
+      throw attachStartupReplayScope(sharedTaskRecoveryError('owner', reason, code ? { code } : undefined), 'none');
+    }
+    if (reason) throw error;
     assertHistoryCurrent();
-    const transportCode = (error as { code?: unknown })?.code;
-    const code = transportCode === undefined || transportCode === 'IPC_ERROR'
-      ? (error instanceof Error ? /^\[([A-Z_]+)\]/.exec(error.message)?.[1] : undefined)
-      : transportCode;
+    const code = sharedTaskLocationCode(error);
     if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD' || code === 'PEER_TOO_OLD') {
       return { target: agentDeviceId, direct: false };
     }

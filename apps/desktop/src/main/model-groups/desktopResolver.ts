@@ -47,6 +47,7 @@ import {
   readCachedSubscriptionPoolUsage,
   readSubscriptionPoolAccountCoolingScopes,
   readSessionBoundSubscriptionAccount,
+  readSubscriptionAccountCreditsAvailable,
   onSubscriptionAccountsChanged,
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
@@ -61,6 +62,7 @@ import {
   MODEL_GROUP_REMOTE_WAIT_MS,
   scopedWindowApplies,
   type ModelGroupLocalAccountFact,
+  type ModelGroupLocalSubscriptionQuota,
   type ModelGroupPoolQuotaFact,
   type ModelGroupQuotaWindow,
 } from './resolver.js';
@@ -523,7 +525,31 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
+    credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, accountId),
+    ...(list.length === 1 ? { soleAccount: true } : {}),
   };
+}
+
+function readLocalSubscriptionQuota(
+  view: ProviderView,
+  accountId: string | undefined,
+  _now: number,
+  quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
+): ModelGroupLocalSubscriptionQuota {
+  const { id: providerId } = view;
+  const pool = accountId === undefined ? (listSubscriptionPoolSources(providerId) ?? []) : [];
+  if (accountId === undefined && Math.max(pool.length, view.subscriptionAccountKeys?.length ?? 0) > 1) return { credits: false };
+  const build = buildByQuotaMap.get(quota);
+  const accountSourceId = accountId && accountId !== 'default' ? `${providerId}:account:${accountId}` : providerId;
+  const localQuotas = (build?.routing?.subscriptions ?? build?.input.sources ?? []).filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'
+    && source.family === 'codex' && source.providerId === providerId && !source.device && !source.shared);
+  const creditsFromQuota = localQuotas.some(source => (accountId === undefined || source.id === accountSourceId)
+    && (source.creditsUnlimited || (source.credits ?? 0) > 0));
+  const creditsFromPool = pool.some((item) =>
+    item.usable && !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, item.id));
+  const soleAccount = accountId === undefined
+    && (pool.length === 1 || (!view.subscriptionAccountPool && localQuotas.length === 1));
+  return { credits: creditsFromQuota || creditsFromPool, ...(soleAccount ? { soleAccount: true } : {}) };
 }
 
 function innerQuota(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null> {
@@ -620,6 +646,12 @@ export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: st
     && (model === undefined || remoteModelAccess.allows(providerId, model));
 }
 
+export function readDesktopModelGroupTaskAccount(sessionId: string, providerId: string): string | undefined {
+  return pluginEngineKeyFromProviderId(providerId)
+    ? readSessionBoundPluginEngineAccount(sessionId, providerId)
+    : readSessionBoundSubscriptionAccount(sessionId, providerId);
+}
+
 export const desktopModelGroupRuntime = createModelGroupRuntime({
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
@@ -643,13 +675,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     return !isOpenAiGroupAccountUnavailable(view.id, agent);
   },
   localAccount: readLocalAccountFact,
+  localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
-  taskAccount: (sessionId, providerId) => (
-    pluginEngineKeyFromProviderId(providerId)
-      ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-      : readSessionBoundSubscriptionAccount(sessionId, providerId)
-  ),
+  taskAccount: (sessionId, providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {

@@ -112,29 +112,28 @@ export async function confirmIslandArchive(sessionId: string, deviceId: string |
       || worktree.state === 'check-failed');
   const isContradictoryClean =
     worktree !== null && worktree.hasWorktree && worktree.state === 'clean' && worktree.dirty;
-  const isConfirmedClean = worktree !== null && (
+  const archivesWithoutWorktreeNotice = worktree !== null && (
     !worktree.hasWorktree
     || (worktree.state === 'clean' && !worktree.dirty)
     || (worktree.state === undefined && !worktree.dirty)
+    || worktree.state === 'timed-out'
   );
-  if (isConfirmedClean && names.length === 0) return true;
+  if (archivesWithoutWorktreeNotice && names.length === 0) return true;
   const warning = names.length > 0
     ? t(`ccAgent.sidebar.confirmArchive.scheduleWarning_${names.length === 1 ? 'one' : 'other'}`)
       .replaceAll('{{names}}', names.map(name => t('ccAgent.sidebar.confirmArchive.scheduleName').replaceAll('{{name}}', name))
         .join(t('ccAgent.sidebar.confirmArchive.scheduleNameSeparator')))
     : '';
   const worktreeWarning =
-    worktree !== null && !worktree.hasWorktree
+    worktree !== null && (!worktree.hasWorktree || worktree.state === 'timed-out')
       ? ''
       : worktree === null || !isKnownState || isContradictoryClean || worktree.state === 'check-failed'
         ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
-        : worktree.state === 'timed-out'
-          ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
-          : worktree.state === 'git-operation'
-            ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
-            : worktree.state === 'dirty' || worktree.dirty
-              ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-              : '';
+        : worktree.state === 'git-operation'
+          ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
+          : worktree.state === 'dirty' || worktree.dirty
+            ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+            : '';
   const result = await dialog.showMessageBox({
     type: 'question', message: t('ccAgent.sidebar.confirmArchive.title'),
     detail: [t('ccAgent.sidebar.confirmArchive.description'),

@@ -222,6 +222,19 @@
         "handheld": "Portátil"
       },
       "defaultDetectedHint": "Predefinido · {{label}} detetado"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Ativar o Agent-Net neste computador",
+      "enableDescription": "«{{name}}» ainda utiliza o Device Link antigo. Ative o Agent-Net para ligações encriptadas mais rápidas.",
+      "enableManualDescription": "«{{name}}» ainda utiliza o Device Link antigo. Abra Definições → Controlo Remoto nesse computador para ativar o Agent-Net.",
+      "updateTitle": "Atualize o Cindy para usar o Agent-Net",
+      "updateDescription": "«{{name}}» usa uma versão antiga com Device Link. Atualize o Cindy nesse computador para ativar o Agent-Net.",
+      "openSettings": "Abrir definições do Agent-Net no computador",
+      "openSettingsShort": "Abrir",
+      "opening": "A abrir…",
+      "openedOnComputer": "Definições de Controlo Remoto abertas em «{{name}}».",
+      "openFailed": "Não foi possível abrir as definições. Abra Definições → Controlo Remoto no computador.",
+      "dismiss": "Dispensar"
     }
   },
   "common": {
@@ -638,6 +651,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Ajuste ou reponha os filtros nas definições de visualização.",
       "filterTeammatesHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tarefas de amigos",
       "filterAnySource": "Todas",
       "filterHideAutomations": "Ocultar tarefas automatizadas",
       "filterHideAllTeammates": "Ocultar tudo",
@@ -1254,7 +1268,7 @@
     "switchFailed": "Não é possível alterar o computador principal neste momento. Tente mais tarde.",
     "skillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
     "skillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Escolha outro computador.",
-    "unknownDevice": "outro computador",
+    "unknownDevice": "Computador sem nome",
     "runsOn": "Em execução em «{{device}}»",
     "homeTitle": "Computador principal",
     "moveTo": "Mover para «{{device}}»",
@@ -1297,6 +1311,7 @@
       "disk-full": "Não foi possível importar: espaço em disco insuficiente",
       "native-unloadable": "Não foi possível importar: o histórico original não pode ser carregado"
     },
+    "folderUnconfirmed": "Estado da pasta por confirmar",
     "folderMissing": "Pasta em falta",
     "retry": "Tentar novamente",
     "done": "Concluído",

@@ -22,6 +22,7 @@ import { vi } from 'vitest';
 import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
 import {
   parseDeepLink,
+  buildAskDeepLink,
   buildFocusDeepLink,
   buildProjectDeepLink,
   buildSessionDeepLink,
@@ -1002,4 +1003,101 @@ it('preserves settings device identity and refuses ambiguous settings links', ()
   });
   expect(parseDeepLink('cindy://settings-link/providers?device=a&device=b')).toBeNull();
   expect(parseDeepLink('cindy://settings-link/providers?device=a&command=run')).toBeNull();
+});
+
+describe('ask deep links', () => {
+  it('parses plugin, optional namespace, and prompt across supported schemes', () => {
+    expect(
+      parseDeepLink('cindy://ask?plugin=workforce-ai-analysis&namespace=xd&prompt=%E6%9F%A5%E4%B8%80%E4%B8%8B%E6%9C%AC%E6%9C%88%E4%BA%BA%E6%95%B0'),
+    ).toEqual({
+      type: 'ask',
+      plugin: 'workforce-ai-analysis',
+      namespace: 'xd',
+      prompt: '查一下本月人数',
+    });
+    expect(parseDeepLink('cindy://ask?plugin=cindy-github&namespace=_root')).toEqual({
+      type: 'ask',
+      plugin: 'cindy-github',
+      namespace: null,
+    });
+    expect(parseDeepLink('cindy://ask/?plugin=cindy-github&namespace=local&prompt=line1%0D%0Aline2')).toEqual({
+      type: 'ask',
+      plugin: 'cindy-github',
+      namespace: 'local',
+      prompt: 'line1\nline2',
+    });
+    expect(parseDeepLink('xdt-maker://ask?prompt=hello+world')).toEqual({
+      type: 'ask',
+      prompt: 'hello world',
+    });
+  });
+
+  it('builds round-trippable ask links and rejects invalid inputs', () => {
+    const built = buildAskDeepLink({
+      plugin: 'workforce-ai-analysis',
+      namespace: 'xd',
+      prompt: '  show headcount  ',
+    });
+    expect(parseDeepLink(built)).toEqual({
+      type: 'ask',
+      plugin: 'workforce-ai-analysis',
+      namespace: 'xd',
+      prompt: 'show headcount',
+    });
+    const rootBuilt = buildAskDeepLink({ plugin: 'cindy-github', namespace: null });
+    expect(parseDeepLink(rootBuilt)).toEqual({
+      type: 'ask',
+      plugin: 'cindy-github',
+      namespace: null,
+    });
+    expect(() => buildAskDeepLink({})).toThrow();
+    expect(() => buildAskDeepLink({ namespace: 'xd', prompt: 'hi' })).toThrow();
+    expect(() => buildAskDeepLink({ plugin: '../bad' })).toThrow();
+  });
+
+  it.each([
+    'cindy://ask',
+    'cindy://ask?',
+    'cindy://ask?prompt=%20%20',
+    'cindy://ask?plugin=../bad',
+    'cindy://ask?plugin=BAD_ID',
+    'cindy://ask?namespace=xd&prompt=hello',
+    'cindy://ask?plugin=cindy-github&namespace=BAD_NS',
+    'cindy://ask?plugin=cindy-github&prompt=bad%00char',
+    `cindy://ask?prompt=${'a'.repeat(2001)}`,
+  ])('rejects malformed ask link %s', (url) => {
+    expect(parseDeepLink(url)).toBeNull();
+  });
+
+  it('buffers ask links through pending queue, redacts prompt in logs, and scrubs argv', () => {
+    logs.info.mockClear();
+    const secretPrompt = 'confidential-salary-query-2026';
+    const url = buildAskDeepLink({ plugin: 'workforce-ai-analysis', namespace: 'xd', prompt: secretPrompt });
+    const window = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus: vi.fn(),
+      restore: vi.fn(),
+      moveTop: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => false, send: vi.fn() },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(window);
+    handleIncomingDeepLink(url, 'open-url');
+    expect(JSON.stringify(logs.info.mock.calls)).not.toContain(secretPrompt);
+    expect(takePendingDeepLink()).toEqual({
+      type: 'ask',
+      plugin: 'workforce-ai-analysis',
+      namespace: 'xd',
+      prompt: secretPrompt,
+    });
+    expect(takePendingDeepLink()).toBeNull();
+    setDeepLinkMainWindow(null);
+
+    const argv = ['cindy', url];
+    redactConsumedDeepLinkInArgv(argv);
+    expect(argv[1]).toBe('cindy://consumed');
+  });
 });

@@ -13,7 +13,7 @@ import type { SearchEvent, SearchMatch, SearchQuery } from './types.js';
 const TEXT_FILE_GLOB_ARGS: string[] = (() => {
   const args: string[] = [];
   for (const ext of SUPPORTED_TEXT_EXTS) {
-    args.push('--glob', `*${ext}`);
+    args.push('--iglob', `*${ext}`);
   }
   for (const name of KNOWN_TEXT_FILENAMES) {
     args.push('--iglob', name);

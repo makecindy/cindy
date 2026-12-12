@@ -222,6 +222,19 @@
         "handheld": "Handheld"
       },
       "defaultDetectedHint": "Standard · {{label}} erkannt"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Agent-Net auf diesem Computer aktivieren",
+      "enableDescription": "„{{name}}“ nutzt noch das ältere Device Link. Aktiviere Agent-Net für schnellere, verschlüsselte Verbindungen.",
+      "enableManualDescription": "„{{name}}“ nutzt noch das ältere Device Link. Öffne dort Einstellungen → Fernsteuerung, um Agent-Net zu aktivieren.",
+      "updateTitle": "Cindy für Agent-Net aktualisieren",
+      "updateDescription": "Auf „{{name}}“ läuft eine ältere Version mit Device Link. Aktualisiere Cindy dort, um Agent-Net zu aktivieren.",
+      "openSettings": "Agent-Net-Einstellungen auf dem Computer öffnen",
+      "openSettingsShort": "Öffnen",
+      "opening": "Wird geöffnet…",
+      "openedOnComputer": "Fernsteuerungs-Einstellungen auf „{{name}}“ geöffnet.",
+      "openFailed": "Einstellungen konnten nicht geöffnet werden. Öffne dort Einstellungen → Fernsteuerung.",
+      "dismiss": "Ausblenden"
     }
   },
   "common": {
@@ -635,6 +648,7 @@
       "summarySeparator": ", ",
       "filterEmptyCopy": "Passe die Filter in den Anzeigeeinstellungen an oder setze sie zurück.",
       "filterTeammatesHeading": "Freunde",
+      "showTeammateTasks": "Aufgaben von Freunden anzeigen",
       "filterAnySource": "Alle",
       "filterHideAutomations": "Automatisierte Aufgaben ausblenden",
       "filterHideAllTeammates": "Alle ausblenden",
@@ -1244,7 +1258,7 @@
     "switchFailed": "Der Hauptcomputer kann gerade nicht geändert werden. Versuche es später erneut.",
     "skillTargetOutdated": "„{{device}}“ kann keine Skills übernehmen, deren Inhalt größer als 64 KB ist. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
     "skillTargetOutdated_skill": "„{{device}}“ kann den Skill „{{slug}}“ nicht übernehmen. Sein Inhalt umfasst {{bodyBytes, number}} Byte und überschreitet das Limit von 64 KB. {{name}} läuft weiterhin auf dem ursprünglichen Computer. Wähle einen anderen Computer.",
-    "unknownDevice": "ein anderer Computer",
+    "unknownDevice": "Unbenannter Computer",
     "runsOn": "Läuft auf „{{device}}“",
     "homeTitle": "Hauptcomputer",
     "moveTo": "Auf „{{device}}“ verschieben",
@@ -1287,6 +1301,7 @@
       "disk-full": "Import fehlgeschlagen: nicht genug Speicherplatz",
       "native-unloadable": "Import fehlgeschlagen: Originalverlauf kann nicht geladen werden"
     },
+    "folderUnconfirmed": "Ordnerstatus noch unbestätigt",
     "folderMissing": "Ordner fehlt",
     "retry": "Erneut versuchen",
     "done": "Fertig",

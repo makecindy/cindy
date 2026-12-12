@@ -1266,6 +1266,14 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
   let udpPort = 40000;
   let udpPortV6: number | null = 40006;
   let udpRebind: { gen: number; port: number; portV6: number | null; reason: string } | null = null;
+  let mapped = [{ address: '203.0.113.1', port: 40000 }];
+  const initialAddresses = [
+    '192.168.68.59', 'fe80::1', '::1', '2400:cb00:2048:1::1', '2400:cb00:2048:1::2',
+    '2400:cb00:2048:1::3', 'fd7a:115c:a1e0::1', 'fd7a:115c:a1e0::2',
+  ];
+  const readAddresses = vi.fn().mockResolvedValue(initialAddresses);
+  const writes: string[] = [];
+  const migrate = vi.fn();
   let incomingData: Array<{ stream: number; data: string }> = [];
   let openedControl = false;
   const logs: Array<{ level: string; message: string }> = [];
@@ -1278,7 +1286,12 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
         } as T;
       }
       if (command.op === 'openStream') return (++nextStream) as T;
-      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'migrate') migrate();
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        writes.push(bytes.toString());
+        return bytes.length as T;
+      }
       if (command.op === 'poll') {
         const events = !openedControl ? [{ kind: 'open', stream: 99 }] : [];
         openedControl = true;
@@ -1286,7 +1299,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
         incomingData = [];
         return {
           packets: [],
-          mapped: [{ address: '203.0.113.1', port: 40000 }],
+          mapped,
           udpPort,
           udpPortV6,
           udpRebind,
@@ -1309,16 +1322,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       relayIdOf: () => '10e28030-5ffb-4cd2-8262-3b225e93ecaa',
       onIncoming: () => undefined,
       onLog: (level, message) => logs.push({ level, message }),
-    }, [
-      '192.168.68.59',
-      'fe80::1',
-      '::1',
-      '2400:cb00:2048:1::1',
-      '2400:cb00:2048:1::2',
-      '2400:cb00:2048:1::3',
-      'fd7a:115c:a1e0::1',
-      'fd7a:115c:a1e0::2',
-    ], true);
+    }, readAddresses, true);
     await vi.advanceTimersByTimeAsync(100);
     expect(transport.candidates()).toEqual([
       { address: '203.0.113.1', port: 40000 },
@@ -1326,6 +1330,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       { address: '2400:cb00:2048:1::2', port: 40006 },
       { address: '192.168.68.59', port: 40000 },
       { address: 'fd7a:115c:a1e0::1', port: 40006 },
+      { address: 'fd7a:115c:a1e0::2', port: 40006 },
     ]);
 
     await vi.advanceTimersByTimeAsync(21_000);
@@ -1352,6 +1357,28 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     await vi.advanceTimersByTimeAsync(120);
     expect(transport.candidates()).toContainEqual({ address: '2400:cb00:2048:1::1', port: 41006 });
     expect(transport.candidates()).toContainEqual({ address: '192.168.68.59', port: 41001 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::2', port: 41006 });
+
+    let finishStaleRead!: (addresses: string[]) => void;
+    readAddresses.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishStaleRead = resolve; }));
+    transport.refreshLocalCandidates();
+    readAddresses.mockResolvedValueOnce(['fd7a:115c:a1e0::3']);
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(120);
+    finishStaleRead(initialAddresses);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::3', port: 41006 });
+    expect(transport.candidates()).not.toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(writes.join('')).toContain('{"address":"fd7a:115c:a1e0::3","port":41006}');
+
+    mapped = [];
+    readAddresses.mockResolvedValueOnce([]);
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(transport.candidates()).toEqual([]);
+    expect(writes.join('')).toContain('{"candidates":[]}');
+    expect(migrate).not.toHaveBeenCalled();
   } finally {
     await transport?.close();
     vi.useRealTimers();
@@ -5716,3 +5743,113 @@ it.each(['zero-bytes', 'prefix-short-write'] as const)(
     }
   },
 );
+
+it('fires session v2 onDrain when lane queues flush and when native core buffered bytes drop', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const local = generateIdentity('native-drain'), remote = generateIdentity('remote-drain');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  let nextStream = 0;
+  let coreBuffered = 0;
+  let acceptWrites = false;
+  let inbound: { events: unknown[]; data: Array<{ stream: number; data: string }> } = {
+    events: [{ kind: 'open', stream: 71 }],
+    data: [{
+      stream: 71,
+      data: Buffer.from([
+        0x43,
+        ...Buffer.from(JSON.stringify({ session: ['agent-net-session-v1', 'agent-net-session-v2'] }) + '\n'),
+      ]).toString('base64url'),
+    }],
+  };
+  let laneStreamId = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') {
+        return {
+          deviceId: local.deviceId,
+          transportKey: local.transportKey,
+          udpPort: null,
+          features: ['stream-levels', 'stream-retired', 'probe-grants'],
+        } as T;
+      }
+      if (command.op === 'poll') {
+        const value = {
+          packets: [],
+          connections: [{
+            id: 1,
+            established: true,
+            dead: false,
+            closedByPeer: false,
+            unacked: false,
+            remoteKey: remote.transportKey,
+            ...inbound,
+            buffered: laneStreamId > 0 && coreBuffered > 0 ? [[laneStreamId, coreBuffered]] : [],
+            rttUs: 0,
+            sent: 0,
+            received: 0,
+            rotations: 0,
+          }],
+        };
+        inbound = { events: [], data: [] };
+        return value as T;
+      }
+      if (command.op === 'openStream') return (++nextStream) as T;
+      if (command.op === 'write') {
+        const bytes = Buffer.from(command.data as string, 'base64url');
+        if (bytes[0] === 0x31) laneStreamId = command.stream as number;
+        if (!acceptWrites && laneStreamId === command.stream) return 0 as T;
+        if (laneStreamId === command.stream) coreBuffered += bytes.length;
+        return bytes.length as T;
+      }
+      if (command.op === 'abandon') return 0 as T;
+      return undefined as T;
+    },
+    async destroy() {},
+  };
+  const channels: PeerChannel[] = [];
+  let transport: NativeTransport | undefined;
+  try {
+    transport = await NativeTransport.create(engine, {
+      admit: () => true,
+      admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+      relayIdOf: () => remote.deviceId,
+      onIncoming: (channel) => { channels.push(channel); },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    const channel = channels[0]!;
+    channel.declareSessions!(['agent-net-session-v2']);
+    const wire = channel.sessionWire!()!;
+    wire.write('normal', new Uint8Array([0x01]));
+    acceptWrites = true;
+    await vi.advanceTimersByTimeAsync(40);
+    coreBuffered = 0;
+    await vi.advanceTimersByTimeAsync(40);
+    acceptWrites = false;
+
+    let drains = 0;
+    wire.onDrain!(() => { drains += 1; });
+
+    wire.write('normal', new Uint8Array(64_000).fill(0x42));
+    expect(wire.bufferedAmount).toBeGreaterThanOrEqual(64_000);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(drains).toBe(0);
+
+    acceptWrites = true;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBeGreaterThanOrEqual(1);
+    const afterQueueFlush = drains;
+
+    coreBuffered = 0;
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBeGreaterThan(afterQueueFlush);
+    expect(wire.bufferedAmount).toBe(0);
+
+    const beforeClose = drains;
+    channel.close();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(drains).toBe(beforeClose);
+  } finally {
+    await transport?.close();
+    vi.useRealTimers();
+  }
+});

@@ -191,7 +191,7 @@
     "checking": "Wird geprüft",
     "checkingAccessibility": "Suche nach Updates",
     "testFlightCheckingAccessibility": "Suche nach Inhaltsupdates",
-    "testFlightUpdateManaged": "Installiere neue Test-Builds über TestFlight.",
+    "testFlightUpdateManaged": "Installiere neue Test-Builds über TestFlight. Aktiviere dort automatische Updates für stille Hintergrund-Aktualisierungen.",
     "testFlightNoContentUpdate": "Kein Inhaltsupdate verfügbar.",
     "testFlightContentUpdateUnavailable": "Dieser Build kann nicht nach Inhaltsupdates suchen.",
     "googlePlayUpdateManaged": "Aktualisiere über Google Play auf neue Versionen.",

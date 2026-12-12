@@ -1,6 +1,7 @@
 import type { RegionPoint, RegionRect, RegionScreenshotBitmap } from './regionScreenshot';
 
 export type RegionCaptureMode = 'scroll' | 'video' | 'gif';
+export type RegionRecordingFormat = 'mp4' | 'gif';
 export interface RegionCaptureCapabilities {
   autoScroll: boolean;
   keys: boolean;
@@ -17,7 +18,7 @@ export interface RecordingPreviewDocument {
   token: string;
   locale: string;
   bytes: Uint8Array<ArrayBuffer>;
-  format: 'webm' | 'gif';
+  format: RegionRecordingFormat;
 }
 export const RECORDING_PREVIEW_CHANNEL = {
   READY: 'recording-preview:ready', BEGIN: 'recording-preview:begin', END: 'recording-preview:end',
@@ -125,8 +126,27 @@ export function scrollPreviewBounds(layout: ScrollCaptureLayout, visibleHeight: 
   return { ...layout.preview, y: layout.preview.y + layout.preview.height - height, height };
 }
 
+const MP4_BRANDS = new Set([
+  '3gp4', '3gp5', '3gp6', '3gp7', '3gp8', '3gp9', 'avc1', 'av01', 'dash',
+  'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'iso8', 'iso9', 'isom', 'M4V ',
+  'mmp4', 'MP4 ', 'mp41', 'mp42', 'MSNV',
+]);
+const NON_VIDEO_ISO_BRANDS = new Set(['qt  ', 'M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
+
+function isValidMp4Bytes(raw: Uint8Array): boolean {
+  if (raw.length < 16 || raw[4] !== 0x66 || raw[5] !== 0x74 || raw[6] !== 0x79 || raw[7] !== 0x70) return false;
+  const declaredSize = (((raw[0] << 24) >>> 0) | (raw[1] << 16) | (raw[2] << 8) | raw[3]);
+  if (declaredSize < 16 || declaredSize > raw.length || (declaredSize - 16) % 4 !== 0) return false;
+  const brands = [String.fromCharCode(raw[8], raw[9], raw[10], raw[11])];
+  for (let offset = 16; offset + 4 <= declaredSize; offset += 4) {
+    brands.push(String.fromCharCode(raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]));
+  }
+  if (brands.some((brand) => NON_VIDEO_ISO_BRANDS.has(brand))) return false;
+  return brands.some((brand) => MP4_BRANDS.has(brand));
+}
+
 export function validRecordingBytes(raw: unknown, format: unknown): raw is Uint8Array {
   if (!(raw instanceof Uint8Array) || raw.length < 16 || raw.length > MAX_RECORDING_BYTES) return false;
   if (format === 'gif') return String.fromCharCode(...raw.subarray(0, 6)) === 'GIF89a' && raw[raw.length - 1] === 0x3b;
-  return format === 'webm' && raw[0] === 0x1a && raw[1] === 0x45 && raw[2] === 0xdf && raw[3] === 0xa3;
+  return format === 'mp4' && isValidMp4Bytes(raw);
 }

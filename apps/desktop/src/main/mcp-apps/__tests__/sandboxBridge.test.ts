@@ -2,7 +2,7 @@ import { Script } from 'node:vm';
 import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
+import { MCP_APP_RETENTION_INTERACTION_SCRIPT, mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -22,8 +22,9 @@ function fixture() {
   const document = { documentElement: { style }, createElement: () => frame, body: { appendChild: vi.fn() } };
   const html = mcpAppDirectSandboxDocument('cindy-mcp-app://view-view/resource', 'cindy-mcp-app://view/bridge');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
-  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance });
-  return { handlers, parent, frame, fetch, pending, style };
+  const userActivation = { isActive: false };
+  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance, navigator: { userActivation } });
+  return { handlers, parent, frame, fetch, pending, style, userActivation };
 }
 
 it('changes only the wrapper scheme on an exact theme message from its parent', () => {
@@ -38,6 +39,77 @@ it('changes only the wrapper scheme on an exact theme message from its parent', 
   expect(f.style.colorScheme).toBe('dark');
   expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
   expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+it('parks the trusted wrapper after delivering the hidden context and restarts only when its parent resumes it', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const control = (paused: boolean) => ({ type: 'cindy:sandbox-window-paused', paused });
+  const context = (visible: boolean) => ({
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: {
+      cindy: { region: 'global', window: { visible, focused: visible } },
+    },
+  });
+  receive({ source: f.parent, data: control(true) });
+  f.pending[0](Response.json([{ seq: 1, message: context(false) }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(false), '*');
+  receive({ source: f.frame.contentWindow, data: control(false) });
+  receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'tools/list', id: 1 } });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  expect(f.parent.postMessage).toHaveBeenCalledWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-hidden-activity',
+  }, '*');
+  receive({ source: f.parent, data: control(false) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[1][1].body)).toEqual({ op: 'poll', after: 1 });
+  f.pending[1](Response.json([{ seq: 2, message: context(true) }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(true), '*');
+});
+
+it('wakes a retained wrapper for teardown and relays only the matching reply and one final save', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const origin = 'cindy-mcp-app://view-view';
+  const fromPage = (data: object, sourceOrigin = origin) => receive({
+    source: f.frame.contentWindow, origin: sourceOrigin, data,
+  });
+  const close = { type: 'cindy:sandbox-close-retained' };
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  f.pending[0](Response.json([{ seq: 1, message: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed',
+    params: { cindy: { window: { visible: false } } },
+  } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  fromPage(close);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  receive({ source: f.parent, data: close });
+  await vi.advanceTimersByTimeAsync(0);
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  f.pending[1](Response.json([{ seq: 2, message: teardown }, {
+    seq: 3, message: { jsonrpc: '2.0', id: 17, result: 'unrelated' },
+  }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(teardown, origin);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 42, params: { state: { draft: 'last' } } };
+  fromPage({ jsonrpc: '2.0', method: 'tools/call', id: 17, params: {} });
+  fromPage({ jsonrpc: '2.0', id: 17, result: {} });
+  fromPage(save, 'null');
+  fromPage(save);
+  fromPage({ ...save, id: 43 });
+  const saveReply = { jsonrpc: '2.0', id: 42, result: {} };
+  f.pending[2](Response.json([{ seq: 4, message: saveReply }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(saveReply, origin);
+  const reply = { jsonrpc: '2.0', id: 41, result: {} };
+  fromPage(reply);
+  fromPage(reply);
+  const forwarded = f.fetch.mock.calls.map(([, request]) => JSON.parse(request.body))
+    .filter(input => input.op === 'message').map(input => input.message);
+  expect(forwarded).toEqual([save, reply]);
 });
 
 it('reports a loaded resource only from its own resource window and origin', () => {
@@ -65,6 +137,37 @@ it('reports a loaded resource only from its own resource window and origin', () 
   expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
     jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
   }, '*');
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+it('reports interaction from the visible resource with browser activation without issuing a bridge request', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const resourceWindow = f.frame.contentWindow;
+  const origin = 'cindy-mcp-app://view-view';
+  const data = { type: 'cindy:resource-interaction' };
+  receive({ source: resourceWindow, origin, data });
+  f.userActivation.isActive = true;
+  receive({ source: {}, origin, data });
+  receive({ source: resourceWindow, origin: 'null', data });
+  const script = parseFragment(MCP_APP_RETENTION_INTERACTION_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing retention interaction script');
+  const callbacks = new Map<string, (event: { isTrusted: boolean }) => void>();
+  new Script(script.childNodes.filter(defaultTreeAdapter.isTextNode).map(defaultTreeAdapter.getTextNodeContent).join(''))
+    .runInNewContext({
+      addEventListener: (name: string, callback: (event: { isTrusted: boolean }) => void) => callbacks.set(name, callback),
+      parent: { postMessage: (payload: unknown) => receive({ source: resourceWindow, origin, data: payload }) },
+    });
+  callbacks.get('pointerup')!({ isTrusted: false });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('pointerup')!({ isTrusted: true });
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction',
+  }, '*');
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  callbacks.get('keydown')!({ isTrusted: true });
+  expect(f.parent.postMessage).toHaveBeenCalledOnce();
   expect(f.fetch).toHaveBeenCalledOnce();
 });
 

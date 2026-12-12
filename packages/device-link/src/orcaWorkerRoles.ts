@@ -1,3 +1,11 @@
+export const ORCA_MEMBER_WRITE_V1 = 'orca-member-write-v1';
+export const ORCA_MEMBER_DAEMON_ROUTE = 'orca-member-daemon-route';
+export function supportsOrcaMemberWrites(capabilities?: readonly string[]) {
+  return Array.isArray(capabilities) && capabilities.some(cap => cap === ORCA_MEMBER_WRITE_V1 || cap === ORCA_MEMBER_DAEMON_ROUTE);
+}
+export function isOrcaMemberWrite(channel: string) {
+  return channel === 'maker:mark-orca-role' || channel === 'maker:worker:switch-focus' || channel === 'maker:worker:update';
+}
 export const ORCA_WORKER_ROLES_GET = "maker:worker-roles:get";
 export const ORCA_WORKER_ROLES_APPLY = "maker:worker-roles:apply";
 export const ORCA_WORKER_PERMISSION_PREFERENCE = "maker:worker-permission-preference";

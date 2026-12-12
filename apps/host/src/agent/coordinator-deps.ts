@@ -9,7 +9,13 @@ import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-i
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
-import { notifyRecordedTaskActionDispatchRejected, settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import {
+  notifyRecordedTaskActionDispatchRejected,
+  settleTaskActionInput,
+  TaskActionAuthorizationError,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
+import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
@@ -69,7 +75,7 @@ export interface HostCoordinatorQueueDeps {
 export interface HostCoordinatorExecutor {
   send: Deps['sendToAgent'];
   steer: Deps['steerToAgent'];
-  abort(sessionId: string): Promise<void>;
+  abort(sessionId: string, exclusiveReservation?: undefined, allowProfileHold?: false, assertAuthority?: () => void): Promise<void>;
   isRunning(sessionId: string): boolean;
   isSettling(sessionId: string): boolean;
   reconcileIdle: NonNullable<Deps['reconcileTurnIdle']>;
@@ -85,7 +91,7 @@ export interface HostCoordinatorExecutor {
 }
 
 export interface HostCoordinatorContext {
-  deps: HostCoordinatorQueueDeps;
+  deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
   scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
@@ -116,15 +122,20 @@ export interface HostCoordinatorContext {
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
 
-export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoordinatorDeps {
+type HostCoordinatorDeps = Omit<AgentInputCoordinatorDeps, 'abortSession'> & {
+  abortSession(sessionId: string, assertAuthority?: () => void): Promise<void>;
+};
+
+export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinatorDeps {
   const { deps, executor } = ctx;
   const finalizeUndispatchedClaimedRetry = (id: string, item: AgentInputQueuedMessage, disposition: 'cancelled' | 'failed') =>
     disposition === 'failed'
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
-  return explicitPorts<AgentInputCoordinatorDeps>({
+  return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
-    mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
+    assertNewInputAccepted: deps.maintenance?.assertAccepting,
+    mayStartQueuedDispatch: id => !deps.maintenance?.closed && ctx.mayStartQueuedDispatch(id),
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
       if (item.origin?.kind === 'orca') await deps.getOrca?.()?.assertQueuedExecution(id, item.origin, item);
@@ -177,9 +188,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       }
     },
     steerToAgent: executor.steer,
-    abortSession: id => {
+    abortSession: (id, assertAuthority) => {
       ctx.autoResume.resetForExplicitStop(id);
-      const promise = executor.abort(id);
+      const promise = executor.abort(id, undefined, false, assertAuthority);
       ctx.noteAborting(id, promise);
       return promise;
     },
@@ -206,6 +217,18 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     loadQueueSnapshot: ctx.loadQueueSnapshot,
     getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
     restoreQueueAttachments: ctx.restoreQueueAttachments,
+    restoreLocalTaskActionGuard: (id, _item, auth, loadedSnapshot) =>
+      createRestoredLocalTaskActionDeliveryGuard(id, auth, {
+        getSenderClearBoundaryMs: (senderSessionId) => ctx.coordinator().getClearBoundaryMs(senderSessionId),
+        expectedDb: snapshotLoadedDbClient(loadedSnapshot),
+        assertHostOwnerCurrent: () => {
+          try {
+            ctx.assertCurrent();
+          } catch {
+            throw new TaskActionAuthorizationError('The active account changed.');
+          }
+        },
+      }),
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),

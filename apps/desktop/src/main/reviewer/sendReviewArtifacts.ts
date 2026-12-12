@@ -16,6 +16,10 @@ export async function reviewTransferDirectory(path: string) {
   requireArtifact(info.isDirectory() && info.ino > 0n);
   return { path: canonical, dev: info.dev, ino: info.ino };
 }
+export async function verifyReviewTransferDirectory(path: string, expected: Awaited<ReturnType<typeof reviewTransferDirectory>>) {
+  const actual = await reviewTransferDirectory(path);
+  requireArtifact(actual.path === expected.path && actual.dev === expected.dev && actual.ino === expected.ino);
+}
 type Sink<T> = {
   append(peer: Scope, wire: Uint8Array): void | Promise<void>;
   finish(peer: Scope): T | Promise<T>;
@@ -33,8 +37,7 @@ export async function sendConfirmedReviewArtifacts<T>(input: {
   const check = () => { input.signal.throwIfAborted(); input.assertCurrent(scope); };
   const recheck = async () => {
     check();
-    const actual = await reviewTransferDirectory(directory.path);
-    requireArtifact(actual.path === directory.path && actual.dev === directory.dev && actual.ino === directory.ino);
+    await verifyReviewTransferDirectory(directory.path, directory);
     check();
   };
   checkArtifactScope(scope);

@@ -254,6 +254,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
   held?: true;
@@ -338,7 +339,7 @@ export type AgentInputDelivery = 'turn' | 'steer';
 export type ReconnectHandoff = 'disabled' | 'exhausted';
 
 export type AgentInputRecovery =
-  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string }
+  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string; failedLocalCodexProviderId?: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 
@@ -359,7 +360,7 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 export interface AgentInputProjection extends InputDeliveryProjection {
   hostProjectionVersion?: { host: string; sequence: number };
   sessionId: string;
-  unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
+  unsentInputs?: (UnsentInput<AgentInputQueuedMessage> & { retryBlockedByByokBinding?: true })[];
   withdrawnQueueClientIds?: string[];
   queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
   turnInProgress?: boolean;

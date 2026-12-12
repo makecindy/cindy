@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-11-26T04:12:01.001Z",
+  "updatedAt": "2026-12-11T22:00:00.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -814,6 +814,50 @@
       }
     },
     {
+      "id": "openai/gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "openai",
+          "modelId": "gpt-6.3-astra",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global",
+          "defaults": {
+            "supportsFastMode": true
+          }
+        }
+      ],
+      "nativeApi": "openai-responses",
+      "modelRef": "openai/gpt-6.3-astra",
+      "perAgent": {
+        "codex": {
+          "contextWindow": 272000,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ]
+        },
+        "claude-code": {
+          "contextWindow": 272000,
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      }
+    },
+    {
       "id": "openai/gpt-6.2-astra",
       "name": "GPT-6.2 Astra",
       "status": "active",
@@ -1382,6 +1426,42 @@
       "nativeApi": "anthropic-messages",
       "modelRef": "anthropic/claude-haiku-4-5",
       "defaultEnabled": true
+    },
+    {
+      "id": "anthropic/claude-mythos-5-2",
+      "name": "Mythos 5.2",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-mythos-5-2",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-mythos-5-2"
+    },
+    {
+      "id": "anthropic/claude-mythos-5-1",
+      "name": "Mythos 5.1",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "anthropic",
+          "modelId": "claude-mythos-5-1",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "anthropic/claude-mythos-5-1"
     },
     {
       "id": "xai/grok-4.7",
@@ -2844,6 +2924,32 @@
       ]
     },
     {
+      "id": "minimax/minimax-m4",
+      "name": "MiniMax M4",
+      "routes": [
+        {
+          "providerId": "minimax-cn",
+          "modelId": "MiniMax-M4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "cn"
+        },
+        {
+          "providerId": "minimax-global",
+          "modelId": "MiniMax-M4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "anthropic-messages",
+      "modelRef": "minimax/minimax-m4"
+    },
+    {
       "id": "minimax/minimax-m3.1-flash",
       "name": "MiniMax M3.1 Flash",
       "sortOrder": 113,
@@ -2890,6 +2996,80 @@
       ],
       "nativeApi": "openai-completions",
       "modelRef": "deepseek/deepseek-v4.1-flash"
+    },
+    {
+      "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "routes": [
+        {
+          "providerId": "aliyun-bailian-token-plan-cn",
+          "modelId": "deepseek-v4.1-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "contextWindow": 1000000,
+            "efforts": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high",
+            "maxOutputTokens": 384000
+          },
+          "interfaces": [
+            {
+              "profileId": "aliyun-bailian-token-plan-cn-anthropic-messages"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-cn-openai-responses"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-cn-openai-completions"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "aliyun-bailian-token-plan-cn-openai-completions"
+            ]
+          }
+        },
+        {
+          "providerId": "aliyun-bailian-token-plan-team-cn",
+          "modelId": "deepseek-v4.1-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "defaults": {
+            "contextWindow": 1000000,
+            "efforts": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high",
+            "maxOutputTokens": 384000
+          },
+          "interfaces": [
+            {
+              "profileId": "aliyun-bailian-token-plan-team-cn-anthropic-messages"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-team-cn-openai-responses"
+            },
+            {
+              "profileId": "aliyun-bailian-token-plan-team-cn-openai-completions"
+            }
+          ],
+          "preferredInterfaces": {
+            "claude-code": [
+              "aliyun-bailian-token-plan-team-cn-openai-completions"
+            ]
+          }
+        }
+      ]
     },
     {
       "id": "moonshot-kimi-code/k3",
@@ -3014,6 +3194,34 @@
           "agents": [
             "claude-code",
             "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 3,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "maxInputTokens": 256001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "minInputTokens": 256001
+            }
           ]
         }
       ],
@@ -3042,6 +3250,48 @@
           "agents": [
             "claude-code",
             "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.03,
+              "outputPerMtok": 0.13,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "maxInputTokens": 32001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.1,
+              "outputPerMtok": 0.4,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "minInputTokens": 32001,
+              "maxInputTokens": 256001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.2,
+              "outputPerMtok": 0.8,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "minInputTokens": 256001
+            }
           ]
         }
       ],
@@ -3070,6 +3320,20 @@
           "agents": [
             "claude-code",
             "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.47,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              }
+            }
           ]
         }
       ],
@@ -3095,6 +3359,21 @@
           "agents": [
             "claude-code",
             "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.5,
+              "outputPerMtok": 4.5,
+              "cacheWritePerMtok": 1.875,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              }
+            }
           ]
         }
       ],
@@ -3126,6 +3405,34 @@
           "agents": [
             "claude-code",
             "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.4,
+              "outputPerMtok": 1.6,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "maxInputTokens": 256001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.2,
+              "outputPerMtok": 4.8,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "minInputTokens": 256001
+            }
           ]
         }
       ],
@@ -3154,6 +3461,34 @@
           "agents": [
             "claude-code",
             "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.25,
+              "outputPerMtok": 1.5,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "maxInputTokens": 256001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 4,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing?tool=qwen",
+                "verifiedAt": "2026-12-05"
+              },
+              "minInputTokens": 256001
+            }
           ]
         }
       ],
@@ -3684,6 +4019,74 @@
             "codex"
           ],
           "referencePriceGroup": "cn"
+        }
+      ]
+    },
+    {
+      "id": "zhipu-glm-global/glm-5.3",
+      "name": "GLM-5.3",
+      "modelRef": "z-ai/glm-5.3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "zhipu-glm-global",
+          "modelId": "glm-5.3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ]
+    },
+    {
+      "id": "zhipu-glm-global/glm-5.2",
+      "name": "GLM-5.2",
+      "modelRef": "z-ai/glm-5.2",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "zhipu-glm-global",
+          "modelId": "glm-5.2",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ]
+    },
+    {
+      "id": "zhipu-glm-global/glm-5.1",
+      "name": "GLM-5.1",
+      "modelRef": "z-ai/glm-5.1",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "zhipu-glm-global",
+          "modelId": "glm-5.1",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ]
+    },
+    {
+      "id": "moonshot-kimi-global/kimi-k2.6",
+      "name": "Kimi K2.6",
+      "modelRef": "moonshotai/kimi-k2.6",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "moonshot-kimi-global",
+          "modelId": "kimi-k2.6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
         }
       ]
     },
@@ -8022,6 +8425,96 @@
       ]
     },
     {
+      "id": "ant-ling/Ling-3.1-flash",
+      "name": "Ling-3.1-flash",
+      "routes": [
+        {
+          "providerId": "ant-ling",
+          "modelId": "Ling-3.1-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "cacheReadPerMtok": 0.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developer.ant-ling.com/zh-CN/docs/models/price/",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ],
+      "nativeApi": "openai-completions"
+    },
+    {
+      "id": "ant-ling/Ling-3.0-flash-VL",
+      "name": "Ling-3.0-flash-VL",
+      "routes": [
+        {
+          "providerId": "ant-ling",
+          "modelId": "Ling-3.0-flash-VL",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 1.5,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developer.ant-ling.com/zh-CN/docs/models/price/",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ],
+      "nativeApi": "openai-completions"
+    },
+    {
+      "id": "ant-ling/Ling-3.0-flash",
+      "name": "Ling-3.0-flash",
+      "routes": [
+        {
+          "providerId": "ant-ling",
+          "modelId": "Ling-3.0-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 1.5,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developer.ant-ling.com/zh-CN/docs/models/price/",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ],
+      "nativeApi": "openai-completions"
+    },
+    {
       "id": "zhipu-glm-cn/glm-4.6v",
       "name": "glm-4.6v",
       "nativeApi": "openai-completions",
@@ -8193,6 +8686,403 @@
                 "verifiedAt": "2026-11-21"
               },
               "minInputTokens": 32000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "zhipu-glm-cn/glm-5.4",
+      "name": "GLM-5.4",
+      "routes": [
+        {
+          "providerId": "zhipu-glm-cn",
+          "modelId": "glm-5.4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 28,
+              "cacheReadPerMtok": 2,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ],
+      "nativeApi": "openai-completions"
+    },
+    {
+      "id": "zhipu-glm-global/glm-5.4",
+      "name": "GLM-5.4",
+      "routes": [
+        {
+          "providerId": "zhipu-glm-global",
+          "modelId": "glm-5.4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "cacheReadPerMtok": 0.26,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://docs.z.ai/guides/overview/pricing",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ],
+      "nativeApi": "openai-completions"
+    },
+    {
+      "id": "zhipu-glm-global/glm-5.3-flashx",
+      "name": "GLM-5.3-FlashX",
+      "routes": [
+        {
+          "providerId": "zhipu-glm-global",
+          "modelId": "glm-5.3-flashx",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.37,
+              "outputPerMtok": 1.25,
+              "cacheReadPerMtok": 0.075,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://docs.z.ai/guides/overview/pricing",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ],
+      "nativeApi": "openai-completions"
+    },
+    {
+      "id": "stepfun/step-5",
+      "name": "Step 5",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-5",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 7,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.7,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-5-preview",
+      "name": "step-5-preview",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-5-preview",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 7,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.7,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-3.7-flash",
+      "name": "step-3.7-flash",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-3.7-flash",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1.35,
+              "outputPerMtok": 8.1,
+              "cacheReadPerMtok": 0.27,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-3.5-flash",
+      "name": "step-3.5-flash",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-3.5-flash",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.7,
+              "outputPerMtok": 2.1,
+              "cacheReadPerMtok": 0.14,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-3.5-flash-2603",
+      "name": "step-3.5-flash-2603",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-3.5-flash-2603",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.7,
+              "outputPerMtok": 2.1,
+              "cacheReadPerMtok": 0.14,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-1o-turbo-vision",
+      "name": "step-1o-turbo-vision",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-1o-turbo-vision",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2.5,
+              "outputPerMtok": 8,
+              "cacheReadPerMtok": 0.5,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/stepaudio-2.5-realtime",
+      "name": "stepaudio-2.5-realtime",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "stepaudio-2.5-realtime",
+          "agents": [],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 13,
+              "outputPerMtok": 90,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              },
+              "cacheReadPerMtok": 3
+            }
+          ]
+        }
+      ],
+      "mode": "realtime"
+    },
+    {
+      "id": "stepfun/stepaudio-2.5-chat",
+      "name": "stepaudio-2.5-chat",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "stepaudio-2.5-chat",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 13,
+              "outputPerMtok": 32,
+              "cacheReadPerMtok": 3,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-1o-audio",
+      "name": "step-1o-audio",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-1o-audio",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 25,
+              "outputPerMtok": 60,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              },
+              "cacheReadPerMtok": 5
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-audio-2",
+      "name": "step-audio-2",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-audio-2",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 10,
+              "outputPerMtok": 70,
+              "cacheReadPerMtok": 2,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-audio-r1.5",
+      "name": "step-audio-r1.5",
+      "routes": [
+        {
+          "providerId": "stepfun",
+          "modelId": "step-audio-r1.5",
+          "agents": [
+            "claude-code"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 10,
+              "outputPerMtok": 105,
+              "cacheReadPerMtok": 2,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.stepfun.com/docs/zh/guides/pricing/details",
+                "verifiedAt": "2026-12-05"
+              }
             }
           ]
         }
@@ -9539,6 +10429,4757 @@
           ]
         }
       ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.8-max",
+      "name": "qwen3.8-max",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.8-max",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.8-max-0902",
+      "name": "qwen3.8-max-0902",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.8-max-0902",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-max",
+      "name": "qwen3.7-max",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-max",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.5,
+              "outputPerMtok": 7.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-max-2026-06-08",
+      "name": "qwen3.7-max-2026-06-08",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-max-2026-06-08",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.5,
+              "outputPerMtok": 7.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-max-2026-05-20",
+      "name": "qwen3.7-max-2026-05-20",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-max-2026-05-20",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.5,
+              "outputPerMtok": 7.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-max-preview",
+      "name": "qwen3.7-max-preview",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-max-preview",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.5,
+              "outputPerMtok": 7.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-max-2026-05-17",
+      "name": "qwen3.7-max-2026-05-17",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-max-2026-05-17",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.5,
+              "outputPerMtok": 7.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen-max",
+      "name": "qwen-max",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen-max",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.6,
+              "outputPerMtok": 6.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-plus-2026-05-26",
+      "name": "qwen3.7-plus-2026-05-26",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-plus-2026-05-26",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.4,
+              "outputPerMtok": 1.6,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.2,
+              "outputPerMtok": 4.8,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.6-plus-2026-04-02",
+      "name": "qwen3.6-plus-2026-04-02",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.6-plus-2026-04-02",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 3,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-plus",
+      "name": "qwen3.5-plus",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-plus",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.4,
+              "outputPerMtok": 2.4,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 3,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-plus-2026-04-20",
+      "name": "qwen3.5-plus-2026-04-20",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-plus-2026-04-20",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.4,
+              "outputPerMtok": 2.4,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 3,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-plus-2026-02-15",
+      "name": "qwen3.5-plus-2026-02-15",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-plus-2026-02-15",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.4,
+              "outputPerMtok": 2.4,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 3,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.7-flash-2026-07-15",
+      "name": "qwen3.7-flash-2026-07-15",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.7-flash-2026-07-15",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.03,
+              "outputPerMtok": 0.13,
+              "maxInputTokens": 32001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.1,
+              "outputPerMtok": 0.4,
+              "minInputTokens": 32001,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.2,
+              "outputPerMtok": 0.8,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.6-flash-2026-04-16",
+      "name": "qwen3.6-flash-2026-04-16",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.6-flash-2026-04-16",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.25,
+              "outputPerMtok": 1.5,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 4,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-flash",
+      "name": "qwen3.5-flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.1,
+              "outputPerMtok": 0.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-flash-2026-02-23",
+      "name": "qwen3.5-flash-2026-02-23",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-flash-2026-02-23",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.1,
+              "outputPerMtok": 0.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen-flash",
+      "name": "qwen-flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.05,
+              "outputPerMtok": 0.4,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.25,
+              "outputPerMtok": 2,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen-flash-2025-07-28",
+      "name": "qwen-flash-2025-07-28",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen-flash-2025-07-28",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.05,
+              "outputPerMtok": 0.4,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.25,
+              "outputPerMtok": 2,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.8-omni-flash",
+      "name": "qwen3.8-omni-flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.8-omni-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.47,
+              "cacheReadPerMtok": 0.016,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3-vl-plus",
+      "name": "qwen3-vl-plus",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3-vl-plus",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.2,
+              "outputPerMtok": 1.6,
+              "maxInputTokens": 32001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 2.4,
+              "minInputTokens": 32001,
+              "maxInputTokens": 128001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.6,
+              "outputPerMtok": 4.8,
+              "minInputTokens": 128001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen-vl-ocr",
+      "name": "qwen-vl-ocr",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen-vl-ocr",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.07,
+              "outputPerMtok": 0.16,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen-vl-ocr-2025-11-20",
+      "name": "qwen-vl-ocr-2025-11-20",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen-vl-ocr-2025-11-20",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.07,
+              "outputPerMtok": 0.16,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3-coder-flash",
+      "name": "qwen3-coder-flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3-coder-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.5,
+              "maxInputTokens": 32001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 2.5,
+              "minInputTokens": 32001,
+              "maxInputTokens": 128001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.8,
+              "outputPerMtok": 4,
+              "minInputTokens": 128001,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.6,
+              "outputPerMtok": 9.6,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3-coder-flash-2025-07-28",
+      "name": "qwen3-coder-flash-2025-07-28",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3-coder-flash-2025-07-28",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.5,
+              "maxInputTokens": 32001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 2.5,
+              "minInputTokens": 32001,
+              "maxInputTokens": 128001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.8,
+              "outputPerMtok": 4,
+              "minInputTokens": 128001,
+              "maxInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.6,
+              "outputPerMtok": 9.6,
+              "minInputTokens": 256001,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen4-35b-a3b",
+      "name": "Qwen4 35B A3B",
+      "contextWindow": 1048576,
+      "efforts": [
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "defaultEffort": "high",
+      "supportsImageInput": true,
+      "officialDocs": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen4-35b-a3b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.06,
+              "outputPerMtok": 0.36,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.8-2.4t-a95b",
+      "name": "qwen3.8-2.4t-a95b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.8-2.4t-a95b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.8-27b",
+      "name": "qwen3.8-27b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.8-27b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 3,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.6-35b-a3b",
+      "name": "qwen3.6-35b-a3b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.6-35b-a3b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.375,
+              "outputPerMtok": 2.25,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.6-27b",
+      "name": "qwen3.6-27b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.6-27b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.6,
+              "outputPerMtok": 3.6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-397b-a17b",
+      "name": "qwen3.5-397b-a17b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-397b-a17b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.6,
+              "outputPerMtok": 3.6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-122b-a10b",
+      "name": "qwen3.5-122b-a10b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-122b-a10b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.4,
+              "outputPerMtok": 3.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-27b",
+      "name": "qwen3.5-27b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-27b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 2.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/qwen3.5-35b-a3b",
+      "name": "qwen3.5-35b-a3b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "qwen3.5-35b-a3b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.25,
+              "outputPerMtok": 2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/deepseek-v4.1-flash-1017",
+      "name": "deepseek-v4.1-flash-1017",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "deepseek-v4.1-flash-1017",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "deepseek-v4.1-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/deepseek-v4-pro",
+      "name": "DeepSeek V4 Pro",
+      "description": "DeepSeek V4 Pro reasoning model",
+      "group": "china",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 384000,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "high",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "deepseek-v4-pro",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.4,
+              "outputPerMtok": 4.8,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/deepseek-v4-pro-0813",
+      "name": "deepseek-v4-pro-0813",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "deepseek-v4-pro-0813",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.32,
+              "outputPerMtok": 3.96,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/deepseek-v4-flash-0731",
+      "name": "deepseek-v4-flash-0731",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "deepseek-v4-flash-0731",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.44,
+              "outputPerMtok": 1.32,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro",
+      "group": "china",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 1048576,
+      "supportsImageInput": true,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "max",
+      "officialDocs": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "kimi-k3.1-pro",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "cacheReadPerMtok": 0.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/kimi-k3",
+      "name": "Kimi K3",
+      "group": "china",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 1048576,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "high",
+      "supportsImageInput": true,
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "kimi-k3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 3,
+              "outputPerMtok": 15,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/kimi-k2.7-code",
+      "name": "Kimi K2.7 Code",
+      "description": "Moonshot Kimi K2.7 Code agentic coding model",
+      "group": "china",
+      "contextWindow": 262144,
+      "efforts": [],
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "kimi-k2.7-code",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.95,
+              "outputPerMtok": 4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/glm-5.3",
+      "name": "GLM-5.3",
+      "description": "Zhipu GLM-5.3 agentic coding model; 1M context",
+      "group": "china",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 131072,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "high",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "glm-5.3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/glm-5.2",
+      "name": "glm-5.2",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "glm-5.2",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/glm-5.2-fast-preview",
+      "name": "glm-5.2-fast-preview",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "glm-5.2-fast-preview",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.8,
+              "outputPerMtok": 8.8,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/glm-5.3-prime",
+      "name": "glm-5.3-prime",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "glm-5.3-prime",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.8,
+              "outputPerMtok": 8.8,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/glm-5.1",
+      "name": "GLM-5.1",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "glm-5.1",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/ZHIPU/GLM-5.3",
+      "name": "ZHIPU/GLM-5.3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "ZHIPU/GLM-5.3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/ZHIPU/GLM-5.2",
+      "name": "ZHIPU/GLM-5.2",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "ZHIPU/GLM-5.2",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/mindlab/macaron-v1-tall",
+      "name": "mindlab/macaron-v1-tall",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "mindlab/macaron-v1-tall",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.45,
+              "outputPerMtok": 2.6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-venti",
+      "name": "mindlab/macaron-v1.1-venti",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "mindlab/macaron-v1.1-venti",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.19,
+              "outputPerMtok": 3.74,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-coding-venti",
+      "name": "mindlab/macaron-v1.1-coding-venti",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "mindlab/macaron-v1.1-coding-venti",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.19,
+              "outputPerMtok": 3.74,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-venti-pro",
+      "name": "mindlab/macaron-v1.1-venti-pro",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "aliyun-model-studio-global",
+          "modelId": "mindlab/macaron-v1.1-venti-pro",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/spark-x2.6-4b",
+      "name": "Spark-X2.6-4B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "spark-x2.6-4b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/spark-x2.6-1.7b",
+      "name": "Spark-X2.6-1.7B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "spark-x2.6-1.7b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/spark-x2.5-4b",
+      "name": "Spark-X2.5-4B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "spark-x2.5-4b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/spark-x2.5-1.7b",
+      "name": "Spark-X2.5-1.7B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "spark-x2.5-1.7b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopglm53",
+      "name": "GLM-5.3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopglm53",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 28,
+              "cacheReadPerMtok": 2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopdeepseekv4pro0813",
+      "name": "DeepSeek-V4-Pro-0813",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopdeepseekv4pro0813",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 9,
+              "outputPerMtok": 27,
+              "cacheReadPerMtok": 0.3,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopdeepseekv4flash0731",
+      "name": "DeepSeek-V4-Flash-0731",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopdeepseekv4flash0731",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 3,
+              "outputPerMtok": 9,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopkimik27code",
+      "name": "Kimi-K2.7-Code",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopkimik27code",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 6.5,
+              "outputPerMtok": 27,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopglm52",
+      "name": "GLM-5.2",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopglm52",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 28,
+              "cacheReadPerMtok": 2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopkimik26",
+      "name": "Kimi-K2.6",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopkimik26",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 6.5,
+              "outputPerMtok": 27,
+              "cacheReadPerMtok": 1.3,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopqwen36v35b",
+      "name": "Qwen3.6-35B-A3B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopqwen36v35b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1.8,
+              "outputPerMtok": 10.8,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xophunyuan7bmt",
+      "name": "Hy-MT2-7B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xophunyuan7bmt",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xoppaddleocrv16",
+      "name": "PaddleOCR-VL-1.6",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xoppaddleocrv16",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xsparkx2flash",
+      "name": "Spark-X2-Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xsparkx2flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopglm51",
+      "name": "GLM-5.1",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopglm51",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 28,
+              "cacheReadPerMtok": 1.6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop35qwen2b",
+      "name": "Qwen3.5-2B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop35qwen2b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.2,
+              "outputPerMtok": 0.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopqwen35397b",
+      "name": "Qwen3.5-397B-A17B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopqwen35397b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1.2,
+              "outputPerMtok": 7.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xminimaxm25",
+      "name": "MiniMax-M2.5",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xminimaxm25",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2.1,
+              "outputPerMtok": 8.4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopglm5",
+      "name": "GLM-5",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopglm5",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 6,
+              "outputPerMtok": 22,
+              "cacheReadPerMtok": 1.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopkimik25",
+      "name": "Kimi-K2.5",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopkimik25",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 4,
+              "outputPerMtok": 21,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopglmv47flash",
+      "name": "GLM-4.7-Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopglmv47flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 1.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen32bvl",
+      "name": "Qwen3-VL-32B-Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen32bvl",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 8,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xopdeepseekocr",
+      "name": "DeepSeek-OCR",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xopdeepseekocr",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xophunyuanocr",
+      "name": "HunyuanOCR",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xophunyuanocr",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0,
+              "outputPerMtok": 0,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen80bnext",
+      "name": "Qwen3-Next-80B-A3B-Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen80bnext",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen235b2507",
+      "name": "Qwen3-235B-A22B-Instruct-2507",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen235b2507",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 20,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen30b",
+      "name": "Qwen3-30B-A3B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen30b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.75,
+              "outputPerMtok": 7.5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen32b",
+      "name": "Qwen3-32B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen32b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 20,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xdeepseekr1qwen32b",
+      "name": "DeepSeek-R1-Distill-Qwen-32B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xdeepseekr1qwen32b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen0b6",
+      "name": "Qwen3-0.6B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen0b6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 3,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen4b",
+      "name": "Qwen3-4B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen4b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 3,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xqwen257bchat",
+      "name": "Qwen2.5-7B-Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xqwen257bchat",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 1,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen14b",
+      "name": "Qwen3-14B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen14b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 10,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xop3qwen8b",
+      "name": "Qwen3-8B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwen8b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 5,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xsqwenv2s1b5c",
+      "name": "Qwen_v2_1.5b_Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xsqwenv2s1b5c",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 1,
+              "outputPerMtok": 2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xsqwenv2s0b5c",
+      "name": "Qwen_v2_0.5b_Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xsqwenv2s0b5c",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 4,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/xqwen14bchat",
+      "name": "Qwen_v2.5_14b_Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xqwen14bchat",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://maas.xfyun.cn/modelSquare",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "name": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.6,
+              "cacheReadPerMtok": 0.003,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/deepseek-ai/DeepSeek-V4.1-Flash",
+      "name": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "deepseek-ai/DeepSeek-V4.1-Flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.6,
+              "cacheReadPerMtok": 0.003,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+      "name": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.44,
+              "outputPerMtok": 1.32,
+              "cacheReadPerMtok": 0.028,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/deepseek-ai/DeepSeek-V4-Pro-0813",
+      "name": "deepseek-ai/DeepSeek-V4-Pro-0813",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "deepseek-ai/DeepSeek-V4-Pro-0813",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.32,
+              "outputPerMtok": 3.96,
+              "cacheReadPerMtok": 0.044,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/deepseek-ai/DeepSeek-V4-Flash-0731",
+      "name": "deepseek-ai/DeepSeek-V4-Flash-0731",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "deepseek-ai/DeepSeek-V4-Flash-0731",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.22,
+              "outputPerMtok": 0.66,
+              "cacheReadPerMtok": 0.014,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/Qwen/Qwen3.8-2.4T-A95B",
+      "name": "Qwen/Qwen3.8-2.4T-A95B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "Qwen/Qwen3.8-2.4T-A95B",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 6,
+              "cacheReadPerMtok": 0.25,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/Qwen/Qwen3.8-27B",
+      "name": "Qwen3.8-27B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "Qwen/Qwen3.8-27B",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.425,
+              "outputPerMtok": 2.55,
+              "cacheReadPerMtok": 0.085,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/Qwen/Qwen3.6-27B",
+      "name": "Qwen3.6-27B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "Qwen/Qwen3.6-27B",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 3.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/Qwen/Qwen3.6-35B-A3B",
+      "name": "Qwen3.6-35B-A3B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "Qwen/Qwen3.6-35B-A3B",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.24,
+              "outputPerMtok": 1.8,
+              "cacheReadPerMtok": 0.15,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/Qwen/Qwen3.5-9B",
+      "name": "Qwen/Qwen3.5-9B",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "Qwen/Qwen3.5-9B",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.1,
+              "outputPerMtok": 0.15,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/zai-org/GLM-5.3",
+      "name": "GLM-5.3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "zai-org/GLM-5.3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "cacheReadPerMtok": 0.26,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/zai-org/GLM-5.3-Flash",
+      "name": "GLM-5.3-Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "zai-org/GLM-5.3-Flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.5,
+              "cacheReadPerMtok": 0.03,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/zai-org/GLM-5.2",
+      "name": "GLM-5.2",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "zai-org/GLM-5.2",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.302,
+              "outputPerMtok": 4.092,
+              "cacheReadPerMtok": 0.26,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/zai-org/GLM-5.1",
+      "name": "zai-org/GLM-5.1",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "zai-org/GLM-5.1",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.19,
+              "outputPerMtok": 3.74,
+              "cacheReadPerMtok": 0.6,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/zai-org/GLM-5",
+      "name": "zai-org/GLM-5",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "zai-org/GLM-5",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.95,
+              "outputPerMtok": 2.55,
+              "cacheReadPerMtok": 0.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/moonshotai/Kimi-K2.5",
+      "name": "moonshotai/Kimi-K2.5",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "moonshotai/Kimi-K2.5",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.5,
+              "outputPerMtok": 2.5,
+              "cacheReadPerMtok": 0.15,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/moonshotai/Kimi-K2.6",
+      "name": "moonshotai/Kimi-K2.6",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "moonshotai/Kimi-K2.6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.77,
+              "outputPerMtok": 3.4,
+              "cacheReadPerMtok": 0.14,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/moonshotai/Kimi-K2.7-Code",
+      "name": "Kimi-K2.7-Code",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "moonshotai/Kimi-K2.7-Code",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.85916,
+              "outputPerMtok": 3.8,
+              "cacheReadPerMtok": 0.17993,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/moonshotai/Kimi-K3",
+      "name": "moonshotai/Kimi-K3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "moonshotai/Kimi-K3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2.7,
+              "outputPerMtok": 13.5,
+              "cacheReadPerMtok": 0.27,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/moonshotai/Kimi-K3.1-Pro",
+      "name": "moonshotai/Kimi-K3.1-Pro",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "moonshotai/Kimi-K3.1-Pro",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "cacheReadPerMtok": 0.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/MiniMaxAI/MiniMax-M3",
+      "name": "MiniMaxAI/MiniMax-M3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "MiniMaxAI/MiniMax-M3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.2,
+              "cacheReadPerMtok": 0.06,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/MiniMaxAI/MiniMax-M3.1-Flash",
+      "name": "MiniMaxAI/MiniMax-M3.1-Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "MiniMaxAI/MiniMax-M3.1-Flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.6,
+              "cacheReadPerMtok": 0.015,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/openai/gpt-oss-120b",
+      "name": "openai/gpt-oss-120b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "openai/gpt-oss-120b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.05,
+              "outputPerMtok": 0.45,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/openai/gpt-oss-20b",
+      "name": "openai/gpt-oss-20b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "openai/gpt-oss-20b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.04,
+              "outputPerMtok": 0.18,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/google/gemma-4-26B-A4B-it",
+      "name": "google/gemma-4-26B-A4B-it",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "google/gemma-4-26B-A4B-it",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.14,
+              "outputPerMtok": 0.4,
+              "cacheReadPerMtok": 0.05,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/google/gemma-4-31B-it",
+      "name": "google/gemma-4-31B-it",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "google/gemma-4-31B-it",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.75,
+              "outputPerMtok": 1,
+              "cacheReadPerMtok": 0.25,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/tencent/Hunyuan-A13B-Instruct",
+      "name": "tencent/Hunyuan-A13B-Instruct",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "tencent/Hunyuan-A13B-Instruct",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.14,
+              "outputPerMtok": 0.57,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/tencent/Hy3",
+      "name": "tencent/Hy3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "tencent/Hy3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.132,
+              "outputPerMtok": 0.528,
+              "cacheReadPerMtok": 0.033,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-global/tencent/Hy4-preview",
+      "name": "Hy4 preview",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-global",
+          "modelId": "tencent/Hy4-preview",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.834,
+              "outputPerMtok": 2.501,
+              "cacheReadPerMtok": 0.042,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://siliconflow.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/beam",
+      "name": "beam",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "beam",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.125,
+              "outputPerMtok": 0.4,
+              "cacheReadPerMtok": 0.015,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "deepseek-v4.1-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.2,
+              "cacheReadPerMtok": 0.006,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/deepseek-v4.1-flash:1017",
+      "name": "deepseek-v4.1-flash:1017",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "deepseek-v4.1-flash:1017",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1.2,
+              "cacheReadPerMtok": 0.006,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/deepseek-v4-pro:0813",
+      "name": "deepseek-v4-pro:0813",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "deepseek-v4-pro:0813",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.32,
+              "outputPerMtok": 3.96,
+              "cacheReadPerMtok": 0.044,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/ergo",
+      "name": "ergo",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "ergo",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.1,
+              "outputPerMtok": 3.3,
+              "cacheReadPerMtok": 0.033,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/gemma4:31b",
+      "name": "gemma4:31b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "gemma4:31b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.14,
+              "outputPerMtok": 0.4,
+              "cacheReadPerMtok": 0.05,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/glm-5.4",
+      "name": "GLM-5.4",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "glm-5.4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "cacheReadPerMtok": 0.26,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/glm-5.3",
+      "name": "GLM-5.3",
+      "description": "Zhipu GLM-5.3 agentic coding model; 1M context",
+      "group": "china",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 131072,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "high",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "glm-5.3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "cacheReadPerMtok": 0.26,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/glm-5.3-flash",
+      "name": "GLM-5.3-Flash",
+      "description": "Zhipu GLM-5.3-Flash native multimodal coding model; 1M context",
+      "group": "china",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 131072,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "high",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "glm-5.3-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.5,
+              "cacheReadPerMtok": 0.03,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/glm-5.2",
+      "name": "glm-5.2",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "glm-5.2",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.4,
+              "outputPerMtok": 4.4,
+              "cacheReadPerMtok": 0.26,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/gpt-oss:120b",
+      "name": "gpt-oss:120b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "gpt-oss:120b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.6,
+              "cacheReadPerMtok": 0.014,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/gpt-oss:20b",
+      "name": "gpt-oss:20b",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "gpt-oss:20b",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.07,
+              "outputPerMtok": 0.3,
+              "cacheReadPerMtok": 0.035,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/hy4",
+      "name": "Hy4",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "hy4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.834,
+              "outputPerMtok": 2.501,
+              "cacheReadPerMtok": 0.042,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/inkling-2-small",
+      "name": "inkling-2-small",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "inkling-2-small",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.3,
+              "outputPerMtok": 1,
+              "cacheReadPerMtok": 0.03,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro",
+      "group": "china",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 1048576,
+      "supportsImageInput": true,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "max",
+      "officialDocs": "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "kimi-k3.1-pro",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 10,
+              "cacheReadPerMtok": 0.2,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/kimi-k3",
+      "name": "Kimi K3",
+      "group": "china",
+      "contextWindow": 1048576,
+      "maxOutputTokens": 1048576,
+      "efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "defaultEffort": "high",
+      "supportsImageInput": true,
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "kimi-k3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 3,
+              "outputPerMtok": 15,
+              "cacheReadPerMtok": 0.3,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/kimi-k2.7-code",
+      "name": "Kimi K2.7 Code",
+      "description": "Moonshot Kimi K2.7 Code agentic coding model",
+      "group": "china",
+      "contextWindow": 262144,
+      "efforts": [],
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "kimi-k2.7-code",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.95,
+              "outputPerMtok": 4,
+              "cacheReadPerMtok": 0.19,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/kimi-k2.6",
+      "name": "kimi-k2.6",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "kimi-k2.6",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.95,
+              "outputPerMtok": 4,
+              "cacheReadPerMtok": 0.16,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/mimo-v2.6-flash",
+      "name": "MiMo V2.6 Flash",
+      "description": "小米 MiMo V2.6 Flash 全模态推理模型（深度思考为开/关开关，无 reasoning_effort 档位）；1M 上下文 / 128K 最大输出",
+      "group": "china",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 131072,
+      "efforts": [],
+      "defaultEffort": null,
+      "supportsImageInput": true,
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "mimo-v2.6-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.14,
+              "outputPerMtok": 0.28,
+              "cacheReadPerMtok": 0.0028,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/mimo-v2.6-pro",
+      "name": "MiMo V2.6 Pro",
+      "description": "小米 MiMo V2.6 Pro 全模态推理模型（深度思考为开/关开关，无 reasoning_effort 档位）；1M 上下文 / 128K 最大输出",
+      "group": "china",
+      "contextWindow": 1000000,
+      "maxOutputTokens": 131072,
+      "efforts": [],
+      "defaultEffort": null,
+      "supportsImageInput": true,
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "mimo-v2.6-pro",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.435,
+              "outputPerMtok": 0.87,
+              "cacheReadPerMtok": 0.0036,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/minimax-m3.1-flash",
+      "name": "minimax-m3.1-flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "minimax-m3.1-flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.15,
+              "outputPerMtok": 0.6,
+              "cacheReadPerMtok": 0.015,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/minimax-m3",
+      "name": "MiniMax M3",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "minimax-m3",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.6,
+              "outputPerMtok": 2.4,
+              "cacheReadPerMtok": 0.12,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/mistral-large-4",
+      "name": "mistral-large-4",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "mistral-large-4",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.7,
+              "outputPerMtok": 2.1,
+              "cacheReadPerMtok": 0.07,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/muse-spark-open",
+      "name": "muse-spark-open",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "muse-spark-open",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 1.25,
+              "outputPerMtok": 4.25,
+              "cacheReadPerMtok": 0.15,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/nemotron-3-super",
+      "name": "nemotron-3-super",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "nemotron-3-super",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.015,
+              "outputPerMtok": 0.6,
+              "cacheReadPerMtok": 0.015,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud/nemotron-3-ultra",
+      "name": "nemotron-3-ultra",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ollama-cloud",
+          "modelId": "nemotron-3-ultra",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.1,
+              "outputPerMtok": 3,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://ollama.com/pricing",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "longcat/LongCat-2.5",
+      "name": "LongCat-2.5",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "longcat",
+          "modelId": "LongCat-2.5",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 2,
+              "outputPerMtok": 8,
+              "cacheReadPerMtok": 0.04,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://longcat.chat/platform/docs/zh/pricing/longcat-2.5",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "longcat/LongCat-2.0",
+      "name": "LongCat-2.0",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "longcat",
+          "modelId": "LongCat-2.0",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePrices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 5,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.1,
+              "effectiveFrom": "2026-12-06",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://longcat.chat/platform/docs/zh/pricing/long-cat-2.0",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ant-ling/Ling-3.2-air",
+      "name": "Ling-3.2-air",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "ant-ling",
+          "modelId": "Ling-3.2-air",
+          "agents": [
+            "claude-code",
+            "codex"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow-cn/deepseek-ai/DeepSeek-V4.1-Flash",
+      "name": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "siliconflow-cn",
+          "modelId": "deepseek-ai/DeepSeek-V4.1-Flash",
+          "agents": [
+            "claude-code",
+            "codex"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "iflytek-maas/spark-x2.6-preview",
+      "name": "spark-x2.6-preview",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "spark-x2.6-preview",
+          "agents": [
+            "claude-code",
+            "codex"
+          ]
+        }
+      ],
+      "contextWindow": 262144
+    },
+    {
+      "id": "iflytek-maas/xop3qwencodernext",
+      "name": "xop3qwencodernext",
+      "nativeApi": "openai-completions",
+      "routes": [
+        {
+          "providerId": "iflytek-maas",
+          "modelId": "xop3qwencodernext",
+          "agents": [
+            "claude-code",
+            "codex"
+          ]
+        }
+      ],
+      "contextWindow": 262144
     }
   ],
   "nativeApiRules": [
@@ -11575,6 +17216,135 @@
       ]
     },
     {
+      "id": "openai/gpt-6.3-astra",
+      "aliases": [
+        "gpt-6.3-astra"
+      ],
+      "defaults": {
+        "name": "GPT-6.3 Astra",
+        "group": "gpt",
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "supportsImageInput": true,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 40,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "maxInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 16,
+              "outputPerMtok": 60,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.8,
+              "cacheWritePerMtok": 20,
+              "minInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 16,
+              "outputPerMtok": 80,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 0.8,
+              "cacheWritePerMtok": 20,
+              "maxInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "fast",
+              "inputPerMtok": 32,
+              "outputPerMtok": 120,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              },
+              "cacheReadPerMtok": 1.6,
+              "cacheWritePerMtok": 40,
+              "minInputTokens": 272001
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 4,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.2,
+              "cacheWritePerMtok": 5,
+              "maxInputTokens": 272001,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              }
+            },
+            {
+              "currency": "USD",
+              "variant": "batch",
+              "inputPerMtok": 8,
+              "outputPerMtok": 30,
+              "cacheReadPerMtok": 0.4,
+              "cacheWritePerMtok": 10,
+              "minInputTokens": 272001,
+              "effectiveFrom": "2026-12-11",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+                "verifiedAt": "2026-12-11"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "openai/gpt-6.2-astra",
       "aliases": [
         "gpt-6.2-astra"
@@ -12062,6 +17832,94 @@
               "cacheReadPerMtok": 0.5,
               "cacheWritePerMtok": 6.25,
               "cacheWrite1hPerMtok": 10
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anthropic/claude-mythos-5-2",
+      "aliases": [
+        "claude-mythos-5-2"
+      ],
+      "defaults": {
+        "name": "Mythos 5.2",
+        "description": "Claude Mythos 5.2 for verified organizations",
+        "group": "anthropic",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 8,
+              "outputPerMtok": 40,
+              "cacheReadPerMtok": 0.2,
+              "cacheWritePerMtok": 10,
+              "cacheWrite1hPerMtok": 16,
+              "effectiveFrom": "2026-11-09",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/models/mythos-5-2/overview",
+                "verifiedAt": "2026-12-06"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "anthropic/claude-mythos-5-1",
+      "aliases": [
+        "claude-mythos-5-1"
+      ],
+      "defaults": {
+        "name": "Mythos 5.1",
+        "description": "Claude Mythos 5.1 for verified organizations",
+        "group": "anthropic",
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 10,
+              "outputPerMtok": 50,
+              "cacheReadPerMtok": 0.25,
+              "cacheWritePerMtok": 12.5,
+              "cacheWrite1hPerMtok": 20,
+              "effectiveFrom": "2026-09-01",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.claude.com/docs/en/models/mythos-5-1/overview",
+                "verifiedAt": "2026-12-06"
+              }
             }
           ]
         }
@@ -16440,6 +22298,65 @@
       ]
     },
     {
+      "id": "minimax/minimax-m4",
+      "aliases": [
+        "MiniMax-M4"
+      ],
+      "defaults": {
+        "name": "MiniMax M4",
+        "group": "china",
+        "contextWindow": 1000000,
+        "supportsImageInput": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "max",
+        "officialDocs": "https://platform.minimax.io/docs/api-reference/text-anthropic-api"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "cn",
+          "prices": [
+            {
+              "currency": "CNY",
+              "variant": "standard",
+              "inputPerMtok": 5,
+              "outputPerMtok": 20,
+              "cacheReadPerMtok": 0.3,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimaxi.com/docs/pricing/overview",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        },
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.8,
+              "outputPerMtok": 3.1,
+              "cacheReadPerMtok": 0.05,
+              "effectiveFrom": "2026-12-05",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://platform.minimax.io/docs/pricing/overview",
+                "verifiedAt": "2026-12-05"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "minimax/minimax-m3.1-flash",
       "aliases": [
         "MiniMax-M3.1-Flash"
@@ -16612,6 +22529,24 @@
           "xhigh"
         ],
         "defaultEffort": "medium"
+      }
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b",
+      "aliases": [
+        "qwen4-35b-a3b"
+      ],
+      "defaults": {
+        "name": "Qwen4 35B A3B",
+        "contextWindow": 1048576,
+        "efforts": [
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "defaultEffort": "high",
+        "supportsImageInput": true,
+        "officialDocs": "https://huggingface.co/Qwen/Qwen4-35B-A3B"
       }
     },
     {
@@ -17205,6 +23140,58 @@
                 "kind": "provider-official",
                 "url": "https://dev.meta.ai/docs/pricing-rate-limits",
                 "verifiedAt": "2026-11-12"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "meta/muse-ember-1.1",
+      "aliases": [
+        "muse-ember-1.1"
+      ],
+      "defaults": {
+        "name": "Muse Ember 1.1",
+        "efforts": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "supportsImageInput": true,
+        "contextWindow": 1048576,
+        "maxOutputTokens": 524288,
+        "mode": "chat",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://dev.meta.ai/docs/muse-ember"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 0.07,
+              "outputPerMtok": 0.35,
+              "cacheReadPerMtok": 0.002,
+              "effectiveFrom": "2026-12-08",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://dev.meta.ai/docs/pricing-rate-limits",
+                "verifiedAt": "2026-12-10"
               }
             }
           ]
@@ -20395,6 +26382,86 @@
       ],
       "legacyApis": [
         "openai-completions"
+      ]
+    },
+    {
+      "id": "opencode-inference-openai-completions",
+      "providerId": "opencode",
+      "api": "openai-completions",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "inputBaseUrls": [
+        "https://opencode.ai/zen",
+        "https://opencode.ai/zen/v1",
+        "https://opencode.ai/inference/openai/v1"
+      ],
+      "defaultFor": [
+        "claude-code",
+        "codex",
+        "pi"
+      ],
+      "modelIds": [
+        "amazon-ergo-1.0",
+        "deepseek-v4.1-flash-ultra-fast"
+      ]
+    },
+    {
+      "id": "opencode-inference-openai-responses",
+      "providerId": "opencode",
+      "api": "openai-responses",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "inputBaseUrls": [
+        "https://opencode.ai/zen",
+        "https://opencode.ai/zen/v1",
+        "https://opencode.ai/inference/openai/v1"
+      ],
+      "defaultFor": [
+        "claude-code",
+        "codex",
+        "pi"
+      ],
+      "modelIds": [
+        "tinsel-alpha-free",
+        "subq-savant-1.4-free"
+      ]
+    },
+    {
+      "id": "opencode-go-inference-openai-completions",
+      "providerId": "opencode-go",
+      "api": "openai-completions",
+      "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+      "inputBaseUrls": [
+        "https://opencode.ai/zen/go",
+        "https://opencode.ai/zen/go/v1",
+        "https://opencode.ai/inference/go/openai/v1"
+      ],
+      "defaultFor": [
+        "claude-code",
+        "codex",
+        "pi"
+      ],
+      "modelIds": [
+        "glm-5.4",
+        "minimax-m4",
+        "beam-contributor"
+      ]
+    },
+    {
+      "id": "opencode-go-inference-openai-responses",
+      "providerId": "opencode-go",
+      "api": "openai-responses",
+      "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+      "inputBaseUrls": [
+        "https://opencode.ai/zen/go",
+        "https://opencode.ai/zen/go/v1",
+        "https://opencode.ai/inference/go/openai/v1"
+      ],
+      "defaultFor": [
+        "claude-code",
+        "codex",
+        "pi"
+      ],
+      "modelIds": [
+        "subq-savant-1.4-free"
       ]
     },
     {

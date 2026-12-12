@@ -6,6 +6,7 @@ import {
   getNewTaskDraftSelection,
   getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
+  getSelectedNewMakerPermissionMode,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -178,6 +179,103 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
       });
       expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toBeNull();
     }
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bypassPermissions',
+        effort: 'high',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      permissionMode: 'bypassPermissions',
+      effort: 'high',
+    });
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      permissionMode: 'bypassPermissions',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('codex')).toMatchObject({
+      permissionMode: 'bypassPermissions',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bypassPermissions',
+      },
+    });
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      permissionMode: 'acceptEdits',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bogus' as 'ask',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').permissionMode).toBe('acceptEdits');
+    expect(getRemoteNewMakerDefaults('codex').permissionMode).toBe('ask');
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+      permissionMode: 'acceptEdits',
+    });
+
+    seed({
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'bogus' as 'ask',
+      },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    });
+
+    const owner = { dataOwnerId: 'P', ownerGeneration: 1 };
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      permissionMode: 'plan',
+      selectedPluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        modelId: 'gemini-3-pro',
+        permissionMode: 'plan',
+      },
+      lastByVendor: {
+        cc: { model: 'claude-opus-4-8', permissionMode: 'plan' },
+        codex: { model: 'gpt-5.4', permissionMode: 'acceptEdits' },
+        pi: { model: 'qwen3', permissionMode: 'bogus' },
+      },
+      fastModeByModel: {},
+      effortByModel: {},
+    }, owner, 'P:1', false)).toBe(true);
+    expect(getSelectedNewMakerPermissionMode('P:1')).toBe('plan');
+    expect(getRemoteNewMakerDefaults('claude-code').selectedPluginEngine).toEqual({
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-3-pro',
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').permissionMode).toBeUndefined();
+    expect(getRemoteNewMakerDefaults('codex').permissionMode).toBe('ask');
+    expect(getRemoteNewMakerDefaults('pi').permissionMode).toBeUndefined();
   });
 
   it('每个 vendor 槽都带被控端新建任务当前的引擎，控制端据此跟随', () => {

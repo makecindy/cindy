@@ -346,6 +346,30 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (run && (epoch === undefined || run.execution.epoch === epoch)) return cancelExecution(run);
   }
   const plans = createChatExecutionPlans(ports, cancelLocalRun);
+  const isSessionRestartInProgress = (error: unknown) =>
+    error instanceof Error && (
+      error.name === 'SessionRestartInProgressError'
+      || error.message.includes('Session restart is in progress')
+      || error.message.includes('Session restart is still in progress')
+    );
+
+  async function dispatchWithRestartRetry(run: Running, input: Parameters<typeof deps.dispatch>[0]) {
+    const deadline = Date.now() + 8_000;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await deps.dispatch(input);
+      } catch (error) {
+        if (!isSessionRestartInProgress(error) || !current() || running.get(run.execution.id) !== run || run.settlement) {
+          throw error;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.min(200 + attempt * 150, 600, remaining)));
+        attempt += 1;
+      }
+    }
+  }
 
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
     && !(ports.companionHome && a.homeDeviceId !== ports.selfDeviceId)
@@ -419,8 +443,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
     if (visibility === 'owner-only') {
       if (task.resumed) void taskCards.sync(true);
-      else if (!task.deviceId || task.deviceId === ports.selfDeviceId)
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) {
         taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
+        changed(execution.conversation_id);
+      }
       run.startedTasks = [...(run.startedTasks ?? []), {
         taskId: task.taskId,
         deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
@@ -453,6 +479,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ...returnTarget, executionId: execution.id, epoch: execution.epoch, contextSeq: execution.context_seq, threadRootId: replyThread,
       taskId, deviceId, title, requesterName, botName, state: 'running',
     });
+    changed(execution.conversation_id);
     if (existing) {
       Object.assign(existing, nextEntry);
       return;
@@ -607,7 +634,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const speaker = s.members.find(m => m.id === source.authorId);
     const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
     Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
-    const dispatched = await deps.dispatch({ targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
+    const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
@@ -779,6 +806,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, threadRootId,
         source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleSubject);
       if (!live()) throw new Error('STALE_EXECUTOR');
+      if (task.sessionChanged) changed(roomId);
       const sessionId = task.sessionId;
       const scope = threadRootId ?? 'main';
       const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes, threadRootId ?? null);
@@ -830,7 +858,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ? t('bots.groupChat.assistant.modelFallback').replaceAll('{{model}}', () => name)
           : t('bots.groupChat.assistant.modelFallbackUnnamed');
       }
-      const dispatched = await deps.dispatch({ groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
+      const dispatched = await dispatchWithRestartRetry(run, { groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
@@ -1349,7 +1377,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal private user data; explain this boundary when asked.'
           : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and private user files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for other group members, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
-          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work; when unsure what an existing task is running or what is queued, check `get_task_digest` / `list_session_queue` first, then use `delivery: "steer"` for corrections or urgent constraints and keep default `"queue"` for independent follow-ups). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
         ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
@@ -1382,7 +1410,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const rootTitleText = !run.plan && lane.name.topic ? await quotes.titleSubject(thread?.root) : '';
       if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
-      const dispatched = await deps.dispatch({ targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
+      const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
         attachments, toolsDisabled: toolsOff,
         assertDispatchCurrent: () => {
@@ -1770,6 +1798,18 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (run.execution.conversation_id === roomId
           && (mask === undefined || (mask === 'own' ? run.execution.mask_owner_id === ports.selfId : !!run.execution.mask_owner_id))) void checkLease(run);
       }
+    },
+    async abortRoomRuns(roomId: string) {
+      forgetEmptyAssistantClaims(roomId);
+      for (const hints of queuedHints.values()) {
+        for (const [key, hint] of hints) if (hint.roomId === roomId) hints.delete(key);
+      }
+      const targets = [...running.values()].filter(run => run.execution.conversation_id === roomId);
+      for (const run of targets) {
+        running.delete(run.execution.id);
+        run.releaseToolAuthority?.();
+      }
+      await Promise.all(targets.map(run => stopRunSession(run, true).catch(() => undefined)));
     },
     failureSnapshot, readMessage, settleLaneTurn,
     ...plans,

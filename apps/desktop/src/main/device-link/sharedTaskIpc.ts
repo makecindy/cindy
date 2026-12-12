@@ -6,7 +6,8 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { requireSharedTaskHost } from './sharedTaskRuntime.js';
 import { forgetSharedTaskList, sharedTaskApi } from './sharedTaskApi.js';
-import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand } from './sharedTaskCommands.js';
+import { executeSharedTaskAccountCommand, executeSharedTaskHostCommand, executeSharedTaskSettingsCommand, isSharedTaskSettingsCommand } from './sharedTaskCommands.js';
+import { readDeviceLinkSettings, writeDeviceLinkSetting } from './settings-store.desktop.js';
 
 export function registerSharedTaskIpc(available: () => boolean, relayOnline: () => boolean, waitForRelay: () => Promise<void>): void {
   const availableOnline = () => {
@@ -23,6 +24,12 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
+    if (isSharedTaskSettingsCommand(raw)) {
+      return executeSharedTaskSettingsCommand(raw, {
+        readGuestDelegation: () => readDeviceLinkSettings().sharedTaskGuestDelegation === true,
+        writeGuestDelegation: (enabled) => writeDeviceLinkSetting('sharedTaskGuestDelegation', enabled),
+      });
+    }
     await waitForRelay();
     if (!availableOnline()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
     if (raw && typeof raw === 'object' && (raw as { fresh?: unknown }).fresh === true) forgetSharedTaskList();

@@ -73,7 +73,7 @@ export class HostTerminalService {
   private uiSink?: PtyEventSink;
   private fallback?: (owner: WebContents) => WebContents | null;
 
-  constructor(deps: { spawn?: PtySpawnFn } = {}) {
+  constructor(private readonly deps: { spawn?: PtySpawnFn; assertNewWork?: () => void } = {}) {
     this.manager = new PtyManager<PtyOwner>({ spawn: deps.spawn,
       sink: {
         emitData: (owner, payload) => {
@@ -176,6 +176,7 @@ export class HostTerminalService {
       if (existing && scope.reattachExisting) return this.manager.list(entry.owner).find(item => item.id === id)!;
       const worktreeEnvironment = scope.environmentForCwd?.(requested);
       const env = worktreeEnvironment ? { ...scope.environment, ...worktreeEnvironment } : scope.environment;
+      this.deps.assertNewWork?.();
       this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env, retainOutput: true });
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
@@ -188,6 +189,14 @@ export class HostTerminalService {
       entry.pendingStarts.delete(pending);
       this.releaseEmptyScope(scope.key, entry);
     }
+  }
+
+  maintenanceActiveCount(): number {
+    let count = 0;
+    for (const entry of this.scopes.values()) {
+      count += entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
+    }
+    return count;
   }
 
   list(scope: HostTerminalScope): PtySnapshot[] {
@@ -228,6 +237,7 @@ export class HostTerminalService {
 
   restart(scope: HostTerminalScope, id: string): PtySnapshot {
     const entry = this.require(scope, id);
+    this.deps.assertNewWork?.();
     this.manager.restart(id, entry.owner);
     entry.owner.settled.delete(id);
     return this.manager.list(entry.owner).find(item => item.id === id)!;

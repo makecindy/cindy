@@ -1,3 +1,3 @@
 {
-  "replyChannels": ["ghosts:background-tasks:list", "ghosts:models:list", "ghosts:session-focused", "ghosts:ui-prompts", "ghosts:usage-history", "ghosts:usage-history-summary"]
+  "replyChannels": ["ghosts:background-tasks:list", "ghosts:models:list", "ghosts:session-focused", "ghosts:task-archive-status", "ghosts:ui-prompts", "ghosts:usage-history", "ghosts:usage-history-summary"]
 }

@@ -24,7 +24,9 @@ import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
+import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
+import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import {
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
@@ -74,6 +76,7 @@ export function FileLightbox({
   useLightboxLayerPresence(trackPresence);
   const name = fileName ?? filePath.split(/[\\/]/).pop() ?? filePath;
   const kind = attachmentPreviewKind(filePath);
+  const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
   const rereadLocal = useRef<(() => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
@@ -224,13 +227,13 @@ export function FileLightbox({
                 <FileTypeTile name={name} />
                 <div className="flex flex-col gap-1">
                   <p className="text-13 text-[var(--text-secondary)]">
-                    {t('ccAgent.workdirBrowse.unrenderable.notSupported')}
+                    {t(isCindyPackage ? 'cindyFiles.packageReadyHint' : 'ccAgent.workdirBrowse.unrenderable.notSupported')}
                   </p>
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
               {local && !downloadOnly && (
-                <OpenInSystemActions key={filePath} absPath={local} primaryOnly onOpened={close} />
+                <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
           ) : fileLocation ? (
@@ -281,13 +284,19 @@ export function FileLightbox({
                 <DropdownMenuItem
                   disabled={!local || downloadOnly}
                   onClick={() => {
-                    if (local) void window.electronAPI.openPath(local);
+                    if (!local) return;
+                    if (isCindyPackage) {
+                      close();
+                      void openCindyPackageFile(local, undefined, { t });
+                      return;
+                    }
+                    void window.electronAPI.openPath(local);
                   }}
                 >
-                  {t('attachmentPreview.open')}
+                  {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
                 </DropdownMenuItem>
               )}
-              {unrenderable && local && !downloadOnly && canOpenSystemPreview() && (
+              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
                 <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
                   {t('ccAgent.workdirBrowse.systemPreview')}
                 </DropdownMenuItem>

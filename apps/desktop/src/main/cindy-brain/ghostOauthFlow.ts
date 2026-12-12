@@ -18,6 +18,7 @@ export interface GhostOauthClientConfig {
   deviceAuthorizationUrl?: string;
   scopes: readonly string[];
   scopeDelimiter?: string;
+  scopeParam?: 'scope' | 'user_scope';
   clientId?: string;
   clientSecret?: string;
   pkce?: boolean;
@@ -112,7 +113,7 @@ export type GhostOauthBrokerResult =
   | { ok: false; error: 'EXCHANGE_FAILED' | 'SERVICE_UNAVAILABLE' | 'NETWORK'; invalidGrant: boolean; detail?: string };
 
 export type GhostOauthBrokerBootstrapResult =
-  | { ok: true; clientId: string; transactionId: string }
+  | { ok: true; clientId: string; transactionId?: string }
   | { ok: false; error: 'EXCHANGE_FAILED' | 'SERVICE_UNAVAILABLE' | 'NETWORK'; detail?: string };
 
 export interface GhostOauthBrokerClient {
@@ -567,15 +568,16 @@ async function runGhostOauthFlow(
     authorizeUrl.searchParams.set('client_id', clientId);
     authorizeUrl.searchParams.set('redirect_uri', redirectUri);
     authorizeUrl.searchParams.set('state', state);
+    const scopeParam = config.scopeParam ?? 'scope';
     if (config.scopes.length > 0) {
-      authorizeUrl.searchParams.set('scope', config.scopes.join(config.scopeDelimiter ?? ' '));
+      authorizeUrl.searchParams.set(scopeParam, config.scopes.join(config.scopeDelimiter ?? ' '));
     }
     if (challenge) {
       authorizeUrl.searchParams.set('code_challenge', challenge);
       authorizeUrl.searchParams.set('code_challenge_method', 'S256');
     }
     for (const [key, value] of Object.entries(config.extraAuthorizeParams ?? {})) {
-      if (RESERVED_AUTHORIZE_PARAMS.has(key)) continue;
+      if (RESERVED_AUTHORIZE_PARAMS.has(key) || key === scopeParam) continue;
       authorizeUrl.searchParams.set(key, value);
     }
     opts.remote?.assertCurrent();

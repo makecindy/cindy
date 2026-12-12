@@ -11,6 +11,7 @@ import { requireObject, requireString, throwIpcError } from '../utils/ipcValidat
 import { mapContributionError } from '../plugin-contributions/host.js';
 import {
   startInstalledPluginPublish,
+  readOwnedPublisherTransfer,
   getPluginPublisherConfirmBridge,
   getPluginPublisherOrchestrator,
   trackPublisherConfirmRequester,
@@ -46,13 +47,10 @@ export function registerPluginPublisherIpc(): void {
   ipcMain.handle('plugin-publisher:status', (event, transferId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const id = requireString(transferId, 'transferId');
-    if (isAppSessionBoundaryPending()) return { progress: null };
-    return {
-      progress: getPluginPublisherOrchestrator().snapshotForOwner(
-        id,
-        getActiveAppSession(),
-      ),
-    };
+    if (isAppSessionBoundaryPending()) throwIpcError('OWNER_CHANGED', 'Active account changed');
+    const progress = readOwnedPublisherTransfer(id, getActiveAppSession());
+    if (!progress) throwIpcError('PRECONDITION_FAILED', 'The plugin transfer executor is unavailable');
+    return { progress };
   });
 
   ipcMain.handle('plugin-publisher:cancel', (event, transferId: unknown) => {

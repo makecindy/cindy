@@ -45,10 +45,84 @@ function initialTaskActionReceiptRejection(error?: unknown) {
   return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message } as const;
 }
 
+export type SessionHandoffDelivery = 'queue' | 'steer';
+
+export type SessionHandoffSteerFallbackReason =
+  | 'STEER_UNSUPPORTED'
+  | 'INPUT_BOUNDARY_BUSY'
+  | 'STEER_UNCERTAIN';
+
+export interface HandoffSteerLiveSession {
+  isTurnRunning?: () => boolean;
+  capabilities?: { sameTurnSteer: { supported: boolean } };
+  remoteHostId?: string | null;
+  getTurnGeneration?: () => number;
+}
+
+export type HandoffSteerOutcome =
+  | { kind: 'steered' }
+  | { kind: 'queued'; steerFallbackReason: 'STEER_UNCERTAIN' }
+  | { kind: 'rejected'; message: string }
+  | { kind: 'fallback'; steerFallbackReason?: 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' };
+
+export async function attemptHandoffSteer(params: {
+  delivery?: SessionHandoffDelivery;
+  silent?: boolean;
+  pluginReply?: boolean;
+  expired?: boolean;
+  deferredUntilIdle?: boolean;
+  getLiveSession: () => HandoffSteerLiveSession | null | undefined;
+  buildItem: () => Promise<AgentInputQueuedMessage>;
+  beforeSteer?: () => Promise<void>;
+  steerControlInput: (
+    item: AgentInputQueuedMessage,
+    expectedTurn: { session: object; turnGeneration: number; beforeMutation?: () => Promise<void> },
+  ) => Promise<'steered' | 'queued' | 'rejected' | 'not-attempted'>;
+}): Promise<HandoffSteerOutcome> {
+  if (params.delivery !== 'steer') return { kind: 'fallback' };
+  const live = params.getLiveSession();
+  if (!live?.isTurnRunning?.()) return { kind: 'fallback' };
+  if (
+    params.silent === true ||
+    params.pluginReply === true ||
+    !live.capabilities?.sameTurnSteer.supported ||
+    Boolean(live.remoteHostId) ||
+    !live.getTurnGeneration
+  ) {
+    return { kind: 'fallback', steerFallbackReason: 'STEER_UNSUPPORTED' };
+  }
+  if (params.expired === true) return { kind: 'fallback' };
+  if (params.deferredUntilIdle === true) {
+    return { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' };
+  }
+  const turnGeneration = live.getTurnGeneration();
+  const item = await params.buildItem();
+  await params.beforeSteer?.();
+  const current = params.getLiveSession();
+  if (!current?.isTurnRunning?.()) return { kind: 'fallback' };
+  if (current !== live || current.getTurnGeneration?.() !== turnGeneration) {
+    return { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' };
+  }
+  const outcome = await params.steerControlInput(item, {
+    session: live,
+    turnGeneration,
+    beforeMutation: params.beforeSteer,
+  });
+  if (outcome === 'steered') return { kind: 'steered' };
+  if (outcome === 'queued') return { kind: 'queued', steerFallbackReason: 'STEER_UNCERTAIN' };
+  if (outcome === 'rejected') {
+    return { kind: 'rejected', message: 'Message was blocked by input screening.' };
+  }
+  return params.getLiveSession()?.isTurnRunning?.() === true
+    ? { kind: 'fallback', steerFallbackReason: 'INPUT_BOUNDARY_BUSY' }
+    : { kind: 'fallback' };
+}
+
 export interface SessionHandoffSendParams {
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
+  delivery?: SessionHandoffDelivery;
   forceQueue?: boolean;
   taskActionDeliveryGuard?: TaskActionDeliveryGuard;
   targetSessionId: string;
@@ -65,9 +139,11 @@ export type SessionHandoffSendResult =
   | ({
       ok: true;
       agentKind: string;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued';
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
+      queuedMessageId?: string;
+      steerFallbackReason?: SessionHandoffSteerFallbackReason;
     } & Partial<Omit<RemoteSessionCreated, 'agentKind'>>)
   | { ok: false; errorCode: string; message: string };
 
@@ -328,6 +404,13 @@ export function createSessionHandoffHandler(deps: {
       throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
     }
     const silent = request.silent === true;
+    if (request.delivery !== undefined && request.delivery !== 'queue' && request.delivery !== 'steer') {
+      throwIpcError('INVALID_PARAMS', 'delivery must be queue or steer');
+    }
+    const delivery: SessionHandoffDelivery = request.delivery ?? 'queue';
+    if (creation && delivery === 'steer') {
+      throwIpcError('INVALID_PARAMS', 'delivery="steer" is only supported for existing tasks');
+    }
     const {
       plugin,
       senderPluginId,
@@ -424,6 +507,7 @@ export function createSessionHandoffHandler(deps: {
     const sendParams: SessionHandoffSendParams = {
       autoReviewUserText: plugin ? body : { kind: 'agent-request', request: requestSource ?? { userText: null } },
       clientId: `remote-task-action:${receiptId}`,
+      ...(delivery === 'steer' ? { delivery: 'steer' as const } : {}),
       forceQueue: true,
       taskActionDeliveryGuard,
       targetSessionId,
@@ -470,6 +554,9 @@ export function createSessionHandoffHandler(deps: {
       return { ok: false, errorCode: created ? 'CREATED_NOT_DELIVERED' : result.errorCode,
         message: created ? `Task ${targetSessionId} was created; inspect its queue/history before sending again. ${result.message}` : result.message };
     }
+    if (result.wakeKind === 'steered') {
+      await taskActionDeliveryGuard.onSettled().catch(() => undefined);
+    }
     if (titleOwner && titleOwner === getCurrentDbClientSnapshot() && created?.targetTitle) {
       deps.refineTitle?.(targetSessionId, body, created.targetTitle);
     }
@@ -478,6 +565,8 @@ export function createSessionHandoffHandler(deps: {
       ok: true,
       agentKind: result.agentKind,
       wakeKind: created ? 'created' : result.wakeKind,
+      ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}),
+      ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
       targetTitle: result.targetTitle ?? created?.targetTitle ?? null,
       targetLastUserSendAt: result.targetLastUserSendAt,
     };
@@ -834,6 +923,7 @@ export const SESSION_HANDOFF_CAPABILITY = {
   plainRequestBody: 1,
   pluginCaller: 1,
   silentDelivery: 1,
+  steerDelivery: 1,
 } as const;
 
 export function registerSessionHandoffHandlers(

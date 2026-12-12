@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { readTeammateProjectMode } from '../localDb/botProjectMode.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles } from '../localDb/schema.js';
@@ -11,6 +12,7 @@ export interface BotSkillMigrationAdmission {
   ownerId: string;
   assertWritable(): void;
   verifyBot(botId: string): Promise<void>;
+  readProjectMode(botId: string): Promise<boolean>;
 }
 
 let captureHostWriteAdmission: (() => () => void) | undefined;
@@ -42,12 +44,13 @@ export function captureBotSkillMigrationAdmission(ownerRoot: string): BotSkillMi
   return {
     ownerId: owner.dataOwnerId,
     assertWritable,
+    readProjectMode: botId => readTeammateProjectMode(botId, database.client),
     async verifyBot(botId) {
       assertWritable();
-      const [bot] = await database.client.drizzle.select({ id: botProfiles.id })
+      const [bot] = await database.client.drizzle.select({ status: botProfiles.status })
         .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
       assertWritable();
-      if (!bot) throw new BotSkillMigrationAdmissionError('MIGRATION_BOT_UNAVAILABLE');
+      if (!bot || bot.status === 'deleting') throw new BotSkillMigrationAdmissionError('MIGRATION_BOT_UNAVAILABLE');
     },
   };
 }

@@ -1533,7 +1533,8 @@ describe('render_pdf', () => {
 
   it('htmlPath 走边界校验后把已验证字节交给 host,不再传可变路径', async () => {
     const seen: DocsPdfRenderInput[] = [];
-    await fs.writeFile(path.join(workdir, 'src.html'), '<p>x</p>', 'utf-8');
+    const html = '<p>x</p><script src="./app.js"></script>';
+    await fs.writeFile(path.join(workdir, 'src.html'), html, 'utf-8');
     const client = await connect({
       renderHtmlToPdf: async (input) => {
         seen.push(input);
@@ -1548,7 +1549,7 @@ describe('render_pdf', () => {
     expect(result.ok).toBe(true);
     expect(seen[0]!.html).toBeUndefined();
     expect(seen[0]!.htmlBytes).toBeDefined();
-    expect(Buffer.from(seen[0]!.htmlBytes!).toString('utf8')).toBe('<p>x</p>');
+    expect(Buffer.from(seen[0]!.htmlBytes!).toString('utf8')).toBe(html);
   });
 
   it('htmlPath 按 BOM 解码 UTF-16 后再交给资源扫描与渲染', async () => {

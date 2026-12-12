@@ -1,0 +1,118 @@
+import { lstatSync, readdirSync } from 'node:fs';
+import { readdir, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import Database from 'better-sqlite3';
+import { acquireHostAdmission, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { prepareMigrationRuntimeManifest, readMigrationStartVersion } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
+import { isHostLeaseDatabaseName } from '../runtime-lock.js';
+import { createDesktopScanner } from './profile-coexistence.js';
+import type { importLinuxProfileOnce } from './linux-profile-import.js';
+
+type ImportedProfile = Awaited<ReturnType<typeof importLinuxProfileOnce>>;
+type TransportState = 'closed' | 'unused' | 'active' | 'unknown';
+
+export interface RetirementEvidence {
+  profile: string;
+  inventory: 'complete' | 'unknown';
+  writerPids: readonly number[];
+  telegram: TransportState;
+  discord: TransportState;
+  feishu: TransportState;
+}
+
+export interface ProfileCutover {
+  target: string;
+  importSource?: string;
+  verifyRetirement(profile: string): Promise<RetirementEvidence>;
+  assertCurrent(): void;
+  prepareProfile?(profile: string): Promise<ImportedProfile>;
+  sealRetirement?(): void;
+}
+
+function accountFileIdentity(path: string): string {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isFile() || !stat.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+}
+
+export function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
+  const scan = createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true });
+  let imported: ImportedProfile | undefined;
+  const locks: Database.Database[] = [];
+  const accountDatabases = new Map<string, string>();
+  return acquireHostAdmission(profile, {
+    assertWritable() {
+      cutover?.assertCurrent();
+      if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
+    },
+    async verifyRetirement(root) {
+      if (!cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      cutover.assertCurrent();
+      if (await realpath(cutover.target) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (process.platform === 'linux') {
+        const dedicated = join(resolveHostAppDataDir(), 'CindyHost', resolveHostRegion());
+        if (!cutover.importSource || await realpath(dedicated) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      if (cutover.importSource) {
+        const source = await realpath(cutover.importSource);
+        for (const rel of [relative(root, source), relative(source, root)]) {
+          if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        if ((await createDesktopScanner(source, undefined, undefined, { includeClients: true, readOnly: true })()).length) throw new AdmissionError('WRITER_STILL_RUNNING');
+      }
+      const evidence = await cutover.verifyRetirement(root);
+      if (evidence.profile !== root || evidence.inventory !== 'complete') throw new AdmissionError('HANDOVER_UNVERIFIED');
+      for (const pid of evidence.writerPids) {
+        if (!Number.isSafeInteger(pid) || pid <= 0) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        try { process.kill(pid, 0); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue;
+          throw new AdmissionError('HANDOVER_UNVERIFIED');
+        }
+        throw new AdmissionError('WRITER_STILL_RUNNING');
+      }
+      for (const state of [evidence.telegram, evidence.discord, evidence.feishu]) {
+        if (state === 'active') throw new AdmissionError('WRITER_STILL_RUNNING');
+        if (state !== 'closed' && state !== 'unused') throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+      if ((await scan()).length) throw new AdmissionError('WRITER_STILL_RUNNING');
+      cutover.assertCurrent();
+    },
+    async prepareProfile(root) { imported = await cutover?.prepareProfile?.(root); },
+    sealRetirement() {
+      const files = readdirSync(profile, { withFileTypes: true }).filter(entry =>
+        /^cindy-.+\.db$/.test(entry.name) && !isHostLeaseDatabaseName(entry.name));
+      if (files.length !== accountDatabases.size) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      if (files.some(entry => !entry.isFile() || accountDatabases.get(entry.name) !== accountFileIdentity(join(profile, entry.name))))
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      cutover?.assertCurrent();
+      if (held?.()) throw new AdmissionError('WRITER_STILL_RUNNING');
+      imported?.finish();
+      cutover?.sealRetirement?.();
+    },
+    async fenceDatabases(root) {
+      const files = (await readdir(root, { withFileTypes: true })).filter(entry =>
+        /^cindy-.+\.db$/.test(entry.name) && !isHostLeaseDatabaseName(entry.name));
+      if (imported && [...imported.files.keys()].filter(name => /^cindy-.+\.db$/.test(name) && !isHostLeaseDatabaseName(name)).length !== files.length)
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      for (const entry of files) {
+        if (!entry.isFile()) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const file = join(root, entry.name);
+        const identity = accountFileIdentity(file);
+        if (imported && imported.files.get(entry.name) !== identity) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        const db = new Database(file, { fileMustExist: true, timeout: 0 });
+        locks.push(db);
+        if (identity !== accountFileIdentity(file)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        accountDatabases.set(entry.name, identity);
+        try { db.exec('BEGIN IMMEDIATE'); }
+        catch (error) {
+          if (['SQLITE_BUSY', 'SQLITE_LOCKED'].includes((error as { code?: string }).code ?? ''))
+            throw new AdmissionError('WRITER_STILL_RUNNING');
+          throw error;
+        }
+      }
+      for (const db of locks) prepareMigrationRuntimeManifest(db.name, drizzleDir, readMigrationStartVersion(db), true, imported?.publishManifest);
+    },
+  }, cutover !== undefined).finally(() => { for (const db of locks) db.close(); });
+}

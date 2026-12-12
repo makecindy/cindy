@@ -32,7 +32,9 @@ import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
 import { useAutoUpdateSettings } from '@/hooks/useAutoUpdateSettings';
 import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
+import { useStructuredDiagnosticsStatus } from '@/hooks/useStructuredDiagnosticsStatus';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
+import type { AutoUpdateWindow } from '@cindy/device-link';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -50,6 +52,10 @@ import {
 } from './DefaultOverrideControls';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
+import type {
+  AutoDiagnosticsDefaultSource,
+  StructuredDiagnosticsStatusPayload,
+} from '../../../shared/logUpload';
 import {
   DEFAULT_SCHEDULED_RELAUNCH,
   formatScheduledRelaunchHour,
@@ -825,30 +831,65 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
   };
 
   const disabled = state.loading || saving;
-  const windowOptions = buildAutoUpdateWindowOptions(t, state.autoUpdateWindow);
 
+  return (
+    <>
+      <AutoUpdatePolicyRowsView
+        enabled={state.autoRelaunchOnIdle}
+        autoUpdateWindow={state.autoUpdateWindow}
+        timeZone={state.timeZone}
+        disabled={disabled}
+        onToggle={(next) => void handleToggle(next)}
+        onWindowChange={(value) => void handleWindowChange(value)}
+        reset={{ customized: state.isCustomized, disabled, onReset: () => void handleReset() }}
+      />
+      {showScheduledRelaunch && (
+        <ScheduledRelaunchRows
+          setting={state.scheduledRelaunch ?? null}
+          timeZone={state.timeZone}
+          disabled={disabled}
+          onSave={saveScheduledRelaunch}
+        />
+      )}
+    </>
+  );
+}
+
+export function AutoUpdatePolicyRowsView({
+  enabled,
+  autoUpdateWindow,
+  timeZone,
+  disabled,
+  onToggle,
+  onWindowChange,
+  reset,
+}: {
+  enabled: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  timeZone?: string | null;
+  disabled: boolean;
+  onToggle(next: boolean): void;
+  onWindowChange(value: string): void;
+  reset?: DefaultOverrideReset;
+}) {
+  const { t } = useTranslation();
+  const windowOptions = buildAutoUpdateWindowOptions(t, autoUpdateWindow);
   return (
     <>
       <SettingsRow
         title={<span id={aboutSettings.autoUpdateLabel.targetId}>{t(aboutSettings.autoUpdateLabel.titleKey)}</span>}
         hint={t(aboutSettings.autoUpdateLabel.descriptionKey)}
-        trailing={
-          <div className="flex shrink-0 items-center gap-2">
-            <DefaultOverrideControls
-              isCustomized={state.isCustomized}
-              disabled={disabled}
-              onReset={handleReset}
-            />
-            <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
-              checked={state.autoRelaunchOnIdle}
-              disabled={disabled}
-              onCheckedChange={handleToggle}
-              aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
-            />
-          </div>
-        }
+        trailing={withDefaultOverride(
+          <Switch data-setting-id={aboutSettings.autoUpdateLabel.id}
+            checked={enabled}
+            disabled={disabled}
+            onCheckedChange={onToggle}
+            aria-label={t(aboutSettings.autoUpdateLabel.titleKey)}
+          />,
+          reset,
+        )}
       />
-      {state.autoRelaunchOnIdle && (
+      {enabled && (
         <SettingsRow
           title={
             <span id={aboutSettings.autoUpdateWindowLabel.targetId}>
@@ -856,30 +897,22 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
             </span>
           }
           hint={
-            state.timeZone
-              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone: state.timeZone })
+            timeZone
+              ? t('settings.about.autoUpdateWindowDescriptionWithTimezone', { timeZone })
               : t(aboutSettings.autoUpdateWindowLabel.descriptionKey)
           }
           trailing={
             <Select
               data-setting-id={aboutSettings.autoUpdateWindowLabel.id}
               label={t(aboutSettings.autoUpdateWindowLabel.titleKey)}
-              value={serializeAutoUpdateWindow(state.autoUpdateWindow)}
+              value={serializeAutoUpdateWindow(autoUpdateWindow)}
               options={windowOptions}
-              onValueChange={handleWindowChange}
+              onValueChange={onWindowChange}
               disabled={disabled}
               size="compact"
               width="sm"
             />
           }
-        />
-      )}
-      {showScheduledRelaunch && (
-        <ScheduledRelaunchRows
-          setting={state.scheduledRelaunch ?? null}
-          timeZone={state.timeZone}
-          disabled={disabled}
-          onSave={saveScheduledRelaunch}
         />
       )}
     </>
@@ -1043,6 +1076,7 @@ function CrashAutoUploadToggleRow() {
 
   const blocked = !state.targetConfigured || !state.privacyConsentAccepted;
   const disabled = state.loading || saving || blocked;
+  const statusVisible = !state.loading && !blocked && state.crashAutoUploadEnabled;
 
   return (
     <CrashAutoUploadToggleView
@@ -1052,6 +1086,8 @@ function CrashAutoUploadToggleRow() {
       resetting={state.loading || saving}
       handleReset={handleReset}
       handleToggle={handleToggle}
+      defaultSource={state.autoDiagnosticsDefaultSource}
+      footer={statusVisible ? <StructuredDiagnosticsStatusBar refreshKey={state.crashAutoUploadEnabled} /> : null}
     />
   );
 }
@@ -1063,6 +1099,8 @@ export function CrashAutoUploadToggleView({
   resetting,
   handleReset,
   handleToggle,
+  defaultSource,
+  footer,
 }: {
   customized: boolean;
   enabled: boolean;
@@ -1070,28 +1108,131 @@ export function CrashAutoUploadToggleView({
   resetting: boolean;
   handleReset: () => Promise<void>;
   handleToggle: (next: boolean) => Promise<void>;
+  defaultSource?: AutoDiagnosticsDefaultSource;
+  footer?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const followsPrereleaseDefault = !customized && defaultSource !== undefined && defaultSource !== 'stable';
+  const title = (
+    <span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>
+  );
+  const hint = followsPrereleaseDefault
+    ? t('settings.about.logUpload.crashAutoPrereleaseDefault')
+    : t('settings.about.logUpload.crashAutoDescription');
+  const trailing = (
+    <div className="flex shrink-0 items-center gap-2">
+      <DefaultOverrideControls
+        isCustomized={customized}
+        disabled={resetting}
+        onReset={handleReset}
+      />
+      <Switch data-setting-id={aboutSettings.logUploadCrashAutoLabel.id}
+        checked={enabled}
+        disabled={disabled}
+        onCheckedChange={handleToggle}
+        aria-label={t(aboutSettings.logUploadCrashAutoLabel.titleKey)}
+      />
+    </div>
+  );
+  if (footer === undefined) {
+    return <SettingsRow title={title} hint={hint} trailing={trailing} />;
+  }
   return (
-    <SettingsRow
-      title={<span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>}
-      hint={t('settings.about.logUpload.crashAutoDescription')}
-      trailing={
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={customized}
-            disabled={resetting}
-            onReset={handleReset}
-          />
-          <Switch data-setting-id={aboutSettings.logUploadCrashAutoLabel.id}
-            checked={enabled}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t(aboutSettings.logUploadCrashAutoLabel.titleKey)}
-          />
-        </div>
+    <SettingsField title={title} hint={hint} action={trailing}>
+      {footer}
+    </SettingsField>
+  );
+}
+
+function formatDiagnosticsTime(timestamp: number, locale: string): string {
+  const date = new Date(timestamp);
+  const sameDay = new Date().toDateString() === date.toDateString();
+  return sameDay
+    ? date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+export function StructuredDiagnosticsStatusSummary({
+  status,
+  locale,
+}: {
+  status: StructuredDiagnosticsStatusPayload;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const parts: string[] = [t('settings.about.logUpload.status.pending', { count: status.pendingCount })];
+  if (status.uploading) {
+    parts.push(t('settings.about.logUpload.status.uploading'));
+  } else if (status.pendingCount > 0 && status.lastError === 'network') {
+    parts.push(t('settings.about.logUpload.status.awaitingNetwork'));
+  }
+  if (status.lastUploadedAt !== null && status.lastBatchId) {
+    parts.push(
+      t('settings.about.logUpload.status.lastUploaded', {
+        time: formatDiagnosticsTime(status.lastUploadedAt, locale),
+        batchId: status.lastBatchId,
+      }),
+    );
+  } else if (!status.uploading) {
+    parts.push(t('settings.about.logUpload.status.noUploads'));
+  }
+  return (
+    <span className="min-w-0 truncate" title={parts.join(' · ')}>
+      {parts.join(' · ')}
+    </span>
+  );
+}
+
+function StructuredDiagnosticsStatusBar({ refreshKey }: { refreshKey: unknown }) {
+  const { t, i18n } = useTranslation();
+  const status = useStructuredDiagnosticsStatus(refreshKey);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+
+  if (!status || !status.targetConfigured) return null;
+
+  const handleSnapshot = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const receipt = await window.electronAPI.sendStructuredDiagnosticsSnapshot();
+      if (receipt.state === 'sent') {
+        toast.success(t('settings.about.logUpload.status.snapshotSent', { batchId: receipt.batchId }));
+      } else if (receipt.state === 'queued') {
+        toast.info(t('settings.about.logUpload.status.snapshotQueued'));
+      } else {
+        toast.error(t('settings.about.logUpload.status.snapshotUnavailable'));
       }
-    />
+    } catch {
+      toast.error(t('settings.about.logUpload.status.snapshotUnavailable'));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      aria-label={t('settings.about.logUpload.status.aria')}
+      className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-[var(--surface-chip)] px-3 py-1.5 text-12 text-[var(--text-secondary)]"
+    >
+      <StructuredDiagnosticsStatusSummary status={status} locale={i18n.language} />
+      <Button
+        type="button"
+        data-settings-search-action="Send a current diagnostics status snapshot"
+        variant="secondary"
+        size="sm"
+        compact
+        className="shrink-0"
+        disabled={sending || status.uploading || !status.enabled}
+        title={t('settings.about.logUpload.status.snapshotTooltip')}
+        onClick={() => void handleSnapshot()}
+      >
+        {sending ? t('settings.about.logUpload.status.uploading') : t('settings.about.logUpload.status.snapshotButton')}
+      </Button>
+    </div>
   );
 }
 

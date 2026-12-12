@@ -1,0 +1,82 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs';
+import path from 'node:path';
+import { openWindowsMaintenanceDirectory } from './windowsMaintenanceDirectory.js';
+
+export interface MaintenanceDirectory {
+  path: string;
+  identity: string;
+  close(): void;
+}
+
+interface DirectoryOptions {
+  createTail?: number;
+  parent?: MaintenanceDirectory;
+  expectedIdentity?: string;
+}
+
+export function openMaintenanceDirectory(directory: string, options: DirectoryOptions = {}): MaintenanceDirectory {
+  const { createTail, parent, expectedIdentity } = options;
+  if (!path.isAbsolute(directory)) throw Error('Absolute directory required');
+  if (process.platform === 'win32') {
+    return openWindowsMaintenanceDirectory(
+      parent ? directory : path.resolve(directory),
+      createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity, parent,
+    );
+  }
+  let absolute = path.resolve(directory);
+  if (process.platform === 'darwin' && /^\/(?:var|tmp|etc)(?:\/|$)/.test(absolute)) absolute = '/private' + absolute;
+  const volume = path.parse(absolute).root;
+  const segments = absolute.slice(volume.length).split(path.sep).filter(Boolean);
+  const fds: number[] = [];
+  const close = () => { for (const fd of fds.splice(0).reverse()) fs.closeSync(fd); };
+  let anchor = parent?.path ?? volume;
+  let identity = '';
+  try {
+    for (const [i, segment] of segments.entries()) {
+      const name = path.join(anchor, segment);
+      let entry: fs.BigIntStats;
+      try {
+        entry = fs.lstatSync(name, { bigint: true });
+      } catch (error) {
+        if (createTail === undefined || i < segments.length - createTail || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        try { fs.mkdirSync(name, { mode: 0o700 }); }
+        catch (mkdirError) { if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError; }
+        entry = fs.lstatSync(name, { bigint: true });
+      }
+      if (!entry.isDirectory() || !entry.ino) throw Error('Directory is redirected');
+      const flags = fs.constants.O_NOFOLLOW | fs.constants.O_DIRECTORY;
+      const fd = fs.openSync(name, fs.constants.O_RDONLY | flags);
+      fds.push(fd);
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (!stat.isDirectory() || stat.dev !== entry.dev || stat.ino !== entry.ino) throw Error('Directory changed');
+      identity = stat.dev + ':' + stat.ino;
+      anchor = process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `/proc/self/fd/${fd}`;
+      const live = fs.statSync(anchor, { bigint: true });
+      if (live.dev !== stat.dev || live.ino !== stat.ino) throw Error('Directory changed');
+    }
+    if (!identity) {
+      const stat = fs.statSync(volume, { bigint: true });
+      identity = stat.dev + ':' + stat.ino;
+    }
+    return { path: anchor, identity, close };
+  } catch (error) { close(); throw error; }
+}
+
+const darwinAnchor = new AsyncLocalStorage<{ anchor: string; logical: string }>();
+export function withMaintenanceAnchor<T>(anchor: string, logical: string, run: () => T): T {
+  return process.platform === 'darwin' ? darwinAnchor.run({ anchor, logical }, run) : run();
+}
+
+export async function realpathForContainment(name: string): Promise<string> {
+  const context = darwinAnchor.getStore();
+  if (!context || (name !== context.anchor && !name.startsWith(context.anchor + path.sep))) {
+    return fs.promises.realpath(name);
+  }
+  const logical = path.join(context.logical, path.relative(context.anchor, name));
+  const physical = await fs.promises.realpath(logical);
+  const actual = await fs.promises.stat(name, { bigint: true });
+  const expected = await fs.promises.stat(physical, { bigint: true });
+  if (actual.dev !== expected.dev || actual.ino !== expected.ino) throw Error('Directory changed');
+  return physical;
+}

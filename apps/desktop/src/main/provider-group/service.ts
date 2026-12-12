@@ -1,6 +1,6 @@
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { pluginGroupSessionMemberKey, type PluginGroupSessionRow } from './pluginGroupSessionEligibility.js';
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { UsageLimitRecoveryOptions } from '../maker-ipc/usageLimitAutoResume.js';
 
 import {
@@ -164,7 +164,7 @@ export interface ProviderGroupServiceDeps {
   cancelContinue(sessionId: string, token: number): void;
   switchAgentLocation(
     sessionId: string,
-    route: { agentKind: AgentKind; model: string; providerId: string | null; agentDeviceId: string | null },
+    route: { agentKind: EngineKind; model: string; providerId: string | null; agentDeviceId: string | null },
     options?: { beforeSend?: boolean; isCurrent?: () => boolean; relocate?: boolean; reason?: 'quota-rebalance'; recoveryToken?: number;
       onRelocationMutationStart?: () => void },
   ): Promise<void>;
@@ -1388,24 +1388,25 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
   }
 
-  async function waitBeforeSendUnboundRemote(
+  async function waitBeforeSendRemoteRestart(
     sessionId: string,
     options: ProviderGroupBeforeSendOptions | undefined,
-  ): Promise<void> {
-    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return;
-    if (options?.signal?.aborted) return;
-    const row: ProviderGroupRemoteSessionRow | null = await (
+    assignedRow?: ProviderGroupRemoteSessionRow,
+  ): Promise<boolean> {
+    if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return false;
+    if (options?.signal?.aborted) return false;
+    const row = assignedRow ?? await (
       deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
     ).catch(() => null);
-    if (!row?.agentDeviceId || row.remoteHostId) return;
-    const direct = deps.directGuestSession?.(sessionId);
+    if (!row?.agentDeviceId || row.remoteHostId) return false;
+    const direct = assignedRow ? null : deps.directGuestSession?.(sessionId);
     const peerKey = direct?.target ?? row.agentDeviceId;
     const restarting = deps.isPeerRestarting?.(peerKey) === true;
     const locallyOffline = deps.isPeerLocallyOffline?.(peerKey) === true;
-    if (!restarting && !locallyOffline) return;
-    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return;
-    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return;
-    if (options?.signal?.aborted) return;
+    if (!restarting && !locallyOffline) return false;
+    if (!restarting && deps.hasLiveSession?.(sessionId) === true) return false;
+    if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return false;
+    if (options?.signal?.aborted) return false;
     const route: ProviderGroupRoute = { agentDeviceId: row.agentDeviceId, providerId: row.providerId };
     await waitBeforeSend(
       sessionId,
@@ -1427,6 +1428,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           : {}),
       },
     );
+    return true;
   }
 
   async function waitBeforeSendWithoutGroup(
@@ -2015,33 +2017,109 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async beforeSend(sessionId, options) {
-      const pluginBinding = deps.readBinding(sessionId);
-      if (pluginBinding && isPluginGroupProviderId(pluginBinding.providerId)) {
+      for (let afterRestartWait = false; ; afterRestartWait = true) {
+        const pluginBinding = deps.readBinding(sessionId);
+        if (!pluginBinding || !isPluginGroupProviderId(pluginBinding.providerId)) {
+          if (afterRestartWait) return;
+          break;
+        }
+        if (deps.isTurnRunning(sessionId)) return;
         const row = await deps.readPluginSessionRow?.(sessionId);
         if (!row || row.remoteHostId) return;
         const config = deps.readGroup(pluginBinding.providerId);
         if (!config) {
           await releaseDeletedGroup(sessionId, { providerId: pluginBinding.providerId });
-        } else {
-          const key = pluginGroupSessionMemberKey(pluginBinding.providerId, row);
-          const member = config.members.find(m => m.key === key);
-          if (!member) {
-            if (key === pluginBinding.memberKey) throw new ProviderGroupMemberBlockedError('removed');
+          return;
+        }
+        const key = pluginGroupSessionMemberKey(pluginBinding.providerId, row);
+        const member = config.members.find(m => m.key === key);
+        const removedFromGroup = !member && key === pluginBinding.memberKey;
+        if (!member && !removedFromGroup) {
+          await deps.writeBinding(sessionId, null);
+          return;
+        }
+        if (member && key !== pluginBinding.memberKey) {
+          if (member.paused && member.kind !== 'local') {
             await deps.writeBinding(sessionId, null);
             return;
           }
-          if (key !== pluginBinding.memberKey) {
-            if (member.paused && member.kind !== 'local') {
-              await deps.writeBinding(sessionId, null);
-              return;
-            }
-            await deps.writeBinding(sessionId, {
-              providerId: pluginBinding.providerId, memberKey: member.key,
-            });
-          }
-          if (member.paused && member.kind !== 'local') throw new ProviderGroupMemberBlockedError('paused');
+          await deps.writeBinding(sessionId, {
+            providerId: pluginBinding.providerId, memberKey: member.key,
+          });
         }
-        return;
+        const pausedBlocked = !!member && member.paused && member.kind !== 'local';
+        if (!pausedBlocked && !removedFromGroup) {
+          if (afterRestartWait || !(await waitBeforeSendRemoteRestart(sessionId, options, row)) || options?.signal?.aborted) return;
+          continue;
+        }
+        const blockedReason: 'paused' | 'removed' = pausedBlocked ? 'paused' : 'removed';
+        const blockedKey = member?.key ?? pluginBinding.memberKey;
+        const canSwitch = Boolean(row.model) && config.autoSwitch
+          && await deps.isFailoverEligible(sessionId, { kind: 'before-send', clientId: options?.clientId, scheduled: options?.scheduled });
+        if (!canSwitch) throw new ProviderGroupMemberBlockedError(blockedReason);
+        const exclude = new Set<string>([...router.markTried(sessionId, blockedKey), blockedKey]);
+        const { run, done } = trackRun(sessionId);
+        const isCurrent = () => !run.superseded && options?.signal?.aborted !== true;
+        try {
+          for (;;) {
+            if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
+            const pick = await router.pick({
+              providerId: pluginBinding.providerId,
+              agentKind: 'acp',
+              model: row.model!,
+              localTask: true,
+              exclude,
+              fresh: true,
+            });
+            if (!isCurrent() || pick.kind !== 'member') throw new ProviderGroupMemberBlockedError(blockedReason);
+            const targetMember = pick.member;
+            await deps.writeBinding(sessionId, { providerId: pluginBinding.providerId, memberKey: targetMember.key });
+            try {
+              await deps.switchAgentLocation(sessionId, {
+                agentKind: 'acp',
+                model: row.model!,
+                providerId: targetMember.providerId,
+                agentDeviceId: targetMember.agentDeviceId,
+              }, { beforeSend: true, isCurrent });
+              deps.log.info('provider group: moved a plugin task before sending', {
+                sessionId,
+                from: blockedKey,
+                to: targetMember.key,
+                reason: blockedReason,
+              });
+              return;
+            } catch (error) {
+              const latestRow = await deps.readPluginSessionRow?.(sessionId);
+              const latestKey = latestRow ? pluginGroupSessionMemberKey(pluginBinding.providerId, latestRow) : null;
+              if (latestKey === blockedKey) {
+                await deps.writeBinding(sessionId, { providerId: pluginBinding.providerId, memberKey: blockedKey });
+              } else {
+                const latestMember = latestKey ? config.members.find(m => m.key === latestKey) : undefined;
+                await deps.writeBinding(sessionId, latestMember
+                  ? { providerId: pluginBinding.providerId, memberKey: latestMember.key }
+                  : null);
+              }
+              const targetSignals = providerGroupFailureSignals(error);
+              const target = decide(sessionId, targetSignals, 'target', targetMember.key);
+              if (target.action !== 'switch' || !isCurrent()) {
+                deps.log.warn('provider group: moving a plugin task before sending failed', { sessionId, error: errorText(error) });
+                throw new ProviderGroupMemberBlockedError(blockedReason);
+              }
+              deps.log.warn('provider group: moving a plugin task before sending failed; trying the next one', {
+                sessionId,
+                member: targetMember.key,
+                error: errorText(error),
+              });
+              exclude.add(targetMember.key);
+              router.markTried(sessionId, targetMember.key);
+            }
+          }
+        } catch (error) {
+          if (error instanceof ProviderGroupMemberBlockedError) throw error;
+          throw new ProviderGroupMemberBlockedError(blockedReason, error);
+        } finally {
+          done();
+        }
       }
       preSendFailed.delete(sessionId);
       let accepted: { memberKey: string; at: number } | undefined;
@@ -2054,7 +2132,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       if (deps.isTurnRunning(sessionId)) return;
       if (!deps.readBinding(sessionId)) {
-        await waitBeforeSendUnboundRemote(sessionId, options);
+        await waitBeforeSendRemoteRestart(sessionId, options);
         return;
       }
       const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);

@@ -33,16 +33,17 @@ export function createRuntimePluginTaskPrompt({ maker, ghostTaskSystemPrompt, re
     agentKind === 'acp'
       ? ''
       : ghostTaskSystemPrompt(sessionId, agentKind === 'claude-code' ? 'cc' : agentKind, !(agentKind === 'pi' && agentDeviceId));
-  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal) => {
-    if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal);
+  const createSessionWithRuntimePlugins = (o: CreateOpts, signal?: AbortSignal, assertStartCurrent?: () => void) => {
+    const observer = assertStartCurrent ? { assertStartCurrent } : undefined;
+    if (o.id && maker.getSession(o.id)) return maker.createSession(o, signal, observer);
     const taskPrompt = o.id ? readTaskPrompt(o.id, o.agentKind, o.agentDeviceId) : '';
-    if (!taskPrompt) return maker.createSession(o, signal);
+    if (!taskPrompt) return maker.createSession(o, signal, observer);
     const runtimeOpts = { ...o,
       ...(o.agentKind === 'pi' ? { [TASK_SYSTEM_PROMPT]: taskPrompt } : {
         userPrompt: assembleSystemPromptSections(o.userPrompt?.trim() ?? '', [{ name: 'task', order: 0, text: taskPrompt }]),
       }),
     };
-    return maker.createSession(runtimeOpts, signal).then(session => {
+    return maker.createSession(runtimeOpts, signal, observer).then(session => {
       appliedTaskPrompts.set(session, taskPrompt);
       return session;
     });
