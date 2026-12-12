@@ -157,7 +157,8 @@ vi.mock('../../../imageCacheStore.desktop', () => ({
   resolveSafe: mocks.resolveXdtImageUrl,
 }));
 
-vi.mock('../localMarkdownImages', () => ({
+vi.mock('../localMarkdownImages', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../localMarkdownImages')>(),
   materializeLocalMarkdownImages: mocks.materializeLocalMarkdownImages,
 }));
 
@@ -216,7 +217,8 @@ vi.mock('../fbotTitle', () => ({
   generateAndPersistFbotTitle: mocks.generateAndPersistFbotTitle,
 }));
 
-import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { getActiveInteractionRoute, installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
+import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
@@ -268,6 +270,7 @@ interface SessionHarness {
   releaseTurnLease: ReturnType<typeof vi.fn>;
   listenerCount(): number;
   emit(event: AgentEvent): void;
+  emitAsync(event: AgentEvent): Promise<void>;
   dispatchInteraction(request: InteractionRequest): Promise<InteractionDecision>;
 }
 
@@ -332,6 +335,9 @@ function createSessionHarness(
     listenerCount: () => listeners.length,
     emit(event: AgentEvent) {
       for (const listener of [...listeners]) listener(event);
+    },
+    async emitAsync(event: AgentEvent) {
+      await Promise.all([...listeners].map((listener) => listener(event)));
     },
     async dispatchInteraction(request) {
       if (!interactionListener) throw new Error('interaction listener not installed');
@@ -8803,6 +8809,292 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       finalize: vi.fn(async (_text: string, _opts?: unknown) => undefined),
       addExtraImageAbsPath: vi.fn(),
       close: vi.fn(),
+    });
+
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed', 'continued-done-disposed', 'continued-error-disposed', 'continued-done-runtime-close', 'continued-error-runtime-close', 'continued-done-explicit-close', 'continued-error-explicit-close'] as const)(
+      'protects local image paths before an in-chat permission (%s)', async (mode) => {
+        const h = setupSession(async () => ({ accepted: true }));
+        const continued = mode.startsWith('continued');
+        const earlyTerminal = mode.startsWith('continued-done') || mode.startsWith('continued-error');
+        const errorTerminal = mode.startsWith('continued-error');
+        const runtimeClose = mode.endsWith('-runtime-close');
+        const explicitClose = mode.endsWith('-explicit-close');
+        const completed = vi.fn();
+        const desktopDecision = deferred<InteractionDecision>();
+        if (continued) installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
+        if (mode === 'remote') {
+          mocks.findActiveSession.mockResolvedValue({
+            ...await mocks.findActiveSession(), remoteHostId: 'remote-test-host',
+          });
+        }
+        const source = 'Preview: ![preview](/Users/alice/private/preview.png)';
+        const managed = 'Preview: ![preview](xdt-image://preview.png)';
+        const conversion = deferred<string>();
+        const materialize = vi.fn(async () => {
+          if (mode === 'failed') throw new Error('conversion unavailable');
+          if (mode === 'overlap' || continued || mode === 'disposed') return conversion.promise;
+          return mode === 'allowed' ? managed : source;
+        });
+        const previousPorts = readImRuntimePorts();
+        const restore = bindImRuntimeFixture({ ...previousPorts, materializeTaskImageText: materialize });
+        const stream = makeStreamHandle('private-image-stream');
+        const nextStream = makeStreamHandle('continued-image-stream');
+        const dmIm = {
+          ...mocks.feishuIm,
+          startStreamingText: vi.fn(async () => nextStream).mockResolvedValueOnce(stream),
+          sendInteractiveCard: vi.fn(async () => ({ messageId: 'private-image-card' })),
+        };
+        mocks.buildPermissionCard.mockReturnValue({
+          title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }],
+        });
+        const localRunner = createTurnRunner({
+          ...fakeAdapter, channel: 'telegram', im: dmIm as unknown as ChannelIM,
+          output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+        }, fakeRepo, fakeCards);
+        try {
+          const dispatched = await localRunner.dispatchAgentTurn({
+            botContextId: 'tg-bot', userId: '111', userMessageId: '111:12', text: 'preview', attachments: [],
+            queueMode: 'external', onTurnComplete: completed, beforeProviderStart: async () => undefined,
+          });
+          if (dispatched.kind !== 'accepted') throw new Error('expected accepted dispatch');
+          h.emit({ type: 'text', data: { text: source, isFinal: true } });
+          await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
+          const permission = h.dispatchInteraction({
+            kind: 'permission', requestId: 'private-image-permission', toolName: 'Read', input: { path: 'report.txt' },
+          });
+          if (mode === 'disposed') {
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+            await localRunner.disposeOneSession('feishu-session');
+            await expect(dispatched.terminal).resolves.toMatchObject({ kind: 'aborted' });
+            conversion.resolve(managed);
+            await permission;
+            await waitForAssertion(() => expect(stream.close).toHaveBeenCalled());
+            expect(stream.finalize).not.toHaveBeenCalled();
+            expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+            return;
+          }
+          let overlapping: Promise<InteractionDecision> | undefined;
+          let terminalDelivery: Promise<void> | undefined;
+          if (continued) {
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+            desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
+            await expect(permission).resolves.toMatchObject({ behavior: 'allow' });
+            expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+            h.emit({ type: 'text', ...(mode === 'continued-claude' ? { source: 'claude-code' as const }
+              : mode === 'continued-pi' ? { source: 'pi' as const } : {}),
+              data: { text: 'After approval', isFinal: mode !== 'continued' } });
+            if (earlyTerminal) {
+              await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
+              terminalDelivery = h.emitAsync(errorTerminal
+                ? { type: 'error', data: { message: 'provider failed', isTerminal: true } }
+                : { type: 'done', data: {} });
+              if (mode.endsWith('-disposed') || explicitClose) {
+                if (explicitClose) {
+                  h.getStatus.mockReturnValue('closed');
+                  emitMakerEvent({ type: 'session:closed', sessionId: h.session.id, session: h.session, reason: 'requested' });
+                } else await localRunner.disposeOneSession('feishu-session');
+                await expect(dispatched.terminal).resolves.toMatchObject({ kind: 'aborted' });
+                conversion.resolve(managed);
+                await terminalDelivery;
+                expect(stream.close).toHaveBeenCalled();
+                expect(stream.finalize).not.toHaveBeenCalled();
+                expect(nextStream.finalize).not.toHaveBeenCalled();
+                expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+                return;
+              }
+              if (runtimeClose) {
+                Object.assign(h.session, { wasClosedByRuntime: () => true });
+                h.getStatus.mockReturnValue('closed');
+                emitMakerEvent({ type: 'session:closed', sessionId: h.session.id, session: h.session, reason: 'unexpected' });
+              } else await localRunner.runAgentTurn({
+                  botContextId: 'tg-bot', userId: '111', userMessageId: '111:13', text: 'next input', attachments: [],
+                });
+              expect(nextStream.finalize).not.toHaveBeenCalled();
+              expect(completed).not.toHaveBeenCalled();
+              expect(h.send).toHaveBeenCalledOnce();
+            }
+            conversion.resolve(managed);
+          }
+          if (mode === 'overlap') {
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+            overlapping = h.dispatchInteraction({
+              kind: 'permission', requestId: 'overlapping-image-permission', toolName: 'Read', input: { path: 'other.txt' },
+            });
+            await waitForAssertion(() => expect(mocks.registerPendingExternal).toHaveBeenCalledTimes(2));
+            expect(materialize).toHaveBeenCalledOnce();
+            expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+            conversion.resolve(managed);
+          }
+          await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(mode === 'overlap' ? 2 : 1));
+          const body = stream.finalize.mock.calls[0]?.[0];
+          expect(body).not.toContain('/Users/alice/private');
+          expect(body).toContain('Preview:');
+          if (mode === 'allowed' || mode === 'overlap' || continued) expect(body).toBe(managed);
+          if (mode === 'remote') expect(materialize).not.toHaveBeenCalled();
+          else expect(materialize).toHaveBeenCalledExactlyOnceWith('feishu-session', source);
+          expect(stream.finalize).toHaveBeenCalledBefore(dmIm.sendInteractiveCard);
+          if (mode === 'overlap') {
+            expect(stream.finalize).toHaveBeenCalledOnce();
+            h.emit({ type: 'text', data: { text: 'After approval', isFinal: false } });
+          }
+          if (!earlyTerminal) h.emit({ type: 'done', data: {} });
+          await permission;
+          await overlapping;
+          await terminalDelivery;
+          if (mode === 'overlap' || continued) {
+            await waitForAssertion(() => expect(nextStream.finalize).toHaveBeenLastCalledWith(
+              errorTerminal ? expect.stringContaining('After approval') : 'After approval',
+            ));
+            expect(stream.finalize).toHaveBeenCalledOnce();
+            expect(stream.finalize).toHaveBeenCalledBefore(nextStream.finalize);
+          }
+          if (earlyTerminal) {
+            await expect(dispatched.terminal).resolves.toMatchObject({ kind: errorTerminal ? 'error' : 'done' });
+            if (runtimeClose) expect(localRunner.getMakerSessionById(h.session.id)).toBeNull();
+            else await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(2));
+            expect(stream.finalize).toHaveBeenCalledBefore(completed);
+            expect(dmIm.sendInteractiveCard).toHaveBeenCalledBefore(nextStream.finalize);
+            if (!runtimeClose) h.emit({ type: 'done', data: {} });
+          }
+        } finally {
+          await localRunner.disposeAllSessions();
+          restore();
+          bindImRuntimeFixture(previousPorts);
+        }
+      },
+    );
+
+    it.each(['empty', 'managed', 'local'] as const)('keeps an explicit card for a queued media-only snapshot (%s)', async (mode) => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const queuedPath = '/media/designated-card.png';
+      const queuedUrl = 'xdt-image://designated-card.png';
+      const managed = `![queued](${queuedUrl})`;
+      const local = `![queued](${queuedPath})`;
+      const previousPorts = readImRuntimePorts();
+      const restore = bindImRuntimeFixture({ ...previousPorts,
+        materializeTaskImageText: async (_sessionId, text) => text.replace(local, managed),
+      });
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: queuedPath });
+      mocks.feishuIm.sendInteractiveCard.mockResolvedValueOnce({ messageId: 'media-only-permission' });
+      mocks.buildPermissionCard.mockReturnValue({ title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }] });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: 'fs-bot', userId: 'ou_user', userMessageId: 'explicit-media-input', text: 'preview', attachments: [],
+          outputCardMessageId: 'designated-output',
+        });
+        h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: queuedUrl }) } });
+        if (mode !== 'empty') h.emit({ type: 'text', data: { text: mode === 'local' ? local : managed, isFinal: true } });
+        const permission = h.dispatchInteraction({ kind: 'permission', requestId: 'explicit-media-permission', toolName: 'Read', input: { path: 'report.txt' } });
+        await waitForAssertion(() => expect(mocks.feishuIm.sendInteractiveCard).toHaveBeenCalledOnce());
+        const decide = mocks.registerPendingExternal.mock.calls[0]?.[3];
+        decide({ kind: 'permission', behavior: 'allow' });
+        await permission;
+        h.emit({ type: 'text', data: { text: 'After approval', isFinal: true } });
+        await h.emitAsync({ type: 'done', data: {} });
+        expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+        expect(mocks.feishuIm.patchMarkdownCard).toHaveBeenLastCalledWith('designated-output', 'After approval');
+      } finally {
+        await localRunner.disposeAllSessions();
+        restore();
+        bindImRuntimeFixture(previousPorts);
+      }
+    });
+
+    it('presents a migrated shared permission on an attached session without an IM turn', async () => {
+      const h = setupAttachedSession(async () => ({ accepted: true }));
+      const sharedPermission = createSharedPermission();
+      const request: InteractionRequest = {
+        kind: 'permission', requestId: 'migrated-permission', toolName: 'Read', input: { path: 'report.txt' },
+      };
+      mocks.takePendingInteractionsForSession.mockReturnValueOnce([{
+        requestId: request.requestId, request, sharedPermission, resolve: vi.fn(),
+      }]);
+      mocks.feishuIm.sendInteractiveCard.mockResolvedValueOnce({ messageId: 'migrated-permission-card' });
+      mocks.buildPermissionCard.mockReturnValue({ title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }] });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.prewireAttachedSession('cli_test_bot', 'ou_user');
+        await waitForAssertion(() => expect(mocks.feishuIm.sendInteractiveCard).toHaveBeenCalledOnce());
+        expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+        expect(h.send).not.toHaveBeenCalled();
+        expect(sharedPermission.decision).toBeUndefined();
+        const decide = mocks.registerPendingExternal.mock.calls[0]?.[3];
+        expect(decide).toBeTypeOf('function');
+        decide({ kind: 'permission', behavior: 'allow' });
+        await expect(sharedPermission.result).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => expect(mocks.feishuIm.updateInteractiveCard).toHaveBeenCalled());
+      } finally {
+        sharedPermission.settle({ kind: 'permission', behavior: 'deny', reason: 'session_disposed' });
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it.each(['claude-code', 'pi', 'pending-start', 'failed-start'] as const)('captures overlapping permission text before queued delivery (%s)', async (mode) => {
+      const source = mode === 'pi' ? 'pi' : 'claude-code';
+      const h = setupSession(async () => ({ accepted: true }));
+      const desktopDecision = deferred<InteractionDecision>();
+      installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
+      const firstDelivery = deferred<void>();
+      const firstStream = makeStreamHandle('first-snapshot');
+      firstStream.finalize.mockImplementation(async () => {
+        await firstDelivery.promise;
+        return undefined;
+      });
+      const secondStream = makeStreamHandle('second-snapshot');
+      const secondStart = deferred<void>();
+      const lastStream = makeStreamHandle('last-answer');
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => lastStream).mockResolvedValueOnce(firstStream).mockImplementationOnce(async () => {
+          if (mode === 'pending-start' || mode === 'failed-start') await secondStart.promise;
+          if (mode === 'failed-start') throw new Error('stream unavailable');
+          return secondStream;
+        }),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'overlap-card' })),
+      };
+      mocks.buildPermissionCard.mockReturnValue({ title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }] });
+      const localRunner = createTurnRunner({
+        ...fakeAdapter, channel: 'telegram', im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+      }, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: 'tg-bot', userId: '111', userMessageId: '111:12', text: 'preview', attachments: [],
+        });
+        h.emit({ type: 'text', source, data: { text: 'First preview', isFinal: true } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
+        const firstPermission = h.dispatchInteraction({
+          kind: 'permission', requestId: 'first-preview-permission', toolName: 'Read', input: { path: 'first.txt' },
+        });
+        await waitForAssertion(() => expect(firstStream.finalize).toHaveBeenCalledWith('First preview'));
+        desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
+        await firstPermission;
+        h.emit({ type: 'text', source, data: { text: 'Second preview', isFinal: true } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
+        const secondPermission = h.dispatchInteraction({
+          kind: 'permission', requestId: 'second-preview-permission', toolName: 'Read', input: { path: 'second.txt' },
+        });
+        await secondPermission;
+        h.emit({ type: 'text', source, data: { text: 'After both approvals', isFinal: true } });
+        secondStart.resolve();
+        firstDelivery.resolve();
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(2));
+        if (mode === 'failed-start') {
+          expect(dmIm.sendText).toHaveBeenCalledWith('111', 'Second preview', { threadTs: undefined });
+        } else expect(secondStream.finalize).toHaveBeenCalledExactlyOnceWith('Second preview');
+        h.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(lastStream.finalize).toHaveBeenCalledExactlyOnceWith('After both approvals'));
+        if (mode !== 'failed-start') {
+          expect(firstStream.finalize).toHaveBeenCalledBefore(secondStream.finalize);
+          expect(secondStream.finalize).toHaveBeenCalledBefore(lastStream.finalize);
+          expect(secondStream.replace).not.toHaveBeenCalledWith(expect.stringContaining('After both approvals'));
+        }
+      } finally {
+        secondStart.resolve();
+        firstDelivery.resolve();
+        await localRunner.disposeAllSessions();
+      }
     });
 
     it('keeps a single group stream across consecutive and overlapping owner-DM permissions without splitting', async () => {
