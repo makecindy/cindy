@@ -8,6 +8,8 @@ import {
   resolveIntentReselectEffort,
   resolveProviderSwitchEffort,
   clampEffortToSupported,
+  defaultEffortForCapabilities,
+  nearestSupportedEffort,
   orderEffortsForDisplay,
 } from '../effortResolution.js';
 import type { Effort } from '../types.js';
@@ -392,5 +394,32 @@ describe('resolveRemoteSwitchEffort —— 远程切模时目录未知不据占�
     expect(
       resolveRemoteSwitchEffort({ efforts: ['low', 'high'], requested: 'high', currentEffort: 'max' }),
     ).toBe('high');
+  });
+});
+
+describe('persistent 推理档位', () => {
+  it('排在 ultra 之后，且永不被 defaultEffortForCapabilities 自动选作默认档', () => {
+    expect(orderEffortsForDisplay(['persistent', 'ultra', 'high', 'low'])).toEqual([
+      'low',
+      'high',
+      'ultra',
+      'persistent',
+    ]);
+    expect(
+      defaultEffortForCapabilities(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent']),
+    ).toBe('medium');
+    expect(defaultEffortForCapabilities(['ultra', 'persistent'])).toBe('ultra');
+    expect(defaultEffortForCapabilities(['persistent'])).toBe('persistent');
+  });
+
+  it('不支持 persistent 的模型平滑降级到 ultra / max / xhigh', () => {
+    expect(clampEffortToSupported('persistent', ['low', 'medium', 'high', 'xhigh', 'ultra'])).toBe(
+      'ultra',
+    );
+    expect(clampEffortToSupported('persistent', ['low', 'medium', 'high', 'max'])).toBe('max');
+    expect(clampEffortToSupported('persistent', ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+    expect(nearestSupportedEffort('persistent', ['low', 'high', 'ultra'])).toBe('ultra');
+    expect(nearestSupportedEffort('persistent', ['low', 'high', 'max'])).toBe('max');
+    expect(nearestSupportedEffort('persistent', ['low', 'high', 'xhigh'])).toBe('xhigh');
   });
 });

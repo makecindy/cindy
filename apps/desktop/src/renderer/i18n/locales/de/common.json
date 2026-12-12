@@ -21669,7 +21669,8 @@
     "high": "Hoch",
     "xhigh": "Sehr hoch",
     "max": "Maximal",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Dauerhaft"
   },
   "scheduler": {
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",

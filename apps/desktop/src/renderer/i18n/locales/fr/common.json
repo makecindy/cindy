@@ -21926,7 +21926,8 @@
     "high": "Élevé",
     "xhigh": "Très élevé",
     "max": "Maximal",
-    "ultra": "Ultra"
+    "ultra": "Ultra",
+    "persistent": "Persistant"
   },
   "scheduler": {
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",

@@ -29,7 +29,7 @@ export const settingsSnapshotDomainsSchema = z.strictObject({
     harness: field(z.enum(['claude-code', 'codex', 'pi'])).optional(),
     modelId: field(settingsSnapshotIdentifierSchema).optional(),
     providerId: field(settingsSnapshotIdentifierSchema).optional(),
-    effort: field(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])).optional(),
+    effort: field(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])).optional(),
     fast: field(z.boolean()).optional(),
     thinking: field(z.boolean()).optional(),
     worktree: field(z.boolean()).optional(),

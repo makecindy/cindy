@@ -207,7 +207,7 @@ function resolveToolChoice(
   return choice;
 }
 
-export type ResponsesReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type ResponsesReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export interface TranslateRequestOptions {
   model: string;

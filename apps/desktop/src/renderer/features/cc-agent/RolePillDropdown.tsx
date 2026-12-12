@@ -78,7 +78,7 @@ function simplifyModelName(model: string): string {
   return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
-const WORKER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const WORKER_EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
 
 function workerEffortLabel(t: (key: string) => string, effort: string | null): string | null {
   if (!effort || !WORKER_EFFORT_LEVELS.has(effort)) return null;

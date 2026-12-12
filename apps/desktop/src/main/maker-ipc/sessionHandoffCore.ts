@@ -270,7 +270,7 @@ const SESSION_CONTROL_ACTIONS = new Set([
   'queue-hold',
 ]);
 
-const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 const PERMISSION_MODES = ['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
 
 const sessionControlRuntimePatchSchema = z.object({

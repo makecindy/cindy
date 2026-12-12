@@ -35,7 +35,7 @@ export async function relocateGhostErrandPrefs(from: string, to: string): Promis
 export const PLUGIN_TASK_AGENT_KINDS = ['cc', 'codex', 'pi', 'acp'] as const;
 export type PluginTaskAgentKind = (typeof PLUGIN_TASK_AGENT_KINDS)[number];
 
-export const PLUGIN_TASK_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const PLUGIN_TASK_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export type PluginTaskEffort = (typeof PLUGIN_TASK_EFFORTS)[number];
 
 export interface PluginTaskConfig {

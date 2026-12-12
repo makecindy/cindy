@@ -31,7 +31,7 @@ import type { OrcaSteerFallbackReason } from './orcaInterAgentDispatcher.js';
 import type { RemoteWorkerReportContext } from './orcaRemoteWorkerRuntime.js';
 
 export type OrcaWorkerStatus = 'idle' | 'running' | 'done' | 'error';
-export type OrcaWorkerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type OrcaWorkerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export interface OrcaWorkerRecordSnapshot {
   id: string;

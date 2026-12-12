@@ -8,10 +8,14 @@ import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 
 import {
   CodexAgent,
+  CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS,
+  clampEffortForCodex,
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexUpstreamIdleTimeoutMs,
 } from './index.js';
+import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
@@ -38729,6 +38733,130 @@ describe('live review app-server transport', () => {
     } finally {
       await agent.dispose();
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates Codex persistent effort on 0.177.0+ and extends idle timeout for persistent turns', async () => {
+    expect(supportsCodexPersistentEffort(undefined)).toBe(false);
+    expect(supportsCodexPersistentEffort('codex-rs/0.176.9')).toBe(false);
+    expect(supportsCodexPersistentEffort('codex-rs/0.177.0')).toBe(true);
+    expect(supportsCodexPersistentEffort('codex-rs/0.177.1')).toBe(true);
+
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: false })).toBe('ultra');
+
+    expect(resolveCodexUpstreamIdleTimeoutMs(undefined, 'persistent')).toBe(CODEX_UPSTREAM_PERSISTENT_IDLE_TIMEOUT_MS);
+    expect(resolveCodexUpstreamIdleTimeoutMs(undefined, 'high')).toBe(30 * 60_000);
+    expect(resolveCodexUpstreamIdleTimeoutMs('5000', 'persistent')).toBe(5000);
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-persistent-effort-'));
+    const runTurn = async (userAgent: string): Promise<string | undefined> => {
+      MockCodexTransport.userAgent = userAgent;
+      const efforts: Array<string | undefined> = [];
+      MockCodexTransport.onCreate = (transport) => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async (line) => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          efforts.push(request.params.effort);
+          const { threadId } = request.params;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: 'turn-persistent' } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: 'turn-persistent', status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-persistent', status: 'completed' } } });
+        });
+      };
+      const agent = new CodexAgent(createDeps());
+      try {
+        const handle = await agent.startSession({
+          sessionId: `persistent-${userAgent}`,
+          workingDir: dir,
+          model: 'gpt-6.3-astra',
+          effort: 'persistent',
+        });
+        await handle.send({ type: 'user', content: 'Run deep audit' });
+        expect(efforts).toHaveLength(1);
+        return efforts[0];
+      } finally {
+        await agent.dispose();
+      }
+    };
+
+    try {
+      expect(await runTurn('codex-rs/0.177.1')).toBe('persistent');
+      expect(await runTurn('codex-rs/0.176.9')).toBe('ultra');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes clamped effective effort and enforces strict hosted confirmation for persistent tier', async () => {
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, (method) => {
+      if (method === Method.ThreadSettingsUpdate) return {};
+      return undefined;
+    }, { userAgent: 'codex-rs/0.176.9' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'persistent-effective-old',
+      workingDir: '/repo',
+      model: 'gpt-6.3-astra',
+      effort: 'persistent',
+    });
+    try {
+      expect(oldHandle.getEffort?.()).toBe('persistent');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('ultra');
+      await oldHandle.setEffort?.('high');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('high');
+      await oldHandle.setEffort?.('persistent');
+      expect(oldHandle.getEffort?.()).toBe('persistent');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('ultra');
+      await expect(oldHandle.applyHostedRuntimeSelection!('gpt-6.3-astra', {
+        providerId: 'fp',
+        effort: 'persistent',
+        fastMode: false,
+      })).rejects.toThrow('Codex cannot apply the requested effort');
+      const hostedUpdatesOnOld = oldHost.request.mock.calls.filter(([method]) => method === Method.ThreadSettingsUpdate);
+      expect(hostedUpdatesOnOld.map(([, params]) => params)).toEqual([
+        { threadId: 'start-thread-id', effort: 'high' },
+        { threadId: 'start-thread-id', effort: 'ultra' },
+      ]);
+    } finally {
+      await oldHandle.close();
+      await oldAgent.dispose();
+    }
+
+    const newAgent = new CodexAgent(createDeps());
+    const newHost = installFakeHost(newAgent, (method) => {
+      if (method === Method.ConfigRead) return { config: { model_provider: 'openai' } };
+      if (method !== Method.ThreadSettingsUpdate) return undefined;
+      newHost.getThreadHandlers()!.threadSettingsUpdated!({
+        threadId: 'start-thread-id',
+        threadSettings: {
+          model: 'gpt-6.3-astra',
+          modelProvider: 'openai',
+          effort: 'persistent',
+          serviceTier: null,
+        },
+      });
+      return {};
+    }, { userAgent: 'codex-rs/0.177.1' });
+    const newHandle = await newAgent.startSession({
+      sessionId: 'persistent-effective-new',
+      workingDir: '/repo',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+      confirmHostedRuntimeSelection: true,
+    });
+    try {
+      await expect(newHandle.applyHostedRuntimeSelection!('gpt-6.3-astra', {
+        providerId: 'fp',
+        effort: 'persistent',
+        fastMode: false,
+      })).resolves.toEqual({ model: 'gpt-6.3-astra', effort: 'persistent', fastMode: false });
+      expect(newHandle.getEffort?.()).toBe('persistent');
+      expect(newHandle.getEffectiveEffort?.()).toBe('persistent');
+    } finally {
+      await newHandle.close();
+      await newAgent.dispose();
     }
   });
 });

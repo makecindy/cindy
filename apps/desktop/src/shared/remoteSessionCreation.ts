@@ -10,7 +10,7 @@ export const remoteSessionCreationSchema = z.object({
   model: z.string().min(1).max(512).optional(),
   modelGroup: z.string().trim().min(1).max(64).optional(),
   providerId: z.string().trim().min(1).max(256).optional(),
-  effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
+  effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']).optional(),
   fast: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
   agentDeviceId: z.string().trim().min(1).max(128).nullable().optional(),
   permissionMode: z.enum(['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']),

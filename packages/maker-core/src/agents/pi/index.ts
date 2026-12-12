@@ -754,8 +754,8 @@ function scheduleStaleLocalConfigHomeSweep(
   timer.unref?.();
 }
 
-function effortToPiThinkingLevel(effort: Effort): Exclude<Effort, 'ultra'> {
-  return effort === 'ultra' ? 'max' : effort;
+function effortToPiThinkingLevel(effort: Effort): Exclude<Effort, 'ultra' | 'persistent'> {
+  return effort === 'ultra' || effort === 'persistent' ? 'max' : effort;
 }
 
 const PI_THINKING_LEVEL_MAP_KEYS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -766,7 +766,7 @@ function gatewayThinkingLevelMap(
 ): Record<string, string | null> | undefined {
   const supported = new Set<string>();
   for (const effort of efforts) {
-    if (effort === 'ultra') supported.add('max');
+    if (effort === 'ultra' || effort === 'persistent') supported.add('max');
     else supported.add(effort);
   }
   if (supported.size === 0) {
@@ -5389,7 +5389,7 @@ export class PiAgent extends BaseAgent {
                 if (!target && !['xd', PI_PROVIDER_ID].includes(route.providerId)) throw new Error('Requested provider is unavailable');
                 const provider = target?.id ?? PI_PROVIDER_ID;
                 return { ...result, route: { provider, model: resolveWireModel(provider, route.model),
-                  ...(route.effort ? { thinkingLevel: route.effort === 'ultra' ? 'max' : route.effort } : {}),
+                  ...(route.effort ? { thinkingLevel: route.effort === 'ultra' || route.effort === 'persistent' ? 'max' : route.effort } : {}),
                   ...(route.fastMode !== undefined ? { fastMode: route.fastMode === true } : {}),
                 } };
               },
@@ -7927,6 +7927,10 @@ export class PiAgent extends BaseAgent {
 
       getEffort() {
         return mutableEffort;
+      },
+
+      getEffectiveEffort() {
+        return mutableEffort ? effortToPiThinkingLevel(mutableEffort) : null;
       },
 
       async setThinkingEnabled(enabled: boolean): Promise<void> {

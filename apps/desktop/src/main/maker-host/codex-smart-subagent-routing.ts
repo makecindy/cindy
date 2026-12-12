@@ -124,7 +124,7 @@ function reasoningLevels(model: CatalogModel): unknown {
 }
 
 const STORED_PARENT_EFFORTS = new Set([
-  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+  'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent',
 ]);
 
 export function parentReasoningEffortForSmartRoute(
