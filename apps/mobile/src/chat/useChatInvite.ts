@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
 import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
-import { resolveChatInviteShare } from './chatInviteShare';
+import { foreignChatInviteRegion, resolveChatInviteShare } from './chatInviteShare';
 import { parseChatInviteLink } from './chatInviteIntent';
 import { useChatClient } from './useChatServer';
 import type { MobileChatInvitePreview } from './chatServerClient';
@@ -16,7 +16,7 @@ export interface ChatInviteSheetProps {
   onJoined(groupId: string): void;
 }
 type Phase = 'input' | 'reading' | 'preview' | 'joining' | 'error';
-type Failure = 'format' | 'invalid' | 'expired' | 'forbidden' | 'auth' | 'network' | 'uncertain';
+type Failure = 'format' | 'invalid' | 'expired' | 'forbidden' | 'auth' | 'network' | 'uncertain' | 'region';
 type State = { owner: string; phase: Phase; preview?: MobileChatInvitePreview; error?: Failure };
 function failure(error: unknown): Failure {
   const code = (error as { code?: string })?.code ?? (error instanceof Error ? error.message : '');
@@ -53,7 +53,8 @@ export function useChatInvite(props: ChatInviteSheetProps) {
     let token = address ? `cindy://public-group/${address}` : parseChatInvitationToken(target.current);
     const shareId = address ? null : parseChatInvitationShareId(target.current);
     if (!token && !shareId) { setState({ owner: api.owner, phase: 'error', error: 'format' }); return; }
-    if (!accept) callbacks.current.onTargetChange?.(address ? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
+    if (!accept) callbacks.current.onTargetChange?.(address ? parseChatInviteLink(target.current) ?? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
+    if (foreignChatInviteRegion(target.current)) { setState({ owner: api.owner, phase: 'error', error: 'region' }); return; }
     if (accept && state.phase === 'preview' && state.owner === api.owner && state.preview?.joined && api.current()) {
       receipt.current = { owner: api.owner, groupId: state.preview.groupId };
       callbacks.current.onClose();

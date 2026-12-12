@@ -110,6 +110,12 @@ describe('mobile native deep-link redirects', () => {
     expect(getChatInviteIntent()).toMatchObject({ link: 'cindy://chat-invite/' });
     clearChatInvite();
   });
+  it('keeps an official-host public address link so the sheet can compare regions', () => {
+    const link = 'https://share.cindy.app/g/cindy';
+    expect(redirectSystemPath({ path: link, initial: true })).toBe('/');
+    expect(getChatInviteIntent()).toMatchObject({ link, hasOtherInvitation: false });
+    clearChatInvite();
+  });
 
   it('keeps opaque share references outside router state and deduplicates the same share', () => {
     const link = `https://share.example.test/chat-invite/${'s'.repeat(32)}`;

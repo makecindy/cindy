@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '../chatInvitation.js';
+import { chatInvitationShareHostRegion, foreignChatInvitationRegion, foreignGroupPublicAddressRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '../chatInvitation.js';
 
 const token = 'Ab0_-'.repeat(8) + 'xyz';
 const id = 'A_0-'.repeat(8);
 const page = `https://share.example.test/chat-invite/${id}`;
+const cnPage = `https://share.cindy.com.cn/chat-invite/${id}`;
+const globalPage = `https://share.cindy.app/chat-invite/${id}`;
 
 describe('chat invitation links', () => {
   it('keeps accepting bare tokens and all three native app schemes', () => {
@@ -37,6 +39,28 @@ describe('chat invitation links', () => {
       expect(parseChatInvitationShareId(input)).toBeNull(); expect(parseChatInvitationToken(input)).toBeNull();
     }
   });
+  it('detects only the other official region host and keeps every other link unchanged', () => {
+    expect(foreignChatInvitationRegion(globalPage, 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignChatInvitationRegion(cnPage, 'https://share.cindy.app', 'global')).toBe('cn');
+    expect(foreignChatInvitationRegion(`Join: ${globalPage}`, 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignChatInvitationRegion(globalPage.replace('share.cindy.app', 'share.cindy.app.'), 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignChatInvitationRegion(cnPage, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(globalPage, 'https://share.cindy.app', 'global')).toBeNull();
+    expect(foreignChatInvitationRegion(cnPage, 'https://custom.example.test', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(globalPage, 'https://custom.example.test', 'global')).toBeNull();
+    expect(foreignChatInvitationRegion(page, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(`cindy://chat-invite/${token}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(token, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(`https://constructor/chat-invite/${id}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(`https://__proto__/chat-invite/${id}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(chatInvitationShareHostRegion(cnPage)).toBe('cn');
+    expect(chatInvitationShareHostRegion(globalPage)).toBe('global');
+    expect(chatInvitationShareHostRegion(page)).toBeNull();
+    expect(chatInvitationShareHostRegion(`cindy://chat-invite/${token}`)).toBeNull();
+    expect(chatInvitationShareHostRegion(`https://constructor/chat-invite/${id}`)).toBeNull();
+    expect(foreignChatInvitationRegion('not a link', 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(globalPage, 'not a url', 'cn')).toBeNull();
+  });
 });
 
 describe('group public address links', () => {
@@ -55,5 +79,16 @@ describe('group public address links', () => {
     `${link} https://another.test/g/other`, `cindy://public-group/UPPER`, `cindy://public-group/${address}/x`, `xdt-maker://public-group/${address}`, address, '',
   ])('rejects malformed or ambiguous addresses: %s', input => {
     expect(parseGroupPublicAddress(input)).toBeNull();
+  });
+  it('flags only the other official region host and leaves native links opaque', () => {
+    expect(foreignGroupPublicAddressRegion(`https://share.cindy.app/g/${address}`, 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignGroupPublicAddressRegion(`https://share.cindy.com.cn/g/${address}`, 'https://share.cindy.app', 'global')).toBe('cn');
+    expect(foreignGroupPublicAddressRegion(`https://share.cindy.com.cn/g/${address}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion(link, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion(`cindy://public-group/${address}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion(link, 'not a url', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion('https://constructor/g/cindy', 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignGroupPublicAddressRegion('https://__proto__/g/cindy', 'https://share.cindy.com.cn', 'cn')).toBeNull();
+
   });
 });

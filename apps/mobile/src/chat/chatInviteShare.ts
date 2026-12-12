@@ -1,4 +1,5 @@
-import { getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
+import { foreignChatInvitationRegion, groupPublicAddressHostRegion, parseGroupPublicAddress } from '@cindy/device-link';
+import { BUILD_AUTH_REGION, getMobileEndpointForRealm } from '@/config/env';
 import type { ApiFetchOptions } from '@/api/client';
 
 export interface ChatInviteShares {
@@ -15,6 +16,16 @@ function shareBase(value: () => string): string {
       (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))) throw new Error();
     return base.origin;
   } catch { throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); }
+}
+
+export function foreignChatInviteRegion(link: string): 'cn' | 'global' | null {
+  try {
+    if (parseGroupPublicAddress(link)) {
+      const region = groupPublicAddressHostRegion(link);
+      return region && region !== BUILD_AUTH_REGION ? region : null;
+    }
+    return foreignChatInvitationRegion(link, getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), BUILD_AUTH_REGION);
+  } catch { return null; }
 }
 
 export function createChatInviteShares(deps: {
@@ -75,7 +86,7 @@ export function createChatInviteShares(deps: {
 export async function resolveChatInviteShare(id: string, signal: AbortSignal,
   baseUrl?: string): Promise<string> {
   if (!/^[A-Za-z0-9_-]{32}$/.test(id)) throw new Error('INVALID_INVITATION_LINK');
-  const base = shareBase(() => baseUrl ?? getMobileEndpointForRealm(getActiveMobileSessionRealm(), 'shareBaseUrl'));
+  const base = shareBase(() => baseUrl ?? getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'));
   const response = await fetch(`${base}/api/chat-invites/${id}/token`, {
     method: 'POST', redirect: 'error', cache: 'no-store', signal,
   });

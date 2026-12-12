@@ -107,8 +107,9 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         const result = await api().previewInvite({ link });
         if (!current()) return;
         if (!result.ok) {
-          setUnusable(chatErrorKey(result.errorCode) === key('invalidInvite'));
-          setError(t(chatErrorKey(result.errorCode))); return;
+          const errorKey = chatErrorKey(result.errorCode);
+          setUnusable(errorKey === key('invalidInvite') || errorKey === 'sharedTask.invitationDifferentServer');
+          setError(t(errorKey)); return;
         }
         if (result.joined) { onJoined?.(result.groupId); onClose(); return; }
         const status = BOT_GROUP_PERSONAL_REPLIES_ENABLED ? await api().status().catch(() => undefined) : undefined;

@@ -3,7 +3,8 @@ import { AppState, Platform } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { remotePresentation } from '../../modules/cindy-remote-presentation/src';
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
-import { getChatInviteIntent, getChatInviteSequence, parseChatInviteLink, receiveChatInviteLink, subscribeChatInviteIntent } from './chatInviteIntent';
+import { BUILD_AUTH_REGION } from '@/config/env';
+import { chatInviteDedupeKey, getChatInviteIntent, getChatInviteSequence, parseChatInviteLink, receiveChatInviteLink, subscribeChatInviteIntent } from './chatInviteIntent';
 
 export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerGeneration): void {
   const lastVersion = useRef<string | undefined>(undefined);
@@ -17,7 +18,7 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
     const remember = () => {
       const invitation = getChatInviteIntent();
       const link = invitation?.link ?? invitation?.manualLink;
-      if (link) handledLinks.current.add(link);
+      if (link) handledLinks.current.add(chatInviteDedupeKey(link, BUILD_AUTH_REGION));
     };
     remember();
     const unsubscribe = subscribeChatInviteIntent(remember);
@@ -31,8 +32,9 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
       pending = undefined;
       if (!current() || target.background !== background || target.sequence !== getChatInviteSequence()
         || getChatInviteIntent()) return;
-      if (handledLinks.current.has(target.link)) return;
-      handledLinks.current.add(target.link);
+      const key = chatInviteDedupeKey(target.link, BUILD_AUTH_REGION);
+      if (handledLinks.current.has(key)) return;
+      handledLinks.current.add(key);
       receiveChatInviteLink(target.link);
     };
     const check = async () => {
