@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -604,7 +605,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ),
         })
       : displayTitle;
-  const isArchived = session.status === 'archived';
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
@@ -933,7 +934,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       )}
       {showUnarchiveAction ? (
         <SessionAction
-          label={t('ccAgent.sidebar.sessionMenu.unarchive')}
+          label={t(inboxMode && session.status === 'active' ? 'ccAgent.sidebar.inbox.restore' : 'ccAgent.sidebar.sessionMenu.unarchive')}
           onClick={() => handleUnarchiveSelect()}
           isActive={isActive}
         >

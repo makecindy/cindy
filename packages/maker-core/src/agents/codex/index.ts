@@ -1,3 +1,4 @@
+import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -544,7 +545,7 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
-const DEFAULT_IDLE_CONTROL_PLANE_HOST_TTL_MS = 60_000;
+const DEFAULT_IDLE_CONTROL_PLANE_HOST_TTL_MS = 5 * 60_000;
 const DEFAULT_IDLE_SESSION_HOST_TTL_MS = 5 * 60_000;
 
 export interface CodexAgentOptions {
@@ -706,6 +707,13 @@ const CODEX_SUBAGENT_NATIVE_USER_INPUT_DENIAL_MESSAGE =
   `[System — not a user answer] ${CODEX_SUBAGENT_ASK_USER_QUESTION_DENIAL_MESSAGE}`;
 const DISABLE_ASK_USER_DYNAMIC_TOOL_FALLBACK = process.env.XDT_CODEX_DISABLE_ASK_USER_DYNAMIC_TOOL === '1';
 const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
+
+const IM_WORKTREE_TOOL: DynamicToolSpec = {
+  type: 'function',
+  name: 'cindy_request_worktree',
+  description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+};
 
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
@@ -1838,7 +1846,7 @@ export class CodexAgent extends BaseAgent {
 
   private createHostSeqByKey = new Map<string, number>();
 
-  private hostSessionBindingLeases = new Map<string, Set<symbol>>();
+  private hostSessionBindingLeases = new Map<string, { tokens: Set<symbol>; count: number }>();
 
   private hostCredentialModeSwitches = new Map<string, Promise<void>>();
 
@@ -2200,25 +2208,27 @@ export class CodexAgent extends BaseAgent {
   }
 
   private hostSessionBindingLeaseCount(key: string): number {
-    return this.hostSessionBindingLeases.get(key)?.size ?? 0;
+    return this.hostSessionBindingLeases.get(key)?.tokens.size ?? 0;
   }
 
   private acquireHostSessionBindingLease(key: string): () => void {
     this.cancelIdleHostRetirement(key);
     let bucket = this.hostSessionBindingLeases.get(key);
     if (!bucket) {
-      bucket = new Set<symbol>();
+      bucket = { tokens: new Set<symbol>(), count: 0 };
       this.hostSessionBindingLeases.set(key, bucket);
     }
     const token = Symbol('codex-host-binding-lease');
-    bucket.add(token);
+    bucket.tokens.add(token);
+    bucket.count = bucket.tokens.size;
     let released = false;
     return () => {
       if (released) return;
       released = true;
       if (this.hostSessionBindingLeases.get(key) !== bucket) return;
-      if (!bucket.delete(token)) return;
-      if (bucket.size === 0) {
+      if (!bucket.tokens.delete(token)) return;
+      bucket.count = bucket.tokens.size;
+      if (bucket.tokens.size === 0) {
         this.hostSessionBindingLeases.delete(key);
         this.scheduleIdleHostRetirement(key);
       }
@@ -4885,7 +4895,12 @@ assertRouteCurrent();
     };
     let serviceTierMutationGeneration = 0;
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+    const imQuery = opts.readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT]
+      && !opts.remoteHostId && !opts.deviceHosted
+      ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
+      ...(imQuery ? [IM_WORKTREE_TOOL] : []),
+      ...(imQuery?.invoke ? [{ type: 'function' as const, ...PROJECT_QUERY_TOOL }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
@@ -5298,7 +5313,6 @@ assertRouteCurrent();
         localAuthPolicy: 'isolated',
         hostPurpose: 'control-plane',
       });
-      const releaseSkillDiscoveryLease = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
       const skillDiscoveryHostGeneration = this.hostGenerations.get(skillDiscoveryHostKey) ?? 0;
       const assertCurrentSkillDiscoveryHost = (): void => {
         assertCurrentHost('Skill discovery');
@@ -5312,8 +5326,9 @@ assertRouteCurrent();
         });
         throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
       };
+      assertCurrentSkillDiscoveryHost();
+      const releaseSkillDiscoveryLease = this.acquireHostSessionBindingLease(skillDiscoveryHostKey);
       try {
-        assertCurrentSkillDiscoveryHost();
         const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
         assertCurrentSkillDiscoveryHost();
         return catalog;
@@ -10092,7 +10107,9 @@ assertRouteCurrent();
       params: DynamicToolCallParams,
       meta: { requestId: string | number },
     ): Promise<DynamicToolCallResponse> => {
-      if (hardReadOnly && process.platform !== 'win32') {
+      const requestWorktree = imQuery && params.tool === IM_WORKTREE_TOOL.name && params.namespace === null;
+      const projectQuery = imQuery?.invoke && params.tool === PROJECT_QUERY_TOOL.name && params.namespace === null;
+      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
         return {
           contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
           success: false,
@@ -10121,6 +10138,23 @@ assertRouteCurrent();
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
         if (!readIsActive() || params.namespace) return reviewReadDenied();
+        if (projectQuery && imQuery) {
+          const policy = activeTurnPermissionPolicy;
+          const text = await runProjectQuery(params.arguments, {
+            query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
+            isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
+            context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
+              sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
+            memoryEnabled: makerMemoryEnabled,
+          });
+          return text ? { success: true, contentItems: [{ type: 'inputText', text }] } : reviewReadDenied();
+        }
+        if (requestWorktree && imQuery) {
+          if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
+            || Array.isArray(params.arguments) || Object.keys(params.arguments).length) return reviewReadDenied();
+          imQuery.requested = true;
+          return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
+        }
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
         return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
           ? response : reviewReadDenied();
@@ -11776,7 +11810,7 @@ assertRouteCurrent();
         sessionHostForceRetired = true;
         subscriptionInvalidatedByTransport = false;
         resetCodexGenerationTiming(translatorRt);
-        if (!opts.remoteHostId && !hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
+        if (!hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
 
         const hadPendingWork =
           isTurnInFlight
@@ -14986,6 +15020,7 @@ assertRouteCurrent();
   }
 
   private beginHostRetirement(key: string, host: AppServerHost, reason: string): Promise<void> {
+    this.cancelIdleHostRetirement(key);
     const existing = this.retiringHosts.get(key);
     if (existing?.host === host && existing.promise) return existing.promise;
     const entry = existing?.host === host ? existing : {
