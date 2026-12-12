@@ -49,7 +49,11 @@ export async function openPluginTask(
 }
 
 type SessionContextWindowRow = Partial<Pick<typeof sessions.$inferSelect,
-  'contextWindow' | 'contextWindowRuntime' | 'contextTokens' | 'clearedAt'>>;
+  'contextWindow' | 'contextWindowRuntime' | 'contextTokens' | 'clearedAt' |
+  'model' | 'providerId' | 'agentKind' | 'parentSessionId' | 'forkedAtMessageId' |
+  'pendingModelChoice'>> & {
+  hasCustomContextWindowBudget?: boolean;
+};
 
 type WorkerSessionRow = Pick<typeof sessions.$inferSelect,
   'createdAt' | 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'totalTokenUsage' | 'totalCostCurrency' |
@@ -81,6 +85,7 @@ interface PluginTaskTeamDeps<Workspace extends WorkspaceView> extends PluginTask
   } | null | undefined;
   readCapacity(occupiedSlots: number): ReturnType<typeof workerCapacitySnapshot>;
   readGatewayPricing?: () => Promise<ModelPricingCatalog | null | undefined> | ModelPricingCatalog | null | undefined;
+  hasCustomContextWindowBudget?: (sessionId: string) => boolean;
 }
 
 export interface PluginSessionMessageRow {
@@ -88,6 +93,8 @@ export interface PluginSessionMessageRow {
   role: string;
   createdAt: number;
   agentMeta: string | null;
+  agentKind?: string | null;
+  rewindAt?: number | null;
 }
 
 export interface PluginSessionMessageUsageSummary {
@@ -185,15 +192,45 @@ function maxRequestInputTokensFromDetails(details: Record<string, unknown>): num
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
+function trimmedNonEmpty(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeRecordedAgentKind(value: unknown): string | null {
+  const trimmed = trimmedNonEmpty(value)?.toLowerCase() ?? null;
+  if (!trimmed) return null;
+  return trimmed === 'claude-code' ? 'cc' : trimmed;
+}
+
+function hasRecordedProviderField(record: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(record, 'providerId') && record.providerId !== undefined;
+}
+
 function verifiedSingleTurnContextWindowBound(
   rows: readonly PluginSessionMessageRow[],
   sessionContext?: SessionContextWindowRow | null,
 ): number | undefined {
-  if (!sessionContext || sessionContext.clearedAt != null) return undefined;
+  if (
+    !sessionContext ||
+    sessionContext.clearedAt != null ||
+    sessionContext.parentSessionId != null ||
+    sessionContext.forkedAtMessageId != null ||
+    sessionContext.pendingModelChoice != null ||
+    sessionContext.hasCustomContextWindowBudget === true
+  ) {
+    return undefined;
+  }
   const configured = sessionContext.contextWindow;
   const runtime = sessionContext.contextWindowRuntime;
   const observed = sessionContext.contextTokens;
+  const sessionModel = trimmedNonEmpty(sessionContext.model);
+  const sessionAgentKind = normalizeRecordedAgentKind(sessionContext.agentKind);
+  const sessionProvider = trimmedNonEmpty(sessionContext.providerId);
   if (
+    !sessionModel ||
+    !sessionAgentKind ||
     typeof configured !== 'number' ||
     !Number.isSafeInteger(configured) ||
     configured <= 0 ||
@@ -205,27 +242,91 @@ function verifiedSingleTurnContextWindowBound(
   ) {
     return undefined;
   }
-  let userMessageCount = 0;
-  let usageTurnCount = 0;
-  let singleTurnFirstUserRound = false;
+  let userRow: PluginSessionMessageRow | null = null;
+  let userMeta: Record<string, unknown> | null = null;
+  let usageRow: PluginSessionMessageRow | null = null;
+  let usageMeta: Record<string, unknown> | null = null;
+  let usageDetails: Record<string, unknown> | null = null;
   for (const row of rows) {
+    if (row.rewindAt != null) return undefined;
+    if (row.role === 'agent_switch' || row.role === 'context_rebuild') return undefined;
+    if (row.role !== 'user' && row.role !== 'assistant') continue;
+    if (row.agentKind != null) {
+      const rowKind = normalizeRecordedAgentKind(row.agentKind);
+      if (!rowKind || rowKind !== sessionAgentKind) return undefined;
+    }
+    const meta = parseMetaObject(row.agentMeta);
+    if (meta.contextRebuild != null || meta.modelChange != null) return undefined;
     if (row.role === 'user') {
-      userMessageCount++;
-      if (userMessageCount > 1) return undefined;
+      if (userRow) return undefined;
+      userRow = row;
+      userMeta = meta;
       continue;
     }
-    if (row.role !== 'assistant') continue;
-    const meta = parseMetaObject(row.agentMeta);
     const detailsRaw = meta.turnUsageDetails;
     const details = detailsRaw && typeof detailsRaw === 'object' && !Array.isArray(detailsRaw)
       ? (detailsRaw as Record<string, unknown>)
       : null;
     if (!details || turnUsageDetailsTokens(details) <= 0) continue;
-    usageTurnCount++;
-    if (usageTurnCount > 1) return undefined;
-    singleTurnFirstUserRound = details.firstUserRound === true;
+    if (usageRow) return undefined;
+    usageRow = row;
+    usageMeta = meta;
+    usageDetails = details;
   }
-  return usageTurnCount === 1 && singleTurnFirstUserRound ? configured : undefined;
+  if (!usageRow || !usageMeta || !usageDetails || usageDetails.firstUserRound !== true) {
+    return undefined;
+  }
+  const { entries, complete } = extractTurnTokenEntries(usageDetails);
+  if (!complete || entries.length !== 1) return undefined;
+  const turnModel = trimmedNonEmpty(entries[0]?.model);
+  if (!turnModel || turnModel !== sessionModel) return undefined;
+  const detailsModel = trimmedNonEmpty(usageDetails.model);
+  if (detailsModel && detailsModel !== turnModel) return undefined;
+  if (Array.isArray(usageDetails.models)) {
+    for (const model of usageDetails.models) {
+      const candidate = trimmedNonEmpty(model);
+      if (candidate && candidate !== turnModel) return undefined;
+    }
+  }
+
+  const rawPerModel = Array.isArray(usageDetails.perModelTokens) ? usageDetails.perModelTokens : [];
+  const firstRawEntry = rawPerModel.length === 1 && rawPerModel[0] && typeof rawPerModel[0] === 'object' && !Array.isArray(rawPerModel[0])
+    ? (rawPerModel[0] as Record<string, unknown>)
+    : null;
+  const detailsHasProvider = hasRecordedProviderField(usageDetails);
+  const entryHasProvider = firstRawEntry !== null && hasRecordedProviderField(firstRawEntry);
+  const detailsProvider = trimmedNonEmpty(usageDetails.providerId);
+  const entryProvider = firstRawEntry ? trimmedNonEmpty(firstRawEntry.providerId) : null;
+  if (detailsHasProvider && entryHasProvider && detailsProvider !== entryProvider) return undefined;
+  const turnProvider = detailsHasProvider ? detailsProvider : entryHasProvider ? entryProvider : null;
+  if (turnProvider !== sessionProvider) return undefined;
+
+  const anchor = usageMeta.nativeForkAnchor;
+  const anchorKind = anchor && typeof anchor === 'object' && !Array.isArray(anchor)
+    ? normalizeRecordedAgentKind((anchor as Record<string, unknown>).agentKind)
+    : null;
+  const execRaw = userMeta?.executionModel;
+  const execModelRecord = execRaw && typeof execRaw === 'object' && !Array.isArray(execRaw)
+    ? (execRaw as Record<string, unknown>)
+    : null;
+  if (execModelRecord) {
+    const execModel = trimmedNonEmpty(execModelRecord.model);
+    if (execModel && execModel !== sessionModel) return undefined;
+    if (hasRecordedProviderField(execModelRecord) && trimmedNonEmpty(execModelRecord.providerId) !== sessionProvider) {
+      return undefined;
+    }
+  }
+  const execKind = execModelRecord ? normalizeRecordedAgentKind(execModelRecord.agentKind) : null;
+  const recordedKinds = [
+    normalizeRecordedAgentKind(usageRow.agentKind),
+    anchorKind,
+    userRow ? normalizeRecordedAgentKind(userRow.agentKind) : null,
+    execKind,
+  ].filter((kind): kind is string => kind !== null);
+  if (recordedKinds.length === 0 || recordedKinds.some(kind => kind !== sessionAgentKind)) {
+    return undefined;
+  }
+  return configured;
 }
 
 function referenceMoneyForTurnTokenEntries(
@@ -402,6 +503,7 @@ export function summarizePluginSessionMessages(
   let hasUnpricedTurn = false;
 
   for (const row of rows) {
+    if (row.rewindAt != null || (row.role !== 'user' && row.role !== 'assistant')) continue;
     const meta = parseMetaObject(row.agentMeta);
     const detailsRaw = meta.turnUsageDetails;
     const details = detailsRaw && typeof detailsRaw === 'object' && !Array.isArray(detailsRaw)
@@ -562,12 +664,13 @@ async function readPluginSessionMessageRows(
       role: messages.role,
       createdAt: messages.createdAt,
       agentMeta: messages.agentMeta,
+      agentKind: messages.agentKind,
+      rewindAt: messages.rewindAt,
     })
     .from(messages)
     .where(and(
       inArray(messages.sessionId, uniqueIds),
-      inArray(messages.role, ['user', 'assistant']),
-      isNull(messages.rewindAt),
+      inArray(messages.role, ['user', 'assistant', 'agent_switch', 'context_rebuild']),
     ));
   if (!Array.isArray(rows)) return grouped;
   for (const row of rows) {
@@ -576,6 +679,18 @@ async function readPluginSessionMessageRows(
     grouped.set(row.sessionId, bucket);
   }
   return grouped;
+}
+
+function readCustomContextWindowBudgetFlag(
+  check: ((sessionId: string) => boolean) | undefined,
+  sessionId: string,
+): boolean {
+  if (!check) return false;
+  try {
+    return check(sessionId) === true;
+  } catch {
+    return true;
+  }
 }
 
 export function resolvePluginSessionTokenUsage(
@@ -629,7 +744,18 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       .orderBy(asc(messages.createdAt)).limit(1);
     const msgSummary = summarizePluginSessionMessages(
       messageRowsBySession.get(worker.session_id) ?? [],
-      { gatewayPricing, sessionContext: row },
+      {
+        gatewayPricing,
+        sessionContext: row
+          ? {
+              ...row,
+              hasCustomContextWindowBudget: readCustomContextWindowBudgetFlag(
+                deps.hasCustomContextWindowBudget,
+                worker.session_id,
+              ),
+            }
+          : row,
+      },
     );
     const cost = resolvePluginSessionCostUsage(row, msgSummary);
     return {
@@ -672,10 +798,27 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     contextWindowRuntime: sessions.contextWindowRuntime,
     contextTokens: sessions.contextTokens,
     clearedAt: sessions.clearedAt,
+    model: sessions.model,
+    providerId: sessions.providerId,
+    agentKind: sessions.agentKind,
+    parentSessionId: sessions.parentSessionId,
+    forkedAtMessageId: sessions.forkedAtMessageId,
+    pendingModelChoice: sessions.pendingModelChoice,
   }).from(sessions).where(eq(sessions.id, taskId)).limit(1);
   const leadSummary = summarizePluginSessionMessages(
     messageRowsBySession.get(taskId) ?? [],
-    { gatewayPricing, sessionContext: leadRow },
+    {
+      gatewayPricing,
+      sessionContext: leadRow
+        ? {
+            ...leadRow,
+            hasCustomContextWindowBudget: readCustomContextWindowBudgetFlag(
+              deps.hasCustomContextWindowBudget,
+              taskId,
+            ),
+          }
+        : leadRow,
+    },
   );
   const leadCost = resolvePluginSessionCostUsage(leadRow, leadSummary);
   const reservations = team.workflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)
