@@ -11555,6 +11555,7 @@ function startReadyWorktreeMaintenance(): void {
     },
     recycleCurrentSession: (sessionId, status) =>
       recycleSessionWorktreeForStatusChange(sessionId, status),
+    onWorktreeChanged: broadcastWorktreeChanged,
     onAttemptComplete: async () => {
       await auditRegisteredWorktrees();
       broadcastWorktreeChanged('');
