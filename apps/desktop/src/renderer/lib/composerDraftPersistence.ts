@@ -322,6 +322,7 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
 export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
+  preserveExistingOnFailure = false,
 ): boolean {
   const store = storage();
   if (!store) return false;
@@ -329,14 +330,14 @@ export function writePersistedRemoteComposerDraft(
   try {
     const value = JSON.stringify(snapshot);
     if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
-      store.removeItem(key);
+      if (!preserveExistingOnFailure) store.removeItem(key);
       return false;
     }
     store.setItem(key, value);
     return true;
   } catch {
     try {
-      store.removeItem(key);
+      if (!preserveExistingOnFailure) store.removeItem(key);
     } catch {
     }
     return false;
