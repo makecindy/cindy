@@ -17633,7 +17633,7 @@
       "permissionSwitched": "權柄模式已易為「{{mode}}」",
       "retryPluginWriteAccess": "重確認法器寫入權柄",
       "fullAccessConfirmation": {
-        "title": "開 Full access？",
+        "title": "開完全存取乎？",
         "description": "Full access 將闔工作區沙箱並略過常規審批，Cindy 不必詢問即可：",
         "items": {
           "files": {
