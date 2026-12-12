@@ -52,7 +52,7 @@ import {
   runWithManagedSkillsRequestScope,
 } from '../maker-host/managed-skills.js';
 import {
-  invalidateLocalUserPromptRuntimes,
+  notifyUserPromptMutation,
   whenColdCodexMarkerSweepSettled,
   whenUserPromptInvalidationSettled,
 } from '../maker-host/user-prompt-runtime-invalidation.js';
@@ -81,7 +81,7 @@ import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../ma
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
-import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
+import { applyStartupUserPrompt, readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
 import type { McpSetupProposal, McpSetupRequest } from '../../shared/mcpSetup.js';
@@ -8675,16 +8675,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(USER_PROMPT_MUTATED, async (event) => {
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     if (isAppSessionBoundaryPending()) return { requested: 0, deferred: 0, failed: 0 };
-    const result = await invalidateLocalUserPromptRuntimes(maker);
-    if (result.coldSweepFailed) {
-      log.warn('user prompt save: cold codex marker sweep did not run (list failure)');
-    }
-    return {
-      requested: result.requestedSessionIds.length,
-      deferred: result.deferredSessionIds.length,
-      failed: result.failedSessionIds.length,
-      coldSweepFailed: result.coldSweepFailed,
-    };
+    const scope = captureDataOwnerBroadcastScope();
+    return notifyUserPromptMutation(maker, () => {
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(scope)) {
+        throwIpcError('OWNER_CHANGED', 'The task owner changed');
+      }
+    });
   });
 
   ipcMain.handle(MAKER_INVOKE.LIST_AVAILABLE_AGENTS, () => {
@@ -10771,38 +10767,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       makerMemoryEnabled: o.makerMemoryEnabled,
       displayReasoning: o.displayReasoning,
     };
-    let hostedPromptBase: string | undefined;
-    if (getInstanceConfig()) {
-      await captureHostPersonalization(o);
-      hostedPromptBase = o.userPrompt;
-      (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
-        maker.readLocalStartupUserPromptGeneration();
+    if (!o.remoteHostId && !o.agentDeviceId) {
+      o.startupUserPromptGeneration ??= maker.readLocalStartupUserPromptGeneration();
     }
-    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId) {
-      (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
-        maker.readLocalStartupUserPromptGeneration();
-      try {
-        const fresh = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
-        if (fresh.status === 'read-failed') {
-          throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
-        }
-        const mutable = o as {
-          userPrompt?: string;
-          hostStartupPreferences: { userPrompt?: string };
-          startupUserPromptGeneration?: number;
-        };
-        if (typeof fresh.userPrompt === 'string') {
-          if (fresh.userPrompt !== mutable.userPrompt) {
-            mutable.userPrompt = fresh.userPrompt;
-            mutable.hostStartupPreferences.userPrompt = fresh.userPrompt;
-          }
-          mutable.startupUserPromptGeneration = fresh.generation;
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.startsWith('SEND_STARTUP_PROMPT_READ_FAILED')) throw err;
-      }
-    }
-    const bootstrapUserPromptBase = o.userPrompt;
     startTimer.lap('workdir');
     assertAccess?.();
     if (o.agentKind !== 'acp') await options.waitForAccountProviderModelsReady();
@@ -10822,18 +10789,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await inheritDesktopOrdinaryUserPrompt(o, assertAccess);
       o.hostStartupPreferences = { ...o.hostStartupPreferences, userPrompt: o.userPrompt };
     }
-    const didInjectOrcaInstructions = o.reviewMode === true ? false : await applyOrcaInstructions(o);
-    const promotedLeadBriefing = await prepareAcpRoleBriefingForStart(o, acpLeadBriefings);
-    assertAccess?.();
-    if (o.agentKind === 'acp' && o.reviewMode !== true) {
-      if (!o.deviceHosted && !o.botRuntimeProfile) {
-        o.pluginEngineTrustedCaller = true;
-      }
-    }
-    const didInjectProjectContext =
-      o.reviewMode === true ? false : await applyProjectContextInjection(o);
-    startTimer.lap('instructions');
-
     const usingFallback = !!o.id && !!o.workingDir && !o.remoteHostId &&
       workingDirectoryRecovery.isFallback(o.id, o.workingDir);
     assertAccess?.();
@@ -10870,51 +10825,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const admitLocalRoute = (): Promise<void> => admitLocalSessionRoute(o);
     if (!agentOnOtherDevice && providerGroupStart?.agentKind !== 'acp') await admitLocalRoute();
     startTimer.lap('admit');
-    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && !o.reviewMode
-      && o.agentKind !== 'acp' && bootstrapUserPromptBase !== undefined) {
-      try {
-        const latest = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
-        if (latest.status === 'read-failed') {
-          throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
-        }
-        const current = o.userPrompt ?? '';
-        const suffix = current.startsWith(bootstrapUserPromptBase)
-          ? current.slice(bootstrapUserPromptBase.length)
-          : '';
-        const mutable = o as {
-          userPrompt?: string;
-          hostStartupPreferences: { userPrompt?: string };
-          startupUserPromptGeneration?: number;
-        };
-        if (typeof latest.userPrompt === 'string') {
-          mutable.userPrompt = latest.userPrompt + suffix;
-          mutable.hostStartupPreferences.userPrompt = mutable.userPrompt;
-          mutable.startupUserPromptGeneration = latest.generation;
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.startsWith('SEND_STARTUP_PROMPT_READ_FAILED')) throw err;
+    assertAccess?.();
+    const hosted = !!getInstanceConfig();
+    if (hosted || (!o.remoteHostId && !o.agentDeviceId)) {
+      const snapshot = await maker.readLatestStartupUserPrompt(hosted ? async () => {
+        await captureHostPersonalization(o);
+        return o.userPrompt;
+      } : readWindowUserPrompt);
+      if (snapshot.status === 'read-failed') {
+        throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
+      }
+      applyStartupUserPrompt(o, snapshot);
+    }
+    assertAccess?.();
+    const didInjectOrcaInstructions = o.reviewMode === true ? false : await applyOrcaInstructions(o);
+    const promotedLeadBriefing = await prepareAcpRoleBriefingForStart(o, acpLeadBriefings);
+    assertAccess?.();
+    if (o.agentKind === 'acp' && o.reviewMode !== true) {
+      if (!o.deviceHosted && !o.botRuntimeProfile) {
+        o.pluginEngineTrustedCaller = true;
       }
     }
-    if (getInstanceConfig()) {
-      const injectedSuffix = hostedPromptBase !== undefined && o.userPrompt?.startsWith(hostedPromptBase)
-        ? o.userPrompt.slice(hostedPromptBase.length)
-        : '';
-      try {
-        const hosted = await maker.readLatestStartupUserPrompt(async () => {
-          await captureHostPersonalization(o);
-          if (injectedSuffix && typeof o.userPrompt === 'string') o.userPrompt += injectedSuffix;
-          return o.userPrompt;
-        });
-        if (hosted.status === 'read-failed') {
-          throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: hosted preference read rejected; failing send');
-        }
-        if (typeof hosted.userPrompt === 'string') {
-          (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration = hosted.generation;
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.startsWith('SEND_STARTUP_PROMPT_READ_FAILED')) throw err;
-      }
-    }
+    const didInjectProjectContext =
+      o.reviewMode === true ? false : await applyProjectContextInjection(o);
+    startTimer.lap('instructions');
+
     if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
       try {
         await whenColdCodexMarkerSweepSettled();

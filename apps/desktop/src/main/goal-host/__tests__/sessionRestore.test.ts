@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { AcpAgent, createConsoleLogger, type AcpLineTransport, type Session, type SessionMeta } from '@cindy/maker-core';
 
-import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, preparePersistedOrcaSessionStart } from '../../maker-ipc/orcaSessionStartOptions';
+import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, preparePersistedOrcaSessionStart, renderOrcaRoleInstructions } from '../../maker-ipc/orcaSessionStartOptions';
 
 import { restoreSessionForGoal, type RestoreGoalSessionDeps } from '../sessionRestore';
 
@@ -74,6 +74,47 @@ describe('Goal dormant session restore', () => {
     expect(order).toEqual(['prepare', 'create', 'mark']);
     expect(deps.hydrateProvider).toHaveBeenCalledWith('session-1', 'provider-1');
     expect(deps.wireSession).toHaveBeenCalledOnce();
+  });
+
+  it.each(['lead', 'worker'] as const)('composes the current preference and persisted %s briefing once per attempt', async role => {
+    const deps = baseDeps({
+      prepareOrcaStart: (id, opts) => preparePersistedOrcaSessionStart(id, opts, {
+        getSessionRole: async () => role,
+        getWorkerLink: async () => ({ workerId: 'worker-1', teamId: 'team-1', leadSessionId: 'lead-session' }),
+        warn: vi.fn(),
+      }),
+      readLatestStartupPrompt: vi.fn()
+        .mockResolvedValueOnce({ status: 'ok', userPrompt: 'old', generation: 1 })
+        .mockResolvedValueOnce({ status: 'ok', userPrompt: '', generation: 2 })
+        .mockResolvedValueOnce({ status: 'ok', userPrompt: 'new', generation: 3 }),
+    });
+    const stale = () => Object.assign(fakeSession(), { hasStartedClosing: () => true });
+    const healthy = fakeSession();
+    const create = vi.mocked(deps.maker.createSession)
+      .mockResolvedValueOnce(stale()).mockResolvedValueOnce(stale()).mockResolvedValueOnce(healthy);
+
+    expect(await restoreSessionForGoal(META.id, deps)).toBe(healthy);
+    expect(create).toHaveBeenCalledTimes(3);
+    for (const [index, preference] of ['old', '', 'new'].entries()) {
+      const opts = create.mock.calls[index]![0];
+      const briefing = renderOrcaRoleInstructions(opts);
+      expect(briefing).toBeTruthy();
+      expect(opts.userPrompt).toBe(preference ? `${preference}\n\n${briefing}` : briefing);
+      expect(opts.hostStartupPreferences?.userPrompt).toBe(preference);
+      expect(opts.startupUserPromptGeneration).toBe(index + 1);
+    }
+    expect(deps.markOrcaHydrated).toHaveBeenCalledExactlyOnceWith(META.id, create.mock.calls[2]![0]);
+    expect(deps.wireSession).toHaveBeenCalledExactlyOnceWith(healthy);
+  });
+
+  it('does not publish or wire a retired runtime when every restore attempt loses a save race', async () => {
+    const deps = baseDeps();
+    vi.mocked(deps.maker.createSession).mockImplementation(async () =>
+      Object.assign(fakeSession(), { hasStartedClosing: () => true }));
+    expect(await restoreSessionForGoal(META.id, deps)).toBeUndefined();
+    expect(deps.maker.createSession).toHaveBeenCalledTimes(3);
+    expect(deps.markOrcaHydrated).not.toHaveBeenCalled();
+    expect(deps.wireSession).not.toHaveBeenCalled();
   });
 
   it('rebuilds an error Session instead of returning the poisoned live object', async () => {

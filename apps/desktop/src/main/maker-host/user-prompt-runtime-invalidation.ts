@@ -43,10 +43,26 @@ export function whenUserPromptInvalidationSettled(): Promise<void> {
   return lastUserPromptInvalidation;
 }
 
+export async function notifyUserPromptMutation(
+  maker: UserPromptInvalidationMaker,
+  assertCurrent: () => void,
+) {
+  assertCurrent();
+  const result = await invalidateLocalUserPromptRuntimes(maker, assertCurrent);
+  assertCurrent();
+  return {
+    requested: result.requestedSessionIds.length,
+    deferred: result.deferredSessionIds.length,
+    failed: result.failedSessionIds.length,
+    coldSweepFailed: result.coldSweepFailed,
+  };
+}
+
 export function invalidateLocalUserPromptRuntimes(
   maker: UserPromptInvalidationMaker,
+  assertCurrent?: () => void,
 ): Promise<UserPromptRuntimeInvalidationResult> {
-  const invalidated = runUserPromptInvalidation(maker);
+  const invalidated = runUserPromptInvalidation(maker, assertCurrent);
   lastUserPromptInvalidation = invalidated.then(
     () => undefined,
     () => undefined,
@@ -56,6 +72,7 @@ export function invalidateLocalUserPromptRuntimes(
 
 async function runUserPromptInvalidation(
   maker: UserPromptInvalidationMaker,
+  assertCurrent?: () => void,
 ): Promise<UserPromptRuntimeInvalidationResult> {
   maker.advanceLocalUserPromptRuntimeGeneration();
   const candidates = maker
@@ -75,6 +92,7 @@ async function runUserPromptInvalidation(
       const markerCandidates = await listCodexSessionsWithProductPromptMarker();
       liveIds = await eligibilityReady;
       for (const id of markerCandidates) {
+        assertCurrent?.();
         if (liveIds.has(id)) continue;
         try {
           const meta = await maker.getSessionMeta(id);
@@ -85,6 +103,7 @@ async function runUserPromptInvalidation(
             && !meta.reviewMode
             && maker.isIsolatedBotSession?.(id) !== true
           ) {
+            assertCurrent?.();
             await writeCodexHistoryHasProductPrompt(id, false);
             coldMarkersCleared += 1;
           }
@@ -136,9 +155,11 @@ async function runUserPromptInvalidation(
       if (session.agentKind === 'codex') {
         try {
           try {
+            assertCurrent?.();
             await writeCodexHistoryHasProductPrompt(session.id, false);
           } catch {
             await new Promise((resolve) => setTimeout(resolve, 250));
+            assertCurrent?.();
             await writeCodexHistoryHasProductPrompt(session.id, false);
           }
         } catch (error) {
@@ -150,6 +171,7 @@ async function runUserPromptInvalidation(
           return 'marker-write-failed' as const;
         }
       }
+      assertCurrent?.();
       return maker.closeSessionIfCurrent(session, 'runtime-refresh', {
         afterCurrentTurn: true,
         soft: true,
