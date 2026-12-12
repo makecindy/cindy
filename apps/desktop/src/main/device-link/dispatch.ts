@@ -469,6 +469,7 @@ export interface InboundDispatchPorts {
   invalidatePluginOauth?: typeof invalidatePluginOauth;
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
+  captureCloudPrivateAccess?(peer: string): (() => void) & { deviceAccessEpoch?: string };
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -533,7 +534,7 @@ export interface RemoteTerminalDispatchTarget {
 
 export interface CloudPrivateInvokeHandler {
   channel: string;
-  handle(controller: string, raw: unknown): Promise<unknown>;
+  handle(controller: string, raw: unknown, assertAccessCurrent?: () => void): Promise<unknown>;
 }
 
 export function createInboundDispatch(ports: InboundDispatchPorts) {
@@ -6337,6 +6338,16 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   if (!payload || typeof payload.channel !== 'string') {
     return { ok: false, error: { code: 'INTERNAL', message: 'malformed invoke payload' } };
   }
+  let ingressAccess: ((() => void) & { deviceAccessEpoch?: string }) | undefined;
+  const settingsRequest = payload.channel === DEVICE_REMOTE_SETTINGS_CHANNEL ? payload.args?.[0] as {
+    op?: unknown; command?: { kind?: unknown; change?: { domain?: unknown } };
+  } | undefined : undefined;
+  const personalizationWrite = settingsRequest?.op === 'command' && settingsRequest.command?.kind === 'update'
+    && settingsRequest.command.change?.domain === 'personalization';
+  if (payload.channel === 'cloud:personalization:v1' || personalizationWrite) {
+    try { ingressAccess = ports.captureCloudPrivateAccess?.(src); }
+    catch { return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'remote control access unavailable' } }; }
+  }
   const ordinaryPeer = !isProviderSharePeer(src) && !isSharedTaskPeer(src);
   if (!isSharedTaskPeer(src) && !readDeviceLinkSettings().remoteControlEnabled) {
     if (ordinaryPeer) syncRemoteControlAccessGeneration();
@@ -6354,11 +6365,22 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
     }
     try {
+      if (payload.channel === 'cloud:personalization:v1' && !ports.captureCloudPrivateAccess)
+        throw new Error('[ACCESS_REVOKED] remote control access unavailable');
+      const capturedAccess = ingressAccess ?? (() => {
+        if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) throw new Error('[ACCESS_REVOKED] remote control access revoked');
+      });
+      const assertAccessCurrent = () => {
+        if (!isSameAccountController(src)) throw new Error('[ACCESS_REVOKED] remote control access revoked');
+        capturedAccess();
+      };
+      Object.assign(assertAccessCurrent, { deviceAccessEpoch: ingressAccess?.deviceAccessEpoch });
+      assertAccessCurrent();
       return {
         ok: true,
         result: await timing.measure('handler', () => runDeviceLinkInvokeContext(
           { controllerDeviceId: src, channel: payload.channel },
-          () => cloudPrivate.handle(src, payload.args?.[0]),
+          () => cloudPrivate.handle(src, payload.args?.[0], assertAccessCurrent),
         )),
       };
     } catch (error) {
@@ -6493,10 +6515,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const handler = deviceRemoteSettingsRemoteHandler;
     if (!handler) return { ok: false, error: { code: 'IPC_ERROR', message: '[CLOUD_SETTINGS_UNSUPPORTED] remote settings not ready yet' } };
     const assertAccessCurrent = () => {
-      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+      ingressAccess?.();
+      if (!isSameAccountController(src) || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
         throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] remote control access revoked');
       }
     };
+    Object.assign(assertAccessCurrent, { deviceAccessEpoch: ingressAccess?.deviceAccessEpoch });
     try {
       const result = await runDeviceLinkInvokeContext(
         { controllerDeviceId: src, channel: payload.channel },

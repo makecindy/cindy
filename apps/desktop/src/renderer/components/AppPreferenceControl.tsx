@@ -1,6 +1,6 @@
 import { setModelVisibility, resetModelVisibilities, isModelEnabled, isModelVisibilityCustomized } from '@/state/modelVisibilityPrefs';
 import { clearModelEngineOverride, getModelEngineOverride, listModelEngineOverrides, setModelEngineOverride } from '@/state/modelEnginePrefs';
-import { getUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
+import { readLegacyUserPrompt } from '@/lib/userPromptStore';
 import { clearProviderModelEffort, getProviderModelEffort, setProviderModelEffort } from '@/state/providerModelMemory';
 import { modelEffortSnapshot } from '@/state/modelEffortSnapshot';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -145,11 +145,8 @@ export function AppPreferenceControl() {
         }
         let userPrompt: string | undefined;
         if (request.operation === 'user-prompt') {
-          if (request.userPrompt !== undefined) {
-            setUserPrompt(request.userPrompt);
-            if (getUserPrompt() !== request.userPrompt) throw new Error('USER_PROMPT_NOT_SAVED');
-          }
-          userPrompt = getUserPrompt();
+          if (request.userPrompt !== undefined) throw new Error('USER_PROMPT_WRITE_MOVED_TO_HOST');
+          userPrompt = readLegacyUserPrompt() ?? undefined;
         }
         let modelEfforts: Record<string, Record<string, string>> | undefined;
         if (request.operation === 'model-effort') {

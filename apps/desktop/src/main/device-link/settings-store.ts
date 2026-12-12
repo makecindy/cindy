@@ -11,6 +11,7 @@ import { isPreservingUnreadableSettingsFilesByDefault } from '../maker-host/over
 
 import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsObject, validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
+import { advanceDeviceAccessEpoch, withDeviceAccessFence } from './deviceAccessFence.js';
 
 export interface DeviceLinkSettings {
   memberEpochs?: Record<string, number>;
@@ -368,8 +369,13 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     return written;
   };
+  const controlsAccess = key === 'remoteControlEnabled' || key === 'disabledControlDeviceIds' || key === 'revokedControllers';
+  const guardedWrite = () => controlsAccess ? withDeviceAccessFence(getUserDataDir(), async () => {
+    advanceDeviceAccessEpoch(getUserDataDir());
+    return write();
+  }) : write();
   const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
-    ? withAvailabilityPolicyMutation(undefined, write) : write());
+    ? withAvailabilityPolicyMutation(undefined, guardedWrite) : guardedWrite());
   writeChain = task.catch(() => undefined);
   return policy ? task.then(async value => {
     try { await policy(publishedEpochs); } catch (cause) {

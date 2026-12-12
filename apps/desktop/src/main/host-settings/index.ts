@@ -25,6 +25,8 @@ export function onHostSettingsChanged(listener: () => void): () => void {
 export interface HostSettingsCaller {
   id: string;
   assertCurrent: () => void;
+  remotePersonalizationAuthority?: import('./personalization.js').RemotePersonalizationAuthority;
+  webPersonalizationAuthority?: import('./personalization.js').WebPersonalizationAuthority;
 }
 interface Application {
   models?: {
@@ -115,7 +117,7 @@ export async function updateHostSettings(caller: HostSettingsCaller, input: Host
         revision = result.revision; applicationFailed = result.applicationFailed === true;
       }
       else if (change.domain === 'databaseWarning') revision = (await commitDatabaseSizeWarningSettings(change as never, options)).revision;
-      else if (change.domain === 'personalization') revision = (await commitPersonalization(change as never, options)).revision ?? undefined;
+      else if (change.domain === 'personalization') revision = (await commitPersonalization(change as never, options, caller.remotePersonalizationAuthority ?? caller.webPersonalizationAuthority)).revision ?? undefined;
       else throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
     } catch (error) {
       if (error instanceof OverrideSettingsError) throw new HostSettingsError(error.code);

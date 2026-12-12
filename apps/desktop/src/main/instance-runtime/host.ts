@@ -8,6 +8,7 @@ import {
 import { getInstanceConfig, type InstanceAuthProtocol } from "./config.js";
 import { createInstanceStore, readBootstrapFile } from "./store.js";
 import { InstanceSession } from "./session.js";
+import { prepareAppSessionInvalidation } from "../appSessionState.js";
 
 let session: InstanceSession | null = null;
 let sessionBaseUrl: string | null = null;
@@ -50,6 +51,7 @@ export function getInstanceSession(
           ? null
           : readBootstrapFile(config.bootstrapFile, config.authProtocol),
       exchange: (token) => client.refresh(token),
+      beforeInvalidate: prepareAppSessionInvalidation,
     });
     sessionBaseUrl = baseUrl;
     sessionProtocol = config.authProtocol;

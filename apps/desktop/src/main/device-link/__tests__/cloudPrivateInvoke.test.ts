@@ -28,6 +28,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
+  accessEpoch: 'epoch-1',
+  accessEpochUnavailable: false,
+  changeEpochOnSettingsRead: false,
   access: null as null | { shareId: string; memberId: string; providerId: string },
   settings: {
     remoteControlEnabled: true,
@@ -60,7 +63,14 @@ vi.mock('../../logger', () => ({
 }));
 vi.mock('../settings-store.desktop', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../settings-store.desktop')>()),
-  readDeviceLinkSettings: () => state.settings,
+  readDeviceLinkSettings: () => {
+    if (state.changeEpochOnSettingsRead) { state.changeEpochOnSettingsRead = false; state.accessEpoch = 'epoch-2'; }
+    return state.settings;
+  },
+}));
+vi.mock('../deviceAccessFence.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../deviceAccessFence.js')>()),
+  readDeviceAccessEpoch: () => { if (state.accessEpochUnavailable) throw new Error('epoch unavailable'); return state.accessEpoch; },
 }));
 vi.mock('../../ssh-access/sshAccessTarget.desktop', () => ({ currentSshAccessTarget: () => state.sshTarget }));
 vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
@@ -87,11 +97,17 @@ import {
 import { clearControllerPlatforms, setControllerPlatform } from '../controllerPlatform';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import { SshAccessTargetError } from '../../ssh-access/sshAccessTargetCore';
+import { noteControllerAccessAllowed, noteControllerAccessDenied } from '../remoteControlAccess';
+import { configureUserDataDir } from '../../userDataPath';
 
 const CHANNEL = 'cloud:provider-settings:v1';
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
 
 beforeEach(() => {
+  configureUserDataDir('/tmp/cindy-test');
+  state.accessEpoch = 'epoch-1';
+  state.accessEpochUnavailable = false;
+  state.changeEpochOnSettingsRead = false;
   __testing.reset();
   clearControllerPlatforms();
   state.access = null;
@@ -121,6 +137,21 @@ afterEach(() => {
 });
 
 describe('cloud private invoke channel', () => {
+  it('rejects an authorization epoch changed between ingress and the first settings check', async () => {
+    const handle = vi.fn(async () => 'should not run');
+    setCloudPrivateInvokeHandler({ channel: 'cloud:personalization:v1', handle });
+    state.changeEpochOnSettingsRead = true;
+    const result = await runInvoke('same-account-mac', { channel: 'cloud:personalization:v1', args: [{ op: 'read' }] });
+    expect(result.ok).toBe(false);
+    expect(handle).not.toHaveBeenCalled();
+  });
+  it('does not block unrelated cloud channels when personalization authorization storage is unavailable', async () => {
+    state.accessEpochUnavailable = true;
+    setCloudPrivateInvokeHandler({ channel: CHANNEL, handle: async () => 'ok' });
+    await expect(runInvoke('same-account-mac', { channel: CHANNEL, args: [{}] })).resolves.toEqual({ ok: true, result: 'ok' });
+    setCloudPrivateInvokeHandler({ channel: 'cloud:personalization:v1', handle: async () => 'unexpected' });
+    await expect(runInvoke('same-account-mac', { channel: 'cloud:personalization:v1', args: [{}] })).resolves.toMatchObject({ ok: false });
+  });
   it('is not allowed when no cloud runtime registered it', async () => {
     await expect(
       runInvoke('same-account-mac', { channel: CHANNEL, args: [{ op: 'list' }] }),
@@ -133,7 +164,7 @@ describe('cloud private invoke channel', () => {
     await expect(
       runInvoke('same-account-mac', { channel: CHANNEL, args: [{ op: 'list' }] }),
     ).resolves.toEqual({ ok: true, result: { version: 1 } });
-    expect(handle).toHaveBeenCalledWith('same-account-mac', { op: 'list' });
+    expect(handle).toHaveBeenCalledWith('same-account-mac', { op: 'list' }, expect.any(Function));
 
     state.access = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
     handle.mockClear();
@@ -192,6 +223,30 @@ describe('cloud private invoke channel', () => {
     await expect(
       runInvoke('same-account-mac', { channel: 'cloud:other', args: [] }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+
+  it('invalidates an in-flight private write after revocation and reauthorization', async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    let persisted = false;
+    setCloudPrivateInvokeHandler({
+      channel: 'cloud:personalization:v1',
+      async handle(_controller, _raw, assertAccessCurrent) {
+        entered();
+        await resume;
+        assertAccessCurrent?.();
+        persisted = true;
+      },
+    });
+    const save = runInvoke('same-account-mac', { channel: 'cloud:personalization:v1', args: [{ op: 'save' }] });
+    await ready;
+    noteControllerAccessDenied('same-account-mac');
+    noteControllerAccessAllowed('same-account-mac');
+    release();
+    await expect(save).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('[ACCESS_REVOKED]') } });
+    expect(persisted).toBe(false);
   });
 });
 

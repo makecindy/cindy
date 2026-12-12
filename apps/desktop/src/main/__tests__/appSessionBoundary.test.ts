@@ -29,6 +29,7 @@ vi.mock('../authBoundaryQuarantine.js', () => ({
 import {
   beginAppSessionBoundary,
   onAppSessionInvalidated,
+  onAppSessionPreInvalidation,
   onAppSessionCommitted,
   getDataOwnerLifetime,
   commitActiveAppSession,
@@ -63,6 +64,18 @@ const createCloudCommit = new Function(
 ) => (ownerId: string, authRealmChanged: boolean) => void;
 
 describe('application session boundary isolation', () => {
+  it('does not change the session when synchronous authorization revocation fails', () => {
+    const original = getActiveAppSession();
+    const unsubscribe = onAppSessionPreInvalidation(() => { throw new Error('revocation failed'); });
+    try {
+      expect(() => beginAppSessionBoundary()).toThrow('revocation failed');
+      expect(isAppSessionBoundaryPending()).toBe(false);
+      expect(() => commitActiveAppSession(original.mode, original.dataOwnerId, true)).toThrow('revocation failed');
+      expect(() => commitVolatileAppSession(original.mode, original.dataOwnerId, true)).toThrow('revocation failed');
+      expect(getActiveAppSession()).toEqual(original);
+    } finally { unsubscribe(); }
+  });
+
   it('cancels request scopes before boundaries and generation changes, and unsubscribes on completion', () => {
     const observed: number[] = [];
     const unsubscribe = onAppSessionInvalidated(() => observed.push(getActiveAppSession().generation));

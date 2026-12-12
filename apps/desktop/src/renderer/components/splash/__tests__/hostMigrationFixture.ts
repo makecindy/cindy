@@ -35,7 +35,7 @@ export async function startBackup(t: { onTestFinished: (fn: () => Promise<void>)
   t.onTestFinished(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
   const [status] = await Promise.race([once(child, 'message'), exited.then(() => { throw new Error(output); })]);
   const config = { ...JSON.parse(await readFile(path.join(root, 'host-endpoint.json'), 'utf8')),

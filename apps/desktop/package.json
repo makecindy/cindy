@@ -122,6 +122,7 @@
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/canvas": "^1.0.0",
+    "@noble/hashes": "1.8.0",
     "@paralleldrive/cuid2": "^2.3.1",
     "@parcel/watcher": "^2.5.6",
     "@radix-ui/react-alert-dialog": "^1.1.15",

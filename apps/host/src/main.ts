@@ -1868,6 +1868,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
       deviceLink: () => deviceLink,
+      personalizationChanged: ownerStamp => eventHub.publish({ type: 'plugin_push', channel: 'personalization:changed', payload: null, ownerStamp }),
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))

@@ -944,6 +944,22 @@ describe('Maker session creation singleflight', () => {
     expect(created).toHaveBeenCalledWith(firstSession);
   });
 
+  it('freezes the startup preferences captured by the host lifecycle', async () => {
+    const preferences = { userPrompt: 'host authority', makerMemoryEnabled: true };
+    const startSession = vi.fn(async () => createHandle({ id: 'thread-host-preferences' }));
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession) },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: { prepareStartOptions: (_id, opts) => { opts.hostStartupPreferences = preferences; } },
+    });
+    const session = await maker.createSession({ id: 'host-preferences', agentKind: 'codex',
+      workingDir: '/repo', model: 'gpt-5.4' });
+    expect(session.hostStartupPreferences).toEqual({ userPrompt: 'host authority', makerMemoryEnabled: true });
+    preferences.userPrompt = 'changed later';
+    expect(session.hostStartupPreferences?.userPrompt).toBe('host authority');
+  });
+
   it('clears a failed startup so the same business session can be retried', async () => {
     const startupError = new Error('start failed');
     const startSession = vi.fn()
@@ -1786,6 +1802,25 @@ describe('Maker session close events', () => {
 });
 
 describe('Maker before-start lifecycle hook', () => {
+  it('refuses to start when host authorization changes after preparation', async () => {
+    let owner = 'alice';
+    const startSession = vi.fn(async () => createHandle({ id: 'thread-1' }));
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession) },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: (_id, options) => { options.userPrompt = 'alice prompt'; },
+        onBeforeStart: () => { owner = 'bob'; },
+        assertStartCurrent: () => { if (owner !== 'alice') throw new Error('OWNER_CHANGED'); },
+      },
+    });
+    await expect(maker.createSession({ id: 'changed-owner', agentKind: 'codex', workingDir: '/repo', model: 'gpt-5.4' }))
+      .rejects.toThrow('OWNER_CHANGED');
+    expect(startSession).not.toHaveBeenCalled();
+    expect(maker.getSession('changed-owner')).toBeUndefined();
+  });
+
   it('awaits host preparation before starting the agent', async () => {
     const order: string[] = [];
     const onBeforeStart = vi.fn(async () => {

@@ -162,6 +162,7 @@ export interface HostAgentGraphOptions {
   auxiliary?: HostAuxiliaryModels;
   subagentRouteMembers?: (routeId: string) => readonly { providerId: string; model: string }[];
   piKernelOfficialBaseUrl?: string;
+  personalizationChanged?: (owner: { dataOwnerId: string | null; ownerGeneration: number }) => void;
 }
 
 function withClaudeSkillPreparation<T extends AuthAdapter>(adapter: T, skills: HostAgentGraphOptions['sharedGlobalSkills']): T {
@@ -559,6 +560,7 @@ export function createHostMakerLifecycleHooks(
       if (row) assertHostTaskExecutionSupported(ssh && row.remoteHostId === ssh.remoteHostId
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId, privateReviewer);
+      await startOptions.preparePersonalization(opts);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
       if (options.makerMemory && !opts.makerMemorySwitchOwned && !opts.botRuntimeProfile) {
@@ -576,6 +578,7 @@ export function createHostMakerLifecycleHooks(
       }
     },
     onBeforeStart: startOptions.onBeforeStart,
+    assertStartCurrent: startOptions.assertStartCurrent,
     onStartFailed: startOptions.onStartFailed,
     onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
     getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
@@ -640,6 +643,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   });
   const startOptions = createHostStartOptions({
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    personalizationChanged: options.personalizationChanged,
     ensureProviderCatalog: options.ensureProviderCatalog,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     reloadCodexSkills: workingDir => codex ? codex.listAgentSkills({ workingDir, forceReload: true }) : Promise.resolve(),

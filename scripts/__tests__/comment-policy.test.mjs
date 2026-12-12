@@ -21,6 +21,7 @@ test('isCommentCheckedFile enforces first-party scope and skips frozen/vendor pa
   assert.equal(isCommentCheckedFile('packages/opencli-vendor/src/a.ts'), false);
   assert.equal(isCommentCheckedFile('packages/browser-control-runtime/src/_generated/a.ts'), false);
   assert.equal(isCommentCheckedFile('apps/desktop/resources/foo.js'), false);
+  assert.equal(isCommentCheckedFile('apps/pi-bin/win32-x64/examples/extensions/example.ts'), false);
   assert.equal(isCommentCheckedFile('apps/desktop/src/shared/types.d.ts'), false);
 });
 

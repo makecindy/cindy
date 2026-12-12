@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { useUserPrompt } from '@/hooks/useUserPrompt';
+import { ensureUserPromptReady, keepCurrentUserPrompt } from '@/lib/userPromptStore';
 import { USER_PROMPT_MAX_LENGTH } from '@/lib/userPrompt.constants';
 import { toast } from '@/lib/toast';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -15,17 +16,32 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import appI18n from 'i18next';
 
 export function UserPromptSection() {
-  const { value, setValue } = useUserPrompt();
+  const { value, setValue, ready, unavailable, revision, ownerKey, legacyConflict } = useUserPrompt();
+  const { t } = useTranslation();
   return (
+    <>
     <UserPromptEditor
       value={value}
-      ready
-      unavailable={false}
+      ready={ready}
+      unavailable={unavailable}
       customized={value !== ''}
-      revision="local"
-      ownerKey={`local:${value}`}
+      revision={revision}
+      ownerKey={ownerKey}
       setValue={setValue}
+      retryValue={() => ensureUserPromptReady()}
     />
+    {legacyConflict !== undefined && (
+      <SettingsCard>
+        <SettingsField title={t('settings.personalization.legacyConflictTitle')} hint={t('settings.personalization.legacyConflictDescription')}>
+          <textarea data-settings-search-action="Inspect the preserved legacy prompt during migration conflict resolution" aria-label={t('settings.personalization.legacyConflictTitle')} readOnly value={legacyConflict}
+            className="min-h-[132px] w-full resize-y rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-13 leading-[1.6] text-[var(--settings-input-text)]" />
+          <Button data-settings-search-action="Keep the current prompt and acknowledge the legacy conflict" variant="secondary" onClick={() => void keepCurrentUserPrompt().catch(() => toast.error(t('hostSettings.saveFailed')))}>
+            {t('settings.personalization.legacyConflictKeep')}
+          </Button>
+        </SettingsField>
+      </SettingsCard>
+    )}
+    </>
   );
 }
 
@@ -54,6 +70,7 @@ export interface UserPromptEditorProps {
   ownerKey: string;
   setValue(value: string, revision: string): Promise<void> | void;
   resetValue?(revision: string): Promise<void>;
+  retryValue?(): Promise<void>;
   onDirtyChange?(dirty: boolean): void;
 }
 
@@ -66,6 +83,7 @@ export function UserPromptEditor({
   ownerKey,
   setValue,
   resetValue,
+  retryValue,
   onDirtyChange,
 }: UserPromptEditorProps) {
   const { t } = useTranslation();
@@ -110,7 +128,7 @@ export function UserPromptEditor({
   }, [dirty, onDirtyChange]);
   const conflicted = dirty && draft.revision !== revision;
   const busy = saving || stoppingVoice;
-  const canSave = ready && dirty && !overLimit && !busy && !conflicted;
+  const canSave = ready && draft.ownerKey === ownerKey && dirty && !overLimit && !busy && !conflicted;
 
   const handleSave = useCallback(async () => {
     if (!canSave || !draft.revision || savingRef.current) return;
@@ -208,6 +226,25 @@ export function UserPromptEditor({
           <p role="status" className="text-13 text-[var(--settings-section-desc)]">
             {t(unavailable ? 'hostSettings.loadFailed' : 'hostSettings.changed')}
           </p>
+        )}
+        {unavailable && retryValue && <Button data-settings-search-action="Retry loading an unavailable prompt" variant="secondary" size="sm" onClick={() => { void retryValue().catch(() => {}); }}>
+          {t('commonUi.retry')}
+        </Button>}
+        {conflicted && ready && revision && (
+          <div className="flex flex-col gap-2">
+            <p className="text-13 text-[var(--settings-section-desc)]">{t('settings.personalization.conflictCurrent')}</p>
+            <div className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-13 text-[var(--settings-input-text)]">{value || '—'}</div>
+            <div className="flex flex-wrap gap-2">
+              <Button data-settings-search-action="Replace the prompt draft with the latest saved value" variant="secondary" size="sm" disabled={busy || voice.isBusy}
+                onClick={() => setDraft(current => current.ownerKey === ownerKey ? { value, revision, ownerKey } : current)}>
+                {t('settings.personalization.conflictUseLatest')}
+              </Button>
+              <Button data-settings-search-action="Keep the prompt draft when the saved value changed" variant="secondary" size="sm" disabled={busy || voice.isBusy}
+                onClick={() => setDraft(current => current.ownerKey === ownerKey ? { ...current, revision } : current)}>
+                {t('settings.personalization.conflictKeepMine')}
+              </Button>
+            </div>
+          </div>
         )}
         <div className="flex items-center justify-between gap-3">
           <p

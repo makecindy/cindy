@@ -395,6 +395,54 @@ describe("explicit deployed resource-only contract", () => {
 
 
 describe("recovering a device that device-link removed", () => {
+  it("revokes the current authorization before rotation makes the session unavailable", async () => {
+    const h = fixture();
+    const beforeInvalidate = vi.fn();
+    const session = new InstanceSession({ ...h.dependencies, beforeInvalidate });
+    const current = await session.rotate();
+    session.acknowledge(current);
+    beforeInvalidate.mockClear();
+    beforeInvalidate.mockImplementation(() => {
+      expect(session.isReady(current.accessToken)).toBe(true);
+    });
+    h.dependencies.exchange.mockImplementationOnce(async () => {
+      expect(beforeInvalidate).toHaveBeenCalledTimes(1);
+      expect(session.isReady(current.accessToken)).toBe(false);
+      return pair(2);
+    });
+    const replacement = await session.rotate();
+    session.acknowledge(replacement);
+    expect(session.isReady(replacement.accessToken)).toBe(true);
+  });
+
+  it("revokes authorization admitted while device recovery awaited the replacement grant", async () => {
+    const h = fixture();
+    const beforeInvalidate = vi.fn();
+    const session = new InstanceSession({ ...h.dependencies, beforeInvalidate });
+    const current = await session.rotate();
+    session.acknowledge(current);
+    beforeInvalidate.mockClear();
+    let finishExchange!: (value: AuthTokenPair) => void;
+    h.dependencies.exchange.mockImplementationOnce(() => new Promise(resolve => { finishExchange = resolve; }));
+    const recovery = session.recover("recovery_request_0006", refreshToken(90), { registrationLost: true });
+    expect(session.isReady(current.accessToken)).toBe(true);
+    expect(beforeInvalidate).not.toHaveBeenCalled();
+    let grantLive = true;
+    beforeInvalidate.mockImplementationOnce(() => {
+      expect(session.isReady(current.accessToken)).toBe(true);
+      grantLive = false;
+    });
+    h.dependencies.store.write.mockImplementationOnce(() => {
+      expect(grantLive).toBe(false);
+      expect(session.isReady(current.accessToken)).toBe(false);
+    });
+    finishExchange(pair(2));
+    const replacement = await recovery;
+    expect(beforeInvalidate).toHaveBeenCalledTimes(2);
+    session.acknowledge(replacement);
+    expect(session.isReady(replacement.accessToken)).toBe(true);
+  });
+
   it("refuses a ready session unless the device registration was lost", async () => {
     const h = fixture();
     h.session.acknowledge(await h.session.rotate());

@@ -338,6 +338,7 @@ function setup(random = 0) {
     canaryFlagStore: { clear: vi.fn() },
     clearPerAccountIntegrationsInBackground: vi.fn(),
     commitActiveAppSession: vi.fn(),
+    prepareAppSessionInvalidation: vi.fn(),
     isOwnerChangeShellPending: () => false,
     isLoginFlowCommitSealed: () => false,
     ownerChangeShellGate: { isPending: () => false },

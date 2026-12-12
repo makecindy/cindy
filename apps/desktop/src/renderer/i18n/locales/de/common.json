@@ -6386,6 +6386,12 @@
       }
     },
     "personalization": {
+      "legacyConflictKeep": "Aktuelle Anweisungen behalten",
+      "conflictCurrent": "Aktuelle Anweisungen",
+      "conflictUseLatest": "Neueste Version verwenden",
+      "conflictKeepMine": "Meine Änderungen behalten",
+      "legacyConflictTitle": "Frühere Anweisungen gefunden",
+      "legacyConflictDescription": "Dieses Gerät hat andere frühere Anweisungen. Die aktuellen bleiben unverändert. Kopiere bei Bedarf den Text unten.",
       "title": "Personalisierung",
       "subtitle": "Eigene Prompts",
       "description": "Deinen Assistenten zusätzliche Anweisungen und Kontext geben.",

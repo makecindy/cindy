@@ -1,22 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getUserPromptSnapshot, setUserPrompt, subscribeUserPromptSnapshot } from '@/lib/userPromptStore';
 
-import {
-  getUserPrompt,
-  setUserPrompt,
-  subscribeUserPrompt,
-} from '@/lib/userPromptStore';
-
-export function useUserPrompt(): {
-  value: string;
-  setValue: (next: string) => void;
-} {
-  const [value, setValueState] = useState<string>(getUserPrompt);
-
-  const setValue = useCallback((next: string) => {
-    setUserPrompt(next);
-  }, []);
-
-  useEffect(() => subscribeUserPrompt(setValueState), []);
-
-  return { value, setValue };
+export function useUserPrompt() {
+  const snapshot = useSyncExternalStore(subscribeUserPromptSnapshot, getUserPromptSnapshot, getUserPromptSnapshot);
+  const owner = getDataOwnerGeneration();
+  return { value: snapshot.value, revision: snapshot.revision, ready: snapshot.status === 'ready',
+    unavailable: snapshot.status === 'unavailable', legacyConflict: snapshot.legacyConflict, ownerKey: `${owner.dataOwnerId}:${owner.generation}`, setValue: setUserPrompt };
 }
