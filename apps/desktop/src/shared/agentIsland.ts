@@ -691,6 +691,7 @@ export function snapAgentIslandCompactHardwareContentWidth(input: {
 }
 
 export interface AgentIslandDisplayState {
+  hideInFullScreen?: boolean;
   visible: boolean;
   mode: AgentIslandDisplayMode;
   notchStatus: AgentIslandNotchStatus;
@@ -771,6 +772,7 @@ export const AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL = 'agent-island:set-mascot-ski
 export const AGENT_ISLAND_SET_LIVE_ACTIVITY_CHANNEL = 'agent-island:set-live-activity';
 export const AGENT_ISLAND_GET_LIVE_ACTIVITY_SUPPORT_CHANNEL = 'agent-island:get-live-activity-support';
 export const DEFAULT_AGENT_ISLAND_LIVE_ACTIVITY = true;
+export const AGENT_ISLAND_SET_HIDE_IN_FULLSCREEN_CHANNEL = 'agent-island:set-hide-in-fullscreen';
 export const AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL = 'agent-island:set-subtle-reminders';
 export const AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL = 'agent-island:set-display-target';
 export const AGENT_ISLAND_GET_DISPLAY_OPTIONS_CHANNEL = 'agent-island:get-display-options';

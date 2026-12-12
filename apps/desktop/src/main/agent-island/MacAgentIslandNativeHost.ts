@@ -136,6 +136,7 @@ type NativePayload = {
   panelFrameX?: unknown;
   panelWidth?: unknown;
   displayId?: unknown;
+  visible?: unknown;
   soundId?: unknown;
   soundPath?: unknown;
   screens?: unknown;
@@ -166,6 +167,8 @@ export class MacAgentIslandNativeHost {
   private helperBinaryPromise: Promise<string> | null = null;
   private readonly hoverZonesByDisplayId = new Map<number, { menuBar: boolean; panel: boolean }>();
 
+  private readonly visibleDisplays = new Set<number>();
+
   constructor(private readonly options: MacAgentIslandNativeHostOptions) {}
 
   get failed(): boolean {
@@ -176,6 +179,10 @@ export class MacAgentIslandNativeHost {
     return this.ready && this.child !== null && !this.permanentlyFailed;
   }
 
+  isPanelVisible(displayId: number): boolean {
+    return this.available && this.visibleDisplays.has(displayId);
+  }
+
   publish(
     state: AgentIslandDisplayState,
     frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[],
@@ -183,6 +190,10 @@ export class MacAgentIslandNativeHost {
   ): boolean {
     if (this.permanentlyFailed) return false;
     const frames = Array.isArray(frameOrFrames) ? frameOrFrames : [frameOrFrames];
+    const trackedDisplays = new Set(state.hideInFullScreen ? frames.map(frame => frame.displayId) : []);
+    for (const id of this.visibleDisplays) {
+      if (!trackedDisplays.has(id)) this.visibleDisplays.delete(id);
+    }
     this.pendingUpdate = {
       type: 'update',
       state,
@@ -478,6 +489,15 @@ export class MacAgentIslandNativeHost {
       return;
     }
 
+    if (payload.type === 'panel-visibility' && this.child === child) {
+      if (typeof payload.displayId === 'number' && Number.isFinite(payload.displayId)
+        && typeof payload.visible === 'boolean') {
+        if (payload.visible) this.visibleDisplays.add(payload.displayId);
+        else this.visibleDisplays.delete(payload.displayId);
+      }
+      return;
+    }
+
     if (payload.type === 'hover' && this.child === child) {
       const zones = {
         menuBar: payload.menuBar === true,
@@ -684,6 +704,7 @@ export class MacAgentIslandNativeHost {
   }
 
   private clearPointerZones(): void {
+    this.visibleDisplays.clear();
     if (this.hoverZonesByDisplayId.size > 0) {
       this.hoverZonesByDisplayId.clear();
     }
