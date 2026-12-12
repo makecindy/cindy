@@ -1192,7 +1192,7 @@ it('shows the buddy Skill name and submits the selected invocation for each same
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
     if (invocation === buddyCommand) {
-      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent?.replaceAll('\u00a0', ' ')).toBe(`${buddyName}:`);
     } else {
       expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
     }

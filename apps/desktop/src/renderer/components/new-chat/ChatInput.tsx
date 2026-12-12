@@ -89,6 +89,7 @@ import {
 } from './GhostCommandDecoration';
 import {
   commandPaletteReplacementNames,
+  getEditedSlashCommandEnd,
   replaceSlashCommandRunWithText,
   resolveSlashCommandRunEnd,
   setSlashCommandRoster,
@@ -4688,7 +4689,12 @@ export function ChatInput({
       const replacementNames = commandPaletteReplacementNames(cmd);
       const buddyLabel = buddySkillLabel(cmd, slashPaletteBuddy);
       if (buddyLabel) replacementNames.push(buddyLabel);
-      const runEnd = resolveSlashCommandRunEnd(
+      const editedEnd = trigger.sigil === '/' ? getEditedSlashCommandEnd(editor.state, from) : undefined;
+      const editedEndWithSpace = editedEnd !== undefined &&
+        editor.state.doc.textBetween(editedEnd, Math.min(editedEnd + 1, editor.state.doc.content.size)) === ' '
+        ? editedEnd + 1
+        : editedEnd;
+      const runEnd = editedEndWithSpace ?? resolveSlashCommandRunEnd(
         editor.state.doc,
         from,
         trigger.query,
