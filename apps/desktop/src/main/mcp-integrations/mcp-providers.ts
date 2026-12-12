@@ -2609,6 +2609,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               const res = svc ? await svc.listSessionQueuedCounts(sessionIds) : null;
               return res?.ok ? res.counts : null;
             },
+            getUserDataDir: () => ownerScopedUserDataPath(),
           },
         }),
         readSharedTaskProgress: createSharedTaskProgressReader({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote }),
