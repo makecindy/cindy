@@ -53,12 +53,14 @@ vi.mock('@/theme', async () => {
   };
 });
 vi.mock('@/session/homeSessionPrStore', () => ({
+  expireHomeSessionPr: vi.fn(),
   homeSessionPrCacheKey: (...parts: unknown[]) => parts.join(':'),
   hydrateHomeSessionPr: vi.fn(async () => {}),
   loadHomeSessionPr: vi.fn(),
   readHomeSessionPr: () => h.prInfo,
   refreshHomeSessionPr: vi.fn(() => 0),
   subscribeHomeSessionPr: () => () => {},
+  subscribeHomeSessionPrInvalidation: () => () => {},
 }));
 
 import { HomeRowDisplayContext, HomeSessionInfoMeta } from '@/session/HomeSessionInfoMeta';

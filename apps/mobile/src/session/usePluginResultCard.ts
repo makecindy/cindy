@@ -1,4 +1,11 @@
-import { cardPrLinkKey } from '@cindy/maker-shared';
+import {
+  cardPrLinkKey,
+  parsePushedPrStatusResult,
+  prStatusContentDigest,
+  prStatusKey,
+  qualifiedCardPrKey,
+  type PrStatusResult,
+} from '@cindy/maker-shared';
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
@@ -9,6 +16,11 @@ import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource, listRemoteCollection } from '@/device-link/remoteResources';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
+import {
+  readLatestDevicePrStatus,
+  subscribeDevicePrStatusChanges,
+  syncPluginCardPrStatuses,
+} from '@/session/homeSessionPrStore';
 import {
   PLUGIN_RESOURCE_PR_REFRESH_MS,
   PLUGIN_RESOURCE_SUPERSEDED_ERROR,
@@ -41,6 +53,98 @@ function hasLivePrStatus(blocks: readonly RemoteResourceBlock[] | undefined): bo
       (Array.isArray(data?.items) && data.items.some(item => !!item && typeof item === 'object' &&
         ('prState' in item || (typeof (item as { url?: unknown }).url === 'string' && cardPrLinkKey((item as { url: string }).url)))));
   });
+}
+
+function cardNeedsReloadForPrStatus(
+  blocks: readonly RemoteResourceBlock[] | undefined,
+  incoming: PrStatusResult,
+  options?: { ignoreObservedAt?: boolean },
+): boolean {
+  if (!blocks || blocks.length === 0) return false;
+  const targetKey = prStatusKey(incoming);
+  const incomingState = incoming.ok ? incoming.status : null;
+  const incomingDigest = prStatusContentDigest(incoming);
+  for (const block of blocks) {
+    if (block.primitive !== 'plugin-card-actions' || !block.data || typeof block.data !== 'object') continue;
+    const data = block.data as { prStatus?: unknown; items?: unknown; supersededBy?: unknown };
+    if (typeof data.supersededBy === 'string') continue;
+    let staleForTarget = false;
+    if (Array.isArray(data.prStatus)) {
+      for (const slot of data.prStatus) {
+        if (!slot || typeof slot !== 'object') continue;
+        const record = slot as { key?: unknown; status?: unknown };
+        if (typeof record.key !== 'string') continue;
+        if (qualifiedCardPrKey(record.key) !== targetKey) continue;
+        if (!record.status) {
+          if (incoming.ok) return true;
+          continue;
+        }
+        const current = parsePushedPrStatusResult(record.status);
+        if (!current) return true;
+        if (
+          !options?.ignoreObservedAt
+          && current.ok
+          && incoming.ok
+          && typeof current.observedAt === 'number'
+          && typeof incoming.observedAt === 'number'
+          && incoming.observedAt < current.observedAt
+        ) {
+          staleForTarget = true;
+          continue;
+        }
+        if (prStatusContentDigest(current) !== incomingDigest) return true;
+      }
+    }
+    if (!staleForTarget && Array.isArray(data.items)) {
+      for (const item of data.items) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as { url?: unknown; prState?: unknown };
+        if (typeof record.url !== 'string') continue;
+        if (qualifiedCardPrKey(cardPrLinkKey(record.url) ?? null) !== targetKey) continue;
+        const currentState = typeof record.prState === 'string' ? record.prState : null;
+        if (currentState !== incomingState) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function collectOutdatedTrackedPrStatuses(
+  scope: string,
+  deviceId: string,
+  blocks: readonly RemoteResourceBlock[] | undefined,
+): PrStatusResult[] {
+  if (!blocks || blocks.length === 0) return [];
+  const checked = new Set<string>();
+  const outdated: PrStatusResult[] = [];
+  const checkKey = (key: string | null): void => {
+    if (!key || checked.has(key)) return;
+    checked.add(key);
+    const tracked = readLatestDevicePrStatus(scope, deviceId, key);
+    if (tracked !== undefined && cardNeedsReloadForPrStatus(blocks, tracked)) {
+      outdated.push(tracked);
+    }
+  };
+  for (const block of blocks) {
+    if (block.primitive !== 'plugin-card-actions' || !block.data || typeof block.data !== 'object') continue;
+    const data = block.data as { prStatus?: unknown; items?: unknown; supersededBy?: unknown };
+    if (typeof data.supersededBy === 'string') continue;
+    if (Array.isArray(data.prStatus)) {
+      for (const slot of data.prStatus) {
+        if (!slot || typeof slot !== 'object') continue;
+        const key = (slot as { key?: unknown }).key;
+        if (typeof key === 'string') checkKey(qualifiedCardPrKey(key));
+      }
+    }
+    if (Array.isArray(data.items)) {
+      for (const item of data.items) {
+        if (!item || typeof item !== 'object') continue;
+        const url = (item as { url?: unknown }).url;
+        if (typeof url === 'string') checkKey(qualifiedCardPrKey(cardPrLinkKey(url) ?? null));
+      }
+    }
+  }
+  return outdated;
 }
 
 const spawnReads = new Map<string, { promise: Promise<string[]>; consumers: Set<() => boolean>; stale: boolean }>();
@@ -195,7 +299,10 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     const id = JSON.stringify([sessionId, callId]);
     const initialCached = peekPluginResourceCache(binding);
     let pollsPrStatus = initialCached?.pollsPrStatus ?? false;
+    let currentBlocks: readonly RemoteResourceBlock[] | undefined = initialCached?.blocks;
     let resolvedId = initialCached ? JSON.stringify([sessionId, initialCached.callId]) : id;
+    let activeInFlightPushes: Map<string, PrStatusResult> | undefined;
+    const lastStatusReloadDigest = new Map<string, string>();
     const meta: PluginResourceCacheMeta = {
       binding,
       accountGeneration,
@@ -207,6 +314,25 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       followMailReplacement,
       ...(persistUserId ? { persistUserId } : {}),
     };
+    const scheduleReloadForPrStatuses = (statuses: readonly PrStatusResult[]) => {
+      let shouldReload = false;
+      for (const nextStatus of statuses) {
+        const prKey = prStatusKey(nextStatus);
+        const digest = prStatusContentDigest(nextStatus);
+        if (lastStatusReloadDigest.get(prKey) === digest) continue;
+        lastStatusReloadDigest.set(prKey, digest);
+        shouldReload = true;
+      }
+      if (!shouldReload) return;
+      invalidatePluginResourceCache(deviceId, {
+        collectionId,
+        resourceRefs: [
+          { collectionId, kind, id: resolvedId },
+          ...(resolvedId !== id ? [{ collectionId, kind, id }] : []),
+        ],
+      });
+      if (!timer) timer = setTimeout(() => { timer = undefined; void loadAndSchedule({ force: true }); }, 200);
+    };
     const scheduleStatusRefresh = (delayMs = PLUGIN_RESOURCE_PR_REFRESH_MS) => {
       if (statusTimer) clearTimeout(statusTimer);
       statusTimer = pollsPrStatus && !disposed && AppState.currentState === 'active'
@@ -216,6 +342,8 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     const load = async (force: boolean) => {
       if (AppState.currentState !== 'active') return;
       const expected = ++generation;
+      const inFlightPushes = new Map<string, PrStatusResult>();
+      activeInFlightPushes = inFlightPushes;
       const valid = () => !disposed && current.current === binding && generation === expected && AppState.currentState === 'active';
       const handle = beginPluginResourceRead(meta, {
         force,
@@ -258,6 +386,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       });
       try {
         const snapshot = await handle.promise;
+        if (activeInFlightPushes === inFlightPushes) activeInFlightPushes = undefined;
         const stillCurrent = isPluginResourceReadCurrent(
           meta.binding,
           meta.deviceId,
@@ -269,14 +398,37 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         if (valid() && stillCurrent) {
           resolvedId = JSON.stringify([sessionId, snapshot.callId]);
           pollsPrStatus = snapshot.pollsPrStatus;
+          currentBlocks = snapshot.blocks;
           setLocalError({ binding, error: snapshot.error });
           setUncached(
             peekPluginResourceCache(binding)
               ? undefined
               : { binding, clearEpoch: handle.clearEpoch, deviceEpoch: handle.deviceEpoch, snapshot },
           );
+          if (collectionId === 'plugin-results' && kind === 'card') {
+            const skipPrKeys = inFlightPushes.size > 0 ? new Set(inFlightPushes.keys()) : undefined;
+            syncPluginCardPrStatuses(String(accountGeneration), deviceId, sessionId, snapshot.blocks, skipPrKeys);
+            if (!snapshot.superseded) {
+              const outdated: PrStatusResult[] = [];
+              const seenOutdated = new Set<string>();
+              for (const [prKey, pushed] of inFlightPushes) {
+                if (cardNeedsReloadForPrStatus(snapshot.blocks, pushed, { ignoreObservedAt: true })) {
+                  seenOutdated.add(prKey);
+                  outdated.push(pushed);
+                }
+              }
+              for (const tracked of collectOutdatedTrackedPrStatuses(String(accountGeneration), deviceId, snapshot.blocks)) {
+                const prKey = prStatusKey(tracked);
+                if (seenOutdated.has(prKey)) continue;
+                seenOutdated.add(prKey);
+                outdated.push(tracked);
+              }
+              if (outdated.length > 0) scheduleReloadForPrStatuses(outdated);
+            }
+          }
         }
       } catch (error) {
+        if (activeInFlightPushes === inFlightPushes) activeInFlightPushes = undefined;
         if (error instanceof Error && error.message === PLUGIN_RESOURCE_SUPERSEDED_ERROR) return;
         const stillCurrent = isPluginResourceReadCurrent(
           meta.binding,
@@ -306,16 +458,33 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       invalidatePluginResourceCache(source, payload);
       if (!timer) timer = setTimeout(() => { timer = undefined; void loadAndSchedule({ force: false }); }, 200);
     });
+    const offPrStatus = collectionId === 'plugin-results' && kind === 'card'
+      ? subscribeDevicePrStatusChanges(String(accountGeneration), deviceId, (nextStatus) => {
+          if (disposed) return;
+          activeInFlightPushes?.set(prStatusKey(nextStatus), nextStatus);
+          if (!cardNeedsReloadForPrStatus(currentBlocks, nextStatus, { ignoreObservedAt: true })) return;
+          scheduleReloadForPrStatuses([nextStatus]);
+        })
+      : () => undefined;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `${collectionId}:${id}:${subscriberId}`, topic: 'sessions', subscribe, unsubscribe });
     const listener = AppState.addEventListener('change', (next) => {
       generation += 1;
       if (next === 'active') void loadAndSchedule({ force: collectionId !== 'plugin-identities' });
     });
     const ageMs = initialCached ? Math.max(0, Date.now() - initialCached.fetchedAt) : Infinity;
+    const outdatedOnMount =
+      collectionId === 'plugin-results' &&
+      kind === 'card' &&
+      initialCached !== undefined &&
+      !initialCached.superseded
+        ? collectOutdatedTrackedPrStatuses(String(accountGeneration), deviceId, initialCached.blocks)
+        : [];
+    const prStatusOutdated = outdatedOnMount.length > 0;
     const cacheFresh =
       !manualRetry &&
       !resumedFromOffline &&
       !followMailReplacement &&
+      !prStatusOutdated &&
       initialCached !== undefined &&
       !initialCached.stale &&
       !initialCached.error &&
@@ -324,10 +493,22 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     if (cacheFresh) {
       if (pollsPrStatus) scheduleStatusRefresh(PLUGIN_RESOURCE_PR_REFRESH_MS - ageMs);
     } else {
-      const force = manualRetry || resumedFromOffline || followMailReplacement;
+      if (prStatusOutdated) {
+        for (const nextStatus of outdatedOnMount) {
+          lastStatusReloadDigest.set(prStatusKey(nextStatus), prStatusContentDigest(nextStatus));
+        }
+        invalidatePluginResourceCache(deviceId, {
+          collectionId,
+          resourceRefs: [
+            { collectionId, kind, id: resolvedId },
+            ...(resolvedId !== id ? [{ collectionId, kind, id }] : []),
+          ],
+        });
+      }
+      const force = manualRetry || resumedFromOffline || followMailReplacement || prStatusOutdated;
       void loadAndSchedule({ force });
     }
-    return () => { disposed = true; generation += 1; offPush(); offTopic(); listener.remove(); if (timer) clearTimeout(timer); if (statusTimer) clearTimeout(statusTimer); };
+    return () => { disposed = true; generation += 1; offPush(); offPrStatus(); offTopic(); listener.remove(); if (timer) clearTimeout(timer); if (statusTimer) clearTimeout(statusTimer); };
   }, [subscriberId, focused, binding, accountGeneration, persistUserId, deviceId, sessionId, callId, collectionId, kind, followMailReplacement, attempt, connectionEpoch, status, invoke, onRemoteResourceChanged, subscribe, unsubscribe]);
   const uncachedSnapshot =
     deviceId &&

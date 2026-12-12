@@ -65,6 +65,7 @@ import {
 } from './remoteSessionDirResolver.js';
 import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import * as worktreeStore from '../worktree/worktreeStore.js';
@@ -406,6 +407,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     const ownerStamp = getActiveDataOwnerPushStamp();
     if (ownerStamp.dataOwnerId === null) return;
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
+    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_STATUS_CHANGED, status, ownerStamp);
   });
   prStatusService = new PrStatusService({
     readToken: readGithubToken,
@@ -492,8 +494,13 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
         throwIpcError('PERMISSION_DENIED', 'Account changed');
     }, remote?.assertGithubPluginWriteAccess);
   });
-  setPrRefsChangedListener((sessionId) => {
+  setPrRefsChangedListener((sessionId, client) => {
     broadcastToAllWindows(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId });
+    if (isAppSessionBoundaryPending()) return;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const current = getCurrentDbClientSnapshot();
+    if (ownerStamp.dataOwnerId === null || current?.client !== client || current.userId !== ownerStamp.dataOwnerId) return;
+    tapWindowBroadcast(GIT_CONTEXT_PUSH.PR_REFS_CHANGED, { sessionId }, ownerStamp);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {

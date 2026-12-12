@@ -1,9 +1,16 @@
 import {
+  parsePrRefsChangedPayload,
+  parsePushedPrStatusResult,
   remotePrStatuses,
   prStatusQuery,
   redactSensitiveText,
   type PrIdentity,
 } from '@cindy/maker-shared';
+import {
+  isScopedPeer,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+} from '@cindy/device-link';
 
 import {
   createContext,
@@ -29,6 +36,7 @@ import {
 } from '@/lib/prStatus';
 import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
 import { createDeviceLanes } from '@/lib/deviceLane';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
@@ -98,7 +106,8 @@ interface PrCacheStore {
   getPushSeq: () => number;
   applyPushedStatus: (
     result: PrStatusResult,
-    isLocalSession: (sessionId: string) => boolean,
+    matchesSession: (sessionId: string) => boolean,
+    includeHover?: boolean,
   ) => void;
   hasRefreshError: (sessionId: string, channel?: 'refs' | 'statuses') => boolean;
   setRefreshError: (sessionId: string, channel: 'refs' | 'statuses', failed: boolean) => void;
@@ -264,15 +273,16 @@ function createPrCacheStore(): PrCacheStore {
     getPushSeq() {
       return pushSeq;
     },
-    applyPushedStatus(result, isLocalSession) {
+    applyPushedStatus(result, matchesSession, includeHover = true) {
       const key = prStatusKey(result);
       let anyChanged = false;
       for (const [sessionId, refs] of refsBySession) {
-        if (!isLocalSession(sessionId)) continue;
+        if (!matchesSession(sessionId)) continue;
         if (!refs.some((ref) => prStatusKey(ref) === key)) continue;
         if (applyToSession(sessionId, [result], { fromPush: true })) anyChanged = true;
       }
       if (
+        includeHover &&
         statusesBySession.get(CHAT_LINK_HOVER_SESSION_BUCKET)?.has(key) &&
         applyToSession(CHAT_LINK_HOVER_SESSION_BUCKET, [result], { fromPush: true })
       ) {
@@ -361,10 +371,22 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
   const remoteStatusesFetched = useRef(
     new Map<string, { gen: number; deviceId: string; startedAt: number; keys: ReadonlySet<string> }>(),
   );
+  const remotePushSeqRef = useRef(0);
+  const remotePushSeqByKeyRef = useRef(new Map<string, number>());
   const remoteDeviceStatusCache = useRef(
     new Map<
       string,
-      Map<string, { gen: number; startedAt: number; sourceSessionId: string; result: PrStatusResult }>
+      Map<
+        string,
+        {
+          gen: number;
+          startedAt: number;
+          pushSeq: number;
+          storePushSeq: number;
+          sourceSessionId: string;
+          result: PrStatusResult;
+        }
+      >
     >(),
   );
   const remoteDeviceBySession = useRef(new Map<string, string>());
@@ -385,6 +407,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
+      remotePushSeqByKeyRef.current.clear();
       remoteDeviceBySession.current.clear();
     }
     if (dataOwnerId === null) return;
@@ -455,11 +478,78 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       },
     );
 
+    const unsubscribeRemotePush = window.electronAPI.deviceLink?.onRemotePush?.(
+      (push, localOwnerStamp) => {
+        if (cancelled || isScopedPeer(push.deviceId) || !isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) {
+          return;
+        }
+        if (push.channel === PR_STATUS_CHANGED_CHANNEL) {
+          const status = parsePushedPrStatusResult(push.payload);
+          if (!status) return;
+          const key = prStatusKey(status);
+          const now = Date.now();
+          let bucket = remoteDeviceStatusCache.current.get(push.deviceId);
+          if (!bucket) {
+            bucket = new Map();
+            remoteDeviceStatusCache.current.set(push.deviceId, bucket);
+          }
+          const existing = bucket.get(key);
+          const staleObservedAt = existing?.result.ok && status.ok
+            && typeof existing.result.observedAt === 'number'
+            && typeof status.observedAt === 'number'
+            && status.observedAt < existing.result.observedAt;
+          if (staleObservedAt) return;
+          remotePushSeqRef.current += 1;
+          const nextRemotePushSeq = remotePushSeqRef.current;
+          const remotePushKey = `${push.deviceId}\0${key}`;
+          remotePushSeqByKeyRef.current.delete(remotePushKey);
+          remotePushSeqByKeyRef.current.set(remotePushKey, nextRemotePushSeq);
+          while (remotePushSeqByKeyRef.current.size > MAX_REMOTE_DEVICE_STATUS_CACHE * 4) {
+            const oldest = remotePushSeqByKeyRef.current.keys().next().value;
+            if (oldest === undefined) break;
+            remotePushSeqByKeyRef.current.delete(oldest);
+          }
+          store.applyPushedStatus(
+            status,
+            (sessionId) =>
+              (remoteDeviceBySession.current.get(sessionId) ?? prConsumers.current.get(sessionId)?.deviceId) === push.deviceId,
+            false,
+          );
+          bucket.delete(key);
+          bucket.set(key, {
+            gen: ownerGenRef.current,
+            startedAt: now,
+            pushSeq: nextRemotePushSeq,
+            storePushSeq: store.getPushSeq(),
+            sourceSessionId: '',
+            result: status,
+          });
+          while (bucket.size > MAX_REMOTE_DEVICE_STATUS_CACHE) {
+            const oldest = bucket.keys().next().value;
+            if (oldest === undefined) break;
+            bucket.delete(oldest);
+          }
+          return;
+        }
+        if (push.channel === PR_REFS_CHANGED_CHANNEL) {
+          const parsed = parsePrRefsChangedPayload(push.payload);
+          if (!parsed) return;
+          const targetDeviceId =
+            remoteDeviceBySession.current.get(parsed.sessionId) ??
+            prConsumers.current.get(parsed.sessionId)?.deviceId;
+          if (targetDeviceId === push.deviceId) {
+            invalidateRemotePrRefs(parsed.sessionId);
+          }
+        }
+      },
+    );
+
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
       unsubscribe();
       unsubscribeStatus?.();
+      unsubscribeRemotePush?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- store / fetchStatusesForRefs 均为稳定引用
   }, [dataOwnerId]);
@@ -481,16 +571,44 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
     const requestedKeys = new Set(refs.map(prStatusKey));
     const snapshotKeys = refs === snapshot ? requestedKeys : new Set(snapshot.map(prStatusKey));
     const startedAt = Date.now();
-    const recordDeviceStatus = (targetDeviceId: string, result: PrStatusResult, observedAt: number) => {
+    const recordDeviceStatus = (
+      targetDeviceId: string,
+      result: PrStatusResult,
+      observedAt: number,
+      readPushSeq: number,
+      readStorePushSeq: number,
+    ) => {
       if (!result.ok && result.reason !== 'not-found') return;
+      const key = prStatusKey(result);
+      const lastKeyPushSeq = remotePushSeqByKeyRef.current.get(`${targetDeviceId}\0${key}`) ?? 0;
+      if (lastKeyPushSeq > readPushSeq) return;
       let bucket = remoteDeviceStatusCache.current.get(targetDeviceId);
       if (!bucket) {
         bucket = new Map();
         remoteDeviceStatusCache.current.set(targetDeviceId, bucket);
       }
-      const key = prStatusKey(result);
+      const existing = bucket.get(key);
+      if (
+        existing &&
+        existing.gen === gen &&
+        ((existing.result.ok &&
+          result.ok &&
+          typeof existing.result.observedAt === 'number' &&
+          typeof result.observedAt === 'number' &&
+          result.observedAt < existing.result.observedAt) ||
+          (existing.sourceSessionId === '' && existing.pushSeq > readPushSeq))
+      ) {
+        return;
+      }
       bucket.delete(key);
-      bucket.set(key, { gen, startedAt: observedAt, sourceSessionId: sessionId, result });
+      bucket.set(key, {
+        gen,
+        startedAt: observedAt,
+        pushSeq: readPushSeq,
+        storePushSeq: readStorePushSeq,
+        sourceSessionId: sessionId,
+        result,
+      });
       while (bucket.size > MAX_REMOTE_DEVICE_STATUS_CACHE) {
         const oldest = bucket.keys().next().value;
         if (oldest === undefined) break;
@@ -498,6 +616,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     };
     const cachedRemoteResults: PrStatusResult[] = [];
+    const cachedRemoteStorePushSeqs: number[] = [];
+    const cachedRemotePushSeqs: number[] = [];
     const cachedRemoteKeys = new Set<string>();
     let oldestCachedAt = startedAt;
     let refsToFetch = refs;
@@ -524,6 +644,8 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
             startedAt - hit.startedAt < PR_STATUS_REFRESH_INTERVAL_MS
           ) {
             cachedRemoteResults.push(hit.result);
+            cachedRemoteStorePushSeqs.push(hit.storePushSeq);
+            cachedRemotePushSeqs.push(hit.pushSeq);
             cachedRemoteKeys.add(key);
             if (hit.startedAt < oldestCachedAt) oldestCachedAt = hit.startedAt;
           } else {
@@ -534,7 +656,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       }
     }
     if (deviceId && refsToFetch.length === 0 && cachedRemoteResults.length > 0) {
-      store.applyStatuses(sessionId, cachedRemoteResults, store.getPushSeq());
+      store.applyStatuses(sessionId, cachedRemoteResults, cachedRemoteStorePushSeqs);
       for (const result of cachedRemoteResults) {
         if (result.ok && result.status === 'merged') {
           const current = store.getStatus(sessionId, prStatusKey(result));
@@ -562,16 +684,18 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
           if (previous?.ok && previous.status === 'merged') unverifiedMerges.current.add(previous);
         }
         const results: PrStatusResult[] = [...cachedRemoteResults];
-        const resultReadSeqs: number[] = cachedRemoteResults.map(() => store.getPushSeq());
+        const resultReadSeqs: number[] = [...cachedRemoteStorePushSeqs];
+        const resultRemotePushSeqs: number[] = [...cachedRemotePushSeqs];
         for (let i = 0; i < queries.length; i += MAX_STATUS_BATCH) {
           const batch = queries.slice(i, i + MAX_STATUS_BATCH);
           const batchStartSeq = store.getPushSeq();
+          const batchRemotePushSeq = remotePushSeqRef.current;
           const part = deviceId
             ? await remoteLanes.run(deviceId, async () => {
                 if (gen !== ownerGenRef.current || !prConsumers.current.has(sessionId)) return;
                 const laneNow = Date.now();
                 const laneBucket = remoteDeviceStatusCache.current.get(deviceId);
-                const laneHits: PrStatusResult[] = [];
+                const laneHits: Array<{ result: PrStatusResult; storePushSeq: number; remotePushSeq: number }> = [];
                 const laneMisses: typeof batch = [];
                 for (const query of batch) {
                   const key = prStatusKey(query);
@@ -582,7 +706,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                     hit.sourceSessionId !== sessionId &&
                     laneNow - hit.startedAt < PR_STATUS_REFRESH_INTERVAL_MS
                   ) {
-                    laneHits.push(hit.result);
+                    laneHits.push({ result: hit.result, storePushSeq: hit.storePushSeq, remotePushSeq: hit.pushSeq });
                     cachedRemoteKeys.add(key);
                     if (hit.startedAt < oldestCachedAt) oldestCachedAt = hit.startedAt;
                   } else {
@@ -601,15 +725,31 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
                     logRemoteReadFailure('remote MR statuses fetch failed', error, 'git-context:mr-status'),
                 );
                 if (gen === ownerGenRef.current && Array.isArray(fetched)) {
-                  for (const item of fetched) recordDeviceStatus(deviceId, item, laneNow);
+                  for (const item of fetched) {
+                    recordDeviceStatus(deviceId, item, laneNow, batchRemotePushSeq, batchStartSeq);
+                  }
                 }
-                return Array.isArray(fetched) ? [...laneHits, ...fetched] : laneHits;
+                return [
+                  ...laneHits,
+                  ...(Array.isArray(fetched)
+                    ? fetched.map((result) => ({
+                        result,
+                        storePushSeq: batchStartSeq,
+                        remotePushSeq: batchRemotePushSeq,
+                      }))
+                    : []),
+                ];
               })
-            : await window.electronAPI.gitContext.getPrStatuses(batch);
+            : (await window.electronAPI.gitContext.getPrStatuses(batch))?.map((result) => ({
+                result,
+                storePushSeq: batchStartSeq,
+                remotePushSeq: batchRemotePushSeq,
+              }));
           if (!Array.isArray(part)) return;
           for (const item of part) {
-            results.push(item);
-            resultReadSeqs.push(batchStartSeq);
+            results.push(item.result);
+            resultReadSeqs.push(item.storePushSeq);
+            resultRemotePushSeqs.push(item.remotePushSeq);
           }
         }
         if (gen !== ownerGenRef.current) return;
@@ -622,9 +762,16 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         }
         store.setRefreshError(sessionId, 'statuses', false);
         if (deviceId) {
-          for (const result of results) {
+          for (let i = 0; i < results.length; i += 1) {
+            const result = results[i];
             if (!cachedRemoteKeys.has(prStatusKey(result))) {
-              recordDeviceStatus(deviceId, result, startedAt);
+              recordDeviceStatus(
+                deviceId,
+                result,
+                startedAt,
+                resultRemotePushSeqs[i] ?? remotePushSeqRef.current,
+                resultReadSeqs[i] ?? store.getPushSeq(),
+              );
             }
           }
           const settled = new Set(
@@ -812,7 +959,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
         : undefined;
       if (cached && cached.gen === gen && Date.now() - cached.startedAt < HOVER_STATUS_TTL_MS) {
         hoverStatusFetchedAt.current.set(cacheKey, cached.startedAt);
-        store.applyStatuses(sessionId, [cached.result], store.getPushSeq());
+        store.applyStatuses(sessionId, [cached.result], cached.storePushSeq);
         return release;
       }
     }
@@ -878,6 +1025,7 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       hoverStatusFetchedAt.current.clear();
       remoteStatusesFetched.current.clear();
       remoteDeviceStatusCache.current.clear();
+      remotePushSeqByKeyRef.current.clear();
       for (const [sessionId, entry] of prConsumers.current) {
         refreshConsumer(sessionId, entry.deviceId);
       }

@@ -2,9 +2,23 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Envelope, InvokePayload, InvokeResultPayload, LinkAcceptPayload } from '@cindy/device-link';
+import {
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  type Envelope,
+  type InvokePayload,
+  type InvokeResultPayload,
+  type LinkAcceptPayload,
+} from '@cindy/device-link';
 import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
-import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import { DeviceLinkProvider, routeFrame, useDeviceLink, type DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import {
+  __testing as prStoreTesting,
+  homeSessionPrCacheKey,
+  readHomeSessionPr,
+  refreshHomeSessionPr,
+  subscribeHomeSessionPrInvalidation,
+} from '@/session/homeSessionPrStore';
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 
@@ -215,4 +229,125 @@ it('reuses settled aliases across consecutive sessions:list invokes until host n
   expect(aliasReads).toHaveLength(2);
   await act(async () => aliasReads[1]('Updated alias'));
   expect(currentAlias()).toBe('Updated alias');
+});
+
+it('routes same-account PR status and refs pushes and rejects scoped or mismatched-owner pushes', async () => {
+  prStoreTesting.reset();
+  try {
+    const scope = String(auth.accountGeneration);
+    const baseKey = homeSessionPrCacheKey(scope, 'host', 'sess-1');
+    const stripKey = `${baseKey}:strip`;
+    const openStatus = {
+      ok: true as const,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'open' as const,
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/sync',
+      unresolvedCount: 1,
+      observedAt: 1000,
+    };
+    const mergedStatus = { ...openStatus, status: 'merged' as const, unresolvedCount: 0, observedAt: 2000 };
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({
+        ref: {
+          id: 'pr-136',
+          sessionId: 'sess-1',
+          owner: 'makecindy',
+          repo: 'cindy',
+          prNumber: 136,
+          url: openStatus.htmlUrl,
+          firstSeenAt: 1,
+          lastSeenAt: 1,
+        },
+        status: openStatus,
+        additional: [],
+      }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+
+    const invalidated = vi.fn();
+    const unsub = subscribeHomeSessionPrInvalidation(stripKey, invalidated);
+
+    routeFrame(
+      {
+        kind: 'push',
+        src: 'host',
+        dst: 'controller',
+        payload: {
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: mergedStatus,
+          ownerStamp: { dataOwnerId: 'other-account', ownerGeneration: 1 },
+        },
+      } as Envelope,
+      { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' },
+    );
+    routeFrame(
+      {
+        kind: 'push',
+        src: 'st:shared:member:peer',
+        dst: 'controller',
+        payload: {
+          channel: PR_STATUS_CHANGED_CHANNEL,
+          payload: mergedStatus,
+          ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+        },
+      } as Envelope,
+      { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' },
+    );
+    routeFrame(
+      {
+        kind: 'push',
+        src: 'host',
+        dst: 'controller',
+        payload: { channel: PR_STATUS_CHANGED_CHANNEL, payload: mergedStatus },
+      } as Envelope,
+      { accountGeneration: auth.accountGeneration, currentDataOwnerId: 'test-account' },
+    );
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(openStatus);
+
+    await act(async () => transport.clients[0].frame({
+      kind: 'push',
+      src: 'host',
+      dst: 'controller',
+      payload: {
+        channel: PR_STATUS_CHANGED_CHANNEL,
+        payload: mergedStatus,
+        ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 2 },
+      },
+    } as Envelope));
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(mergedStatus);
+
+    await act(async () => transport.clients[0].frame({
+      kind: 'push',
+      src: 'host',
+      dst: 'controller',
+      payload: {
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 'sess-1' },
+        ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+      },
+    } as Envelope));
+    expect(invalidated).toHaveBeenCalledTimes(0);
+
+    await act(async () => transport.clients[0].frame({
+      kind: 'push',
+      src: 'host',
+      dst: 'controller',
+      payload: {
+        channel: PR_REFS_CHANGED_CHANNEL,
+        payload: { sessionId: 'sess-1' },
+        ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 2 },
+      },
+    } as Envelope));
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    unsub();
+  } finally {
+    prStoreTesting.reset();
+  }
 });

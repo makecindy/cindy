@@ -22,6 +22,8 @@ import {
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   topicForPush,
 } from '../topics.js';
@@ -117,6 +119,13 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(PUSH_FORWARD_ALLOWLIST.has(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
     expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
     expect(PUSH_FORWARD_ALLOWLIST.has('maker:plugin-engines-changed')).toBe(false);
+  });
+
+  it('allows PR status and PR refs change pushes on the sessions topic', () => {
+    expect(PUSH_FORWARD_ALLOWLIST.has(PR_STATUS_CHANGED_CHANNEL)).toBe(true);
+    expect(PUSH_FORWARD_ALLOWLIST.has(PR_REFS_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(PR_STATUS_CHANGED_CHANNEL, { ok: true, owner: 'o', repo: 'r', prNumber: 1 })).toBe('sessions');
+    expect(topicForPush(PR_REFS_CHANGED_CHANNEL, { sessionId: 's1' })).toBe('sessions');
   });
 
   it('放行核心会话链路', () => {

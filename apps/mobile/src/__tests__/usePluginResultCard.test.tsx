@@ -26,6 +26,13 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link 
 vi.mock('@/device-link/remoteResources', () => ({ getRemoteResource: h.get, listRemoteCollection: h.list }));
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
 import { PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
+import {
+  __testing as prStoreTesting,
+  applyHomeSessionPrStatus,
+  homeSessionPrCacheKey,
+  readHomeSessionPr,
+  refreshHomeSessionPr,
+} from '@/session/homeSessionPrStore';
 import { usePluginResultCard, usePluginSpawnCards, useSessionPluginResource } from '@/session/usePluginResultCard';
 import {
   MAX_PLUGIN_RESOURCE_CACHE_BYTES,
@@ -59,6 +66,7 @@ const draft = (supersededBy?: string, overrides: Record<string, unknown> = {}) =
 ] });
 beforeEach(async () => {
   storage.clear();
+  prStoreTesting.reset();
   await clearPluginResultCardCache();
   vi.clearAllMocks(); h.focused = true; h.link.status = 'online'; h.auth.accountGeneration = 1; h.auth.user = undefined; h.link.connectionEpoch = 1;
   h.appState.currentState = 'active'; h.get.mockReset().mockResolvedValue(result('done'));
@@ -638,5 +646,411 @@ describe('plugin card lifecycle on Mobile', () => {
       undefined,
       expect.arrayContaining(['plugin-card-session-links', PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE]),
     );
+  });
+
+  it('syncs card prStatus to homeSessionPrStore without self-reloading and reloads when a newer status push arrives', async () => {
+    vi.useFakeTimers();
+    const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's')}:strip`;
+    const openStatus = {
+      ok: true as const,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'open' as const,
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/sync',
+      unresolvedCount: 1,
+      observedAt: 1000,
+    };
+    const mergedStatus = {
+      ...openStatus,
+      status: 'merged' as const,
+      unresolvedCount: 0,
+      observedAt: 2000,
+    };
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({
+        ref: {
+          id: 'pr-136',
+          sessionId: 's',
+          owner: 'makecindy',
+          repo: 'cindy',
+          prNumber: 136,
+          url: openStatus.htmlUrl,
+          firstSeenAt: 1,
+          lastSeenAt: 1,
+        },
+        status: openStatus,
+        additional: [],
+      }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await Promise.resolve();
+
+    const cardWithReorderedKeysAndMetadata = {
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r1',
+            items: [{ id: 'link:0', label: '#136', url: openStatus.htmlUrl, prState: 'open' }],
+            prStatus: [{
+              key: 'makecindy/cindy#136',
+              fallback: [],
+              status: {
+                branch: openStatus.branch,
+                htmlUrl: openStatus.htmlUrl,
+                title: openStatus.title,
+                status: 'open',
+                prNumber: 136,
+                repo: 'cindy',
+                owner: 'makecindy',
+                unresolvedCount: 1,
+                ok: true,
+                observedAt: 1000,
+                metadata: { internal: true },
+              },
+            }],
+          },
+        },
+      ],
+    };
+    h.get.mockResolvedValueOnce(cardWithReorderedKeysAndMetadata);
+    await render({ device: 'mac', task: 's', card: 'pr-136' });
+    expect(h.get).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(h.get).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'mac', { ...openStatus, observedAt: 1500 });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(h.get).toHaveBeenCalledTimes(1);
+
+    h.get.mockResolvedValueOnce({
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r2',
+            items: [{ id: 'link:0', label: '#136', url: openStatus.htmlUrl, prState: 'merged' }],
+            prStatus: [{ key: 'makecindy/cindy#136', fallback: [], status: mergedStatus }],
+          },
+        },
+      ],
+    });
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'mac', mergedStatus);
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(mergedStatus);
+
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'mac', { ...openStatus, observedAt: 900 });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('reloads a cached PR card immediately on remount when a newer PR status push arrived while unmounted', async () => {
+    vi.useFakeTimers();
+    const openStatus = {
+      ok: true as const,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 138,
+      status: 'open' as const,
+      title: 'Fix card remount',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/138',
+      branch: 'fix/remount',
+      unresolvedCount: 1,
+      observedAt: 1000,
+    };
+    const mergedStatus = {
+      ...openStatus,
+      status: 'merged' as const,
+      unresolvedCount: 0,
+      observedAt: 2000,
+    };
+
+    h.get.mockResolvedValueOnce({
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r1',
+            items: [{ id: 'link:0', label: '#138', url: openStatus.htmlUrl, prState: 'open' }],
+            prStatus: [{ key: 'makecindy/cindy#138', fallback: [], status: openStatus }],
+          },
+        },
+      ],
+    });
+    await render({ device: 'mac', task: 's-remount', card: 'pr-138' });
+    expect(h.get).toHaveBeenCalledTimes(1);
+
+    act(() => root?.unmount());
+    root = undefined;
+
+    applyHomeSessionPrStatus('1', 'mac', mergedStatus);
+
+    h.get.mockResolvedValueOnce({
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r2',
+            items: [{ id: 'link:0', label: '#138', url: openStatus.htmlUrl, prState: 'merged' }],
+            prStatus: [{ key: 'makecindy/cindy#138', fallback: [], status: mergedStatus }],
+          },
+        },
+      ],
+    });
+    await render({ device: 'mac', task: 's-remount', card: 'pr-138' });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(current.blocks?.[0]?.data).toMatchObject({ revision: 'r2' });
+  });
+
+  it('reloads a cold-loaded PR card when a status push arrives while the initial read is in flight', async () => {
+    vi.useFakeTimers();
+    const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-cold')}:strip`;
+    const openStatus = {
+      ok: true as const,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 139,
+      status: 'open' as const,
+      title: 'Fix cold load race',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/139',
+      branch: 'fix/cold',
+      unresolvedCount: 1,
+      observedAt: 3000,
+    };
+    const mergedStatus = {
+      ...openStatus,
+      status: 'merged' as const,
+      unresolvedCount: 0,
+      observedAt: 2000,
+    };
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({
+        ref: {
+          id: 'pr-139',
+          sessionId: 's-cold',
+          owner: 'makecindy',
+          repo: 'cindy',
+          prNumber: 139,
+          url: openStatus.htmlUrl,
+          firstSeenAt: 1,
+          lastSeenAt: 1,
+        },
+        status: { ...openStatus, observedAt: 1000 },
+        additional: [],
+      }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await Promise.resolve();
+
+    let resolveInitial!: (value: unknown) => void;
+    h.get.mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
+    await render({ device: 'mac', task: 's-cold', card: 'pr-139' });
+    expect(h.get).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'mac', mergedStatus);
+    });
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(mergedStatus);
+
+    h.get.mockResolvedValueOnce({
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r2',
+            items: [{ id: 'link:0', label: '#139', url: openStatus.htmlUrl, prState: 'merged' }],
+            prStatus: [{ key: 'makecindy/cindy#139', fallback: [], status: mergedStatus }],
+          },
+        },
+      ],
+    });
+
+    await act(async () => {
+      resolveInitial({
+        display: { title: 'GitHub' },
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'cindy-github',
+              revision: 'r1',
+              items: [{ id: 'link:0', label: '#139', url: openStatus.htmlUrl, prState: 'open' }],
+              prStatus: [{ key: 'makecindy/cindy#139', fallback: [], status: openStatus }],
+            },
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(mergedStatus);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(current.blocks?.[0]?.data).toMatchObject({ revision: 'r2' });
+  });
+
+  it('keeps pushed PR status when a follow-up card reload still returns a stale snapshot with higher observedAt', async () => {
+    vi.useFakeTimers();
+    const stripKey = `${homeSessionPrCacheKey('1', 'mac', 's-followup')}:strip`;
+    const open3000 = {
+      ok: true as const,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 140,
+      status: 'open' as const,
+      title: 'Followup guard',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/140',
+      branch: 'fix/followup',
+      unresolvedCount: 1,
+      observedAt: 3000,
+    };
+    const merged2000 = {
+      ...open3000,
+      status: 'merged' as const,
+      unresolvedCount: 0,
+      observedAt: 2000,
+    };
+    const staleOpen3500 = {
+      ...open3000,
+      observedAt: 3500,
+    };
+    const updatedMerged2500 = {
+      ...merged2000,
+      commentCount: 4,
+      observedAt: 2500,
+    };
+
+    refreshHomeSessionPr(
+      stripKey,
+      () => Promise.resolve({
+        ref: {
+          id: 'pr-140',
+          sessionId: 's-followup',
+          owner: 'makecindy',
+          repo: 'cindy',
+          prNumber: 140,
+          url: open3000.htmlUrl,
+          firstSeenAt: 1,
+          lastSeenAt: 1,
+        },
+        status: { ...open3000, observedAt: 1000 },
+        additional: [],
+      }),
+      { now: 0, refreshKey: 'v1', reuseTaskStatuses: false },
+    );
+    await Promise.resolve();
+
+    let resolveInitial!: (value: unknown) => void;
+    h.get.mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
+    await render({ device: 'mac', task: 's-followup', card: 'pr-140' });
+
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'mac', merged2000);
+    });
+
+    h.get.mockResolvedValueOnce({
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r1-stale',
+            items: [{ id: 'link:0', label: '#140', url: open3000.htmlUrl, prState: 'open' }],
+            prStatus: [{ key: 'makecindy/cindy#140', fallback: [], status: staleOpen3500 }],
+          },
+        },
+      ],
+    });
+
+    await act(async () => {
+      resolveInitial({
+        display: { title: 'GitHub' },
+        blocks: [
+          {
+            id: 'actions',
+            primitive: 'plugin-card-actions',
+            fallbackMarkdown: '',
+            data: {
+              pluginId: 'cindy-github',
+              revision: 'r1',
+              items: [{ id: 'link:0', label: '#140', url: open3000.htmlUrl, prState: 'open' }],
+              prStatus: [{ key: 'makecindy/cindy#140', fallback: [], status: open3000 }],
+            },
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(merged2000);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(h.get).toHaveBeenCalledTimes(2);
+
+    h.get.mockResolvedValueOnce({
+      display: { title: 'GitHub' },
+      blocks: [
+        {
+          id: 'actions',
+          primitive: 'plugin-card-actions',
+          fallbackMarkdown: '',
+          data: {
+            pluginId: 'cindy-github',
+            revision: 'r2',
+            items: [{ id: 'link:0', label: '#140', url: open3000.htmlUrl, prState: 'merged' }],
+            prStatus: [{ key: 'makecindy/cindy#140', fallback: [], status: updatedMerged2500 }],
+          },
+        },
+      ],
+    });
+
+    await act(async () => {
+      applyHomeSessionPrStatus('1', 'mac', updatedMerged2500);
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(readHomeSessionPr(stripKey)?.status).toEqual(updatedMerged2500);
+    expect(h.get).toHaveBeenCalledTimes(3);
   });
 });
