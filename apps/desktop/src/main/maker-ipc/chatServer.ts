@@ -2606,7 +2606,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const initialSnapshot = (!rooms.has(roomId) || Date.now() < snapshotRetryAt) ? await snapshotRead : undefined;
     const knownInactive = Boolean(initialSnapshot && isInactiveRoom(initialSnapshot.room));
     const latestPage = !o.beforeSequence && o.afterSequence === undefined;
-    const threadIndexRead = direct || summaryOnly || !latestPage || !canWriteRoom(roomId) ? Promise.resolve(null) : threadIndexCache.load(roomId);
+    const loadThreadIndex = !direct && !summaryOnly && latestPage && canWriteRoom(roomId);
+    const threadIndexRead = loadThreadIndex ? threadIndexCache.load(roomId) : Promise.resolve(null);
     const previous = !direct && !summaryOnly ? incompleteDetails.get(roomId) : undefined;
     const readMessages = () => detailHistory()?.page<Message>(roomId, query) ?? readChatMessages(api, roomId, query);
     const messagesRead = summaryOnly || previous?.page ? undefined : readMessages();
@@ -2744,10 +2745,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const readSnapshot = withOptimisticReads(roomId, s);
     const reads = threadReads(s);
     if (reads) for (const view of [...messages, ...(messageUpdates ?? [])]) if (!view.threadRootId && (view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, s.mentionReadIds);
-    const threadWritable = canWriteRoom(roomId) && (!deps.chatHistoryStore || !!cacheGeneration);
+    const threadWritable = loadThreadIndex && canWriteRoom(roomId) && (!deps.chatHistoryStore || !!cacheGeneration);
     const prevThreadRevision = threadIndexRevisions.get(roomId);
     const historyRevisionChanged = !!cacheGeneration && !!prevThreadRevision && prevThreadRevision !== cacheGeneration;
-    const cachedRevisionMismatch = !!loadedThreadIndex && (!threadWritable || (loadedThreadIndex.historyRevision ?? undefined) !== cacheGeneration);
+    const cachedRevisionMismatch = !!loadedThreadIndex && (loadedThreadIndex.historyRevision ?? undefined) !== cacheGeneration;
     if (threadWritable && (historyRevisionChanged || cachedRevisionMismatch)) {
       forgetRoomThreadIndex(roomId);
     }

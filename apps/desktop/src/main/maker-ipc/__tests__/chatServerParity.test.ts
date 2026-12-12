@@ -559,6 +559,18 @@ describe('server group feature parity', () => {
       await flushDiskIo();
       expect(existsSync(indexFile)).toBe(true);
       expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
+
+      service.dispose();
+      const { chatHistoryStore: _omittedStore, ...depsWithoutStore } = deps;
+      deps = depsWithoutStore as BotGroupChatServiceDeps;
+      service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      dynamicWritable = false;
+      liftOnMessages = true;
+      const noStoreLifting = await withChatRoomAuthority(liftingAuthority, roomId, () => service.getGroup(roomId));
+      expect(noStoreLifting).toMatchObject({ ok: true });
+      await flushDiskIo();
+      expect(existsSync(indexFile)).toBe(true);
+      expect(readFileSync(indexFile, 'utf8')).toBe(originalRaw);
     } finally {
       fixture.realFsPrefix = '';
       rmSync(root, { recursive: true, force: true });
