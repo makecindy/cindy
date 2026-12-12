@@ -30,16 +30,19 @@ import {
   remoteAccountPoolKey,
   shareAccountQuotaWindows,
   shareAccountUsageCard,
-  useProviderAccountPools,
   useRemoteProviderAccountPools,
   useShareQuotaAccounts,
   type RemoteAccountPoolTarget,
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
-import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
-import { usePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  useModelGroupsTarget,
+  useRouteAccountPools,
+  useRoutePluginEngines,
+  useRouteProviderGroups,
+  useRouteProviders,
+} from '@/features/model-groups/modelGroupsTarget';
 import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
-import { useProviders } from '@/hooks/useProviders';
 import { createLogger } from '@/lib/logger';
 import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
 import { parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -374,11 +377,12 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     .map((route) => `${route.id}\u0001${route.candidates.map((candidate) => modelGroupCandidateKey(candidate)).join('\u0002')}`)
     .join('\u0003');
   const foreground = useLiveQuotaForeground(routesKey.length > 0);
+  const targetResolve = useModelGroupsTarget()?.resolve;
   useEffect(() => {
     let cancelled = false;
     const ids = routesKey ? routesKey.split('\u0003').map((entry) => entry.split('\u0001')[0]) : [];
     let settled = false;
-    const api = window.electronAPI?.modelGroups;
+    const api = targetResolve ? { resolve: targetResolve } : window.electronAPI?.modelGroups;
     if (!api?.resolve || ids.length === 0 || !foreground) return undefined;
     const invalidated = new Set<string>();
     const deviceKeys = new Map<string, Set<string>>();
@@ -474,7 +478,7 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
     void read(true);
     if (!passive) void read(false);
     return () => { cancelled = true; offPresence?.(); };
-  }, [routesKey, refreshKey, foreground, passive, collectTraces]);
+  }, [routesKey, refreshKey, foreground, passive, collectTraces, targetResolve]);
   return live;
 }
 
@@ -1793,9 +1797,9 @@ export function useRelationGraphData(
   const ownLive = useLiveSourceQuota(sharedLive ? [] : probes, refreshKey, passiveQuota);
   const live = sharedLive ?? ownLive;
 
-  const { providers } = useProviders();
-  const engines = usePluginEngines();
-  const providerGroups = useLocalProviderGroups();
+  const { providers } = useRouteProviders();
+  const engines = useRoutePluginEngines();
+  const providerGroups = useRouteProviderGroups();
   const localUsable = useMemo(() => providers.filter((provider) => provider.connected && !provider.suspended && !provider.removed
     && !provider.subscriptionPoolAlias), [providers]);
   const localPooled = useMemo(() => localUsable.filter((provider) => !!provider.subscriptionAccountPool
@@ -1829,7 +1833,7 @@ export function useRelationGraphData(
     }
     return ids.filter((id) => wanted.has(id));
   }, [enabled, localPooled, pooledEngines, standalonePickedAccounts, passiveQuota, localUsable, onlyKey, config, providerGroups]);
-  const pools = useProviderAccountPools(poolIds, passiveQuota ? refreshKey : null);
+  const pools = useRouteAccountPools(poolIds, passiveQuota ? refreshKey : null);
   const remoteTargets = useMemo((): RemoteAccountPoolTarget[] => {
     const out: RemoteAccountPoolTarget[] = [];
     if (!enabled) return out;

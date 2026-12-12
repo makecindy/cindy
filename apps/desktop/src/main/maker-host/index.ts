@@ -1035,6 +1035,7 @@ export function getMaker(): Maker {
       },
       historyRemote: createHistoryRemoteDeps({
         listDevices: () => handleListDevices(deviceDirectoryDeps()),
+        getLocalDeviceId: getSelfDeviceId,
         invoke: remoteInvoke,
         captureAccess: () => {
           const owner = captureDataOwnerBroadcastScope();

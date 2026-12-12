@@ -390,11 +390,14 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       runner.fire(baseSchedule({ workingDir: '/repo/project' }), ctx),
     ).rejects.toThrow(/pre-run hook failed/i);
 
-    expect(ctx.onPreRunHookCompleted).toHaveBeenCalledWith(hookResult);
+    const diagnosed = { ...hookResult, precheckContext: { script: 'check.mjs', code: 'exit 1' } };
+    expect(ctx.onPreRunHookCompleted).toHaveBeenCalledWith(diagnosed);
     expect(maker.createSession).not.toHaveBeenCalled();
     expect(notifier.notify).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'schedule-1' }),
-      expect.objectContaining({ status: 'failed', errorMsg: expect.stringMatching(/pre-run hook/) }),
+      expect.objectContaining({
+        status: 'failed', errorMsg: expect.stringMatching(/pre-run hook/), preRunHookResult: diagnosed,
+      }),
     );
   });
 
