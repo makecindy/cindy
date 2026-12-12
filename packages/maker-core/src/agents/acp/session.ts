@@ -21,6 +21,7 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_MODEL_NOT_OFFERED_MESSAGE,
   byokModelRelayErrorMessage,
   byokModelRelayErrorReason,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
@@ -353,6 +354,12 @@ export class AcpNetworkError extends Error {
     super(formatAcpNetworkErrorMessage(classified, detail));
     this.name = 'AcpNetworkError';
     if (classified.proxy) this.proxy = classified.proxy;
+  }
+}
+
+class AcpModelNotOfferedError extends Error {
+  constructor(model: string, readonly hasAlternatives: boolean) {
+    super(`The agent does not offer model "${model}"`);
   }
 }
 
@@ -1443,7 +1450,9 @@ export class AcpSession {
       model = this.initialModel;
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
-    if (!option.options.some((entry) => entry.value === model)) throw new Error(`The agent does not offer model "${model}"`);
+    if (!option.options.some((entry) => entry.value === model)) {
+      throw new AcpModelNotOfferedError(model, option.options.length > 0);
+    }
     if (option.currentValue !== model) {
       await this.setConfigValue(option.id, model);
       this.autoReviewDecisionCache.clear();
@@ -1836,7 +1845,12 @@ export class AcpSession {
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
-        if (this.requireSelectedModel) throw error;
+        if (this.requireSelectedModel) {
+          if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
+            throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
+          }
+          throw error;
+        }
         const modelOption = findModelOption(this.configOptions);
         if (
           this.resumeOutcome === 'new' &&

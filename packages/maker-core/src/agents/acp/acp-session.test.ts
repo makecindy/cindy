@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -3397,7 +3397,7 @@ describe('AcpAgent (the acp engine)', () => {
     ['a hosted guest requests an approved model that the engine does not apply', {
       agentCapabilities: { mcpCapabilities: { http: true } },
       configOptions: [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'default-unapproved', options: [{ value: 'default-unapproved', name: 'Default' }] }],
-    }, { deviceHosted: { ...hosted, guest: true }, model: 'approved-only' }, 'does not offer model'],
+    }, { deviceHosted: { ...hosted, guest: true }, model: 'approved-only' }, ACP_MODEL_NOT_OFFERED_MESSAGE],
   ])('refuses a remote task when %s', async (_name, agentOptions, extra, message) => {
     const agent = createFakeAgent(agentOptions);
     await expect(createAcpAgent(() => agent.transport).startSession({
@@ -3450,9 +3450,12 @@ describe('AcpAgent (the acp engine)', () => {
     } } });
     const engine = createAcpAgent(() => fake.transport);
     const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
-    await expect(engine.startSession({ workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine',
+    const failure = await engine.startSession({ workingDir: '/w', model: 'chosen', providerId: 'acp-plugin:sample:engine',
       botRuntimeProfile: { botId: 'research', profileVersion: 1, skillPolicy: policy, mcpPolicy: policy, toolsetPolicy: policy },
-    })).rejects.toThrow(/model/i);
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as Error).message).toMatch(/model/i);
+    expect((failure as Error).message === ACP_MODEL_NOT_OFFERED_MESSAGE).toBe(condition === 'missing');
     expect(fake.prompts).toHaveLength(0);
     expect(fake.closedByClient).toBe(true);
   });

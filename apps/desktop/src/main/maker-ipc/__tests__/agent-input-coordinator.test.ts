@@ -74,7 +74,7 @@ import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResu
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
-import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
@@ -17622,6 +17622,39 @@ describe('Bot subscription startup admission', () => {
     return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction,
       setAvailable: () => { backup = true; } };
   }
+
+  it('keeps a single undispatched ACP input until retry on the explicitly reselected model', async () => {
+    const h = startupHarness(false, false, false, false, {
+      byokRelay: true, failure: new AgentStartupStoppedError(new Error(ACP_MODEL_NOT_OFFERED_MESSAGE)), failingSources: 2,
+    });
+    const providerId = 'acp-plugin:sample:engine~abcd1234';
+    Object.assign(h.item.createOpts, { model: 'premium', providerId });
+    h.coordinator.enqueue(h.sid, h.item);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt === 2) await h.coordinator.retryLastError(h.sid, h.item.clientId);
+      await flush();
+      await h.sendToAgent.mock.results[attempt - 1].value;
+      await flush();
+      expect(h.bootstrap).toHaveBeenCalledTimes(attempt);
+      expect(h.session.send).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+        error: `LAZY_CREATE_FAILED: ${ACP_MODEL_NOT_OFFERED_MESSAGE}`,
+        recovery: { kind: 'queue-head', clientId: h.item.clientId },
+      });
+      expect(h.coordinator.getProjection(h.sid).pendingQueue.map(item => item.clientId)).toEqual([h.item.clientId]);
+    }
+    h.coordinator.refreshQueuedRoute(h.sid, { model: 'standard', providerId });
+    await flush();
+    expect(h.session.send).not.toHaveBeenCalled();
+    await h.coordinator.retryLastError(h.sid, h.item.clientId);
+    await flush();
+    await h.sendToAgent.mock.results[2].value;
+    await flush();
+    expect(h.sendToAgent.mock.calls.at(-1)?.[2]).toMatchObject({ model: 'standard', providerId });
+    expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: h.item.text }), expect.anything());
+    expect(h.coordinator.getProjection(h.sid).pendingQueue).toEqual([]);
+    expect(h.fallback).not.toHaveBeenCalled();
+  });
 
   it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending', 'switch-during-preparation', 'switch-before-provider', 'send-after-edit', 'send-after-edited-wait'] as const)(
     'restores the original local ACP shared-service startup input: %s', async mode => {
