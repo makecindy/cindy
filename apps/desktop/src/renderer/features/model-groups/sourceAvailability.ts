@@ -4,7 +4,7 @@ import { modelGroupCandidateBaseKey, modelGroupCandidateKey, modelGroupSourceKey
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { accountUsageLimitFromWindows, claudeAccountUsageLimit } from '../../../shared/accountUsageLimit';
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { creditsBackupOf, type CreditsBackup } from './creditsBackup';
 
 export type RouteTraces = ReadonlyMap<string, readonly ModelGroupTraceEntry[]>;
@@ -109,9 +109,26 @@ export function wholeSourceStatus(options: readonly SourceOption[], source: Mode
   return option?.usable ? null : undefined;
 }
 
+function candidateModelUnavailable(candidate: ModelGroupCandidate, option: SourceOption | undefined): boolean {
+  if (!option) return false;
+  if (candidate.agentKind === 'acp') {
+    const engine = option.pluginEngine;
+    if (!engine || engine.models.length === 0 || candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL) return false;
+    return !engine.models.some(model => model.id === candidate.model);
+  }
+  const agent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
+  const models = option.provider?.models?.[agent];
+  if (!models?.length) return false;
+  return !models.some(model => model.id === candidate.model);
+}
+
 export function candidateStatus(route: ModelGroupRoute, candidate: ModelGroupCandidate, options: readonly SourceOption[], traces: RouteTraces, t: TFunction, localProvidersLoaded: boolean): Availability {
   const whole = wholeSourceStatus(options, candidate, t, localProvidersLoaded, candidate.agentKind);
   if (whole) return whole;
+  if (!candidate.agentDeviceId && localProvidersLoaded
+    && candidateModelUnavailable(candidate, options.find(item => item.key === modelGroupSourceKey(candidate)))) {
+    return t('modelGroups.settings.notConnected');
+  }
   const key = modelGroupCandidateKey(candidate);
   const entries = traces.get(route.id)?.filter(entry => candidate.accountId ? modelGroupCandidateKey(entry) === key
     : modelGroupCandidateBaseKey(modelGroupCandidateKey(entry)) === key);

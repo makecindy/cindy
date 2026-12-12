@@ -1,8 +1,9 @@
 import type { TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
 
 import type { SourceOption } from '@/components/settings/ModelGroupsAutoRoutes';
-import { modelGroupSourceKey, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
+import { modelGroupSourceKey, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupTraceEntry } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView } from '../../../../shared/subscriptionAccounts';
 import { candidateStatus, quotaResetText, wholeSourceStatus } from '../sourceAvailability';
 
@@ -88,5 +89,54 @@ describe('quotaResetText', () => {
   it('shows the date when the quota resets a week or more away', () => {
     const text = quotaResetText(new Date(2026, 11, 16, 12, 19).getTime(), t, now, 'en');
     expect(text).toBe('modelGroups.settings.quotaResetOn|Dec 16, 12:19');
+  });
+});
+
+const goneProvider = (modelIds: string[]): ProviderView => ({
+  id: 'demo-gateway',
+  name: '演示网关',
+  source: 'builtin',
+  agents: ['pi'],
+  auth: { method: 'api-key' },
+  connected: true,
+  routing: { pi: {} },
+  models: { pi: modelIds.map((id) => ({ id, name: id, efforts: [] })) },
+}) as unknown as ProviderView;
+
+const GONE_ROUTE = { id: 'route-1', name: '演示路由', strategy: 'order', candidates: [] } as unknown as ModelGroupRoute;
+
+const goneCandidate = (model: string): ModelGroupCandidate => ({
+  agentKind: 'pi',
+  providerId: 'demo-gateway',
+  model,
+});
+
+const goneOptions = (models: string[]) => [{
+  key: '\u0000demo-gateway',
+  providerId: 'demo-gateway',
+  label: '演示网关 · Pi',
+  provider: goneProvider(models),
+  usable: true,
+}] as unknown as SourceOption[];
+
+describe('model group candidate availability after its model leaves the provider', () => {
+  it('explains a source whose referenced model is gone from the provider catalog', () => {
+    expect(candidateStatus(GONE_ROUTE, goneCandidate('deepseek/deepseek-flash'), goneOptions(['gpt-5.6-terra']), new Map(), t, true))
+      .toBe('modelGroups.settings.notConnected');
+  });
+
+  it('stays silent while that model is still listed', () => {
+    expect(candidateStatus(GONE_ROUTE, goneCandidate('deepseek/deepseek-flash'), goneOptions(['deepseek/deepseek-flash']), new Map(), t, true))
+      .toBeUndefined();
+  });
+
+  it('does not claim a reason before the provider catalog has loaded', () => {
+    expect(candidateStatus(GONE_ROUTE, goneCandidate('deepseek/deepseek-flash'), goneOptions([]), new Map(), t, false))
+      .toBeUndefined();
+  });
+
+  it('does not claim a reason when the loaded catalog lists no models for that agent', () => {
+    expect(candidateStatus(GONE_ROUTE, goneCandidate('deepseek/deepseek-flash'), goneOptions([]), new Map(), t, true))
+      .toBeUndefined();
   });
 });
