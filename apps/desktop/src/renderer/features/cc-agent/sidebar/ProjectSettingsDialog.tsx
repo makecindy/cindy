@@ -390,8 +390,18 @@ export function ProjectSettingsDialog({
       } else result = await window.electronAPI.localDb.projectAliases.updateInfo(request);
       if (result?.importJob) {
         if (isDataOwnerGenerationCurrent(owner)) {
-          upsertProjectImport(project.deviceLinkDeviceId, result.importJob);
-          onImportStarted?.(result.importJob);
+          const currentJob = upsertProjectImport(project.deviceLinkDeviceId, result.importJob);
+          if (currentJob?.status === 'completed') {
+            const createdDirectory = currentJob.createdProjectKey?.startsWith('local:')
+              ? currentJob.createdProjectKey.slice(6)
+              : currentJob.directory;
+            if (create) onCreated?.(createdDirectory);
+          } else if (
+            currentJob &&
+            (currentJob.status === 'cloning' || currentJob.status === 'cancelling')
+          ) {
+            onImportStarted?.(currentJob);
+          }
           onClose();
         }
         return;

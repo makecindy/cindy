@@ -129,55 +129,39 @@ describe('desktop projectImportStore', () => {
     vi.restoreAllMocks();
   });
 
-  it('rolls back optimistic cancel when reply is { ok: false } and reconciles with host state', async () => {
+  it('keeps cancel and dismiss non-optimistic so failures leave store untouched and never trigger stale follow-up refreshes', async () => {
     const cloning = makeJob({ id: 'imp-cancel', status: 'cloning' });
     upsertProjectImport(null, cloning);
 
-    cancelImport.mockResolvedValueOnce({ ok: false });
-    listImports.mockRejectedValueOnce(new Error('offline'));
-    expect(await cancelProjectImportJob(null, 'imp-cancel', OWNER)).toBe(false);
+    const cancelGate = deferred<{ ok: boolean }>();
+    cancelImport.mockImplementationOnce(() => cancelGate.promise);
+    const pendingCancel = cancelProjectImportJob(null, 'imp-cancel', OWNER);
+    expect(readVisibleJobs()[0]?.job.status).toBe('cloning');
+    cancelGate.resolve({ ok: false });
+    expect(await pendingCancel).toBe(false);
+    expect(listImports).not.toHaveBeenCalled();
     expect(readVisibleJobs()[0]?.job.status).toBe('cloning');
 
-    const failedOnHost = makeJob({ id: 'imp-cancel', status: 'failed', errorCode: 'network_error' });
-    cancelImport.mockResolvedValueOnce({ ok: false });
-    listImports.mockResolvedValueOnce([failedOnHost]);
-    expect(await cancelProjectImportJob(null, 'imp-cancel', OWNER)).toBe(false);
-    expect(readVisibleJobs()[0]?.job).toMatchObject({ status: 'failed', errorCode: 'network_error' });
-  });
-
-  it('does not clobber a newer host push when cancel returns { ok: false } or throws', async () => {
-    const cloning = makeJob({ id: 'imp-race', status: 'cloning' });
-    upsertProjectImport(null, cloning);
-
-    const gate = deferred<{ ok: boolean }>();
-    cancelImport.mockImplementationOnce(() => gate.promise);
-
-    const pending = cancelProjectImportJob(null, 'imp-race', OWNER);
-    expect(readVisibleJobs()[0]?.job.status).toBe('cancelling');
-
-    const newerFailed = makeJob({ id: 'imp-race', status: 'failed', errorCode: 'auth_failed' });
+    const raceGate = deferred<{ ok: boolean }>();
+    cancelImport.mockImplementationOnce(() => raceGate.promise);
+    const pendingRace = cancelProjectImportJob(null, 'imp-cancel', OWNER);
+    const newerFailed = makeJob({ id: 'imp-cancel', status: 'failed', errorCode: 'auth_failed' });
     applyProjectImportsSnapshot(null, [newerFailed]);
     expect(readVisibleJobs()[0]?.job.status).toBe('failed');
-
-    gate.resolve({ ok: false });
-    expect(await pending).toBe(false);
+    raceGate.resolve({ ok: false });
+    expect(await pendingRace).toBe(false);
     expect(listImports).not.toHaveBeenCalled();
     expect(readVisibleJobs()[0]?.job).toMatchObject({ status: 'failed', errorCode: 'auth_failed' });
-  });
-
-  it('rolls back optimistic dismiss on { ok: false } or thrown error without clobbering newer pushes', async () => {
-    const failed = makeJob({ id: 'imp-dismiss', status: 'failed', errorCode: 'not_found' });
-    upsertProjectImport(null, failed);
 
     dismissImport.mockResolvedValueOnce({ ok: false });
-    listImports.mockRejectedValueOnce(new Error('timeout'));
-    expect(await dismissProjectImportJob(null, 'imp-dismiss', OWNER)).toBe(false);
-    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-dismiss']);
+    expect(await dismissProjectImportJob(null, 'imp-cancel', OWNER)).toBe(false);
+    expect(listImports).not.toHaveBeenCalled();
+    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-cancel']);
 
     dismissImport.mockRejectedValueOnce(new Error('IPC error'));
-    listImports.mockRejectedValueOnce(new Error('offline'));
-    await expect(dismissProjectImportJob(null, 'imp-dismiss', OWNER)).rejects.toThrow('IPC error');
-    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-dismiss']);
+    await expect(dismissProjectImportJob(null, 'imp-cancel', OWNER)).rejects.toThrow('IPC error');
+    expect(listImports).not.toHaveBeenCalled();
+    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-cancel']);
 
     h.remoteSnapshots.set('dev-1', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
     upsertProjectImport('dev-1', makeJob({ id: 'rem-1', status: 'cloning' }));
@@ -186,11 +170,14 @@ describe('desktop projectImportStore', () => {
     expect(remoteInvoke).toHaveBeenCalledWith('dev-1', PROJECT_IMPORTS_CANCEL_CHANNEL, [
       { importId: 'rem-1', ...OWNER },
     ]);
+    expect(readVisibleJobs().find((e) => e.job.id === 'rem-1')?.job.status).toBe('cancelling');
+
     remoteInvoke.mockResolvedValueOnce({ ok: true });
     expect(await dismissProjectImportJob('dev-1', 'rem-1', OWNER)).toBe(true);
     expect(remoteInvoke).toHaveBeenCalledWith('dev-1', PROJECT_IMPORTS_DISMISS_CHANNEL, [
       { importId: 'rem-1', ...OWNER },
     ]);
+    expect(readVisibleJobs().some((e) => e.job.id === 'rem-1')).toBe(false);
   });
 
   it('gates remote refresh on settingsVersion >= 12, prunes offline devices, and re-hydrates local on owner switch', async () => {
@@ -219,7 +206,53 @@ describe('desktop projectImportStore', () => {
     }
   });
 
-  it('preserves newer terminal or retired import state when create or retry replies arrive late', async () => {
+  it('deduplicates concurrent refreshes and keeps single-job mutations from discarding initial hydration', async () => {
+    h.remoteSnapshots.set('dev-1', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
+    const listGate = deferred<ProjectImportJob[]>();
+    remoteInvoke.mockImplementationOnce(() => listGate.promise);
+
+    const refreshA = refreshProjectImports('dev-1');
+    const refreshB = refreshProjectImports('dev-1');
+    expect(refreshB).toBe(refreshA);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    const createdDuringRefresh = makeJob({
+      id: 'imp-new',
+      name: 'NewDuringRefresh',
+      status: 'cloning',
+      startedAt: 2000,
+      updatedAt: 2000,
+    });
+    upsertProjectImport('dev-1', createdDuringRefresh);
+
+    const preExisting = makeJob({
+      id: 'imp-existing',
+      name: 'PreExisting',
+      status: 'cloning',
+      startedAt: 1000,
+      updatedAt: 1000,
+    });
+    listGate.resolve([preExisting]);
+    expect(await refreshA).toBe(true);
+    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-new', 'imp-existing']);
+
+    const fullPushGate = deferred<ProjectImportJob[]>();
+    remoteInvoke.mockImplementationOnce(() => fullPushGate.promise);
+    const pendingStaleRefresh = refreshProjectImports('dev-1');
+    const authoritative = makeJob({
+      id: 'imp-authoritative',
+      name: 'Authoritative',
+      status: 'cloning',
+      startedAt: 3000,
+      updatedAt: 3000,
+    });
+    applyProjectImportsSnapshot('dev-1', [authoritative]);
+    fullPushGate.resolve([preExisting]);
+    expect(await pendingStaleRefresh).toBe(true);
+    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-authoritative']);
+  });
+
+  it('preserves newer terminal or retired import state and reports completed directories when create or retry replies arrive late', async () => {
     const initialCloning = makeJob({
       id: 'imp-fast-fail',
       status: 'cloning',
@@ -236,7 +269,11 @@ describe('desktop projectImportStore', () => {
       finishedAt: 1050,
     });
     applyProjectImportsSnapshot(null, [pushedFailed]);
-    upsertProjectImport(null, initialCloning);
+    expect(upsertProjectImport(null, initialCloning)).toMatchObject({
+      id: 'imp-fast-fail',
+      status: 'failed',
+      errorCode: 'auth_failed',
+    });
     expect(readVisibleJobs()[0]?.job).toMatchObject({
       id: 'imp-fast-fail',
       status: 'failed',
@@ -246,24 +283,41 @@ describe('desktop projectImportStore', () => {
     const completedJob = makeJob({
       id: 'imp-fast-done',
       status: 'completed',
-      createdProjectKey: 'local:/Projects/Cindy',
+      createdProjectKey: 'local:/Projects/Cindy-Actual',
       startedAt: 2000,
       updatedAt: 2020,
       finishedAt: 2020,
     });
     applyProjectImportsSnapshot(null, [completedJob]);
-    upsertProjectImport(
-      null,
-      makeJob({ id: 'imp-fast-done', status: 'cloning', startedAt: 2000, updatedAt: 2000 }),
-    );
+    expect(
+      upsertProjectImport(
+        null,
+        makeJob({ id: 'imp-fast-done', status: 'cloning', startedAt: 2000, updatedAt: 2000 }),
+      ),
+    ).toMatchObject({
+      id: 'imp-fast-done',
+      status: 'completed',
+      createdProjectKey: 'local:/Projects/Cindy-Actual',
+    });
     expect(readVisibleJobs().some((e) => e.job.id === 'imp-fast-done')).toBe(false);
 
     applyProjectImportsSnapshot(null, []);
-    upsertProjectImport(
-      null,
-      makeJob({ id: 'imp-fast-done', status: 'cloning', startedAt: 2000, updatedAt: 2000 }),
-    );
+    expect(
+      upsertProjectImport(
+        null,
+        makeJob({ id: 'imp-fast-done', status: 'cloning', startedAt: 2000, updatedAt: 2000 }),
+      ),
+    ).toMatchObject({
+      id: 'imp-fast-done',
+      status: 'completed',
+      createdProjectKey: 'local:/Projects/Cindy-Actual',
+    });
     expect(readVisibleJobs().some((e) => e.job.id === 'imp-fast-done')).toBe(false);
+
+    applyProjectImportsSnapshot(null, [makeJob({ id: 'imp-cancelled', status: 'cloning' })]);
+    applyProjectImportsSnapshot(null, []);
+    expect(upsertProjectImport(null, makeJob({ id: 'imp-cancelled', status: 'cloning' }))).toBeNull();
+    expect(readVisibleJobs().some((e) => e.job.id === 'imp-cancelled')).toBe(false);
 
     const oldFailed = makeJob({
       id: 'imp-old-failed',
@@ -292,53 +346,16 @@ describe('desktop projectImportStore', () => {
     const pendingRetry = retryProjectImportJob(null, oldFailed, OWNER);
     applyProjectImportsSnapshot(null, [retryAlreadyFailed]);
     retryGate.resolve({ importJob: retryInitial });
-    await pendingRetry;
+    expect(await pendingRetry).toMatchObject({
+      id: 'imp-retry-new',
+      status: 'failed',
+      errorCode: 'not_found',
+    });
     expect(readVisibleJobs()).toHaveLength(1);
     expect(readVisibleJobs()[0]?.job).toMatchObject({
       id: 'imp-retry-new',
       status: 'failed',
       errorCode: 'not_found',
     });
-  });
-
-  it('discards stale follow-up refresh from failed cancel or dismiss when newer push arrives mid-refresh', async () => {
-    const cloning = makeJob({ id: 'imp-1', status: 'cloning', startedAt: 1000, updatedAt: 1000 });
-    upsertProjectImport(null, cloning);
-
-    const refreshGate1 = deferred<ProjectImportJob[]>();
-    cancelImport.mockResolvedValueOnce({ ok: false });
-    listImports.mockImplementationOnce(() => refreshGate1.promise);
-    const pendingCancel = cancelProjectImportJob(null, 'imp-1', OWNER);
-    await vi.waitFor(() => expect(listImports).toHaveBeenCalledTimes(1));
-
-    const newerRetry = makeJob({ id: 'imp-2', name: 'Newer', status: 'cloning', startedAt: 2000, updatedAt: 2000 });
-    applyProjectImportsSnapshot(null, [newerRetry]);
-    refreshGate1.resolve([cloning]);
-    expect(await pendingCancel).toBe(false);
-    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-2']);
-
-    listImports.mockClear();
-    const cancelErrorGate = deferred<{ ok: boolean }>();
-    cancelImport.mockImplementationOnce(() => cancelErrorGate.promise);
-    const failingCancel = cancelProjectImportJob(null, 'imp-2', OWNER);
-    const failedPush = makeJob({ id: 'imp-2', name: 'Newer', status: 'failed', errorCode: 'timeout', startedAt: 2000, updatedAt: 2100 });
-    applyProjectImportsSnapshot(null, [failedPush]);
-    cancelErrorGate.reject(new Error('rpc failed'));
-    await expect(failingCancel).rejects.toThrow('rpc failed');
-    expect(listImports).not.toHaveBeenCalled();
-    expect(readVisibleJobs()[0]?.job).toMatchObject({ id: 'imp-2', status: 'failed', errorCode: 'timeout' });
-
-    const refreshGate2 = deferred<ProjectImportJob[]>();
-    dismissImport.mockRejectedValueOnce(new Error('dismiss failed'));
-    listImports.mockImplementationOnce(() => refreshGate2.promise);
-    await expect(dismissProjectImportJob(null, 'imp-2', OWNER)).rejects.toThrow('dismiss failed');
-    await vi.waitFor(() => expect(listImports).toHaveBeenCalledTimes(1));
-
-    const replacement = makeJob({ id: 'imp-3', name: 'Replacement', status: 'cloning', startedAt: 3000, updatedAt: 3000 });
-    applyProjectImportsSnapshot(null, [replacement]);
-    refreshGate2.resolve([failedPush]);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(readVisibleJobs().map((e) => e.job.id)).toEqual(['imp-3']);
   });
 });

@@ -193,7 +193,7 @@ describe('mobile projectImportStore', () => {
     );
   });
 
-  it('rolls back optimistic cancel and dismiss on { ok: false } or errors without clobbering newer pushes', async () => {
+  it('keeps cancel and dismiss non-optimistic so failures leave store untouched without clobbering newer pushes', async () => {
     const container = document.createElement('div');
     const root = createRoot(container);
     let observed: readonly ScopedMobileProjectImportJob[] = [];
@@ -213,10 +213,10 @@ describe('mobile projectImportStore', () => {
         upsertMobileProjectImport('dev-new', makeJob({ id: 'mob-cancel', status: 'cloning' }));
       });
       invoke.mockResolvedValueOnce({ ok: false });
-      invoke.mockRejectedValueOnce(new Error('offline'));
       await act(async () => {
         expect(await cancelMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP)).toBe(false);
       });
+      expect(invoke).toHaveBeenCalledTimes(1);
       expect(observed[0]?.job.status).toBe('cloning');
 
       let resolveCancel!: (value: { ok: boolean }) => void;
@@ -230,7 +230,7 @@ describe('mobile projectImportStore', () => {
       act(() => {
         pendingCancel = cancelMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP);
       });
-      expect(observed[0]?.job.status).toBe('cancelling');
+      expect(observed[0]?.job.status).toBe('cloning');
       act(() => {
         applyMobileProjectImportsSnapshot('dev-new', [
           makeJob({ id: 'mob-cancel', status: 'failed', errorCode: 'auth_failed' }),
@@ -240,29 +240,95 @@ describe('mobile projectImportStore', () => {
         resolveCancel({ ok: false });
         expect(await pendingCancel).toBe(false);
       });
+      expect(invoke).toHaveBeenCalledTimes(2);
       expect(observed[0]?.job).toMatchObject({ status: 'failed', errorCode: 'auth_failed' });
 
       invoke.mockResolvedValueOnce({ ok: false });
-      invoke.mockRejectedValueOnce(new Error('offline'));
       await act(async () => {
         expect(await dismissMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP)).toBe(false);
       });
+      expect(invoke).toHaveBeenCalledTimes(3);
       expect(observed.map((e) => e.job.id)).toEqual(['mob-cancel']);
 
       invoke.mockRejectedValueOnce(new Error('network down'));
-      invoke.mockRejectedValueOnce(new Error('offline'));
       await act(async () => {
         await expect(
           dismissMobileProjectImportJob('dev-new', 'mob-cancel', invoke, OWNER_STAMP),
         ).rejects.toThrow('network down');
       });
+      expect(invoke).toHaveBeenCalledTimes(4);
       expect(observed.map((e) => e.job.id)).toEqual(['mob-cancel']);
     } finally {
       act(() => root.unmount());
     }
   });
 
-  it('preserves newer import state across late create/retry replies and mid-refresh pushes', async () => {
+  it('deduplicates concurrent refreshes and preserves both pre-existing and newly upserted jobs across hydration', async () => {
+    const invoke = vi.fn();
+    h.snapshots.set('dev-new', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
+
+    let observed: readonly ScopedMobileProjectImportJob[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    function Harness() {
+      observed = useMobileProjectImports('dev-new');
+      return null;
+    }
+
+    try {
+      act(() => {
+        root.render(createElement(Harness));
+      });
+
+      let resolveList!: (value: ProjectImportJob[]) => void;
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<ProjectImportJob[]>((resolve) => {
+            resolveList = resolve;
+          }),
+      );
+      const refreshA = refreshMobileProjectImports('dev-new', invoke);
+      const refreshB = refreshMobileProjectImports('dev-new', invoke);
+      expect(refreshB).toBe(refreshA);
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        upsertMobileProjectImport(
+          'dev-new',
+          makeJob({ id: 'mob-new', name: 'CreatedDuringRefresh', startedAt: 2000, updatedAt: 2000 }),
+        );
+      });
+
+      const preExisting = makeJob({ id: 'mob-pre', name: 'PreExisting', startedAt: 1000, updatedAt: 1000 });
+      await act(async () => {
+        resolveList([preExisting]);
+        expect(await refreshA).toBe(true);
+      });
+      expect(observed.map((e) => e.job.id)).toEqual(['mob-new', 'mob-pre']);
+
+      let resolveStale!: (value: ProjectImportJob[]) => void;
+      invoke.mockImplementationOnce(
+        () =>
+          new Promise<ProjectImportJob[]>((resolve) => {
+            resolveStale = resolve;
+          }),
+      );
+      const staleRefresh = refreshMobileProjectImports('dev-new', invoke);
+      const authoritative = makeJob({ id: 'mob-auth', startedAt: 3000, updatedAt: 3000 });
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [authoritative]);
+      });
+      await act(async () => {
+        resolveStale([preExisting]);
+        expect(await staleRefresh).toBe(true);
+      });
+      expect(observed.map((e) => e.job.id)).toEqual(['mob-auth']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('preserves newer terminal or retired import state and reports completed directories when create or retry replies arrive late', async () => {
     const invoke = vi.fn();
     h.snapshots.set('dev-new', { settingsVersion: HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT });
 
@@ -287,31 +353,51 @@ describe('mobile projectImportStore', () => {
         updatedAt: 1050,
         finishedAt: 1050,
       });
+      let failedReply: ProjectImportJob | null = null;
       act(() => {
         applyMobileProjectImportsSnapshot('dev-new', [failedFast]);
-        upsertMobileProjectImport(
+        failedReply = upsertMobileProjectImport(
           'dev-new',
           makeJob({ id: 'mob-fast', status: 'cloning', startedAt: 1000, updatedAt: 1000 }),
         );
       });
+      expect(failedReply).toMatchObject({ id: 'mob-fast', status: 'failed', errorCode: 'auth_failed' });
       expect(observed[0]?.job).toMatchObject({ id: 'mob-fast', status: 'failed', errorCode: 'auth_failed' });
 
       const completedFast = makeJob({
         id: 'mob-done',
         status: 'completed',
-        createdProjectKey: 'local:/Projects/Cindy',
+        createdProjectKey: 'local:/Projects/Cindy-Mobile',
         startedAt: 2000,
         updatedAt: 2050,
         finishedAt: 2050,
       });
+      let completedReply: ProjectImportJob | null = null;
       act(() => {
         applyMobileProjectImportsSnapshot('dev-new', [completedFast]);
         applyMobileProjectImportsSnapshot('dev-new', []);
-        upsertMobileProjectImport(
+        completedReply = upsertMobileProjectImport(
           'dev-new',
           makeJob({ id: 'mob-done', status: 'cloning', startedAt: 2000, updatedAt: 2000 }),
         );
       });
+      expect(completedReply).toMatchObject({
+        id: 'mob-done',
+        status: 'completed',
+        createdProjectKey: 'local:/Projects/Cindy-Mobile',
+      });
+      expect(observed).toEqual([]);
+
+      let retiredReply: ProjectImportJob | null = makeJob();
+      act(() => {
+        applyMobileProjectImportsSnapshot('dev-new', [makeJob({ id: 'mob-cancelled', status: 'cloning' })]);
+        applyMobileProjectImportsSnapshot('dev-new', []);
+        retiredReply = upsertMobileProjectImport(
+          'dev-new',
+          makeJob({ id: 'mob-cancelled', status: 'cloning' }),
+        );
+      });
+      expect(retiredReply).toBeNull();
       expect(observed).toEqual([]);
 
       let resolveRetry!: (value: { importJob: ProjectImportJob }) => void;
@@ -340,60 +426,14 @@ describe('mobile projectImportStore', () => {
         resolveRetry({
           importJob: makeJob({ id: 'mob-retry-2', status: 'cloning', startedAt: 3000, updatedAt: 3000 }),
         });
-        await pendingRetry;
+        expect(await pendingRetry).toMatchObject({
+          id: 'mob-retry-2',
+          status: 'failed',
+          errorCode: 'not_found',
+        });
       });
       expect(observed).toHaveLength(1);
       expect(observed[0]?.job).toMatchObject({ id: 'mob-retry-2', status: 'failed', errorCode: 'not_found' });
-
-      const cloning = makeJob({ id: 'mob-stale', status: 'cloning', startedAt: 4000, updatedAt: 4000 });
-      act(() => {
-        applyMobileProjectImportsSnapshot('dev-new', [cloning]);
-      });
-      let resolveRefresh!: (value: ProjectImportJob[]) => void;
-      invoke.mockResolvedValueOnce({ ok: false });
-      invoke.mockImplementationOnce(
-        () =>
-          new Promise<ProjectImportJob[]>((resolve) => {
-            resolveRefresh = resolve;
-          }),
-      );
-      let pendingCancel!: Promise<boolean>;
-      act(() => {
-        pendingCancel = cancelMobileProjectImportJob('dev-new', 'mob-stale', invoke, OWNER_STAMP);
-      });
-      await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
-      const newerPush = makeJob({ id: 'mob-newer', status: 'cloning', startedAt: 5000, updatedAt: 5000 });
-      act(() => {
-        applyMobileProjectImportsSnapshot('dev-new', [newerPush]);
-      });
-      await act(async () => {
-        resolveRefresh([cloning]);
-        expect(await pendingCancel).toBe(false);
-      });
-      expect(observed.map((e) => e.job.id)).toEqual(['mob-newer']);
-
-      let rejectDismiss!: (error: Error) => void;
-      invoke.mockImplementationOnce(
-        () =>
-          new Promise<never>((_resolve, reject) => {
-            rejectDismiss = reject;
-          }),
-      );
-      let pendingDismiss!: Promise<boolean>;
-      act(() => {
-        pendingDismiss = dismissMobileProjectImportJob('dev-new', 'mob-newer', invoke, OWNER_STAMP);
-      });
-      const pushedReplacement = makeJob({ id: 'mob-after-throw', status: 'cloning', startedAt: 6000, updatedAt: 6000 });
-      act(() => {
-        applyMobileProjectImportsSnapshot('dev-new', [pushedReplacement]);
-      });
-      const callsBeforeReject = invoke.mock.calls.length;
-      await act(async () => {
-        rejectDismiss(new Error('rpc error'));
-        await expect(pendingDismiss).rejects.toThrow('rpc error');
-      });
-      expect(invoke).toHaveBeenCalledTimes(callsBeforeReject);
-      expect(observed.map((e) => e.job.id)).toEqual(['mob-after-throw']);
     } finally {
       act(() => root.unmount());
     }

@@ -443,8 +443,18 @@ export function ProjectSettingsSheet({
       ])) as { createdProjectKey?: string; importJob?: ProjectImportJob };
       if (!isMobileAuthOwnerCurrent(owner)) return;
       if (result?.importJob) {
-        upsertMobileProjectImport(deviceId, result.importJob);
-        onImportStarted?.(result.importJob);
+        const currentJob = upsertMobileProjectImport(deviceId, result.importJob);
+        if (currentJob?.status === "completed") {
+          const createdDirectory = currentJob.createdProjectKey?.startsWith("local:")
+            ? currentJob.createdProjectKey.slice(6)
+            : currentJob.directory;
+          if (create) onCreated?.(createdDirectory);
+        } else if (
+          currentJob &&
+          (currentJob.status === "cloning" || currentJob.status === "cancelling")
+        ) {
+          onImportStarted?.(currentJob);
+        }
         onClose();
         return;
       }
