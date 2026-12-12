@@ -1282,6 +1282,7 @@
 | `maker:schedule:list-runs` | invoke | contract | — | 1 | `maker-ipc/schedule.ts` 等 2 个文件 |
 | `maker:schedule:list-runs:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:schedule:list-sidebar-index-runs` | invoke | contract | — | 2 | `maker-ipc/schedule.ts` 等 2 个文件 |
+| `maker:schedule:list-sidebar-index-runs:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:schedule:list-templates` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |
 | `maker:schedule:list:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:schedule:mark-all-runs-read` | invoke | contract | — | 0 | `maker-ipc/schedule.ts` 等 2 个文件 |
