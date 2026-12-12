@@ -37,6 +37,16 @@ export default {
       storage: { 'sidebar.cardMode': mode === 'card-columns' ? 'card' : mode },
       data: { showPinned: true, profiles: [], remoteBots: [], route: '/bots', sidebarWidth: mode === 'card-columns' ? 440 : mode === 'card' ? 240 : 260 },
     }])),
+    'pinned-active-contrast': {
+      about: '#15812: Active card outline remains visible against the active fill in Cindy Light and Dark',
+      storage: { 'sidebar.cardMode': 'card' },
+      data: { showPinned: true, showActivePin: true, profiles: [], remoteBots: [], route: '/bots', sidebarWidth: 240 },
+    },
+    'pinned-active-contrast-classic': {
+      about: 'Classic Dark keeps a visible outline on the selected pinned task',
+      storage: { 'sidebar.cardMode': 'card', theme: 'dark', 'theme.familyId': 'default' },
+      data: { showPinned: true, showActivePin: true, profiles: [], remoteBots: [], route: '/bots', sidebarWidth: 240 },
+    },
     'startup-read-error': {
       about: 'A failed roster read offers explicit recovery instead of an empty-roster create invitation; presentation fixture only',
       data: { profiles: [], remoteBots: [], route: '/bots', loadState: 'error' },
@@ -296,6 +306,33 @@ export default {
       assert.equal(await page.getByRole('status').innerText(), await ui.t('ccAgent.common.loading'));
       assert.equal(await page.getByRole('status').isVisible(), true);
       assert.equal(await page.getByRole('alert').count(), 0);
+      return;
+    }
+    if (ui.case === 'pinned-active-contrast' || ui.case === 'pinned-active-contrast-classic') {
+      if (ui.case === 'pinned-active-contrast-classic') {
+        assert.equal(await page.locator('html').getAttribute('data-theme'), 'default-dark');
+      }
+      const active = page.locator('.pinned-project-card [data-sidebar-session-row][aria-current="page"]');
+      const contrast = await active.evaluate(row => {
+        const { backgroundColor, boxShadow } = getComputedStyle(row);
+        const border = boxShadow.match(/(?:rgba?|color)\([^)]*\)/g)?.at(-1);
+        if (!border) throw new Error('Active card outline is missing');
+        const context = document.createElement('canvas').getContext('2d');
+        const luminance = () => {
+          const rgb = Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3)
+            .map(value => value / 255)
+            .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        };
+        context.fillStyle = backgroundColor;
+        context.fillRect(0, 0, 1, 1);
+        const fill = luminance();
+        context.fillStyle = border;
+        context.fillRect(0, 0, 1, 1);
+        const outline = luminance();
+        return (Math.max(fill, outline) + 0.05) / (Math.min(fill, outline) + 0.05);
+      });
+      assert.ok(contrast >= 3, `Active card outline contrast ${contrast.toFixed(2)}:1 must reach 3:1`);
       return;
     }
     if (ui.case.startsWith('pinned-sort-drag-')) {

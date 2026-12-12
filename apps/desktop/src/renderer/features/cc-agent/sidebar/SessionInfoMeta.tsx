@@ -197,7 +197,7 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
   }
   const title = titleParts.join(' · ');
   return (
-    <span className="flex shrink-0 items-center gap-0.5 font-mono" title={title}>
+    <span data-task-info-pr className="flex shrink-0 items-center gap-0.5 font-mono" title={title}>
       <span className="relative shrink-0">
         <Icon size={11} strokeWidth={1.75} className="block" style={{ color }} />
         {showDot ? (
@@ -217,7 +217,7 @@ function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: bo
           />
         ) : null}
       </span>
-      {prNumberLabel(prRef)}
+      <span data-task-info-value>{prNumberLabel(prRef)}</span>
     </span>
   );
 }
@@ -239,6 +239,7 @@ function WorktreePiece({ info }: { info: SessionWorktreeInfo }) {
       <button
         type="button"
         aria-label={openLabel}
+        data-worktree-reveal
         onClick={(event) => {
           event.stopPropagation();
           void window.electronAPI
@@ -265,7 +266,11 @@ function WorktreePiece({ info }: { info: SessionWorktreeInfo }) {
 function SidebarRelativeTime({ dateTime, fallback }: { dateTime: string; fallback: string }) {
   const { t } = useTranslation();
   useMinuteClock();
-  return <time dateTime={dateTime}>{formatSidebarTime(dateTime, t) || fallback}</time>;
+  return (
+    <time data-task-info-value dateTime={dateTime}>
+      {formatSidebarTime(dateTime, t) || fallback}
+    </time>
+  );
 }
 
 export function SessionInfoMeta({
@@ -284,6 +289,7 @@ export function SessionInfoMeta({
   if (pieces.length === 0 && !prRef && !worktree) return null;
   return (
     <span
+      data-task-info-revealable-worktree={worktree?.canReveal || undefined}
       className={cn(
         'flex min-w-0 items-center gap-1 truncate text-right text-xs font-medium tabular-nums',
         isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
@@ -297,7 +303,12 @@ export function SessionInfoMeta({
         <WorktreePiece info={worktree} />
       )}
       {pieces.map((piece, index) => (
-        <span key={piece.key} className="flex shrink-0 items-center gap-1" title={piece.title}>
+        <span
+          key={piece.key}
+          data-task-info-text={piece.key !== 'worktree' || undefined}
+          className="flex shrink-0 items-center gap-1"
+          title={piece.title}
+        >
           {(index > 0 ||
             (prRef && !pieces.some((p) => p.key === 'pr')) ||
             (worktree && !pieces.some((p) => p.key === 'worktree'))) && (
@@ -316,7 +327,7 @@ export function SessionInfoMeta({
           ) : piece.dateTime ? (
             <SidebarRelativeTime dateTime={piece.dateTime} fallback={piece.text} />
           ) : (
-            piece.text
+            <span data-task-info-value>{piece.text}</span>
           )}
         </span>
       ))}
