@@ -1,6 +1,7 @@
 package com.cindy.windowlayout
 
 import android.content.Context
+import android.content.res.Configuration
 import android.util.Log
 import android.view.ViewTreeObserver
 import androidx.window.layout.FoldingFeature
@@ -89,6 +90,7 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     val geometry: Map<String, Any> = mapOf(
       "width" to width / density,
       "height" to height / density,
+      "windowLandscape" to (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE),
       "regions" to regions,
       "reservedRegionsSupported" to true,
     )

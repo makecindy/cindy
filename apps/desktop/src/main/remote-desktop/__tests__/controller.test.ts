@@ -1949,6 +1949,78 @@ it('joins duplicate privacy initialization and invalidates it on control loss', 
   await errors;
 });
 
+describe('dragging to another display', () => {
+  async function dragHarness() {
+    const h = harness();
+    const caps = await h.deps.capabilities();
+    const display = { id: '2', name: 'Second', width: 2560, height: 1440 };
+    h.deps.capabilities = async () => ({ ...caps, dragDisplay: true, displays: [...caps.displays, display] });
+    h.deps.redirectDrag = vi.fn(async () => {});
+    h.deps.pauseVideo = vi.fn(() => true);
+    h.deps.resumeVideo = vi.fn(async () => true);
+    const { lease } = await h.start();
+    const request = { op: 'dragDisplay', lease, sequence: 4, fromDisplayId: '1', displayId: '2', x: 0.2, y: 0.8 };
+    const begin = async () => {
+      await h.controller.request('phone', { op: 'control', lease, enabled: true });
+      h.controller.input(lease, 4, [{ kind: 'button', button: 0, down: true, x: 0.2, y: 0.8 }]);
+    };
+    return { ...h, lease, request, display, begin };
+  }
+  it('keeps the input helper and control alive and updates the source for the return trip', async () => {
+    const h = await dragHarness();
+    await h.begin();
+    vi.mocked(h.deps.stopInput).mockClear();
+    await expect(h.controller.request('phone', h.request)).resolves.toEqual({
+      lease: h.lease, display: h.display, controlling: true, videoKept: true,
+    });
+    expect(h.deps.redirectDrag).toHaveBeenCalledWith('1', '2', 0.2, 0.8);
+    expect(h.deps.resumeVideo).toHaveBeenCalledWith(h.display);
+    await expect(h.controller.request('phone', h.request)).rejects.toThrow('DESKTOP_DISPLAY_BUSY');
+    h.controller.input(h.lease, 5, [{ kind: 'move', x: 0.8, y: 0.4 }]);
+    await h.controller.request('phone', { ...h.request, sequence: 5, fromDisplayId: '2', displayId: '1' });
+    expect(h.deps.redirectDrag).toHaveBeenLastCalledWith('2', '1', 0.2, 0.8);
+    expect(h.deps.stopInput).not.toHaveBeenCalled();
+    h.controller.input(h.lease, 6, [{ kind: 'button', button: 0, down: false, x: 0.8, y: 0.4 }]);
+    await expect(h.controller.request('phone', { ...h.request, sequence: 6 })).rejects.toThrow();
+  });
+  it('requires the controlling peer, a held primary button, current sequence and a real target', async () => {
+    const h = await dragHarness();
+    await expect(h.controller.request('phone', h.request)).rejects.toThrow('DESKTOP_VIEW_ONLY');
+    await h.begin();
+    await expect(h.controller.request('other', h.request)).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(h.controller.request('phone', { ...h.request, sequence: 3 })).rejects.toThrow();
+    await expect(h.controller.request('phone', { ...h.request, displayId: '9' })).rejects.toThrow();
+    expect(h.deps.pauseVideo).not.toHaveBeenCalled();
+    expect(h.deps.redirectDrag).not.toHaveBeenCalled();
+    expect(h.deps.input).toHaveBeenLastCalledWith([{ kind: 'release' }]);
+  });
+  it('cancels safely if input is released while capture is switching', async () => {
+    const h = await dragHarness();
+    await h.begin();
+    let finish!: (ok: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+    h.deps.resumeVideo = vi.fn(() => pending);
+    const swap = h.controller.request('phone', h.request);
+    await Promise.resolve();
+    expect(h.deps.resumeVideo).toHaveBeenCalled();
+    h.controller.input(h.lease, 5, [{ kind: 'release' }]);
+    finish(true);
+    await expect(swap).rejects.toThrow();
+    expect(h.deps.input).toHaveBeenLastCalledWith([{ kind: 'release' }]);
+    expect(h.deps.redirectDrag).not.toHaveBeenCalled();
+    expect(h.controller.state).toBeNull();
+  });
+  it('drops control on a failed capture swap and rejects replay', async () => {
+    const h = await dragHarness();
+    await h.begin();
+    h.deps.resumeVideo = async () => false;
+    await expect(h.controller.request('phone', h.request)).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+    expect(h.controller.state).toBeNull();
+    expect(h.deps.redirectDrag).not.toHaveBeenCalled();
+    await expect(h.controller.request('phone', h.request)).rejects.toThrow();
+  });
+});
+
 describe('live display switch', () => {
   function modes(h: ReturnType<typeof harness>) {
     h.deps.displayModes = vi.fn(async () => [

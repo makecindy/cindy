@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { remoteDesktopViewerHtml } from "../src/remote-desktop/viewerHtml.ts";
 
-const html = remoteDesktopViewerHtml("#222222", "#ffffff");
+const android = process.argv.includes("--android-hardware");
+const html = remoteDesktopViewerHtml("#222222", "#ffffff", false, android);
 const server = createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html" });
   res.end(
@@ -17,12 +18,14 @@ let browser;
 try {
   browser = await chromium.launch({
     headless: true,
-    executablePath: process.argv[2],
+    args: ["--allow-loopback-in-peer-connection", "--use-fake-device-for-media-stream"],
+    executablePath: process.argv.slice(2).find((arg) => !arg.startsWith("--")),
   });
   const context = await browser.newContext();
   const host = await context.newPage(),
     viewer = await context.newPage();
   const origin = `http://127.0.0.1:${server.address().port}`;
+  await context.grantPermissions(["camera"], { origin });
   await host.goto(origin);
   let activeAttempt,
     dropped = false,
@@ -57,6 +60,12 @@ try {
           trickleIce: true,
         });
         await send({ type: "control", enabled: true });
+        if (android) {
+          await send({ type: "focusHardware", enabled: true });
+          await send({ type: "peripherals", epoch: "lease", mac: true, macShortcuts: true });
+        }
+      } else if (message.type === "iceConfig") {
+        await send({ type: "iceConfig", epoch: "lease", attemptId: message.attemptId, iceServers: [] });
       } else if (message.type === "offer") {
         activeAttempt = message.attemptId;
         const answer = await host.evaluate(async (sdp) => {
@@ -173,6 +182,21 @@ try {
     null,
     { timeout: 5000 },
   );
+  if (android) {
+    await viewer.keyboard.press("Control+c");
+    await viewer.mouse.move(300, 300);
+    await viewer.mouse.down();
+    await viewer.mouse.move(800, 320, { steps: 6 });
+    await viewer.mouse.up();
+    await host.waitForFunction(() =>
+      window.inputs.some((m) => m.events?.some((e) => e.kind === "button" && !e.down)), null,
+      { timeout: 5000 });
+    const events = await host.evaluate(() => window.inputs.flatMap((m) => m.events ?? []));
+    assert.deepEqual(events.filter((e) => e.kind === "button").map((e) => [e.button, e.down]),
+      [[0, true], [0, false]]);
+    assert.deepEqual(events.filter((e) => ["MetaLeft", "KeyC"].includes(e.code)).map((e) => [e.code, e.down]),
+      [["MetaLeft", true], ["KeyC", true], ["KeyC", false], ["MetaLeft", false]]);
+  }
   const oldAttempt = activeAttempt;
   await host.evaluate(() => window.rtc.close());
   await viewer.waitForFunction(
@@ -207,6 +231,7 @@ try {
       delayedCandidates: true,
       lostReply: true,
       input: true,
+      androidHardware: android,
       mediaRecovery: true,
     }),
   );

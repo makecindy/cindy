@@ -235,6 +235,7 @@ export interface RemoteDesktopCapabilities {
   channelRequests?: boolean;
   signalingContinuity?: boolean;
   liveDisplaySwitch?: boolean;
+  dragDisplay?: boolean;
   autoControl?: boolean;
   backgroundViewing?: boolean;
   cursorOverlay?: boolean;
@@ -385,6 +386,15 @@ export type RemoteDesktopRequest =
   | { op: "clipboardSync"; lease: string; enabled: boolean }
   | { op: "clipboardVersion"; lease: string }
   | { op: "editableClick"; lease: string; sequence: number }
+  | {
+      op: "dragDisplay";
+      lease: string;
+      sequence: number;
+      fromDisplayId: string;
+      displayId: string;
+      x: number;
+      y: number;
+    }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
   | { op: "capabilities" }
@@ -574,6 +584,16 @@ export function parseRemoteDesktopRequest(
     return { op: v.op, lease, enabled: v.enabled };
   if (v.op === "editableClick" && Number.isSafeInteger(v.sequence) && (v.sequence as number) >= 0)
     return { op: v.op, lease, sequence: v.sequence as number };
+  if (
+    v.op === "dragDisplay" && Number.isSafeInteger(v.sequence) && (v.sequence as number) >= 0 &&
+    typeof v.fromDisplayId === "string" && /^-?\d{1,16}$/.test(v.fromDisplayId) &&
+    typeof v.displayId === "string" && /^-?\d{1,16}$/.test(v.displayId) &&
+    v.displayId !== v.fromDisplayId && unit(v.x) && unit(v.y)
+  )
+    return {
+      op: v.op, lease, sequence: v.sequence as number, fromDisplayId: v.fromDisplayId,
+      displayId: v.displayId, x: v.x, y: v.y,
+    };
   if (v.op === "clipboardVersion") return { op: v.op, lease };
   if (v.op === "viewerHidden" && typeof v.hidden === "boolean")
     return { op: v.op, lease, hidden: v.hidden };
@@ -764,6 +784,7 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "clipboardSync",
   "clipboardVersion",
   "editableClick",
+  "dragDisplay",
   "screenShape",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;

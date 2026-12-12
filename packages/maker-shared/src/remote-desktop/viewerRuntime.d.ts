@@ -8,5 +8,6 @@ export function mountRemoteDesktopViewer(
     keyCodes: readonly string[];
     desktop?: boolean;
     nativeMedia?: boolean;
+    androidHardwareInput?: boolean;
   },
 ): { receive(message: object): void; dispose(): void };
