@@ -7,6 +7,8 @@ import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import { openBrowserAsync } from 'expo-web-browser';
 import { writeClipboardText } from '@/session/messageActions';
 import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { NativePreviewModal } from '@/session/NativePreviewModal';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import {
   BotGroupTextAttachmentPreview,
   botGroupTextAttachmentPreviewKind,
@@ -177,6 +179,25 @@ describe('bot-group text attachment preview kinds', () => {
 });
 
 describe('BotGroupTextAttachmentPreview', () => {
+  it('keeps the timeline covered during a failed text preview and until the last preview closes', async () => {
+    downloadState.failedCount = 1;
+    expect(hasActiveNativeModal()).toBe(false);
+    const { container, onClose } = await renderPreview('markdown', 'notes.md', '');
+    expect(container.querySelector('[data-testid="groupChat.server.attachmentPreview.failed"]')).not.toBeNull();
+    expect(hasActiveNativeModal()).toBe(true);
+    const other = createRoot(document.createElement('div'));
+    try {
+      act(() => other.render(<NativePreviewModal visible />));
+      act(() => root!.render(null));
+      expect(hasActiveNativeModal()).toBe(true);
+      act(() => other.render(<NativePreviewModal visible={false} />));
+      expect(hasActiveNativeModal()).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      act(() => other.unmount());
+    }
+  });
+
   it('renders HTML with JavaScript disabled after resolving a fresh HTTPS attachment', async () => {
     const { container, resolve } = await renderPreview('html', 'report.html', '<script>steal()</script><p>Report</p>');
     const reader = container.querySelector('[data-testid="groupChat.server.attachmentHtmlPreview"]');

@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { TextDocumentPreview } from "./TextDocumentPreview";
 import {
@@ -6,7 +7,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ExternalLink } from 'lucide-react-native';
 import { ActivityIndicator,
-  Alert, Modal, Pressable, StyleSheet, View } from 'react-native';
+  Alert, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
@@ -192,7 +193,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
 
   const canvas = state.status === 'ready' && !source && kind === 'diagram';
   return (
-    <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+    <NativePreviewModal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <SafeAreaProvider>
         <SafeAreaView
           edges={canvas ? [] : ['bottom', 'left', 'right']}
@@ -266,7 +267,7 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
               <PreviewFooter />
         </SafeAreaView>
       </SafeAreaProvider>
-    </Modal>
+    </NativePreviewModal>
   );
 }
 

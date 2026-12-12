@@ -1,5 +1,5 @@
 import { useNavigation } from 'expo-router';
-import { useNativeSheetPresentation } from './nativeModalPresentation';
+import { NativePreviewModal } from './NativePreviewModal';
 import { Image } from 'expo-image';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -169,7 +169,6 @@ export const ImageLightbox = memo(function ImageLightbox({
   annotation,
   autoAnnotate = false,
 }: ImageLightboxProps) {
-  useNativeSheetPresentation({ kind: 'sheet-modal', name: 'image-lightbox', visible: true });
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { width, height } = useWindowDimensions();
@@ -710,7 +709,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [navigation]);
 
   return (
-    <Modal
+    <NativePreviewModal
       animationType="fade"
       onRequestClose={handleRequestClose}
       statusBarTranslucent
@@ -981,7 +980,7 @@ export const ImageLightbox = memo(function ImageLightbox({
         </PreviewFooter>
         ) : null}
       </GestureHandlerRootView>
-    </Modal>
+    </NativePreviewModal>
   );
 });
 

@@ -1,3 +1,4 @@
+import { NativePreviewModal } from "./NativePreviewModal";
 import { usePreviewChromeFrame } from "./usePreviewChromeFrame";
 import { ImageLightbox } from "./ImageLightbox";
 import { buildMediaPayload, type AudioAttachmentPhase } from "./messagePayload";
@@ -9,7 +10,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Platform,
   Pressable,
   StatusBar,
@@ -139,7 +139,7 @@ export function RemoteAttachmentPreview(props: {
       />
     );
   return (
-    <Modal
+    <NativePreviewModal
       visible
       animationType="slide"
       presentationStyle="fullScreen"
@@ -149,7 +149,7 @@ export function RemoteAttachmentPreview(props: {
       <SafeAreaProvider>
         <RemoteAttachmentBody {...props} resolve={resolve} />
       </SafeAreaProvider>
-    </Modal>
+    </NativePreviewModal>
   );
 }
 
