@@ -18,7 +18,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 sysinfo = "0.32"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 walkdir = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 anyhow = "1"
