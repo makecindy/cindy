@@ -1,7 +1,29 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
+import { hasOpenLightboxLayer, subscribeLightboxLayerPresence } from '@/lib/lightboxLayer';
 
 const PANE_READING_EVENT = 'cindy:group-mention-pane-reading';
 const pendingLayoutClaims = new WeakMap<Document, { target: HTMLElement; focused: Element | null }>();
+let readingIntentClock = 0;
+let lastReadingPause = 0;
+
+export function captureGroupMentionReadingIntent(): number {
+  readingIntentClock = Math.max(readingIntentClock + 1, Math.floor((performance.timeOrigin + performance.now()) * 1000));
+  return readingIntentClock;
+}
+
+export function invalidateGroupMentionReadingIntent(): void {
+  lastReadingPause = captureGroupMentionReadingIntent();
+}
+
+export function canResumeGroupMentionReading(intent: number | undefined): boolean {
+  return !hasOpenLightboxLayer() && (intent === undefined || intent > lastReadingPause);
+}
+
+export function useGroupMentionReadingPreviewGuard(): void {
+  useLayoutEffect(() => subscribeLightboxLayerPresence(() => {
+    if (hasOpenLightboxLayer()) invalidateGroupMentionReadingIntent();
+  }), []);
+}
 
 export function claimGroupMentionPaneReading(target: HTMLElement) {
   const doc = target.ownerDocument;

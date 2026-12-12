@@ -4,7 +4,7 @@ import { InvokeScheduler } from '../../../../../../../packages/device-link/src/i
 
 import { copyRenderedSelection } from '../../../../test/vitest/rendererSelectionStyles';
 
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -28,6 +28,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { acquirePageTextAccess } from '@/lib/pageTextAccess';
+import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
 import { ChatThreadPanel } from '../ChatThreadPanel';
@@ -716,6 +717,58 @@ describe('BotGroupChatView', () => {
     expect(mocks.getBotGroup.mock.calls.filter(([, options]) => options?.beforeSequence).map(([, options]) => options!.beforeSequence))
       .toEqual([70, 60, 50, 40, 30, 20, 10]);
     expect(mocks.toastInfo).not.toHaveBeenCalledWith('bots.groupChat.quote.unavailable');
+    expect(mask.markMentionsRead).not.toHaveBeenCalled();
+  });
+
+  it.each(['none', 'draft', 'preview'] as const)('locates a deferred main mention without overriding a newer %s pause', async pause => {
+    const original = msg({ id: 'deferred-mention', sequence: 1, authorKind: 'user', authorBotId: 'nana', authorName: 'Nana', content: '@Me deferred original' });
+    const base = detail({ serverBacked: true, hasMoreBefore: true, messages: [msg({ id: 'latest', sequence: 70 })], pageOldestSequence: 70 });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => {
+      if (!options?.beforeSequence) return { ok: true, group: base };
+      await gate;
+      return { ok: true, group: { ...base, pageOldestSequence: 1, hasMoreBefore: false, messages: [original] } };
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.botGroupMessageId === original.id ? new DOMRect(0, 30, 200, 40) : new DOMRect();
+    });
+    const claimed = vi.fn();
+    document.addEventListener('cindy:group-mention-pane-reading', claimed);
+    onTestFinished(() => { bounds.mockRestore(); document.removeEventListener('cindy:group-mention-pane-reading', claimed); });
+    function PreviewToggle() {
+      const [open, setOpen] = useState(false);
+      useLightboxLayerPresence(open);
+      return <><button type="button" onClick={() => setOpen(value => !value)}>Toggle preview layer</button>
+        {open && <div data-lightbox-layer="" />}</>;
+    }
+    const mask = { groupId: 'g1', status: 'off', self: { id: 'self', name: 'Me' }, companions: [], attributions: {},
+      settings: { companionId: null, enabled: false, trigger: 'manual', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 30, collectTodos: false, digest: 'manual' },
+      unreadMentions: [{ messageId: original.id, sequence: '1', authorName: 'Nana', text: original.content }],
+      markMentionsRead: vi.fn(), saving: false } as unknown as GroupMaskPresentation;
+    render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><GroupMaskContext.Provider value={mask}>
+      <HeaderSlot /><BotGroupChatView /><PreviewToggle />
+    </GroupMaskContext.Provider></FeatureSidebarSlotProvider></Tooltip.Provider>);
+    const timeline = await screen.findByTestId('bot-group-timeline');
+    Object.defineProperty(timeline, 'clientHeight', { configurable: true, value: 500 });
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    fireEvent.click(document.querySelector('[data-mention-message="deferred-mention"]')!);
+    await waitFor(() => expect(mocks.getBotGroup.mock.calls.some(([, options]) => options?.beforeSequence)).toBe(true));
+    const draft = screen.getByRole('textbox') as HTMLTextAreaElement;
+    if (pause === 'draft') {
+      act(() => draft.focus());
+      fireEvent.change(draft, { target: { value: 'Continue typing' } });
+    } else if (pause === 'preview') {
+      const toggle = screen.getByText('Toggle preview layer');
+      fireEvent.click(toggle); fireEvent.click(toggle);
+    }
+    await act(async () => { finish(); await gate; });
+    await waitFor(() => expect(timeline.querySelector('[data-bot-group-message-id="deferred-mention"] [data-group-locate-highlight]:not([hidden])')).not.toBeNull());
+    expect(claimed).toHaveBeenCalledTimes(pause === 'none' ? 1 : 0);
+    if (pause === 'draft') {
+      expect(document.activeElement).toBe(draft);
+      expect(draft.value).toBe('Continue typing');
+    }
     expect(mask.markMentionsRead).not.toHaveBeenCalled();
   });
 
@@ -7203,6 +7256,44 @@ describe('sidebar topic reply navigation', () => {
     mocks.thread.mockClear();
     return { view, value };
   }
+  it.each([
+    { kind: 'personal mention', personalMention: true, stalled: false, expected: [800, 700, 600, 500, 400, 300, 200] },
+    { kind: 'ordinary focus', personalMention: false, stalled: false, expected: [800, 700, 600, 500, 400] },
+    { kind: 'stalled personal mention', personalMention: true, stalled: true, expected: [800, 700] },
+  ])('follows only advancing topic history for $kind', async ({ kind, personalMention, stalled, expected }) => {
+    const group = detail({ id: `topic-history-${kind}`, serverBacked: true, historyRevision: 'focus-history' });
+    const root = msg({ id: rootId, content: 'History topic' });
+    const original = msg({ id: messageId, sequence: 100, authorKind: 'bot', authorBotId: 'mimi', threadRootId: rootId, content: 'Old personal mention original' });
+    mocks.thread.mockImplementation(async ({ before }: { before?: number }) => {
+      const floor = before === undefined ? 800 : stalled && before === 700 ? 700 : before - 100;
+      return { ok: true, root, historyRevision: group.historyRevision, pageOldestSequence: floor, hasMore: floor > 100,
+        replies: floor === 100 ? [original] : [] };
+    });
+    const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this.hasAttribute('data-bot-group-message-id') ? 100 : 0, 400, 60);
+    });
+    try {
+      render(<Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId={rootId} focus={{ messageId, nonce: 1, personalMention }} embedded onClose={vi.fn()} />
+      </Tooltip.Provider>);
+      if (personalMention && !stalled) {
+        const row = (await screen.findByText(original.content)).closest('[data-bot-group-message-id]')!;
+        await waitFor(() => expect(row.querySelector('[data-group-locate-highlight]')?.hasAttribute('hidden')).toBe(false));
+        expect(mocks.toastInfo).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith('bots.groupChat.server.thread.replyNotFound'));
+        expect(screen.queryByText(original.content)).toBeNull();
+      }
+      const earlier = mocks.thread.mock.calls.map(([request]) => request).filter(request => request.before !== undefined);
+      expect(earlier.map(request => request.before)).toEqual(expected);
+      expect(earlier.every(request => request.markRead === false)).toBe(true);
+    } finally {
+      clientHeight.mockRestore();
+      geometry.mockRestore();
+    }
+  });
+
   it('pauses hidden topic reads, retains loaded replies, and catches up once on return', async () => {
     const group = detail({ id: 'hidden-topic-group', serverBacked: true, historyRevision: 'hidden-topic-history' });
     const root = msg({ id: rootId, content: 'Topic root' });

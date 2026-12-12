@@ -290,9 +290,9 @@ export function GroupThreadTabBody({
   const focus = useMemo(
     () =>
       state.focusMessageId && state.focusNonce
-        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce }
+        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce, readingIntent: state.focusReadingIntent }
         : null,
-    [state.focusMessageId, state.focusNonce, state.focusMentionNonce],
+    [state.focusMessageId, state.focusNonce, state.focusMentionNonce, state.focusReadingIntent],
   );
 
   if (!groupId || !state.rootId) {

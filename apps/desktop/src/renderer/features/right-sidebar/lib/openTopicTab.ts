@@ -8,6 +8,7 @@ import {
   hydrateGroupThreadListTabState,
   hydrateGroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import { captureGroupMentionReadingIntent } from '@/features/bots/useGroupMentionPaneFocus';
 import {
   ensureSidebarTabWindowsStateReady,
   findPoppedOutTabIdByTopicKey,
@@ -77,7 +78,7 @@ export async function openGroupThreadTab(opts: {
   const topicKey = groupThreadTopicKey(opts.groupId, opts.rootId);
   const focusNonce = opts.focusMessageId ? nextFocusNonce() : undefined;
   const focusPatch = opts.focusMessageId && focusNonce !== undefined
-    ? { focusMessageId: opts.focusMessageId, focusNonce, ...(opts.focusPersonalMention ? { focusMentionNonce: focusNonce } : {}) }
+    ? { focusMessageId: opts.focusMessageId, focusNonce, focusReadingIntent: captureGroupMentionReadingIntent(), ...(opts.focusPersonalMention ? { focusMentionNonce: focusNonce } : {}) }
     : undefined;
 
   await ensureSidebarTabWindowsStateReady();

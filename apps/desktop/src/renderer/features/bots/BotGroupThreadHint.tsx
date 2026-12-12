@@ -152,7 +152,8 @@ export function BotGroupThreadHint({ groupId, threads, openRootId, onOpen, onOpe
   return (
     <div className="pointer-events-none absolute bottom-2 right-2 z-raised flex max-w-[calc(100%-16px)] flex-col items-end gap-1">
       {hasMentionInbox && <div data-thread-hint="" data-mention-hint="" className="pointer-events-auto flex max-w-full items-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)]">
-        <button type="button" data-testid="group-mention-hint" data-count={fresh.length} onClick={() => onLocateMention?.(fresh.at(-1)!)}
+        <button type="button" data-testid="group-mention-hint" data-count={fresh.length}
+          onMouseDown={event => event.preventDefault()} onClick={() => onLocateMention?.(fresh.at(-1)!)}
           className={cn('flex min-w-0 items-center gap-2 rounded-full py-1.5 pl-3 pr-1 leading-5', FOCUS)}>
           <AtSign size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
           <UnreadDot />

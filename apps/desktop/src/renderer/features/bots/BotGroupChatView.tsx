@@ -80,7 +80,7 @@ import { BotGroupComposer, type BotGroupComposerHandle } from './BotGroupCompose
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupThreadHint } from './BotGroupThreadHint';
-import { claimGroupMentionPaneReading, useGroupMentionPaneFocus } from './useGroupMentionPaneFocus';
+import { canResumeGroupMentionReading, captureGroupMentionReadingIntent, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
 import { findThreadMessageElement, flashThreadTarget } from './BotGroupThreadViews';
 import {
   BotGroupHeaderStatusText,
@@ -477,12 +477,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setQuoteDraft(current => (current === sent ? null : current));
   }, [quoteDraftScope]);
   const [mentionReading, setMentionReading] = useState(() => !getDraftPresence(attachmentScope));
-  const pauseMentionReading = useCallback(() => setMentionReading(false), []);
+  const pauseMentionReading = useCallback(() => {
+    invalidateGroupMentionReadingIntent();
+    setMentionReading(false);
+  }, []);
+  useGroupMentionReadingPreviewGuard();
   const [mentionListOpen, setMentionListOpen] = useState(false);
   const resumeMentionReading = useCallback(() => { setMentionListOpen(false); setMentionReading(true); }, []);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const mentionJump = useRef<string | null>(null);
+  const mentionJump = useRef<{ messageId: string; readingIntent: number } | null>(null);
   const [highlightIsMention, setHighlightIsMention] = useState(false);
   const [unverifiedOriginals, setUnverifiedOriginals] = useState<ReadonlySet<string>>(NO_IDS);
   const loadingOlderRef = useRef(false);
@@ -1245,7 +1249,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     ? nativeOpenThreadRootId ?? (nativeThreadListActive ? '__list__' : null)
     : threadPanelKey;
   const mainMentionPaneFocused = useGroupMentionPaneFocus(scrollRef, 'main', useNativeSidebar ? nativePanelId : threadPanelKey);
-  const [threadFocus, setThreadFocus] = useState<{ messageId: string; nonce: number; personalMention?: boolean } | null>(null);
+  const [threadFocus, setThreadFocus] = useState<{ messageId: string; nonce: number; personalMention?: boolean; readingIntent?: number } | null>(null);
   const threadOpenerRef = useRef<HTMLElement | null>(null);
   const threadLayoutRef = useRef<HTMLDivElement>(null);
   const threadHeaderRef = useRef<HTMLDivElement>(null);
@@ -1423,7 +1427,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadListOpen(false);
     setThreadOpenedFromList(false);
     setThreadRootId(messageId);
-    setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, personalMention } : null);
+    setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, personalMention, readingIntent: captureGroupMentionReadingIntent() } : null);
   }, [useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
@@ -1663,10 +1667,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     entryScroll.current.settled = true;
     if (locatingRef.current) return false;
     const generation = quoteLocateGeneration.current;
+    const readingIntent = personalMention ? captureGroupMentionReadingIntent() : undefined;
     const find = (list: readonly BotGroupMessageView[]) => list.find(message => message.id === quote.messageId && !message.threadRootId);
     const settle = (original: BotGroupMessageView | undefined): boolean => {
       if (original && !original.deleted) {
-        mentionJump.current = personalMention ? original.id : null;
+        mentionJump.current = readingIntent === undefined ? null : { messageId: original.id, readingIntent };
         setJumpTarget(original.id);
         return true;
       }
@@ -1727,12 +1732,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setJumpTarget(null);
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
-    const personalMention = mentionJump.current === jumpTarget;
+    const request = mentionJump.current;
+    const personalMention = request?.messageId === jumpTarget;
     mentionJump.current = null;
     mentionPositionLocked.current = personalMention;
     if (personalMention) {
       if (!locateGroupMessage(scroller, target)) { mentionPositionLocked.current = false; return; }
-      claimGroupMentionPaneReading(target);
+      if (canResumeGroupMentionReading(request.readingIntent)) {
+        claimGroupMentionPaneReading(target);
+        resumeMentionReading();
+      }
     } else {
       const targetRect = target.getBoundingClientRect();
       const scrollRect = scroller.getBoundingClientRect();
@@ -1744,7 +1753,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       viewportRef.current?.reconcileViewport(target.closest<HTMLElement>('[data-render-item-key]') ?? undefined);
       target.focus({ preventScroll: true });
     }
-    resumeMentionReading();
+    if (!personalMention) resumeMentionReading();
     setHighlightIsMention(personalMention);
     setHighlightId(jumpTarget);
   }, [jumpTarget, rows, resumeMentionReading]);
@@ -1886,7 +1895,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadListOpen(false);
     setThreadOpenedFromList(true);
     setThreadRootId(messageId);
-    setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current } : null);
+    setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, readingIntent: captureGroupMentionReadingIntent() } : null);
   }, []);
   const locateThreadRoot = useCallback((rootId: string) => {
     void actionsRef.current.locateQuoted({ messageId: rootId, sequence: null });
