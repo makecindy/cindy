@@ -47,6 +47,7 @@ import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isScopedPeer, isSharedTaskPeer, providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { equivalentPermissionModes, isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
+import { deviceLinkDisplayName } from '@/hooks/useControllableDevices';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
@@ -758,6 +759,8 @@ async function submit(options: {
     ) => void,
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     getCollaborationStartErrorMessage: () => 'collaboration failed',
+    deviceDirectory: null,
+    deviceLinkDisplayName,
     revealOrcaWorkersTab: vi.fn(async () => {
       if (options.revealTeamSidebarFails) throw new Error('sidebar unavailable');
     }),
