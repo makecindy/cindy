@@ -687,13 +687,21 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
     }));
   },
   stopConnection: async (reason) => {
+    const requireClosed = reason === 'profile-handover';
+    let transportsClosed = false;
     try {
-      await stopBotImConnections();
-      await (isHostClientMode() ? clientModeIm : im).dispose();
+      try {
+        await stopBotImConnections(requireClosed);
+      } finally {
+        await (isHostClientMode() ? clientModeIm : im).dispose(requireClosed);
+      }
+      transportsClosed = true;
     } finally {
-      bindingStore.resetRuntime();
-      await resetTelegramGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
-      await resetChannelGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
+      if (!requireClosed || transportsClosed) {
+        bindingStore.resetRuntime();
+        await resetTelegramGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
+        await resetChannelGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
+      }
     }
   },
   onStartError: (err) => {

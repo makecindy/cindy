@@ -3306,6 +3306,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources({
+  admission: profileOccupancy.admission,
   applySessionModelPreference, assertHostIpcWritable, canPublishSkillhub, companionCloudReads, companionProfilePorts,
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
