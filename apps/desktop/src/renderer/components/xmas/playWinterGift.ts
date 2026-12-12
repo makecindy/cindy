@@ -6,7 +6,9 @@ const FEEDBACK_MAX_MS = 1_800;
 export function finishGiftIfComposerReplaced(button: HTMLButtonElement, fromHover: boolean) {
   const doc = button.ownerDocument;
   const win = doc.defaultView;
-  if (!win || winterReducedMotion(win).matches) return;
+  if (!win) return;
+  const motion = winterReducedMotion(win);
+  if (motion.matches) return;
   const art = button.querySelector<HTMLElement>(':scope > [data-winter-glyph="gift"]');
   if (!art) return;
   const rect = button.getBoundingClientRect();
@@ -40,6 +42,6 @@ export function finishGiftIfComposerReplaced(button: HTMLButtonElement, fromHove
     win.addEventListener('blur', cleanup, { signal });
     win.addEventListener('resize', cleanup, { signal });
     win.addEventListener('scroll', cleanup, { capture: true, passive: true, signal });
-    winterReducedMotion(win).addEventListener('change', cleanup, { signal });
+    motion.addEventListener('change', cleanup, { signal });
   });
 }

@@ -11,6 +11,7 @@ export function winterReducedMotion(win: Window): WinterMotionQuery {
   const appearance = win.electronAPI?.appearanceSettings;
   let matches = Boolean(system?.matches || appearance?.getSync?.()?.motion === 0);
   const listeners = new Set<() => void>();
+  const abortCleanups = new Map<() => void, () => void>();
   let stopSystem: (() => void) | undefined;
   let stopAppearance: (() => void) | undefined;
   const sync = () => {
@@ -32,15 +33,28 @@ export function winterReducedMotion(win: Window): WinterMotionQuery {
     stopSystem = undefined;
     stopAppearance = undefined;
   };
+  const removeListener: WinterMotionQuery['removeEventListener'] = (_type, listener) => {
+    if (!listeners.delete(listener)) return;
+    abortCleanups.get(listener)?.();
+    abortCleanups.delete(listener);
+    stop();
+  };
+  const addListener: WinterMotionQuery['addEventListener'] = (_type, listener, options) => {
+    const signal = options?.signal;
+    if (signal?.aborted) return;
+    listeners.add(listener);
+    if (signal && !abortCleanups.has(listener)) {
+      const onAbort = () => {
+        removeListener('change', listener);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      abortCleanups.set(listener, () => signal.removeEventListener('abort', onAbort));
+    }
+    start();
+  };
   return {
     get matches() { return matches; },
-    addEventListener(_type, listener) {
-      listeners.add(listener);
-      start();
-    },
-    removeEventListener(_type, listener) {
-      listeners.delete(listener);
-      stop();
-    },
+    addEventListener: addListener,
+    removeEventListener: removeListener,
   };
 }
