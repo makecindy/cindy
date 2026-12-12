@@ -467,6 +467,7 @@ export interface SessionsSetStatusResultItem {
   source: string | null;
   archivedAt: number | null;
   status: 'active' | 'archived';
+  unpinned?: true;
 }
 
 export interface RecentWorkdirsMergeWindowsIdentityArgs {

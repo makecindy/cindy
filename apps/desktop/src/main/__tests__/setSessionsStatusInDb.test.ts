@@ -28,6 +28,7 @@ const h = vi.hoisted(() => ({
   captureOwnerScope: false,
   drizzle: {},
   readBindings: vi.fn(),
+  readArchivedRows: vi.fn(),
   getRemoteWorkerByProxySession: vi.fn(),
   requestRecycle: vi.fn(),
   userDataPath: '',
@@ -124,6 +125,7 @@ beforeEach(() => {
   h.upsertRecentWorkdir.mockResolvedValue(true);
   h.captureOwnerScope = false;
   h.readBindings.mockReset().mockResolvedValue([]);
+  h.readArchivedRows.mockReset().mockResolvedValue([]);
   h.getRemoteWorkerByProxySession.mockReset().mockResolvedValue(null);
   h.requestRecycle.mockReset().mockResolvedValue(undefined);
   h.isTurnRunning.mockReset().mockReturnValue(false);
@@ -133,7 +135,7 @@ beforeEach(() => {
     pending: async () => false,
   });
   Object.assign(h.drizzle, {
-    select: () => ({ from: () => ({ where: () => ({ limit: h.readBindings }) }) }),
+    select: () => ({ from: () => ({ where: () => ({ limit: h.readBindings, all: h.readArchivedRows }) }) }),
   });
   setSessionWorktreeRecycle(h.requestRecycle);
   setSessionRuntimeCleanup(h.runtimeCleanup);
@@ -265,6 +267,9 @@ describe('setSessionsStatusInDb', () => {
         archivedAt: archivedAtMs,
       })),
     );
+    h.readArchivedRows.mockResolvedValueOnce(ids.map(id => ({
+      id, status: 'archived', archivedAt: archivedAtMs, pinnedAt: null, summary: null,
+    })));
     let finish!: () => void;
     h.recycleWorktreeForRemovedSession.mockImplementationOnce(
       () =>
@@ -285,6 +290,7 @@ describe('setSessionsStatusInDb', () => {
             snoozedUntil: null,
             snoozedAt: null,
             archivedAt: new Date(archivedAtMs).toISOString(),
+            pinnedAt: null,
           },
         });
     } finally {
@@ -407,6 +413,36 @@ describe('setSessionsStatusInDb', () => {
       { sessionId: 's1', title: 'T1', workingDir: '/repo', status: 'active' },
       { sessionId: 's2', title: 'T2', workingDir: null, status: 'active' },
     ]);
+  });
+
+  it('broadcasts pinnedAt and summary clears when archiving sessions in batch', async () => {
+    const archivedAt = Date.UTC(2026, 11, 8, 10, 5, 43);
+    h.tx.mockResolvedValueOnce([
+      {
+        sessionId: 's1',
+        title: 'Pinned task',
+        workingDir: '/repo',
+        workspaceKind: 'project',
+        archivedAt,
+        status: 'archived',
+        unpinned: true,
+      },
+    ]);
+    h.readArchivedRows.mockResolvedValueOnce([{ id: 's1', status: 'archived', archivedAt, pinnedAt: null, summary: null }]);
+
+    await setSessionsStatusInDb(['s1'], 'archived');
+
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 's1',
+      patch: {
+        status: 'archived',
+        snoozedUntil: null,
+        snoozedAt: null,
+        archivedAt: new Date(archivedAt).toISOString(),
+        pinnedAt: null,
+        summary: null,
+      },
+    });
   });
 
   it('does not broadcast anything when the tx rolls back (NOT_FOUND)', async () => {

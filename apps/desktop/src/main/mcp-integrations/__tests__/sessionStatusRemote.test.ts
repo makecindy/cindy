@@ -79,6 +79,20 @@ describe('remote session archive status', () => {
     expect(s.invoke).toHaveBeenCalledExactlyOnceWith('studio', 'local-db:sessions:patch-meta', ['s1', { status: 'active' }], { preSend: expect.any(Function) });
   });
 
+  it('includes pinnedAt null when archiving a remote session without extra pre-reads', async () => {
+    const s = setup({ ok: true, result: { id: 's1', status: 'archived', pinnedAt: null, title: 'remote title', workingDir: null } });
+    expect(await s.setStatus({ ...request, sessionIds: ['s1'], status: 'archived' })).toEqual({
+      ok: true,
+      changed: [{ sessionId: 's1', status: 'archived', title: 'remote title', workingDir: null }],
+    });
+    expect(s.invoke).toHaveBeenCalledExactlyOnceWith(
+      'studio',
+      'local-db:sessions:patch-meta',
+      ['s1', { status: 'archived', pinnedAt: null }],
+      { preSend: expect.any(Function) },
+    );
+  });
+
   it.each([
     ['DEVICE_OFFLINE', '', 'REMOTE_DEVICE_OFFLINE'],
     ['REMOTE_DISABLED', '', 'REMOTE_DISABLED'],

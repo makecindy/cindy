@@ -14,6 +14,8 @@ import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
+import { createQuietRunArchive } from '../../../scheduler-host/quietRunArchiveCore.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../current.js';
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
@@ -101,7 +103,7 @@ CREATE TABLE sessions (
   context_window_runtime INTEGER,
   fast_mode INTEGER NOT NULL DEFAULT 0,
   cleared_at INTEGER,
-  pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
+  pinned_at INTEGER, summary TEXT, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
   user_send_at INTEGER,
   agent_kind TEXT NOT NULL DEFAULT 'cc',
   orca_role TEXT,
@@ -497,18 +499,24 @@ describe('db worker tx handlers', () => {
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
       await seedSession(client, 'manual', { status: 'active', pinnedAt: 50 });
-      await client.exec("UPDATE sessions SET updated_at = 123 WHERE id = 'manual'");
+      await client.exec("UPDATE sessions SET updated_at = 123, summary = 'pinned summary' WHERE id = 'manual'");
       const manualResult = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived' });
       expect(manualResult).toMatchObject({ sessionId: 'manual', status: 'archived' });
       expect(manualResult.archivedAt).toBeGreaterThan(123);
-      expect(await client.queryOne<{ updatedAt: number; archivedAt: number | null }>("SELECT updated_at AS updatedAt, archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
-        .toEqual({ updatedAt: manualResult.archivedAt, archivedAt: manualResult.archivedAt });
+      expect(await client.queryOne<{ updatedAt: number; archivedAt: number | null; pinnedAt: number | null; summary: string | null }>("SELECT updated_at AS updatedAt, archived_at AS archivedAt, pinned_at AS pinnedAt, summary FROM sessions WHERE id = 'manual'"))
+        .toEqual({ updatedAt: manualResult.archivedAt, archivedAt: manualResult.archivedAt, pinnedAt: null, summary: null });
       const repeated = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived' });
       expect(repeated.archivedAt).toBe(manualResult.archivedAt);
       const restored = await client.tx('sessions.setStatus', { sessionIds: ['manual'], status: 'active' });
       expect(restored[0]).toMatchObject({ sessionId: 'manual', status: 'active', archivedAt: null });
       expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
         .toEqual({ archivedAt: null });
+      await client.exec("UPDATE sessions SET pinned_at = 88, summary = 'batch summary' WHERE id = 'manual'");
+      const archived = await client.tx('sessions.setStatus', { sessionIds: ['manual'], status: 'archived' });
+      expect(archived[0]).toMatchObject({ unpinned: true });
+      expect(await client.queryOne("SELECT status, pinned_at AS pinnedAt, summary FROM sessions WHERE id = 'manual'"))
+        .toEqual({ status: 'archived', pinnedAt: null, summary: null });
+      await client.tx('sessions.setStatus', { sessionIds: ['manual'], status: 'active' });
       const quietRestored = await client.tx('sessions.setTerminalStatus', { sessionId: 'manual', status: 'archived', archivedAt: 777 });
       expect(quietRestored.archivedAt).toBe(777);
       expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
@@ -518,6 +526,51 @@ describe('db worker tx handlers', () => {
       expect(quietNew.archivedAt).toBeNull();
       expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
         .toEqual({ archivedAt: null });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('skips quiet archive when a pin commits after candidate selection (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
+      await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await seedSession(client, 'quiet-race');
+      await seedSession(client, 'quiet-untouched');
+      const rowFor = (id: string) => client.queryOne('SELECT status, pinned_at AS pinnedAt, summary, archived_at AS archivedAt FROM sessions WHERE id = ?', [id]);
+      const published: Array<{ id: string; archivedAt: number | null }> = [];
+      const archive = createQuietRunArchive({
+        lastUserActionAt: () => null,
+        isBusy: () => false,
+        hasPendingInput: () => false,
+        async shouldKeepOpen(row) {
+          if (row.id === 'quiet-race') {
+            expect(row.pinnedAt).toBeNull();
+            await client.exec('UPDATE sessions SET pinned_at = ?, summary = ? WHERE id = ?', [950, 'new summary', row.id]);
+            expect(await rowFor(row.id)).toMatchObject({ status: 'active', pinnedAt: 950, summary: 'new summary' });
+          }
+          return false;
+        },
+        async writeArchive(id, { beforeWrite, archivedAt }) {
+          beforeWrite();
+          const result = await client.tx('sessions.setTerminalStatus', { sessionId: id, status: 'archived', archivedAt });
+          published.push({ id, archivedAt: result.archivedAt });
+        },
+      });
+      setCurrentDbClient(client, 'test-user');
+      try {
+        await archive.archiveIfUntouched('quiet-race', 1000);
+        expect(await rowFor('quiet-race')).toEqual({ status: 'active', pinnedAt: 950, summary: 'new summary', archivedAt: null });
+        expect(published).toEqual([]);
+        await archive.archiveIfUntouched('quiet-untouched', 1000, 500);
+        expect(await rowFor('quiet-untouched')).toMatchObject({ status: 'archived', pinnedAt: null, archivedAt: 500 });
+        expect(published).toEqual([{ id: 'quiet-untouched', archivedAt: 500 }]);
+      } finally {
+        clearCurrentDbClient(client);
+      }
     }, { useInlineWorker });
   });
 
