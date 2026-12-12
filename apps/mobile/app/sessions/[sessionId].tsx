@@ -2561,14 +2561,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!isMobileAuthOwnerCurrent(owner)) return;
         const gateGenAtFire = readAckGateGenRef.current;
         lastAckKeyRef.current = ackKey;
+        const liveActivityAtAck = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);
         const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(sessionId, 'explicit')
-          ?? { cleared: false, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0, receiptVersion: undefined };
+          ?? { cleared: false, previous: null, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0, receiptVersion: undefined };
         const { incomingEpoch, receiptVersion } = optimistic;
+        const activityForToken = optimistic.previous ?? liveActivityAtAck;
+        const expectedCompletionToken =
+          activityForToken?.phase === 'completed' ? activityForToken.completionToken : undefined;
         const isCurrent = () => isMobileAuthOwnerCurrent(owner)
           && isMobileRemoteAttentionReceiptCurrent(sessionId, incomingEpoch, receiptVersion);
         void withTransientRemoteRetry(() => {
           if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
-          return maker.clearSessionAttention(sessionId, 'explicit');
+          return expectedCompletionToken
+            ? maker.clearSessionAttention(sessionId, 'explicit', expectedCompletionToken)
+            : maker.clearSessionAttention(sessionId, 'explicit');
         })
           .then(() => {
             if (!isCurrent()) return;
@@ -2578,7 +2584,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           .catch((err) => {
             if (!isCurrent()) return;
             if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
-              enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
+              enqueueMobileRemoteAttentionReplay(
+                deviceId,
+                sessionId,
+                'explicit',
+                incomingEpoch,
+                receiptVersion,
+                expectedCompletionToken,
+              );
               return;
             }
             if (readAckGateGenRef.current === gateGenAtFire) {

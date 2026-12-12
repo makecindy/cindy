@@ -701,6 +701,28 @@ test('Host manual unread persists across restart, guards higher priority states,
     assert.deepEqual(third.listManualUnreadSessionIds(), []);
   } finally {
     third.dispose();
+  }
+
+  let resolveLookup;
+  const lookupPromise = new Promise(resolve => { resolveLookup = resolve; });
+  const raceTracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    minIntervalMs: 0,
+    streamCoalesceMs: 0,
+    now: () => now,
+    manualUnreadStorageScope: () => ({ userDataDir, ownerId }),
+    readSessionForManualUnread: () => lookupPromise,
+    sessionExists: async () => true,
+  });
+  try {
+    const pendingMark = raceTracker.markManualUnread('s-race');
+    await raceTracker.acknowledgeRead('s-race', 'explicit');
+    resolveLookup({ status: 'active', archivedAt: null, source: null });
+    assert.deepEqual(await pendingMark, { marked: false });
+    assert.equal(raceTracker.getSessionActivity('s-race'), null);
+    assert.equal(raceTracker.listManualUnreadSessionIds().includes('s-race'), false);
+  } finally {
+    raceTracker.dispose();
     fs.rmSync(userDataDir, { recursive: true, force: true });
   }
 });

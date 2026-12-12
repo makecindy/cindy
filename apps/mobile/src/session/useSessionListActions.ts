@@ -347,6 +347,12 @@ export function useSessionListActions(options?: {
     if (!devices) return null;
     const rawHostSession =
       remoteSessionStore.getSessions().find((row) => row.id === session.id) ?? session;
+    const activityAtComplete =
+      kind === 'complete'
+        ? remoteSessionStore.getSessionLiveActivity(session.id, devices.rpcDeviceId)
+        : null;
+    const expectedCompletionToken =
+      activityAtComplete?.phase === 'completed' ? activityAtComplete.completionToken : undefined;
     return new Promise<boolean>((resolve) => {
       const run = () => {
         const promise =
@@ -358,6 +364,7 @@ export function useSessionListActions(options?: {
                   devices.rpcDeviceId,
                   session.id,
                   rawHostSession,
+                  expectedCompletionToken ? { expectedCompletionToken } : undefined,
                 )
               : queueMobileOfflineInboxSnooze(
                   userIdRef.current,

@@ -1119,4 +1119,97 @@ describe('markSessionUnread manual unread and active-view hold', () => {
       removeRemoteSessionActivityEntry('mu-cross-open', 'dev-a');
     }
   });
+
+  it('restricts local mark-unread rollback and token writes to the originating request', async () => {
+    const leaveViewed = registerActiveViewedSession('mu-local-race');
+    const firstMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    const secondMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    const markUnreadMock = vi
+      .fn()
+      .mockReturnValueOnce(firstMark.promise)
+      .mockReturnValueOnce(secondMark.promise);
+    const prevApi = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...prevApi,
+      notificationMarkSessionUnread: markUnreadMock,
+    };
+    try {
+      expect(markSessionUnread('mu-local-race')).toBe(true);
+      expect(clearSessionAttention('mu-local-race', { intent: 'explicit' })).toBe(true);
+      expect(markSessionUnread('mu-local-race')).toBe(true);
+
+      secondMark.resolve({ marked: true, completionToken: 'manual:second-ok' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      firstMark.resolve({ marked: false });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(getSessionAttentionKind('mu-local-race')).toBe('done');
+      expect(isManualUnreadHeld('mu-local-race')).toBe(true);
+
+      applyMainSessionAttentionCleared('mu-local-race', 'passive', {
+        completionToken: 'manual:second-ok',
+        fromRemote: true,
+      });
+      expect(getSessionAttentionKind('mu-local-race')).toBeUndefined();
+      expect(isManualUnreadHeld('mu-local-race')).toBe(false);
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+      leaveViewed();
+    }
+  });
+
+  it('resolves confirmed token from an in-flight remote mark before dispatching an immediate clear', async () => {
+    const pendingMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') return pendingMark.promise;
+      return Promise.resolve(undefined);
+    });
+
+    expect(markSessionUnread('mu-pending-clear', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-pending-clear', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+
+    expect(deviceLinkInvokeMock).toHaveBeenCalledTimes(1);
+    expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+      'dev-a',
+      'notification:mark-session-unread',
+      ['mu-pending-clear'],
+    );
+
+    pendingMark.resolve({ marked: true, completionToken: 'manual:remote-confirmed-1' });
+    await vi.waitFor(() => {
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-pending-clear', 'explicit', 'manual:remote-confirmed-1'],
+      );
+    });
+
+    removeRemoteSessionActivityEntry('mu-pending-clear', 'dev-a');
+
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', [
+      { id: 'mu-pending-indexed', title: 'Indexed', updatedAt: '2026-12-12T00:00:00.000Z' } as never,
+    ]);
+    const pendingIndexedMark = Promise.withResolvers<{ marked: boolean; completionToken?: string }>();
+    deviceLinkInvokeMock.mockReset();
+    deviceLinkInvokeMock.mockImplementation((_deviceId, channel) => {
+      if (channel === 'notification:mark-session-unread') return pendingIndexedMark.promise;
+      return Promise.resolve(undefined);
+    });
+    expect(markSessionUnread('mu-pending-indexed', { deviceId: 'dev-a' })).toBe(true);
+    expect(clearSessionAttention('mu-pending-indexed', { intent: 'explicit', deviceId: 'dev-a' })).toBe(true);
+    pendingIndexedMark.resolve({ marked: true, completionToken: 'manual:remote-confirmed-2' });
+    await vi.waitFor(() => {
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-pending-indexed', 'explicit', 'manual:remote-confirmed-2'],
+      );
+    });
+    removeRemoteSessionActivityEntry('mu-pending-indexed', 'dev-a');
+    remoteProjectsStore.setDeviceSessions('dev-a', 'Mac A', []);
+  });
 });

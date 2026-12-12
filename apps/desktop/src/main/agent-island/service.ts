@@ -460,6 +460,8 @@ export class AgentIslandService {
   private readonly interactionEpochBySession = new Map<string, number>();
   private interactionEpochSequence = 0;
   private unreadAttentionGenerationBySession = new Map<string, number>();
+  private manualUnreadOpSeq = 0;
+  private readonly manualUnreadOpSeqBySession = new Map<string, number>();
   private readonly manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
   private hydratedManualUnreadScopeKey: string | null = null;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
@@ -1134,6 +1136,7 @@ export class AgentIslandService {
     this.interactionEpochBySession.clear();
     this.sessionHadAttentionAtRunStart.clear();
     this.unreadAttentionGenerationBySession.clear();
+    this.manualUnreadOpSeqBySession.clear();
     this.manualUnreadEntries.clear();
     this.hydratedManualUnreadScopeKey = null;
     this.userPromptRollbackTokens.clear();
@@ -1640,6 +1643,7 @@ export class AgentIslandService {
     } else {
       this.silencedRelayHolds.release(sessionId);
       this.unreadAttentionGenerationBySession.delete(sessionId);
+      this.bumpManualUnreadOpSeq(sessionId);
       this.sidebarFacts.delete(sessionId);
       this.sidebarFactsLoading.delete(sessionId);
       this.forgetPersistedManualUnread(sessionId);
@@ -1661,6 +1665,7 @@ export class AgentIslandService {
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
     this.unreadAttentionGenerationBySession.delete(sessionId);
+    this.bumpManualUnreadOpSeq(sessionId);
     for (const key of this.userPromptRollbackTokens.keys()) {
       if (key.startsWith(`${sessionId}:`)) {
         this.userPromptRollbackTokens.delete(key);
@@ -1691,6 +1696,12 @@ export class AgentIslandService {
     this.interactionEpochBySession.set(sessionId, epoch);
   }
 
+  private bumpManualUnreadOpSeq(sessionId: string): number {
+    const next = ++this.manualUnreadOpSeq;
+    this.manualUnreadOpSeqBySession.set(sessionId, next);
+    return next;
+  }
+
   handleSessionAttentionCleared(
     sessionId: string,
     source: 'explicit' | 'passive' = 'passive',
@@ -1709,6 +1720,7 @@ export class AgentIslandService {
       if (deviceAck === 'stale-token') {
         return { cleared: false };
       }
+      this.bumpManualUnreadOpSeq(sessionId);
       if (deviceAck === 'cleared') {
         this.publish();
         return { cleared: true, ...(tokenBefore ? { completionToken: tokenBefore } : {}) };
@@ -1726,6 +1738,7 @@ export class AgentIslandService {
       return { cleared: false };
     }
     if (ack === 'error-immune') return { cleared: true };
+    this.bumpManualUnreadOpSeq(sessionId);
     if (ack === 'not-found') {
       const generation = this.unreadAttentionGenerationBySession.get(sessionId) ?? 0;
       void getSessionRowSnapshot(sessionId)
@@ -1815,7 +1828,14 @@ export class AgentIslandService {
   async handleManualUnreadMarked(sessionId: string): Promise<MarkSessionUnreadResult> {
     if (!sessionId || this.archivedSessionIds.has(sessionId)) return { marked: false };
     this.ensureManualUnreadHydrated();
+    const opSeq = this.bumpManualUnreadOpSeq(sessionId);
     const row = await getSessionRowSnapshot(sessionId).catch(() => null);
+    if (
+      this.manualUnreadOpSeqBySession.get(sessionId) !== opSeq ||
+      this.archivedSessionIds.has(sessionId)
+    ) {
+      return { marked: false };
+    }
     if (row) {
       if (row.status !== 'active' || row.archivedAt != null || row.source === 'plugin-page') {
         return { marked: false };

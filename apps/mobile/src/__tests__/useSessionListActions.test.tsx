@@ -25,6 +25,7 @@ import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
+import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -1930,5 +1931,37 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
       isStillCurrent: () => true,
     });
     expect(replayedArgs).toEqual([['tok-task', 'explicit', 'manual:tok-2']]);
+  });
+
+  it('captures the target device completionToken when queuing an offline inbox complete', async () => {
+    const pinned = {
+      ...task,
+      id: 'offline-complete-tok',
+      deviceLinkDeviceId: 'host',
+      pinnedAt: '2026-12-01T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [pinned]);
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'offline-complete-tok',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1',
+      completionToken: 'turn-before-offline',
+    });
+
+    function OfflineCompleteProbe() {
+      actions = useSessionListActions({ inboxMode: true, isDeviceOffline: () => true });
+      return null;
+    }
+    act(() => root.render(createElement(OfflineCompleteProbe)));
+
+    act(() => {
+      actions.sessionSwipeControls.onComplete?.(pinned);
+    });
+    await vi.waitFor(() => {
+      expect(getMobileOfflineInboxIntent('host', 'offline-complete-tok')?.expectedCompletionToken).toBe(
+        'turn-before-offline',
+      );
+    });
   });
 });

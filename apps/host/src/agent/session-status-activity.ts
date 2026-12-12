@@ -185,6 +185,13 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const sessionHadAttentionAtRunStart = new Map<string, boolean>();
   const unreadAttentionGenerationBySession = new Map<string, number>();
   const manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
+  let manualUnreadOpSeq = 0;
+  const manualUnreadOpSeqBySession = new Map<string, number>();
+  const bumpManualUnreadOpSeq = (sessionId: string): number => {
+    const next = ++manualUnreadOpSeq;
+    manualUnreadOpSeqBySession.set(sessionId, next);
+    return next;
+  };
   let hydratedManualUnreadScopeKey: string | null = null;
   let foregroundSummaryKey = '';
 
@@ -744,6 +751,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           sessionHadAttentionAtRunStart.delete(id);
           const hadState = state.sessions.has(id) || state.remoteUnreadTerminals.has(id);
           unreadAttentionGenerationBySession.delete(id);
+          bumpManualUnreadOpSeq(id);
           forgetPersistedManualUnread(id);
           removeAgentIslandSession(state, id);
           if (hadState || hadHold) {
@@ -893,6 +901,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         allowUnversionedManualUnread: options?.allowUnversionedManualUnread,
       });
       if (ack === 'stale-token' || ack === 'error-immune') return;
+      bumpManualUnreadOpSeq(sessionId);
       if (ack === 'not-found') {
         const generation = unreadAttentionGenerationBySession.get(sessionId) ?? 0;
         if (ports.sessionExists) {
@@ -921,9 +930,12 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     async markManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
       if (disposed || !sessionId || archivedSessions.has(sessionId)) return { marked: false };
       ensureManualUnreadHydrated();
+      const opSeq = bumpManualUnreadOpSeq(sessionId);
       if (ports.readSessionForManualUnread) {
         const row = await ports.readSessionForManualUnread(sessionId).catch(() => null);
-        if (disposed || archivedSessions.has(sessionId)) return { marked: false };
+        if (disposed || archivedSessions.has(sessionId) || manualUnreadOpSeqBySession.get(sessionId) !== opSeq) {
+          return { marked: false };
+        }
         if (row) {
           if (
             (row.status && row.status !== 'active') ||
@@ -937,7 +949,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         }
       } else if (ports.sessionExists && !state.sessions.has(sessionId)) {
         const exists = await ports.sessionExists(sessionId).catch(() => false);
-        if (!exists || disposed || archivedSessions.has(sessionId)) return { marked: false };
+        if (!exists || disposed || archivedSessions.has(sessionId) || manualUnreadOpSeqBySession.get(sessionId) !== opSeq) {
+          return { marked: false };
+        }
       }
       const currentNow = now();
       const result = markAgentIslandSessionManualUnread(state, sessionId, currentNow);

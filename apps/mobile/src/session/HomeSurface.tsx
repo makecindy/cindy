@@ -1322,15 +1322,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       applyPatchedSession: (targetDeviceId, sessionId, patch) => {
         remoteSessionStore.applySessionPatch(targetDeviceId, sessionId, patch);
       },
-      markAutomationTaskRead: async (targetDeviceId, session) => {
+      markAutomationTaskRead: async (targetDeviceId, session, expectedCompletionToken) => {
         const maker = createMobileMakerTransport({ deviceId: targetDeviceId, invoke });
         const archived = session.status === 'archived';
         if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source, archived)) {
           await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true, { archived });
         }
-        const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
-        const expectedCompletionToken =
-          currentActivity?.phase === 'completed' ? currentActivity.completionToken : undefined;
         await (expectedCompletionToken
           ? maker.clearSessionAttention(session.id, 'explicit', expectedCompletionToken)
           : maker.clearSessionAttention(session.id, 'explicit')
