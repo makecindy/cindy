@@ -576,7 +576,7 @@ async function probeMissingSessionStatuses(
       continue;
     }
     if (session.status !== status) terminalIds.add(result.sessionId);
-    remoteProjectsStore.applyPatch(deviceId, result.sessionId, { ...session });
+    remoteProjectsStore.applyPatch(deviceId, result.sessionId, { ...session }, 'snapshot');
   }
   const nextQueue = [
     ...queue.slice(count),
@@ -605,8 +605,10 @@ async function runRefreshRemoteDeviceSessions(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
     if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+    const receiptFence = opts.scope !== 'schedule' ? remoteProjectsStore.beginSnoozeSnapshot(deviceId) : undefined;
     try {
-      if (opts.scope !== 'schedule') {
+      if (receiptFence) {
+        const { protectedIds } = receiptFence;
         const value = await window.electronAPI.deviceLink.invoke(
           deviceId,
           'local-db:sessions:list',
@@ -623,7 +625,7 @@ async function runRefreshRemoteDeviceSessions(
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
-        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
+        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, protectedIds);
         if (status === 'active') {
           for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);
         }
@@ -634,7 +636,10 @@ async function runRefreshRemoteDeviceSessions(
         const incomingIds = new Set(sessions.map((session) => session.id));
         const missingSessions = remoteProjectsStore
           .getDeviceSessions(deviceId, status)
-          .filter((session) => !incomingIds.has(session.id));
+          .filter((session) => !incomingIds.has(session.id) && !protectedIds.has(session.id));
+        const replace = () => remoteProjectsStore.setDeviceSessions(
+          deviceId, deviceName, sessions, status, ordinary.length < listLimit, protectedIds,
+        );
         const missingCompanionIds = missingSessions
           .filter((session) => session.source === 'bot')
           .map((session) => session.id);
@@ -647,16 +652,16 @@ async function runRefreshRemoteDeviceSessions(
                   removeRemoteSessionActivityEntry(session.id, deviceId);
               }
             }
-            remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
+            replace();
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
-            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status);
+            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, protectedIds);
             if (status === 'active') {
               await probeMissingSessionStatuses(deviceId, epoch, missingSessionIds, status);
             }
           }
         } else {
-          remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
+          replace();
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
       }
@@ -686,6 +691,8 @@ async function runRefreshRemoteDeviceSessions(
         message,
       );
       await sleep(backoffMs(attempt));
+    } finally {
+      receiptFence?.release();
     }
   }
   return 'gave-up';

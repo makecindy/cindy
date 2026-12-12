@@ -194,6 +194,21 @@ describe('isTransientRemoteError', () => {
 });
 
 describe('refreshRemoteDeviceSessions retry', () => {
+  it('accepts a status change in a list after an unrelated archive push', async () => {
+    const device = did();
+    const row = session('archived-and-restored');
+    remoteProjectsStore.setDeviceSessions(device, 'Host', [row]);
+    const list = deferred<Session[]>();
+    invoke.mockReturnValueOnce(list.promise);
+    const refresh = refreshRemoteDeviceSessions(device);
+    remoteProjectsStore.applyPatch(device, row.id, { status: 'archived' });
+    expect(remoteProjectsStore.getDeviceSessions(device, 'archived')).toHaveLength(1);
+    list.resolve([row]);
+    await expect(refresh).resolves.toBe('ok');
+    expect(remoteProjectsStore.getDeviceSessions(device, 'active')).toEqual([expect.objectContaining({ id: row.id })]);
+    expect(remoteProjectsStore.getDeviceSessions(device, 'archived')).toEqual([]);
+  });
+
   it.each(['merge', 'replace'] as const)(
     '%s archived refresh reconciles companions deleted while disconnected',
     async (snapshotMode) => {

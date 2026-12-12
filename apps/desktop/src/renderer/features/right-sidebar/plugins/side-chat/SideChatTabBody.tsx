@@ -162,6 +162,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     setLoadFailed(false);
     const read = async () => {
       if (!active) return;
+      const readIsCurrent = deviceId ? remoteProjectsStore.captureSessionRead(deviceId, childId) : undefined;
       const value = await readChild(childId);
       if (!valid() || unavailable) return;
       if (!value) { dismiss(); return; }
@@ -176,9 +177,13 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       updateCollaboration(merged);
       if (!deviceId) return;
       const snapshot: Session = { ...merged, id: childId, deviceLinkDeviceId: deviceId };
-      remoteProjectsStore.mergeDeviceSessions(deviceId,
-        remoteProjectsStore.getDeviceName(deviceId) ?? '', [snapshot]);
-      setRemoteSession(snapshot);
+      if (readIsCurrent?.()) {
+        const current = readIsCurrent.mergeActivity(snapshot);
+        remoteProjectsStore.mergeDeviceSessions(deviceId, remoteProjectsStore.getDeviceName(deviceId) ?? '', [current]);
+        setRemoteSession(current);
+      } else {
+        setRemoteSession(remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === childId) ?? snapshot);
+      }
     };
     void read().catch(() => { if (valid() && !unavailable) setLoadFailed(true); });
     return () => { disposed = true; off(); };
