@@ -665,6 +665,12 @@ export interface AgentDeps {
     },
   ) => Promise<PiNativeProvidersResult | null>;
 
+  readModelImageInput?: (providerId: string, modelId: string) => boolean | undefined;
+
+  readModelCatalogImageCapability?: (providerId: string, modelId: string) => boolean | undefined;
+
+  readModelCatalogThinkingTiers?: (providerId: string, modelId: string) => readonly string[] | undefined;
+
   isNativeProviderSourceConnected?: (sourceProviderId: string) => boolean;
 
   resolvePiRuntimeModelDescriptor?: (

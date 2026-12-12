@@ -18,7 +18,7 @@ import { localizedModelName, localizedBrandName } from '@/lib/modelDisplayNames'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { AlertTriangle, Check, CircleHelp, Minus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, CircleHelp, Minus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -32,9 +32,18 @@ import { toast } from '@/lib/toast';
 import { Tip } from '@/components/ui/tooltip';
 import { Switch } from '@/components/ui/switch';
 import { ClaudeMark } from '@/components/icons/ClaudeMark';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuCheckboxItem,
+} from '@/components/ui/dropdown-menu';
 import { CodexMark } from '@/components/icons/CodexMark';
 import { PiMark } from '@/components/icons/PiMark';
 import { useModelContextLimit } from '@/hooks/useModelContextLimit';
+import { useModelCatalogThinking } from '@/hooks/useModelCatalogThinking';
 import { useModelImageInputOverride } from '@/hooks/useModelImageInputOverride';
 import { parseContextTokenInput } from '../../../shared/modelContextLimit';
 import { buildContextWindowBudgetOptions } from '../../../shared/sessionContextWindowBudget';
@@ -385,6 +394,45 @@ export function ModelAdvancedDrawer({
     ctxDirtyRef.current = false;
     setCtxDraft('');
   }, [open, primaryAgent, primaryModel?.id, provider.id]);
+  const thinkingTarget = useMemo(() => {
+    if (!open || !primaryAgent || !primaryModel) return null;
+    const relatedTargets = (row?.avail ?? [])
+      .filter((agent) => agent !== primaryAgent)
+      .flatMap((agent) => {
+        const model = row?.byAgent[agent];
+        return model ? [{ providerId: provider.id, agent, modelId: model.id }] : [];
+      });
+    return {
+      providerId: provider.id,
+      agent: primaryAgent,
+      modelId: primaryModel.id,
+      ...(relatedTargets.length > 0 ? { relatedTargets } : {}),
+    };
+  }, [open, primaryAgent, primaryModel, provider.id, row]);
+  const thinking = useModelCatalogThinking(thinkingTarget);
+  const THINKING_TIER_CHOICES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+  const setThinkingTiers = async (tiers: string[] | null) => {
+    const already =
+      tiers === null
+        ? !thinking.isCustomized
+        : thinking.isCustomized &&
+          tiers.length === (thinking.value?.length ?? -1) &&
+          tiers.every((tier) => thinking.value?.includes(tier));
+    if (already && !thinking.diverged) return;
+    const keptDefault =
+      tiers !== null && thinking.defaultEffort && tiers.includes(thinking.defaultEffort)
+        ? thinking.defaultEffort
+        : null;
+    const persisted = await thinking.setTiers(tiers, keptDefault);
+    if (!persisted) {
+      const reason = thinking.errorReason;
+      toast.error(
+        reason
+          ? t('settings.providers.models.advanced.thinkingOverride.saveFailedWithReason', { reason })
+          : t('settings.providers.models.advanced.thinkingOverride.saveFailed'),
+      );
+    }
+  };
   useEffect(() => {
     if (ctx.loading || ctxDirtyRef.current) return;
     setCtxDraft(effectiveLimit === null ? '' : String(effectiveLimit));
@@ -1304,6 +1352,71 @@ export function ModelAdvancedDrawer({
                             .join(' · ') || (planDetails ? '-' : t('settings.providers.models.advanced.undeclared'))}
                         </Row>
                       ))}
+                    <Row label={t('settings.providers.models.advanced.thinking')}>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            id="settings-search-settings-providers-models-thinking-override"
+                            data-settings-search-action="Declare which thinking effort tiers this model supports"
+                            disabled={
+                              thinking.saving ||
+                              thinking.unavailable ||
+                              provider.id === 'xd' ||
+                              isOrganizationManagedProvider(provider)
+                            }
+                            aria-label={t('settings.providers.models.advanced.thinkingOverride.label')}
+                            title={
+                              (primaryModel.efforts?.length ?? 0) > 0
+                                ? t('settings.providers.models.advanced.catalogCapabilities')
+                                : t('settings.providers.models.advanced.thinkingOverride.sourceHint')
+                            }
+                            className="inline-flex items-center gap-1 rounded-full px-2 py-1 hover:bg-[var(--surface-hover)]"
+                          >
+                            <CapabilityValue
+                              state={(primaryModel.efforts?.length ?? 0) > 0}
+                              label={
+                                (primaryModel.efforts?.length ?? 0) > 0
+                                  ? t('settings.providers.models.advanced.thinkingCapability.on')
+                                  : t('settings.providers.models.advanced.thinkingCapability.off')
+                              }
+                            />
+                            <span className="text-11 text-[var(--text-tertiary)]">
+                              {thinking.isCustomized
+                                ? t('settings.providers.models.advanced.thinkingOverride.declared')
+                                : t('settings.providers.models.advanced.thinkingOverride.inherit')}
+                            </span>
+                            <ChevronDown size={12} className="inline" aria-hidden />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent className="z-[10003]" align="end">
+                          <DropdownMenuItem onSelect={() => void setThinkingTiers(null)}>
+                            {t('settings.providers.models.advanced.thinkingOverride.inherit')}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          {THINKING_TIER_CHOICES.map((tier) => {
+                            const active = thinking.value?.includes(tier) ?? false;
+                            return (
+                              <DropdownMenuCheckboxItem
+                                key={tier}
+                                checked={active}
+                                onSelect={(event) => {
+                                  event.preventDefault();
+                                  const next = active
+                                    ? (thinking.value ?? []).filter((item) => item !== tier)
+                                    : THINKING_TIER_CHOICES.filter((item) =>
+                                        item === tier || (thinking.value ?? []).includes(item),
+                                      );
+                                  void setThinkingTiers(next.length > 0 ? next : []);
+                                }}
+                              >
+                                {t(`effortLevels.${tier}`)}
+                              </DropdownMenuCheckboxItem>
+                            );
+                          })}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </Row>
                     <Row label="Fast" muted>
                       {fastMixed ? <div className="flex flex-col items-end gap-1">
                         {engineFastSupport.map(({ agent, state }) => (

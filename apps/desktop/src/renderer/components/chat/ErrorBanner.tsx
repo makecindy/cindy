@@ -79,6 +79,7 @@ import {
 import {
   isImageInputUnsupportedError,
   isModelImageInputUnsupportedError,
+  isPiImageCapabilityRefreshFailedError,
   isPiImageInputUnsupportedError,
 } from '../../../shared/inputError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
@@ -585,6 +586,8 @@ export function ErrorBanner({
     displayError = t('ipcError.PI_IMAGE_INPUT_UNSUPPORTED');
   } else if (isModelImageInputUnsupportedError(error)) {
     displayError = t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED');
+  } else if (isPiImageCapabilityRefreshFailedError(error)) {
+    displayError = t('ipcError.PI_IMAGE_CAPABILITY_REFRESH_FAILED');
   } else if (isCredentialSwitchBusy) {
     displayError = t('chat.errorBanner.credentialSwitchBusy');
   } else if (isAccountBoundaryPending) {

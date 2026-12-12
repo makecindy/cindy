@@ -1,19 +1,29 @@
+import fs from 'node:fs';
+
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import {
   EMPTY_MODEL_CATALOG_OVERRIDES,
+  MAX_OVERRIDE_ENTRIES_PER_SECTION,
   sanitizeModelCatalogOverrides,
+  type ModelCatalogOverrideEntry,
   type ModelCatalogOverrides,
 } from './model-plane/localCatalogOverrides.js';
 import {
   ownerGeneration,
   ownerScopedPath as ownerScopedUserDataPath,
 } from '../ownerContext.js';
+import type { AgentKind, Effort } from '@cindy/model-providers';
+import type { ModelCatalogThinkingView } from '../../shared/modelCatalogThinking.js';
 import type { ModelPriceOverrideTarget } from '../../shared/modelPriceOverride.js';
 
 const log = desktopMakerLogger.child('model-catalog-overrides');
 
 export const MAX_MODEL_CATALOG_OVERRIDE_FILE_BYTES = 1_048_576;
+
+export class ModelCatalogOverrideLossError extends Error {
+  override readonly name = 'ModelCatalogOverrideLossError';
+}
 
 function normalize(raw: unknown): ModelCatalogOverrides {
   const { overrides, invalid } = sanitizeModelCatalogOverrides(raw);
@@ -73,6 +83,177 @@ export function readModelCatalogOverrides(): ModelCatalogOverrides {
   return store.read();
 }
 
+export interface ModelCatalogThinkingStoreTarget {
+  providerId: string;
+  modelId: string;
+  agent?: AgentKind;
+}
+
+function overrideFilePath(): string {
+  return ownerScopedUserDataPath('model-catalog-overrides.json');
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function patchKey(providerId: string, modelId: string): string {
+  return `${encodeURIComponent(providerId)}:${modelId}`;
+}
+
+function assertNoPatchEntriesWouldBeLost(): void {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(overrideFilePath(), 'utf-8');
+  } catch {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return;
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.patches)) return;
+  const rawPatchKeys = Object.keys(parsed.patches);
+  if (rawPatchKeys.length === 0) return;
+  const { overrides, invalid } = sanitizeModelCatalogOverrides(parsed);
+  const keptPatchKeys = new Set(Object.keys(overrides.patches));
+  const lostKeys = rawPatchKeys.filter((key) => !keptPatchKeys.has(key));
+  const patchSectionInvalid = invalid.filter(
+    (entry) => entry === 'patches' || entry.startsWith('patches:'),
+  );
+  if (lostKeys.length > 0 || patchSectionInvalid.length > 0) {
+    throw new ModelCatalogOverrideLossError(
+      'model-catalog-overrides.json 里有本版本无法保留的 patches 条目' +
+        `（${[...new Set([...lostKeys, ...patchSectionInvalid])].slice(0, 5).join(', ')}）；` +
+        '请先修正该文件再在设置里改动这些 override，以免手改内容被静默丢弃。',
+    );
+  }
+}
+
+function widenAgentsForDeclaredTargets(
+  entry: ModelCatalogOverrideEntry,
+  agents: readonly AgentKind[],
+): void {
+  const declared = entry.agents;
+  if (!declared || agents.length === 0) return;
+  const missing = agents.filter((agent) => !declared.includes(agent));
+  if (missing.length === 0) return;
+  entry.agents = [...declared, ...missing];
+}
+
+function assertPatchCountWithinLimit(patches: Record<string, ModelCatalogOverrideEntry>): void {
+  const count = Object.keys(patches).length;
+  if (count <= MAX_OVERRIDE_ENTRIES_PER_SECTION) return;
+  throw new ModelCatalogOverrideLossError(
+    `model-catalog-overrides.json 的 patches 条目已达上限 ${MAX_OVERRIDE_ENTRIES_PER_SECTION}，` +
+      `本次保存后将有 ${count} 条；超出上限的条目下次启动就会被丢弃。` +
+      '请先在文件里删掉不再需要的条目再保存。',
+  );
+}
+
+function effectiveThinking(
+  entry: ModelCatalogOverrideEntry | undefined,
+  agent: AgentKind | undefined,
+): { efforts: Effort[]; defaultEffort: Effort | null } | undefined {
+  const perAgent = agent ? entry?.perAgent?.[agent] : undefined;
+  const fields = { ...entry?.base, ...perAgent };
+  if (fields.efforts === undefined) return undefined;
+  return { efforts: fields.efforts, defaultEffort: fields.defaultEffort ?? null };
+}
+
+export async function setModelCatalogThinking(
+  target: ModelCatalogThinkingStoreTarget | readonly ModelCatalogThinkingStoreTarget[],
+  value: readonly Effort[] | null,
+  defaultEffort?: Effort | null,
+): Promise<ModelCatalogOverrides> {
+  const targets = Array.isArray(target) ? target : [target as ModelCatalogThinkingStoreTarget];
+  const keys = [...new Set(targets.map((t) => patchKey(t.providerId, t.modelId)))];
+  const agentsByKey = new Map<string, AgentKind[]>();
+  for (const t of targets) {
+    if (!t.agent) continue;
+    const key = patchKey(t.providerId, t.modelId);
+    agentsByKey.set(key, [...(agentsByKey.get(key) ?? []), t.agent]);
+  }
+  const agentsForKey = (key: string): AgentKind[] => agentsByKey.get(key) ?? [];
+  if (value !== null) {
+    if (value.length === 0 && defaultEffort) {
+      throw new Error('thinking tiers cannot be empty while a default tier is set');
+    }
+    if (value.length > 0 && defaultEffort && !value.includes(defaultEffort)) {
+      throw new Error(`default tier '${defaultEffort}' is not in the declared tiers`);
+    }
+  }
+  return store.updateAtomic((current) => {
+    assertNoPatchEntriesWouldBeLost();
+    const patches: Record<string, ModelCatalogOverrideEntry> = { ...current.value.patches };
+    for (const key of keys) {
+      const entry: ModelCatalogOverrideEntry = { ...patches[key] };
+      const base = { ...entry.base };
+      if (value === null) {
+        delete base.efforts;
+        delete base.defaultEffort;
+      } else {
+        base.efforts = [...value];
+        if (defaultEffort !== undefined) base.defaultEffort = defaultEffort;
+        else delete base.defaultEffort;
+      }
+      if (Object.keys(base).length > 0) entry.base = base;
+      else delete entry.base;
+      widenAgentsForDeclaredTargets(entry, agentsForKey(key));
+      if (entry.perAgent) {
+        const perAgent = { ...entry.perAgent };
+        for (const agent of Object.keys(perAgent) as AgentKind[]) {
+          const fields = { ...perAgent[agent] };
+          if (fields.efforts === undefined && fields.defaultEffort === undefined) continue;
+          delete fields.efforts;
+          delete fields.defaultEffort;
+          if (Object.keys(fields).length > 0) perAgent[agent] = fields;
+          else delete perAgent[agent];
+        }
+        if (Object.keys(perAgent).length > 0) entry.perAgent = perAgent;
+        else delete entry.perAgent;
+      }
+      if (entry.base || entry.perAgent || entry.agents) patches[key] = entry;
+      else delete patches[key];
+    }
+    assertPatchCountWithinLimit(patches);
+    return { patches };
+  });
+}
+
+export function readModelCatalogThinking(target: ModelCatalogThinkingStoreTarget): ModelCatalogThinkingView {
+  const overrides = readModelCatalogOverrides();
+  const entry = overrides.patches[patchKey(target.providerId, target.modelId)];
+  const value = effectiveThinking(entry, target.agent);
+  return value === undefined
+    ? { value: null, isCustomized: false }
+    : { value: value.efforts, defaultEffort: value.defaultEffort, isCustomized: true };
+}
+
+export function readModelCatalogThinkingDivergence(
+  targets: readonly ModelCatalogThinkingStoreTarget[],
+): { diverged: boolean } {
+  const overrides = readModelCatalogOverrides();
+  const views = targets.map((target) => {
+    const declared = effectiveThinking(
+      overrides.patches[patchKey(target.providerId, target.modelId)],
+      target.agent,
+    );
+    return {
+      tiers: declared ? JSON.stringify(declared.efforts) : null,
+      customized: declared !== undefined,
+    };
+  });
+  if (views.length <= 1) return { diverged: false };
+  const head = views[0]!;
+  return {
+    diverged: views.some(
+      (view) => view.tiers !== head.tiers || view.customized !== head.customized,
+    ),
+  };
+}
 const keyOf = (target: ModelPriceOverrideTarget) =>
   `${encodeURIComponent(target.providerId)}:${target.modelId}`;
 

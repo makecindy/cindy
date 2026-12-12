@@ -4443,6 +4443,152 @@ describe('provider:custom:* CRUD handlers', () => {
   });
 });
 
+describe('model catalog thinking handlers', () => {
+  const target = { providerId: 'opencode-go', agent: 'pi' as const, modelId: 'space-bunny-free' };
+
+  function thinkingDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps {
+    return makeDeps({
+      listProviders: async () => [catalogView('opencode-go', { pi: ['space-bunny-free'] })],
+      readModelCatalogThinking: vi.fn(() => ({ value: null, isCustomized: false })),
+      writeModelCatalogThinking: vi.fn(async () => {}),
+      syncLocalCatalogOverrides: vi.fn(() => {}),
+      ...over,
+    });
+  }
+
+  it('writes the declared tiers, re-syncs the catalog and broadcasts', async () => {
+    const harness = new IpcHarness();
+    const deps = thinkingDeps();
+    registerProviderHandlers(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+      ...target,
+      value: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultEffort: 'max',
+    });
+    expect(deps.writeModelCatalogThinking).toHaveBeenCalledWith(
+      [target],
+      ['low', 'medium', 'high', 'xhigh', 'max'],
+      'max',
+    );
+    expect(deps.syncLocalCatalogOverrides).toHaveBeenCalledTimes(1);
+    expect(deps.broadcastChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes null through as the "follow the catalog" reset without a membership check', async () => {
+    const harness = new IpcHarness();
+    const deps = thinkingDeps();
+    registerProviderHandlers(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+      ...target,
+      modelId: 'retired-model',
+      value: null,
+    });
+    expect(deps.writeModelCatalogThinking).toHaveBeenCalledWith(
+      [{ providerId: 'opencode-go', agent: 'pi', modelId: 'retired-model' }],
+      null,
+      null,
+    );
+  });
+
+  it('rejects enterprise-managed providers so the organization stays authoritative', async () => {
+    const harness = new IpcHarness();
+    const deps = thinkingDeps({
+      listProviders: async () => [catalogView('corp-gateway', { pi: ['corp-model'] })],
+      isOrganizationManagedProviderId: (providerId: string) => providerId === 'corp-gateway',
+    });
+    registerProviderHandlers(harness, deps);
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+        ...target,
+        providerId: 'corp-gateway',
+        modelId: 'corp-model',
+        value: ['high'],
+        defaultEffort: 'high',
+      }),
+    ).rejects.toThrow(/PERMISSION_DENIED.*managed by your organization/);
+    expect(deps.writeModelCatalogThinking).not.toHaveBeenCalled();
+  });
+
+  it('rejects gateway rows and self-inconsistent tier sets at the IPC boundary', async () => {
+    const harness = new IpcHarness();
+    const deps = thinkingDeps();
+    registerProviderHandlers(harness, deps);
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+        ...target,
+        providerId: 'xd',
+        value: ['high'],
+        defaultEffort: 'high',
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS.*server-controlled/);
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+        ...target,
+        value: ['low', 'high'],
+        defaultEffort: 'max',
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS.*must be one of the declared tiers/);
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, { ...target, value: ['turbo'] }),
+    ).rejects.toThrow(/INVALID_PARAMS.*invalid thinking tier/);
+    await expect(
+      harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, { ...target, value: ['low', 'low'] }),
+    ).rejects.toThrow(/INVALID_PARAMS.*must not repeat/);
+    expect(deps.writeModelCatalogThinking).not.toHaveBeenCalled();
+  });
+
+  it('accepts an empty tier array as the explicit "no thinking" state', async () => {
+    const harness = new IpcHarness();
+    const deps = thinkingDeps();
+    registerProviderHandlers(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+      ...target,
+      value: [],
+      defaultEffort: null,
+    });
+    expect(deps.writeModelCatalogThinking).toHaveBeenCalledWith([target], [], null);
+  });
+
+  it('rejects a default tier that is absent from an explicitly empty declaration', async () => {
+    const harness = new IpcHarness();
+    const deps = thinkingDeps();
+    registerProviderHandlers(harness, deps);
+
+    await expect(
+      harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_SET, {
+        ...target,
+        value: [],
+        defaultEffort: 'high',
+      }),
+    ).rejects.toThrow(/INVALID_PARAMS.*must be one of the declared tiers/);
+    expect(deps.writeModelCatalogThinking).not.toHaveBeenCalled();
+  });
+
+  it('reads every engine id of the row and prefers the Pi side for display', async () => {
+    const harness = new IpcHarness();
+    const read = vi.fn((t: { agent?: string }) =>
+      t.agent === 'pi'
+        ? { value: ['low', 'high'], isCustomized: true }
+        : { value: null, isCustomized: false },
+    );
+    const deps = thinkingDeps({ readModelCatalogThinking: read as never });
+    registerProviderHandlers(harness, deps);
+
+    const view = await harness.invoke(MAKER_INVOKE.MODEL_CATALOG_THINKING_GET, {
+      ...target,
+      relatedTargets: [{ providerId: 'opencode-go', agent: 'codex', modelId: 'gpt-5.6-sol' }],
+    });
+    expect(view).toMatchObject({ value: ['low', 'high'], isCustomized: true, diverged: true });
+  });
+});
+
 describe('model price override handlers', () => {
   const target = {
     providerId: 'openrouter',

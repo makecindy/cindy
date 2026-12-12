@@ -5604,6 +5604,71 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("queues a thinking-off issued while switching from a model without tiers", async () => {
+    const denseMap = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } as const;
+    let releaseSwitch!: () => void;
+    const switchGate = new Promise<void>((resolve) => { releaseSwitch = resolve; });
+    const thinkingOrder: string[] = [];
+    captured.requestHandler = async (command) => {
+      if (command.type === "get_state") {
+        return { success: true, data: { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } } };
+      }
+      if (command.type === "set_model") {
+        await switchGate;
+        return { success: true, data: { contextWindow: 200_000 } };
+      }
+      if (command.type === "set_thinking_level") {
+        thinkingOrder.push(String(command.level));
+        return { success: true, data: {} };
+      }
+      return { success: true, data: {} };
+    };
+    const agent = new PiAgent(
+      byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-a",
+              name: "Native A",
+              baseUrl: "http://a.test",
+              api: "openai-responses" as const,
+              models: [
+                { id: "model-a", reasoning: false },
+                { id: "model-b", reasoning: true, thinkingLevelMap: { ...denseMap } },
+              ],
+            },
+          ],
+          env: {},
+        }),
+        [
+          { id: "model-a", displayName: "A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+          { id: "model-b", displayName: "B", contextWindow: 200_000, efforts: ["low", "high"], defaultEffort: "low" },
+        ],
+      ),
+    );
+    const handle = await agent.startSession({
+      sessionId: "thinking-off-queued-from-tierless-model",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "native-a",
+    });
+    const beforeSwitch = captured.requests.length;
+    const switchPromise = handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
+    await vi.waitFor(() => {
+      if (!captured.requests.slice(beforeSwitch).some((r) => r.type === "set_model")) {
+        throw new Error("switch has not reached set_model yet");
+      }
+    });
+    const togglePromise = handle.setThinkingEnabled!(false);
+    releaseSwitch();
+    await Promise.all([switchPromise, togglePromise]);
+    expect(thinkingOrder[thinkingOrder.length - 1]).toBe("off");
+    const beforeFinal = captured.requests.length;
+    await handle.setModel!("model-a", { providerId: "native-a" });
+    expect(captured.requests.slice(beforeFinal).some((r) => r.type === "set_thinking_level")).toBe(false);
+    await handle.close();
+  });
+
   it("remembers an explicitly chosen effort when a switch keeps thinking off", async () => {
     const denseMap = {
       minimal: "minimal",
@@ -7047,6 +7112,872 @@ describe("Pi provider-aware model routing", () => {
       }),
     ).rejects.toThrow(/failed to read image attachment/);
     expect(captured.requests.some((request) => request.type === "prompt")).toBe(false);
+    await handle.close();
+  });
+
+  it("picks up an image-capability declaration made after session start when the user switches models", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-declared",
+              name: "Native Declared",
+              baseUrl: "http://declared.test",
+              api: "openai-completions",
+              models: [{ id: "local-model", input: ["text"] }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-declared" && modelId === "local-model" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-declared-after-start",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-declared",
+    });
+    const imagePath = path.join(cwd, "declared.png");
+    writeFileSync(
+      imagePath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const imageMessage = {
+      type: "user" as const,
+      content: [
+        {
+          type: "image" as const,
+          path: imagePath,
+          managedUrl: "xdt-image://pi-managed/declared.png",
+        },
+      ],
+    };
+    const readNativeInput = (): string[] => {
+      const modelsJson = JSON.parse(
+        readFileSync(
+          path.join(captured.env.PI_CODING_AGENT_DIR as string, "models.json"),
+          "utf8",
+        ),
+      ) as {
+        providers: Record<string, { models: Array<{ id: string; input: string[] }> }>;
+      };
+      const block =
+        modelsJson.providers["native-declared"] ??
+        modelsJson.providers["cindy-byom-native-declared"];
+      return block!.models.find((entry) => entry.id === "local-model")!.input;
+    };
+
+    captured.requests.length = 0;
+    await expect(handle.send(imageMessage)).rejects.toMatchObject({
+      code: "PI_IMAGE_INPUT_UNSUPPORTED",
+    });
+    expect(captured.requests).toHaveLength(0);
+    expect(readNativeInput()).toEqual(["text"]);
+
+    declared.image = true;
+
+    captured.requests.length = 0;
+    await handle.setModel!("local-model", { providerId: "native-declared" });
+    expect(readNativeInput()).toEqual(["text", "image"]);
+    expect(captured.requests.map((request) => request.type)).toContain("switch_session");
+
+    captured.requests.length = 0;
+    await handle.send(imageMessage);
+    expect(captured.requests).toContainEqual(
+      expect.objectContaining({
+        type: "prompt",
+        images: [expect.objectContaining({ type: "image" })],
+      }),
+    );
+    await handle.close();
+  });
+
+  it("reapplies the session thinking level after an image capability reload reissues set_model", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-reload-tier",
+              name: "Native Reload Tier",
+              baseUrl: "http://reload-tier.test",
+              api: "openai-completions",
+              models: [
+                {
+                  id: "model-a",
+                  input: ["text"],
+                  reasoning: true,
+                  thinkingLevelMap: { low: "low", max: "max" },
+                },
+                {
+                  id: "model-b",
+                  input: ["text"],
+                  reasoning: true,
+                  thinkingLevelMap: { low: "low", max: "max" },
+                },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-reload-tier" && modelId === "model-b" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-reload-thinking-restore",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "native-reload-tier",
+      effort: "max",
+    });
+    await handle.setModel!("model-b", { providerId: "native-reload-tier", effort: "max" });
+    expect(captured.runtimeModel).toBe("model-b");
+
+    declared.image = true;
+    captured.requests.length = 0;
+    await handle.setModel!("model-b", { providerId: "native-reload-tier" });
+
+    const requestTypes = captured.requests.map((request) => request.type);
+    expect(requestTypes).toContain("switch_session");
+    expect(requestTypes.indexOf("set_model")).toBeGreaterThan(
+      requestTypes.indexOf("switch_session"),
+    );
+    expect(requestTypes.indexOf("set_thinking_level")).toBeGreaterThan(
+      requestTypes.indexOf("set_model"),
+    );
+    expect(
+      captured.requests.find((request) => request.type === "set_thinking_level"),
+    ).toEqual({ type: "set_thinking_level", level: "max" });
+    await handle.close();
+  });
+
+  it("restores the confirmed thinking-off state after an image capability reload", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-off-restore",
+              name: "Native Off Restore",
+              baseUrl: "http://off-restore.test",
+              api: "openai-completions",
+              models: [
+                {
+                  id: "local-model",
+                  input: ["text"],
+                  reasoning: true,
+                  thinkingLevelMap: { low: "low", max: "max" },
+                },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-off-restore" && modelId === "local-model" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-reload-thinking-off",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-off-restore",
+      effort: "max",
+    });
+    await handle.setThinkingEnabled!(false);
+    declared.image = true;
+    const imagePath = path.join(cwd, "off-restore.png");
+    writeFileSync(
+      imagePath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    captured.requests.length = 0;
+    await handle.send({
+      type: "user" as const,
+      content: [
+        {
+          type: "image" as const,
+          path: imagePath,
+          managedUrl: "xdt-image://pi-managed/off-restore.png",
+        },
+      ],
+    });
+
+    const requestTypes = captured.requests.map((request) => request.type);
+    expect(requestTypes).toContain("switch_session");
+    const restores = captured.requests.filter(
+      (request) => request.type === "set_thinking_level",
+    );
+    expect(restores).toEqual([{ type: "set_thinking_level", level: "off" }]);
+    await handle.close();
+  });
+
+  it("restores the applied effort level, not the stale off state, when thinking was re-enabled via setEffort", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-re-enable",
+              name: "Native Re-enable",
+              baseUrl: "http://re-enable.test",
+              api: "openai-completions",
+              models: [
+                {
+                  id: "local-model",
+                  input: ["text"],
+                  reasoning: true,
+                  thinkingLevelMap: { low: "low", max: "max" },
+                },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-re-enable" && modelId === "local-model" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-reload-re-enable",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-re-enable",
+      effort: "max",
+    });
+    await handle.setThinkingEnabled!(false);
+    await handle.setEffort!("max");
+    declared.image = true;
+    const imagePath = path.join(cwd, "re-enable.png");
+    writeFileSync(
+      imagePath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    captured.requests.length = 0;
+    await handle.send({
+      type: "user" as const,
+      content: [
+        {
+          type: "image" as const,
+          path: imagePath,
+          managedUrl: "xdt-image://pi-managed/re-enable.png",
+        },
+      ],
+    });
+
+    expect(captured.requests.map((request) => request.type)).toContain("switch_session");
+    expect(
+      captured.requests.filter((request) => request.type === "set_thinking_level"),
+    ).toEqual([{ type: "set_thinking_level", level: "max" }]);
+    await handle.close();
+  });
+
+  it("does not rewrite models.json or reload the runtime when the catalog already matches the snapshot", async () => {
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-vision",
+              name: "Native Vision",
+              baseUrl: "http://vision.test",
+              api: "openai-completions",
+              models: [{ id: "local-model", input: ["text", "image"] }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: () => true,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-already-matches",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-vision",
+    });
+    const modelsPath = path.join(
+      captured.env.PI_CODING_AGENT_DIR as string,
+      "models.json",
+    );
+    const before = readFileSync(modelsPath, "utf8");
+    captured.requests.length = 0;
+    await handle.setModel!("local-model", { providerId: "native-vision" });
+    expect(readFileSync(modelsPath, "utf8")).toBe(before);
+    expect(captured.requests.map((request) => request.type)).not.toContain("switch_session");
+    await handle.close();
+  });
+
+  it("refreshes on the first image send when a capability declaration appears after session start without a model switch", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-send-refresh",
+              name: "Native Send Refresh",
+              baseUrl: "http://send-refresh.test",
+              api: "openai-completions",
+              models: [{ id: "local-model", input: ["text"] }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: () => (declared.image ? true : undefined),
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-declared-send-only",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-send-refresh",
+    });
+    const imagePath = path.join(cwd, "send-refresh.png");
+    writeFileSync(
+      imagePath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const imageMessage = {
+      type: "user" as const,
+      content: [
+        {
+          type: "image" as const,
+          path: imagePath,
+          managedUrl: "xdt-image://pi-managed/send-refresh.png",
+        },
+      ],
+    };
+    const modelsPath = path.join(
+      captured.env.PI_CODING_AGENT_DIR as string,
+      "models.json",
+    );
+    const readSendRefreshInput = (): string[] => {
+      const modelsJson = JSON.parse(readFileSync(modelsPath, "utf8")) as {
+        providers: Record<string, { models: Array<{ id: string; input: string[] }> }>;
+      };
+      const block =
+        modelsJson.providers["native-send-refresh"] ??
+        modelsJson.providers["cindy-byom-native-send-refresh"];
+      return block!.models.find((entry) => entry.id === "local-model")!.input;
+    };
+    expect(readSendRefreshInput()).toEqual(["text"]);
+
+    declared.image = true;
+    captured.requests.length = 0;
+    await handle.send(imageMessage);
+
+    expect(readSendRefreshInput()).toEqual(["text", "image"]);
+    expect(captured.requests.map((request) => request.type)).toContain("switch_session");
+    expect(captured.requests).toContainEqual(
+      expect.objectContaining({
+        type: "prompt",
+        images: [expect.objectContaining({ type: "image" })],
+      }),
+    );
+    await handle.close();
+  });
+
+  it("keeps the session route when a late capability declaration is reconciled on a same-route model switch", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-route-keep",
+              name: "Native Route Keep",
+              baseUrl: "http://route-keep.test",
+              api: "openai-completions",
+              models: [
+                { id: "model-a", input: ["text"] },
+                { id: "model-b", input: ["text"] },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-route-keep" && modelId === "model-b" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-route-keep",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "native-route-keep",
+    });
+    await handle.setModel!("model-b", { providerId: "native-route-keep" });
+    expect(captured.runtimeModel).toBe("model-b");
+
+    declared.image = true;
+    captured.requests.length = 0;
+    await handle.setModel!("model-b", { providerId: "native-route-keep" });
+
+    expect(captured.runtimeModel).toBe("model-b");
+    const requestTypes = captured.requests.map((request) => request.type);
+    expect(requestTypes).toContain("switch_session");
+    expect(requestTypes.indexOf("set_model")).toBeGreaterThan(
+      requestTypes.indexOf("switch_session"),
+    );
+    await handle.close();
+  });
+
+  it("realigns the thinking tier snapshot when the user declares tiers on the current model", async () => {
+    const declared = { tiers: [] as string[] | undefined };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "tier-realign",
+              name: "Tier Realign",
+              baseUrl: "http://tier-realign.test",
+              api: "openai-completions",
+              models: [{ id: "model-a", input: ["text"], thinkingLevelMap: { high: "high" } }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelCatalogThinkingTiers: (providerId, modelId) =>
+        providerId === "tier-realign" && modelId === "model-a" ? declared.tiers : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "thinking-tier-realign",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "tier-realign",
+    });
+
+    declared.tiers = ["low", "high", "max"];
+    captured.requests.length = 0;
+    await handle.setModel!("model-a", { providerId: "tier-realign" });
+
+    await handle.setEffort!("max");
+    const requestTypes = captured.requests.map((request) => request.type);
+    expect(requestTypes).toContain("set_thinking_level");
+    await handle.close();
+  });
+
+  it("preflights a freshly declared effort tier against the catalog, not the frozen startup snapshot", async () => {
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "tier-preflight",
+              name: "Tier Preflight",
+              baseUrl: "http://tier-preflight.test",
+              api: "openai-completions",
+              models: [
+                { id: "model-a", input: ["text"], thinkingLevelMap: { high: "high" } },
+                { id: "model-b", input: ["text"], thinkingLevelMap: { low: "low" } },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelCatalogThinkingTiers: (providerId, modelId) =>
+        providerId === "tier-preflight" && modelId === "model-b"
+          ? ["low", "medium", "high", "max"]
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "thinking-tier-preflight",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "tier-preflight",
+    });
+
+    const beforeSwitch = captured.requests.length;
+    await handle.setModel!("model-b", { providerId: "tier-preflight", effort: "max" });
+    expect(captured.runtimeModel).toBe("model-b");
+
+    expect(
+      captured.requests.slice(beforeSwitch).filter(
+        (request) => request.type === "set_thinking_level",
+      ),
+    ).toEqual([{ type: "set_thinking_level", level: "max" }]);
+
+    captured.requests.length = 0;
+    await handle.setEffort!("max");
+    expect(
+      captured.requests.filter((request) => request.type === "set_thinking_level"),
+    ).not.toHaveLength(0);
+    await handle.close();
+  });
+
+  it("does not realign the thinking tier snapshot when the model switch fails", async () => {
+    const declared = { tiers: ["low", "medium", "high", "max"] as string[] | undefined };
+    const defaultHandler = captured.requestHandler;
+    captured.requestHandler = async (command) => {
+      if (command.type === "set_model") return { success: false, error: "injected failure" };
+      return defaultHandler
+        ? await defaultHandler(command)
+        : command.type === "get_state"
+          ? { success: true, data: { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } } }
+          : { success: true, data: {} };
+    };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "tier-rollback",
+              name: "Tier Rollback",
+              baseUrl: "http://tier-rollback.test",
+              api: "openai-completions",
+              models: [
+                { id: "model-a", input: ["text"], thinkingLevelMap: { high: "high" } },
+                { id: "model-b", input: ["text"], thinkingLevelMap: { low: "low" } },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelCatalogThinkingTiers: (providerId, modelId) =>
+        providerId === "tier-rollback" && modelId === "model-b" ? declared.tiers : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "thinking-tier-rollback",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "tier-rollback",
+    });
+
+    await expect(handle.setModel!("model-b", { providerId: "tier-rollback" })).rejects.toThrow();
+    expect(captured.runtimeModel).toBe("model-a");
+
+    captured.requests.length = 0;
+    await expect(handle.setEffort!("max")).rejects.toThrow(/set_thinking_level refused/);
+    expect(
+      captured.requests.filter((request) => request.type === "set_thinking_level"),
+    ).toHaveLength(0);
+    await handle.close();
+  });
+
+  it("rejects images when the declaration flips to unsupported without a model switch", async () => {
+    const declared = { image: true };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-revoke",
+              name: "Native Revoke",
+              baseUrl: "http://revoke.test",
+              api: "openai-completions",
+              models: [{ id: "local-model", input: ["text", "image"] }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: () => declared.image,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-revoked-after-start",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-revoke",
+    });
+    const imagePath = path.join(cwd, "revoke.png");
+    writeFileSync(
+      imagePath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const imageMessage = {
+      type: "user" as const,
+      content: [
+        {
+          type: "image" as const,
+          path: imagePath,
+          managedUrl: "xdt-image://pi-managed/revoke.png",
+        },
+      ],
+    };
+    const readRevokeInput = (): string[] => {
+      const modelsJson = JSON.parse(
+        readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR as string, "models.json"), "utf8"),
+      ) as { providers: Record<string, { models: Array<{ id: string; input: string[] }> }> };
+      const block =
+        modelsJson.providers["native-revoke"] ?? modelsJson.providers["cindy-byom-native-revoke"];
+      return block!.models.find((entry) => entry.id === "local-model")!.input;
+    };
+
+    captured.requests.length = 0;
+    await handle.send(imageMessage);
+    expect(captured.requests.map((request) => request.type)).toContain("prompt");
+
+    declared.image = false;
+    captured.requests.length = 0;
+    await expect(handle.send(imageMessage)).rejects.toMatchObject({
+      code: "PI_IMAGE_INPUT_UNSUPPORTED",
+    });
+    expect(captured.requests.map((request) => request.type)).not.toContain("prompt");
+    expect(readRevokeInput()).toEqual(["text"]);
+    await handle.close();
+  });
+
+  it("restores image support when the user returns to following the catalog", async () => {
+    const declared = { image: true as boolean | null };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-restore",
+              name: "Native Restore",
+              baseUrl: "http://restore.test",
+              api: "openai-completions",
+              models: [{ id: "local-model", input: ["text", "image"] }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-restore" && modelId === "local-model" && declared.image !== null
+          ? declared.image
+          : undefined,
+      readModelCatalogImageCapability: (providerId, modelId) =>
+        providerId === "native-restore" && modelId === "local-model" ? true : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-restored-after-inherit",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-restore",
+    });
+    const imagePath = path.join(cwd, "restore.png");
+    writeFileSync(
+      imagePath,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY4YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const imageMessage = {
+      type: "user" as const,
+      content: [
+        {
+          type: "image" as const,
+          path: imagePath,
+          managedUrl: "xdt-image://pi-managed/restore.png",
+        },
+      ],
+    };
+    const readRestoreInput = (): string[] => {
+      const modelsJson = JSON.parse(
+        readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR as string, "models.json"), "utf8"),
+      ) as { providers: Record<string, { models: Array<{ id: string; input: string[] }> }> };
+      const block =
+        modelsJson.providers["native-restore"] ?? modelsJson.providers["cindy-byom-native-restore"];
+      return block!.models.find((entry) => entry.id === "local-model")!.input;
+    };
+
+    declared.image = false;
+    captured.requests.length = 0;
+    await handle.setModel!("local-model", { providerId: "native-restore" });
+    await expect(handle.send(imageMessage)).rejects.toMatchObject({
+      code: "PI_IMAGE_INPUT_UNSUPPORTED",
+    });
+    expect(readRestoreInput()).toEqual(["text"]);
+
+    declared.image = null;
+    captured.requests.length = 0;
+    await handle.setModel!("local-model", { providerId: "native-restore" });
+    expect(readRestoreInput()).toEqual(["text", "image"]);
+
+    captured.requests.length = 0;
+    await handle.send(imageMessage);
+    expect(captured.requests).toContainEqual(
+      expect.objectContaining({
+        type: "prompt",
+        images: [expect.objectContaining({ type: "image" })],
+      }),
+    );
+    await handle.close();
+  });
+
+  it("skips the route replay when read-back already matches (spawn-only routes)", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-spawn-only",
+              name: "Native Spawn Only",
+              baseUrl: "http://spawn-only.test",
+              api: "openai-completions",
+              models: [{ id: "local-model", input: ["text"] }],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-spawn-only" && modelId === "local-model" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-spawn-only-route",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "native-spawn-only",
+    });
+
+    declared.image = true;
+    captured.requests.length = 0;
+    captured.requestHandler = async (command) =>
+      command.type === "set_model"
+        ? { success: false, error: 'Model "local-model" not found for provider "xai"' }
+        : { success: true, data: {} };
+    await handle.setModel!("local-model", { providerId: "native-spawn-only" });
+
+    const requestTypes = captured.requests.map((request) => request.type);
+    expect(requestTypes).toContain("switch_session");
+    expect(requestTypes).not.toContain("set_model");
+    expect(captured.closes).toBe(0);
+    expect(captured.runtimeModel).toBe("local-model");
+    await handle.send({ type: "user", content: "still alive" });
+    expect(captured.requests.map((request) => request.type)).toContain("prompt");
+    await handle.close();
+  });
+
+  it("terminates the session when the route cannot be replayed onto a different model", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-route-lost",
+              name: "Native Route Lost",
+              baseUrl: "http://route-lost.test",
+              api: "openai-completions",
+              models: [
+                { id: "model-a", input: ["text"] },
+                { id: "model-b", input: ["text"] },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-route-lost" && modelId === "model-b" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-route-replay-rejected",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "native-route-lost",
+    });
+    await handle.setModel!("model-b", { providerId: "native-route-lost" });
+    expect(captured.runtimeModel).toBe("model-b");
+
+    declared.image = true;
+    const baselineSetModels = captured.requests.filter(
+      (request) => request.type === "set_model",
+    ).length;
+    captured.requestHandler = async (command) =>
+      command.type === "get_state" && captured.runtimeModel === "model-b"
+        ? { success: true, data: { model: { provider: "native-route-lost", id: "model-b" } } }
+        : command.type === "set_model"
+          ? { success: false, error: 'Model "model-b" not found for provider "native-route-lost"' }
+          : { success: true, data: {} };
+    await expect(
+      handle.setModel!("model-b", { providerId: "native-route-lost" }),
+    ).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    expect(captured.closes).toBe(1);
+    expect(
+      captured.requests.filter((request) => request.type === "set_model").length,
+    ).toBeGreaterThan(baselineSetModels);
+    await handle.close();
+  });
+
+  it("replays the previous route but lands on the new model when switching models", async () => {
+    const declared = { image: false };
+    const agent = new PiAgent({
+      ...byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-switch-route",
+              name: "Native Switch Route",
+              baseUrl: "http://switch-route.test",
+              api: "openai-completions",
+              models: [
+                { id: "model-a", input: ["text"] },
+                { id: "model-b", input: ["text"] },
+              ],
+            },
+          ],
+          env: {},
+        }),
+      ),
+      readModelImageInput: (providerId, modelId) =>
+        providerId === "native-switch-route" && modelId === "model-b" && declared.image
+          ? true
+          : undefined,
+    });
+    const handle = await agent.startSession({
+      sessionId: "image-switch-lands-on-target",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "native-switch-route",
+    });
+
+    declared.image = true;
+    captured.requests.length = 0;
+    await handle.setModel!("model-b", { providerId: "native-switch-route" });
+    expect(captured.runtimeModel).toBe("model-b");
+    const requestTypes = captured.requests.map((request) => request.type);
+    expect(requestTypes).toContain("switch_session");
+    expect(requestTypes.lastIndexOf("set_model")).toBeGreaterThan(
+      requestTypes.indexOf("switch_session"),
+    );
     await handle.close();
   });
 

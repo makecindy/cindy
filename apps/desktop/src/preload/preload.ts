@@ -7553,6 +7553,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,
     ): Promise<import('../shared/modelContextLimit').ModelContextLimitView> =>
       ipcRenderer.invoke('maker:model-context-limit:set', target, limit, owner),
+    getModelCatalogThinking: (
+      target: import('../shared/modelCatalogThinking').ModelCatalogThinkingTarget,
+    ): Promise<import('../shared/modelCatalogThinking').ModelCatalogThinkingView> =>
+      ipcRenderer.invoke('maker:model-catalog-thinking:get', target),
+    setModelCatalogThinking: (
+      target: import('../shared/modelCatalogThinking').ModelCatalogThinkingTarget,
+      tiers: string[] | null,
+      defaultTier?: string | null,
+    ): Promise<void> =>
+      ipcRenderer.invoke('maker:model-catalog-thinking:set', {
+        ...target,
+        value: tiers,
+        defaultEffort: defaultTier ?? null,
+      }),
+
     resetModelContextLimit: (
       target: import('../shared/modelContextLimit').ModelContextLimitTarget,
       owner: import('../shared/modelContextLimit').ModelContextLimitOwner,

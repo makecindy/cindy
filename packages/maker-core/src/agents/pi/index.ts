@@ -6160,16 +6160,29 @@ export class PiAgent extends BaseAgent {
       }
     };
 
-    const assertImageInputSupported = (images: readonly PiPromptImage[]): void => {
+    const assertImageInputSupported = async (images: readonly PiPromptImage[]): Promise<void> => {
       if (images.length === 0) return;
-      const nativeModel = nativeProviderById
-        .get(mutablePiProviderId)
-        ?.models.find((candidate) => candidate.id === resolveNativeModelId(mutablePiProviderId, mutableModel));
-      const supportsImageInput =
-        mutablePiProviderId === PI_PROVIDER_ID
-          ? gatewayImageInputByModel.get(mutableModel) === true
-          : nativeModel !== undefined && (nativeModel.input ?? ['text', 'image']).includes('image');
-      if (supportsImageInput) return;
+      const supportsNow = (): boolean => {
+        if (mutablePiProviderId === PI_PROVIDER_ID) {
+          return gatewayImageInputByModel.get(mutableModel) === true;
+        }
+        const nativeModel = nativeProviderById
+          .get(mutablePiProviderId)
+          ?.models.find(
+            (candidate) => candidate.id === resolveNativeModelId(mutablePiProviderId, mutableModel),
+          );
+        return nativeModel !== undefined && (nativeModel.input ?? ['text', 'image']).includes('image');
+      };
+      await runExclusivePiRpc(() =>
+        refreshImageCapabilityOnSwitch(mutableModel, mutablePiProviderId),
+      );
+      if (imageCapabilityReloadPending && supportsNow()) {
+        throw new Error(
+          '[PI_IMAGE_CAPABILITY_REFRESH_FAILED] 图片输入能力已更新，但子进程要等当前回合结束后才能加载新清单；' +
+            '请稍后重发这张图（或切一次模型）。',
+        );
+      }
+      if (supportsNow()) return;
       throw new PiImageInputUnsupportedError();
     };
 
@@ -6188,8 +6201,50 @@ export class PiAgent extends BaseAgent {
         );
       }
       throw new Error(
-        '[PI_CATALOG_RELOAD_UNCONFIRMED] 模型目录重载未确认，已终止本任务。请重新打开任务后再切换模型。',
+        '[PI_CATALOG_RELOAD_UNCONFIRMED] 模型目录重载未确认，已终止本任务。请重新打开任务后重试。',
       );
+    };
+    const restoreNativeCatalog = async (
+      previousProviders: PiNativeProviderSpec[],
+    ): Promise<void> => {
+      const written = await this.writeModelsJson(
+        configHome,
+        previousProviders,
+        retainedRuntimeModel,
+        authProviderId,
+        {
+          remote,
+          fileOps,
+          contextWindow: ctx.contextWindow || startupContextWindow,
+          workingContextWindow: ctx.workingContextWindow,
+          piCompactionPct: sessionPiAutoCompactPct,
+          packages: nativePackagePaths,
+          disabledSkills: disabledSkillLaunch,
+        },
+      );
+      nativeProviders = previousProviders;
+      nativeProviderById.clear();
+      nativeProviderBySourceId.clear();
+      for (const spec of previousProviders) {
+        if (spec.id === PI_PROVIDER_ID) continue;
+        nativeProviderById.set(spec.id, spec);
+        nativeProviderBySourceId.set(spec.sourceProviderId ?? spec.id, spec);
+      }
+      gatewayApiByModel.clear();
+      for (const [key, value] of written.gatewayApiByModel) gatewayApiByModel.set(key, value);
+      gatewayImageInputByModel.clear();
+      for (const [key, value] of written.gatewayImageInputByModel) {
+        gatewayImageInputByModel.set(key, value);
+      }
+    };
+    const restoreNativeCatalogOrTerminate = async (
+      previousProviders: PiNativeProviderSpec[],
+    ): Promise<void> => {
+      try {
+        await restoreNativeCatalog(previousProviders);
+      } catch (err) {
+        await terminateUnconfirmedCatalogReload(err);
+      }
     };
     let liveRuntimeSettings: PiNativeRuntimeSettings | undefined;
     const queryNativeRuntime = async (
@@ -6644,6 +6699,272 @@ export class PiAgent extends BaseAgent {
       pendingCurrentDescriptorRefresh = true;
       if (nextGateway) retainedLiveGatewayModel = nextDescriptor ?? previousGatewayModel;
     };
+    let imageCapabilityReloadPending = false;
+    const reloadImageCapabilityIntoChild = async (
+      model: string,
+      rollbackBaseline?: PiNativeProviderSpec[],
+    ): Promise<void> => {
+      const sessionPath = sdkSessionId;
+      if (!sessionPath) {
+        imageCapabilityReloadPending = false;
+        return;
+      }
+      let reloaded;
+      try {
+        reloaded = await proc.request({ type: 'switch_session', sessionPath });
+      } catch (err) {
+        return await terminateUnconfirmedCatalogReload(err);
+      }
+      if (!reloaded.success) {
+        if (rollbackBaseline) await restoreNativeCatalogOrTerminate(rollbackBaseline);
+        imageCapabilityReloadPending = rollbackBaseline === undefined;
+        throw new Error(
+          `[PI_IMAGE_CAPABILITY_REFRESH_FAILED] 图片输入能力更新未生效：子进程重载被拒（${reloaded.error ?? 'unknown'}）。` +
+            (rollbackBaseline
+              ? '本次变更已回滚，可重试或切换模型后再试。'
+              : '稍后会自动重试；若持续失败请重新打开任务。'),
+        );
+      }
+      let verifiedModel: { provider?: unknown; id?: unknown } | null | undefined;
+      try {
+        const verified = await proc.request({ type: 'get_state' });
+        if (!verified.success) throw new Error(`get_state failed: ${verified.error ?? 'unknown'}`);
+        verifiedModel = (
+          verified.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined
+        )?.model;
+      } catch (err) {
+        return await terminateUnconfirmedCatalogReload(err);
+      }
+      const routeMatches =
+        verifiedModel?.provider === mutablePiProviderId && verifiedModel.id === mutableWireModel;
+      if (!routeMatches) {
+        let reapplied;
+        try {
+          reapplied = await proc.request({
+            type: 'set_model',
+            provider: mutablePiProviderId,
+            modelId: mutableWireModel,
+          });
+        } catch (err) {
+          return await terminateUnconfirmedCatalogReload(err);
+        }
+        if (!reapplied.success) {
+          return await terminateUnconfirmedCatalogReload(
+            reapplied.error ?? 'set_model rejected during image capability reload',
+          );
+        }
+        let reverifiedModel: { provider?: unknown; id?: unknown } | null | undefined;
+        try {
+          const reverified = await proc.request({ type: 'get_state' });
+          if (!reverified.success) {
+            throw new Error(`get_state failed: ${reverified.error ?? 'unknown'}`);
+          }
+          reverifiedModel = (
+            reverified.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined
+          )?.model;
+        } catch (err) {
+          return await terminateUnconfirmedCatalogReload(err);
+        }
+        if (
+          reverifiedModel?.provider !== mutablePiProviderId ||
+          reverifiedModel.id !== mutableWireModel
+        ) {
+          return await terminateUnconfirmedCatalogReload(
+            `route read-back mismatch (expected ${String(mutablePiProviderId)}/${mutableWireModel}, ` +
+              `got ${String(reverifiedModel?.provider)}/${String(reverifiedModel?.id)})`,
+          );
+        }
+      }
+      if (mutableEffort && activeEffortSnapshot?.includes(mutableEffort)) {
+        const restoreLevel = !thinkingExplicitlyOff
+          ? effortToPiThinkingLevel(mutableEffort)
+          : ('off' as const);
+        try {
+          const restore = await proc.request({
+            type: 'set_thinking_level',
+            level: restoreLevel,
+          });
+          if (!restore.success) {
+            deps.logger.warn('pi: restore thinking level after image capability reload failed', {
+              level: restoreLevel,
+              error: restore.error,
+            });
+          }
+        } catch (err) {
+          deps.logger.warn('pi: restore thinking level after image capability reload errored', {
+            level: restoreLevel,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      imageCapabilityReloadPending = false;
+      this.deps.logger.debug('pi image capability refresh reloaded', {
+        model,
+        provider: mutablePiProviderId,
+      });
+    };
+    const refreshImageCapabilityOnSwitch = async (
+      nextModel: string,
+      nextRequestedProviderId: string | null | undefined,
+    ): Promise<void> => {
+      const specProviderId = resolveProviderForModel(nextModel, nextRequestedProviderId);
+      if (specProviderId === PI_PROVIDER_ID) {
+        this.deps.logger.debug('pi image capability refresh skipped', {
+          reason: 'gateway-route',
+          model: nextModel,
+        });
+        return;
+      }
+      const fresh = this.deps.readModelImageInput?.(
+        resolveSourceProvider(specProviderId),
+        nextModel,
+      );
+      const specModelId = resolveNativeModelId(specProviderId, nextModel);
+      const currentSpec = nativeProviderById.get(specProviderId)
+        ?.models.find((candidate) => candidate.id === specModelId);
+      const hadImage = (currentSpec?.input ?? ['text', 'image']).includes('image');
+      const catalogCapability =
+        fresh === undefined
+          ? this.deps.readModelCatalogImageCapability?.(
+              resolveSourceProvider(specProviderId),
+              nextModel,
+            )
+          : undefined;
+      const wantsImage = fresh === undefined ? catalogCapability : fresh;
+      const shouldAlign = wantsImage !== undefined && hadImage !== wantsImage;
+      if (!shouldAlign && !imageCapabilityReloadPending) {
+        this.deps.logger.debug('pi image capability refresh skipped', {
+          reason: fresh === undefined ? 'catalog-undeclared' : 'matches-snapshot',
+          model: nextModel,
+          provider: specProviderId,
+        });
+        return;
+      }
+      if (shouldAlign) {
+        if (currentSpec === undefined) {
+          this.deps.logger.warn('pi image capability refresh skipped', {
+            reason: 'row-not-in-snapshot',
+            model: nextModel,
+            provider: specProviderId,
+          });
+          return;
+        }
+        const providerSpec = nativeProviders.find((candidate) => candidate.id === specProviderId);
+        if (
+          providerSpec?.inheritModels === true &&
+          currentSpec.api === undefined &&
+          currentSpec.catalogAddition !== true
+        ) {
+          this.deps.logger.warn('pi image capability refresh skipped', {
+            reason: 'row-not-materialized',
+            model: nextModel,
+            provider: specProviderId,
+          });
+          return;
+        }
+        this.deps.logger.info('pi image capability refresh applying', {
+          model: nextModel,
+          provider: specProviderId,
+          wantsImage,
+          hadImage,
+        });
+      }
+
+      const rollbackBaseline = shouldAlign ? nativeProviders.slice() : undefined;
+      if (rollbackBaseline) {
+        const previousProviders = rollbackBaseline;
+        const nextProviders: PiNativeProviderSpec[] = previousProviders.map((provider) =>
+          provider.id !== specProviderId
+            ? provider
+            : {
+                ...provider,
+                models: provider.models.map((modelSpec) =>
+                  modelSpec.id !== specModelId
+                    ? modelSpec
+                    : {
+                        ...modelSpec,
+                        input: (wantsImage
+                          ? ['text', 'image']
+                          : ['text']) as Array<'text' | 'image'>,
+                      },
+                ),
+              },
+        );
+        try {
+          const written = await this.writeModelsJson(
+            configHome,
+            nextProviders,
+            retainedRuntimeModel,
+            authProviderId,
+            {
+              remote,
+              fileOps,
+              contextWindow: ctx.contextWindow || startupContextWindow,
+              workingContextWindow: ctx.workingContextWindow,
+              piCompactionPct: sessionPiAutoCompactPct,
+              packages: nativePackagePaths,
+              disabledSkills: disabledSkillLaunch,
+            },
+          );
+          nativeProviders = nextProviders;
+          nativeProviderById.clear();
+          nativeProviderBySourceId.clear();
+          for (const spec of nextProviders) {
+            if (spec.id === PI_PROVIDER_ID) continue;
+            nativeProviderById.set(spec.id, spec);
+            nativeProviderBySourceId.set(spec.sourceProviderId ?? spec.id, spec);
+          }
+          gatewayApiByModel.clear();
+          for (const [key, value] of written.gatewayApiByModel) gatewayApiByModel.set(key, value);
+          gatewayImageInputByModel.clear();
+          for (const [key, value] of written.gatewayImageInputByModel) {
+            gatewayImageInputByModel.set(key, value);
+          }
+          imageCapabilityReloadPending = true;
+        } catch (err) {
+          this.deps.logger.warn('pi image capability refresh persist failed', {
+            model: nextModel,
+            provider: specProviderId,
+            message: err instanceof Error ? err.message : String(err),
+          });
+          await restoreNativeCatalogOrTerminate(previousProviders);
+          throw new Error(
+            `[PI_IMAGE_CAPABILITY_REFRESH_FAILED] 图片输入能力更新写入失败，本次变更已回滚：` +
+              `${err instanceof Error ? err.message : String(err)}。请重试；若持续失败请重新打开任务。`,
+          );
+        }
+      }
+      if (!imageCapabilityReloadPending) return;
+      if (ctx.isStreaming || ctx.pendingHostTurnStartToken) {
+        this.deps.logger.debug('pi image capability refresh deferred', {
+          reason: 'turn-running',
+          model: nextModel,
+        });
+        return;
+      }
+      await reloadImageCapabilityIntoChild(nextModel, rollbackBaseline);
+    };
+
+    const resolveThinkingTiersForSwitch = (
+      nextModel: string,
+      nextRequestedProviderId: string | null | undefined,
+    ): { tiers: Effort[]; from: readonly Effort[] } | null => {
+      const specProviderId = resolveProviderForModel(nextModel, nextRequestedProviderId);
+      if (specProviderId === PI_PROVIDER_ID) {
+        return null;
+      }
+      const declared = this.deps.readModelCatalogThinkingTiers?.(
+        resolveSourceProvider(specProviderId),
+        nextModel,
+      );
+      if (!declared) return null;
+      const next = [...declared] as Effort[];
+      const current = activeEffortSnapshot ?? [];
+      if (current.length === next.length && current.every((tier, index) => tier === next[index])) {
+        return null;
+      }
+      return { tiers: next, from: current };
+    };
     const applyThinkingEnabled = async (enabled: boolean, selectedEffort?: Effort): Promise<void> => {
       const required = nativeModelFor(mutablePiProviderId, mutableModel)?.requiredThinkingDefault;
       if (!enabled && required) throw new Error('This model requires thinking.');
@@ -6684,6 +7005,16 @@ export class PiAgent extends BaseAgent {
         throw new Error(preview.reason ?? 'Pi model route needs a new process startup input');
       }
       if (preview.action === 'refresh') await refreshLiveCatalog(model, effectiveProviderId);
+      const pendingThinkingTiers = resolveThinkingTiersForSwitch(model, requestedProviderId);
+      if (pendingThinkingTiers) {
+        deps.logger.info('pi: thinking tiers will realign from the active catalog', {
+          model,
+          providerId: resolveProviderForModel(model, requestedProviderId),
+          from: pendingThinkingTiers.from,
+          to: pendingThinkingTiers.tiers,
+        });
+      }
+      await refreshImageCapabilityOnSwitch(model, requestedProviderId);
       if (explicitByomUnresolvable(effectiveProviderId, model)) {
         throw new Error(`pi: provider '${effectiveProviderId}' cannot serve model '${model}'`);
       }
@@ -6700,10 +7031,13 @@ export class PiAgent extends BaseAgent {
       const routeUnchanged = model === mutableModel && provider === mutablePiProviderId &&
         wireModel === mutableWireModel;
       const nextEffortSnapshot = resolveAppliedEffortSnapshot(provider, model);
+      const preflightEffortSnapshot = pendingThinkingTiers
+        ? pendingThinkingTiers.tiers
+        : nextEffortSnapshot;
       const nativeTarget = nativeModelFor(provider, model);
       const requiresThinking = !!nativeTarget?.requiredThinkingDefault;
       if (setOpts?.effort) {
-        assertStartupEffortAllowed(nextEffortSnapshot, setOpts.effort);
+        assertStartupEffortAllowed(preflightEffortSnapshot, setOpts.effort);
       }
       const hostProxyForward = nativeProviderById.get(provider)?.hostProxyForward;
       if (remote && hostProxyForward) {
@@ -6716,6 +7050,7 @@ export class PiAgent extends BaseAgent {
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
+        if (pendingThinkingTiers) activeEffortSnapshot = pendingThinkingTiers.tiers;
         if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
           deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
         }
@@ -6816,7 +7151,9 @@ export class PiAgent extends BaseAgent {
       mutableWireModel = wireModel;
       setPiTranslateModel(ctx, wireModel);
       mutablePiProviderId = provider;
-      activeEffortSnapshot = nextEffortSnapshot;
+      activeEffortSnapshot = pendingThinkingTiers
+        ? pendingThinkingTiers.tiers
+        : nextEffortSnapshot;
       mutableProviderId = effectiveProviderId;
       const explicitThinking = requiresThinking ? true : setOpts?.thinkingEnabled;
       const keepThinkingOff = explicitThinking === false
@@ -6826,8 +7163,8 @@ export class PiAgent extends BaseAgent {
       if (
         !keepThinkingOff &&
         restoredEffort &&
-        nextEffortSnapshot && nextEffortSnapshot.length > 0 &&
-        nextEffortSnapshot.includes(restoredEffort)
+        activeEffortSnapshot && activeEffortSnapshot.length > 0 &&
+        activeEffortSnapshot.includes(restoredEffort)
       ) {
         try {
           const restore = await proc.request({
@@ -6836,6 +7173,7 @@ export class PiAgent extends BaseAgent {
           });
           if (restore.success) {
             mutableEffort = restoredEffort;
+            thinkingExplicitlyOff = false;
           } else {
             deps.logger.warn('pi: restore thinking level after model switch failed', {
               effort: restoredEffort,
@@ -7221,7 +7559,8 @@ export class PiAgent extends BaseAgent {
           let { text, images } = await buildPiPrompt(message, { remote });
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
           rejectIfCancelled(sendOpts, 'send');
-          assertImageInputSupported(images);
+          await assertImageInputSupported(images);
+          rejectIfCancelled(sendOpts, 'send');
           setAutoReviewIntent(appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), { authority: autoReviewContext() }, isAutoReviewNewUserInput(sendOpts));
           reviewIntentUpdated = true;
           const applyRequestedPlanMode = async () => {
@@ -7540,7 +7879,8 @@ export class PiAgent extends BaseAgent {
         let { text, images } = await buildPiPrompt(message, { remote });
         rejectIfCancelled(sendOpts, 'steer');
         rejectIfUnavailable();
-        assertImageInputSupported(images);
+        await assertImageInputSupported(images);
+        rejectIfCancelled(sendOpts, 'steer');
         setAutoReviewIntent(appendAutoReviewUserIntent(priorAutoReviewIntent(), message.content, sendOpts), undefined, isAutoReviewNewUserInput(sendOpts));
         if (sendOpts?.turnPermissionPolicy) {
           const incomingPolicy = sendOpts.turnPermissionPolicy;
@@ -7788,13 +8128,21 @@ export class PiAgent extends BaseAgent {
       async setEffort(effort: Effort): Promise<void> {
         if (reviewMode) return;
         assertStartupEffortAllowed(activeEffortSnapshot, effort);
-        if (activeEffortSnapshot?.length === 0) return;
+        if (activeEffortSnapshot?.length === 0) {
+          deps.logger.warn('pi set_thinking_level skipped: model declares no thinking tiers', {
+            model: opts.model,
+            providerId: opts.providerId ?? null,
+            requestedEffort: effort,
+          });
+          return;
+        }
         const resp = await runExclusivePiRpc(() => proc.request({
           type: 'set_thinking_level',
           level: effortToPiThinkingLevel(effort),
         }));
         if (!resp.success) throw new Error(`pi set_thinking_level failed: ${resp.error ?? 'unknown'}`);
         mutableEffort = effort;
+        thinkingExplicitlyOff = false;
       },
 
       getEffort() {
@@ -7803,7 +8151,16 @@ export class PiAgent extends BaseAgent {
 
       async setThinkingEnabled(enabled: boolean): Promise<void> {
         if (reviewMode) return;
-        await runExclusivePiRpc(() => applyThinkingEnabled(enabled));
+        await runExclusivePiRpc(async () => {
+          if (activeEffortSnapshot?.length === 0) {
+            deps.logger.warn('pi set_thinking_level ignored: model declares no thinking tiers', {
+              model: opts.model,
+              providerId: opts.providerId ?? null,
+              requestedThinkingEnabled: enabled,
+            });
+          }
+          await applyThinkingEnabled(enabled);
+        });
       },
 
       async setPermissionMode(mode): Promise<void> {

@@ -1508,8 +1508,6 @@
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
   "ipcError": {
-    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "이전 버전의 끄기 설정이 계정에 연결되어 있지 않습니다. Cindy 백그라운드 서비스 연결을 끊고 이 프로필을 단독으로 사용하는 데스크톱 앱에서 같은 계정으로 기본값을 복원하세요.",
-    "TERMINAL_JOB_LIMIT": "동시에 실행할 수 있는 터미널 수에 도달했습니다. 실행 중인 터미널 하나를 닫고 다시 시도하세요.",
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
     "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
@@ -1531,10 +1529,9 @@
     "MODEL_SWITCH_TASK_RUNNING": "모델이 전환되지 않았습니다. 현재 작업이 아직 실행 중입니다. 이번 응답이 끝난 후 다시 시도하세요.",
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "모델이 전환되지 않았습니다. 현재 작업의 컨텍스트를 정리하고 있습니다. 완료된 후 다시 시도하세요.",
     "SESSION_RUNNING": "이 작업은 현재 실행 중입니다. 잠시 후 다시 시도해 주세요.",
-    "PI_IMAGE_INPUT_UNSUPPORTED": "현재 Pi 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하세요. 사용자 지정 모델이라면 제공자 설정에서 ‘이미지 입력 지원’을 켠 다음 새 Pi 작업을 시작하세요.",
-    "MODEL_IMAGE_INPUT_UNSUPPORTED": "현재 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하거나 모델 설정에서 ‘이미지 입력 지원’을 켠 뒤 다시 시도하세요.",
+    "PI_IMAGE_INPUT_UNSUPPORTED": "현재 Pi 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하세요. 사용자 지정 모델이라면 제공자 설정에서 ‘이미지 입력 지원’을 켠 다음 모델을 한 번 전환하거나 새 Pi 작업을 시작하세요.",
     "CREDENTIAL_SWITCH_BUSY": "다른 Codex 작업이 실행 중이어서 이번 제공자 전환은 적용되지 않았습니다(작업은 기존 제공자를 유지합니다). 다른 작업이 끝난 후 다시 시도해 주세요.",
-    "PI_CATALOG_RELOAD_UNCONFIRMED": "모델 카탈로그 다시 로드가 확인되지 않아 이 작업을 종료했습니다. 작업을 다시 연 뒤 모델을 전환하세요.",
+    "PI_CATALOG_RELOAD_UNCONFIRMED": "모델 카탈로그 다시 로드가 확인되지 않아 이 작업을 종료했습니다. 작업을 다시 연 뒤 다시 시도하거나 모델을 다시 전환하세요.",
     "REMOTE_WORKDIR_INVALID": "원격 프로젝트 경로가 올바르지 않습니다. 프로젝트 폴더를 다시 선택하세요.",
     "REMOTE_WORKDIR_NOT_FOUND": "원격 프로젝트 폴더가 없습니다. 프로젝트 폴더를 다시 선택하세요.",
     "REMOTE_WORKDIR_NOT_DIRECTORY": "원격 프로젝트 경로가 폴더가 아닙니다. 프로젝트 폴더를 다시 선택하세요.",
@@ -1568,7 +1565,11 @@
     "REMOTE_AGENT_SHARE_UNAVAILABLE": "모델이 전환되지 않았습니다. 공유된 제공자를 일시적으로 사용할 수 없습니다(공유한 사람의 컴퓨터가 오프라인이거나 공유가 잠시 꺼져 있습니다). 나중에 다시 시도하거나 다른 모델을 선택하세요.",
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "모델이 전환되지 않았습니다. 기존 방식의 공유라서 'Agent-Net만 사용'이 켜져 있는 동안에는 사용할 수 없습니다. 이 옵션을 끄거나 다른 모델을 선택하세요.",
     "SSH_HOST_KEY_MISMATCH": "SSH 호스트 키가 변경됨",
-    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다. 다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요."
+    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다. 다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
+    "PI_IMAGE_CAPABILITY_REFRESH_FAILED": "이미지 입력 능력 변경을 적용하지 못했습니다. 변경이 롤백되었거나 나중에 다시 시도됩니다. 다시 시도하고, 계속 실패하면 작업을 다시 열어 주세요.",
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "이전 버전의 끄기 설정이 계정에 연결되어 있지 않습니다. Cindy 백그라운드 서비스 연결을 끊고 이 프로필을 단독으로 사용하는 데스크톱 앱에서 같은 계정으로 기본값을 복원하세요.",
+    "TERMINAL_JOB_LIMIT": "동시에 실행할 수 있는 터미널 수에 도달했습니다. 실행 중인 터미널 하나를 닫고 다시 시도하세요.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "현재 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하거나 모델 설정에서 ‘이미지 입력 지원’을 켠 뒤 다시 시도하세요."
   },
   "providerError": {
     "AUTH_INVALID": "이 인터페이스에서 인증에 실패했습니다. 주소, 키 및 인증 방식을 확인하세요.",
@@ -4166,7 +4167,6 @@
       }
     },
     "providers": {
-      "imagesOnly": "이미지 전용",
       "tasksInUse": {
         "modelFilter": "모델별로 필터링",
         "modelFilterAll": "모든 모델",
@@ -4924,7 +4924,28 @@
           "codexContextUnknown": "CLI 설정을 읽을 수 없음",
           "codexContextValues": "전체 {{total}} · 사용 가능 {{usable}} · 자동 압축 {{compact}} tokens",
           "contextLimitGptHint": "GPT는 기본적으로 최대 272K를 사용하며 여기서 1M으로 변경할 수 있습니다. Codex는 창과 자동 압축 임계값을 함께 적용하고 5%의 여유를 유지합니다. 실제 용량은 모델 서비스에 따라 다릅니다.",
-          "contextLimitClaudeHint": "Claude 1M 모델은 사용량을 절약하기 위해 기본적으로 최대 400K 컨텍스트를 사용하며 여기서 최대 1M까지 설정할 수 있습니다. 이 모델의 사용 가능한 모든 엔진에 다음 실행부터 적용됩니다. 실제 용량은 모델 서비스에 따라 다릅니다."
+          "contextLimitClaudeHint": "Claude 1M 모델은 사용량을 절약하기 위해 기본적으로 최대 400K 컨텍스트를 사용하며 여기서 최대 1M까지 설정할 수 있습니다. 이 모델의 사용 가능한 모든 엔진에 다음 실행부터 적용됩니다. 실제 용량은 모델 서비스에 따라 다릅니다.",
+          "imageInputOverride": {
+            "label": "이미지 입력 능력 선언",
+            "inherit": "제공자 따르기",
+            "declaredTrue": "이미지 입력 지원",
+            "declaredFalse": "이미지 입력 미지원",
+            "saveFailed": "이미지 입력 능력 저장 실패",
+            "saveFailedWithReason": "이미지 입력 능력 저장 실패: {{message}}"
+          },
+          "thinking": "사고",
+          "thinkingOverride": {
+            "label": "사고 등급 선언",
+            "inherit": "제공자 따르기",
+            "declared": "선언됨",
+            "sourceHint": "카탈로그에 사고 등급이 없습니다. 모델이 실제로 추론한다면 여기에서 선언하세요",
+            "saveFailed": "사고 선언을 저장하지 못했습니다",
+            "saveFailedWithReason": "사고 선언을 저장하지 못했습니다: {{reason}}"
+          },
+          "thinkingCapability": {
+            "on": "사고 지원",
+            "off": "사고 미지원"
+          }
         },
         "kindFilter": {
           "all": "전체",
@@ -5407,7 +5428,8 @@
         "custom": "사용자 지정 설정을 계속합니다. 모델 목록을 가져오거나 직접 추가할 수 있습니다.",
         "configure": "설정으로 이동",
         "keepCustom": "사용자 지정 계속"
-      }
+      },
+      "imagesOnly": "이미지 전용"
     },
     "experimental": {
       "title": "실험적 기능",

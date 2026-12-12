@@ -108,6 +108,8 @@ export const MAKER_INVOKE = {
   MODEL_COMPACTION_SET: 'maker:model-compaction:set',
   MODEL_CONTEXT_LIMIT_SET: 'maker:model-context-limit:set',
   MODEL_CONTEXT_LIMIT_RESET: 'maker:model-context-limit:reset',
+  MODEL_CATALOG_THINKING_GET: 'maker:model-catalog-thinking:get',
+  MODEL_CATALOG_THINKING_SET: 'maker:model-catalog-thinking:set',
   SET_EXTRA_DIRS: 'maker:set-extra-dirs',
   SET_WRITABLE_DIRS: 'maker:set-writable-dirs',
   RUN: 'maker:run',

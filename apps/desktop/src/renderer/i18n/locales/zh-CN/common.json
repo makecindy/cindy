@@ -1508,8 +1508,6 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
-    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版关闭设置尚未归属账号。请退出连接 Cindy 后台服务的模式，用同一账号在独占这份配置的桌面端恢复默认。",
-    "TERMINAL_JOB_LIMIT": "同时运行的终端数已达上限。请关闭一个运行中的终端后重试。",
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
     "DEVICE_LINK_NOT_CONNECTED": "远程连接尚未就绪，请检查网络后重试。",
@@ -1531,10 +1529,9 @@
     "MODEL_SWITCH_TASK_RUNNING": "模型未切换：当前任务仍在运行。请等待本次回复结束后再试",
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未切换：正在整理当前任务的上下文。请等待完成后再试",
     "SESSION_RUNNING": "当前任务正在运行，请稍后再试。",
-    "PI_IMAGE_INPUT_UNSUPPORTED": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启“支持图片输入”，然后新建 Pi 任务。",
-    "MODEL_IMAGE_INPUT_UNSUPPORTED": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。",
+    "PI_IMAGE_INPUT_UNSUPPORTED": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启“支持图片输入”，然后切换一次模型或新建 Pi 任务。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 正在其它任务中运行，本次来源切换未生效（本任务仍使用原来源）。等它结束后再试。",
-    "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目录重载未确认，已终止本任务。请重新打开任务后再切换模型。",
+    "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目录重载未确认，已终止本任务。请重新打开任务后重试或再切换模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目标模型或来源需要不同的远端路由，请关闭并重新创建远程任务后生效。",
     "REMOTE_PROVIDER_UPDATING": "供应商凭证正在更新，请稍后重试",
     "REMOTE_PROVIDER_UNSUPPORTED": "该供应商不支持 SSH 远程任务，请更换来源",
@@ -1568,7 +1565,11 @@
     "REMOTE_AGENT_SHARE_UNAVAILABLE": "模型未切换：分享的供应商暂时不可用（对方电脑不在线，或对方暂时关闭了分享）。请稍后再试或换一个模型。",
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "模型未切换：这是旧版分享，开启「仅使用 Agent-Net」后暂时不能用。关闭这个开关，或换一个模型。",
     "SSH_HOST_KEY_MISMATCH": "SSH 主机密钥已变化",
-    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy 无法读取源附件，消息未发送。请将文件另存到“下载”或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。"
+    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy 无法读取源附件，消息未发送。请将文件另存到“下载”或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
+    "PI_IMAGE_CAPABILITY_REFRESH_FAILED": "图片输入能力更新未生效（已回滚或稍后自动重试）。请重试；若持续失败请重新打开任务。",
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版关闭设置尚未归属账号。请退出连接 Cindy 后台服务的模式，用同一账号在独占这份配置的桌面端恢复默认。",
+    "TERMINAL_JOB_LIMIT": "同时运行的终端数已达上限。请关闭一个运行中的终端后重试。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。"
   },
   "providerError": {
     "AUTH_INVALID": "当前接口认证失败，请检查地址、密钥和认证方式",
@@ -4166,7 +4167,6 @@
       }
     },
     "providers": {
-      "imagesOnly": "仅生图",
       "tasksInUse": {
         "modelFilter": "按模型筛选",
         "modelFilterAll": "全部模型",
@@ -4924,7 +4924,28 @@
           "codexContextUnknown": "未读取到 CLI 配置",
           "codexContextValues": "总窗口 {{total}} · 可用 {{usable}} · 自动压缩 {{compact}} tokens",
           "contextLimitGptHint": "GPT 默认最多使用 272K；可在此自定义到 1M。Codex 会同步应用窗口与自动压缩阈值，保留 5% 余量；实际容量受模型服务限制。",
-          "contextLimitClaudeHint": "Claude 1M 模型默认最多使用 400K 上下文以节省用量；可在此自定义至 1M。应用于此模型的所有可用引擎，后续运行生效。实际可用长度仍受模型服务限制。"
+          "contextLimitClaudeHint": "Claude 1M 模型默认最多使用 400K 上下文以节省用量；可在此自定义至 1M。应用于此模型的所有可用引擎，后续运行生效。实际可用长度仍受模型服务限制。",
+          "imageInputOverride": {
+            "label": "图片输入能力声明",
+            "inherit": "跟随供应商",
+            "declaredTrue": "支持图片输入",
+            "declaredFalse": "不支持图片输入",
+            "saveFailed": "保存图片输入能力失败",
+            "saveFailedWithReason": "保存图片输入能力失败：{{message}}"
+          },
+          "thinking": "思考",
+          "thinkingOverride": {
+            "label": "声明思考档位",
+            "inherit": "跟随供应商",
+            "declared": "已声明",
+            "sourceHint": "目录没有声明思考档位；若该模型实际会推理，可在此声明",
+            "saveFailed": "保存思考声明失败",
+            "saveFailedWithReason": "保存思考声明失败：{{reason}}"
+          },
+          "thinkingCapability": {
+            "on": "支持思考",
+            "off": "不支持思考"
+          }
         },
         "kindFilter": {
           "all": "全部",
@@ -5407,7 +5428,8 @@
         "custom": "继续自定义配置，可获取模型列表或手动添加。",
         "configure": "前往配置",
         "keepCustom": "继续自定义"
-      }
+      },
+      "imagesOnly": "仅生图"
     },
     "experimental": {
       "title": "实验性功能",

@@ -32,6 +32,7 @@ import {
   storedCustomProviderId,
   type AgentKind,
   type CustomProviderConfig,
+  type Effort,
   type ProviderView,
 } from '@cindy/model-providers';
 
@@ -48,6 +49,7 @@ import type {
   ModelPriceOverrideTarget,
   ModelPriceOverrideView,
 } from '../../shared/modelPriceOverride.js';
+import type { ModelCatalogThinkingView } from '../../shared/modelCatalogThinking.js';
 import type { MoneyCurrency } from '../../shared/regionalMoney.js';
 import {
   MAX_MODEL_COMPACTION_PCT,
@@ -255,6 +257,13 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
   validateModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number): Promise<void>;
   writeModelContextLimit?(targets: readonly ModelPriceOverrideTarget[], limit: number | null): void | Promise<void>;
+  readModelCatalogThinking?(target: ModelPriceOverrideTarget): ModelCatalogThinkingView;
+  writeModelCatalogThinking?(
+    targets: readonly ModelPriceOverrideTarget[],
+    tiers: readonly Effort[] | null,
+    defaultEffort?: Effort | null,
+  ): void | Promise<void>;
+  syncLocalCatalogOverrides?(): void;
   readModelCompaction?(target: ModelPriceOverrideTarget): { pct: number; isCustomized: boolean };
   writeModelCompaction?(targets: readonly ModelPriceOverrideTarget[], pct: number | null): Promise<void>;
 }
@@ -1543,6 +1552,28 @@ export function registerProviderHandlers(
     return modelSettingsResetContext(input, ownerInput);
   });
 
+  const parseCatalogOverrideTarget = (input: unknown): ModelPriceOverrideTarget =>
+    parsePriceTarget(input);
+  const parseCatalogOverrideTargets = (input: unknown): ModelPriceOverrideTarget[] => {
+    const target = parseCatalogOverrideTarget(input);
+    const related = (input as { relatedTargets?: unknown }).relatedTargets;
+    if (related === undefined) return [target];
+    if (!Array.isArray(related) || related.length > 2) {
+      throwIpcError('INVALID_PARAMS', 'invalid related catalog override targets');
+    }
+    const targets = [target, ...related.map(parsePriceTarget)];
+    if (
+      targets.some((candidate) => candidate.providerId !== target.providerId) ||
+      new Set(targets.map((candidate) => candidate.agent)).size !== targets.length
+    ) {
+      throwIpcError(
+        'INVALID_PARAMS',
+        'catalog override targets must name distinct harnesses of one provider',
+      );
+    }
+    return targets;
+  };
+
   async function createProviderFromInput(
     event: unknown,
     input: unknown,
@@ -1559,6 +1590,117 @@ export function registerProviderHandlers(
     if (!options) throwIpcError('INVALID_PARAMS', 'invalid custom provider create options');
     return providerMutations.createCustomProvider(input as CustomProviderConfig, keys, options, assertActionCurrent);
   }
+  const readCatalogThinkingTargets = (targets: readonly ModelPriceOverrideTarget[]) => {
+    const { read } = requireCatalogThinkingDeps();
+    const views = targets.map((target) => read(target));
+    const piIndex = targets.findIndex((target) => target.agent === 'pi');
+    const sameTiers = (a: string[] | null, b: string[] | null): boolean =>
+      a === b || (a !== null && b !== null && a.length === b.length && a.every((t, i) => t === b[i]));
+    const primary = piIndex >= 0 ? views[piIndex]! : views[0]!;
+    const value = primary.value ?? (piIndex >= 0 ? null : views.find((view) => view.value !== null)?.value ?? null);
+    return {
+      value,
+      ...(value !== null ? { defaultEffort: primary.defaultEffort ?? null } : {}),
+      isCustomized: views.some((view) => view.isCustomized),
+      ...(views.some((view) => !sameTiers(view.value, primary.value) || view.isCustomized !== primary.isCustomized)
+        ? { diverged: true }
+        : {}),
+    };
+  };
+  const VALID_THINKING_TIERS = new Set<Effort>([
+    'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+  ]);
+  const requireCatalogThinkingDeps = (): {
+    read: NonNullable<ProviderHandlerDeps['readModelCatalogThinking']>;
+    write: NonNullable<ProviderHandlerDeps['writeModelCatalogThinking']>;
+  } => {
+    if (!deps.readModelCatalogThinking || !deps.writeModelCatalogThinking) {
+      throwIpcError('INTERNAL', 'model catalog thinking override is not wired');
+    }
+    return {
+      read: deps.readModelCatalogThinking,
+      write: deps.writeModelCatalogThinking,
+    };
+  };
+  const parseCatalogThinkingTiers = (input: unknown): Effort[] | null => {
+    const value = (input as { value?: unknown }).value;
+    if (value === null) return null;
+    if (!Array.isArray(value)) {
+      throwIpcError('INVALID_PARAMS', 'thinking tiers must be an array or null');
+    }
+    const tiers = value.map((tier) => {
+      if (typeof tier !== 'string' || !VALID_THINKING_TIERS.has(tier as Effort)) {
+        throwIpcError('INVALID_PARAMS', `invalid thinking tier '${String(tier)}'`);
+      }
+      return tier as Effort;
+    });
+    if (new Set(tiers).size !== tiers.length) {
+      throwIpcError('INVALID_PARAMS', 'thinking tiers must not repeat');
+    }
+    return tiers;
+  };
+  const parseCatalogThinkingDefault = (input: unknown, tiers: Effort[] | null): Effort | null => {
+    const raw = (input as { defaultEffort?: unknown }).defaultEffort;
+    if (raw === undefined || raw === null) return null;
+    if (typeof raw !== 'string' || !VALID_THINKING_TIERS.has(raw as Effort)) {
+      throwIpcError('INVALID_PARAMS', `invalid default thinking tier '${String(raw)}'`);
+    }
+    if (tiers === null || !tiers.includes(raw as Effort)) {
+      throwIpcError('INVALID_PARAMS', 'default thinking tier must be one of the declared tiers');
+    }
+    return raw as Effort;
+  };
+
+  registry.handle(MAKER_INVOKE.MODEL_CATALOG_THINKING_GET, async (event, input: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    const targets = parseCatalogOverrideTargets(input);
+    return readCatalogThinkingTargets(targets);
+  });
+
+  registry.handle(
+    MAKER_INVOKE.MODEL_CATALOG_THINKING_SET,
+    async (event, input: unknown) => {
+      assertTrustedProviderMutationSender(event);
+      const targets = parseCatalogOverrideTargets(input);
+      const target = targets[0]!;
+      const tiers = parseCatalogThinkingTiers(input);
+      const defaultEffort = parseCatalogThinkingDefault(input, tiers);
+      const { write } = requireCatalogThinkingDeps();
+      if (target.providerId === 'xd') {
+        throwIpcError('INVALID_PARAMS', 'Cindy AI Gateway model capabilities are server-controlled');
+      }
+      if (deps.isOrganizationManagedProviderId(target.providerId)) {
+        throwIpcError('PERMISSION_DENIED', 'Enterprise model capabilities are managed by your organization');
+      }
+      const ownerAtIngress = captureProviderOwnerSession();
+      return withProviderConfigMutation(target.providerId, () =>
+        enqueuePriceMutation(async () => {
+          if (tiers !== null) {
+            for (const candidate of targets) await requirePriceTargetModel(candidate);
+          }
+          assertProviderMutationOwner(
+            ownerAtIngress,
+            'active account changed before persisting thinking override',
+          );
+          try {
+            await write(targets, tiers, defaultEffort);
+          } catch (err) {
+            log.warn('model catalog thinking override persist failed', {
+              providerId: target.providerId,
+              modelId: target.modelId,
+              tiers,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            throwIpcError('INTERNAL', 'failed to persist model catalog thinking override');
+          }
+          deps.syncLocalCatalogOverrides?.();
+          await refreshCatalogAfterCommit();
+          deps.broadcastChanged();
+        }),
+      );
+    },
+  );
+
   registry.handle(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, (event, input, keys, options) =>
     createProviderFromInput(event, input, keys, options));
   mainProcessProviderCreate = (input, keys) => createProviderFromInput(MAIN_PROCESS_SENDER, input, keys);

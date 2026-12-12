@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   MODEL_IMAGE_INPUT_UNSUPPORTED_CODE,
   MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER,
+  PI_IMAGE_CAPABILITY_REFRESH_FAILED_MARKER,
   PI_IMAGE_INPUT_UNSUPPORTED_MARKER,
   createModelImageInputUnsupportedError,
   isImageInputUnsupportedError,
   isModelImageInputUnsupportedError,
+  isPiImageCapabilityRefreshFailedError,
   isPiImageInputUnsupportedError,
 } from '../inputError';
 
@@ -26,6 +28,28 @@ describe('isPiImageInputUnsupportedError', () => {
     expect(isPiImageInputUnsupportedError('image omitted: model does not support images')).toBe(
       false,
     );
+  });
+});
+
+describe('isPiImageCapabilityRefreshFailedError', () => {
+  it('recognizes both the structured code and the wire-safe marker', () => {
+    expect(
+      isPiImageCapabilityRefreshFailedError(
+        Object.assign(new Error('pending'), { code: 'PI_IMAGE_CAPABILITY_REFRESH_FAILED' }),
+      ),
+    ).toBe(true);
+    expect(
+      isPiImageCapabilityRefreshFailedError(`${PI_IMAGE_CAPABILITY_REFRESH_FAILED_MARKER} pending`),
+    ).toBe(true);
+  });
+
+  it('does not confuse the retryable refresh failure with the unsupported verdict', () => {
+    expect(
+      isPiImageCapabilityRefreshFailedError(`${PI_IMAGE_INPUT_UNSUPPORTED_MARKER} disabled`),
+    ).toBe(false);
+    expect(
+      isPiImageInputUnsupportedError(`${PI_IMAGE_CAPABILITY_REFRESH_FAILED_MARKER} pending`),
+    ).toBe(false);
   });
 });
 
