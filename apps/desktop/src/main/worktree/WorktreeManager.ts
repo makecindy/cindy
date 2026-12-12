@@ -760,6 +760,8 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
     try {
       removed = await withWorktreeResourceLock(wp, async () => {
         if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
+        const rollbackBranch = snap.pendingReceipt?.branch ?? snap.createdBranch;
+        if (rollbackBranch && !(await readRecoverableCreatedBranchTip(rollbackBranch)).safe) return false;
         if (multibox && snap.checkoutIncomplete) {
           const dirExists = await pathExists(wp);
           const registered = await isRegisteredWorktreePath(baseRepo, wp);
@@ -851,20 +853,39 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
   return removed;
 }
 
+function activationBranchOrigin(current: WorktreeMeta): CreatedBranchOrigin {
+  return {
+    baseRepo: current.baseRepo,
+    branch: current.branch,
+    preexisted: false,
+    sourceCommit: current.pendingCommit ?? null,
+  };
+}
+
+async function readRecoverableCreatedBranchTip(
+  origin: CreatedBranchOrigin,
+): Promise<{ safe: boolean; tip: string | null }> {
+  const tip = await readLocalBranchTip(origin.baseRepo, origin.branch);
+  if (!tip || origin.preexisted) return { safe: true, tip };
+  return { safe: tip === origin.sourceCommit, tip };
+}
+
+async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
+  const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
+  if (!tip) return;
+  if (!current.activatingBranch || !safe) {
+    throw new Error('The reserved branch is in use');
+  }
+}
+
 async function withdrawActivationBranchIfRecoverable(current: WorktreeMeta): Promise<void> {
   if (!(await readLocalBranchTip(current.baseRepo, current.branch))) return;
+  await assertActivationBranchRecoverable(current);
   const pathSafeForWithdraw = !(await pathExists(current.path)) || (await isValidReservation(current));
   if (
-    current.activatingBranch
-    && pathSafeForWithdraw
+    pathSafeForWithdraw
     && !(await isRegisteredWorktreePath(current.baseRepo, current.path))
-    && current.pendingCommit
-    && (await withdrawCreatedBranch({
-      baseRepo: current.baseRepo,
-      branch: current.branch,
-      preexisted: false,
-      sourceCommit: current.pendingCommit,
-    }))
+    && (await withdrawCreatedBranch(activationBranchOrigin(current)))
   ) {
     return;
   }
@@ -889,9 +910,9 @@ interface CreatedBranchOrigin {
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
-  const tip = await readLocalBranchTip(origin.baseRepo, origin.branch);
+  const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
-  if (tip !== origin.sourceCommit) return false;
+  if (!safe) return false;
   await gitExec(['update-ref', '-d', `refs/heads/${origin.branch}`, tip], origin.baseRepo);
   return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
 }
@@ -1989,6 +2010,7 @@ async function cleanupIncompleteWorktreeTarget(
 
 async function prepareFailedActivationForRecovery(current: WorktreeMeta, guard: () => void): Promise<void> {
   if (!current.activatingBranch) return;
+  await assertActivationBranchRecoverable(current);
   if (!(await isValidReservation(current))) {
     const cleaned = await cleanupIncompleteWorktreeTarget(current.baseRepo, current.path, guard);
     if (!cleaned) {
@@ -2006,7 +2028,7 @@ export async function restoreReservation(meta: WorktreeMeta, guard: () => void):
     if (!current || current.generation !== meta.generation || !current.pendingCommit) throw new Error('Reservation changed');
     await prepareFailedActivationForRecovery(current, guard);
     if (!(await pathExists(current.path))) {
-      await withdrawActivationBranchIfRecoverable(current);
+      await assertActivationBranchRecoverable(current);
       await reserveCheckout(current, guard);
     }
     await checkReservation(current);
@@ -2316,6 +2338,9 @@ async function removeWorktreeForSessionInner(
     if (hasValidReservation) {
       await releaseCheckout(meta, () => assertWrite?.());
     } else if (meta.activatingBranch) {
+      if ((await pathExists(meta.path)) || (await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
+        await assertActivationBranchRecoverable(meta);
+      }
       if (!(await cleanupIncompleteWorktreeTarget(meta.baseRepo, meta.path, () => assertWrite?.()))) {
         throw new Error('Failed to clean up incomplete checkout reservation');
       }
@@ -2327,12 +2352,7 @@ async function removeWorktreeForSessionInner(
       && !(await pathExists(meta.path))
       && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))
     ) {
-      await withdrawCreatedBranch({
-        baseRepo: meta.baseRepo,
-        branch: meta.branch,
-        preexisted: false,
-        sourceCommit: meta.pendingCommit,
-      }).catch(() => undefined);
+      await withdrawCreatedBranch(activationBranchOrigin(meta)).catch(() => undefined);
     }
     await forgetReservationRef(meta, () => assertWrite?.()).catch(() => undefined);
     await store.del(sessionId, meta, undefined, assertWrite);

@@ -394,3 +394,55 @@ it('preserves activation branch and unregistered non-empty directory when incomp
   expect(await fs.readFile(path.join(meta.path, 'leftover.txt'), 'utf8')).toBe('preserve-me');
   expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
 }, 30_000);
+
+it('preserves a registered checkout and moved branch when recovery runs after the branch advanced', async () => {
+  const { id, repo, meta, head } = await reserve();
+  let second = '';
+  let seeded = false;
+  failure.onAdd = (_args, repoDir) => {
+    if (seeded) return;
+    seeded = true;
+    git(repoDir, 'worktree', 'add', '-b', meta.branch, meta.path, head);
+    fsSync.writeFileSync(path.join(meta.path, 'project.txt'), 'committed-work');
+    git(meta.path, 'add', 'project.txt');
+    git(meta.path, 'commit', '-m', 'advance activation branch');
+    second = git(meta.path, 'rev-parse', 'HEAD');
+    fsSync.writeFileSync(path.join(meta.path, 'notes.txt'), 'uncommitted-work');
+    throw new Error('simulated mid-checkout failure');
+  };
+  try {
+    const direct = await createWorktree({
+      sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+      recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+    }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+    expect(direct.ok).toBe(false);
+    expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(meta.name);
+    expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
+    expect(await fs.readFile(path.join(meta.path, 'notes.txt'), 'utf8')).toBe('uncommitted-work');
+  } finally {
+    failure.onAdd = null;
+  }
+
+  await expect(restoreReservation(meta, guard)).rejects.toThrow('The reserved branch is in use');
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(meta.name);
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
+  expect(await fs.readFile(path.join(meta.path, 'notes.txt'), 'utf8')).toBe('uncommitted-work');
+
+  const retried = await createWorktree({
+    sessionId: id, name: meta.name, sourceBranch: head, baseRepo: repo,
+    recoveryKey: meta.recoveryKey, sparseProfile: meta.sparseProfile,
+  }, { awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard });
+  expect(retried.ok).toBe(false);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(meta.name);
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
+  expect(await fs.readFile(path.join(meta.path, 'notes.txt'), 'utf8')).toBe('uncommitted-work');
+
+  await expect(removeWorktreeForSession(id, { canRemove: async () => true })).rejects.toThrow(
+    'The reserved branch is in use',
+  );
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(meta.name);
+  expect(git(repo, 'rev-parse', meta.branch)).toBe(second);
+  expect(await fs.readFile(path.join(meta.path, 'notes.txt'), 'utf8')).toBe('uncommitted-work');
+  expect(getForRead(id)).toMatchObject({ generation: meta.generation, pendingCommit: head, activatingBranch: true });
+}, 30_000);
