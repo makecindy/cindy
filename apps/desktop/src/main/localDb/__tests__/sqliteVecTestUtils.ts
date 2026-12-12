@@ -8,7 +8,7 @@ const vecLibraries: Partial<Record<NodeJS.Platform, string>> = {
 };
 const vecLibrary = vecLibraries[process.platform];
 
-export const canRunMigrationReplay = vecLibrary !== undefined;
+export const supportsBundledSqliteVec = vecLibrary !== undefined;
 
 export function loadSqliteVec(db: Database.Database): void {
   const platformDir = `${process.platform}-${process.arch}`;

@@ -26,9 +26,9 @@ import {
 import { reconcileStrandedOrcaLeads } from '../orcaStrandedLeadReconcile';
 import { initializeTaskTagPresets } from '../taskTagPresets';
 import { tx as runDbTransaction } from '../worker/opHandlers/tx';
-import { canRunMigrationReplay, loadSqliteVec } from './sqliteVecTestUtils';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
-const describeMigrationReplay = canRunMigrationReplay ? describe : describe.skip;
+const describeMigrationReplay = supportsBundledSqliteVec ? describe : describe.skip;
 
 afterEach(async () => { await setImmediate(); });
 

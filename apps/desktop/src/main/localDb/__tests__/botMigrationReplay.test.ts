@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { listMigrations, runMigrationReplay } from '../migrationRunner';
-import { canRunMigrationReplay, loadSqliteVec } from './sqliteVecTestUtils';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 const ALL_MIGRATIONS = listMigrations(path.resolve(__dirname, '../../../..', 'drizzle'));
 const BOT_MIGRATION_FILES = ALL_MIGRATIONS.filter((migration) =>
@@ -19,7 +19,7 @@ const MIGRATIONS = BOT_MIGRATION_FILES.map((migration) => migration.fileName);
 const FIRST_BOT_SEQ = Math.min(...BOT_MIGRATION_FILES.map((migration) => migration.seq));
 
 const cleanups: Array<() => void> = [];
-const lineageIt = canRunMigrationReplay ? it : it.skip;
+const lineageIt = supportsBundledSqliteVec ? it : it.skip;
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();

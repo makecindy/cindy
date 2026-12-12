@@ -10,24 +10,10 @@ import { describe, expect, it } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { runMigrationReplay } from '../migrationRunner';
-
-const canReplayMigrations = process.platform === 'win32' || process.platform === 'darwin';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 function desktopRoot(): string {
   return path.resolve(__dirname, '../../../..');
-}
-
-function loadSqliteVec(db: Database.Database): void {
-  const filename = process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib';
-  db.loadExtension(
-    path.join(
-      desktopRoot(),
-      'native',
-      'sqlite-vec',
-      `${process.platform}-${process.arch}`,
-      filename,
-    ),
-  );
 }
 
 function createMigratedDb(): { db: Database.Database; cleanup: () => void } {
@@ -89,7 +75,7 @@ function queryPlan(db: Database.Database, sql: string): string {
   return rows.map((row) => row.detail).join('\n');
 }
 
-const describeWithDb = canReplayMigrations ? describe : describe.skip;
+const describeWithDb = supportsBundledSqliteVec ? describe : describe.skip;
 
 describeWithDb('sessions:list messageCount', () => {
   it('projects page ownership in the native list and leaves existing plugin tasks unchanged', async () => {
