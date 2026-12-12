@@ -124,9 +124,8 @@ import {
 } from './ghost.desktop.js';
 import { createGroupHistoryMcpServer } from './groupHistoryMcpServer.js';
 import {
+  createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
-  evaluateImOutboundCallerPolicy,
-  ImOutboundError,
 } from './imOutboundMcpServer.js';
 import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
@@ -142,14 +141,12 @@ import { directDeliveryFile, prepareDirectDelivery } from '../im/imessage/direct
 import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget } from '../im/shared/botImConnectionRuntime';
 import { createFeishuTransportResolver } from './feishuTransportRouting';
 import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/channelToolScope';
-import { readGroupHistoryAccess } from '../im/shared/groupHistoryAccess.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
 import { slackShareJournal } from '../hook-control/slackShareReceipt.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
-import { getImOutboundBridge } from '../hook-control/imOutboundBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
@@ -2836,60 +2833,29 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createImOutboundMcpServer({
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         adapter: desktopImOutboundAdapter,
-        authorizeCaller: async (context) => {
-          const db = tryGetDbClient();
-          const owner = activeOwnerScopeKey();
-          const sessionId = context.sessionId;
-          if (!db || !sessionId || !context.sessionInstanceId) {
-            throw new ImOutboundError('CALLER_UNAVAILABLE', 'Active task session is unavailable.');
-          }
-          const input = getTaskActionInputState(sessionId);
-          const initialScope = readChannelToolScope(context);
-          const assertCurrent = () => {
-            if (
-              isAppSessionBoundaryPending() ||
-              activeOwnerScopeKey() !== owner ||
-              db !== tryGetDbClient() ||
-              getTaskActionSession(sessionId)?.instanceId !== context.sessionInstanceId ||
-              getTaskActionInputState(sessionId).boundary !== input.boundary ||
-              !isActiveInputAccountScoped(sessionId) ||
-              readChannelToolScope(context) !== initialScope
-            ) {
-              throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
-            }
-          };
-          assertCurrent();
-          const row = await db.queryOne<{
-            source: string;
-            status: string;
-            feishuOpenId: string | null;
-            imUserId: string | null;
-            botId: string | null;
-          }>(
-            `SELECT s.source, s.status, s.feishu_open_id AS feishuOpenId, s.im_user_id AS imUserId, b.bot_id AS botId
-             FROM sessions s
-             LEFT JOIN bot_session_links b ON b.session_id = s.id
-             WHERE s.id = ? LIMIT 1`,
-            [sessionId],
-          );
-          assertCurrent();
-          const decision = evaluateImOutboundCallerPolicy({
-            sessionRow: row ?? null,
-            channelScope: initialScope
-              ? {
-                  companion: initialScope.companion,
-                  chatKind: initialScope.chatKind,
-                  requesterIsOwner: initialScope.requesterIsOwner,
-                }
-              : null,
-            hasGroupHistoryAccess: readGroupHistoryAccess(context)?.access === 'lane',
-            hookExternalKeys: getImOutboundBridge()?.findSessionExternalKeys(sessionId) ?? [],
-          });
-          if (!decision.allowed) {
-            throw new ImOutboundError(decision.code, decision.message);
-          }
-          return { assertCurrent };
-        },
+        authorizeCaller: createImOutboundCallerAuthorizer({
+          getDb: tryGetDbClient,
+          getActiveAccountScopeKey: activeOwnerScopeKey,
+          isAppSessionBoundaryPending,
+          getSessionInstanceId: (sessionId) => getTaskActionSession(sessionId)?.instanceId,
+          getInputBoundary: (sessionId) => getTaskActionInputState(sessionId).boundary,
+          getInputKey: (sessionId) => getTaskActionInputState(sessionId).key,
+          readChannelScope: (context) => readChannelToolScope(context),
+          isSharedGuestTurnActive,
+          isActiveInputAccountScoped,
+          loadSessionRow: async (db, sessionId) =>
+            (await db.queryOne<{
+              source: string;
+              status: string;
+              botId: string | null;
+            }>(
+              `SELECT s.source, s.status, b.bot_id AS botId
+               FROM sessions s
+               LEFT JOIN bot_session_links b ON b.session_id = s.id
+               WHERE s.id = ? LIMIT 1`,
+              [sessionId],
+            )) ?? null,
+        }),
         authorizeFile: async (context, file) =>
           (
             await authorizeDesktopSessionPath(
