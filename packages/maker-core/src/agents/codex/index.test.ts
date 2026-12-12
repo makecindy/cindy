@@ -10142,8 +10142,10 @@ describe('CodexAgent MCP thread context hooks', () => {
       extraEnv: {},
       codexProxyActive: true,
     }));
+    const prepareCodexSkills = vi.fn<NonNullable<AgentDeps['prepareCodexSkills']>>(async () => {});
     const deps = createDeps({}, {
       prepareCodexExtraSpawnConfig: prepare,
+      prepareCodexSkills,
       resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
       recordCodexThreadLocation: async (threadId, home, rollout) => {
         recorded.push([threadId, home, rollout]);
@@ -10156,8 +10158,10 @@ describe('CodexAgent MCP thread context hooks', () => {
     MockCodexTransport.onCreate = (transport) => {
       const idx = createdTransports.length;
       const spawnedHome = createdStdioOptions[idx]?.env?.CODEX_HOME ?? cindyHome;
-      transport.setMockResponse('initialize', { result: { userAgent: 'mock-codex', codexHome: spawnedHome } });
-      transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral' } } });
+      transport.setMockResponse('initialize', { result: { userAgent: 'codex/0.160.0', codexHome: spawnedHome } });
+      transport.setMockResponse('config/read', {
+        result: { config: { cli_auth_credentials_store: 'ephemeral', mcp_servers: { node_repl: { command: 'synthetic-node-repl' } } } },
+      });
       transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
       transport.setMockResponse('thread/start', {
         result: {
@@ -10243,7 +10247,25 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
       expect(createdStdioOptions[1].env?.CODEX_HOME).toBe(externalHome);
       expect(createdStdioOptions[1].extraArgs).not.toContain('cli_auth_credentials_store="ephemeral"');
+      expect(prepareCodexSkills.mock.calls).toEqual([[cindyHome, externalHome]]);
       await resumedLegacy.close();
+
+      const appStorage = path.join(tmpRoot, 'local-agent-app');
+      const appHistoryHome = path.join(appStorage, 'native-history');
+      const appSession = await agent.startSession({
+        sessionId: 'local-app-new',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: tmpRoot,
+        [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        [LOCAL_AGENT_CLIENT]: { storageDirectory: appStorage },
+      });
+      expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(appHistoryHome);
+      expect(prepareCodexSkills.mock.calls).toEqual([
+        [cindyHome, externalHome],
+        [appHistoryHome, externalHome],
+      ]);
+      await appSession.close();
 
       const forked = await agent.forkSdkSession({
         sourceSdkSessionId: '0199ae4e-d6b0-7755-a755-66754cd7a999',
@@ -10254,8 +10276,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
       });
       expect(forked.newSdkSessionId).toBe('0199ae4e-d6b0-7755-a755-66754cd7a901');
-      expect(createdStdioOptions[2].env?.CODEX_HOME).toBe(cindyHome);
-      expect(createdStdioOptions[2].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+      expect(createdStdioOptions[3].env?.CODEX_HOME).toBe(cindyHome);
+      expect(createdStdioOptions[3].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
     } finally {
       MockCodexTransport.onCreate = null;
       await agent.dispose();

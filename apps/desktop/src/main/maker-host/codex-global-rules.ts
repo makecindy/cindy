@@ -7,6 +7,8 @@ import remarkParse from 'remark-parse';
 
 export const CODEX_GLOBAL_RULES_FILE_NAME = 'AGENTS.md';
 export const CODEX_GLOBAL_RULES_MARKER_FILE_NAME = 'AGENTS.md.xdt-managed';
+export const CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME = 'AGENTS.override.md';
+export const CODEX_GLOBAL_RULES_OVERRIDE_MARKER_FILE_NAME = 'AGENTS.override.md.xdt-managed';
 
 export type CodexGlobalRulesStatus =
   | 'missing'
@@ -52,12 +54,20 @@ function rememberVerifiedRulesStamp(cacheKey: string, stamp: string): void {
   }
 }
 
-export function codexGlobalRulesPaths(codexHome: string, homeDir = os.homedir(), sourceCodexHome = path.join(homeDir, '.codex')) {
+export function codexGlobalRulesPaths(
+  codexHome: string,
+  homeDir = os.homedir(),
+  sourceCodexHome = path.join(homeDir, '.codex'),
+  fileName: typeof CODEX_GLOBAL_RULES_FILE_NAME | typeof CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME = CODEX_GLOBAL_RULES_FILE_NAME,
+) {
+  const markerFileName = fileName === CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME
+    ? CODEX_GLOBAL_RULES_OVERRIDE_MARKER_FILE_NAME
+    : CODEX_GLOBAL_RULES_MARKER_FILE_NAME;
   return {
     codexHome,
-    sourceRulesFile: path.join(sourceCodexHome, CODEX_GLOBAL_RULES_FILE_NAME),
-    managedRulesFile: path.join(codexHome, CODEX_GLOBAL_RULES_FILE_NAME),
-    markerFile: path.join(codexHome, CODEX_GLOBAL_RULES_MARKER_FILE_NAME),
+    sourceRulesFile: path.join(sourceCodexHome, fileName),
+    managedRulesFile: path.join(codexHome, fileName),
+    markerFile: path.join(codexHome, markerFileName),
   };
 }
 
@@ -317,15 +327,40 @@ async function prepareCodexGlobalRulesCopyInner(
   }
 }
 
-export async function prepareCodexGlobalRulesCopy(
-  codexHome: string,
-  opts: PrepareOptions = {},
+async function prepareCodexGlobalRulesFile(
+  paths: ReturnType<typeof codexGlobalRulesPaths>,
 ): Promise<CodexGlobalRulesPrepareResult> {
-  const paths = codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
   try {
     return await prepareCodexGlobalRulesCopyInner(paths);
   } catch (err) {
     const warning = `prepare Codex global rules failed: ${(err as Error).message}`;
     return makeResult(paths, 'error', false, [warning], warning);
   }
+}
+
+export async function prepareCodexGlobalRulesCopy(
+  codexHome: string,
+  opts: PrepareOptions = {},
+): Promise<CodexGlobalRulesPrepareResult> {
+  const overridePaths = codexGlobalRulesPaths(
+    codexHome,
+    opts.homeDir,
+    opts.sourceCodexHome,
+    CODEX_GLOBAL_RULES_OVERRIDE_FILE_NAME,
+  );
+  const primaryPaths = codexGlobalRulesPaths(codexHome, opts.homeDir, opts.sourceCodexHome);
+  const [overrideResult, primaryResult] = await Promise.all([
+    prepareCodexGlobalRulesFile(overridePaths),
+    prepareCodexGlobalRulesFile(primaryPaths),
+  ]);
+  if (overrideResult.status === 'missing') return primaryResult;
+  const warnings = [...overrideResult.warnings, ...primaryResult.warnings];
+  const changed = overrideResult.changed || primaryResult.changed;
+  if (
+    (overrideResult.status === 'removed' || overrideResult.status === 'marker-removed')
+    && primaryResult.status !== 'missing'
+  ) {
+    return { ...primaryResult, changed, warnings };
+  }
+  return { ...overrideResult, changed, warnings };
 }
