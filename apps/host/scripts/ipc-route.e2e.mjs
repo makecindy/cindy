@@ -13,6 +13,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
+import { sessionCreateIntent } from '../../desktop/src/renderer/hooks/sessionCreateIntent.ts';
 import {
   isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_PAGE, MODEL_SEQUENCE_HEADER,
 } from '../../desktop/src/shared/officialModelPaging.ts';
@@ -112,9 +113,17 @@ try {
 
   const sent = [];
   const logs = [];
+  const createRequests = [];
+  let createRequestWaiters = [];
   const recording = (url, init) => {
-    sent.push({ path: new URL(url).pathname, instance: init.headers['x-cindy-host-instance'],
+    const requestPath = new URL(url).pathname;
+    sent.push({ path: requestPath, instance: init.headers['x-cindy-host-instance'],
       contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
+    if (requestPath === hostIpcPath('maker:create-session')) {
+      const requestIndex = createRequests.length;
+      createRequests.push(JSON.parse(init.body));
+      createRequestWaiters[requestIndex]?.resolve();
+    }
     return fetch(url, init);
   };
   const sessionActionArgs = new Map([
@@ -185,6 +194,58 @@ try {
     }),
   ]);
   assert.ok(sent.every(request => request.instance === endpoint.instanceId));
+
+  sent.length = 0;
+  createRequests.length = 0;
+  createRequestWaiters = Array.from({ length: 2 }, () => Promise.withResolvers());
+  currentOwner = desktopOwner;
+  const createEntry = registry.get('maker:create-session');
+  assert.ok(createEntry);
+  const createReplies = [];
+  const sendCreate = (id, intentStartedAt, workspaceKind) => {
+    const release = Promise.withResolvers();
+    const reply = pinnedProxy.invoke(createEntry, [{ id, intentStartedAt, agentKind: 'pi', model: 'fixture-model',
+      workspaceKind, workingDir: '/tmp/cindy-session-create-e2e' }]).then(
+      value => ({ value }), error => ({ error }),
+    );
+    createReplies.push({ release, reply });
+    return (async () => {
+      await release.promise;
+      const result = await reply;
+      if (result.error) throw result.error;
+      return result.value;
+    })();
+  };
+  const createStorage = new Map();
+  let generatedId = 0;
+  const createIntent = sessionCreateIntent({
+    storage: {
+      getItem: key => createStorage.get(key) ?? null,
+      setItem: (key, value) => createStorage.set(key, value),
+      removeItem: key => createStorage.delete(key),
+    },
+    scope: () => 'e2e-owner-scope',
+    newId: () => 'task-' + (++generatedId),
+    workspaceKind: async () => 'project',
+    digest: async value => value,
+  });
+  const firstIntentPromise = createIntent({ workingDir: '/project-a' }, sendCreate);
+  void firstIntentPromise.catch(() => undefined);
+  await createRequestWaiters[0].promise;
+  const secondIntentPromise = createIntent({ workingDir: '/project-b' }, sendCreate);
+  void secondIntentPromise.catch(() => undefined);
+  await createRequestWaiters[1].promise;
+  const repeatedFirstIntentPromise = createIntent({ workingDir: '/project-a' }, sendCreate);
+  assert.strictEqual(repeatedFirstIntentPromise, firstIntentPromise);
+  assert.deepEqual(createRequests.map(request => request.args[0].id), ['task-1', 'task-2']);
+  createReplies[0].release.resolve();
+  createReplies[1].release.resolve();
+  const createResults = await Promise.allSettled([firstIntentPromise, secondIntentPromise, repeatedFirstIntentPromise]);
+  assert.deepEqual(createResults.map(result => result.status), ['rejected', 'rejected', 'rejected']);
+  assert.equal(createRequests.filter(request => request.args[0].id === 'task-1').length, 1);
+  assert.ok(createResults.every(result => result.reason?.code === 'PRECONDITION_FAILED'));
+  console.log('PASS: renderer sessionCreateIntent A→B→A issued exactly one A and one B maker:create-session request to a real Host process');
+  currentOwner = signedOut();
 
   sent.length = 0;
   const legacyScheduleProxy = createHostIpcProxy({
