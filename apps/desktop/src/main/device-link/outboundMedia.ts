@@ -289,8 +289,6 @@ function attachmentSizeHint(src: AttachmentSource): number | undefined {
 }
 
 async function isLargeUploadSource(src: AttachmentSource): Promise<boolean> {
-  const hinted = attachmentSizeHint(src);
-  if (hinted !== undefined) return hinted > LARGE_UPLOAD_BYTES;
   const ref = sourceRefKey(src);
   if (!ref || ref.startsWith('clipboard://') || parseAttachmentOssRef(ref) || parsePeerAttachmentRef(ref)) {
     return false;
@@ -361,11 +359,6 @@ async function runAttachmentBatch<T>(
     return results;
   }
 
-  const largeFlags = await Promise.all(uniqueJobs.map((job) => isLargeUploadSource(job.src)));
-  for (let i = 0; i < uniqueJobs.length; i++) {
-    uniqueJobs[i]!.large = largeFlags[i]!;
-  }
-
   const parentSignal = sourceFileAccessTransferOptions().signal;
   const batchController = new AbortController();
   const onParentAbort = () => batchController.abort(parentSignal?.reason);
@@ -379,8 +372,19 @@ async function runAttachmentBatch<T>(
   };
   const inFlight = new Map<string, Promise<string>>();
 
-  const pending = [...uniqueJobs];
-  const started: Promise<void>[] = [];
+  const pending: typeof uniqueJobs = [];
+  const probes: Array<{ job: typeof uniqueJobs[number]; large?: boolean }> = [];
+  for (const job of uniqueJobs) {
+    const size = attachmentSizeHint(job.src);
+    if (size === undefined) {
+      probes.push({ job });
+    } else {
+      job.large = size > LARGE_UPLOAD_BYTES;
+      pending.push(job);
+    }
+  }
+  let nextProbe = 0;
+  let onAbort: (() => void) | undefined;
   let activeTotal = 0;
   let activeLarge = 0;
   let hasFailed = false;
@@ -389,11 +393,11 @@ async function runAttachmentBatch<T>(
   try {
     await new Promise<void>((resolve) => {
       const pump = () => {
-        if (hasFailed) {
+        if (batchController.signal.aborted) {
           if (activeTotal === 0) resolve();
           return;
         }
-        while (activeTotal < MAX_CONCURRENT_UPLOADS && pending.length > 0) {
+        while (!batchController.signal.aborted && activeTotal < MAX_CONCURRENT_UPLOADS && pending.length > 0) {
           const nextIdx = pending.findIndex(
             (job) => !job.large || activeLarge < MAX_CONCURRENT_LARGE_UPLOADS,
           );
@@ -402,7 +406,7 @@ async function runAttachmentBatch<T>(
           if (!job) break;
           activeTotal += 1;
           if (job.large) activeLarge += 1;
-          const task = uploadAttachmentOnce(job.src, refMap, inFlight, batchContext)
+          void uploadAttachmentOnce(job.src, refMap, inFlight, batchContext)
             .then((ref) => {
               for (const idx of job.indices) results[idx] = ref;
             })
@@ -418,22 +422,42 @@ async function runAttachmentBatch<T>(
               if (job.large) activeLarge -= 1;
               pump();
             });
-          started.push(task);
         }
-        if (activeTotal === 0 && pending.length === 0) {
+        if (activeTotal === 0 && pending.length === 0 && nextProbe === probes.length) {
           resolve();
         }
       };
+      if (batchController.signal.aborted) {
+        resolve();
+        return;
+      }
+      onAbort = pump;
+      batchController.signal.addEventListener('abort', onAbort, { once: true });
+      for (const probe of probes) {
+        void isLargeUploadSource(probe.job.src).then((large) => {
+          if (batchController.signal.aborted) return;
+          probe.large = large;
+          while (probes[nextProbe]?.large !== undefined) {
+            const ready = probes[nextProbe++]!;
+            ready.job.large = ready.large === true;
+            pending.push(ready.job);
+          }
+          pump();
+        }, (error) => {
+          if (!batchController.signal.aborted) batchController.abort(error);
+        });
+      }
       pump();
     });
-    await Promise.allSettled(started);
   } finally {
+    if (onAbort) batchController.signal.removeEventListener('abort', onAbort);
     parentSignal?.removeEventListener('abort', onParentAbort);
   }
 
-  if (hasFailed) {
+  if (batchController.signal.aborted) {
     for (const cleanup of batchDiscards) cleanup();
-    throw firstError;
+    if (hasFailed) throw firstError;
+    throw batchController.signal.reason;
   }
 
   return results;

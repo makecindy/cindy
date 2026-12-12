@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import path from 'node:path';
+import { promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const uploadLocalFile = vi.hoisted(() => vi.fn());
@@ -691,6 +692,48 @@ describe('rewriteOutboundMedia — 失败传播', () => {
 });
 
 describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串行', () => {
+
+  it.each([false, true])('已知大小的小文件无需等待慢盘探测，取消后不启动迟到的文件 (cancel=%s)', async cancel => {
+    const gate = Promise.withResolvers<void>();
+    const slow = '/slow/first.bin';
+    const small = '/batch/second.txt';
+    const controller = new AbortController();
+    const stat = vi.spyOn(fsp, 'stat').mockImplementationOnce(async () => {
+      await gate.promise;
+      return { size: __testing.LARGE_UPLOAD_BYTES + 1 } as Awaited<ReturnType<typeof fsp.stat>>;
+    });
+    uploadLocalFile.mockImplementation(async (file: string) => ({
+      key: `cindy/device-link/u/${path.basename(file)}`, size: 5, contentType: 'text/plain', sha256: SHA256,
+    }));
+    const pending = withSourceFileAccessRecovery(
+      { signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => __testing.rewriteQueued({ files: [{ path: slow }, { path: small, size: 5 }] }),
+    );
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stat).toHaveBeenCalledWith(slow);
+      expect(uploadLocalFile.mock.calls.map(([file]) => file)).toEqual([small]);
+      if (cancel) {
+        controller.abort(new Error('cancel batch'));
+        await expect(pending).rejects.toThrow('cancel batch');
+        expect(removeRemote).toHaveBeenCalledExactlyOnceWith('cindy/device-link/u/second.txt');
+        gate.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(uploadLocalFile).toHaveBeenCalledTimes(1);
+      } else {
+        gate.resolve();
+        const result = await pending as { files: { path: string }[] };
+        expect(result.files.map(file => parseAttachmentOssRef(file.path)?.ossKey)).toEqual([
+          'cindy/device-link/u/first.bin', 'cindy/device-link/u/second.txt',
+        ]);
+      }
+    } finally {
+      gate.resolve();
+      await pending.catch(() => undefined);
+      stat.mockRestore();
+    }
+  });
+
   it('多附件并发上传上限为 4 且输出严格保持原顺序', async () => {
     const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
     let active = 0;
