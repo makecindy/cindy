@@ -4398,11 +4398,15 @@ assertRouteCurrent();
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
     ): boolean => {
+      if (opts.remoteHostId || errorThread !== threadId || !turnId) return false;
       const info = error?.codexErrorInfo;
-      if (opts.remoteHostId || errorThread !== threadId || !turnId || !info || typeof info !== 'object'
+      if (codexErrorInfoTag(info) === 'usageLimitExceeded') {
+        return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.normalized === true;
+      }
+      if (!info || typeof info !== 'object'
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
-      return !!requestId && this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === requestId;
+      return !!requestId && this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === requestId;
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
