@@ -114,46 +114,12 @@ it('retries transient document renewal failures within lifetime and resumes norm
   expect(renewCalls).toBe(countAtRetire);
 });
 
-it('stops retrying and evicts the cached lease after a definitive renewal rejection', async () => {
+it('stops retrying after a definitive renewal rejection without reopening a new born timestamp', async () => {
   vi.useFakeTimers();
   onTestFinished(() => { vi.useRealTimers(); });
   let openCalls = 0;
   let renewCalls = 0;
-  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
-    async fetch(url, options) {
-      const pathname = decodeURIComponent(new URL(String(url)).pathname);
-      const body = JSON.parse(String(options?.body));
-      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
-        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
-      if (body.operation === 'open') {
-        openCalls += 1;
-        return openCalls === 1
-          ? Response.json({ ok: true, result: 'ticket-1' })
-          : Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'retired' } }, { status: 403 });
-      }
-      if (body.operation === 'renew') {
-        renewCalls += 1;
-        return Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'expired' } }, { status: 403 });
-      }
-      return Response.json({ ok: true, result: true });
-    },
-  });
-  const doc = { id: 'renew-rejected', signal: new AbortController().signal };
-  onTestFinished(() => { proxy.retireDocument?.(doc.id); });
-  await proxy.invoke(entry, ['task', []], doc);
-  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
-  expect(renewCalls).toBe(1);
-  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
-  expect(renewCalls).toBe(1);
-  await expect(proxy.invoke(entry, ['task', []], doc)).rejects.toThrow(/lifetime|PERMISSION_DENIED/i);
-  expect(openCalls).toBe(2);
-});
-
-it('stops bounded retries, evicts the cached lease on expiry, and still retires on navigation', async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => { vi.useRealTimers(); });
-  let openCalls = 0;
-  let renewCalls = 0;
+  let writeCalls = 0;
   let retireCalls = 0;
   const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
     async fetch(url, options) {
@@ -163,13 +129,58 @@ it('stops bounded retries, evicts the cached lease on expiry, and still retires 
         entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
       if (body.operation === 'open') {
         openCalls += 1;
-        return openCalls === 1
-          ? Response.json({ ok: true, result: 'ticket-1' })
-          : Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'expired' } }, { status: 403 });
+        return Response.json({ ok: true, result: 'ticket-1' });
       }
       if (body.operation === 'renew') {
         renewCalls += 1;
-        throw new Error('ETIMEDOUT');
+        return Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'expired' } }, { status: 403 });
+      }
+      if (body.operation === 'retire') {
+        retireCalls += 1;
+        return Response.json({ ok: true, result: true });
+      }
+      writeCalls += 1;
+      return writeCalls === 1
+        ? Response.json({ ok: true, result: true })
+        : Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'expired' } }, { status: 403 });
+    },
+  });
+  const doc = { id: 'renew-rejected', signal: new AbortController().signal };
+  onTestFinished(() => { proxy.retireDocument?.(doc.id); });
+  await proxy.invoke(entry, ['task', []], doc);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(1);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
+  expect(renewCalls).toBe(1);
+  await expect(proxy.invoke(entry, ['task', []], doc)).rejects.toThrow(/expired|PERMISSION_DENIED/i);
+  expect(openCalls).toBe(1);
+  expect(renewCalls).toBe(1);
+  proxy.retireDocument?.(doc.id);
+  await Promise.resolve();
+  expect(retireCalls).toBe(1);
+});
+
+it('stops bounded background retries after dropped replies, resumes renewal on later call, and still retires on navigation', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let openCalls = 0;
+  let renewCalls = 0;
+  let retireCalls = 0;
+  let dropRenew = true;
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner, applyAuthState() {},
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
+      if (body.operation === 'open') {
+        openCalls += 1;
+        return Response.json({ ok: true, result: 'ticket-1' });
+      }
+      if (body.operation === 'renew') {
+        renewCalls += 1;
+        if (dropRenew) throw new Error('ETIMEDOUT');
+        return Response.json({ ok: true, result: true });
       }
       if (body.operation === 'retire') {
         retireCalls += 1;
@@ -186,12 +197,53 @@ it('stops bounded retries, evicts the cached lease on expiry, and still retires 
   const countAtExpiry = renewCalls;
   await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS);
   expect(renewCalls).toBe(countAtExpiry);
-  await expect(proxy.invoke(entry, ['task', []], doc)).rejects.toThrow(/lifetime|PERMISSION_DENIED/i);
-  expect(openCalls).toBe(2);
+  dropRenew = false;
+  await proxy.invoke(entry, ['task', []], doc);
+  expect(openCalls).toBe(1);
+  expect(renewCalls).toBe(countAtExpiry + 1);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(countAtExpiry + 2);
   proxy.retireDocument?.(doc.id);
   proxy.retireDocument?.(doc.id);
   await Promise.resolve();
   expect(retireCalls).toBe(1);
+});
+
+it('defers renewal across a transient owner-boundary pending state without dropping the cached lease', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  let pending = false;
+  let openCalls = 0;
+  let renewCalls = 0;
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test',
+    readOwner: () => owner, isOwnerBoundaryPending: () => pending, applyAuthState() {},
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] });
+      if (body.operation === 'open') {
+        openCalls += 1;
+        return Response.json({ ok: true, result: 'ticket-1' });
+      }
+      if (body.operation === 'renew') {
+        renewCalls += 1;
+        return Response.json({ ok: true, result: true });
+      }
+      return Response.json({ ok: true, result: true });
+    },
+  });
+  const doc = { id: 'renew-boundary-pending', signal: new AbortController().signal };
+  onTestFinished(() => { proxy.retireDocument?.(doc.id); });
+  await proxy.invoke(entry, ['task', []], doc);
+  pending = true;
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 3);
+  expect(renewCalls).toBe(0);
+  pending = false;
+  await vi.advanceTimersByTimeAsync(DOCUMENT_LIFETIME_MS / 12);
+  expect(renewCalls).toBe(1);
+  await proxy.invoke(entry, ['task', []], doc);
+  expect(openCalls).toBe(1);
 });
 
 it('skips sending an expired renewal after clock jump and does not retry non-transient statuses like 204', async () => {

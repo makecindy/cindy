@@ -232,10 +232,13 @@ test('navigation still retires a Host lock after renewal replies are dropped pas
   }
   assert.ok(renewDelivered > 1);
   assert.equal(f.held.has('edit-lock'), true);
+  await proxy.invoke(f.entries[1], ['edit-lock-after-drop', true], doc);
+  assert.equal(f.held.has('edit-lock-after-drop'), true);
   proxy.retireDocument(doc.id);
   assert.equal((await retired.promise).status, 200);
   assert.equal(retireDelivered, 1);
   assert.equal(f.held.has('edit-lock'), false);
+  assert.equal(f.held.has('edit-lock-after-drop'), false);
   const lateWrite = await f.use(doc.id, openedTicket, selection, [directory]);
   assert.equal(lateWrite.status, 403);
   assert.equal(f.effects.length, 0);

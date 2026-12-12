@@ -202,10 +202,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
   }
 
-  type DocumentScope = { instance: string; owner: HostIpcOwnerView };
-  type DocumentLease = DocumentScope & { ready: Promise<string>; timer?: NodeJS.Timeout };
+  type DocumentLease = {
+    instance: string;
+    owner: HostIpcOwnerView;
+    ready: Promise<string>;
+    timer?: NodeJS.Timeout;
+    kickRenewal?: () => void;
+  };
   const documentLeases = new Map<string, DocumentLease>();
-  const retirableDocuments = new Map<string, DocumentScope>();
   function control(id: string, instance: string, owner: HostIpcOwnerView, command: Record<string, unknown>, signal = new AbortController().signal) {
     return post(hostIpcPath(DOCUMENT_LIFETIME_CONTROL), {
       owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }, ...command,
@@ -213,23 +217,28 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
   function finishDocument(id: string, operation: 'retire' | 'release') {
     const lease = documentLeases.get(id);
-    const scope = lease ?? retirableDocuments.get(id);
-    if (!scope) return;
-    clearTimeout(lease?.timer);
+    if (!lease) return;
+    clearTimeout(lease.timer);
+    lease.timer = undefined;
+    lease.kickRenewal = undefined;
     documentLeases.delete(id);
-    retirableDocuments.delete(id);
-    void control(id, scope.instance, scope.owner, { operation }).catch(() => undefined);
+    void control(id, lease.instance, lease.owner, { operation }).catch(() => undefined);
   }
   function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView) {
     signal.throwIfAborted();
     const old = documentLeases.get(id);
-    if (old?.instance === instance && matchesHostIpcOwnerStamp(old.owner, owner)) return old.ready;
-    const previous = old ?? retirableDocuments.get(id);
-    if (previous && (previous.instance !== instance || !matchesHostIpcOwnerStamp(previous.owner, owner))) finishDocument(id, 'release');
+    if (old?.instance === instance && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      old.kickRenewal?.();
+      return old.ready;
+    }
+    if (old) finishDocument(id, 'release');
+    const isSameScope = () => !signal.aborted && instance === instanceId
+      && matchesHostIpcOwnerStamp(owner, deps.readOwner()) && documentLeases.get(id) === lease;
     const assertCurrent = () => {
       signal.throwIfAborted();
-      if (instance !== instanceId || deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())
-        || documentLeases.get(id) !== lease) throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+      if (!isSameScope() || deps.isOwnerBoundaryPending?.()) {
+        throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+      }
     };
     const born = Date.now();
     const opened = control(id, instance, owner, { operation: 'open', born }, signal);
@@ -238,59 +247,79 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       let validUntil = born + DOCUMENT_LIFETIME_MS;
-      const stopRenewal = () => {
+      let renewing = false;
+      const stopRenewal = (allowResume: boolean) => {
         clearTimeout(lease.timer);
-        if (documentLeases.get(id) === lease) documentLeases.delete(id);
+        lease.timer = undefined;
+        lease.kickRenewal = allowResume ? () => {
+          if (renewing || lease.timer || !isSameScope() || deps.isOwnerBoundaryPending?.()) return;
+          lease.kickRenewal = undefined;
+          void renew(true);
+        } : undefined;
       };
       const isRetryableStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status <= 599);
-      const scheduleRetry = () => {
+      const scheduleRetry = (allowResumeOnExpiry: boolean) => {
         const remaining = validUntil - Date.now();
         if (remaining <= 1_000) {
-          stopRenewal();
+          stopRenewal(allowResumeOnExpiry);
           return;
         }
-        lease.timer = setTimeout(renew, Math.min(DOCUMENT_LIFETIME_MS / 12, Math.max(1_000, Math.floor(remaining / 2)))).unref();
+        lease.timer = setTimeout(() => { void renew(false); }, Math.min(DOCUMENT_LIFETIME_MS / 12, Math.max(1_000, Math.floor(remaining / 2)))).unref();
       };
-      const renew = async () => {
+      const renew = async (forced: boolean) => {
+        if (renewing) return;
+        renewing = true;
+        clearTimeout(lease.timer);
+        lease.timer = undefined;
+        let sentRenew = false;
         try {
-          assertCurrent();
-          const sent = Date.now();
-          if (sent >= validUntil) {
-            stopRenewal();
+          if (!isSameScope()) {
+            stopRenewal(false);
             return;
           }
+          if (deps.isOwnerBoundaryPending?.()) {
+            scheduleRetry(true);
+            return;
+          }
+          const sent = Date.now();
+          if (!forced && sent >= validUntil) {
+            stopRenewal(false);
+            return;
+          }
+          sentRenew = true;
           const result = await control(id, instance, owner, { operation: 'renew', ticket, sent }, signal);
-          assertCurrent();
+          if (!isSameScope()) {
+            stopRenewal(false);
+            return;
+          }
           if (result.status === 200) {
             validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
             if (Date.now() >= validUntil) {
-              stopRenewal();
+              stopRenewal(false);
               return;
             }
-            lease.timer = setTimeout(renew, DOCUMENT_LIFETIME_MS / 3).unref();
+            lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
             return;
           }
           if (isRetryableStatus(result.status)) {
-            scheduleRetry();
+            scheduleRetry(true);
             return;
           }
-          stopRenewal();
+          stopRenewal(false);
         } catch {
-          clearTimeout(lease.timer);
-          try {
-            assertCurrent();
-          } catch {
-            stopRenewal();
+          if (!isSameScope()) {
+            stopRenewal(false);
             return;
           }
-          scheduleRetry();
+          scheduleRetry(sentRenew);
+        } finally {
+          renewing = false;
         }
       };
-      lease.timer = setTimeout(renew, DOCUMENT_LIFETIME_MS / 3).unref();
+      lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
       return ticket;
     }) };
     documentLeases.set(id, lease);
-    retirableDocuments.set(id, { instance, owner });
     return lease.ready;
   }
 
