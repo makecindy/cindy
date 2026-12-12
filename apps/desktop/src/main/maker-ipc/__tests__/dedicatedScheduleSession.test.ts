@@ -87,6 +87,8 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       .run();
   }
 
+  const posix = (value: string | null | undefined) => value?.replace(/\\/g, '/');
+
   function makeWorktreeMeta(sessionId: string, wtPath: string, baseRepo = '/repo'): WorktreeMeta {
     return {
       sessionId,
@@ -147,7 +149,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
           if (opts.createWorktree) return opts.createWorktree(req);
           return {
             ok: true as const,
-            meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+            meta: makeWorktreeMeta(req.sessionId, `${req.baseRepo}/.cindy-worktrees/${req.name}`, req.baseRepo),
           };
         },
       },
@@ -543,12 +545,12 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     expect(res.worktreeStatus).toBe('ready');
     expect(createdBaseRepos).toEqual([pluginsRepo]);
-    expect(res.worktreePath).toBe(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow'));
+    expect(posix(res.worktreePath)).toBe(posix(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow')));
     const db = drizzle(sqlite!, { schema });
     const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
     expect(row!.workspaceKind).toBe('project');
-    expect(row!.projectDir).toBe(pluginsRepo);
-    expect(row!.workingDir).toBe(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow'));
+    expect(posix(row!.projectDir)).toBe(posix(pluginsRepo));
+    expect(posix(row!.workingDir)).toBe(posix(path.join(pluginsRepo, '.cindy-worktrees', 'pr-follow')));
   });
 
   it('redirects to a matching checkout nested inside the source checkout', async () => {
