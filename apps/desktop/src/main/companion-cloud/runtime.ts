@@ -218,6 +218,7 @@ export function startCompanionCloud(input: {
     read: (botId: string) => CompanionCloudSyncSetting;
     set: (botId: string, setting: CompanionCloudSyncSetting) => void;
     offIds: () => string[];
+    settling?: () => Promise<void> | undefined;
   };
   mirrorIntervalMs?: number;
   initialKick?: boolean;
@@ -402,7 +403,10 @@ export function startCompanionCloud(input: {
           const sessionId = await input.host.canonicalSession(bot.botId);
           if (sessionId) await rebuildPending({ state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId, fence });
         }
-        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name);
+        const runnable = () => input.bots().some(next => next.botId === bot.botId && next.actorId === bot.actorId) && !uploadsBlocked(bot.botId);
+        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name, {
+          allowed: () => input.cloudSync?.settling?.()?.then(runnable) ?? runnable(),
+        });
       } catch (error) {
         if (input.backgroundIdentity?.isDeferred(error)) return;
         input.log?.warn('Companion conversation mirror will retry', { actorId: bot.actorId, code: errorCode(error) });
