@@ -4332,6 +4332,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
 
   await c2.invoke('host', {
     channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit'],
+  });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
+  await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
     args: ['task-1', 'explicit', 'stale-token-from-before-mark'],
   });
   assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);

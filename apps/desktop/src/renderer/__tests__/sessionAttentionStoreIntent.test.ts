@@ -1059,4 +1059,64 @@ describe('markSessionUnread manual unread and active-view hold', () => {
     expect(clearSessionAttention('mu-open')).toBe(true);
     stopHiddenSource();
   });
+
+  it('clears an open local task green dot on confirmed cross-device passive clear while keeping local passive protection', async () => {
+    const leaveViewedOnA = registerActiveViewedSession('mu-cross-open');
+    const markUnreadMock = vi.fn().mockResolvedValueOnce({
+      marked: true,
+      completionToken: 'manual:a-open-1',
+    });
+    const prevApi = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...prevApi,
+      notificationMarkSessionUnread: markUnreadMock,
+    };
+    try {
+      expect(markSessionUnread('mu-cross-open')).toBe(true);
+      await Promise.resolve();
+      expect(markUnreadMock).toHaveBeenCalledWith('mu-cross-open');
+      expect(getSessionAttentionKind('mu-cross-open')).toBe('done');
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(true);
+
+      expect(clearSessionAttention('mu-cross-open', { intent: 'passive' })).toBe(false);
+      applyMainSessionAttentionCleared('mu-cross-open', 'passive');
+      expect(getSessionAttentionKind('mu-cross-open')).toBe('done');
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(true);
+
+      applyMainSessionAttentionCleared('mu-cross-open', 'passive', {
+        completionToken: 'manual:older',
+        fromRemote: true,
+      });
+      expect(getSessionAttentionKind('mu-cross-open')).toBe('done');
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(true);
+
+      applyRemoteSessionActivity('dev-a', {
+        sessionId: 'mu-cross-open',
+        phase: 'completed',
+        attention: true,
+        compactDetail: '',
+        completionToken: 'manual:a-open-1',
+        completionNotification: 'silent',
+      });
+      deviceLinkInvokeMock.mockResolvedValueOnce(undefined);
+      expect(clearSessionAttention('mu-cross-open', { intent: 'passive', deviceId: 'dev-a' })).toBe(true);
+      expect(getRemoteSessionActivity('mu-cross-open', 'dev-a')?.attention).toBeFalsy();
+      expect(deviceLinkInvokeMock).toHaveBeenCalledWith(
+        'dev-a',
+        'notification:clear-session-attention',
+        ['mu-cross-open', 'passive', 'manual:a-open-1'],
+      );
+
+      applyMainSessionAttentionCleared('mu-cross-open', 'passive', {
+        completionToken: 'manual:a-open-1',
+        fromRemote: true,
+      });
+      expect(getSessionAttentionKind('mu-cross-open')).toBeUndefined();
+      expect(isManualUnreadHeld('mu-cross-open')).toBe(false);
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+      leaveViewedOnA();
+      removeRemoteSessionActivityEntry('mu-cross-open', 'dev-a');
+    }
+  });
 });

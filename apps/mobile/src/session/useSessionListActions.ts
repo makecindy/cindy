@@ -789,8 +789,11 @@ export function useSessionListActions(options?: {
     const activityAtSwipe = remoteSessionStore.getSessionLiveActivity(session.id);
     const runAtSwipe = remoteSessionStore.getSessionRunStatus(session.id);
     const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(session.id, 'explicit')
-      ?? { cleared: false, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0, receiptVersion: undefined };
+      ?? { cleared: false, previous: null, incomingEpoch: remoteSessionStore.getSessionActivityIncomingEpoch?.(session.id) ?? 0, receiptVersion: undefined };
     const { incomingEpoch: incomingEpochAtSwipe, receiptVersion } = optimistic;
+    const activityForToken = optimistic.previous ?? activityAtSwipe;
+    const expectedCompletionToken =
+      activityForToken?.phase === 'completed' ? activityForToken.completionToken : undefined;
     const cachedRunIds = options?.cachedUnreadRunIds ?? [];
     const archived = session.status === 'archived';
     const mayHaveSchedules = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source, archived);
@@ -800,7 +803,14 @@ export function useSessionListActions(options?: {
       && remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe;
     const isAttentionCurrent = () => isMobileRemoteAttentionReceiptCurrent(session.id, incomingEpochAtSwipe, receiptVersion);
     if (options?.allowOfflineQueue && isSessionHostOffline(session)) {
-      enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
+      enqueueMobileRemoteAttentionReplay(
+        devices.rpcDeviceId,
+        session.id,
+        'explicit',
+        incomingEpochAtSwipe,
+        receiptVersion,
+        expectedCompletionToken,
+      );
       if (mayHaveSchedules || cachedRunIds.length > 0) {
         markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, cachedRunIds, {
           pendingReplay: true,
@@ -850,7 +860,11 @@ export function useSessionListActions(options?: {
         throw err;
       }) : Promise.resolve(undefined);
     const attentionRead = scheduleRead.catch(() => undefined)
-      .then(() => maker.clearSessionAttention(session.id, 'explicit')).then(() => {
+      .then(() => (
+        expectedCompletionToken
+          ? maker.clearSessionAttention(session.id, 'explicit', expectedCompletionToken)
+          : maker.clearSessionAttention(session.id, 'explicit')
+      )).then(() => {
         attentionSucceeded = true;
       }).catch((err: unknown) => {
         if (err === superseded || !isWorktreeChannelNotAllowedError(err)) throw err;
@@ -891,7 +905,14 @@ export function useSessionListActions(options?: {
         if (options?.allowOfflineQueue && (isTransientRemoteError(err) || isOfflineInboxTransientError(err))) {
           if (isCurrent()) {
             if (!attentionSucceeded) {
-              enqueueMobileRemoteAttentionReplay(devices.rpcDeviceId, session.id, 'explicit', incomingEpochAtSwipe, receiptVersion);
+              enqueueMobileRemoteAttentionReplay(
+                devices.rpcDeviceId,
+                session.id,
+                'explicit',
+                incomingEpochAtSwipe,
+                receiptVersion,
+                expectedCompletionToken,
+              );
             }
             if (cachedRunIds.length === 0 && scheduleReadFailed && !scheduleIndexLoaded) {
               markMobileScheduleRunsReadOptimistically(devices.rpcDeviceId, session.id, [], {

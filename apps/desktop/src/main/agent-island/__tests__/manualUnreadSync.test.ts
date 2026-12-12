@@ -114,6 +114,16 @@ describe('manual unread state and persistence', () => {
         expectedCompletionToken: firstToken,
       }),
     ).toBe('stale-token');
+    expect(
+      acknowledgeAgentIslandSessionRead(state, 's-1', now + 42, {
+        source: 'explicit',
+      }),
+    ).toBe('stale-token');
+    expect(
+      acknowledgeAgentIslandSessionRead(state, 's-1', now + 44, {
+        source: 'passive',
+      }),
+    ).toBe('stale-token');
     expect(getAgentIslandCompletionToken(state, 's-1')).toBe(manual.completionToken);
 
     expect(
@@ -123,6 +133,24 @@ describe('manual unread state and persistence', () => {
       }),
     ).toBe('cleared');
     expect(getAgentIslandCompletionToken(state, 's-1')).toBeUndefined();
+
+    const coldManual = markAgentIslandSessionManualUnread(state, 's-cold-unversioned', now + 60);
+    expect(coldManual.marked).toBe(true);
+    expect(
+      acknowledgeAgentIslandSessionRead(state, 's-cold-unversioned', now + 65, {
+        source: 'explicit',
+      }),
+    ).toBe('stale-token');
+    expect(getAgentIslandCompletionToken(state, 's-cold-unversioned')).toBe(
+      coldManual.completionToken,
+    );
+    expect(
+      acknowledgeAgentIslandSessionRead(state, 's-cold-unversioned', now + 70, {
+        source: 'explicit',
+        allowUnversionedManualUnread: true,
+      }),
+    ).toBe('cleared');
+    expect(getAgentIslandCompletionToken(state, 's-cold-unversioned')).toBeUndefined();
   });
 
   it('persists owner-scoped manual unread entries across restart and prunes expired entries', () => {

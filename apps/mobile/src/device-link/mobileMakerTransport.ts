@@ -718,6 +718,7 @@ export interface MobileMakerTransport {
   clearSessionAttention(
     sessionId: string,
     intent: "explicit" | "passive",
+    expectedCompletionToken?: string,
   ): Promise<void>;
   goal: {
     set(input: {
@@ -1558,8 +1559,11 @@ export function createMobileMakerTransport({
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
       workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),
     },
-    clearSessionAttention: (sessionId, intent) =>
-      call("notification:clear-session-attention", [sessionId, intent]),
+    clearSessionAttention: (sessionId, intent, expectedCompletionToken) =>
+      call(
+        "notification:clear-session-attention",
+        expectedCompletionToken ? [sessionId, intent, expectedCompletionToken] : [sessionId, intent],
+      ),
     goal: {
       set: (input) => call("maker:goal:set", [input]),
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),

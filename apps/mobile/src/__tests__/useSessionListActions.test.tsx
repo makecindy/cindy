@@ -606,7 +606,7 @@ describe('task list mark-read', () => {
     }
     expect(snapshotAttempts).toBe(failure === 'none' ? 1 : 2);
     expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-offline-1'], { preSend: expect.any(Function) });
-    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+    expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit', 'tok-offline-1'], { preSend: expect.any(Function) });
     expect(refresh).toHaveBeenCalledExactlyOnceWith('host');
     expect(getOptimisticallyReadMobileRunIds('host').has('run-offline-1')).toBe(true);
     expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false);
@@ -813,7 +813,7 @@ describe('task list mark-read', () => {
       await act(async () => root.render(createElement(Probe, { version: 'recovered' })));
       await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false));
       expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-unresp-1'], { preSend: expect.any(Function) });
-      expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+      expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit', 'tok-unresp'], { preSend: expect.any(Function) });
     } finally {
       unresponsiveDevicesStore.clearAll();
     }
@@ -1866,5 +1866,69 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     await act(async () => reply.resolve({ ...archived, status: 'active' }));
     expect(closeOther).not.toHaveBeenCalled();
     expect(actions.swipeRegistry.closeOpenRow()).toBe(true);
+  });
+
+  it('captures unread completionToken for online mark-read and offline replay and clears newer manual unread after seeing it', async () => {
+    const target = { ...task, id: 'tok-task', deviceLinkDeviceId: 'host' } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [target]);
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'tok-task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1',
+      completionToken: 'turn-1',
+    });
+
+    const delayed = Promise.withResolvers<void>();
+    const sentArgs: unknown[][] = [];
+    mocks.invoke.mockImplementation((_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'notification:clear-session-attention') {
+        sentArgs.push([...args]);
+        return delayed.promise;
+      }
+      return Promise.resolve([]);
+    });
+
+    function OnlineProbe() {
+      actions = useSessionListActions({ isDeviceOffline: () => false });
+      return null;
+    }
+    act(() => root.render(createElement(OnlineProbe)));
+
+    const firstMark = markRead(target);
+    await vi.waitFor(() => expect(sentArgs).toHaveLength(1));
+    expect(sentArgs[0]).toEqual(['tok-task', 'explicit', 'turn-1']);
+    delayed.resolve();
+    await firstMark;
+
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'tok-task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      completionToken: 'manual:tok-2',
+      completionNotification: 'silent',
+    });
+    function OfflineProbe() {
+      actions = useSessionListActions({ isDeviceOffline: () => true });
+      return null;
+    }
+    act(() => root.render(createElement(OfflineProbe)));
+    await markRead(target);
+
+    mocks.invoke.mockReset();
+    const replayedArgs: unknown[][] = [];
+    mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'notification:clear-session-attention') {
+        replayedArgs.push([...args]);
+      }
+      return undefined;
+    });
+    await replayMobilePendingRemoteReadsForDevice({
+      deviceId: 'host',
+      invoke: mocks.invoke as RemoteInvoke,
+      isStillCurrent: () => true,
+    });
+    expect(replayedArgs).toEqual([['tok-task', 'explicit', 'manual:tok-2']]);
   });
 });

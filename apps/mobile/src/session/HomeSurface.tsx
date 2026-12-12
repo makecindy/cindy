@@ -1328,7 +1328,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source, archived)) {
           await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true, { archived });
         }
-        await maker.clearSessionAttention(session.id, 'explicit').catch((err: unknown) => {
+        const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
+        const expectedCompletionToken =
+          currentActivity?.phase === 'completed' ? currentActivity.completionToken : undefined;
+        await (expectedCompletionToken
+          ? maker.clearSessionAttention(session.id, 'explicit', expectedCompletionToken)
+          : maker.clearSessionAttention(session.id, 'explicit')
+        ).catch((err: unknown) => {
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
         });
       },

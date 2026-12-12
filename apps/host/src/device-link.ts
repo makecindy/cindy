@@ -1502,7 +1502,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');
         },
         isBusyForArchive: deps.isBusyForProjectArchive,
-        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(taskId, 'explicit'),
+        acknowledgeAttention: taskId => activityTracker.acknowledgeRead(
+          taskId,
+          'explicit',
+          undefined,
+          { allowUnversionedManualUnread: true },
+        ),
         publish: event => deps.publish?.(event),
         schedules: deps.schedules,
       });
@@ -2816,6 +2821,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
             sessionId,
             intent === 'explicit' ? 'explicit' : 'passive',
             expectedCompletionToken,
+            { allowUnversionedManualUnread: true },
           )
         : Promise.resolve()
     ),

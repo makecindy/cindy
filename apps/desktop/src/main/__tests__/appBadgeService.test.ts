@@ -683,4 +683,29 @@ describe('appBadgeService', () => {
     expect(service.hasSessionAttention('s-stale')).toBe(true);
     expect(webContentsSend).not.toHaveBeenCalled();
   });
+
+  it('broadcasts confirmed completionToken and fromRemote for cross-device passive clears', async () => {
+    const onClear = vi
+      .fn()
+      .mockReturnValueOnce({ cleared: false })
+      .mockReturnValueOnce({ cleared: true, completionToken: 'manual:tok-9' });
+    const service = await freshService('darwin', { onSessionAttentionCleared: onClear });
+    service.markSessionNeedsAttention('s-remote');
+    webContentsSend.mockClear();
+
+    service.clearSessionAttention('s-remote', 'passive', undefined, { fromRemote: true });
+    expect(onClear).toHaveBeenLastCalledWith('s-remote', 'passive', undefined, { fromRemote: true });
+    expect(service.hasSessionAttention('s-remote')).toBe(true);
+    expect(webContentsSend).not.toHaveBeenCalled();
+
+    service.clearSessionAttention('s-remote', 'passive', 'manual:tok-9', { fromRemote: true });
+    expect(onClear).toHaveBeenLastCalledWith('s-remote', 'passive', 'manual:tok-9', { fromRemote: true });
+    expect(service.hasSessionAttention('s-remote')).toBe(false);
+    expect(webContentsSend).toHaveBeenCalledWith(service.SESSION_ATTENTION_CLEARED_CHANNEL, {
+      sessionId: 's-remote',
+      intent: 'passive',
+      completionToken: 'manual:tok-9',
+      fromRemote: true,
+    });
+  });
 });

@@ -161,6 +161,7 @@ import {
   createAgentIslandUserPromptRollbackToken,
   createAgentIslandState,
   dismissAgentIslandActiveReveal,
+  getAgentIslandCompletionToken,
   getNextAgentIslandTimerAt,
   hasAgentIslandSessionAttention,
   hydrateAgentIslandManualUnread,
@@ -1694,23 +1695,37 @@ export class AgentIslandService {
     sessionId: string,
     source: 'explicit' | 'passive' = 'passive',
     expectedCompletionToken?: string,
-  ): boolean {
+    options?: { fromRemote?: boolean },
+  ): { cleared: boolean; completionToken?: string } {
     this.ensureManualUnreadHydrated();
+    const allowUnversionedManualUnread = options?.fromRemote !== true;
     if (isAgentIslandDeviceSession(this.state, sessionId)) {
-      if (acknowledgeAgentIslandSessionRead(this.state, sessionId, Date.now(), { source, expectedCompletionToken }) === 'cleared') {
-        this.publish();
+      const tokenBefore = getAgentIslandCompletionToken(this.state, sessionId);
+      const deviceAck = acknowledgeAgentIslandSessionRead(this.state, sessionId, Date.now(), {
+        source,
+        expectedCompletionToken,
+        allowUnversionedManualUnread,
+      });
+      if (deviceAck === 'stale-token') {
+        return { cleared: false };
       }
-      return true;
+      if (deviceAck === 'cleared') {
+        this.publish();
+        return { cleared: true, ...(tokenBefore ? { completionToken: tokenBefore } : {}) };
+      }
+      return { cleared: true };
     }
+    const tokenBefore = getAgentIslandCompletionToken(this.state, sessionId);
     const ack = acknowledgeAgentIslandSessionRead(this.state, sessionId, Date.now(), {
       source,
       expectedCompletionToken,
+      allowUnversionedManualUnread,
     });
     if (ack === 'stale-token') {
       log.debug(`session read ack: session=${sessionId} source=${source} state=stale-token; ignored`);
-      return false;
+      return { cleared: false };
     }
-    if (ack === 'error-immune') return true;
+    if (ack === 'error-immune') return { cleared: true };
     if (ack === 'not-found') {
       const generation = this.unreadAttentionGenerationBySession.get(sessionId) ?? 0;
       void getSessionRowSnapshot(sessionId)
@@ -1733,7 +1748,7 @@ export class AgentIslandService {
           log.debug(`session read ack: session=${sessionId} source=${source} state=not-found; local row found, terminal clear ensured`);
         })
         .catch(() => undefined);
-      return true;
+      return { cleared: true };
     }
     this.forgetPersistedManualUnread(sessionId);
     if (this.sessionHadAttentionAtRunStart.has(sessionId)) {
@@ -1743,7 +1758,10 @@ export class AgentIslandService {
     this.sessionActivityRelay.ensureSessionTerminalClear(sessionId);
     if (ack === 'cleared') { retireReadMobileNotifications(sessionId); this.publish(); }
     log.debug(`session read ack: session=${sessionId} source=${source} state=${ack}`);
-    return true;
+    return {
+      cleared: true,
+      ...(ack === 'cleared' && tokenBefore ? { completionToken: tokenBefore } : {}),
+    };
   }
 
   private resolveManualUnreadStorageScope(): { userDataDir: string; ownerId: string } | null {

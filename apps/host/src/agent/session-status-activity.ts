@@ -883,12 +883,14 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       sessionId: string,
       intent: 'explicit' | 'passive' = 'passive',
       expectedCompletionToken?: string,
+      options?: { allowUnversionedManualUnread?: boolean },
     ): Promise<void> {
       if (disposed || !sessionId) return;
       ensureManualUnreadHydrated();
       const ack = acknowledgeAgentIslandSessionRead(state, sessionId, now(), {
         source: intent,
         expectedCompletionToken,
+        allowUnversionedManualUnread: options?.allowUnversionedManualUnread,
       });
       if (ack === 'stale-token' || ack === 'error-immune') return;
       if (ack === 'not-found') {

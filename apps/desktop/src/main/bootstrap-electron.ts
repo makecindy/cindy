@@ -5882,11 +5882,12 @@ const registerIpcHandlers = () => {
       getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
     onListManualUnread: () =>
       getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
-    onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken) =>
+    onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
       getAgentIslandService()?.handleSessionAttentionCleared(
         sessionId,
         intent,
         expectedCompletionToken,
+        options,
       ),
   });
 

@@ -1023,11 +1023,27 @@ export function readAgentIslandUnreadTerminalStamp(
   return `${session.phase}:${session.activityGeneration}`;
 }
 
+export function isAgentIslandManualUnread(
+  state: AgentIslandState,
+  sessionId: string,
+): boolean {
+  const session = state.sessions.get(sessionId);
+  if (session && session.sourceDeviceId === null && !session.groupChat) {
+    return session.phase === 'completed' && session.unread && Boolean(session.manualCompletionToken);
+  }
+  const unread = state.remoteUnreadTerminals.get(sessionId);
+  return unread?.phase === 'completed' && unread.manual === true;
+}
+
 export function acknowledgeAgentIslandSessionRead(
   state: AgentIslandState,
   sessionId: string,
   now: number,
-  options: { source?: 'passive' | 'explicit'; expectedCompletionToken?: string } = {},
+  options: {
+    source?: 'passive' | 'explicit';
+    expectedCompletionToken?: string;
+    allowUnversionedManualUnread?: boolean;
+  } = {},
 ): AgentIslandSessionReadAckResult {
   const session = state.sessions.get(sessionId);
   let unread = state.remoteUnreadTerminals.get(sessionId);
@@ -1046,6 +1062,11 @@ export function acknowledgeAgentIslandSessionRead(
     if (!currentToken && (unread?.phase === 'error' || (session?.phase === 'error' && session.unread))) {
       return 'stale-token';
     }
+  } else if (
+    options.allowUnversionedManualUnread !== true &&
+    isAgentIslandManualUnread(state, sessionId)
+  ) {
+    return 'stale-token';
   }
   if (options.source === 'passive' && (
     unread?.phase === 'error' || (session?.phase === 'error' && session.unread)

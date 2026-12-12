@@ -39,12 +39,18 @@ let onSessionAttentionMarked: ((sessionId: string) => void) | null = null;
 let onSessionManualUnreadMarked:
   ((sessionId: string) => Promise<MarkSessionUnreadResult> | MarkSessionUnreadResult) | null = null;
 let onListManualUnread: (() => string[]) | null = null;
+type SessionAttentionClearCallbackResult =
+  | boolean
+  | { cleared: boolean; completionToken?: string }
+  | void;
+
 let onSessionAttentionCleared:
   ((
     sessionId: string,
     intent: SessionAttentionClearIntent,
     expectedCompletionToken?: string,
-  ) => boolean | void) | null = null;
+    options?: { fromRemote?: boolean },
+  ) => SessionAttentionClearCallbackResult) | null = null;
 
 export interface AppBadgeServiceDeps {
   getWindow: () => BrowserWindow | null;
@@ -57,7 +63,8 @@ export interface AppBadgeServiceDeps {
     sessionId: string,
     intent: SessionAttentionClearIntent,
     expectedCompletionToken?: string,
-  ) => boolean | void;
+    options?: { fromRemote?: boolean },
+  ) => SessionAttentionClearCallbackResult;
 }
 
 export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
@@ -170,7 +177,13 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
         expectedCompletionToken.length <= MAX_COMPLETION_TOKEN_LENGTH
           ? expectedCompletionToken
           : undefined;
-      clearSessionAttention(sessionId, intent === 'explicit' ? 'explicit' : 'passive', token);
+      const fromRemote = isDeviceLinkInvoke();
+      clearSessionAttention(
+        sessionId,
+        intent === 'explicit' ? 'explicit' : 'passive',
+        token,
+        fromRemote ? { fromRemote: true } : undefined,
+      );
     },
   );
   applyBadge();
@@ -205,13 +218,29 @@ export function clearSessionAttention(
   sessionId: string,
   intent: SessionAttentionClearIntent = 'passive',
   expectedCompletionToken?: string,
+  options?: { fromRemote?: boolean },
 ): void {
   if (!sessionId) return;
-  const cleared =
-    expectedCompletionToken !== undefined
+  const fromRemote = options?.fromRemote === true;
+  const clearResult = fromRemote
+    ? onSessionAttentionCleared?.(sessionId, intent, expectedCompletionToken, { fromRemote: true })
+    : expectedCompletionToken !== undefined
       ? onSessionAttentionCleared?.(sessionId, intent, expectedCompletionToken)
       : onSessionAttentionCleared?.(sessionId, intent);
-  if (cleared === false) return;
+  const rejected =
+    clearResult === false ||
+    (typeof clearResult === 'object' && clearResult !== null && clearResult.cleared === false);
+  if (rejected) return;
+  const confirmedCompletionToken =
+    typeof clearResult === 'object' && clearResult !== null
+      ? clearResult.completionToken
+      : fromRemote
+        ? expectedCompletionToken
+        : undefined;
+  const broadcastCompletionToken =
+    confirmedCompletionToken && (fromRemote || expectedCompletionToken !== undefined)
+      ? confirmedCompletionToken
+      : undefined;
   const hadAppBadgeAttention = attentionSessionIds.delete(sessionId);
   if (
     hadAppBadgeAttention &&
@@ -219,7 +248,10 @@ export function clearSessionAttention(
   ) {
     applyBadge(getAttentionCount() === 0);
   }
-  broadcastSessionAttentionCleared(sessionId, intent);
+  broadcastSessionAttentionCleared(sessionId, intent, {
+    ...(broadcastCompletionToken ? { completionToken: broadcastCompletionToken } : {}),
+    ...(fromRemote ? { fromRemote: true } : {}),
+  });
 }
 
 function broadcastSessionAttentionMarked(sessionId: string, completionToken?: string): void {
@@ -239,11 +271,17 @@ function broadcastSessionAttentionMarked(sessionId: string, completionToken?: st
 function broadcastSessionAttentionCleared(
   sessionId: string,
   intent: SessionAttentionClearIntent,
+  options?: { completionToken?: string; fromRemote?: boolean },
 ): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
-      win.webContents.send(SESSION_ATTENTION_CLEARED_CHANNEL, { sessionId, intent });
+      win.webContents.send(SESSION_ATTENTION_CLEARED_CHANNEL, {
+        sessionId,
+        intent,
+        ...(options?.completionToken ? { completionToken: options.completionToken } : {}),
+        ...(options?.fromRemote ? { fromRemote: true } : {}),
+      });
     } catch (err) {
       log.warn('[app-badge] broadcast session-attention-cleared failed:', err);
     }
