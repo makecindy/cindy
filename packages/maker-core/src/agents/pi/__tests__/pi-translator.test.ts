@@ -105,7 +105,7 @@ describe('pi translator', () => {
       args: { todos: [{ content: 'Second', status: 'pending' }] },
     };
     send('tool_execution_start', tool);
-    send('tool_execution_end', { ...tool, result: { content: [{ type: 'text', text: '1 item' }] } });
+    send('tool_execution_end', { ...tool, result: { content: [{ type: 'text', text: '1 item' }], details: { cindyTodos: tool.args.todos } } });
     expect(toolUses()).toMatchObject([{
       toolName: 'update_plan', input: { plan: [{ step: 'First', status: 'in_progress' }] },
     }]);
@@ -114,7 +114,7 @@ describe('pi translator', () => {
     send('extension_ui_request', { method: 'setWidget', widgetKey: 'plan-todos', widgetLines: [] });
     const nativeRow = toolUses()[0];
     send('tool_execution_start', { ...tool, toolCallId: 'todo-2' });
-    send('tool_execution_end', { ...tool, toolCallId: 'todo-2', result: {} });
+    send('tool_execution_end', { ...tool, toolCallId: 'todo-2', result: { details: { cindyTodos: tool.args.todos } } });
     expect(toolUses()).toMatchObject([
       { toolUseId: nativeRow.toolUseId, input: { plan: [{ step: 'First', status: 'in_progress' }] } },
       { input: { plan: [] } },
@@ -135,7 +135,7 @@ describe('pi translator', () => {
     const todoWrite = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
       const tool = { toolName: 'TodoWrite', toolCallId, cindyTodoWriteCall: true, args: { todos } };
       send('tool_execution_start', tool);
-      send('tool_execution_end', { ...tool, result: {} });
+      send('tool_execution_end', { ...tool, result: { details: { cindyTodos: todos } } });
     };
     send('agent_start');
     planUpdate('update-1', [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'pending' }]);
@@ -167,7 +167,7 @@ describe('pi translator', () => {
     const finish = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
       const tool = { toolName: 'TodoWrite', toolCallId, cindyTodoWriteCall: true, args: { todos } };
       send('tool_execution_start', tool);
-      send('tool_execution_end', { ...tool, result: {} });
+      send('tool_execution_end', { ...tool, result: { details: { cindyTodos: todos } } });
     };
     const rows = () => events.filter(event => event.type === 'tool_use').map(event => event.data);
     send('agent_start');
@@ -191,6 +191,29 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  it('projects the executed TodoWrite list when a tool hook rewrites the input', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const tool = {
+      toolName: 'TodoWrite',
+      toolCallId: 'todo-1',
+      cindyTodoWriteCall: true,
+      args: { todos: [{ content: 'Original', status: 'pending' }] },
+    };
+    send('agent_start');
+    send('tool_execution_start', tool);
+    send('tool_execution_end', { ...tool, result: {
+      details: { cindyTodos: [{ content: 'Rewritten', status: 'completed' }] },
+    } });
+    const rows = events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(rows.at(-1)).toMatchObject({
+      toolName: 'update_plan',
+      input: { plan: [{ step: 'Rewritten', status: 'completed' }] },
+    });
+    disposePiTranslateContext(ctx);
+  });
+
   it('publishes an explicit clear for an empty TodoWrite list across turns', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -198,7 +221,7 @@ describe('pi translator', () => {
     const finish = (toolCallId: string, todos: Array<{ content: string; status: string }>) => {
       const tool = { toolName: 'TodoWrite', toolCallId, cindyTodoWriteCall: true, args: { todos } };
       send('tool_execution_start', tool);
-      send('tool_execution_end', { ...tool, result: {} });
+      send('tool_execution_end', { ...tool, result: { details: { cindyTodos: todos } } });
     };
     const rows = () => events.filter(event => event.type === 'tool_use').map(event => event.data as {
       toolUseId: string; input: { plan: Array<{ step: string; status: string }> };

@@ -327,9 +327,9 @@ function wrapHandle(
                 await settleOpenAiGroupAccountHealth(lease.apiConnectionId, agent);
             }
             if (event.type === 'done' && event.turnScope !== 'background') {
-              const data = event.data as { status?: unknown; cancelled?: unknown; interrupted?: unknown; isError?: unknown; subtype?: unknown } | undefined;
+              const data = event.data as { type?: unknown; status?: unknown; cancelled?: unknown; interrupted?: unknown; isError?: unknown; subtype?: unknown } | undefined;
               if (!turnFailed && !data?.cancelled && !data?.interrupted && !data?.isError && data?.subtype !== 'error'
-                && (agent !== 'pi' || data?.status === 'completed')) {
+                && (agent !== 'pi' || (data?.type === 'pi/agent_settled' && data?.status === 'completed'))) {
                 lease.observeSuccess?.(model);
               }
               turnFailed = false;

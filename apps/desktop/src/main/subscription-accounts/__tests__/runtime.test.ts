@@ -5246,6 +5246,7 @@ describe('native account assignment on the executing computer', () => {
         { type: 'pi/agent_settled', status: 'cancelled' },
         { type: 'pi/auto_retry_end', status: 'failed' },
         { type: 'pi/extension_command', result: '' },
+        { type: 'pi/extension_command', status: 'completed', result: '/ctx-stats receipt' },
       ]) {
         eventsToYield = [{ type: 'done', data, source: 'pi' }];
         await piProbe.send({ type: 'user', content: 'probe' });

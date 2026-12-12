@@ -79,7 +79,7 @@ function registerTodoWrite(pi) {
     },
     async execute(_toolCallId, params) {
       const todos = normalizeTodos(params && params.todos);
-      return { content: [{ type: 'text', text: summarize(todos) }] };
+      return { content: [{ type: 'text', text: summarize(todos) }], details: { cindyTodos: todos } };
     },
   });
   pi.on('tool_execution_start', (event, ctx) => {

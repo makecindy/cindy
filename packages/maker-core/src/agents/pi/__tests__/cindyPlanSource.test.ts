@@ -16,6 +16,7 @@ interface RegisteredTool {
   parameters: Record<string, unknown>;
   execute: (toolCallId: string, params: unknown) => Promise<{
     content: Array<{ type: string; text: string }>;
+    details?: { cindyTodos: Array<{ content: string; status: string; activeForm?: string }> };
   }>;
 }
 
@@ -72,6 +73,14 @@ async function loadTool(): Promise<RegisteredTool> {
 }
 
 describe('cindy-plan extension source', () => {
+  it('returns the normalized executed list so hosts project the real input', async () => {
+    const tool = await loadTool();
+    const result = await tool.execute('call-1', {
+      todos: [{ content: '  First  ', status: 'pending', activeForm: ' First ' }],
+    });
+    expect(result.details).toEqual({ cindyTodos: [{ content: 'First', status: 'pending', activeForm: 'First' }] });
+  });
+
   it('marks only its own top-level TodoWrite calls for the translator', async () => {
     const { handlers } = await loadExtension();
     const statuses: Array<[string, string]> = [];

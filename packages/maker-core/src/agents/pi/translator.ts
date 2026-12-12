@@ -178,7 +178,7 @@ export interface PiTranslateContext {
   toolNamesByCallId: Map<string, string>;
   plan: PiPlan;
   pendingPlans: Map<string, unknown>;
-  pendingTodoWrites: Map<string, { plan: Step[] | null; input: unknown }>;
+  pendingTodoWrites: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
@@ -1023,7 +1023,7 @@ function translatePiEventInternal(
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
       if (toolName === CINDY_TODO_WRITE_TOOL_NAME && event.cindyTodoWriteCall === true && toolUseId && !event.parentToolCallId) {
-        ctx.pendingTodoWrites.set(toolUseId, { plan: todoWritePlan(toolArgs.todos), input: toolArgs });
+        ctx.pendingTodoWrites.set(toolUseId, toolArgs);
         return;
       }
       if (toolName === 'update_plan' && event.cindyPlanCall === true && !event.parentToolCallId && toolUseId) {
@@ -1143,18 +1143,20 @@ function translatePiEventInternal(
         queue.push({ type: 'tool_use', source: 'pi', data: { toolName: 'pi:update_plan', toolUseId, input } });
       }
       if (ctx.pendingTodoWrites.has(toolUseId)) {
-        const pending = ctx.pendingTodoWrites.get(toolUseId)!;
+        const input = ctx.pendingTodoWrites.get(toolUseId);
         ctx.pendingTodoWrites.delete(toolUseId);
-        if (!isError && pending.plan) {
+        const todos = (event.result as { details?: { cindyTodos?: unknown } } | undefined)?.details?.cindyTodos;
+        const plan = todoWritePlan(todos);
+        if (!isError && plan) {
           if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx)) {
-            const snapshot = pending.plan.length
-              ? ctx.plan.update(pending.plan)
+            const snapshot = plan.length
+              ? ctx.plan.update(plan)
               : ctx.plan.clearExplicit();
             if (snapshot) queue.push(snapshot);
           }
           return;
         }
-        queue.push({ type: 'tool_use', source: 'pi', data: { toolName: PI_REJECTED_TODO_WRITE_TOOL_NAME, toolUseId, input: pending.input } });
+        queue.push({ type: 'tool_use', source: 'pi', data: { toolName: PI_REJECTED_TODO_WRITE_TOOL_NAME, toolUseId, input } });
       }
       if (ctx.pendingWorkerDispatches.delete(toolUseId) && toolName === 'cindy_mcp_call_tool'
           && !isError && confirmsWorkerDispatch(rawText)) {
