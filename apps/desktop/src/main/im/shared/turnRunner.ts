@@ -1035,7 +1035,7 @@ export function createTurnRunner(
         recordTopicError,
         onEarlyReject: (reason, message) => {
           if (reason === 'missing_auth' || reason === 'companion_unavailable' || sessionUnavailable(reason)
-            || reason === 'SESSION_RUNNING' || reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED')) {
+            || reason === 'SESSION_RUNNING' || reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:mode:')) {
             recordTopicError(message);
           }
           return consumeNotice?.(reason, message) ?? false;
@@ -1917,15 +1917,15 @@ export function createTurnRunner(
         item.attachments.some((att) => att.kind === 'image') ||
         (Array.isArray(item.userMessage.content) &&
           item.userMessage.content.some((block) => block.type === 'image'));
+      const retryClientId = item.prePersistedUserMessage?.sessionId === rowId
+        ? item.prePersistedUserMessage.clientId : item.claim?.clientId;
       const suppression = { expectedSession: state.makerSession, anyForSession: true };
       expectedSessionCloses.set(rowId, suppression);
       let fallbackResult: ChannelModelGroupOverloadFallbackResult;
       try {
         fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
           hasImages,
-          ...(item.prePersistedUserMessage?.clientId
-            ? { retryClientId: item.prePersistedUserMessage.clientId }
-            : {}),
+          ...(retryClientId ? { retryClientId } : {}),
           accountUnavailable: decision.accountUnavailable,
           ...(decision.locationUnavailable ? { locationUnavailable: true } : {}),
           providerGroupExhausted: decision.providerGroupExhausted,
@@ -2496,7 +2496,7 @@ export function createTurnRunner(
           turn: item.turn,
           source: `${channel}-runner`,
           reason: turnPolicyFailureReason,
-          recordFailure: unsupportedEngine && item.turn.queueMode === 'internal' && !item.turn.recordTopicError
+          recordFailure: unsupportedEngine && item.turn.queueMode === 'internal'
             && !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
           context: buildSendContext(rowId),
           onEarlyReject: item.onEarlyReject,
@@ -2654,10 +2654,12 @@ export function createTurnRunner(
     if (!(error instanceof TurnPermissionPolicyUnsupportedError) || !item.turnPermissionPolicy) {
       return null;
     }
-    const failureKind =
-      state.makerSession.capabilities.turnPermissionPolicy?.supported?.supported === true
-        ? 'mode'
-        : 'agent';
+    const capability = state.makerSession.capabilities.turnPermissionPolicy;
+    const modeConflict = capability?.supported?.supported === true
+      || capability?.unsupportedPermissionModes?.includes(error.permissionMode)
+      || error.permissionMode === 'bypassPermissions'
+      || (error.agentKind === 'claude-code' && error.permissionMode === 'acceptEdits');
+    const failureKind = modeConflict ? 'mode' : 'agent';
     return `${error.code}:${failureKind}:${error.permissionMode}`;
   }
 

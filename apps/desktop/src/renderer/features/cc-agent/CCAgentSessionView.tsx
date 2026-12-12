@@ -6518,8 +6518,29 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
-  const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
+  const composerBlocked = !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
+    pendingPermission ||
+    (pendingAskUser && askUserViewerState !== 'minimized') ||
+    pendingPluginSetup ||
+    (pendingIssueConfirm && !remoteDeviceId) ||
+    pendingRenameSessionsConfirm ||
+    (pendingGhostGrantConfirm && !remoteDeviceId));
+  const takeoverMask = sessionId && (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) ? (
+    <TakeoverMask
+      sessionId={sessionId}
+      channel={sessionBinding.identity?.channel ?? 'feishu'}
+      userId={sessionBinding.identity?.userId ?? null}
+      displayName={sessionBinding.displayName}
+      unavailable={sessionBinding.unavailable}
+      onAlreadyDetached={sessionBinding.refresh}
+    />
+  ) : null;
+  const reselectFailedModel = !composerBlocked && !hideRuntimeControls && !readOnly && !remoteWritesBlocked
+    && !sessionBinding.unavailable && !sessionHandoffPreparing && !awaitingSessionCreation && !creationFailed
+    && !activeQueueComposerEdit && session?.source !== 'review'
+    && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
     ? sharedTaskRecovery.openModelPicker : undefined;
+  const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
               ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
@@ -7293,22 +7314,7 @@ function CCAgentSessionContent({
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
               ) : null}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
-              pendingPermission ||
-              (pendingAskUser && askUserViewerState !== 'minimized') ||
-              pendingPluginSetup ||
-              (pendingIssueConfirm && !remoteDeviceId) ||
-              pendingRenameSessionsConfirm ||
-              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) && sessionId ? (
-                <TakeoverMask
-                  sessionId={sessionId}
-                  channel={sessionBinding.identity?.channel ?? 'feishu'}
-                  userId={sessionBinding.identity?.userId ?? null}
-                  displayName={sessionBinding.displayName}
-                  unavailable={sessionBinding.unavailable}
-                  onAlreadyDetached={sessionBinding.refresh}
-                />
-              ) : remoteMakeCards.blocked ? (
+              {composerBlocked ? null : takeoverMask && !takeoverPicker ? takeoverMask : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />
               ) : cindyMakeComposerPhase ? (
                 <CindyMakeComposerMask
@@ -7335,6 +7341,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <>
+                {takeoverMask}
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />
@@ -7346,9 +7353,13 @@ function CCAgentSessionContent({
                   sessionModelPickRef={sessionModelPickRef}
                   {...(taskModelGroups ? { modelGroups: taskModelGroups } : {})}
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
+                  key={takeoverPicker ? 'takeover-picker' : 'composer'}
+                  modelPickerOnly={takeoverPicker}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
-                  onModelPickerRequestConsumed={sharedTaskRecovery.consumeModelPickerRequest}
-                  onModelPickerIdleClose={handleModelPickerIdleClose}
+                  onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
+                  onModelPickerIdleClose={takeoverPicker
+                    ? () => sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest)
+                    : handleModelPickerIdleClose}
                   topSlot={cindyMakeRecoveryId && session ? (
                     <CindyMakeEditingActions
                       key={`${session.id}:${cindyMakeRecoveryId}`}
