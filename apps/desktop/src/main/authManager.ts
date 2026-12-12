@@ -43,7 +43,6 @@ import {
   discoverPersonalLoginOrganization,
   discoverSsoOrgRealm,
   encodeQrLoginUrl,
-  parseAccountDeletionReceiptRecord,
   parseAuthSessionRecord,
   reduceAuthFlow,
   serializeAccountDeletionReceiptRecord,
@@ -150,6 +149,8 @@ import {
 } from './authBoundaryQuarantine.js';
 import { buildFocusDeepLink } from './deepLink';
 import { getResolvedMainLocale, t } from './i18n.desktop';
+import { assertLifecycleWriteCurrent, commitLifecycleMutation, withLifecycleWriteCheck, withoutLifecycleWriteCheck, createLifecycleQrDecisions } from './accountLifecycleMutationCore.js';
+import { readLifecycleContactSession, readLifecycleDeletionReceipt, queryLifecycleDeletionStatus } from './accountLifecycleReadCore.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 import {
   activateClientEndpointRealm,
@@ -380,6 +381,7 @@ let settledLoginCommitCount = 0;
 let pendingAccountDeletionRestored = false;
 let accountDeletionRestoredNoticePending = false;
 let confirmedAccountDeletionCredential: {
+  epoch: number;
   identity: string;
   realm: AuthRegion;
 } | null = null;
@@ -388,6 +390,7 @@ const desktopAuthFetch: typeof fetch = (input, init) => net.fetch(input instance
 
 function createAuthClient(
   realm: AuthRegion = pendingAuthRealm ?? activeAuthRealm,
+  baseUrl: string = authServerUrl(realm),
 ): CindyAuthClient {
   const scenarioFetch = resolveLoginScenarioFetch({
     devModeActive: !app.isPackaged,
@@ -395,7 +398,7 @@ function createAuthClient(
     region: realm,
   });
   return new CindyAuthClient({
-    baseUrl: authServerUrl(realm),
+    baseUrl,
     region: realm,
     deviceId,
     clientType: 'desktop',
@@ -406,6 +409,10 @@ function createAuthClient(
       (diagnostic) => log.warn('login providers non-JSON response', diagnostic),
     ),
     onRequestError: (apiPath, status, error) => {
+      if (/^\/api\/(?:me(?:$|\/identities|\/contact\/)|auth\/(?:qr-login\/|account\/(?:refresh|deletion)))/.test(apiPath)) {
+        log.warn('account lifecycle request failed', { realm, status });
+        return;
+      }
       log.warn('auth request failed', apiPath, { realm, status }, requestErrorMessage(error));
     },
   });
@@ -657,12 +664,22 @@ function writeSafe(key: string, value: string): boolean {
     return false;
   }
   try {
+    assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), encoded, { durable: true });
     return true;
   } catch (err) {
     logSafeStorageIssueOnce('persist failed', key, err, { stage: 'io' });
     return false;
   }
+}
+
+function readLifecycleStoredSecret(key: string): AtomicSafeReadResult {
+  return readAtomicSafeRecord({
+    filepath: path.join(SAFE_STORAGE_DIR(), `${key}.enc`),
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    readFileUtf8: file => fs.readFileSync(file, 'utf8'),
+    decryptBase64: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
+  });
 }
 
 function readAtomicSafeDetailed(key: string, recoverFromBackup = false): AtomicSafeReadResult {
@@ -708,6 +725,7 @@ function readAtomicSafeCiphertext(key: string): string | null {
 function writeAtomicSafeCiphertext(key: string, ciphertext: string): boolean {
   assertNotClientModeLocalAuthWrite('writeAtomicSafeCiphertext');
   try {
+    assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), ciphertext);
     return true;
   } catch (err) {
@@ -771,6 +789,7 @@ function writeAtomicSafe(
     return false;
   }
   try {
+    assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), encoded, {
       preserveExistingBackup,
       durable: true,
@@ -787,6 +806,7 @@ function removeAtomicSafeOrThrow(key: string): void {
   const filepath = path.join(SAFE_STORAGE_DIR(), `${key}.enc`);
   try {
     for (const candidate of [`${filepath}.bak`, filepath]) {
+      assertLifecycleWriteCurrent();
       try {
         fs.unlinkSync(candidate);
       } catch (error) {
@@ -807,6 +827,7 @@ function removeSafe(key: string): void {
   assertNotClientModeLocalAuthWrite('removeSafe');
   const filepath = path.join(SAFE_STORAGE_DIR(), `${key}.enc`);
   for (const candidate of [`${filepath}.bak`, filepath]) {
+    assertLifecycleWriteCurrent();
     try {
       fs.unlinkSync(candidate);
     } catch {
@@ -817,60 +838,31 @@ function removeSafe(key: string): void {
 function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
   assertNotClientModeLocalAuthWrite('commitWithClearedAccountDeletionReceipt');
   if (isPassiveSharedUserDataInstance()) return commit();
-  const filepath = path.join(SAFE_STORAGE_DIR(), `${ACCOUNT_DELETION_RECEIPT_KEY}.enc`);
-  let previousEncrypted: string | null;
+  const primary = path.join(SAFE_STORAGE_DIR(), `${ACCOUNT_DELETION_RECEIPT_KEY}.enc`);
+  const removed = new Map<string, string>();
   try {
-    previousEncrypted = fs.readFileSync(filepath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      previousEncrypted = null;
-    } else {
-      logSafeStorageIssueOnce(
-        'account transition receipt snapshot failed',
-        ACCOUNT_DELETION_RECEIPT_KEY,
-        error,
-      );
-      throw new AuthApiError(
-        'CREDENTIAL_STORE_UNAVAILABLE',
-        503,
-        'Could not read the previous account deletion receipt',
-      );
+    for (const filepath of [`${primary}.bak`, primary]) {
+      try {
+        const previousEncrypted = fs.readFileSync(filepath, 'utf8');
+        assertLifecycleWriteCurrent();
+        fs.unlinkSync(filepath);
+        removed.set(filepath, previousEncrypted);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          logSafeStorageIssueOnce('account transition receipt clear failed', ACCOUNT_DELETION_RECEIPT_KEY, error);
+          throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not clear the previous account deletion receipt');
+        }
+      }
     }
-  }
-  try {
-    fs.unlinkSync(filepath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      logSafeStorageIssueOnce(
-        'account transition receipt delete failed',
-        ACCOUNT_DELETION_RECEIPT_KEY,
-        error,
-      );
-      throw new AuthApiError(
-        'CREDENTIAL_STORE_UNAVAILABLE',
-        503,
-        'Could not clear the previous account deletion receipt',
-      );
-    }
-  }
-  try {
     return commit();
   } catch (error) {
-    if (previousEncrypted !== null) {
-      try {
+    try {
+      for (const [filepath, previousEncrypted] of [...removed].reverse()) {
         atomicWriteFileSync(filepath, previousEncrypted);
-      } catch (restoreError) {
-        logSafeStorageIssueOnce(
-          'account transition receipt restore failed',
-          ACCOUNT_DELETION_RECEIPT_KEY,
-          restoreError,
-        );
-        throw new AuthApiError(
-          'CREDENTIAL_STORE_UNAVAILABLE',
-          503,
-          'Could not restore the previous account deletion receipt',
-        );
       }
+    } catch (restoreError) {
+      logSafeStorageIssueOnce('account transition receipt restore failed', ACCOUNT_DELETION_RECEIPT_KEY, restoreError);
+      throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not restore the previous account deletion receipt');
     }
     throw error;
   }
@@ -1180,7 +1172,7 @@ function writeAuthAccountVault(
 function writeAuthAccountVaultOrThrow(
   vault: AuthAccountVault,
   options: { replaceUnreadableLogoutTombstones?: boolean; preserveExistingBackup?: boolean } = {},
-): void {
+): undefined {
   if (writeAuthAccountVault(vault, options)) return;
   throw new AuthApiError(
     'CREDENTIAL_STORE_UNAVAILABLE',
@@ -1209,6 +1201,7 @@ async function transactAuthAccountVault<T>(
     allowUnreadableLogoutTombstones?: boolean;
     replaceUnreadableLogoutTombstones?: boolean;
     waitWhileBusyAfterRotation?: boolean;
+    commitLogout?: (persist: () => void) => void;
   } = {},
 ): Promise<T> {
   assertNotClientModeLocalAuthWrite('transactAuthAccountVault');
@@ -1225,6 +1218,7 @@ async function transactAuthAccountVault<T>(
           }
           throw accountVaultLockError(status.reason);
         }
+        assertLifecycleWriteCurrent();
         const previousVaultRead = readAtomicSafeDetailed(AUTH_ACCOUNT_VAULT_KEY, options.recoverInvalidForExplicitLogin);
         const previousRaw = previousVaultRead.status === 'ok' ? previousVaultRead.value : null;
         const previousWasAbsent = previousVaultRead.status === 'absent';
@@ -1262,12 +1256,15 @@ async function transactAuthAccountVault<T>(
           allowUndecryptableReplacement: undecryptableVaultRecovery?.recover === true,
           allowUnreadableLogoutTombstones: options.allowUnreadableLogoutTombstones,
         });
-        const result = await operation(vault);
-        writeAuthAccountVaultOrThrow(vault, {
+        const persist = () => writeAuthAccountVaultOrThrow(vault, {
           preserveExistingBackup:
             previousVaultRead.status === 'ok' && previousVaultRead.recoveredFromBackup === true,
           replaceUnreadableLogoutTombstones:
             options.replaceUnreadableLogoutTombstones || options.recoverInvalidForExplicitLogin,
+        });
+        const result = await commitLifecycleMutation(() => operation(vault), () => {
+          if (options.commitLogout) options.commitLogout(persist);
+          else persist();
         });
         try {
           await afterPersist(result);
@@ -1334,6 +1331,7 @@ async function mutateAuthAccountVault<T>(
     allowUnreadableLogoutTombstones?: boolean;
     replaceUnreadableLogoutTombstones?: boolean;
     waitWhileBusyAfterRotation?: boolean;
+    commitLogout?: (persist: () => void) => void;
   } = {},
 ): Promise<T> {
   return transactAuthAccountVault(operation, () => undefined, options);
@@ -1364,6 +1362,7 @@ async function clearAuthAccountVault(
 
 async function persistLogoutTombstoneOnly(accountKey: string): Promise<void> {
   assertNotClientModeLocalAuthWrite('persistLogoutTombstoneOnly');
+  const current = captureLifecycleSession();
   await withCrossProcessLock(
     authAccountVaultLockPath(),
     { label: 'auth-account-logout-tombstone', waitMs: 5_000 },
@@ -1372,13 +1371,15 @@ async function persistLogoutTombstoneOnly(accountKey: string): Promise<void> {
       const existingKeys = readAuthAccountLogoutTombstones({ recoverInvalid: true });
       const vault = emptyAuthAccountVault();
       vault.loggedOutAccountKeys = [...new Set([...existingKeys, accountKey])];
-      if (!writeAuthAccountLogoutTombstones(vault)) {
+      assertLifecycleSession(current);
+      commitWithClearedAccountDeletionReceipt(() => {
+        if (writeAuthAccountLogoutTombstones(vault)) return;
         throw new AuthApiError(
           'CREDENTIAL_STORE_UNAVAILABLE',
           503,
           'Could not persist saved account logout state',
         );
-      }
+      });
     },
   );
 }
@@ -1428,6 +1429,7 @@ function scheduleDesktopOrgSplashSync(
   membership: AuthMembership | null,
   expectedAuthEpoch: number,
   expectedUserId?: string,
+  assertCurrent?: () => void,
 ): void {
   if (isPassiveSharedUserDataInstance()) return;
   if (authStateEpoch !== expectedAuthEpoch) return;
@@ -1440,6 +1442,7 @@ function scheduleDesktopOrgSplashSync(
   }
   if (!userDataPath) return;
   void syncDesktopOrgSplashCache({
+    assertCurrent,
     userDataPath,
     membership,
     fetchImpl: (input, init) => desktopAuthFetch(input, { ...init, credentials: 'omit' }),
@@ -1753,6 +1756,7 @@ async function refreshPassportSessionSingleFlight(
   client: CindyAuthClient,
   realm: AuthRegion,
   passportId: string,
+  assertCurrent?: () => void,
 ): Promise<PassportAccountRefreshPair> {
   const key = passportVaultKey(realm, passportId);
   const existing = passportAccountRefreshFlights.get(key);
@@ -1782,12 +1786,14 @@ async function refreshPassportSessionSingleFlight(
       throw new AuthApiError('ACCOUNT_REAUTH_REQUIRED', 401, 'Saved account requires login');
     }
     try {
+      assertCurrent?.();
       const pair = await client.refreshAccount(current.accountRefreshToken);
       const pending = {
         expectedAccountRefreshToken: current.accountRefreshToken,
         accountRefreshToken: pair.accountRefreshToken,
       };
       pendingPassportAccountRotations.set(key, pending);
+      assertCurrent?.();
       const result = await replacePassportSessionIfCurrent({
         realm,
         passportId,
@@ -2160,12 +2166,8 @@ function readActiveVaultRefreshCandidate(): {
 }
 
 function readPersistedAccountDeletionReceipt() {
-  const raw = readSafe(ACCOUNT_DELETION_RECEIPT_KEY);
-  const record = parseAccountDeletionReceiptRecord(raw);
-  if (record) return record;
-  return raw && !raw.trimStart().startsWith('{')
-    ? { version: 1 as const, realm: AUTH_REGION, receiptToken: raw }
-    : null;
+  const result = readLifecycleStoredSecret(ACCOUNT_DELETION_RECEIPT_KEY);
+  return readLifecycleDeletionReceipt(() => result.status === 'ok' ? result.value : null, AUTH_REGION);
 }
 
 function writePersistedAccountDeletionReceipt(
@@ -2449,10 +2451,17 @@ async function withAccountFreeOwnerCommit(opts: {
     }
     return;
   }
+  const assertTransitionCurrent = () => {
+    assertLifecycleWriteCurrent();
+    if (opts.validateBeforeCommit && !opts.validateBeforeCommit()) {
+      throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Account-free owner transition was superseded before commit');
+    }
+  };
   try {
     await withGhostSkillProjectionOwnerCommit({
       previousOwnerId,
       nextOwnerId: opts.nextMode === 'local' ? LOCAL_DATA_OWNER_ID : null,
+      assertTransitionCurrent,
       prepareTransition: async ({ ownerChanged }) => {
         notifyRendererAuthBoundaryPending();
         enterOwnerChangeShellPending();
@@ -2471,16 +2480,9 @@ async function withAccountFreeOwnerCommit(opts: {
           await projectionRepairTeardown(opts.reason);
         }
       },
-      prepareCommit: async () => {
-        if (opts.validateBeforeCommit && !opts.validateBeforeCommit()) {
-          throw new AuthApiError(
-            'AUTH_FLOW_SUPERSEDED',
-            409,
-            'Account-free owner transition was superseded before commit',
-          );
-        }
-      },
+      prepareCommit: async () => assertTransitionCurrent(),
       commit: () => {
+        assertTransitionCurrent();
         if (!authCleared) {
           clearAuth({
             notify: false,
@@ -2501,6 +2503,7 @@ async function withAccountFreeOwnerCommit(opts: {
     });
   } catch (error) {
     if (opts.clearOnFailure && (opts.shouldClearOnFailure?.() ?? true)) {
+      assertLifecycleWriteCurrent();
       if (!authCleared) {
         clearAuth({
           notify: false,
@@ -3920,6 +3923,7 @@ export function invalidateSession(reason: string): Promise<void> {
     return run;
   }
 
+  assertLifecycleWriteCurrent();
   const rejectedAccountKey =
     currentUser && !isPassiveSharedUserDataInstance()
       ? accountVaultKey(activeAuthRealm, currentUser.id)
@@ -3928,16 +3932,20 @@ export function invalidateSession(reason: string): Promise<void> {
   const releaseBoundary = beginAppSessionBoundary();
   clearAuth({ notify: false, nextMode: 'signed-out', deferSessionCommit: true });
 
+  const afterClear = captureLifecycleSession();
   const run = Promise.resolve().then(async () => {
     if (rejectedAccountKey) {
       try {
-        await removeVaultAccount(rejectedAccountKey);
+        await withLifecycleWriteCheck(() => requireLifecycleSession(afterClear), () => removeVaultAccount(rejectedAccountKey));
       } catch (error) {
         log.warn('failed to remove rejected account from saved-account vault', error);
       }
     }
     try {
+      assertLifecycleSession(afterClear);
       await withAccountFreeOwnerCommit({
+        validateBeforeCommit: afterClear,
+        shouldClearOnFailure: afterClear,
         reason,
         nextMode: 'signed-out',
         notify: false,
@@ -4305,6 +4313,7 @@ function commitAccountDeletionConfirmation(
     );
   }
   confirmedAccountDeletionCredential = {
+    epoch: authStateEpoch,
     identity: expectedIdentity,
     realm: expectedRealm,
   };
@@ -4313,10 +4322,12 @@ function commitAccountDeletionConfirmation(
 
 async function runProtectedAuthRequest<T>(
   request: () => Promise<T>,
-  ownsCurrentSession: () => boolean = () => true,
+  ownsCurrentSession: () => boolean,
 ): Promise<T> {
   try {
-    return await request();
+    const result = await request();
+    if (!ownsCurrentSession()) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth session changed');
+    return result;
   } catch (error) {
     if (
       error instanceof AuthApiError &&
@@ -4324,7 +4335,7 @@ async function runProtectedAuthRequest<T>(
       error.code === 'ACCOUNT_UNAVAILABLE' &&
       ownsCurrentSession()
     ) {
-      void invalidateSession('account-unavailable');
+      void withoutLifecycleWriteCheck(() => invalidateSession('account-unavailable'));
     }
     throw error;
   }
@@ -4334,7 +4345,16 @@ function qrHandoffFailureCode(error: unknown): string {
   return error instanceof AuthApiError ? error.code : 'AUTH_REQUEST_FAILED';
 }
 
-function captureQrHandoffSession(): () => boolean {
+function assertLifecycleSession(isCurrent: () => boolean): void {
+  assertLifecycleWriteCurrent();
+  requireLifecycleSession(isCurrent);
+}
+
+function requireLifecycleSession(isCurrent: () => boolean): void {
+  if (!isCurrent()) throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth session changed');
+}
+
+function captureLifecycleSession(): () => boolean {
   const epoch = authStateEpoch;
   const realm = activeAuthRealm;
   const userId = currentUser?.id;
@@ -4348,7 +4368,7 @@ export async function createQrLoginHandoff(): Promise<DesktopQrHandoffResult> {
     const realm = activeAuthRealm;
     const created = await runProtectedAuthRequest(
       () => createAuthClient(realm).createQrHandoff(token),
-      captureQrHandoffSession(),
+      captureLifecycleSession(),
     );
     const name = localDeviceName().trim().slice(0, 64);
     const payload = encodeQrLoginUrl(qrLoginDownloadPageUrl(), {
@@ -4373,7 +4393,7 @@ export async function getQrLoginHandoffState(handoffId: string): Promise<Desktop
     const token = accessToken;
     const state = await runProtectedAuthRequest(
       () => createAuthClient(activeAuthRealm).qrHandoffState(token, handoffId),
-      captureQrHandoffSession(),
+      captureLifecycleSession(),
     );
     if (state.status === 'expired') return { success: true, status: 'expired' };
     const requester: QrRequesterInfo | undefined = state.requester;
@@ -4389,6 +4409,8 @@ export async function getQrLoginHandoffState(handoffId: string): Promise<Desktop
   }
 }
 
+const decideLifecycleQr = createLifecycleQrDecisions();
+
 export async function decideQrLoginHandoff(
   handoffId: string,
   approve: boolean,
@@ -4396,9 +4418,12 @@ export async function decideQrLoginHandoff(
   try {
     if (!accessToken) throw new AuthApiError('UNAUTHENTICATED', 401, 'QR handoff requires login');
     const token = accessToken;
-    await runProtectedAuthRequest(
-      () => createAuthClient(activeAuthRealm).decideQrHandoff(token, handoffId, approve),
-      captureQrHandoffSession(),
+    const isCurrent = captureLifecycleSession();
+    const client = createAuthClient(activeAuthRealm);
+    await decideLifecycleQr(authStateEpoch, handoffId, approve,
+      () => runProtectedAuthRequest(() => client.decideQrHandoff(token, handoffId, approve), isCurrent),
+      () => runProtectedAuthRequest(() => client.qrHandoffState(token, handoffId), isCurrent),
+      isCurrent,
     );
     log.info(`qr handoff decided approve=${approve}`);
     return { success: true };
@@ -4411,7 +4436,19 @@ export async function decideQrLoginHandoff(
 
 export function getAccountDeletionAvailability(): Promise<AccountDeletionAvailability> {
   const token = requireAccountDeletionAccessToken();
-  return runProtectedAuthRequest(() => createAuthClient().getAccountDeletionAvailability(token));
+  if (pendingAuthRealm !== null && pendingAuthRealm !== activeAuthRealm) {
+    throw new AuthApiError('AUTH_FLOW_SUPERSEDED', 409, 'Auth realm changed');
+  }
+  return runProtectedAuthRequest(() => createAuthClient().getAccountDeletionAvailability(token), captureLifecycleSession());
+}
+
+async function withLifecycleReceiptLock<T>(current: () => boolean, operation: () => T): Promise<T> {
+  assertLifecycleSession(current);
+  return withCrossProcessLock(authAccountVaultLockPath(), { label: 'auth-account-vault', waitMs: 5_000 }, async lock => {
+    if (!lock.held) throw accountVaultLockError(lock.reason);
+    assertLifecycleSession(current);
+    return operation();
+  });
 }
 
 export async function requestAccountDeletionChallenge(): Promise<DesktopAccountDeletionChallenge> {
@@ -4422,8 +4459,10 @@ export async function requestAccountDeletionChallenge(): Promise<DesktopAccountD
   if (!expectedIdentity) {
     throw new AuthApiError('UNAUTHENTICATED', 401, 'Account deletion requires an active login');
   }
+  const isCurrent = captureLifecycleSession();
   const challenge = await runProtectedAuthRequest(() =>
     createAuthClient(expectedRealm).requestAccountDeletionChallenge(token),
+    isCurrent,
   );
   if (
     currentAccountDeletionAuthIdentity() !== expectedIdentity ||
@@ -4435,8 +4474,9 @@ export async function requestAccountDeletionChallenge(): Promise<DesktopAccountD
       'Account deletion was superseded by a newer auth action',
     );
   }
+  assertLifecycleSession(isCurrent);
   if (
-    !writePersistedAccountDeletionReceipt(challenge.receiptToken, expectedRealm, expectedIdentity)
+    !await withLifecycleReceiptLock(isCurrent, () => writePersistedAccountDeletionReceipt(challenge.receiptToken, expectedRealm, expectedIdentity))
   ) {
     throw new AuthApiError(
       'ACCOUNT_DELETION_RECEIPT_STORE_FAILED',
@@ -4444,6 +4484,7 @@ export async function requestAccountDeletionChallenge(): Promise<DesktopAccountD
       'Could not securely store the account deletion receipt',
     );
   }
+  assertLifecycleSession(isCurrent);
   return {
     challengeId: challenge.challengeId,
     channel: challenge.channel,
@@ -4475,9 +4516,6 @@ export async function confirmAccountDeletion(input: {
     receipt.authIdentity !== expectedIdentity ||
     receipt.realm !== activeAuthRealm
   ) {
-    if (!isPassiveSharedUserDataInstance()) {
-      removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);
-    }
     throw new AuthApiError(
       'ACCOUNT_DELETION_RECEIPT_MISSING',
       400,
@@ -4485,6 +4523,7 @@ export async function confirmAccountDeletion(input: {
     );
   }
   const client = createAuthClient(receipt.realm);
+  const isCurrent = captureLifecycleSession();
   let status: AccountDeletionStatus;
   try {
     status = await runProtectedAuthRequest(() =>
@@ -4493,32 +4532,52 @@ export async function confirmAccountDeletion(input: {
         receiptToken: receipt.receiptToken,
         acknowledged: true,
       }),
+      isCurrent,
     );
   } catch (error) {
     const ambiguous =
       error instanceof AuthApiError &&
       ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE'].includes(error.code);
-    if (!ambiguous) throw error;
+    if (!ambiguous || !isCurrent()) throw error;
     const recovered = await client.getAccountDeletionStatus(receipt.receiptToken).catch(() => null);
-    if (!recovered || recovered.status === 'cancelled') throw error;
+    if (!isCurrent() || !recovered || recovered.status === 'cancelled') throw error;
     status = recovered;
   }
+  assertLifecycleSession(isCurrent);
   return commitAccountDeletionConfirmation(expectedIdentity, receipt.realm, status);
 }
 
 export async function getAccountDeletionStatus(): Promise<AccountDeletionStatus | null> {
-  const receipt = readPersistedAccountDeletionReceipt();
-  if (!receipt) return null;
-  await loadClientEndpointsForRealm(receipt.realm);
-  return createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken);
+  const isCurrent = captureLifecycleSession();
+  return queryLifecycleDeletionStatus({
+    readReceipt: readPersistedAccountDeletionReceipt,
+    identity: currentAccountDeletionAuthIdentity(),
+    realm: activeAuthRealm,
+    isCurrent,
+    query: async receipt => {
+      const endpoints = await loadClientEndpointsForRealm(receipt.realm, 'read-only');
+      requireLifecycleSession(isCurrent);
+      return createAuthClient(receipt.realm, endpoints.authApiBaseUrl).getAccountDeletionStatus(receipt.receiptToken);
+    },
+  });
 }
 
-export function clearAccountDeletionReceipt(): void {
-  removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);
+export function clearAccountDeletionReceipt(): Promise<void> {
+  const current = captureLifecycleSession();
+  const receipt = readPersistedAccountDeletionReceipt();
+  const identity = currentAccountDeletionAuthIdentity();
+  if (!receipt || (identity && (receipt.version !== 2 || receipt.authIdentity !== identity || receipt.realm !== activeAuthRealm))) return Promise.resolve();
+  return withLifecycleReceiptLock(current, () => {
+    const stored = readPersistedAccountDeletionReceipt();
+    if (stored?.receiptToken !== receipt.receiptToken || stored.realm !== receipt.realm || stored.version !== receipt.version
+      || (stored.version === 2 && receipt.version === 2 && stored.authIdentity !== receipt.authIdentity)) return;
+    removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);
+  });
 }
 
 export function consumeAccountDeletionRestoredNotice(): boolean {
   if (!accountDeletionRestoredNoticePending) return false;
+  assertLifecycleWriteCurrent();
   accountDeletionRestoredNoticePending = false;
   return true;
 }
@@ -4526,6 +4585,7 @@ export function consumeAccountDeletionRestoredNotice(): boolean {
 export function isConfirmedAccountDeletionSessionCurrent(): boolean {
   return (
     confirmedAccountDeletionCredential !== null &&
+    confirmedAccountDeletionCredential.epoch === authStateEpoch &&
     currentAccountDeletionAuthIdentity() === confirmedAccountDeletionCredential.identity &&
     activeAuthRealm === confirmedAccountDeletionCredential.realm
   );
@@ -4534,11 +4594,12 @@ export function isConfirmedAccountDeletionSessionCurrent(): boolean {
 export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> {
   if (!isConfirmedAccountDeletionSessionCurrent()) return false;
   const expectedCredential = confirmedAccountDeletionCredential;
+  const stillConfirmed = () => confirmedAccountDeletionCredential === expectedCredential && isConfirmedAccountDeletionSessionCurrent();
   const deletedPassportId = currentUser?.passportId ?? null;
   const deletedRealm = activeAuthRealm;
   if (deletedPassportId && !isPassiveSharedUserDataInstance()) {
     try {
-      await mutateAuthAccountVault((vault) => {
+      await withLifecycleWriteCheck(() => requireLifecycleSession(stillConfirmed), () => mutateAuthAccountVault((vault) => {
         for (const [key, resource] of Object.entries(vault.resources)) {
           if (
             resource.realm === deletedRealm &&
@@ -4549,11 +4610,12 @@ export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> 
           }
         }
         delete vault.passports[passportVaultKey(deletedRealm, deletedPassportId)];
-      });
-    } catch (error) {
-      log.warn('failed to remove deleted account from saved-account vault', error);
+      }));
+    } catch {
+      log.warn('failed to remove deleted account from saved-account vault');
     }
   }
+  assertLifecycleSession(stillConfirmed);
   await withAccountFreeOwnerCommit({
     reason: 'account-deletion',
     nextMode: 'signed-out',
@@ -4566,7 +4628,7 @@ export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> 
       expectedCredential !== null &&
       confirmedAccountDeletionCredential === expectedCredential &&
       isConfirmedAccountDeletionSessionCurrent(),
-  });
+  }).catch(() => { throw new Error('Account deletion cleanup unavailable'); });
   return true;
 }
 
@@ -4641,9 +4703,10 @@ export async function updateServerProfile(
 
 export function getContactChangeSession(): { realm: AuthRegion; passportId: string; epoch: number } | null {
   if (!accessToken || !currentUser?.passportId || isPassiveSharedUserDataInstance()) return null;
-  const vault = readAuthAccountVault({ allowUnreadable: true });
-  if (!vault.passports[passportVaultKey(activeAuthRealm, currentUser.passportId)]) return null;
-  return { realm: activeAuthRealm, passportId: currentUser.passportId, epoch: authStateEpoch };
+  return readLifecycleContactSession(
+    { realm: activeAuthRealm, passportId: currentUser.passportId, membershipId: currentUser.id, epoch: authStateEpoch },
+    () => readLifecycleStoredSecret(AUTH_ACCOUNT_VAULT_KEY), () => readLifecycleStoredSecret(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY),
+  );
 }
 
 export function isContactChangeSessionCurrent(session: {
@@ -4660,7 +4723,10 @@ export function isContactChangeSessionCurrent(session: {
 }
 
 export async function issuePassportAccountToken(realm: AuthRegion, passportId: string): Promise<string> {
-  const pair = await refreshPassportSessionSingleFlight(createAuthClient(realm), realm, passportId);
+  const isCurrent = captureLifecycleSession();
+  const pair = await withLifecycleWriteCheck(() => requireLifecycleSession(isCurrent), () =>
+    refreshPassportSessionSingleFlight(createAuthClient(realm), realm, passportId, assertLifecycleWriteCurrent));
+  assertLifecycleSession(isCurrent);
   return pair.accountToken;
 }
 
@@ -4680,9 +4746,11 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
   const token = accessToken;
   const epochAtStart = authStateEpoch;
   const realm = activeAuthRealm;
-  const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token));
+  const isCurrent = captureLifecycleSession();
+  const me = await runProtectedAuthRequest(() => createAuthClient(realm).getMe(token), isCurrent);
+  assertLifecycleSession(isCurrent);
   const membership = me.membership;
-  scheduleDesktopOrgSplashSync(membership, epochAtStart, membership.id);
+  scheduleDesktopOrgSplashSync(membership, epochAtStart, membership.id, () => assertLifecycleSession(isCurrent));
   if (
     authStateEpoch !== epochAtStart ||
     currentUser === null ||
@@ -4696,7 +4764,9 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
     email: membership.email,
     name: currentUser.membershipDisplayName || membership.email || currentUser.name,
   };
-  await rememberUpdatedMembershipMetadata(membership, realm, currentUser.passportId);
+  const passportId = currentUser.passportId;
+  await withLifecycleWriteCheck(() => requireLifecycleSession(isCurrent), () => rememberUpdatedMembershipMetadata(membership, realm, passportId));
+  assertLifecycleSession(isCurrent);
   notifyRenderer();
   notifyAuthListeners();
 }
@@ -6792,6 +6862,10 @@ export async function logout(): Promise<void> {
       {
         allowUnreadableLogoutTombstones: savedVaultHasUnreadableLogoutTombstones,
         replaceUnreadableLogoutTombstones: savedVaultHasUnreadableLogoutTombstones,
+        commitLogout: persist => {
+          assertLogoutStillCurrent();
+          commitWithClearedAccountDeletionReceipt(persist);
+        },
       },
     );
   }
@@ -6800,7 +6874,6 @@ export async function logout(): Promise<void> {
   removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
   removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
   removeSafe(LEGACY_REFRESH_TOKEN_KEY);
-  clearAccountDeletionReceipt();
   let localTransitionError: unknown = null;
   try {
     await withAccountFreeOwnerCommit({

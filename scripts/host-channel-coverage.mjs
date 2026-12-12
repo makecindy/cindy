@@ -82,6 +82,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', kind: 'invoke', reason: '启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业', channel: /^local-db:maintenance:startup-progress$/ },
 
   { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
+  { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },
   {
     owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
     reason: '窗口在访达／资源管理器打开对话或伙伴工作目录；客户端模式只注册 open，目录的读取、选择与重置已由 Host 合同承担',
